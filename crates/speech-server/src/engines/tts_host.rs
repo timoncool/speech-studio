@@ -1554,6 +1554,7 @@ enum Warm {
 }
 
 struct Attempt {
+    single_shot: bool,
     now: Arc<dyn Fn() -> Instant + Send + Sync>,
     owner: Option<Weak<Resident<Voice>>>,
     started: OnceLock<Instant>,
@@ -1572,6 +1573,7 @@ thread_local! {
 impl Attempt {
     fn new(base: Duration, previous: Option<Warm>) -> Self {
         Self {
+            single_shot: crate::jobs::current().is_some_and(|job| job.probe),
             now: Arc::new(Instant::now), owner: None, started: OnceLock::new(), base,
             cold: std::sync::atomic::AtomicBool::new(previous.is_none()),
             previous, server: OnceLock::new(), stopped: Default::default(),
@@ -1620,6 +1622,7 @@ pub(super) fn admitted() -> Result<(), String> {
 pub(super) fn remaining(default: Duration) -> Result<Duration, String> {
     ATTEMPT.with(|slot| {
         let Some(attempt) = slot.get() else { return Ok(default) };
+        crate::jobs::check_cancelled()?;
         let left = attempt.remaining();
         if left.is_zero() || attempt.stopped.load(std::sync::atomic::Ordering::Acquire) {
             return Err(crate::jobs::CANCELLED.into());
@@ -1630,6 +1633,10 @@ pub(super) fn remaining(default: Duration) -> Result<Duration, String> {
 
 pub(super) fn controlled() -> bool {
     ATTEMPT.with(|slot| slot.get().is_some())
+}
+
+pub(super) fn single_shot() -> bool {
+    ATTEMPT.with(|slot| slot.get().is_some_and(|attempt| attempt.single_shot))
 }
 
 pub(super) fn server_session(weights: Option<&Arc<()>>) -> Result<(), String> {
@@ -1683,8 +1690,10 @@ impl Guard<'_> {
         let live = live.map(|phrase| Arc::new(LiveSink(Mutex::new(Some(phrase)))));
         let sink = live.clone();
         let worker_attempt = attempt.clone();
+        let job = crate::jobs::current();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
+            let _entered = job.map(crate::jobs::enter);
             ATTEMPT.with(|slot| assert!(slot.set(worker_attempt).is_ok()));
             let sender = tx;
             let reservation = worker_lease;
@@ -1753,6 +1762,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
         attempt.begin();
     }
     guard.run_attempt(attempt, live, crate::jobs::cancelled, || engine.cancel(), retire, move |live| {
+        remaining(Duration::MAX)?;
         let Call { text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
         let t = native_text(t, instruct.as_deref(), drama);
         // an engine that does not stream gives the window the whole take once it is done
@@ -1984,13 +1994,25 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 }
 
 pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Result<Synth, String> {
+    let probe = crate::jobs::current().is_some_and(|job| job.probe);
+    let take = synth_attempts(engine, req, operation, probe)?;
+    if probe {
+        crate::jobs::check_cancelled()?;
+        if let Some(live) = &req.live {
+            live.chunk(&take.samples, take.sr as u32);
+        }
+    }
+    Ok(take)
+}
+
+fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool) -> Result<Synth, String> {
     req.params.checked()?;
     let expected = expected_secs(req.text, req.lang);
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
     let cap = if req.params.max_tokens > 0 { req.params.max_tokens as usize } else { token_cap(chars, pace_lang(req.text, req.lang)) as usize };
     let fixed = req.params.seed_mode != "random";
     let aloud = played_aloud(&req.live);
-    let tries = if fixed || aloud { 1 } else { 3 };
+    let tries = if fixed || aloud || probe { 1 } else { 3 };
     let mut defects = Vec::new();
     let mut kept = Candidates::default();
     let mark = req.live.as_ref().map(|live| live.mark());
@@ -2032,12 +2054,24 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
         }
         let pace_key = format!("{}:{}", engine.name(), acpp::backend_key(engine.0.backend));
         let mut timing = engine.0.attempt(guard_timeout(&pace_key, expected));
+        timing.single_shot |= aloud;
         timing.owner = Some(Arc::downgrade(&engine.0));
         let timing = Arc::new(timing);
-        let ran = run_guarded(engine, call, timing.clone(), req.live.clone(), operation, attempt > 0);
+        // A probe must not publish a prefix of a response that may still fail.
+        let live = if probe { None } else { req.live.clone() };
+        let ran = run_guarded(engine, call, timing.clone(), live, operation, attempt > 0);
         let elapsed = timing.elapsed();
         let cold = timing.cold.load(std::sync::atomic::Ordering::Acquire);
         tracing::info!(engine = %pace_key, cold, ?elapsed, timeout = ?timing.timeout(), "voicing attempt");
+        let ran = ran.and_then(|made| {
+            if probe {
+                crate::jobs::check_cancelled()?;
+                if made.0.is_empty() {
+                    return Err(format!("{}: empty speech response", engine.name()));
+                }
+            }
+            Ok(made)
+        });
         if ran.is_ok() {
             engine.0.completed(&timing);
         }
@@ -2156,7 +2190,9 @@ pub(crate) mod tests {
         let loaded = Arc::new(());
         for (generation, cold) in [(loaded.clone(), false), (Arc::new(()), true)] {
             let previous = Some(Warm::Server(Arc::downgrade(&loaded)));
-            let attempt = Arc::new(Attempt::new(guard.timeout, previous));
+            let mut attempt = Attempt::new(guard.timeout, previous);
+            attempt.single_shot = true;
+            let attempt = Arc::new(attempt);
             let result = guard.run_attempt(attempt.clone(), None, || false, || panic!(), || panic!(), move |_| {
                 admitted()?;
                 server_session(Some(&generation))?;
@@ -2164,6 +2200,95 @@ pub(crate) mod tests {
             });
             assert_eq!(result.unwrap_err(), format!("{}reset", acpp::TRANSPORT_ERROR));
             assert_eq!(attempt.cold.load(std::sync::atomic::Ordering::Acquire), cold);
+        }
+    }
+
+    #[test]
+    fn qwen_stop_during_read_rejects_late_samples_and_partial_success() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let stop = AtomicBool::new(false);
+        let mut calls = 0;
+        let result = super::super::qwen_runtime::tests::controlled_base(&stop, || Ok(()), |_, emit| {
+            calls += 1;
+            assert_eq!(emit(&[]), acpp_server::Flow::Continue);
+            stop.store(true, Ordering::SeqCst);
+            assert_eq!(emit(&[0.2]), acpp_server::Flow::Stop);
+            Ok(())
+        });
+        assert_eq!(calls, 1);
+        assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+    }
+
+    #[tokio::test]
+    async fn probe_cancellation_closes_a_stalled_vox_body_without_replaying() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let (sent, reading) = tokio::sync::oneshot::channel();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _, _) = acpp::tests::receive(&listener);
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nRIFF").unwrap();
+            sent.send(()).unwrap();
+            match socket.read(&mut [0]) {
+                Ok(0) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                other => panic!("probe socket remained open: {other:?}"),
+            }
+        });
+        let queue = crate::jobs::JobQueue::new();
+        let (id, done) = queue.enqueue_awaitable(crate::jobs::JobMeta::probe(None), Box::new(move |_| {
+            let gate = DramaGate::default();
+            let guard = Guard { name: "VoxCPM2", drama: None, grace: TEST_WAIT, ..test_guard(&gate) };
+            let stop = Arc::new(AtomicBool::new(false));
+            let token = stop.clone();
+            guard.run(None, crate::jobs::cancelled, || stop.store(true, Ordering::SeqCst), || panic!(), move |_| {
+                assert!(single_shot());
+                crate::engines::voxcpm::tests::guarded_request(base, &token).map(Value::from)
+            })
+        })).await.unwrap();
+        tokio::time::timeout(TEST_WAIT, reading).await.unwrap().unwrap();
+        queue.cancel(&id).await.unwrap();
+        let result = tokio::time::timeout(TEST_WAIT, done).await.unwrap().unwrap();
+        assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn guarded_vox_retries_only_an_ordinary_render_on_a_truncated_response() {
+        use std::io::Write;
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicBool;
+        let gate = DramaGate::default();
+        let guard = Guard { name: "VoxCPM2", drama: None, ..test_guard(&gate) };
+        for probe in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let server = std::thread::spawn(move || {
+                let (mut socket, _, body) = acpp::tests::receive(&listener);
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["options"]["retry_badcase"], json!(!probe));
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nRIFF").unwrap();
+                drop(socket);
+                if !probe {
+                    let (mut socket, _, _) = acpp::tests::receive(&listener);
+                    let wav = crate::audio::wavio::encode_wav(&[0.5; 128], 48_000, 1);
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", wav.len()).unwrap();
+                    socket.write_all(&wav).unwrap();
+                }
+            });
+            let mut attempt = Attempt::new(TEST_WAIT, Some(Warm::Local));
+            attempt.single_shot = probe;
+            let result = guard.run_attempt(Arc::new(attempt), None, || false, || panic!(), || panic!(), move |_| {
+                admitted()?;
+                crate::engines::voxcpm::tests::guarded_request(base, &AtomicBool::new(false))
+            });
+            server.join().unwrap();
+            if probe {
+                assert!(result.unwrap_err().contains(acpp::TRANSPORT_ERROR));
+            } else {
+                assert_eq!(result, Ok(2));
+            }
         }
     }
 

@@ -602,6 +602,9 @@ impl Engine {
         // the library streams to its callback and leaves `out` empty, so the whole take is gathered here
         let gathered = std::sync::Mutex::new(Vec::<f32>::new());
         let sink = |a: &[f32]| {
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
             gathered.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(a);
             if let Some(f) = on_chunk {
                 f(a);
@@ -611,9 +614,13 @@ impl Engine {
         p.on_chunk = Some(chunk_trampoline);
         p.on_chunk_user_data = &sink_ref as *const &(dyn Fn(&[f32]) + Sync) as *mut c_void;
         let mut out = Audio { samples: std::ptr::null_mut(), n_samples: 0, sample_rate: 0, channels: 0 };
+        tts_host::remaining(SPEECH_STALL)?;
         let status = unsafe { (native.api.synthesize)(native.raw, &p, &mut out) };
         unsafe { (native.api.audio_free)(&mut out) };
-        self.stop.store(false, Ordering::Relaxed);
+        if self.stop.swap(false, Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        tts_host::remaining(SPEECH_STALL)?;
         match status {
             0 => Ok(gathered.into_inner().unwrap_or_else(|e| e.into_inner())),
             STATUS_CANCELLED => Err(crate::jobs::CANCELLED.to_string()),
@@ -651,7 +658,7 @@ impl Engine {
             let server = acpp::server_under_gate(repo, models, build, id, held)?;
             acpp::speech_session(&server, id)?;
             Ok(server)
-        }, |server| Self::stream_base(req, on_chunk, |request, emit| {
+        }, |server| Self::stream_base(req, &self.stop, on_chunk, |request, emit| {
             server.speech_stream(request, &self.stop, emit).map(|_| ()).map_err(|e| acpp::localize(&e))
         }));
         self.stop.store(false, Ordering::SeqCst);
@@ -659,13 +666,16 @@ impl Engine {
     }
 
     fn stream_base(
-        mut req: SpeechRequest, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>,
+        mut req: SpeechRequest, stop: &AtomicBool, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>,
         stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String>,
     ) -> Result<Vec<f32>, String> {
         let mut gathered = Vec::new();
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
         req.stall = tts_host::remaining(SPEECH_STALL)?;
-        stream(&req, &mut |delta| {
-            if tts_host::remaining(SPEECH_STALL).is_err() {
+        let result = stream(&req, &mut |delta| {
+            if stop.load(Ordering::SeqCst) || tts_host::remaining(SPEECH_STALL).is_err() {
                 return Flow::Stop;
             }
             if !delta.is_empty() {
@@ -675,8 +685,15 @@ impl Engine {
                 }
             }
             Flow::Continue
-        })?;
+        });
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
         tts_host::remaining(SPEECH_STALL)?;
+        result?;
+        if gathered.is_empty() && tts_host::single_shot() {
+            return Err("Qwen3-TTS: empty speech response".into());
+        }
         Ok(gathered)
     }
 }
@@ -776,7 +793,7 @@ pub(super) mod tests {
         client.request(stop, |_, models, _, _, _| {
             start()?;
             Ok(FakeServer::new(models, "Q4_K_M", false))
-        }, |_| Engine::stream_base(req, Some(&|_| panic!("late or empty audio")), stream)).map(drop)
+        }, |_| Engine::stream_base(req, stop, Some(&|_| panic!("late or empty audio")), stream)).map(drop)
     }
 
     #[test]

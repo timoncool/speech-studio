@@ -10,7 +10,7 @@ use acpp_server::asset::Build;
 use acpp_server::Backend;
 use serde_json::{json, Map, Value};
 
-use super::acpp;
+use super::{acpp, tts_host};
 use crate::engines::models::{self, VoxSource};
 
 const SAMPLE_RATE: u32 = 48_000;
@@ -106,7 +106,7 @@ fn normalized_options(options: &Map<String, Value>) -> Result<Map<String, Value>
         Some(Value::Bool(true)) | None => true,
         Some(_) => return Err(load_failed("VoxCPM2: retry_badcase must be true")),
     };
-    out.insert("retry_badcase".into(), json!(retry));
+    out.insert("retry_badcase".into(), json!(retry && !tts_host::single_shot()));
     Ok(out)
 }
 
@@ -144,7 +144,9 @@ fn render(
     body: &Value,
     piece: &mut dyn FnMut(&[f32]),
 ) -> Result<Vec<f32>, String> {
-    for attempt in 1..=ATTEMPTS {
+    let attempts = if tts_host::single_shot() { 1 } else { ATTEMPTS };
+    for attempt in 1..=attempts {
+        tts_host::remaining(SPEECH_STALL)?;
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.into());
         }
@@ -153,6 +155,7 @@ fn render(
             return Err(crate::jobs::CANCELLED.into());
         }
         let result = acpp::request_wav_rate(&format!("{base}/v1/audio/speech"), body, SPEECH_STALL, cancel);
+        tts_host::remaining(SPEECH_STALL)?;
         match result {
             Ok((samples, rate)) => {
                 if cancel.load(Ordering::SeqCst) {
@@ -172,7 +175,7 @@ fn render(
             Err(error) if error == crate::jobs::CANCELLED || cancel.load(Ordering::SeqCst) => {
                 return Err(crate::jobs::CANCELLED.into());
             }
-            Err(error) if error.starts_with(acpp::TRANSPORT_ERROR) && attempt < ATTEMPTS => {
+            Err(error) if error.starts_with(acpp::TRANSPORT_ERROR) && attempt < attempts => {
                 tracing::warn!("VoxCPM2: attempt {attempt} of {ATTEMPTS} lost the connection before a WAV: {error}");
             }
             Err(error) => return Err(load_failed(error)),
@@ -241,6 +244,7 @@ impl Model {
             }
         };
         self.verify_source()?;
+        acpp::speech_session(&server, acpp::VOXCPM2)?;
         let config_path = server.config().config_path();
         Self::base(&config_path)
     }
@@ -269,6 +273,7 @@ impl Model {
         let token = Arc::new(AtomicBool::new(false));
         *self.cancel.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = token.clone();
         let held = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.backend()), &token)?;
+        tts_host::admitted()?;
         let prepared = acpp::prepared_reference(&acpp::reference_cache(&self.repo_root), reference).map_err(load_failed)?;
         let body = request_body(text, lang, &prepared, reference_text, options);
         render(&token, || self.refresh_base(&held, &token), &body, piece)
@@ -282,7 +287,7 @@ impl Drop for Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -350,6 +355,25 @@ mod tests {
             "input": "Проверка.",
             "response_format": "wav",
             "options": speak_options(7, 128),
+        })
+    }
+
+    pub(crate) fn guarded_request(base: String, stop: &AtomicBool) -> Result<usize, String> {
+        let options = normalized_options(&speak_options(7, 128))?;
+        let body = request_body("test", "en", Path::new("test.wav"), None, options);
+        let mut calls = 0;
+        let mut heard = 0;
+        let result = render(stop, || {
+            calls += 1;
+            assert!(calls <= if tts_host::single_shot() { 1 } else { 2 });
+            Ok(base.clone())
+        }, &body, &mut |samples| heard += samples.len());
+        if result.is_err() {
+            assert_eq!(heard, 0);
+        }
+        result.map(|samples| {
+            assert_eq!(heard, samples.len());
+            calls
         })
     }
 

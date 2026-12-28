@@ -168,6 +168,7 @@ impl JobKind {
 
 /// Что ставим: вид, проект и (для персистентных) каталог проекта + аргументы для повтора.
 pub struct JobMeta {
+    probe: bool,
     pub kind: JobKind,
     pub pid: Option<String>,
     pub store: Option<(PathBuf, Value)>,
@@ -175,12 +176,16 @@ pub struct JobMeta {
 
 impl JobMeta {
     pub fn new(kind: JobKind, pid: Option<&str>) -> Self {
-        JobMeta { kind, pid: pid.map(str::to_string), store: None }
+        JobMeta { probe: false, kind, pid: pid.map(str::to_string), store: None }
+    }
+
+    pub fn probe(pid: Option<&str>) -> Self {
+        Self { probe: true, ..Self::new(JobKind::Synth, pid) }
     }
 
     /// Джоба проекта с записью workspace/<pid>/job.json (переживает рестарт, её можно продолжить).
     pub fn persistent(kind: JobKind, pid: &str, dir: PathBuf, args: Value) -> Self {
-        JobMeta { kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
+        JobMeta { probe: false, kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
     }
 }
 
@@ -312,6 +317,7 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    pub(crate) probe: bool,
     cancel: AtomicBool,
     children: std::sync::Mutex<HashSet<u32>>,
     publication: std::sync::Mutex<Publication>,
@@ -335,9 +341,10 @@ struct StageWrite {
 }
 
 impl JobCtl {
-    fn new(store: Option<(PathBuf, String)>) -> Self {
+    fn new(store: Option<(PathBuf, String)>, probe: bool) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            probe,
             cancel: AtomicBool::new(false),
             children: std::sync::Mutex::new(HashSet::new()),
             publication: std::sync::Mutex::new(Publication::default()),
@@ -349,6 +356,10 @@ impl JobCtl {
 
     pub fn is_cancelled(&self) -> bool {
         self.cancel.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn probe_stop(&self) -> Option<&AtomicBool> {
+        self.probe.then_some(&self.cancel)
     }
 
     /// Взвести отмену и убить дочерние процессы джобы.
@@ -380,7 +391,7 @@ impl JobCtl {
         let stage = obj.get("stage").and_then(Value::as_str).map(str::to_owned);
         let message = {
             let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
-            if publication.finished {
+            if publication.finished || (self.probe && self.is_cancelled()) {
                 return;
             }
             // Завершение дубля нужно только живым подписчикам, это не стадия задания.
@@ -749,15 +760,21 @@ impl JobQueue {
                 let ctl_b = ctl.clone();
                 // Тело джобы синхронное и тяжёлое -> в блокирующий пул, поток привязан к джобе.
                 let res = tokio::task::spawn_blocking(move || {
+                    if ctl_b.probe && ctl_b.is_cancelled() {
+                        return Err(CANCELLED.into());
+                    }
                     let _entered = enter(ctl_b);
                     fn_(progress)
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("job panicked: {e}")));
-                let cancelled = ctl.is_cancelled() && res.as_ref().is_err_and(|e| !e.starts_with(ENGINE_STUCK));
-
+                let cancelled;
                 let (completion, sender) = {
                     let mut g = worker_inner.lock().await;
+                    cancelled = ctl.is_cancelled() && match &res {
+                        Err(error) => !error.starts_with(ENGINE_STUCK),
+                        Ok(_) => ctl.probe,
+                    };
                     g.running = None;
                     if let Some(j) = g.jobs.get_mut(&job_id) {
                         j.finished_at = Some(now_ms());
@@ -858,7 +875,7 @@ impl JobQueue {
             }
             None => None,
         };
-        let ctl = Arc::new(JobCtl::new(store_dir));
+        let ctl = Arc::new(JobCtl::new(store_dir, meta.probe));
         g.jobs.insert(
             job_id.clone(),
             Job {
@@ -900,7 +917,33 @@ impl JobQueue {
         fn_: JobFn,
     ) -> Result<(String, oneshot::Receiver<Result<Value, String>>), EnqueueError> {
         let (res_tx, res_rx) = oneshot::channel();
+        let probe = meta.probe;
         let job_id = self.insert(meta, Some(res_tx), None).await?;
+        let res_rx = if probe {
+            let queue = self.clone();
+            let id = job_id.clone();
+            let (mut reply, receiver) = oneshot::channel();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = reply.closed() => {
+                        // Completion can win the queue lock before we observe the disconnect.
+                        if let Err(reason) = queue.cancel(&id).await {
+                            tracing::debug!(job_id = %id, ?reason, "disconnected probe no longer active");
+                        }
+                    }
+                    result = res_rx => {
+                        match result {
+                            Ok(answer) => { let _ = reply.send(answer); }
+                            Err(error) => tracing::error!(job_id = %id, %error, "probe result channel closed"),
+                        }
+                    }
+                }
+            });
+            receiver
+        } else {
+            res_rx
+        };
         let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
         Ok((job_id, res_rx))
     }
@@ -1194,6 +1237,43 @@ mod tests {
         assert!(!ran.load(Ordering::SeqCst));
         assert_eq!(q.snapshot(&second).await.unwrap()["status"], "cancelled");
         assert_eq!(q.cancel(&second).await, Err(CancelError::Finished));
+    }
+
+    #[tokio::test]
+    async fn losing_a_probe_waiter_cancels_only_its_job() {
+        let queue = JobQueue::new();
+        let (_hold, gate) = mpsc::channel();
+        let (active, first) = queue.enqueue_awaitable(JobMeta::probe(None), gated(gate)).await.unwrap();
+        until_status(&queue, &active, "running").await;
+        let (queued, second) = queue.enqueue_awaitable(JobMeta::probe(None),
+            Box::new(|_| panic!("abandoned probe started"))).await.unwrap();
+        drop(second);
+        until_status(&queue, &queued, "cancelled").await;
+        assert_eq!(queue.snapshot(&active).await.unwrap()["status"], "running");
+        drop(first);
+        until_status(&queue, &active, "cancelled").await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_probes_neither_start_from_the_queue_nor_publish_a_late_success() {
+        let queue = JobQueue::new();
+        let (job, started, release) = controlled_job(false);
+        let (active, result) = queue.enqueue_awaitable(JobMeta::probe(Some("active")), job).await.unwrap();
+        let progress = started.await.unwrap();
+        let (queued, pending) = queue.enqueue_awaitable(JobMeta::probe(Some("pending")),
+            Box::new(|_| panic!("cancelled probe started"))).await.unwrap();
+        assert_eq!(queue.cancel(&queued).await.unwrap()["status"], "cancelled");
+        assert_eq!(pending.await.unwrap().unwrap_err(), CANCELLED);
+        let mut events = queue.subscribe(&active).await.unwrap();
+        assert_eq!(queue.cancel(&active).await.unwrap()["status"], "cancelling");
+        progress(json!({"stage":"speech_block_done"}));
+        release.send(()).unwrap();
+        assert_eq!(result.await.unwrap().unwrap_err(), CANCELLED);
+        assert_eq!(events.rx.try_recv().unwrap(), json!({"type":"cancelled"}));
+        assert!(queue.snapshot(&active).await.unwrap().get("result").is_none());
+        let (_, next) = queue.enqueue_awaitable(JobMeta::new(JobKind::Synth, Some("pending")),
+            Box::new(|_| Ok(json!(current().unwrap().probe)))).await.unwrap();
+        assert_eq!(next.await.unwrap().unwrap(), json!(false));
     }
 
     #[tokio::test]

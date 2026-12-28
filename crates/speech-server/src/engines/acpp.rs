@@ -24,6 +24,7 @@ pub(super) const TRANSPORT_ERROR: &str = "audiocpp_server transport: ";
 
 /// A private current-thread runtime drops the socket and the connection driver before the caller releases the gate.
 pub(super) fn request_local(url: &str, body: Option<&Value>, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    let timeout = tts_host::remaining(timeout)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(crate::jobs::CANCELLED.into());
     }
@@ -54,7 +55,7 @@ pub(super) fn request_local(url: &str, body: Option<&Value>, timeout: Duration, 
         tokio::select! {
             biased;
             _ = async {
-                while !cancel.load(Ordering::SeqCst) {
+                while !cancel.load(Ordering::SeqCst) && tts_host::remaining(timeout).is_ok() {
                     tokio::time::sleep(Duration::from_millis(25)).await;
                 }
             } => Err(crate::jobs::CANCELLED.into()),
@@ -138,6 +139,7 @@ pub(crate) fn try_one_at_a_time(key: &str) -> Option<std::sync::MutexGuard<'stat
 pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
     let gate = gate(key);
     loop {
+        tts_host::remaining(Duration::MAX)?;
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.to_string());
         }
@@ -316,6 +318,8 @@ fn with_server_gate<T>(
     backend: Backend, stop: Option<&AtomicBool>, request: impl FnOnce(&MutexGuard<'_, ()>) -> Result<T, String>,
 ) -> Result<T, String> {
     let key = backend_key(backend);
+    let job = crate::jobs::current();
+    let stop = stop.or_else(|| job.as_ref().and_then(|job| job.probe_stop()));
     let held = match stop {
         Some(stop) => one_at_a_time_or_cancel(key, stop)?,
         None => one_at_a_time(key),
@@ -2194,7 +2198,7 @@ impl Higgs {
                 return Err(crate::jobs::CANCELLED.into());
             }
             let heard = all.len();
-            if tts_host::controlled() {
+            if tts_host::single_shot() {
                 return Err(localize(&dropped));
             }
             match after_drop(heard, aloud) {

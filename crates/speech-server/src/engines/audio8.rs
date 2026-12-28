@@ -95,6 +95,7 @@ fn render(
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.into());
         }
+        tts_host::remaining(SPEECH_STALL)?;
         attempt += 1;
         let mut samples = Vec::new();
         let mut sent = 0;
@@ -114,12 +115,16 @@ fn render(
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.into());
         }
+        tts_host::remaining(SPEECH_STALL)?;
         match result {
             Ok(()) => {
+                if sent == 0 && tts_host::single_shot() {
+                    return Err("Audio8: empty speech response".into());
+                }
                 samples.truncate(sent);
                 return Ok(samples);
             }
-            Err(e) if !tts_host::controlled() && sent == 0 && attempt < ATTEMPTS && e.starts_with(acpp::TRANSPORT_ERROR) => {
+            Err(e) if !tts_host::single_shot() && sent == 0 && attempt < ATTEMPTS && e.starts_with(acpp::TRANSPORT_ERROR) => {
                 tracing::warn!("Audio8: attempt {attempt} of {ATTEMPTS} dropped before the first sample: {e}");
             }
             Err(e) => return Err(e),
