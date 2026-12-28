@@ -24,6 +24,7 @@ function openTalkWidget() {
 export default function TalkPage() {
   const { t } = useTranslation();
   const [panel, setPanel] = useState<"current" | "archive" | null>(null);
+  const [copyError, setCopyError] = useState(false);
   const opener = useRef<HTMLButtonElement | null>(null);
   const close = () => {
     setPanel(null);
@@ -33,7 +34,8 @@ export default function TalkPage() {
   const prefs = useTalkPrefs();
   const look: TalkStyle = TALK_STYLES.includes(prefs.style as TalkStyle) ? (prefs.style as TalkStyle) : "aura";
   const talk = useTalk({ fed: false });
-  const { state, running, heard, partial, saying, turns, lastPerson, lastAgent, agent, error, fetching, voiceLoading, loudness } = talk;
+  const { state, running, heard, partial, saying, turns, evidence, lastPerson, lastAgent, agent, error, fetching, voiceLoading, loudness } = talk;
+  const lastConfirmed = evidence.findLast((item) => item?.prefix)?.prefix;
   const side = "grid place-items-center w-11 h-11 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]";
 
   return (
@@ -70,6 +72,7 @@ export default function TalkPage() {
             <p role="status" aria-live="polite" className="text-[15px] font-medium">{t(`talk.state_${state}`)}</p>
             <div className="w-full space-y-2 text-center">
               <p className="text-[13px] text-[var(--color-muted)]">{partial || lastPerson?.text || (running ? t("talk.saySomething") : "")}</p>
+              {(saying || lastAgent) && <p className="text-[11px] text-[var(--color-muted)]">{t("idea13.written")}</p>}
               <p className="text-[18px] md:text-[20px] leading-snug">{saying ?? lastAgent?.text ?? ""}</p>
             </div>
             {!agent?.agent_connected && (
@@ -85,6 +88,7 @@ export default function TalkPage() {
             {voiceLoading && <p role="status" className="text-[13px] text-[var(--color-muted)] text-center">{t("talk.voiceLoading")}</p>}
             {fetching && <p role="status" className="text-[13px] text-[var(--color-muted)] text-center">{fetching}</p>}
             {error && <p role="alert" className="text-[13px] text-[var(--color-warn)] text-center">{error}</p>}
+            {copyError && <p role="alert" className="text-[13px] text-[var(--color-warn)] text-center">{t("idea13.copyError")}</p>}
           </div>
         </div>
 
@@ -117,10 +121,19 @@ export default function TalkPage() {
             {turns.map((x, i) => (
               <li key={i} className={`rounded-lg px-3 py-2 ${x.who === "person" ? "bg-[var(--color-surface-2)]" : "border border-[var(--color-border)]"}`}>
                 <span className="block text-[11px] text-[var(--color-muted)]">{x.who === "person" ? t("talk.you") : agent?.agent_name ?? t("talk.agent")}</span>
+                {x.who === "agent" && <span className="block text-[11px] text-[var(--color-muted)]">{t("idea13.written")}</span>}
                 {x.text}
+                {x.who === "agent" && <div className="mt-1 text-[11px] text-[var(--color-muted)]">
+                  <span>{t(`idea13.${evidence[i]?.status ?? "unknown"}`)}</span>
+                  {evidence[i]?.prefix && <p>{t("idea13.heard", { text: evidence[i].prefix })}</p>}
+                </div>}
               </li>
             ))}
           </ol>
+          {lastConfirmed && <button className="mx-4 mb-2 rounded-md border border-[var(--color-border)] px-3 py-2 text-left text-[13px]" onClick={() => {
+            setCopyError(false);
+            void navigator.clipboard.writeText(lastConfirmed).catch(() => setCopyError(true));
+          }}>{t("idea13.copyHeard")}</button>}
           <p className="px-4 py-2 text-[11px] text-[var(--color-muted)] border-t border-[var(--color-border)]">{t("talk.heardCount", { n: heard.length })}</p>
           </>}
         </aside>

@@ -1,7 +1,8 @@
 import { ApiError, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
 import type { SpeechParams } from "./speech";
 
-export type SayPhrase = { id: string; text: string; state: "said" | "waiting" | "failed" | "interrupted"; first_ms: number | null; seconds: number | null };
+export type Played = { attempt: number; frames: number; status: "unknown" | "partial" | "complete" | "interrupted"; prefix: string };
+export type SayPhrase = { id: string; text: string; state: "said" | "waiting" | "failed" | "interrupted"; first_ms: number | null; seconds: number | null; played?: Played };
 /** The voice agents speak aloud with when they give none: chosen in Live's sound window. */
 export type TalkVoice = { engine: string; voice: string | null; params: SpeechParams | null };
 export type HeardLine = { start: number; end: number; text: string };
@@ -54,11 +55,22 @@ export async function acquireArchive(pid: string, kind: "reader" | "player", opt
     if (renewing) return;
     renewing = update("renew").catch(onFailure).finally(() => { renewing = undefined; });
   }, 5000);
-  return () => {
+  const release = () => {
     window.clearInterval(timer);
     releasing ??= Promise.resolve(renewing).then(() => update("release"));
     return releasing;
   };
+  release.played = async (block: string, attempt: number, from: number, to: number, end: "progress" | "finished" | "interrupted") => {
+    if (releasing) throw new ApiError("invalid_response", "lease released");
+    const result = await postCoded<{ ok: true; played: Played }>(path, { op: "played", lease, block, attempt, from, to, end });
+    const played = result.played;
+    if (result.ok !== true || !played || played.attempt !== attempt || !Number.isSafeInteger(played.frames) || played.frames < 0 ||
+      !["unknown", "partial", "complete", "interrupted"].includes(played.status) || typeof played.prefix !== "string") {
+      throw new ApiError("invalid_response", "played");
+    }
+    return played;
+  };
+  return release;
 }
 
 /** The spoken conversation: the microphone heard live, and what an agent says aloud through the studio. */

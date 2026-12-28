@@ -3,7 +3,7 @@ import { api, type McpStatus } from "../../lib/api";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { receiveTalkFeed } from "../../lib/talkFeed";
 import { setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
-import { talkApi, type HeardLine } from "../../lib/talk";
+import { talkApi, type HeardLine, type Played } from "../../lib/talk";
 import { useAfterDownload } from "../../lib/useAfterDownload";
 import { errorText } from "../../lib/voices";
 import type { TalkState } from "./visual";
@@ -26,6 +26,7 @@ export function useTalk({ fed }: { fed: boolean }) {
   const [saying, setSaying] = useState<string | null>(null);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [evidence, setEvidence] = useState<(Played | undefined)[]>([]);
   const [agent, setAgent] = useState<McpStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [phraseError, setPhraseError] = useState<string | null>(null);
@@ -39,12 +40,28 @@ export function useTalk({ fed }: { fed: boolean }) {
     let seen = -1;
     const texts = new Map<string, string>();
     const starts = new Map<string, AgentStart>();
+    const confirmed = new Map<string, Played>();
     let current: AgentStart | null = null;
     // Reserve an agent's place at start, even if the person speaks again before its text arrives.
     const timeline: (Turn | null)[] = [];
-    const publish = () => setTurns(timeline.filter((turn) => turn !== null));
+    const publish = () => {
+      setTurns(timeline.filter((turn) => turn !== null));
+      setEvidence(timeline.flatMap((turn, index) => {
+        if (!turn) return [];
+        const entry = [...starts].find(([, start]) => start.index === index);
+        return [entry ? confirmed.get(entry[0]) : undefined];
+      }));
+    };
+    const playback = (event: Event) => {
+      const detail = (event as CustomEvent<{ project: string; block: string; attempt: number; played?: Played }>).detail;
+      const key = phraseKey(detail.project, detail.block);
+      if (detail.played && detail.played.attempt === detail.attempt) confirmed.set(key, detail.played);
+      else confirmed.delete(key);
+      publish();
+    };
     const playbackError = (event: Event) => setError(errorText((event as CustomEvent<unknown>).detail));
     window.addEventListener("speech:aloud-error", playbackError);
+    window.addEventListener("speech:played", playback);
 
     const id = window.setInterval(() => {
       talkApi.heard().then((h) => {
@@ -101,7 +118,11 @@ export function useTalk({ fed }: { fed: boolean }) {
       talkApi.session(ev.project).then((s) => {
         if (disposed) return;
         start.loading = false;
-        for (const p of s.phrases) texts.set(phraseKey(ev.project, p.id), p.text);
+        for (const p of s.phrases) {
+          const phrase = phraseKey(ev.project, p.id);
+          texts.set(phrase, p.text);
+          if (p.played && !confirmed.has(phrase)) confirmed.set(phrase, p.played);
+        }
         const text = texts.get(key);
         if (text) show(text);
       }, (e: unknown) => {
@@ -113,6 +134,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     return () => {
       disposed = true;
       window.removeEventListener("speech:aloud-error", playbackError);
+      window.removeEventListener("speech:played", playback);
       unsubscribe();
       window.clearInterval(id);
     };
@@ -251,5 +273,5 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
   }, [speaking, fed]);
 
-  return { state, running, muted, bands, toggleMute, type, heard, partial, saying, turns, lastPerson, lastAgent, agent, error: error ?? phraseError, fetching, voiceLoading, speaking, loudness, toggleMic, relisten, silence };
+  return { state, running, muted, bands, toggleMute, type, heard, partial, saying, turns, evidence, lastPerson, lastAgent, agent, error: error ?? phraseError, fetching, voiceLoading, speaking, loudness, toggleMic, relisten, silence };
 }
