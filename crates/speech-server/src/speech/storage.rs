@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::project::{SpeechProject, KIND};
-use crate::performance::types::{BlockBinding, Performance, TextRevision};
+use crate::performance::types::{Availability, BlockBinding, Performance, PerformanceSample, Storage, TextRevision};
 use crate::platform::fs::write_atomic;
 use crate::platform::workspace::{is_pid, project_file as path};
 use crate::text::pron_dict::Entry;
@@ -22,6 +22,8 @@ const PENDING: &str = "save.pending";
 
 #[cfg(test)]
 mod dictionary_lifecycle_tests;
+#[cfg(test)]
+mod performance_tests;
 
 fn dictionary_file(dir: &Path) -> PathBuf {
     dir.join(DICTIONARY_FILE)
@@ -386,6 +388,9 @@ pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
         let dir = workspace.join(pid);
         crate::app::project_revision_at(&dir)?;
         let result = load_snapshot(workspace, pid, snapshot);
+        if let Ok(project) = &result {
+            retry_cleanup(&dir, project);
+        }
         // Legacy dictionary transactions require eager cleanup, including a first
         // interrupted creation with no previous project. A V1 read is a view only.
         if !snapshot.defer_cleanup && present(&dir.join(PENDING))? {
@@ -459,7 +464,9 @@ pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProjec
     if strict.performance != project.performance || strict.reading_revisions != project.reading_revisions {
         return Err(format!("{}: performance snapshot changed", file.display()));
     }
-    attach_verified_dictionary(&dir, project, &Recovery::default())
+    attach_verified_dictionary(&dir, project, &Recovery::default())?;
+    retry_cleanup(&dir, project);
+    Ok(())
 }
 
 pub(super) fn attach_verified_dictionary(dir: &Path, project: &mut SpeechProject, snapshot: &Recovery) -> Result<(), String> {
@@ -749,46 +756,372 @@ fn retained_languages(stored: &SpeechProject, submitted: &SpeechProject) -> Vec<
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
 pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
     with_snapshot_lock(workspace, pid, false, |snapshot| {
-        // Unlike try_edit, direct saves can arrive with a stale in-memory copy.
-        let document = path(workspace, pid);
-        let exists = match snapshot.get(&document) {
-            Some(previous) => previous.is_some(),
-            None => present(&document)?,
-        };
-        let (recordings, selections, suspended) = if exists {
-            crate::app::project_revision_at(&workspace.join(pid))?;
-            let stored = load_snapshot(workspace, pid, snapshot)?;
-            // Recognition publishes its verdict through a locked edit. A whole
-            // snapshot can neither confirm an import nor undo a later verdict.
-            let imports: HashMap<_, _> = stored.blocks().flat_map(|block| {
-                block.takes.iter().filter(|take| take.source == "own")
-                    .map(move |take| ((block.id.as_str(), take.n), take))
-            }).collect();
-            for block in project.blocks() {
-                for take in &block.takes {
-                    let Some(&old) = imports.get(&(block.id.as_str(), take.n)) else { continue };
-                    if !old.file.eq_ignore_ascii_case(&take.file) { continue; }
-                    let cleared_by_trim = old.cut != take.cut && take.qc.is_none();
-                    if old.pending_recording != take.pending_recording || (old.qc != take.qc && !cleared_by_trim) {
-                        return Err(format!("block {} take {}: recording verdict changed outside verification", block.id, take.n));
-                    }
+        save_snapshot(workspace, pid, project, snapshot, Media::None)
+    })
+}
+
+fn sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn backup_legacy(dir: &Path, snapshot: &Recovery) -> Result<(), String> {
+    let document = dir.join(PROJECT_FILE);
+    let live;
+    let bytes = match snapshot.get(&document) {
+        Some(Some((data, _))) => data,
+        Some(None) => return Err("missing legacy project".into()),
+        None => {
+            live = read_optional(&document)?.ok_or("missing legacy project")?;
+            &live
+        }
+    };
+    let mut original: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    if original.get("dictionary").is_none_or(|entries| entries.as_array().is_some_and(Vec::is_empty)) {
+        if let Some(entries) = read_dictionary(dir, snapshot)? {
+            original["dictionary"] = serde_json::to_value(entries).map_err(|e| e.to_string())?;
+        }
+    }
+    let data = serde_json::to_vec_pretty(&original).map_err(|e| e.to_string())?;
+    let mut target = dir.join("project.before-performance-v1.json");
+    if let Some(prior) = read_optional(&target)? {
+        if prior == data { return Ok(()) }
+        target = dir.join(format!("project.before-performance-v1.{}.json", sha256(&data)));
+        if let Some(prior) = read_optional(&target)? {
+            return if prior == data { Ok(()) } else { Err("migration backup collision".into()) };
+        }
+    }
+    publish_new(&target, &data)
+}
+
+fn publish_new(target: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let failed = |error: std::io::Error| format!("{}: {error}", target.display());
+    let mut staged = tempfile::NamedTempFile::new_in(target.parent().ok_or("missing project directory")?)
+        .map_err(failed)?;
+    staged.write_all(data).map_err(failed)?;
+    staged.as_file().sync_all().map_err(failed)?;
+    staged.persist_noclobber(target).map_err(|e| failed(e.error))?;
+    Ok(())
+}
+
+tokio::task_local! { static SAMPLE_WRITER: PathBuf; }
+
+pub(super) fn with_writer<R>(
+    workspace: &Path, pid: &str, expected_revision: u64,
+    operation: impl FnOnce(&SpeechProject) -> Result<R, String>,
+) -> Result<R, String> {
+    with_snapshot_lock(workspace, pid, false, |snapshot| {
+        crate::app::RequestContext::with_exact_revision(expected_revision, || {
+            let observed = crate::app::project_revision_at(&workspace.join(pid))?;
+            crate::app::RequestContext::with_exact_revision(observed, || {
+                let current = load_snapshot(workspace, pid, snapshot)?;
+                SAMPLE_WRITER.sync_scope(writer_key(workspace, pid)?, || operation(&current))
+            })
+        })
+    })
+}
+
+pub(super) fn save_samples(
+    workspace: &Path, pid: &str, updated: &SpeechProject, writes: &[(&PerformanceSample, &[u8])],
+) -> Result<(), String> {
+    let key = writer_key(workspace, pid)?;
+    if !SAMPLE_WRITER.try_with(|locked| *locked == key).is_ok_and(|same| same) {
+        return Err("sample publication requires the project writer".into());
+    }
+    let dir = workspace.join(pid);
+    let snapshot = if present(&dir.join(PENDING))? { recovery_plan(&dir)? } else { Recovery::default() };
+    save_snapshot(workspace, pid, updated, &snapshot, Media::Add(writes))
+}
+
+fn samples(book: &SpeechProject) -> impl Iterator<Item = &PerformanceSample> {
+    book.performance.iter().flat_map(|doc| doc.samples.iter().flatten())
+}
+
+fn protect_samples(dir: &Path, previous: &[PerformanceSample], updated: &SpeechProject) -> Result<(), String> {
+    let current: HashMap<_, _> = samples(updated).map(|s| (&s.id, s)).collect();
+    for old in previous {
+        let next = current.get(&old.id).copied();
+        if next == Some(old) { continue }
+        if old.availability == Availability::Deleted {
+            return Err("deleted sample cannot be restored".into());
+        }
+        if next.is_some_and(|s| !old.consent && s.consent) {
+            return Err("sample consent cannot be restored".into());
+        }
+        // Only the deletion transaction can discard a recording owned by this writer.
+        if old.storage == Storage::Project && old.availability == Availability::Available {
+            let op = operation_id(dir, old)?;
+            if present(&dir.join(format!("performance-{op}.wav")))? && next.is_none_or(|s| {
+                s.storage != old.storage || s.availability != old.availability || s.rev != old.rev
+                    || s.audio != old.audio || s.asset_id != old.asset_id || s.reading != old.reading
+                    || s.purpose != old.purpose || s.transcript != old.transcript
+            }) {
+                return Err("project recording requires a sample transaction".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_samples(
+    stored: &SpeechProject, updated: &SpeechProject, writes: &[(&PerformanceSample, &[u8])],
+) -> Result<(), String> {
+    let mut previous: HashMap<_, _> = samples(stored).map(|s| (&s.id, s)).collect();
+    let mut incoming = HashMap::new();
+    for &(sample, wav) in writes {
+        if incoming.insert(&sample.id, (sample, wav)).is_some() {
+            return Err("duplicate sample write".into());
+        }
+    }
+    let mut assets = HashSet::new();
+    for sample in samples(updated) {
+        if let Some(asset) = &sample.asset_id {
+            if !assets.insert(asset.to_ascii_lowercase()) {
+                return Err("duplicate sample asset".into());
+            }
+        }
+        if let Some(old) = previous.remove(&sample.id) {
+            if old != sample { return Err("existing sample changed during import".into()) }
+            continue;
+        }
+        sample.check().map_err(|e| format!("sample: {e:?}"))?;
+        if sample.storage == Storage::Parameters && sample.availability == Availability::Detached {
+            continue;
+        }
+        let (declared, wav) = incoming.remove(&sample.id).ok_or("missing sample audio")?;
+        if declared != sample || sample.rev != 1 || sample.storage != Storage::Project
+            || sample.availability != Availability::Available || !sample.consent
+            || sample.transcript.as_ref().is_some_and(|t| !t.confirmed)
+            || sample.segments.iter().any(|s| !s.confirmed)
+        {
+            return Err("invalid sample revision, storage or consent".into());
+        }
+        for token in [sample.id.as_str(), sample.asset_id.as_deref().ok_or("missing asset")?] {
+            if token.is_empty() || token.len() > 128 || token.to_ascii_lowercase().starts_with("session")
+                || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            {
+                return Err("invalid local sample identifier".into());
+            }
+        }
+        if let Some(reading) = &sample.reading {
+            let bound = updated.performance.iter().flat_map(|d| d.bindings.iter().flatten())
+                .any(|b| b.sample.as_ref().is_some_and(|s| s.id == sample.id)
+                    && b.reading.as_ref().is_some_and(|r| r.approved && r.selected == *reading
+                        && stored.blocks().any(|line| line.id == b.block_id && r.original.id == line.id
+                            && r.original.digest == crate::performance::types::digest(&line.text))));
+            if !bound { return Err("sample is not bound to a project reading".into()) }
+        }
+        check_wav(sample, wav)?;
+    }
+    if !incoming.is_empty() || !previous.is_empty() {
+        return Err("sample set does not match publication".into());
+    }
+    Ok(())
+}
+
+fn check_wav(sample: &PerformanceSample, wav: &[u8]) -> Result<(), String> {
+    let mut reader = hound::WavReader::new(std::io::Cursor::new(wav)).map_err(|e| e.to_string())?;
+    let spec = reader.spec();
+    let audio = &sample.audio;
+    if audio.format != "pcm_s16le_mono" || spec.sample_format != hound::SampleFormat::Int
+        || spec.bits_per_sample != 16 || spec.channels != 1 || spec.sample_rate != audio.sample_rate
+        || audio.from >= audio.to || reader.duration() != audio.to - audio.from
+    {
+        return Err("sample format or range mismatch".into());
+    }
+    let mut pcm = Vec::new();
+    for value in reader.samples::<i16>() {
+        pcm.extend_from_slice(&value.map_err(|e| e.to_string())?.to_le_bytes());
+    }
+    if sha256(&pcm) != audio.hash {
+        return Err("decoded sample hash mismatch".into());
+    }
+    Ok(())
+}
+
+
+enum Media<'a> {
+    None,
+    Add(&'a [(&'a PerformanceSample, &'a [u8])]),
+    Delete(&'a PerformanceSample),
+}
+
+fn operation_id(dir: &Path, sample: &PerformanceSample) -> Result<String, String> {
+    let pid = dir.file_name().and_then(|name| name.to_str()).ok_or("missing project id")?;
+    let identity = serde_json::to_vec(&(pid, &sample.id, sample.rev, &sample.audio))
+        .map_err(|e| e.to_string())?;
+    Ok(sha256(&identity))
+}
+
+fn publish_media(
+    dir: &Path, project: &SpeechProject, media: Media<'_>, publish: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let mut created = Vec::new();
+    let mut create = |file: PathBuf, bytes: &[u8]| -> Result<(), String> {
+        publish_new(&file, bytes)?;
+        created.push(file);
+        Ok(())
+    };
+    let result = (|| {
+        match media {
+            Media::None => {}
+            Media::Add(writes) => {
+                for &(sample, wav) in writes {
+                    let op = operation_id(dir, sample)?;
+                    create(dir.join(format!("performance-{op}.wav")), wav)?;
                 }
             }
-            (recordings_before_edit(&stored), stored.selection_inputs(), retained_languages(&stored, project))
-        } else {
-            (HashMap::new(), None, Vec::new())
+            Media::Delete(sample) => {
+                let op = operation_id(dir, sample)?;
+                let receipt = dir.join(format!(".remove-{op}"));
+                match read_optional(&receipt)? {
+                    Some(bytes) if bytes != op.as_bytes() => return Err("invalid cleanup receipt".into()),
+                    Some(_) => {}
+                    None => create(receipt, op.as_bytes())?,
+                }
+            }
+        }
+        publish()
+    })();
+    if let Err(error) = result {
+        let mut failures = vec![error];
+        for file in created {
+            if let Err(cause) = remove_file(&file) { failures.push(cause); }
+        }
+        return Err(failures.join("; "));
+    }
+    retry_cleanup(dir, project);
+    Ok(())
+}
+
+fn retry_cleanup(dir: &Path, project: &SpeechProject) {
+    for sample in samples(project).filter(|s| s.availability == Availability::Deleted) {
+        let cleanup = || -> Result<(), String> {
+            let op = operation_id(dir, sample)?;
+            let receipt = dir.join(format!(".remove-{op}"));
+            let Some(bytes) = read_optional(&receipt)? else { return Ok(()) };
+            if bytes != op.as_bytes() { return Err("invalid cleanup receipt".into()) }
+            let name = format!("performance-{op}.wav");
+            let asset = dir.join(&name);
+            if let Some(wav) = read_optional(&asset)? {
+                if project.blocks().flat_map(|b| &b.takes).any(|t| t.file.eq_ignore_ascii_case(&name)) {
+                    return Err("sample path belongs to a take".into());
+                }
+                check_wav(sample, &wav)?;
+                remove_file(&asset)?;
+            }
+            remove_file(&receipt)
         };
-        project.validate_provisional_transitions(selections.as_ref())?;
-        save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended)
+        if let Err(error) = cleanup() {
+            eprintln!("sample cleanup pending: {error}");
+        }
+    }
+}
+
+pub(super) fn delete_sample(
+    workspace: &Path, pid: &str, id: &str, expected_revision: u64,
+) -> Result<(), String> {
+    with_snapshot_lock(workspace, pid, false, |snapshot| {
+        let dir = workspace.join(pid);
+        crate::app::project_revision_at(&dir)?;
+        let stored = load_snapshot(workspace, pid, snapshot)?;
+        let sample = samples(&stored).find(|s| s.id == id).ok_or("missing sample")?;
+        if sample.availability == Availability::Deleted {
+            retry_cleanup(&dir, &stored);
+            return Ok(());
+        }
+        if sample.storage != Storage::Project || sample.availability != Availability::Available {
+            return Err("not a project recording".into());
+        }
+        let mut updated = stored.clone();
+        let doc = updated.performance.as_mut().ok_or("missing performance")?;
+        let target = doc.samples.iter_mut().flatten().find(|s| s.id == id).ok_or("missing sample")?;
+        target.availability = Availability::Deleted;
+        target.asset_id = None;
+        target.transcript = None;
+        target.consent = false;
+        super::acting::check_transition(&stored, &updated, false, &HashSet::new())?;
+        // Only the storage deletion may retire a recorded assessment after the history check.
+        let doc = updated.performance.as_mut().expect("checked performance");
+        let affected: HashSet<_> = doc.plans.iter().flatten().filter(|plan| {
+            plan.sample.as_ref().is_some_and(|s| s.id == id)
+                || plan.snapshot.transition.style_source.as_deref() == Some(id)
+                || plan.conversion.as_ref().is_some_and(|c| c.sample_id == id)
+        }).map(|p| &p.id).collect();
+        for take in doc.takes.iter_mut().flatten().filter(|t| affected.contains(&t.plan_id)) {
+            take.qc = crate::performance::types::Qc::Unavailable;
+            take.reproducible = false;
+        }
+        crate::app::RequestContext::with_exact_revision(expected_revision, || {
+            save_snapshot(workspace, pid, &updated, snapshot, Media::Delete(sample))
+        })
     })
+}
+
+
+fn save_snapshot(
+    workspace: &Path, pid: &str, project: &SpeechProject, snapshot: &Recovery, media: Media<'_>,
+) -> Result<(), String> {
+    // Unlike try_edit, direct saves can arrive with a stale in-memory copy.
+    let document = path(workspace, pid);
+    let exists = match snapshot.get(&document) {
+        Some(previous) => previous.is_some(),
+        None => present(&document)?,
+    };
+    let (recordings, selections, suspended, legacy) = if exists {
+        crate::app::project_revision_at(&workspace.join(pid))?;
+        let stored = load_snapshot(workspace, pid, snapshot)?;
+        if !matches!(media, Media::Delete(_)) {
+            super::acting::check_transition(&stored, project, false, &HashSet::new())?;
+            if let Some(previous) = stored.performance.as_ref().and_then(|d| d.samples.as_ref()) {
+                protect_samples(&workspace.join(pid), previous, project)?;
+            }
+        }
+        if let Media::Add(writes) = &media {
+            check_samples(&stored, project, writes)?;
+        }
+        // Recognition publishes its verdict through a locked edit. A whole
+        // snapshot can neither confirm an import nor undo a later verdict.
+        let imports: HashMap<_, _> = stored.blocks().flat_map(|block| {
+            block.takes.iter().filter(|take| take.source == "own")
+                .map(move |take| ((block.id.as_str(), take.n), take))
+        }).collect();
+        for block in project.blocks() {
+            for take in &block.takes {
+                let Some(&old) = imports.get(&(block.id.as_str(), take.n)) else { continue };
+                if !old.file.eq_ignore_ascii_case(&take.file) { continue; }
+                let cleared_by_trim = old.cut != take.cut && take.qc.is_none();
+                if old.pending_recording != take.pending_recording || (old.qc != take.qc && !cleared_by_trim) {
+                    return Err(format!("block {} take {}: recording verdict changed outside verification", block.id, take.n));
+                }
+            }
+        }
+        (recordings_before_edit(&stored), stored.selection_inputs(), retained_languages(&stored, project),
+            stored.performance.as_ref().is_none_or(Performance::is_empty))
+    } else {
+        if !matches!(media, Media::None) {
+            return Err("missing sample project".into());
+        }
+        (HashMap::new(), None, Vec::new(), false)
+    };
+    project.validate_provisional_transitions(selections.as_ref())?;
+    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media)
 }
 
 fn save_locked(
     workspace: &Path, pid: &str, project: &SpeechProject,
     previous: &Recordings, snapshot: &Recovery, origin: WriteOrigin,
-    suspended: Vec<BlockBinding>,
+    suspended: Vec<BlockBinding>, legacy: bool, media: Media<'_>,
 ) -> Result<(), String> {
     project.validate_performance_pid(pid)?;
+    for sample in samples(project) {
+        if sample.storage == Storage::Session
+            || (sample.storage == Storage::Parameters && sample.availability == Availability::Available)
+        {
+            return Err("session audio cannot be saved in a project".into());
+        }
+    }
     let mut thin = project.clone();
     thin.suspended_language_blocks.clear();
     check_recordings(&mut thin, previous, origin)?;
@@ -825,36 +1158,41 @@ fn save_locked(
     thin.dictionary = Vec::new();
     let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
+        if legacy && thin.performance.as_ref().is_some_and(|doc| !doc.is_empty()) {
+            backup_legacy(&dir, snapshot)?;
+        }
         // Neither a rejected document nor a revision conflict may publish recovery.
         if snapshot.pending {
             apply_recovery(&dir, snapshot)?;
         }
-        let project_tmp = dir.join("project.json.tmp");
-        let document = dir.join(PROJECT_FILE);
-        let publish_project = || fs::rename(&project_tmp, &document).map_err(|e| format!("{}: {e}", document.display()));
-        write_atomic(&project_tmp, text.as_bytes())?;
-        let Some(pending) = stage_dictionary(&dir, &project.dictionary, text.as_bytes())? else {
-            return publish_project();
-        };
-        pending.record(&dir)?;
-        let dictionary = dictionary_file(&dir);
-        let published = fs::rename(dictionary.with_extension("json.tmp"), &dictionary)
-            .map_err(|e| format!("{}: {e}", dictionary.display()))
-            .and_then(|()| {
-                // A dictionary-only change is already committed by its rename.
-                if pending.old_project == Some(pending.new_project) { Ok(()) } else { publish_project() }
-            });
-        if let Err(error) = published {
-            return match recover(&dir) {
-                Ok(()) => Err(error),
-                Err(cause) => Err(format!("{error}; snapshot recovery failed: {cause}")),
+        publish_media(&dir, &thin, media, || {
+            let project_tmp = dir.join("project.json.tmp");
+            let document = dir.join(PROJECT_FILE);
+            let publish_project = || fs::rename(&project_tmp, &document).map_err(|e| format!("{}: {e}", document.display()));
+            write_atomic(&project_tmp, text.as_bytes())?;
+            let Some(pending) = stage_dictionary(&dir, &project.dictionary, text.as_bytes())? else {
+                return publish_project();
             };
-        }
-        // Returning Err after commit would roll back the reserved revision, not the files.
-        if let Err(error) = finish(&dir) {
-            eprintln!("{}: committed snapshot cleanup failed: {error}", dir.display());
-        }
-        Ok(())
+            pending.record(&dir)?;
+            let dictionary = dictionary_file(&dir);
+            let published = fs::rename(dictionary.with_extension("json.tmp"), &dictionary)
+                .map_err(|e| format!("{}: {e}", dictionary.display()))
+                .and_then(|()| {
+                    // A dictionary-only change is already committed by its rename.
+                    if pending.old_project == Some(pending.new_project) { Ok(()) } else { publish_project() }
+                });
+            if let Err(error) = published {
+                return match recover(&dir) {
+                    Ok(()) => Err(error),
+                    Err(cause) => Err(format!("{error}; snapshot recovery failed: {cause}")),
+                };
+            }
+            // Returning Err after commit would roll back the reserved revision, not the files.
+            if let Err(error) = finish(&dir) {
+                eprintln!("{}: committed snapshot cleanup failed: {error}", dir.display());
+            }
+            Ok(())
+        })
     })
 }
 
@@ -1211,6 +1549,8 @@ pub(crate) fn try_edit<R>(
         let replay = project.queued_performance.clone();
         let inputs = original.map(|_| super::project::BookInputs::capture(&project));
         let mut recordings = recordings_before_edit(&project);
+        let old_samples = project.performance.as_ref().and_then(|doc| doc.samples.clone());
+        let legacy = project.performance.as_ref().is_none_or(Performance::is_empty);
         let approvals: HashMap<_, _> = project.blocks()
             .filter(|b| b.review == "approved")
             .map(|b| (b.id.clone(), b.approved_take))
@@ -1326,7 +1666,10 @@ pub(crate) fn try_edit<R>(
         } else {
             retained_languages(&load_snapshot(workspace, pid, snapshot)?, &project)
         };
-        save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended)?;
+        if let Some(previous) = old_samples {
+            protect_samples(&workspace.join(pid), &previous, &project)?;
+        }
+        save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None)?;
         {
             let mut cache = APPROVAL_UNDO.lock().unwrap_or_else(|e| e.into_inner());
             if corrections.is_empty() {
