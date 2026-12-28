@@ -76,6 +76,7 @@ fn voice_block_in_scope(p: &SpeechPaths, pid: &str, id: &str, count: u32, source
 
 struct RenderSeries {
     block: Block,
+    higgs: Option<HiggsPlan>,
     // The modern key of the takes this series makes, not the compatibility key it may replace.
     key: String,
 }
@@ -140,7 +141,14 @@ fn render_series(
         {
             return Ok(made);
         }
-        let (identity, snapshot) = prepare_attempt(p, &project, b)?;
+        let higgs = expected.and_then(|state| state.higgs.clone()).or_else(|| plan_higgs(p, &project, b));
+        let observed = higgs.as_ref().and_then(|plan| plan.as_ref().ok());
+        let (identity, snapshot) = if let Some(plan) = &higgs {
+            let identity = prepared_identity(p, &project, b, observed)?;
+            (identity, plan.clone().map(|host| Some(JobSnapshot::Host(host))))
+        } else {
+            prepare_attempt(p, &project, b)?
+        };
         // A failed model capture must win over fallback-key readiness for a planned series.
         if let Err(error) = &snapshot {
             if model_conflict(error) {
@@ -214,7 +222,7 @@ fn render_series(
             if (!imported && (!unchanged_series(current, b) || current.takes != b.takes))
                 || (crate::app::project_revision_at(&dir)? != revision && *fresh == project)
                 || speech_selection(p, fresh, &ids)?.render.is_empty()
-                || block_identity(p, fresh, current)?.into_render() != render_key
+                || prepared_identity(p, fresh, current, observed)?.into_render() != render_key
             {
                 if let Err(e) = &result {
                     if e.starts_with(crate::jobs::ENGINE_STUCK) {
@@ -233,11 +241,13 @@ fn render_series(
                     if path.try_exists().map_err(|e| e.to_string())? {
                         return Err(format!("{}: take already exists", path.display()));
                     }
+                    verify_higgs(observed, &project, b)?;
                     output = Some(path.clone());
                     let written = write_flac(&samples, &path).and_then(|()| std::fs::metadata(&path).map(|m| m.len()).map_err(|e| e.to_string()));
                     match written {
                         Ok(bytes) => {
                             crate::jobs::check_cancelled()?;
+                            verify_higgs(observed, &project, b)?;
                             take.n = n;
                             take.file = file;
                             take.bytes = bytes;
@@ -286,12 +296,50 @@ fn render_series(
                 made.push(n);
                 progress(json!({ "type": "progress", "stage": "speech_block_done", "block": id, "ignored": ignored }));
                 let Some(block) = next else { return Ok(made) };
-                series.insert(id.to_string(), RenderSeries { block, key: render_key });
+                series.insert(id.to_string(), RenderSeries { block, key: render_key, higgs });
             }
             Err(e) | Ok(Err(e)) => return Err(e),
         }
     }
     Ok(made)
+}
+
+#[cfg(test)]
+impl SpeechPaths {
+    pub(crate) fn assert_prepared_higgs_conflict(&self, directory: &Path) {
+        use std::fs;
+        let mut project = sp::from_lines("Book", "Hello.", "Narrator");
+        project.settings.engine = "higgs".into();
+        project.settings.auto_stress = false;
+        let pid = sp::new_id();
+        crate::speech::save(&self.workspace, &pid, &project).unwrap();
+        let project = crate::speech::load(&self.workspace, &pid).unwrap();
+        let scope = Scope::default();
+        let ids = wanted(&project, &scope);
+        for name in ["voice.GgUf", "chat_template.jinja"] {
+            let candidates = synthesis_candidates(self, &project, &ids, &scope).unwrap();
+            let higgs = candidates.iter().find_map(|(_, b)| plan_higgs(self, &project, b));
+            let selected = higgs.as_ref().unwrap().as_ref().unwrap();
+            let (_, b) = retain_needed(self, &project, candidates, &scope, Some(selected)).unwrap()[0];
+            verify_higgs(Some(selected), &project, b).unwrap();
+            let key = block_identity(self, &project, b).unwrap().into_render();
+            let mut series = BTreeMap::from([(b.id.clone(), RenderSeries { block: b.clone(), key: key.clone(), higgs })]);
+            let path = directory.join(name);
+            let mut bytes = fs::read(&path).unwrap();
+            let stamp = path.metadata().unwrap().modified().unwrap();
+            for value in [b'b', b'a'] {
+                *bytes.last_mut().unwrap() = value;
+                fs::write(&path, &bytes).unwrap();
+                fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+                assert_eq!(block_key(self, &project, b).unwrap() == key, value == b'a');
+                render_snapshot_tests::RENDER.set(Some(Box::new(|_, _| panic!("stale render"))));
+                let result = render_series(self, &pid, &b.id, 1, "synth", &|_| {}, Some(&scope), &mut series);
+                assert!(render_snapshot_tests::RENDER.take().is_some());
+                assert_eq!(result.unwrap_err(), t!("render-model-changed"), "{name}");
+            }
+        }
+        assert!(!takes_dir(self, &pid).exists());
+    }
 }
 
 #[cfg(test)]
@@ -366,7 +414,7 @@ mod manual_choice_tests {
                     }
                 };
                 if prepopulated {
-                    series.insert(b.id.clone(), RenderSeries { block: b.clone(), key: key.clone() });
+                    series.insert(b.id.clone(), RenderSeries { block: b.clone(), key: key.clone(), higgs: None });
                     invalidate();
                 } else {
                     render_snapshot_tests::RENDER.set(Some(Box::new(|snapshot, n| {
@@ -583,7 +631,7 @@ mod manual_choice_tests {
             let project = crate::speech::load(&p.workspace, &pid).unwrap();
             let b = &project.chapters[0].blocks[0];
             let key = block_key(&p, &project, b).unwrap();
-            let mut expected = RenderSeries { block: b.clone(), key: key.clone() };
+            let mut expected = RenderSeries { block: b.clone(), key: key.clone(), higgs: None };
             let inputs: Vec<_> = b.takes.iter().map(|take| {
                 CheckInput::prepare(take, "unused".into(), false, decode_for_check).unwrap()
             }).collect();

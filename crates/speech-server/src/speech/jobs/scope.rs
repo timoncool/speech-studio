@@ -157,15 +157,21 @@ fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope)
 }
 
 fn planned_blocks<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
-    let mut blocks = synthesis_candidates(p, project, ids, scope)?;
+    let blocks = synthesis_candidates(p, project, ids, scope)?;
+    retain_needed(p, project, blocks, scope, None)
+}
+
+fn retain_needed<'a>(
+    p: &SpeechPaths, project: &'a SpeechProject, mut blocks: Vec<(usize, &'a Block)>,
+    scope: &Scope, higgs: Option<&tts_host::RenderSnapshot>,
+) -> Result<Vec<(usize, &'a Block)>, String> {
     // A preceding take can change the continuation key before this block's turn.
     let follows_previous = |b: &Block| project.settings.continuation
         && project.engine_of(b) != VOXCPM && !crate::engines::is_cloud(project.engine_of(b));
     if !scope.force && blocks.iter().any(|(_, b)| b.active.is_some() && !follows_previous(b)) {
-        let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
-        let keys = selected_keys(p, project, &selected)?;
+        let mut batch = KeyBatch::prepared(p, project, higgs)?;
         blocks.retain(|(_, b)| follows_previous(b)
-            || needs_synthesis(project, b, &keys[&b.id], scope));
+            || needs_synthesis(project, b, &batch.key(b, None), scope));
     }
     Ok(blocks)
 }
@@ -477,7 +483,10 @@ fn synth_scope_with_targets(
     let project = crate::speech::load(&p.workspace, pid)?;
     let qc = project.settings.qc.clone();
     let wanted = wanted(&project, scope);
-    let blocks = planned_blocks(p, &project, &wanted, scope)?;
+    let candidates = synthesis_candidates(p, &project, &wanted, scope)?;
+    let higgs_plan = candidates.iter().find_map(|(_, b)| plan_higgs(p, &project, b));
+    let selected = higgs_plan.as_ref().and_then(|plan| plan.as_ref().ok());
+    let blocks = retain_needed(p, &project, candidates, scope, selected)?;
     let mut skipped = wanted.len() - blocks.len();
     if blocks.is_empty() {
         crate::jobs::check_cancelled()?;
@@ -546,7 +555,8 @@ fn synth_scope_with_targets(
     let initial_keys = if project.settings.continuation && !used.contains(&VOXCPM) && !used.iter().any(|id| crate::engines::is_cloud(id)) {
         BTreeMap::new()
     } else {
-        job_keys(p, &project, &planned.keys().copied().collect(), KeyIdentity::into_render)?
+        let mut batch = KeyBatch::prepared(p, &project, selected)?;
+        blocks.iter().map(|(_, b)| (b.id.clone(), batch.identity(b, None).into_render())).collect()
     };
     let dispatched = if used.contains(&"google") {
         prefetch_series(p, pid, &wanted, scope, qc.takes, progress, Some((&planned, &initial_keys)))?
@@ -571,9 +581,26 @@ fn synth_scope_with_targets(
             skipped += 1;
             continue;
         };
-        let identity = block_identity(p, &current, b)?;
-        if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before)
-            || ((!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
+        if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before) {
+            skipped += 1;
+            continue;
+        }
+        let higgs = if current.engine_of(b) == "higgs" { higgs_plan.clone() } else { None };
+        if let Some(Err(error)) = &higgs {
+            if model_conflict(error) {
+                failed.push(json!({ "block": id, "error": error }));
+                continue;
+            }
+        }
+        let observed = higgs.as_ref().and_then(|plan| plan.as_ref().ok());
+        let identity = match prepared_identity(p, &current, b, observed) {
+            Err(error) if observed.is_some() && model_conflict(&error) => {
+                failed.push(json!({ "block": id, "error": error }));
+                continue;
+            }
+            result => result?,
+        };
+        if ((!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
                 && identity.render.as_str() != initial_keys[id].as_str())
             || !needs_synthesis(&current, b, identity.selected(), scope)
         {
@@ -585,7 +612,7 @@ fn synth_scope_with_targets(
             return Err(t!("render-model-changed"));
         }
         render_modes.insert(id.clone(), keys);
-        series.insert(id.clone(), RenderSeries { block: b.clone(), key: identity.into_render() });
+        series.insert(id.clone(), RenderSeries { block: b.clone(), key: identity.into_render(), higgs });
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let source = if qc.takes > 1 { "multitake" } else { "synth" };
         match render_prepared(p, &render_modes[id], &prepared_modes, || {
@@ -721,7 +748,8 @@ fn retry_failed_series(
                 Ok(_) => {
                     again.discarded.insert(id.clone());
                 }
-                Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED => return Err(e),
+                Err(e) if e.starts_with(crate::jobs::ENGINE_STUCK) || e == crate::jobs::CANCELLED
+                    || (series.get(id).is_some_and(|state| state.higgs.is_some()) && model_conflict(&e)) => return Err(e),
                 Err(e) => tracing::warn!("voicing retry for block {id} failed: {e}"),
             }
         }
@@ -852,7 +880,7 @@ mod scope_seed_qc_tests {
             let mut failed = ids.map(String::from).to_vec();
             let mut calls = Vec::new();
             let mut series = project.blocks().map(|b| (b.id.clone(), RenderSeries {
-                block: b.clone(), key: String::new(),
+                block: b.clone(), key: String::new(), higgs: None,
             })).collect();
             let again = retry_failed_series(&project, &scope, &failed, &mut series, |id, _| {
                 calls.push(id.to_string());
@@ -904,7 +932,7 @@ mod scope_seed_qc_tests {
             n: 2, key: key.clone(), text: block.text.clone(), source: "retry".into(),
             qc: marked(None, &flawed), flawed: flawed.clone(), ..Default::default()
         });
-        let mut series = BTreeMap::from([(id.clone(), RenderSeries { block: block.clone(), key })]);
+        let mut series = BTreeMap::from([(id.clone(), RenderSeries { block: block.clone(), key, higgs: None })]);
         crate::speech::save(&p.workspace, &pid, &project).unwrap();
         let again = QcRetries {
             made: BTreeMap::from([(id.clone(), vec![2])]), ..Default::default()
@@ -936,7 +964,7 @@ mod scope_seed_qc_tests {
             n, file: format!("take-{n}.flac"), text: block.text.clone(), ..Default::default()
         }).into();
         block.active = Some(2);
-        let series = BTreeMap::from([(id.clone(), RenderSeries { block: block.clone(), key: String::new() })]);
+        let series = BTreeMap::from([(id.clone(), RenderSeries { block: block.clone(), key: String::new(), higgs: None })]);
         block.active = Some(1);
         crate::speech::save(&p.workspace, &pid, &project).unwrap();
         assert!(publish_series_failures(&p, &pid, vec![id.clone()], &series).unwrap().is_empty());
@@ -1019,7 +1047,7 @@ mod silent_scope_tests {
         let mut prior = block.clone();
         prior.takes.reverse();
         prior.takes[0].qc = Some(Default::default());
-        let mut series = BTreeMap::from([(id.clone(), RenderSeries { block: prior, key: key.clone() })]);
+        let mut series = BTreeMap::from([(id.clone(), RenderSeries { block: prior, key: key.clone(), higgs: None })]);
         let mut made = BTreeMap::from([(id.clone(), vec![TAKES])]);
         crate::speech::save(&p.workspace, &pid, &project).unwrap();
         let current = &project.chapters[0].blocks[0];

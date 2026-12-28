@@ -56,6 +56,20 @@ fn repair_plan(p: &SpeechPaths, project: &SpeechProject, b: &Block, old: &Take, 
     Ok((plan, projected))
 }
 
+fn repair_synth(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, spoken: Option<&str>,
+    higgs: Option<&tts_host::RenderSnapshot>,
+) -> Result<(Vec<f32>, Value, Take), String> {
+    let Some(selected) = higgs else {
+        return synth_block_spoken(p, pid, project, b, n, spoken);
+    };
+    verify_higgs(higgs, project, b)?;
+    let snapshot = JobSnapshot::Host(selected.clone());
+    let result = synth_local(p, pid, project, b, n, &checked_dictionary(p, project)?, spoken, Some(&snapshot))?;
+    selected.verify(project.engine_of(b), render_preset(project, b), &result.2.engine)?;
+    Ok(result)
+}
+
 /// A failed take of block `id` mended (`take_fix`): the sentences gone wrong voiced again alone and put in their place,
 /// a tail or a gap cut, or the block voiced again whole when nothing can be mended in place. The new take is checked by
 /// recognition and becomes the active one when it does better than the old.
@@ -64,7 +78,10 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let mut source = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
-    if source.text != b.text || source.key != block_key(p, &project, &b)? {
+    // A cut or a QC-only pass needs no model. Defer a capture error until we need speech.
+    let plan_source = plan_higgs(p, &project, &b);
+    let higgs = plan_source.as_ref().and_then(|plan| plan.as_ref().ok());
+    if source.text != b.text || source.key != prepared_identity(p, &project, &b, higgs)?.into_selected() {
         return Err(t!("speech-fragment-stale"));
     }
     let context = RepairContext::capture(p, pid, &project, &b, &source)?;
@@ -77,7 +94,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     source.qc = old.qc.clone();
     if source != old || !same_selection(current, &b) || current.error != b.error
         || context != RepairContext::capture(p, pid, &project, current, &old)?
-        || !fragment_on_same_take(current, &block_key(p, &project, current)?, &b.text, &old)
+        || !fragment_on_same_take(current, prepared_identity(p, &project, current, higgs)?.selected(), &b.text, &old)
     {
         return Err(t!("speech-fragment-edited"));
     }
@@ -88,13 +105,18 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         return Ok(json!({ "mode": "none", "take": old.n, "passed": true }));
     }
     let (plan, projected) = repair_plan(p, &project, b, &old, &qc)?;
+    if plan.whole || plan.edits.is_empty() || plan.edits.iter().any(|e| matches!(e, crate::speech::take_fix::Edit::Revoice { .. })) {
+        if let Some(Err(error)) = &plan_source {
+            return Err(error.clone());
+        }
+    }
     let pauses = stx::written_pause(&old.text);
     let (out, mut take) = if plan.whole || plan.edits.is_empty() {
         if speech_selection(p, &project, &[id.to_string()])?.render.is_empty() {
             return Err(t!("speech-block-silent"));
         }
         let attempt = last_attempt(b, 1)?;
-        let (samples, _, take) = synth_block(p, pid, &project, b, attempt)?;
+        let (samples, _, take) = repair_synth(p, pid, &project, b, attempt, None, higgs)?;
         (samples, take)
     } else {
         let mut pieces = std::collections::BTreeMap::new();
@@ -104,7 +126,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
                 let mut one = b.clone();
                 one.text = plan.sentences[*sentence].clone();
                 one.lang = recorded_language(&project, b, &old);
-                let (samples, _, voiced) = synth_block(p, pid, &project, &one, old.n)?;
+                let (samples, _, voiced) = repair_synth(p, pid, &project, &one, old.n, None, higgs)?;
                 if voiced.spoken_text.as_ref() != Some(&projected[*sentence]) {
                     return Err(t!("speech-fragment-context"));
                 }
@@ -136,7 +158,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     take.comparison = sp::voted_comparison(&project, b).cloned();
     let pending = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let current = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-        let key = block_key(p, fresh, current)?;
+        let key = prepared_identity(p, fresh, current, higgs)?.into_selected();
         if !fragment_on_same_take(current, &key, &b.text, &old) || !same_selection(current, b)
             || current.error != b.error || context != RepairContext::capture(p, pid, fresh, current, &old)? {
             return Err(t!("speech-fragment-edited"));
@@ -145,8 +167,9 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let key = if current.pinned.is_some() || sp::active_approved(current) {
             key
         } else {
-            KeyBatch::new(p, fresh)?.key_with_active(current, None, None).0
+            KeyBatch::prepared(p, fresh, higgs)?.key_with_active(current, None, None).0
         };
+        verify_higgs(higgs, fresh, current)?;
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         let n = last_attempt(block, 1)?;
         let file = format!("{id}-{}.flac", sp::new_id());
@@ -163,7 +186,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         Ok((block.clone(), audio))
     })?;
     let (pending, audio) = pending;
-    let (n, kept, passed) = check_repair(p, pid, b, &old, &pending, &context, &audio, progress)?;
+    let (n, kept, passed) = check_repair(p, pid, b, &old, &pending, &context, &audio, higgs, progress)?;
     let mode = if plan.whole || plan.edits.is_empty() { "whole" } else { "patch" };
     let sentences: Vec<usize> = plan.edits.iter().filter_map(|e| if let crate::speech::take_fix::Edit::Revoice { sentence, .. } = e { Some(sentence + 1) } else { None }).collect();
     let cuts = plan.edits.iter().filter(|e| matches!(e, crate::speech::take_fix::Edit::Cut { .. })).count();
@@ -331,7 +354,7 @@ impl RepairContext {
 /// an agent) is refused whole instead of overwritten.
 pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, source: Option<&FragmentSource>, progress: &dyn Fn(Value)) -> Result<Value, String> {
     revoice_with(p, pid, id, from, to, phrase, source, progress,
-        |project, b, n| synth_block_spoken(p, pid, project, b, n, Some(&b.text)),
+        |project, b, n, higgs| repair_synth(p, pid, project, b, n, Some(&b.text), higgs),
         decode_for_check, write_flac,
         |n| check_takes(p, pid, &BTreeMap::from([(id.into(), vec![n])]), true, progress))
 }
@@ -353,7 +376,7 @@ impl KeyBatch<'_> {
 fn revoice_with(
     p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str,
     source: Option<&FragmentSource>, progress: &dyn Fn(Value),
-    synth: impl FnOnce(&SpeechProject, &Block, u32) -> Result<(Vec<f32>, Value, Take), String>,
+    synth: impl FnOnce(&SpeechProject, &Block, u32, Option<&tts_host::RenderSnapshot>) -> Result<(Vec<f32>, Value, Take), String>,
     decode: impl FnOnce(&Path) -> Result<Vec<f32>, String>,
     write: impl FnOnce(&[f32], &Path) -> Result<(), String>,
     check: impl FnOnce(u32) -> Result<Vec<String>, String>,
@@ -375,7 +398,9 @@ fn revoice_with(
     // the chars the offsets were measured on and the take they are put into: both must still be these at the commit
     let origin_text = b.text.clone();
     let mut source_take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
-    if source_take.text != b.text || source_take.key != block_key(p, &project, &b)? {
+    let selected = plan_higgs(p, &project, &b).transpose()?;
+    let higgs = selected.as_ref();
+    if source_take.text != b.text || source_take.key != prepared_identity(p, &project, &b, higgs)?.into_selected() {
         return Err(t!("speech-fragment-stale"));
     }
     let context = RepairContext::capture(p, pid, &project, &b, &source_take)?;
@@ -391,7 +416,7 @@ fn revoice_with(
     // the re-check may have taken a moment: a text or take changed meanwhile would move the chars the phrase replaces
     if !same_selection(&b, &initial) || b.error != initial.error
         || context != RepairContext::capture(p, pid, &project, &b, &old)?
-        || !fragment_on_same_take(&b, &block_key(p, &project, &b)?, &origin_text, &source_take) {
+        || !fragment_on_same_take(&b, prepared_identity(p, &project, &b, higgs)?.selected(), &origin_text, &source_take) {
         return Err(t!("speech-fragment-edited"));
     }
     let qc = old.qc.as_ref().filter(|c| c.text_checked).ok_or_else(|| t!("speech-fragment-no-words"))?;
@@ -447,7 +472,11 @@ fn revoice_with(
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
     let attempt = last_attempt(&b, 1)?;
-    let (samples, _, mut voiced) = synth(&project, &one, attempt)?;
+    verify_higgs(higgs, &project, &one)?;
+    let (samples, _, mut voiced) = synth(&project, &one, attempt, higgs)?;
+    if let Some(selected) = higgs {
+        selected.verify(engine, render_preset(&project, &one), &voiced.engine)?;
+    }
     voiced.comparison = sp::voted_comparison(&project, &b).cloned();
     let said = voiced.spoken_text.as_deref().filter(|s| s.chars().any(char::is_alphanumeric))
         .ok_or_else(|| t!("speech-fragment-context"))?;
@@ -485,13 +514,14 @@ fn revoice_with(
     let out = fitted.samples;
     let file = format!("{id}-{}.flac", sp::new_id());
     let path = takes_dir(p, pid).join(&file);
+    verify_higgs(higgs, &project, &b)?;
     write(&out, &path)?;
     let audio = take_audio(&path)?;
     let pending = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
         // meanwhile and this fragment is not the block's to overwrite
         let block = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-        let current_key = block_key(p, fresh, block)?;
+        let current_key = prepared_identity(p, fresh, block, higgs)?.into_selected();
         if !fragment_on_same_take(block, &current_key, &origin_text, &old) || !same_selection(block, &b)
             || block.error != b.error || context != RepairContext::capture(p, pid, fresh, block, &old)?
             || take_audio(&path)? != audio {
@@ -501,7 +531,8 @@ fn revoice_with(
         // fails leaves the block with the text and take it had
         let mut probe = block.clone();
         probe.text = new_text.clone();
-        let key = KeyBatch::new(p, fresh)?.fragment_key(&probe, voiced.comparison.as_mut())?;
+        let key = KeyBatch::prepared(p, fresh, higgs)?.fragment_key(&probe, voiced.comparison.as_mut())?;
+        verify_higgs(higgs, fresh, block)?;
         // the trim the block has now: another window may have moved the take's edges while the phrase was voiced. The fit
         // above was measured over the trim the take had then, so a trim changed meanwhile is refused rather than saved
         // unfitted for the part the project now keeps
@@ -536,7 +567,7 @@ fn revoice_with(
             return Err(error);
         }
     };
-    let (n, kept, passed) = check_repair_with(p, pid, &b, &old, &pending, &context, &audio, check)?;
+    let (n, kept, passed) = check_repair_with(p, pid, &b, &old, &pending, &context, &audio, higgs, check)?;
     Ok(json!({
         "mode": "fragment", "take": n, "active": kept, "adopted": kept == Some(n),
         "passed": passed, "from": a, "to": z,
@@ -610,19 +641,20 @@ fn discard_audio(audio: &TakeAudio) -> Result<(), String> {
 
 fn check_repair(
     p: &SpeechPaths, pid: &str, before: &Block, old: &Take, pending: &Block,
-    context: &RepairContext, audio: &TakeAudio, progress: &dyn Fn(Value),
+    context: &RepairContext, audio: &TakeAudio, higgs: Option<&tts_host::RenderSnapshot>, progress: &dyn Fn(Value),
 ) -> Result<(u32, Option<u32>, bool), String> {
-    check_repair_with(p, pid, before, old, pending, context, audio, |n| {
+    check_repair_with(p, pid, before, old, pending, context, audio, higgs, |n| {
         check_takes(p, pid, &BTreeMap::from([(before.id.clone(), vec![n])]), true, progress)
     })
 }
 
 fn check_repair_with(
     p: &SpeechPaths, pid: &str, before: &Block, old: &Take, pending: &Block,
-    context: &RepairContext, audio: &TakeAudio, check: impl FnOnce(u32) -> Result<Vec<String>, String>,
+    context: &RepairContext, audio: &TakeAudio, higgs: Option<&tts_host::RenderSnapshot>, check: impl FnOnce(u32) -> Result<Vec<String>, String>,
 ) -> Result<(u32, Option<u32>, bool), String> {
     let candidate = pending.takes.last().expect("appended repair");
     let verify = |project: &SpeechProject| {
+        verify_higgs(higgs, project, before)?;
         pending_repair(p, project, before, old, pending)?;
         let block = project.blocks().find(|b| b.id == before.id).ok_or_else(|| t!("speech-fragment-edited"))?;
         if RepairContext::capture(p, pid, project, block, old)? != *context || take_audio(&audio.path)? != *audio {
@@ -641,6 +673,7 @@ fn check_repair_with(
                 return Err(t!("speech-fragment-edited"));
             }
             let (active, passed) = finish_repair(p, fresh, before, old, pending, true)?;
+            verify_higgs(higgs, fresh, before)?;
             let passed = if candidate.source == "fragment" { passed } else { failed.is_empty() };
             Ok((candidate.n, active, passed))
         })
@@ -750,6 +783,12 @@ mod repair {
     use super::*;
     use crate::audio::{qc::Check, wavio};
 
+    impl SpeechPaths {
+        pub(crate) fn assert_higgs_repair_conflict() {
+            exercise("replace");
+        }
+    }
+
     fn exercise(change: &str) {
         let root = tempfile::tempdir().unwrap();
         let p = SpeechPaths {
@@ -758,6 +797,9 @@ mod repair {
         };
         let pid = "book";
         let mut project = sp::from_text("Book", "One cat sleeps.", "N");
+        std::fs::create_dir_all(&p.models_root).unwrap();
+        let directory = crate::engines::acpp::tests::higgs_fixture(&p.models_root);
+        project.settings.engine = "higgs".into();
         project.settings.lang = "en".into();
         project.settings.auto_stress = false;
         project.settings.timeline = true;
@@ -794,18 +836,27 @@ mod repair {
         crate::speech::save(&p.workspace, pid, &project).unwrap();
         let load = || crate::speech::load(&p.workspace, pid).unwrap();
         let run = |action: &str| revoice_with(&p, pid, &id, 4, 7, "dog [pause 1s]", None, &|_| {},
-            |_, one, _| {
+            |_, one, _, higgs| {
                 assert_eq!(one.text.trim(), "dog [pause 1s]");
                 assert_eq!(one.start, None);
+                let engine = higgs.unwrap().tag();
+                if action == "replace" {
+                    let template = directory.join("chat_template.jinja");
+                    std::fs::write(&template, "b").unwrap();
+                    std::fs::write(&template, "a").unwrap();
+                }
                 if action == "neighbor" {
                     crate::speech::edit(&p.workspace, pid, |project| project.chapters[0].blocks[1].start = Some(9.5))?;
                 }
                 let mut piece = samples[..SR as usize / 2].to_vec();
                 piece.extend(std::iter::repeat_n(0.0, SR as usize));
-                Ok((piece, Value::Null, Take { spoken_text: Some("DOG".into()), ..Default::default() }))
+                Ok((piece, Value::Null, Take { engine, spoken_text: Some("DOG".into()), ..Default::default() }))
             },
             |path| wavio::read_mono_f32(path).map(|r| r.0),
-            |data, path| wavio::write_mono_f32(path, data, SR),
+            |data, path| {
+                assert_ne!(action, "replace", "a stale fragment reached publication");
+                wavio::write_mono_f32(path, data, SR)
+            },
             |n| {
                 let saved = load();
                 let block = &saved.chapters[0].blocks[0];
@@ -859,6 +910,9 @@ mod repair {
             assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         }
         let result = run(change);
+        if change == "replace" {
+            assert_eq!(result.as_ref().unwrap_err(), &t!("render-model-changed"));
+        }
         let saved = load();
         if change == "delete" {
             assert!(result.is_err());

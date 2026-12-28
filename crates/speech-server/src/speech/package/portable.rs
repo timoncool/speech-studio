@@ -91,6 +91,9 @@ pub(super) fn library_names(p: &SpeechPaths, project: &SpeechProject) -> Result<
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Evidence {
+    // Only local replay can attest a model version. Never take it from the package.
+    #[serde(skip)]
+    higgs: Option<String>,
     #[serde(deserialize_with = "unique_map")]
     stamps: BTreeMap<String, Duration>,
     #[serde(deserialize_with = "match_list")]
@@ -137,7 +140,7 @@ pub(super) struct Match {
     digest: String,
 }
 
-fn modern_keys(p: &SpeechPaths, project: &SpeechProject) -> Result<BTreeMap<String, String>, String> {
+fn modern_keys(p: &SpeechPaths, project: &SpeechProject, higgs: &mut Option<String>) -> Result<BTreeMap<String, String>, String> {
     // Suppress only legacy selection, not active takes: they determine continuation.
     let mut probe = project.clone();
     for b in probe.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
@@ -145,7 +148,7 @@ fn modern_keys(p: &SpeechPaths, project: &SpeechProject) -> Result<BTreeMap<Stri
             t.key.clear();
         }
     }
-    voices::checked_voice_reads(|| jobs::keys_checked(p, &probe))
+    voices::checked_voice_reads(|| jobs::keys_with_higgs(p, &probe, higgs))
 }
 
 pub(super) fn evidence(p: &SpeechPaths, project: &SpeechProject, names: &[String], assets: &[Asset]) -> Result<Evidence, String> {
@@ -164,9 +167,13 @@ fn collect_evidence(p: &SpeechPaths, project: &SpeechProject, names: &[String], 
     if project.blocks().filter_map(|b| project.voice_of(b)).any(|v| v.contains(['/', '\\', ':'])) {
         return Err("invalid reference name".into());
     }
-    let current = modern_keys(p, project)?;
+    let mut higgs = None;
+    let current = modern_keys(p, project, &mut higgs)?;
     let failures = proof.failures.insert(BTreeMap::new());
-    let selected = voices::checked_voice_reads(|| jobs::keys_checked(p, project))?;
+    let selected = voices::checked_voice_reads(|| jobs::keys_with_higgs(p, project, &mut higgs))?;
+    if claims.is_some() {
+        proof.higgs = higgs;
+    }
     let identity = sha(&serde_json::to_vec(assets).map_err(|e| e.to_string())?);
     for b in project.blocks().filter(|b| !b.takes.is_empty() || b.error.is_some()) {
         if claims.is_some_and(|c| !requested_blocks.contains(b.id.as_str())
@@ -385,7 +392,8 @@ fn remap(
     let after = continuation_sources(project, &verified);
     let failures = verified.failures.unwrap_or_default();
     if !verified.matches.is_empty() || !failures.is_empty() {
-        let keys = modern_keys(p, project)?;
+        let mut higgs = verified.higgs;
+        let keys = modern_keys(p, project, &mut higgs)?;
         let matched: BTreeSet<_> = verified.matches.iter().map(|m| (&m.block, m.take)).collect();
         for (i, b) in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).enumerate() {
             if before.get(i) == after.get(i) {
@@ -398,7 +406,7 @@ fn remap(
         }
         if !failures.is_empty() {
             // An unmatched active take can still select a compatible legacy key.
-            let selected = voices::checked_voice_reads(|| jobs::keys_checked(p, project))?;
+            let selected = voices::checked_voice_reads(|| jobs::keys_with_higgs(p, project, &mut higgs))?;
             for (i, b) in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).enumerate() {
                 if failures.contains_key(&b.id) && before.get(i) == after.get(i) {
                     if let Some(error) = &mut b.error {
@@ -409,6 +417,36 @@ fn remap(
         }
     }
     Ok(added)
+}
+
+#[cfg(test)]
+impl SpeechPaths {
+    pub(crate) fn assert_higgs_import(&self, directory: &std::path::Path) {
+        let mut book = sp::from_lines("Book", "Hello.", "Reader");
+        book.settings.engine = "higgs".into();
+        book.settings.auto_stress = false;
+        let id = book.chapters[0].blocks[0].id.clone();
+        let key = jobs::keys_checked(self, &book).unwrap()[&id].clone();
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(sp::Take { n: 1, file: "one.wav".into(), key: key.clone(), ..Default::default() });
+        block.error = Some(sp::BlockError { key: key.clone(), text: "failed".into() });
+        let manifest = Manifest {
+            format: FORMAT.into(), version: 3, app_version: "1".into(), created: 1, name: "Book".into(),
+            engines: vec![], with_audio: true, voices: vec![], assets: vec![],
+            portable: evidence(self, &book, &[], &[]).unwrap(),
+        };
+        let verified = verify(self, &book, &manifest, None).unwrap();
+        assert_eq!(verified.matches.len(), 1);
+        assert!(verified.failures.as_ref().unwrap().contains_key(&id));
+        let before = continuation_sources(&book, &verified);
+        fs::write(directory.join("chat_template.jinja"), "b").unwrap();
+        remap(self, &mut book, verified, vec![], vec![], before).unwrap();
+        assert_ne!(jobs::keys_checked(self, &book).unwrap()[&id], key);
+        let block = &book.chapters[0].blocks[0];
+        assert_eq!(block.takes[0].key, key);
+        assert_eq!(block.error.as_ref().unwrap().key, key);
+    }
 }
 
 #[cfg(test)]
@@ -440,7 +478,7 @@ mod tests {
         let mut book = sp::from_text("Book", "Hello.", "Reader");
         let id = "x".repeat(16_385);
         book.chapters[0].blocks[0].id = id.clone();
-        let key = modern_keys(&p, &book).unwrap()[&id].clone();
+        let key = modern_keys(&p, &book, &mut None).unwrap()[&id].clone();
         let block = &mut book.chapters[0].blocks[0];
         block.error = Some(sp::BlockError { key: key.clone(), text: "failed".into() });
         for n in 1..=128 {

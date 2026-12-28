@@ -20,10 +20,8 @@ pub fn all() -> Vec<Engine> {
     speech_engines::catalog::all().into_iter().map(audio8_voice_requirement).collect()
 }
 
-#[path = "engines/acpp.rs"]
-mod acpp_runtime;
-pub(crate) mod acpp {
-    pub(crate) use super::acpp_runtime::*;
+pub(crate) mod acpp;
+mod prepared_server {
     use acpp_server::asset::Build;
     use std::path::{Path, PathBuf};
 
@@ -47,7 +45,7 @@ pub(crate) mod acpp {
         data: &Path, models: &Path, build: Build, model: &str, held: &std::sync::MutexGuard<'_, ()>,
     ) -> Result<std::sync::Arc<acpp_server::Server>, String> {
         let root = server_root(data, models, build, model)?;
-        super::acpp_runtime::server_under_gate(&root, models, build, model, held)
+        super::acpp::open_under_gate(&root, models, build, model, held)
     }
 }
 pub(crate) mod asr;
@@ -62,8 +60,7 @@ mod qwen_runtime;
 mod supertonic_runtime;
 pub(crate) mod stress;
 pub(crate) mod tcpp_asr;
-#[path = "engines/tts_host.rs"]
-mod voice_host;
+pub(crate) mod tts_host;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Binding {
@@ -134,7 +131,7 @@ impl Binding {
         binding
     }
 
-    pub(crate) fn acquire(&self, open: impl FnOnce() -> Result<voice_host::Tts, String>) -> Result<voice_host::Tts, String> {
+    pub(crate) fn acquire(&self, open: impl FnOnce() -> Result<tts_host::Tts, String>) -> Result<tts_host::Tts, String> {
         // The host has one slot and its key omits file generations. Serialize
         // inspection with acquisition, never with inference or selection writes.
         static ACQUIRE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -143,7 +140,7 @@ impl Binding {
         self.check_server(false)?;
         let prior = RESIDENT.lock().unwrap_or_else(|e| e.into_inner()).upgrade();
         if prior.as_ref().is_some_and(|old| self.requires_eviction(old)) {
-            voice_host::unload_if_idle(std::time::Duration::ZERO);
+            tts_host::unload_if_idle(std::time::Duration::ZERO);
         }
         let engine = with_prepared(&self.data, &self.models, &self.plan, open)?;
         self.check_server(true)?;
@@ -268,8 +265,8 @@ pub(crate) mod qwen_tts {
     }
 }
 
-pub(crate) mod tts_host {
-    pub(crate) use super::voice_host::*;
+mod prepared_host {
+    use super::tts_host::{HostSnapshot, Tts};
     use super::{models, qwen_tts, supertonic_runtime, PREPARED};
     use std::path::Path;
 
@@ -335,17 +332,25 @@ pub(crate) mod tts_host {
     }
 
     #[derive(Clone, Debug)]
-    pub(crate) struct RenderSnapshot(super::voice_host::RenderSnapshot, Option<super::Binding>);
+    pub(crate) struct RenderSnapshot(HostSnapshot, Option<super::Binding>);
 
     impl std::ops::Deref for RenderSnapshot {
-        type Target = super::voice_host::RenderSnapshot;
+        type Target = HostSnapshot;
         fn deref(&self) -> &Self::Target { &self.0 }
     }
 
     impl RenderSnapshot {
         pub(crate) fn capture(root: &Path, id: &str, preset: Option<String>) -> Result<Option<Self>, String> {
+            // Supertonic needs the data root, supplied only at synthesis.
+            if id == supertonic_runtime::ENGINE {
+                return Ok(None);
+            }
+            Self::capture_for_render(root, id, preset)
+        }
+
+        pub(crate) fn capture_for_render(root: &Path, id: &str, preset: Option<String>) -> Result<Option<Self>, String> {
             let binding = preview(root, None, id, preset.is_none())?;
-            let capture = || super::voice_host::RenderSnapshot::capture(root, id, preset);
+            let capture = || HostSnapshot::capture(root, id, preset);
             let snapshot = match &binding {
                 Some(expected) => expected.run(capture)?,
                 None => capture()?,
@@ -365,13 +370,13 @@ pub(crate) mod tts_host {
     pub fn qwen(root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
         let id = if stress { qwen_tts::ENGINE_STRESS } else { qwen_tts::ENGINE };
         let binding = preview(root, None, id, clone)?.ok_or_else(|| t!("render-model-changed"))?;
-        binding.acquire(|| super::voice_host::qwen(root, clone, stress))
+        binding.acquire(|| super::tts_host::load_qwen(root, clone, stress))
     }
 
     pub fn supertonic(data: &std::path::Path, models: &std::path::Path) -> Result<Tts, String> {
         let binding = preview(models, Some(data), supertonic_runtime::ENGINE, false)?
             .ok_or_else(|| t!("render-model-changed"))?;
-        let engine = binding.acquire(|| super::voice_host::supertonic(data, models))?;
+        let engine = binding.acquire(|| super::tts_host::load_supertonic(data, models))?;
         binding.check()?;
         Ok(engine)
     }
@@ -473,8 +478,8 @@ pub(crate) fn ready_binding_fixture(data: &std::path::Path, key: &str, backend: 
 pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
     let mut all = all();
     for e in all.iter_mut() {
-        if e.id == "higgs" && !crate::engines::acpp::higgs_gguf(models_root).is_file() {
-            e.unavailable = Some(t!("render-higgs-model-missing", path = crate::engines::acpp::higgs_gguf(models_root).display().to_string()));
+        if e.id == acpp::HIGGS {
+            e.unavailable = tts_host::higgs_unavailable(models_root);
         } else if e.id == crate::engines::models::DRAMA_TTS {
             e.unavailable = crate::engines::models::drama_unavailable(models_root).or_else(|| (!crate::engines::models::drama_installed(models_root)).then(|| t!("render-drama-missing")));
         } else if e.id == crate::engines::supertonic::ENGINE && !crate::engines::supertonic::installed(models_root) {

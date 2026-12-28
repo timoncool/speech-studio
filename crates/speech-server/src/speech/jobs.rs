@@ -138,7 +138,31 @@ fn load(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> Resul
 
 /// The Higgs quantization the settings pick.
 pub fn higgs_quant(p: &SpeechPaths) -> String {
-    crate::engines::models::resolve_tts(&p.models_root, &crate::engines::models::load_selection(&p.models_root)).1
+    match tts_host::higgs_version(&p.models_root) {
+        Ok(version) => version,
+        Err(_) => "!unavailable".into(),
+    }
+}
+
+#[cfg(test)]
+impl SpeechPaths {
+    pub(crate) fn higgs_listing_key(&self, book: &str) -> String {
+        let mut project = sp::from_lines(book, "Hello.", "Narrator");
+        project.settings.engine = "higgs".into();
+        project.settings.auto_stress = false;
+        keys_cached(self, &project).into_values().next().unwrap()
+    }
+
+    pub(crate) fn higgs_test_keys(&self) -> (String, String, Result<String, String>) {
+        let mut project = sp::from_lines("Book", "Hello.", "Narrator");
+        project.settings.engine = "higgs".into();
+        project.settings.auto_stress = false;
+        let block = project.blocks().next().unwrap();
+        let tag = engine_tag(self, &project, project.engine_of(block));
+        let key = keys_checked(self, &project).unwrap()[&block.id].clone();
+        let (attempt, snapshot) = attempt_key(self, &project, block).unwrap();
+        (tag, key, snapshot.map(|_| attempt))
+    }
 }
 
 pub fn ref_limit(models_root: &Path) -> f64 {

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 pub use speech_engines::acpp::*;
+pub(crate) use super::prepared_server::{server_root, server_under_gate};
 
 /// How long a start may take before the server answers `/health` (it loads no model at start).
 const READY_WITHIN: Duration = Duration::from_secs(60);
@@ -178,10 +179,39 @@ pub fn diar_onnx(models_root: &Path) -> PathBuf {
         .unwrap_or_else(|| models_root.join(dub_asr::DIAR_MODEL_DIR).join(dub_asr::DIAR_MODEL_FILE))
 }
 
-/// The Higgs GGUF of the quantization the settings pick.
+/// Readiness only. Capture and loading use the fallible content snapshot.
 pub fn higgs_gguf(models_root: &Path) -> PathBuf {
-    let (dir, quant) = crate::engines::models::resolve_tts(models_root, &crate::engines::models::load_selection(models_root));
-    dir.join(format!("{quant}.gguf"))
+    use crate::engines::models;
+    let Ok(selection) = models::try_load_selection(models_root) else { return PathBuf::new() };
+    if selection.get("higgs_model").is_none_or(|v| v == "none") {
+        let (dir, quant) = models::resolve_tts(models_root, &selection);
+        return dir.join(format!("{quant}.gguf"));
+    }
+    if let Some(error) = super::tts_host::custom_higgs_status(&selection) {
+        tracing::warn!("{error}");
+        return PathBuf::new();
+    }
+    let Some(dir) = selection.get("higgs_model").and_then(Value::as_str) else { return PathBuf::new() };
+    let Ok(entries) = std::fs::read_dir(dir) else { return PathBuf::new() };
+    let mut weights = None;
+    for entry in entries {
+        let Ok(entry) = entry else { return PathBuf::new() };
+        let path = entry.path();
+        if path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) {
+            if !entry.file_type().is_ok_and(|kind| kind.is_file()) || weights.replace(path).is_some() {
+                return PathBuf::new();
+            }
+        }
+    }
+    weights.unwrap_or_default()
+}
+
+pub(super) fn higgs_id(external_version: Option<&str>) -> String {
+    if let Some(version) = external_version {
+        format!("{HIGGS}-{version}")
+    } else {
+        HIGGS.to_owned()
+    }
 }
 
 /// Whether the speech in `piece` (16 kHz mono, the phrase's last seconds up to its end) sounds like a finished turn, by
@@ -221,16 +251,33 @@ fn smart_turn_under_gate(
     Ok((p > threshold, p))
 }
 
-/// Every model the server can carry now: the catalogue of `speech_engines::acpp`, with Higgs at the quantization the
-/// settings pick and the diarization ONNX its constants name, each left out when its file is not on disk.
+/// Only a Higgs operation resolves external weights. Other clients never have
+/// to read them, even when starting a replacement process.
 fn models(models_root: &Path) -> Vec<ModelEntry> {
-    let higgs = higgs_gguf(models_root);
+    let source = match super::models::try_load_selection(models_root) {
+        Ok(selection) if selection.get("higgs_model").is_none_or(|value| value == "none") => {
+            let (dir, quant) = super::models::resolve_tts(models_root, &selection);
+            Some(dir.join(format!("{quant}.gguf")))
+        }
+        Ok(_) => None,
+        Err(error) => {
+            tracing::warn!("{error}");
+            None
+        }
+    };
+    catalogue(models_root, source.as_deref().map(|path| (path, None)))
+}
+
+fn catalogue(models_root: &Path, higgs: Option<(&Path, Option<&str>)>) -> Vec<ModelEntry> {
     let diar = diar_onnx(models_root);
     let mut models = speech_engines::acpp::server_models(
         models_root,
-        higgs.is_file().then_some(higgs.as_path()),
+        higgs.map(|(path, _)| path).filter(|path| path.is_file()),
         diar.is_file().then_some(diar.as_path()),
     );
+    if let (Some((_, version)), Some(entry)) = (higgs, models.iter_mut().find(|m| m.id == HIGGS)) {
+        entry.id = higgs_id(version);
+    }
     let quant = crate::engines::models::qwen_quant(models_root);
     for stress in [false, true] {
         if let Some(qwen) = speech_engines::qwen::server_model(models_root, &quant, stress) {
@@ -240,13 +287,13 @@ fn models(models_root: &Path) -> Vec<ModelEntry> {
     models
 }
 
-fn config(repo_root: &Path, models_root: &Path, build: Build) -> ServerConfig {
+fn config(repo_root: &Path, models: Vec<ModelEntry>, build: Build) -> ServerConfig {
     ServerConfig {
         exe: exe(repo_root, build),
         backend: build.backend(),
         device: 0,
         threads: std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(8).min(16),
-        models: models(models_root),
+        models,
         data_dir: repo_root.join("logs").join(build.folder()),
         log: false,
     }
@@ -281,10 +328,38 @@ fn with_server_gate<T>(
 
 /// The caller owns the gate of `build.backend()` through the request. Reading the catalogue before taking
 /// that gate could replace a newer server with a configuration that went stale while waiting.
-pub(crate) fn server_under_gate(
+pub(super) fn open_under_gate(
     repo_root: &Path, models_root: &Path, build: Build, model: &str, _held: &MutexGuard<'_, ()>,
 ) -> Result<Arc<Server>, String> {
-    let config = config(repo_root, models_root, build);
+    let config = config(repo_root, models(models_root), build);
+    shared_or_start(config, model, acpp_server::SERVERS.running(build.backend()),
+        Server::config, Server::alive, |config| configured_server(repo_root, config, build, model))
+}
+
+fn shared_or_start<S>(
+    requested: ServerConfig, model: &str, running: Option<Arc<S>>,
+    config: impl FnOnce(&S) -> &ServerConfig, alive: impl FnOnce(&S) -> bool,
+    start: impl FnOnce(ServerConfig) -> Result<Arc<S>, String>,
+) -> Result<Arc<S>, String> {
+    // Passing a catalogue without the now unavailable Higgs to SERVERS.get
+    // would kill a healthy process even though every other entry still matches.
+    let without_higgs = |config: &ServerConfig| {
+        let mut config = config.clone();
+        config.models.retain(|m| m.id != HIGGS && !m.id.starts_with("higgs-custom-"));
+        config
+    };
+    if let Some(server) = running {
+        if model != HIGGS && !model.starts_with("higgs-custom-")
+            && requested.models.iter().any(|m| m.id == model)
+            && without_higgs(&requested) == without_higgs(config(&server)) && alive(&server)
+        {
+            return Ok(server);
+        }
+    }
+    start(requested)
+}
+
+fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model: &str) -> Result<Arc<Server>, String> {
     if !config.exe.is_file() {
         return Err(t!("acpp-no-server", path = config.exe.display().to_string()));
     }
@@ -403,11 +478,12 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: &'static str) {
     defer_unload_owned(server, vec![id]);
 }
 
-fn defer_unload_owned(server: Arc<Server>, ids: Vec<&'static str>) {
+fn defer_unload_owned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'static>) {
     let backend = server.config().backend;
     let pid = server.pid();
     let unload = move || {
         let _one = one_at_a_time(backend_key(backend));
+        let ids: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
         if let Err(e) = server.unload(&ids) {
             tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
         }
@@ -444,11 +520,11 @@ fn out_of_memory(error: &str) -> bool {
 
 /// The build and model belong to the voice, but another user of the backend can replace its process
 /// between phrases. The cached handle is for unloading, not for choosing the next request's server.
-pub(super) struct SpeechServer<S = Server> {
+pub(super) struct SpeechServer<S = Server, M = &'static str> {
     repo_root: PathBuf,
     models_root: PathBuf,
     build: Build,
-    model: &'static str,
+    model: M,
     current: Mutex<Arc<S>>,
 }
 
@@ -475,7 +551,7 @@ impl SpeechServer {
     }
 }
 
-impl<S> SpeechServer<S> {
+impl<S, M> SpeechServer<S, M> {
     pub(super) fn backend(&self) -> Backend {
         self.build.backend()
     }
@@ -484,6 +560,9 @@ impl<S> SpeechServer<S> {
         self.current.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
+}
+
+impl<S> SpeechServer<S> {
     fn refresh_with(
         &self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
         get: impl FnOnce(&Path, &Path, Build, &str, &MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
@@ -497,9 +576,1355 @@ impl<S> SpeechServer<S> {
     }
 }
 
+use super::tts_host::Model;
+
+const HIGGS_SIDECARS: [&str; 5] = [
+    "config.json", "tokenizer.json", "tokenizer_config.json",
+    "higgs_audio_v2_tokenizer_config.json", "chat_template.jinja",
+];
+
+fn higgs_input(name: &str) -> bool {
+    name.to_ascii_lowercase().ends_with(".gguf") || HIGGS_SIDECARS.iter().any(|input| name.eq_ignore_ascii_case(input))
+}
+
+#[cfg(windows)]
+mod changes {
+    use std::cell::UnsafeCell;
+    use std::collections::BTreeMap;
+    use std::ffi::OsString;
+    use std::fs::{File, OpenOptions};
+    use std::io;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use std::sync::mpsc;
+    use windows_sys::Win32::Foundation::{HANDLE, ERROR_IO_INCOMPLETE, ERROR_OPERATION_ABORTED, ERROR_NOT_FOUND};
+
+    #[repr(C)]
+    #[derive(Default, Debug)]
+    struct Overlapped {
+        internal: usize,
+        transferred: usize,
+        offset: [u32; 2],
+        event: usize,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReadDirectoryChangesW(dir: HANDLE, buffer: *mut u32, size: u32, subtree: i32, filter: u32,
+            returned: *mut u32, request: *mut Overlapped, callback: *const ()) -> i32;
+        fn GetOverlappedResult(dir: HANDLE, request: *mut Overlapped, bytes: *mut u32, wait: i32) -> i32;
+        fn CancelIoEx(dir: HANDLE, request: *mut Overlapped) -> i32;
+        fn GetFileInformationByHandleEx(file: HANDLE, class: i32, data: *mut std::ffi::c_void, size: u32) -> i32;
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Stamp {
+        id: [u64; 3],
+        change_time: u64,
+        length: u64,
+    }
+
+    impl Stamp {
+        fn read(file: &File) -> io::Result<Self> {
+            let metadata = file.metadata()?;
+            if !metadata.is_file() || metadata.file_attributes() & 0x400 != 0 {
+                return Err(io::Error::other("invalid Higgs input"));
+            }
+            // FILE_ID_INFO (volume and 128-bit ID), FILE_BASIC_INFO (four
+            // timestamps followed by attributes and alignment padding).
+            let mut id = [0u64; 3];
+            let mut basic = [0u64; 5];
+            for (class, data) in [(18, id.as_mut_slice()), (0, basic.as_mut_slice())] {
+                let size = std::mem::size_of_val(data) as u32;
+                if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), class, data.as_mut_ptr().cast(), size) } == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+            Ok(Self { id, change_time: basic[3], length: metadata.len() })
+        }
+    }
+
+    pub(crate) struct Pins {
+        _directory: File,
+        files: BTreeMap<OsString, File>,
+    }
+
+    impl Pins {
+        pub(super) fn open(dir: &Path) -> io::Result<Self> {
+            let directory = OpenOptions::new().read(true).share_mode(3).custom_flags(0x02000000).open(dir)?;
+            let mut files = BTreeMap::new();
+            for item in std::fs::read_dir(dir)? {
+                let item = item?;
+                let name = item.file_name();
+                if !super::higgs_input(&name.to_string_lossy()) {
+                    continue;
+                }
+                // FILE_SHARE_READ only: exclude existing writers and deny new
+                // write/delete handles, including access through a hard link.
+                let file = OpenOptions::new().read(true).share_mode(1).custom_flags(0x00200000).open(item.path())?;
+                files.insert(name, file);
+            }
+            Ok(Self { _directory: directory, files })
+        }
+
+        fn stamps(&self) -> io::Result<BTreeMap<OsString, Stamp>> {
+            self.files.iter().map(|(name, file)| Ok((name.clone(), Stamp::read(file)?))).collect()
+        }
+
+        pub(super) fn complete(&self, dir: &Path) -> io::Result<bool> {
+            let mut count = 0;
+            for item in std::fs::read_dir(dir)? {
+                let name = item?.file_name();
+                if super::higgs_input(&name.to_string_lossy()) {
+                    if !self.files.contains_key(&name) {
+                        return Ok(false);
+                    }
+                    count += 1;
+                }
+            }
+            Ok(count == self.files.len())
+        }
+    }
+
+    // The kernel owns both allocations from issue until completion. Drop cancels
+    // and joins the outstanding read before either allocation can be freed.
+    #[derive(Debug)]
+    struct Reader {
+        directory: std::fs::File,
+        request: Box<UnsafeCell<Overlapped>>,
+        buffer: Box<UnsafeCell<[u32; 8192]>>,
+        pending: bool,
+    }
+
+    impl Reader {
+        fn issue(&mut self) -> io::Result<()> {
+            *self.request.get_mut() = Overlapped::default();
+            let size = std::mem::size_of_val(self.buffer.get_mut()) as u32;
+            let ok = unsafe {
+                ReadDirectoryChangesW(self.directory.as_raw_handle(), self.buffer.get().cast(), size,
+                    0, 0x5d, std::ptr::null_mut(), self.request.get(), std::ptr::null())
+            };
+            if ok == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            self.pending = true;
+            Ok(())
+        }
+
+        fn no_input_event(&mut self) -> io::Result<bool> {
+            while self.pending {
+                let mut bytes = 0;
+                if unsafe { GetOverlappedResult(self.directory.as_raw_handle(), self.request.get(), &mut bytes, 0) } == 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
+                        return Ok(true);
+                    }
+                    return Err(error);
+                }
+                self.pending = false;
+                // Zero bytes means the notification queue overflowed; the snapshot is no longer provable.
+                let words = self.buffer.get_mut();
+                let mut offset = 0;
+                loop {
+                    if offset + 12 > bytes as usize {
+                        return Ok(false);
+                    }
+                    let index = offset / 4;
+                    let next = words[index] as usize;
+                    let length = words[index + 2] as usize;
+                    if length % 2 != 0 || offset + 12 + length > bytes as usize {
+                        return Ok(false);
+                    }
+                    // FILE_NOTIFY_INFORMATION contains a counted, non-terminated UTF-16 filename.
+                    let name = unsafe { std::slice::from_raw_parts(words.as_ptr().add(index + 3).cast::<u16>(), length / 2) };
+                    if super::higgs_input(&String::from_utf16_lossy(name)) {
+                        return Ok(false);
+                    }
+                    if next == 0 {
+                        break;
+                    }
+                    offset += next;
+                }
+                self.issue()?;
+            }
+            Ok(false)
+        }
+    }
+
+    impl Drop for Reader {
+        fn drop(&mut self) {
+            if !self.pending {
+                return;
+            }
+            let dir = self.directory.as_raw_handle();
+            if unsafe { CancelIoEx(dir, self.request.get()) } == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
+                    tracing::error!("Higgs directory cancellation: {error}");
+                }
+            }
+            let mut bytes = 0;
+            if unsafe { GetOverlappedResult(dir, self.request.get(), &mut bytes, 1) } == 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() != Some(ERROR_OPERATION_ABORTED as i32) {
+                    tracing::error!("Higgs directory notification: {error}");
+                }
+            }
+        }
+    }
+
+    #[derive(Debug)]
+    pub(super) struct Watch {
+        requests: mpsc::Sender<mpsc::Sender<io::Result<bool>>>,
+        inputs: BTreeMap<OsString, Stamp>,
+    }
+
+    impl Watch {
+        pub(super) fn new(dir: &std::path::Path) -> io::Result<Self> {
+            // The idle observer does not reserve write or delete access.
+            let directory = OpenOptions::new().read(true).share_mode(7).custom_flags(0x42000000).open(dir)?;
+            // Windows cancels outstanding I/O on issuing-thread exit.
+            // Phrase workers may exit after either initial issue or rearm.
+            let (requests, checks) = mpsc::channel::<mpsc::Sender<io::Result<bool>>>();
+            let (started, ready) = mpsc::channel();
+            // Dropping the sole sender ends the loop and drains I/O via
+            // Reader::drop. A TLS destructor must not join under the loader lock.
+            std::thread::Builder::new().name("higgs-watch".into()).spawn(move || {
+                let mut reader = Reader {
+                    directory,
+                    request: Box::new(UnsafeCell::new(Overlapped::default())),
+                    buffer: Box::new(UnsafeCell::new([0; 8192])),
+                    pending: false,
+                };
+                if started.send(reader.issue()).is_err() || !reader.pending {
+                    return;
+                }
+                for reply in checks {
+                    let result = reader.no_input_event();
+                    let valid = matches!(result, Ok(true));
+                    if reply.send(result).is_err() || !valid {
+                        break;
+                    }
+                }
+            })?;
+            ready.recv().map_err(|_| io::Error::other("Higgs observer failed to start"))??;
+            Ok(Self { requests, inputs: Pins::open(dir)?.stamps()? })
+        }
+
+        pub(super) fn pin(&self, dir: &Path) -> io::Result<Pins> {
+            let pins = Pins::open(dir)?;
+            if pins.stamps()? != self.inputs || !self.valid(&pins, dir)? {
+                return Err(io::Error::other("changed Higgs inputs"));
+            }
+            Ok(pins)
+        }
+
+        pub(super) fn valid(&self, pins: &Pins, dir: &Path) -> io::Result<bool> {
+            if !pins.complete(dir)? {
+                return Ok(false);
+            }
+            let (reply, result) = mpsc::channel();
+            if self.requests.send(reply).is_err() {
+                return Ok(false);
+            }
+            result.recv().map_err(|_| io::Error::other("Higgs observer stopped"))?
+        }
+
+        pub(super) fn unchanged(&self, dir: &Path) -> io::Result<bool> {
+            let pins = Pins::open(dir)?;
+            Ok(pins.stamps()? == self.inputs && self.valid(&pins, dir)?)
+        }
+    }
+}
+
+#[cfg(unix)]
+mod changes {
+    use std::fs::File;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+    use std::path::{Path, PathBuf};
+
+    type Inputs = std::collections::BTreeMap<PathBuf, (u64, u64, i64, i64, bool)>;
+
+    pub(super) type Digests = super::InputDigests;
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static COMPARISON_BYTES: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    }
+
+    fn open_directory(path: &Path) -> io::Result<File> {
+        use std::os::unix::fs::OpenOptionsExt;
+        File::options().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NONBLOCK | libc::O_NOFOLLOW).open(path)
+    }
+
+    #[derive(Debug)]
+    pub(super) struct Watch {
+        directory: File,
+        user: fn(&Path) -> u32,
+        pub(super) digests: Digests,
+        events: std::sync::Mutex<Option<OwnedFd>>,
+        // Unlike inotify, kqueue removes the registration on close.
+        _ancestors: Vec<File>,
+        #[cfg(target_os = "macos")]
+        children: children::Stream,
+        inputs: Inputs,
+    }
+
+    // EVFILT_VNODE reports only that a directory changed. File-level
+    // FSEvents distinguishes a transient sidecar from Finder bookkeeping.
+    #[cfg(target_os = "macos")]
+    mod children {
+        use std::ffi::{c_char, c_void, CStr, CString};
+        use std::os::unix::ffi::OsStrExt;
+        use std::ptr::{null, null_mut};
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        use super::{io, Path};
+
+        type Handle = *mut c_void;
+        type Callback = unsafe extern "C" fn(Handle, Handle, usize, *const *const c_char, *const u32, *const u64);
+        #[repr(C)]
+        struct Context {
+            version: isize,
+            info: Handle,
+            retain: unsafe extern "C" fn(Handle) -> Handle,
+            release: unsafe extern "C" fn(Handle),
+            description: *const c_void,
+        }
+
+        #[link(name = "CoreFoundation", kind = "framework")]
+        unsafe extern "C" {
+            fn CFStringCreateWithFileSystemRepresentation(allocator: Handle, path: *const c_char) -> Handle;
+            fn CFArrayCreate(allocator: Handle, values: *const Handle, count: isize, callbacks: *const c_void) -> Handle;
+            fn CFRelease(object: Handle);
+            static kCFTypeArrayCallBacks: u8;
+        }
+        #[link(name = "CoreServices", kind = "framework")]
+        unsafe extern "C" {
+            fn FSEventStreamCreate(allocator: Handle, callback: Callback, context: *mut Context,
+                paths: Handle, since: u64, latency: f64, flags: u32) -> Handle;
+            fn FSEventStreamSetDispatchQueue(stream: Handle, queue: Handle);
+            fn FSEventStreamStart(stream: Handle) -> u8;
+            fn FSEventStreamFlushSync(stream: Handle);
+            fn FSEventStreamStop(stream: Handle);
+            fn FSEventStreamInvalidate(stream: Handle);
+            fn FSEventStreamRelease(stream: Handle);
+            fn dispatch_queue_create(label: *const c_char, attr: Handle) -> Handle;
+            fn dispatch_release(queue: Handle);
+        }
+
+        unsafe extern "C" fn retain(info: Handle) -> Handle {
+            unsafe { Arc::increment_strong_count(info.cast::<AtomicBool>()) };
+            info
+        }
+
+        unsafe extern "C" fn release(info: Handle) {
+            unsafe { Arc::decrement_strong_count(info.cast::<AtomicBool>()) };
+        }
+
+        unsafe extern "C" fn receive(_: Handle, info: Handle, count: usize, paths: *const *const c_char,
+                                    flags: *const u32, _: *const u64) {
+            let invalid = unsafe { &*info.cast::<AtomicBool>() };
+            // MustScanSubDirs, user/kernel drops, wrapped IDs, root changes
+            // and volume events cannot establish continuity.
+            const LOST: u32 = 0x0f | 0x20 | 0x40 | 0x80;
+            for index in 0..count {
+                let flag = unsafe { *flags.add(index) };
+                let path = unsafe { CStr::from_ptr(*paths.add(index)) };
+                let name = Path::new(std::ffi::OsStr::from_bytes(path.to_bytes())).file_name();
+                if flag & LOST != 0 || name.is_some_and(|s| super::super::higgs_input(&s.to_string_lossy())) {
+                    invalid.store(true, Ordering::Release);
+                    break;
+                }
+            }
+        }
+
+        #[derive(Debug)]
+        pub(super) struct Stream {
+            handle: Handle,
+            queue: Handle,
+            invalid: Arc<AtomicBool>,
+        }
+
+        // Flush calls are serialized by Watch::events. The dispatch callback
+        // owns a separate retained reference and touches only the atomic.
+        unsafe impl Send for Stream {}
+        unsafe impl Sync for Stream {}
+
+        impl Stream {
+            pub(super) fn new(dir: &Path) -> io::Result<Self> {
+                let path = CString::new(dir.as_os_str().as_bytes())?;
+                let invalid = Arc::new(AtomicBool::new(false));
+                let mut context = Context {
+                    version: 0, info: Arc::as_ptr(&invalid).cast_mut().cast(),
+                    retain, release, description: null(),
+                };
+                let failure = || io::Error::other("cannot monitor Higgs file events");
+                unsafe {
+                    let string = CFStringCreateWithFileSystemRepresentation(null_mut(), path.as_ptr());
+                    if string.is_null() { return Err(failure()); }
+                    let paths = CFArrayCreate(null_mut(), &string, 1, (&raw const kCFTypeArrayCallBacks).cast());
+                    CFRelease(string);
+                    if paths.is_null() { return Err(failure()); }
+                    // SinceNow, NoDefer | WatchRoot | FileEvents; C paths.
+                    let handle = FSEventStreamCreate(null_mut(), receive, &mut context, paths, u64::MAX, 0.0, 0x16);
+                    CFRelease(paths);
+                    if handle.is_null() { return Err(failure()); }
+                    let queue = dispatch_queue_create(c"speech.higgs.inputs".as_ptr(), null_mut());
+                    if queue.is_null() {
+                        FSEventStreamRelease(handle);
+                        return Err(failure());
+                    }
+                    FSEventStreamSetDispatchQueue(handle, queue);
+                    if FSEventStreamStart(handle) == 0 {
+                        FSEventStreamInvalidate(handle);
+                        FSEventStreamRelease(handle);
+                        dispatch_release(queue);
+                        return Err(failure());
+                    }
+                    Ok(Self { handle, queue, invalid })
+                }
+            }
+
+            pub(super) fn changed(&self) -> bool {
+                unsafe { FSEventStreamFlushSync(self.handle) };
+                self.invalid()
+            }
+
+            pub(super) fn invalid(&self) -> bool {
+                self.invalid.load(Ordering::Acquire)
+            }
+        }
+
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                unsafe {
+                    FSEventStreamStop(self.handle);
+                    FSEventStreamInvalidate(self.handle);
+                    FSEventStreamRelease(self.handle);
+                    dispatch_release(self.queue);
+                }
+            }
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn observe(directory: &File, dir: &Path) -> io::Result<(OwnedFd, Vec<File>)> {
+        use std::os::unix::ffi::OsStrExt;
+        let fd = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let events = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut search_only = Vec::new();
+        // Moving a parent does not generate IN_MOVE_SELF on its descendants.
+        // Do not subscribe to sibling activity in these shared directories.
+        for parent in dir.ancestors().skip(1).take_while(|p| p.parent().is_some()) {
+            let path = std::ffi::CString::new(parent.as_os_str().as_bytes())?;
+            let mask = libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ONLYDIR | libc::IN_DONT_FOLLOW;
+            if unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) } < 0 {
+                let error = io::Error::last_os_error();
+                #[cfg(target_os = "linux")]
+                if error.raw_os_error() == Some(libc::EACCES) {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    // Search permission suffices for O_PATH. Without move
+                    // events the loader must never follow this path directly.
+                    search_only.push(File::options().read(true)
+                        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_NOFOLLOW)
+                        .open(parent)?);
+                    continue;
+                }
+                return Err(error);
+            }
+        }
+        let path = std::ffi::CString::new(format!("/proc/self/fd/{}", directory.as_raw_fd())).unwrap();
+        let mask = libc::IN_MOVE_SELF | libc::IN_DELETE_SELF | libc::IN_ONLYDIR
+            | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO
+            | libc::IN_MODIFY | libc::IN_ATTRIB | libc::IN_CLOSE_WRITE;
+        if unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // A writer can open a hard link outside the selected directory.
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            if super::higgs_input(&entry.file_name().to_string_lossy()) {
+                let name = std::ffi::CString::new(entry.path().as_os_str().as_bytes())?;
+                let mask = libc::IN_CLOSE_WRITE | libc::IN_MODIFY | libc::IN_ATTRIB | libc::IN_DONT_FOLLOW;
+                if unsafe { libc::inotify_add_watch(fd, name.as_ptr(), mask) } < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            }
+        }
+        Ok((events, search_only))
+    }
+
+    // inotify cannot see stores to already-dirty shared pages. A read lease
+    // cannot be granted while a writable description (including a mapping)
+    // exists. Probe after arming IN_CLOSE_WRITE: a writer between probes
+    // must either still be present or have queued its final close.
+    #[cfg(target_os = "linux")]
+    fn probe_input(path: &Path, user: u32) -> io::Result<(std::fs::Metadata, bool)> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other("invalid Higgs input"));
+        }
+        // Tests can simulate an unprivileged foreign reader without chown.
+        #[cfg(test)]
+        if user != unsafe { libc::geteuid() } {
+            return Ok((metadata, false));
+        }
+        let fd = file.as_raw_fd();
+        // fs-verity cannot be removed or rewritten on the same
+        // inode. The observer still checks replacement and removal.
+        #[cfg(target_env = "gnu")]
+        {
+            let mut info = std::mem::MaybeUninit::<libc::statx>::zeroed();
+            let result = unsafe {
+                libc::statx(fd, c"".as_ptr(), libc::AT_EMPTY_PATH,
+                    libc::STATX_BASIC_STATS, info.as_mut_ptr())
+            };
+            if result == 0 {
+                let info = unsafe { info.assume_init() };
+                const STATX_ATTR_VERITY: u64 = 0x0010_0000;
+                if info.stx_attributes_mask & info.stx_attributes & STATX_ATTR_VERITY != 0 {
+                    return Ok((metadata, true));
+                }
+            }
+        }
+        // F_SETSIG: never deliver the default terminating SIGIO if another
+        // process requests a conflicting open during this short probe.
+        const SETSIG: libc::c_int = 10;
+        const SETLEASE: libc::c_int = 1024;
+        if unsafe { libc::fcntl(fd, SETSIG, libc::SIGURG) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if unsafe { libc::fcntl(fd, SETLEASE, libc::F_RDLCK as libc::c_int) } < 0 {
+            let error = io::Error::last_os_error();
+            // A foreign file may still support leases (CAP_LEASE). Do not
+            // confuse an incompatible writer with lack of permission.
+            if metadata.uid() != user && matches!(error.raw_os_error(), Some(libc::EPERM | libc::EACCES)) {
+                return Ok((metadata, false));
+            }
+            return Err(error);
+        }
+        Ok((file.metadata()?, true))
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn input_metadata(path: &Path, user: u32) -> io::Result<std::fs::Metadata> {
+        probe_input(path, user).map(|(metadata, _)| metadata)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn input_event(queue: &OwnedFd) -> io::Result<bool> {
+        let mut buffer = [0u8; 4096];
+        let header = std::mem::size_of::<libc::inotify_event>();
+        loop {
+            let count = unsafe { libc::read(queue.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len()) };
+            if count < 0 {
+                let error = io::Error::last_os_error();
+                match error.kind() {
+                    io::ErrorKind::WouldBlock => return Ok(false),
+                    io::ErrorKind::Interrupted => continue,
+                    _ => return Err(error),
+                }
+            }
+            if count == 0 {
+                return Ok(true);
+            }
+            let mut bytes = &buffer[..count as usize];
+            while !bytes.is_empty() {
+                if bytes.len() < header {
+                    return Ok(true);
+                }
+                // The kernel pads each counted name with NUL bytes. Events
+                // without names include directory moves and queue overflow.
+                let event = unsafe { bytes.as_ptr().cast::<libc::inotify_event>().read_unaligned() };
+                let len = event.len as usize;
+                bytes = &bytes[header..];
+                if len == 0 || len > bytes.len() {
+                    return Ok(true);
+                }
+                let (name, rest) = bytes.split_at(len);
+                let end = name.iter().position(|&byte| byte == 0).unwrap_or(len);
+                if super::higgs_input(&String::from_utf8_lossy(&name[..end])) {
+                    return Ok(true);
+                }
+                bytes = rest;
+            }
+        }
+    }
+
+    #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+    fn observe(directory: &File, dir: &Path) -> io::Result<(OwnedFd, Vec<File>)> {
+        let fd = unsafe { libc::kqueue() };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let events = unsafe { OwnedFd::from_raw_fd(fd) };
+        let mut change: libc::kevent = unsafe { std::mem::zeroed() };
+        change.filter = libc::EVFILT_VNODE;
+        change.flags = libc::EV_ADD | libc::EV_ENABLE | libc::EV_CLEAR;
+        change.fflags = libc::NOTE_RENAME | libc::NOTE_DELETE | libc::NOTE_REVOKE;
+        let mut ancestors = Vec::new();
+        for parent in dir.ancestors().skip(1).take_while(|p| p.parent().is_some()) {
+            let handle = open_directory(parent)?;
+            change.ident = handle.as_raw_fd() as _;
+            if unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            ancestors.push(handle);
+        }
+        change.ident = directory.as_raw_fd() as _;
+        change.fflags = change.fflags | libc::NOTE_WRITE;
+        if unsafe { libc::kevent(fd, &change, 1, std::ptr::null_mut(), 0, std::ptr::null()) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((events, ancestors))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "freebsd",
+        target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+    fn observe(_: &File, _: &Path) -> io::Result<(OwnedFd, Vec<File>)> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "cannot observe Higgs directory moves"))
+    }
+
+    impl Watch {
+        pub(super) fn new(dir: &Path) -> std::io::Result<Self> {
+            Self::for_user(dir, |_| unsafe { libc::geteuid() })
+        }
+
+        pub(super) fn for_user(dir: &Path, user: fn(&Path) -> u32) -> std::io::Result<Self> {
+            let directory = open_directory(dir)?;
+            let (events, ancestors) = observe(&directory, dir)?;
+            Ok(Self {
+                directory, events: std::sync::Mutex::new(Some(events)),
+                user,
+                digests: Default::default(),
+                _ancestors: ancestors,
+                #[cfg(target_os = "macos")]
+                children: children::Stream::new(dir)?,
+                inputs: Self::inputs(dir, user)?,
+            })
+        }
+
+        pub(super) fn needs_snapshot(&self) -> bool {
+            !self._ancestors.is_empty() || self.shared_inputs()
+        }
+
+        pub(super) fn shared_inputs(&self) -> bool {
+            self.inputs.values().any(|stamp| !stamp.4)
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(super) fn protected_weights(&self) -> bool {
+            self.inputs.iter().any(|(path, stamp)| stamp.4
+                && path.extension().and_then(|ext| ext.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("gguf")))
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(super) fn pinned_path(&self) -> PathBuf {
+            PathBuf::from(format!("/proc/self/fd/{}", self.directory.as_raw_fd()))
+        }
+
+        // Only mutable, unleaseable inputs require a content comparison.
+        // The private copy's digests were recorded during the original copy.
+        pub(super) fn matches_shared(&self, digests: &Digests) -> io::Result<bool> {
+            use std::io::Read;
+            use std::os::unix::fs::OpenOptionsExt;
+            let open = |path: &Path| {
+                File::options().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path)
+            };
+            let mut source = vec![0; 256 * 1024];
+            for (path, stamp) in &self.inputs {
+                if stamp.4 {
+                    continue;
+                }
+                let Some(&(length, expected)) = path.file_name().and_then(|n| n.to_str())
+                    .and_then(|name| digests.get(name)) else { return Ok(false) };
+                let mut original = open(path)?;
+                let metadata = original.metadata()?;
+                if !metadata.is_file() || metadata.len() != length {
+                    return Ok(false);
+                }
+                let mut hash = blake3::Hasher::new();
+                let mut remaining = length;
+                while remaining != 0 {
+                    let n = remaining.min(source.len() as u64) as usize;
+                    original.read_exact(&mut source[..n])?;
+                    #[cfg(test)]
+                    COMPARISON_BYTES.set(COMPARISON_BYTES.get() + n as u64);
+                    hash.update(&source[..n]);
+                    remaining -= n as u64;
+                }
+                if hash.finalize() != expected {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+
+        #[cfg(target_os = "linux")]
+        pub(super) fn loader_directory(&self, dir: &Path) -> PathBuf {
+            if self._ancestors.is_empty() {
+                return dir.to_owned();
+            }
+            // The server is a separate process; /proc/self would address
+            // its descriptors instead of the resident's pinned directory.
+            PathBuf::from(format!("/proc/{}/fd/{}", std::process::id(), self.directory.as_raw_fd()))
+        }
+
+        fn inputs(dir: &Path, _user: fn(&Path) -> u32) -> io::Result<Inputs> {
+            let mut stamps = std::collections::BTreeMap::new();
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
+                if !super::higgs_input(&entry.file_name().to_string_lossy()) {
+                    continue;
+                }
+                #[cfg(target_os = "linux")]
+                let (meta, protected) = probe_input(&entry.path(), _user(&entry.path()))?;
+                #[cfg(not(target_os = "linux"))]
+                let (meta, protected) = (entry.metadata()?, false);
+                stamps.insert(entry.path(), (meta.dev(), meta.ino(), meta.ctime(), meta.ctime_nsec(), protected));
+            }
+            Ok(stamps)
+        }
+
+        pub(super) fn unchanged(&self, dir: &Path) -> std::io::Result<bool> {
+            let original = self.directory.metadata()?;
+            let current = std::fs::metadata(dir)?;
+            if (original.dev(), original.ino()) != (current.dev(), current.ino()) || self.inputs != Self::inputs(dir, self.user)? {
+                return Ok(false);
+            }
+            // A move or an observation failure permanently invalidates this
+            // observer, even if the original directory has already returned.
+            let mut events = self.events.lock().map_err(|_| io::Error::other("Higgs observer poisoned"))?;
+            let Some(queue) = events.take() else { return Ok(false) };
+            #[cfg(target_os = "macos")]
+            if self.children.invalid() {
+                return Ok(false);
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            let changed = input_event(&queue)?;
+            #[cfg(any(target_vendor = "apple", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
+            let changed = loop {
+                let timeout = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+                let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+                let count = unsafe { libc::kevent(queue.as_raw_fd(), std::ptr::null(), 0, event.as_mut_ptr(), 1, &timeout) };
+                if count < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if count == 0 {
+                    break false;
+                } else {
+                    let event = unsafe { event.assume_init() };
+                    if event.flags & libc::EV_ERROR != 0 || event.fflags & !libc::NOTE_WRITE != 0 {
+                        break true;
+                    }
+                    #[cfg(target_os = "macos")]
+                    if self.children.changed() {
+                        break true;
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    if super::HIGGS_SIDECARS.iter().any(|name| !self.inputs.contains_key(&dir.join(name))) {
+                        break true;
+                    }
+                }
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple", target_os = "freebsd",
+                target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly")))]
+            let changed = true;
+            if !changed {
+                *events = Some(queue);
+            }
+            Ok(!changed)
+        }
+    }
+}
+
+type InputDigests = std::collections::BTreeMap<String, (u64, blake3::Hash)>;
+
+// Keep the framing of custom_higgs::higgs_source for both the observed
+// source and the private loader copy. Never reopen the selection alias.
+fn digest_inputs(
+    dir: &Path, name: &str, copy: Option<&Path>, per_file: bool,
+) -> std::io::Result<(blake3::Hash, InputDigests)> {
+    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::os::unix::fs::OpenOptionsExt;
+    #[cfg(windows)]
+    use std::os::windows::fs::OpenOptionsExt;
+    let mut digests = std::collections::BTreeMap::new();
+    let mut hash = blake3::Hasher::new();
+    let mut buffer = vec![0; 256 * 1024];
+    let mut sidecars = HIGGS_SIDECARS;
+    sidecars.sort_unstable();
+    for file in std::iter::once(name).chain(sidecars) {
+        let mut options = std::fs::File::options();
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        #[cfg(windows)]
+        options.share_mode(1).custom_flags(0x00200000);
+        let mut src = match options.read(true).open(dir.join(file)) {
+            Ok(src) => src,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && file != name => continue,
+            Err(e) => return Err(e),
+        };
+        let meta = src.metadata()?;
+        if !meta.is_file() {
+            return Err(std::io::Error::other("invalid Higgs input"));
+        }
+        let mut dst = copy.map(|dest| {
+            let mut options = std::fs::File::options();
+            #[cfg(unix)]
+            options.mode(0o400);
+            options.write(true).create_new(true).open(dest.join(file))
+        }).transpose()?;
+        hash.update(&(file.len() as u64).to_le_bytes());
+        hash.update(file.as_bytes());
+        hash.update(&meta.len().to_le_bytes());
+        let mut left = meta.len();
+        let mut input = blake3::Hasher::new();
+        while left > 0 {
+            let size = left.min(buffer.len() as u64) as usize;
+            src.read_exact(&mut buffer[..size])?;
+            if let Some(dst) = &mut dst {
+                dst.write_all(&buffer[..size])?;
+            }
+            hash.update(&buffer[..size]);
+            if per_file { input.update(&buffer[..size]); }
+            left -= size as u64;
+        }
+        if per_file { digests.insert(file.to_owned(), (meta.len(), input.finalize())); }
+    }
+    Ok((hash.finalize(), digests))
+}
+
+#[derive(Debug)]
+pub(super) struct HiggsWatch {
+    dir: PathBuf,
+    watch: changes::Watch,
+    #[cfg(unix)]
+    verified: std::sync::OnceLock<(String, changes::Digests)>,
+}
+
+impl HiggsWatch {
+    pub(super) fn physical_dir(&self) -> &Path {
+        &self.dir
+    }
+
+    pub(super) fn read_source(&self, selected: &Path) -> Result<(PathBuf, String), String> {
+        let changed = || t!("render-model-changed");
+        let missing = || t!("render-higgs-model-custom-missing", path = selected.display().to_string());
+        #[cfg(target_os = "linux")]
+        let physical = self.watch.pinned_path();
+        #[cfg(not(target_os = "linux"))]
+        let physical = self.dir.clone();
+        let value = physical.to_str().ok_or_else(missing)?;
+        #[cfg(windows)]
+        let value = value.strip_prefix(r"\\?\").unwrap_or(value);
+        if Path::new(value).canonicalize().map_err(|_| changed())? != self.dir {
+            return Err(changed());
+        }
+        let settings = serde_json::json!({ "higgs_model": value });
+        if crate::engines::models::custom_higgs::status(&settings).is_some() {
+            return Err(missing());
+        }
+        let mut name = None;
+        for entry in std::fs::read_dir(&physical).map_err(|_| missing())? {
+            let path = entry.map_err(|_| missing())?.path();
+            if path.extension().and_then(|ext| ext.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("gguf")) {
+                let file = path.file_name().and_then(|file| file.to_str()).ok_or_else(missing)?;
+                if name.replace(file.to_owned()).is_some() {
+                    return Err(changed());
+                }
+            }
+        }
+        let name = name.ok_or_else(missing)?;
+        let (digest, _inputs) = digest_inputs(&physical, &name, None, !self.can_reuse_digest())
+            .map_err(|_| missing())?;
+        let version = format!("custom-{digest}");
+        if !self.matches_input_directory(selected)? {
+            return Err(changed());
+        }
+        #[cfg(unix)]
+        if self.watch.shared_inputs() {
+            let evidence = self.verified.get_or_init(|| (version.clone(), _inputs));
+            if evidence.0 != version || !self.watch.matches_shared(&evidence.1).map_err(|_| changed())? {
+                return Err(changed());
+            }
+        }
+        Ok((selected.join(name), version))
+    }
+
+    pub(super) fn retain_key(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.watch.shared_inputs() {
+            return self.watch.protected_weights() && self.verified.get().is_some();
+        }
+        true
+    }
+
+    pub(super) fn key_matches(&self, directory: &Path, _version: &str) -> Result<bool, String> {
+        if !self.matches_input_directory(directory)? {
+            return Ok(false);
+        }
+        #[cfg(unix)]
+        if let Some((version, digests)) = self.verified.get() {
+            return Ok(version == _version && self.watch.matches_shared(digests).map_err(|_| t!("render-model-changed"))?
+                && self.matches_input_directory(directory)?);
+        }
+        Ok(self.can_reuse_digest())
+    }
+
+    pub(super) fn inherit_evidence(&self, _previous: &Self) {
+        #[cfg(unix)]
+        if let Some(evidence) = _previous.verified.get() {
+            self.verified.get_or_init(|| evidence.clone());
+        }
+    }
+
+    #[cfg(unix)]
+    fn bind_inputs(&self, model: &Model, private: &Self) {
+        // The resident's copy was hashed with exactly this model's
+        // aggregate version. Keep evidence, not the resident or its files.
+        if self.watch.shared_inputs() {
+            if let Some(version) = model.higgs_entry().1 {
+                self.verified.get_or_init(|| (version.to_owned(), private.watch.digests.clone()));
+            }
+        }
+    }
+
+    pub(super) fn can_check_version(&self) -> bool {
+        #[cfg(unix)]
+        if self.verified.get().is_some() {
+            return true;
+        }
+        self.can_reuse_digest()
+    }
+
+    pub(super) fn can_reuse_digest(&self) -> bool {
+        #[cfg(unix)]
+        if self.watch.shared_inputs() {
+            return false;
+        }
+        true
+    }
+
+    #[cfg(windows)]
+    pub(super) fn pin(&self) -> Result<changes::Pins, String> {
+        self.watch.pin(&self.dir).map_err(|_| t!("render-model-changed"))
+    }
+
+    pub(super) fn new(path: &Path) -> Result<Arc<Self>, String> {
+        let dir = path.canonicalize().map_err(|_| t!("render-model-changed"))?;
+        let watch = changes::Watch::new(&dir).map_err(|_| t!("render-model-changed"))?;
+        Ok(Arc::new(Self {
+            dir, watch,
+            #[cfg(unix)]
+            verified: Default::default(),
+        }))
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn mixed_fixture(path: &Path) -> Result<Arc<Self>, String> {
+        let dir = path.canonicalize().map_err(|e| e.to_string())?;
+        let watch = changes::Watch::for_user(&dir, |path| {
+            let uid = unsafe { libc::geteuid() };
+            if path.ends_with("chat_template.jinja") { uid.wrapping_add(1) } else { uid }
+        }).map_err(|e| e.to_string())?;
+        Ok(Arc::new(Self { dir, watch, verified: Default::default() }))
+    }
+
+    #[cfg(all(test, unix))]
+    pub(super) fn shared_fixture(path: &Path) -> Result<Arc<Self>, String> {
+        let dir = path.canonicalize().map_err(|e| e.to_string())?;
+        let watch = changes::Watch::for_user(&dir, |_| unsafe { libc::geteuid() }.wrapping_add(1))
+            .map_err(|e| e.to_string())?;
+        Ok(Arc::new(Self { dir, watch, verified: Default::default() }))
+    }
+
+    pub(super) fn unchanged(&self, model: &Model) -> Result<bool, String> {
+        // A verified private copy proves what the loader reads, not what
+        // the user still has selected. Dirty MAP_SHARED stores can be silent.
+        if !self.can_reuse_digest() {
+            #[cfg(unix)]
+            if !self.observed_unchanged(model)? {
+                return Ok(false);
+            }
+            #[cfg(unix)]
+            if let Some((version, digests)) = self.verified.get() {
+                if model.higgs_entry().1 != Some(version.as_str())
+                    || !self.watch.matches_shared(digests).map_err(|_| t!("render-model-changed"))?
+                {
+                    return Ok(false);
+                }
+            } else {
+                model.check()?;
+            }
+        }
+        self.observed_unchanged(model)
+    }
+
+    pub(super) fn observed_unchanged(&self, model: &Model) -> Result<bool, String> {
+        if !model.matches_directory(&self.dir)? {
+            return Ok(false);
+        }
+        self.watch.unchanged(&self.dir).map_err(|_| t!("render-model-changed"))
+    }
+
+    pub(super) fn matches_input_directory(&self, directory: &Path) -> Result<bool, String> {
+        Ok(directory.canonicalize().map_err(|_| t!("render-model-changed"))? == self.dir
+            && self.watch.unchanged(&self.dir).map_err(|_| t!("render-model-changed"))?)
+    }
+}
+
+// Only the Higgs entry on this particular process is suspect. Other clients
+// continue using it while Higgs waits for a confirmed unload.
+struct DirtyHiggs<S>(Mutex<Vec<std::sync::Weak<S>>>);
+
+impl<S> DirtyHiggs<S> {
+    fn clear(
+        &self, server: &Arc<S>, _held: &MutexGuard<'_, ()>, invalidate: bool,
+        unload: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        let target = Arc::downgrade(server);
+        let mut entries = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        entries.retain(|entry| entry.strong_count() != 0);
+        if !entries.iter().any(|entry| entry.ptr_eq(&target)) {
+            if !invalidate {
+                return Ok(());
+            }
+            entries.push(target.clone());
+        }
+        drop(entries);
+        unload()?;
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).retain(|entry| !entry.ptr_eq(&target));
+        Ok(())
+    }
+}
+
+static DIRTY_HIGGS: DirtyHiggs<Server> = DirtyHiggs(Mutex::new(Vec::new()));
+
+pub(super) struct HiggsRender<S = Server> {
+    session: Mutex<Option<(std::sync::Weak<S>, Arc<HiggsWatch>)>>,
+    private_inputs: Option<Arc<HiggsWatch>>,
+    #[cfg(unix)]
+    confirmed: AtomicBool,
+}
+
+impl<S> HiggsRender<S> {
+    fn bound(server: &Arc<S>, watch: Arc<HiggsWatch>) -> Self {
+        Self { session: Mutex::new(Some((Arc::downgrade(server), watch))), ..Self::default() }
+    }
+
+    fn stream<T>(
+        &self, model: &Model, server: &Arc<S>, _held: &MutexGuard<'_, ()>,
+        send: impl FnOnce(&mut dyn FnMut(&[f32]) -> Flow) -> T,
+        receive: &mut dyn FnMut(&[f32]) -> Flow, reset: impl FnOnce(&S, &str),
+    ) -> Result<T, String> {
+        let version = model.higgs_entry().1;
+        if version.is_none() {
+            model.check_selection()?;
+            return Ok(send(receive));
+        }
+        let mut session = self.session.lock().unwrap_or_else(|p| p.into_inner());
+        let Some((previous, watch)) = session.as_ref() else {
+            return Err(t!("render-model-changed"));
+        };
+        #[cfg(windows)]
+        let pins = watch.pin()?;
+        #[cfg(windows)]
+        let valid = |_: bool| {
+            Ok::<_, String>(model.matches_directory(&watch.dir)?
+                && watch.watch.valid(&pins, &watch.dir).map_err(|_| t!("render-model-changed"))?)
+        };
+        #[cfg(unix)]
+        let valid = |boundary: bool| {
+            if let Some(private) = &self.private_inputs {
+                if !private.matches_input_directory(&private.dir)? {
+                    return Ok(false);
+                }
+                if boundary && !watch.can_reuse_digest() {
+                    if !self.confirmed.load(Ordering::Relaxed) && !watch.can_check_version() {
+                        model.check()?;
+                        self.confirmed.store(true, Ordering::Relaxed);
+                    } else if !watch.watch.matches_shared(&private.watch.digests).map_err(|_| t!("render-model-changed"))?
+                        || !private.matches_input_directory(&private.dir)?
+                    {
+                        return Ok(false);
+                    }
+                }
+            } else {
+                #[cfg(target_os = "linux")]
+                if watch.watch.needs_snapshot() {
+                    return Ok(false);
+                }
+                #[cfg(not(target_os = "linux"))]
+                if boundary {
+                    return watch.unchanged(model);
+                }
+            }
+            watch.observed_unchanged(model)
+        };
+        if !previous.ptr_eq(&Arc::downgrade(server)) {
+            return Err(t!("render-model-changed"));
+        }
+        // Restoration before the first callback must not mask a stale
+        // source at dispatch. The session lock serializes both checks.
+        model.check_selection()?;
+        let ready = valid(true);
+        if !matches!(ready, Ok(true)) {
+            *session = None;
+            ready?;
+            return Err(t!("render-model-changed"));
+        }
+        // The server first reads the weights inside speech_stream. Even a
+        // restored digest cannot prove which bytes it loaded in the meantime.
+        let mut invalid = false;
+        let mut first = true;
+        model.check_selection()?;
+        let result = send(&mut |samples| {
+            if invalid || !matches!(valid(first), Ok(true)) {
+                invalid = true;
+                return Flow::Stop;
+            }
+            first = false;
+            receive(samples)
+        });
+        if invalid || !matches!(valid(first), Ok(true)) {
+            *session = None;
+            reset(server, &higgs_id(version));
+            return Err(t!("render-model-changed"));
+        }
+        Ok(result)
+    }
+}
+
+impl<S> Default for HiggsRender<S> {
+    fn default() -> Self {
+        Self {
+            session: Mutex::new(None), private_inputs: None,
+            #[cfg(unix)]
+            confirmed: AtomicBool::new(false),
+        }
+    }
+}
+
+fn open_higgs<S>(
+    repo: &Path, root: &Path, expected: &Model, _held: &MutexGuard<'_, ()>,
+    get: impl FnOnce(&Path, ServerConfig, Build, &str) -> Result<Arc<S>, String>,
+) -> Result<Arc<S>, String> {
+    let entry = expected.higgs_entry();
+    #[cfg(windows)]
+    let protected = if entry.1.is_some() {
+        let dir = entry.0.parent().ok_or_else(|| t!("render-model-changed"))?;
+        let watch = HiggsWatch::new(dir)?;
+        let pins = watch.pin()?;
+        Some((watch, pins))
+    } else {
+        None
+    };
+    expected.check()?;
+    let config = config(repo, catalogue(root, Some(entry)), expected.build());
+    let server = get(repo, config, expected.build(), &higgs_id(entry.1))?;
+    #[cfg(windows)]
+    if let Some((watch, _pins)) = &protected {
+        if !watch.unchanged(expected)? {
+            return Err(t!("render-model-changed"));
+        }
+    }
+    expected.check_selection()?;
+    Ok(server)
+}
+
+impl<S> SpeechServer<S, Model> {
+    fn refresh_higgs(
+        &self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
+        render: Option<&HiggsRender<S>>, running: Option<Arc<S>>,
+        get: impl FnOnce(&Path, ServerConfig, Build, &str) -> Result<Arc<S>, String>,
+    ) -> Result<Arc<S>, String> {
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        let (path, version) = self.model.higgs_entry();
+        let mut session = render.filter(|_| version.is_some())
+            .map(|render| render.session.lock().unwrap_or_else(|p| p.into_inner()));
+        let mut pending = None;
+        if let Some(slot) = session.as_mut() {
+            if let Some((_, watch)) = slot.as_ref() {
+                // Reconnect goes through open_higgs and its full model
+                // check. A warm request checks content at first delivery.
+                let current = watch.observed_unchanged(&self.model);
+                if !matches!(current, Ok(true)) {
+                    **slot = None;
+                    current?;
+                    return Err(t!("render-model-changed"));
+                }
+            }
+            if let (Some((previous, _)), Some(live)) = (slot.as_ref(), running) {
+                if previous.ptr_eq(&Arc::downgrade(&live)) && Arc::ptr_eq(&self.current(), &live) {
+                    self.model.check_selection()?;
+                    return Ok(live);
+                }
+            }
+            **slot = None;
+            pending = Some(HiggsWatch::new(path.parent().ok_or_else(|| t!("render-model-changed"))?)?);
+        }
+        let server = open_higgs(&self.repo_root, &self.models_root, &self.model, held, get)?;
+        if let (Some(mut slot), Some(watch)) = (session, pending) {
+            if !watch.observed_unchanged(&self.model)? {
+                return Err(t!("render-model-changed"));
+            }
+            *slot = Some((Arc::downgrade(&server), watch));
+        }
+        *self.current.lock().unwrap_or_else(|p| p.into_inner()) = server.clone();
+        Ok(server)
+    }
+
+    fn higgs_session(&self) -> (Arc<S>, String) {
+        (self.current(), higgs_id(self.model.higgs_entry().1))
+    }
+}
+
+struct HiggsInputs {
+    path: PathBuf,
+    watch: Option<Arc<HiggsWatch>>,
+    #[cfg(unix)]
+    _snapshot: Option<(tempfile::TempDir, std::fs::File)>,
+}
+
+impl HiggsInputs {
+    // HOST is static: process exit releases flock even if TempDir never
+    // drops. Only reclaim marked directories whose creator no longer
+    // holds the directory lock, including partially written snapshots.
+    #[cfg(unix)]
+    fn reclaim(cache: &Path) -> std::io::Result<()> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        let entries = match std::fs::read_dir(cache) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result?,
+        };
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_name().as_encoded_bytes().starts_with(b"higgs-inputs-") {
+                continue;
+            }
+            let path = entry.path();
+            let directory = match std::fs::File::options().read(true)
+                .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)
+            {
+                Ok(file) => file,
+                Err(e) if matches!(e.raw_os_error(), Some(libc::ENOENT | libc::ENOTDIR | libc::EACCES)) => continue,
+                Err(e) => return Err(e),
+            };
+            let held = directory.metadata()?;
+            if held.uid() != unsafe { libc::geteuid() } || held.mode() & 0o077 != 0 {
+                continue;
+            }
+            if unsafe { libc::flock(directory.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() == std::io::ErrorKind::WouldBlock {
+                    continue;
+                }
+                return Err(error);
+            }
+            let marker = path.join(".speech-higgs-snapshot");
+            if !marker.is_file() {
+                continue;
+            }
+            let current = std::fs::symlink_metadata(&path)?;
+            if current.dev() == held.dev() && current.ino() == held.ino() {
+                std::fs::remove_dir_all(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn prepare(repo: &Path, model: &Model) -> Result<Self, String> {
+        #[cfg(unix)]
+        if let Err(error) = Self::reclaim(&repo.join("temp")) {
+            tracing::warn!("cannot reclaim abandoned Higgs inputs: {error}");
+        }
+        let (path, version) = model.higgs_entry();
+        #[cfg(unix)]
+        if let Some(version) = version {
+            let dir = path.parent().ok_or_else(|| t!("render-model-changed"))?;
+            let watch = HiggsWatch::new(dir)?;
+            if watch.watch.needs_snapshot() {
+                let inputs = Self::snapshot(repo, path, version)?;
+                if !watch.observed_unchanged(model)? {
+                    return Err(t!("render-model-changed"));
+                }
+                return Ok(inputs);
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = (repo, version);
+        Ok(Self {
+            path: path.into(),
+            watch: None,
+            #[cfg(unix)]
+            _snapshot: None,
+        })
+    }
+
+    // Lease-free shared inputs may have an existing writable mapping. Copy
+    // once per resident and verify the exact bytes going to the lazy loader
+    // using the same name/length framing and ordering as higgs_source.
+    #[cfg(unix)]
+    fn snapshot(repo: &Path, path: &Path, version: &str) -> Result<Self, String> {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::fs::PermissionsExt;
+        let name = path.file_name().and_then(|s| s.to_str()).ok_or_else(|| t!("render-model-changed"))?;
+        let dir = path.parent().ok_or_else(|| t!("render-model-changed"))?;
+        let copy = || -> std::io::Result<_> {
+            let cache = repo.join("temp");
+            std::fs::create_dir_all(&cache)?;
+            let snapshot = tempfile::Builder::new().prefix("higgs-inputs-").tempdir_in(cache)?;
+            std::fs::set_permissions(snapshot.path(), std::fs::Permissions::from_mode(0o700))?;
+            let lock = std::fs::File::open(snapshot.path())?;
+            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            std::fs::File::create_new(snapshot.path().join(".speech-higgs-snapshot"))?;
+            let (hash, digests) = digest_inputs(dir, name, Some(snapshot.path()), true)?;
+            Ok((snapshot, lock, hash, digests))
+        };
+        let (snapshot, lock, digest, digests) = copy().map_err(|e| format!("Higgs: {e}"))?;
+        if version != format!("custom-{digest}") {
+            return Err(t!("render-model-changed"));
+        }
+        let mut watch = HiggsWatch::new(snapshot.path())?;
+        Arc::get_mut(&mut watch).expect("new Higgs snapshot").watch.digests = digests;
+        #[cfg(target_os = "linux")]
+        let path = watch.watch.loader_directory(&watch.dir).join(name);
+        #[cfg(not(target_os = "linux"))]
+        let path = watch.dir.join(name);
+        Ok(Self { path, watch: Some(watch), _snapshot: Some((snapshot, lock)) })
+    }
+
+    fn configure(&self, mut config: ServerConfig, id: &str) -> Result<ServerConfig, String> {
+        if let Some(watch) = &self.watch {
+            if !watch.matches_input_directory(self.path.parent().ok_or_else(|| t!("render-model-changed"))?)? {
+                return Err(t!("render-model-changed"));
+            }
+        }
+        let entry = config.models.iter_mut().find(|entry| entry.id == id).ok_or_else(|| t!("render-model-changed"))?;
+        entry.path.clone_from(&self.path);
+        Ok(config)
+    }
+}
+
 /// Higgs Audio v3 on the server; dropping it frees its memory there.
 pub struct Higgs {
-    connection: SpeechServer,
+    connection: SpeechServer<Server, Model>,
+    inputs: HiggsInputs,
     rate: u32,
     cancel: AtomicBool,
 }
@@ -586,17 +2011,47 @@ impl Higgs {
     /// On the build of the voicing device chosen in the settings (`tts_backend`, else `local_backend`; «auto» — see
     /// [`build_for`]).
     pub fn load(repo_root: &Path, models_root: &Path) -> Result<Higgs, String> {
-        let gguf = higgs_gguf(models_root);
-        if !gguf.is_file() {
-            return Err(t!("render-higgs-model-missing", path = gguf.display().to_string()));
-        }
-        let (connection, rate) = SpeechServer::load(repo_root, models_root, HIGGS)?;
+        Self::load_expected(repo_root, models_root, Model::selected_higgs(models_root)?)
+    }
+
+    pub(super) fn load_expected(repo_root: &Path, models_root: &Path, model: Model) -> Result<Higgs, String> {
+        let build = model.build();
+        let inputs = HiggsInputs::prepare(repo_root, &model)?;
+        let (server, rate) = with_server_gate(build.backend(), None, |held| {
+            let server = open_higgs(repo_root, models_root, &model, held, |repo, config, build, id| {
+                configured_server(repo, inputs.configure(config, id)?, build, id)
+            })?;
+            let rate = server.speech_rate(&higgs_id(model.higgs_entry().1)).map_err(|e| localize(&e))?;
+            Ok((server, rate))
+        })?;
+        let connection = SpeechServer {
+            repo_root: repo_root.to_owned(),
+            models_root: models_root.to_owned(),
+            build,
+            model,
+            current: Mutex::new(server),
+        };
         prune_higgs_cache(&reference_cache(repo_root), HIGGS_CACHE_KEEPS);
-        Ok(Higgs { connection, rate, cancel: AtomicBool::new(false) })
+        Ok(Higgs { connection, inputs, rate, cancel: AtomicBool::new(false) })
+    }
+
+    pub(super) fn server_path(&self, model: &Model) -> Result<&Path, String> {
+        if model != &self.connection.model {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(&self.inputs.path)
     }
 
     fn server(&self) -> Arc<Server> {
         self.connection.current()
+    }
+
+    pub(super) fn bound_render(&self, watch: Arc<HiggsWatch>) -> HiggsRender {
+        #[cfg(unix)]
+        if let Some(private) = &self.inputs.watch {
+            watch.bind_inputs(&self.connection.model, private);
+        }
+        HiggsRender { private_inputs: self.inputs.watch.clone(), ..HiggsRender::bound(&self.server(), watch) }
     }
 
     pub fn backend(&self) -> Backend {
@@ -618,14 +2073,14 @@ impl Higgs {
     /// pieces it already gave are taken back with `rewind` first, or the consumer's player would sound the prefix twice,
     /// and a server that ended is started again. A phrase played aloud as it comes is given up instead once a piece of
     /// it reached a live player: it has heard that prefix, and a second take would say the phrase again over it.
-    pub fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn()) -> Result<Vec<f32>, String> {
+    pub(super) fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn(), render: Option<&HiggsRender>) -> Result<Vec<f32>, String> {
         const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         let speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.connection.repo_root), r)).transpose()?;
         let req = SpeechRequest {
-            model: HIGGS.to_string(),
+            model: higgs_id(self.connection.model.higgs_entry().1),
             input: text.to_string(),
             voice_ref: reference.map(VoiceRef::Path),
             reference_text: reference_text.filter(|t| !t.trim().is_empty()).map(str::to_string),
@@ -634,21 +2089,44 @@ impl Higgs {
             stall: SPEECH_STALL,
         };
         let mut all = Vec::new();
-        let mut ask = |server: &Server, all: &mut Vec<f32>| {
-            server.speech_stream(&req, &self.cancel, &mut |d| {
-                piece(d);
-                all.extend_from_slice(d);
-                Flow::Continue
-            })
-        };
-        let mut server = self.connection.refresh(&speaking, &self.cancel)?;
+        let standalone = HiggsRender { private_inputs: self.inputs.watch.clone(), ..HiggsRender::default() };
+        let operation = render.unwrap_or(&standalone);
         let mut attempt = 0;
         loop {
+            let running = if attempt == 0 && render.is_some() {
+                acpp_server::SERVERS.running(self.backend()).filter(|server| server.alive())
+            } else {
+                None
+            };
+            let server = self.connection.refresh_higgs(&speaking, &self.cancel, Some(operation), running, |repo, config, build, id| {
+                configured_server(repo, self.inputs.configure(config, id)?, build, id)
+            })?;
             if self.cancel.load(Ordering::SeqCst) {
                 return Err(crate::jobs::CANCELLED.into());
             }
             attempt += 1;
-            let dropped = match ask(&server, &mut all) {
+            let unload = || server.unload(&[req.model.as_str()]).map_err(|error| localize(&error));
+            DIRTY_HIGGS.clear(&server, &speaking, false, unload)?;
+            let answer = operation.stream(&self.connection.model, &server, &speaking,
+                |receive| {
+                    // The watchdog may have fired while validating mapped inputs.
+                    if self.cancel.load(Ordering::SeqCst) {
+                        return Err(AcppError::Cancelled);
+                    }
+                    server.speech_stream(&req, &self.cancel, receive)
+                },
+                &mut |samples| {
+                    piece(samples);
+                    all.extend_from_slice(samples);
+                    Flow::Continue
+                },
+                |_, id| {
+                    if let Err(error) = DIRTY_HIGGS.clear(&server, &speaking, true, unload) {
+                        tracing::error!("audiocpp_server {} failed to unload changed {id}: {error}", server.pid());
+                    }
+                },
+            )?;
+            let dropped = match answer {
                 Ok(_) => return Ok(all),
                 Err(AcppError::Cancelled) => return Err(crate::jobs::CANCELLED.into()),
                 Err(e) => e,
@@ -676,7 +2154,6 @@ impl Higgs {
                         return Err(localize(&died));
                     }
                     tracing::warn!("audiocpp_server ended ({died}); started again for another try");
-                    server = self.connection.refresh(&speaking, &self.cancel)?;
                 }
                 Ok(()) if attempt >= ATTEMPTS => return Err(localize(&dropped)),
                 Ok(()) => {}
@@ -689,12 +2166,13 @@ impl Drop for Higgs {
     fn drop(&mut self) {
         // Higgs is in the configuration of every build's server, but only the one it was loaded on carries its weights:
         // unloading it everywhere would wait for another stage's gate while tts_host holds the model swap.
-        defer_unload(self.server(), &[HIGGS]);
+        let (server, id) = self.connection.higgs_session();
+        defer_unload_owned(server, vec![id]);
     }
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
     use super::out_of_memory;
     use super::{backend_key, one_at_a_time, try_one_at_a_time, with_server_gate, AtomicBool, Backend, Build, Ordering};
     use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -945,6 +2423,941 @@ pub(super) mod tests {
         std::fs::File::create(path).unwrap();
     }
 
+    pub(crate) fn higgs_fixture(root: &std::path::Path) -> std::path::PathBuf {
+        let dir = root.join("custom");
+        std::fs::create_dir(&dir).unwrap();
+        for (name, data) in [
+            ("voice.GgUf", "GGUFa"),
+            ("config.json", r#"{"model_type":"higgs_audio_v3","id":"a"}"#),
+            ("tokenizer.json", r#"{"id":"a"}"#),
+            ("tokenizer_config.json", r#"{"id":"a"}"#),
+            ("higgs_audio_v2_tokenizer_config.json", r#"{"id":"a"}"#),
+            ("chat_template.jinja", "a"),
+        ] {
+            std::fs::write(dir.join(name), data).unwrap();
+        }
+        touch(&root.join("higgs-q6_k/q6_k.gguf"));
+        std::fs::write(root.join("active.json"), serde_json::json!({
+            "tts_backend":"cpu", "tts":"q6_k", "higgs_model":dir
+        }).to_string()).unwrap();
+        dir
+    }
+
+    #[test]
+    fn higgs_reconnect_reconciles_selection_after_start_and_before_streaming() {
+        use super::{Arc, HiggsRender, Model, Mutex, SpeechServer};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let other = tempfile::tempdir().unwrap();
+        let other_dir = higgs_fixture(other.path());
+        let active = root.join("active.json");
+        let original = std::fs::read(&active).unwrap();
+        let model = Model::selected_higgs(root).unwrap();
+        let client = SpeechServer {
+            repo_root: root.into(), models_root: root.into(), build: model.build(), model,
+            current: Mutex::new(Arc::new(0)),
+        };
+        let stop = AtomicBool::new(false);
+        let held = one_at_a_time(backend_key(client.backend()));
+        for changed in [
+            serde_json::json!({"tts_backend":"cpu","higgs_model":other_dir}),
+            serde_json::json!({"tts_backend":"cpu","tts":"q6_k"}),
+            serde_json::json!({"tts_backend":"gpu","higgs_model":dir}),
+        ] {
+            let previous = client.current();
+            let render = HiggsRender::default();
+            let switch = || std::fs::write(&active, changed.to_string()).unwrap();
+            let result = client.refresh_higgs(&held, &stop, Some(&render), None, |_, _, _, _| {
+                switch();
+                Ok(Arc::new(1))
+            });
+            assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+            assert!(Arc::ptr_eq(&previous, &client.current()));
+            std::fs::write(&active, &original).unwrap();
+            let live = client.refresh_higgs(&held, &stop, Some(&render), None, |_, _, _, _| Ok(Arc::new(2))).unwrap();
+            switch();
+            let result: Result<(), String> = render.stream(&client.model, &live, &held,
+                |_| panic!("sent stale speech request"), &mut |_| panic!("played stale audio"),
+                |_, _| panic!("unloaded before sending"));
+            assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+            std::fs::write(&active, &original).unwrap();
+        }
+    }
+
+    #[test]
+    fn higgs_lazy_catalogue_uses_physical_directory_not_selection_alias() {
+        use super::{Arc, Model};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let alias = root.join("alias");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        #[cfg(windows)]
+        let alias = {
+            std::fs::create_dir(&alias).unwrap();
+            alias.join("..").join("custom")
+        };
+        std::fs::write(root.join("active.json"), serde_json::json!({
+            "tts_backend":"cpu", "higgs_model":alias
+        }).to_string()).unwrap();
+        let model = Model::selected_higgs(root).unwrap();
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let path = super::open_higgs(root, root, &model, &held, |_, config, _, id| {
+            Ok(Arc::new(config.models.iter().find(|m| m.id == id).unwrap().path.clone()))
+        }).unwrap();
+        assert_eq!(*path, dir.canonicalize().unwrap().join("voice.GgUf"));
+        assert_ne!(*path, alias.join("voice.GgUf"));
+        #[cfg(unix)]
+        {
+            let other = tempfile::tempdir().unwrap();
+            let replacement = higgs_fixture(other.path());
+            std::fs::write(replacement.join("voice.GgUf"), "GGUFb").unwrap();
+            std::fs::remove_file(&alias).unwrap();
+            std::os::unix::fs::symlink(replacement, &alias).unwrap();
+            assert_eq!(std::fs::read(path.as_ref()).unwrap(), b"GGUFa");
+            assert!(model.check().is_err());
+        }
+    }
+
+    #[test]
+    fn higgs_installed_custom_prefix_uses_static_id_without_a_watcher() {
+        use super::{Arc, HiggsRender, Model, HIGGS};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = root.join("higgs-custom-test/custom-test.gguf");
+        touch(&path);
+        // Exercise the same installed (directory, quant) pair as a portable
+        // override without changing the environment of parallel tests.
+        std::fs::write(root.join("active.json"), r#"{"tts_backend":"cpu","tts":"custom-test"}"#).unwrap();
+        let snapshot = crate::engines::tts_host::RenderSnapshot::capture(root, HIGGS, None).unwrap().unwrap();
+        assert_eq!(snapshot.tag(), "higgs:custom-test");
+        snapshot.verify(HIGGS, None, &snapshot.tag()).unwrap();
+        let model = Model::selected_higgs(root).unwrap();
+        assert_eq!(model.higgs_entry(), (path.as_path(), None));
+        assert!(super::models(root).iter().any(|m| m.id == HIGGS && m.path == path));
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let live = super::open_higgs(root, root, &model, &held, |_, config, _, id| {
+            assert_eq!(id, HIGGS);
+            assert!(config.models.iter().any(|m| m.id == id && m.path == path));
+            Ok(Arc::new(1))
+        }).unwrap();
+        let render = HiggsRender::default();
+        let sent = render.stream(&model, &live, &held, |_| true, &mut |_| panic!(), |_, _| panic!()).unwrap();
+        assert!(sent);
+        assert!(render.session.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn higgs_readiness_uses_exact_case_and_never_substitutes_installed_weights() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let path = dir.join("voice.GgUf");
+        assert_eq!(super::higgs_gguf(root), path);
+        std::fs::write(dir.join("another.gguf"), "GGUFb").unwrap();
+        assert!(!super::higgs_gguf(root).is_file());
+        std::fs::remove_file(dir.join("another.gguf")).unwrap();
+        std::fs::remove_file(dir.join("tokenizer.json")).unwrap();
+        assert!(!super::higgs_gguf(root).is_file());
+        std::fs::write(root.join("active.json"), r#"{"tts":"q6_k"}"#).unwrap();
+        assert_eq!(super::higgs_gguf(root), root.join("higgs-q6_k/q6_k.gguf"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn higgs_reconnect_and_rearm_survive_phrase_worker_exit() {
+        use super::{Arc, Flow, HiggsRender, Model, Mutex, SpeechServer};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let client = SpeechServer {
+            repo_root: root.into(), models_root: root.into(), build: model.build(), model,
+            current: Mutex::new(Arc::new(1)),
+        };
+        let render = HiggsRender::default();
+        let stop = AtomicBool::new(false);
+        let phrase = |reconnect: bool| {
+            std::thread::scope(|scope| scope.spawn(|| {
+                let held = one_at_a_time(backend_key(client.backend()));
+                let running = (!reconnect).then(|| client.current());
+                let live = client.refresh_higgs(&held, &stop, Some(&render), running, |_, _, _, _| {
+                    assert!(reconnect);
+                    Ok(Arc::new(2))
+                })?;
+                render.stream(&client.model, &live, &held, |receive| {
+                    assert!(matches!(receive(&[0.1]), Flow::Continue));
+                }, &mut |_| Flow::Continue, |_, _| panic!("unchanged server reset"))
+            }).join().unwrap())
+        };
+        phrase(true).unwrap();
+        phrase(false).unwrap();
+        std::fs::write(dir.join("notes.txt"), "unrelated").unwrap();
+        phrase(false).unwrap();
+        phrase(false).unwrap();
+        std::fs::write(dir.join("chat_template.jinja"), "b").unwrap();
+        assert_eq!(phrase(false).unwrap_err(), t!("render-model-changed"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_search_only_parent_cannot_redirect_the_lazy_loader() {
+        use super::{HiggsInputs, HiggsWatch, Model};
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let parent = root.join("shared");
+        let saved = root.join("saved");
+        let other = root.join("other");
+        std::fs::create_dir(&parent).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        let dir = higgs_fixture(&parent);
+        let replacement = higgs_fixture(&other);
+        std::fs::write(replacement.join("voice.GgUf"), "GGUFb").unwrap();
+        std::fs::copy(parent.join("active.json"), root.join("active.json")).unwrap();
+        // Owner gets the same search-only access as a guest under 0711.
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o111)).unwrap();
+        let model = Model::selected_higgs(root).unwrap();
+        let watch = HiggsWatch::new(&dir).unwrap();
+        assert!(watch.unchanged(&model).unwrap());
+        let inputs = HiggsInputs::prepare(root, &model).unwrap();
+        if std::fs::read_dir(&parent).is_err() {
+            assert!(inputs.watch.is_some());
+        }
+        std::fs::rename(&parent, &saved).unwrap();
+        std::fs::rename(&other, &parent).unwrap();
+        if inputs.watch.is_some() {
+            assert_eq!(std::fs::read(&inputs.path).unwrap(), b"GGUFa");
+        }
+        assert!(!matches!(watch.unchanged(&model), Ok(true)));
+        std::fs::rename(&parent, &other).unwrap();
+        std::fs::rename(&saved, &parent).unwrap();
+        std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(std::fs::read(&inputs.path).unwrap(), b"GGUFa");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn higgs_shared_mapping_invalidates_stream_and_reconnect_despite_private_copy() {
+        use super::{Arc, Flow, HiggsInputs, HiggsRender, HiggsWatch, Model, Mutex, SpeechServer};
+        use std::os::fd::AsRawFd;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        for name in ["voice.GgUf", "chat_template.jinja"] {
+            let file = std::fs::File::options().read(true).write(true).open(dir.join(name)).unwrap();
+            let len = file.metadata().unwrap().len() as usize;
+            let mapping = unsafe {
+                libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED, file.as_raw_fd(), 0)
+            };
+            assert_ne!(mapping, libc::MAP_FAILED);
+            drop(file);
+            let last = unsafe { mapping.cast::<u8>().add(len - 1) };
+            unsafe { last.write_volatile(b'a') };
+            let model = Model::selected_higgs(root).unwrap();
+            let (path, version) = model.higgs_entry();
+            let inputs = HiggsInputs::snapshot(root, path, version.unwrap()).unwrap();
+            let server = Arc::new(1);
+            let client = SpeechServer {
+                repo_root: root.into(), models_root: root.into(), build: model.build(), model,
+                current: Mutex::new(server.clone()),
+            };
+            let held = one_at_a_time(backend_key(client.backend()));
+            let bound = || HiggsRender {
+                private_inputs: inputs.watch.clone(),
+                ..HiggsRender::bound(&server, HiggsWatch::shared_fixture(&dir).unwrap())
+            };
+            let render = bound();
+            let reconnect = bound();
+            use crate::engines::tts_host::HIGGS_READS;
+            HIGGS_READS.set(0);
+            client.refresh_higgs(&held, &AtomicBool::new(false), Some(&render),
+                Some(server.clone()), |_, _, _, _| panic!("unexpected reload")).unwrap();
+            render.stream(&client.model, &server, &held, |receive| {
+                assert!(matches!(receive(&[0.2]), Flow::Continue));
+                assert!(matches!(receive(&[0.1]), Flow::Continue));
+            }, &mut |_| Flow::Continue, |_, _| panic!()).unwrap();
+            assert_eq!(HIGGS_READS.get(), 1, "one source check per shared phrase");
+            let warm = bound();
+            let bytes: u64 = inputs.watch.as_ref().unwrap().watch.digests.values().map(|v| v.0).sum();
+            super::changes::COMPARISON_BYTES.set(0);
+            for _ in 0..3 {
+                warm.stream(&client.model, &server, &held, |receive| {
+                    assert!(matches!(receive(&[0.1]), Flow::Continue));
+                }, &mut |_| Flow::Continue, |_, _| panic!("unchanged source")).unwrap();
+            }
+            assert_eq!(HIGGS_READS.get(), 2, "one digest per shared operation");
+            // The first dispatch uses Model::check. The five remaining
+            // boundaries compare only the writable source, never the copy.
+            assert_eq!(super::changes::COMPARISON_BYTES.get(), 5 * bytes);
+            unsafe { last.write_volatile(b'b') };
+            let stale = warm.stream(&client.model, &server, &held, |receive| {
+                unsafe { last.write_volatile(b'a') };
+                receive(&[0.2])
+            }, &mut |_| panic!("stale audio"), |_, _| panic!("sent stale request"));
+            assert_eq!(stale.err().unwrap(), t!("render-model-changed"));
+            assert_eq!(unsafe { last.read_volatile() }, b'b', "must reject before sending");
+            unsafe { last.write_volatile(b'a') };
+            let silent = bound();
+            let mut reset = false;
+            let result = render.stream(&client.model, &server, &held, |receive| {
+                unsafe { last.write_volatile(b'b') };
+                assert!(matches!(receive(&[0.3]), Flow::Stop));
+            }, &mut |_| panic!("stale audio"), |_, _| reset = true);
+            assert!(reset);
+            assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+            let no_audio = silent.stream(&client.model, &server, &held, |_| (),
+                &mut |_| panic!(), |_, _| {});
+            assert_eq!(no_audio.unwrap_err(), t!("render-model-changed"));
+            let refreshed = client.refresh_higgs(&held, &AtomicBool::new(false), Some(&reconnect),
+                None, |_, _, _, _| panic!("reconnected after mutation"));
+            assert_eq!(refreshed.unwrap_err(), t!("render-model-changed"));
+            unsafe { last.write_volatile(b'a') };
+            assert_eq!(unsafe { libc::munmap(mapping, len) }, 0);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_shared_sidecar_publication_does_not_read_protected_weights() {
+        use super::{Arc, Flow, HiggsInputs, HiggsRender, HiggsWatch, Model};
+        use super::changes::COMPARISON_BYTES;
+        use crate::engines::tts_host::{HIGGS_READS, VersionedSnapshot};
+        use std::os::fd::AsRawFd;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root).canonicalize().unwrap();
+        let sidecar = dir.join("chat_template.jinja");
+        let file = std::fs::File::options().read(true).write(true).open(&sidecar).unwrap();
+        let mapping = unsafe {
+            libc::mmap(std::ptr::null_mut(), 1, libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED, file.as_raw_fd(), 0)
+        };
+        assert_ne!(mapping, libc::MAP_FAILED);
+        drop(file);
+        unsafe { mapping.cast::<u8>().write_volatile(b'a') };
+        let source = HiggsWatch::mixed_fixture(&dir).unwrap();
+        let model = Model::selected_higgs(root).unwrap();
+        let (path, version) = model.higgs_entry();
+        assert_eq!(source.read_source(&dir).unwrap().1, version.unwrap());
+        assert!(source.can_check_version());
+        let inputs = HiggsInputs::snapshot(root, path, version.unwrap()).unwrap();
+        source.bind_inputs(&model, inputs.watch.as_ref().unwrap());
+        let snapshot = VersionedSnapshot::watched_higgs(model.clone(), source.clone());
+        let verify = || snapshot.verify(super::HIGGS, None, &snapshot.tag());
+        let server = Arc::new(1);
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let render = HiggsRender {
+            private_inputs: inputs.watch.clone(),
+            ..HiggsRender::bound(&server, source)
+        };
+        HIGGS_READS.set(0);
+        COMPARISON_BYTES.set(0);
+        for _ in 0..3 {
+            render.stream(&model, &server, &held, |receive| {
+                assert!(matches!(receive(&[0.1]), Flow::Continue));
+            }, &mut |_| Flow::Continue, |_, _| panic!()).unwrap();
+        }
+        assert_eq!(COMPARISON_BYTES.get(), 6);
+        verify().unwrap();
+        assert_eq!(COMPARISON_BYTES.get(), 7);
+        let time = sidecar.metadata().unwrap().modified().unwrap();
+        unsafe { mapping.cast::<u8>().write_volatile(b'b') };
+        assert_eq!(verify().unwrap_err(), t!("render-model-changed"));
+        assert_eq!(unsafe { libc::munmap(mapping, 1) }, 0);
+        std::fs::File::options().write(true).open(&sidecar).unwrap().set_modified(time).unwrap();
+        assert_eq!(verify().unwrap_err(), t!("render-model-changed"));
+        assert_eq!(HIGGS_READS.get(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_lease_protected_phrases_read_neither_source_nor_private_copy() {
+        use super::{Arc, Flow, HiggsInputs, HiggsRender, HiggsWatch, Model};
+        use crate::engines::tts_host::HIGGS_READS;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let (path, version) = model.higgs_entry();
+        let inputs = HiggsInputs::snapshot(root, path, version.unwrap()).unwrap();
+        let server = Arc::new(1);
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let render = HiggsRender {
+            private_inputs: inputs.watch.clone(),
+            ..HiggsRender::bound(&server, HiggsWatch::new(&dir).unwrap())
+        };
+        super::changes::COMPARISON_BYTES.set(0);
+        HIGGS_READS.set(0);
+        for _ in 0..3 {
+            render.stream(&model, &server, &held, |receive| {
+                assert!(matches!(receive(&[0.2]), Flow::Continue));
+            }, &mut |_| Flow::Continue, |_, _| panic!()).unwrap();
+        }
+        assert_eq!(super::changes::COMPARISON_BYTES.get(), 0);
+        assert_eq!(HIGGS_READS.get(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_reclaims_abandoned_snapshots_without_removing_live_inputs() {
+        use super::{HiggsInputs, Model};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let (path, version) = model.higgs_entry();
+        let live = HiggsInputs::snapshot(root, path, version.unwrap()).unwrap();
+        let mut abandoned = HiggsInputs::snapshot(root, path, version.unwrap()).unwrap();
+        let (directory, lock) = abandoned._snapshot.take().unwrap();
+        let orphan = directory.keep();
+        drop(abandoned);
+        let cache = root.join("temp");
+        let unrelated = tempfile::Builder::new().prefix("higgs-inputs-").tempdir_in(&cache).unwrap();
+        HiggsInputs::reclaim(&cache).unwrap();
+        assert!(orphan.is_dir());
+        // Simulate exit without running the resident's TempDir destructor.
+        drop(lock);
+        let _next = HiggsInputs::prepare(root, &model).unwrap();
+        assert!(!orphan.exists());
+        assert!(unrelated.path().is_dir());
+        assert_eq!(std::fs::read(&live.path).unwrap(), b"GGUFa");
+        let live_path = live.path.clone();
+        drop(live);
+        assert!(!live_path.exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_shared_inputs_are_copied_once_and_bound_to_the_verified_digest() {
+        use super::{HiggsInputs, Model};
+        use std::os::unix::fs::MetadataExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let (path, version) = model.higgs_entry();
+        let version = version.unwrap();
+        // Simulate a different effective UID without chown or capabilities.
+        let other = path.metadata().unwrap().uid().wrapping_add(1);
+        let writer = std::fs::File::options().write(true).open(path).unwrap();
+        assert!(super::changes::input_metadata(path, other).unwrap().is_file());
+        drop(writer);
+        let inputs = HiggsInputs::snapshot(root, path, version).unwrap();
+        let id = super::higgs_id(Some(version));
+        let configure = || inputs.configure(super::config(root, super::catalogue(root, Some(model.higgs_entry())), model.build()), &id);
+        let server_path = configure().unwrap().models.into_iter().find(|m| m.id == id).unwrap().path;
+        assert_ne!(server_path, path);
+        std::fs::write(path, "GGUFb").unwrap();
+        std::fs::write(dir.join("chat_template.jinja"), "b").unwrap();
+        assert_eq!(std::fs::read(&server_path).unwrap(), b"GGUFa");
+        assert_eq!(std::fs::read(server_path.with_file_name("chat_template.jinja")).unwrap(), b"a");
+        assert_eq!(configure().unwrap().models.into_iter().find(|m| m.id == id).unwrap().path, server_path);
+        assert!(HiggsInputs::snapshot(root, path, version).is_err());
+        std::fs::write(path, "GGUFa").unwrap();
+        assert!(HiggsInputs::snapshot(root, path, version).is_err());
+        std::fs::remove_file(server_path.with_file_name("tokenizer.json")).unwrap();
+        assert!(configure().is_err());
+        drop(inputs);
+        assert!(!server_path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn higgs_replaced_directory_fifo_fails_without_waiting_for_a_writer() {
+        use std::os::unix::ffi::OsStrExt;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        std::fs::rename(&dir, root.join("saved")).unwrap();
+        let name = std::ffi::CString::new(dir.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let (tx, rx) = channel();
+        let worker = std::thread::spawn(move || tx.send(super::HiggsWatch::new(&dir).is_err()).unwrap());
+        assert!(rx.recv_timeout(Duration::from_secs(3)).unwrap());
+        worker.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_retained_dirty_shared_mapping_blocks_capture_and_lazy_load() {
+        use super::{Arc, HiggsRender, HiggsWatch, Model};
+        use std::os::fd::AsRawFd;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        for name in ["voice.GgUf", "chat_template.jinja"] {
+            let path = dir.join(name);
+            let model = Model::selected_higgs(root).unwrap();
+            let held = one_at_a_time(backend_key(model.build().backend()));
+            let server = Arc::new(1);
+            let render = HiggsRender::bound(&server, HiggsWatch::new(&dir).unwrap());
+            let file = std::fs::File::options().read(true).write(true).open(&path).unwrap();
+            let len = file.metadata().unwrap().len() as usize;
+            let mapping = unsafe {
+                libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, file.as_raw_fd(), 0)
+            };
+            assert_ne!(mapping, libc::MAP_FAILED);
+            drop(file);
+            let last = unsafe { mapping.cast::<u8>().add(len - 1) };
+            unsafe { last.write_volatile(b'a') };
+            let capture = HiggsWatch::new(&dir);
+            unsafe { last.write_volatile(b'b') };
+            let result = render.stream(&model, &server, &held, |_| true, &mut |_| panic!(), |_, _| panic!());
+            unsafe { last.write_volatile(b'a') };
+            assert_eq!(unsafe { libc::munmap(mapping, len) }, 0);
+            assert!(capture.is_err());
+            assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+            assert!(HiggsWatch::new(&dir).unwrap().unchanged(&model).unwrap());
+        }
+    }
+
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    fn higgs_minimal_directory_ignores_unrelated_files_but_not_optional_sidecars() {
+        use super::{Arc, Flow, HiggsRender, HiggsWatch, Model};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        for name in ["tokenizer_config.json", "higgs_audio_v2_tokenizer_config.json", "chat_template.jinja"] {
+            std::fs::remove_file(dir.join(name)).unwrap();
+        }
+        let model = Model::selected_higgs(root).unwrap();
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let server = Arc::new(1);
+        let watch = HiggsWatch::new(&dir).unwrap();
+        let render = HiggsRender::bound(&server, watch.clone());
+        let mut heard = Vec::new();
+        render.stream(&model, &server, &held, |receive| {
+            let file = dir.join(".DS_Store");
+            std::fs::write(&file, "metadata").unwrap();
+            assert!(matches!(receive(&[0.2]), Flow::Continue));
+            std::fs::remove_file(file).unwrap();
+        }, &mut |samples| {
+            heard.extend_from_slice(samples);
+            Flow::Continue
+        }, |_, _| panic!("invalidated unchanged minimal model")).unwrap();
+        assert_eq!(heard, [0.2]);
+        let file = dir.join("chat_template.jinja");
+        std::fs::write(&file, "a").unwrap();
+        std::fs::remove_file(file).unwrap();
+        assert!(!watch.unchanged(&model).unwrap());
+    }
+
+    #[test]
+    fn higgs_unrelated_files_do_not_interrupt_the_render() {
+        use super::{Arc, Flow, HiggsRender, HiggsWatch, Model};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let server = Arc::new(1);
+        let watch = HiggsWatch::new(&dir).unwrap();
+        let render = HiggsRender::bound(&server, watch.clone());
+        let mut heard = Vec::new();
+        render.stream(&model, &server, &held, |receive| {
+            for name in ["README.md", "download.log", "notes.json"] {
+                let file = dir.join(name);
+                std::fs::write(&file, "first").unwrap();
+                std::fs::write(&file, "second").unwrap();
+                std::fs::remove_file(file).unwrap();
+                assert!(matches!(receive(&[0.2]), Flow::Continue));
+            }
+        }, &mut |samples| {
+            heard.extend_from_slice(samples);
+            Flow::Continue
+        }, |_, _| panic!("invalidated unchanged weights")).unwrap();
+        assert_eq!(heard, [0.2; 3]);
+        std::fs::write(dir.join("tokenizer_config.json"), "{}").unwrap();
+        assert!(!watch.unchanged(&model).unwrap());
+        assert!(!watch.unchanged(&model).unwrap());
+    }
+
+    #[test]
+    fn higgs_failed_unload_blocks_only_the_affected_session_until_cleanup() {
+        use super::{Arc, DirtyHiggs, Mutex, SUPERTONIC};
+        let held = one_at_a_time(backend_key(Backend::Cpu));
+        let dirty = DirtyHiggs(Mutex::new(Vec::new()));
+        let server = Arc::new(Mutex::new(vec![SUPERTONIC, "higgs-custom-a"]));
+        let other = Arc::new(Mutex::new(vec![SUPERTONIC]));
+        let failed = || Err("unload refused".to_owned());
+        assert!(dirty.clear(&server, &held, true, failed).is_err());
+        assert!(dirty.clear(&server, &held, false, failed).is_err());
+        assert!(server.lock().unwrap().contains(&SUPERTONIC));
+        dirty.clear(&other, &held, false, || panic!("touched another server")).unwrap();
+        dirty.clear(&server, &held, false, || {
+            server.lock().unwrap().retain(|id| *id != "higgs-custom-a");
+            Ok(())
+        }).unwrap();
+        assert_eq!(*server.lock().unwrap(), [SUPERTONIC]);
+        dirty.clear(&server, &held, false, || panic!("already clean")).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn higgs_writers_are_excluded_only_while_loading_and_streaming() {
+        use super::{Arc, HiggsRender, HiggsWatch, Model};
+        use std::fs::{self, OpenOptions};
+        use std::io::{Seek, SeekFrom, Write};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let inputs: Vec<_> = fs::read_dir(&dir).unwrap().map(|entry| entry.unwrap().path()).collect();
+        let writer = |path: &std::path::Path| OpenOptions::new().write(true).open(path);
+        let assert_protected = || {
+            for path in &inputs {
+                assert_eq!(writer(path).unwrap_err().raw_os_error(), Some(32), "{}", path.display());
+                assert!(fs::rename(path, dir.join("swapped")).is_err());
+                assert!(!fs::read(path).unwrap().is_empty());
+            }
+        };
+        let server = super::open_higgs(root, root, &model, &held, |_, _, _, _| {
+            assert_protected();
+            Ok(Arc::new(1))
+        }).unwrap();
+        let render = HiggsRender::bound(&server, HiggsWatch::new(&dir).unwrap());
+        for _ in 0..2 {
+            render.stream(&model, &server, &held, |_| assert_protected(),
+                &mut |_| panic!(), |_, _| panic!("unchanged model")).unwrap();
+            for path in &inputs {
+                drop(writer(path).unwrap());
+            }
+        }
+        for path in &inputs {
+            let original = fs::read(path).unwrap();
+            let offset = original.iter().rposition(|&b| b == b'a').unwrap();
+            let watch = HiggsWatch::new(&dir).unwrap();
+            let session = HiggsRender::bound(&server, watch.clone());
+            let mut file = writer(path).unwrap();
+            file.seek(SeekFrom::Start(offset as u64)).unwrap();
+            file.write_all(b"b").unwrap();
+            assert!(watch.pin().is_err());
+            assert!(HiggsWatch::new(&dir).is_err());
+            let load = super::open_higgs::<i32>(root, root, &model, &held, |_, _, _, _| panic!("loaded with an open writer"));
+            assert!(load.is_err());
+            let send: Result<(), String> = session.stream(&model, &server, &held, |_| panic!("sent with an open writer"),
+                &mut |_| panic!(), |_, _| panic!("nothing sent"));
+            assert!(send.is_err());
+            drop(file);
+            fs::write(path, original).unwrap();
+            assert!(watch.pin().is_err());
+        }
+        let fresh = HiggsRender::bound(&server, HiggsWatch::new(&dir).unwrap());
+        let failed = fresh.stream(&model, &server, &held, |_| Err::<(), _>("transport"),
+            &mut |_| panic!(), |_, _| panic!()).unwrap();
+        assert_eq!(failed, Err("transport"));
+        for path in &inputs {
+            drop(writer(path).unwrap());
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn higgs_lazy_load_rejects_transient_optional_sidecars() {
+        use super::{Arc, Flow, HiggsRender, HiggsWatch, Model, Mutex};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let server = Arc::new(Mutex::new(None::<Vec<u8>>));
+        for name in ["chat_template.jinja", "tokenizer_config.json", "higgs_audio_v2_tokenizer_config.json"] {
+            let path = dir.join(name);
+            let original = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let model = Model::selected_higgs(root).unwrap();
+            let held = one_at_a_time(backend_key(model.build().backend()));
+            for callback in [false, true] {
+                let watch = HiggsWatch::new(&dir).unwrap();
+                let render = HiggsRender::bound(&server, watch.clone());
+                let result = render.stream(&model, &server, &held, |receive| {
+                    if callback {
+                        let staged = dir.join("download.tmp");
+                        std::fs::write(&staged, &original).unwrap();
+                        std::fs::rename(staged, &path).unwrap();
+                    } else {
+                        std::fs::write(&path, &original).unwrap();
+                    }
+                    *server.lock().unwrap() = Some(std::fs::read(&path).unwrap());
+                    std::fs::remove_file(&path).unwrap();
+                    if callback {
+                        assert!(matches!(receive(&[0.8]), Flow::Stop));
+                    }
+                }, &mut |_| panic!("published transient sidecar audio"), |resident, id| {
+                    assert!(std::ptr::eq(resident, server.as_ref()));
+                    assert_eq!(id, super::higgs_id(model.higgs_entry().1));
+                    assert_eq!(resident.lock().unwrap().take().unwrap(), original);
+                });
+                assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+                assert!(server.lock().unwrap().is_none());
+                assert!(render.session.lock().unwrap().is_none());
+                assert!(!watch.unchanged(&model).unwrap());
+                model.check().unwrap();
+            }
+            std::fs::write(path, original).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn higgs_lazy_load_rejects_restored_directory_after_swap() {
+        restored_directory_swap(0);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn higgs_lazy_load_rejects_restored_parent_and_grandparent() {
+        restored_directory_swap(1);
+        restored_directory_swap(2);
+    }
+
+    #[cfg(unix)]
+    fn restored_directory_swap(depth: usize) {
+        use super::{Arc, Flow, HiggsRender, HiggsWatch, Model, Mutex};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("original/models");
+        let other = temp.path().join("other/models");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let dir = higgs_fixture(&root);
+        let alternate = higgs_fixture(&other);
+        std::fs::write(alternate.join("voice.GgUf"), "GGUFb").unwrap();
+        let target = dir.ancestors().nth(depth).unwrap();
+        let replacement = alternate.ancestors().nth(depth).unwrap();
+        let saved = temp.path().join("saved");
+        let model = Model::selected_higgs(&root).unwrap();
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        let server = Arc::new(Mutex::new(None::<Vec<u8>>));
+        for callback in [false, true] {
+            let watch = HiggsWatch::new(&dir).unwrap();
+            let render = HiggsRender::bound(&server, watch.clone());
+            let result = render.stream(&model, &server, &held, |receive| {
+                std::fs::rename(target, &saved).unwrap();
+                std::fs::rename(replacement, target).unwrap();
+                *server.lock().unwrap() = Some(std::fs::read(model.higgs_entry().0).unwrap());
+                std::fs::rename(target, replacement).unwrap();
+                std::fs::rename(&saved, target).unwrap();
+                if callback {
+                    assert!(matches!(receive(&[0.8]), Flow::Stop));
+                }
+            }, &mut |_| panic!("published replacement audio"), |resident, id| {
+                assert!(std::ptr::eq(resident, server.as_ref()));
+                assert_eq!(id, super::higgs_id(model.higgs_entry().1));
+                assert_eq!(resident.lock().unwrap().take().unwrap(), b"GGUFb");
+            });
+            assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+            assert!(server.lock().unwrap().is_none());
+            assert!(render.session.lock().unwrap().is_none());
+            assert!(!watch.unchanged(&model).unwrap());
+            model.check().unwrap();
+        }
+    }
+
+    #[test]
+    fn higgs_lazy_load_rejects_transient_weights_and_clears_the_actual_resident() {
+        use super::{Arc, Flow, HiggsRender, HiggsWatch, Model, Mutex};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let id = super::higgs_id(model.higgs_entry().1);
+        let server = Arc::new(Mutex::new(None::<Vec<u8>>));
+        let held = one_at_a_time(backend_key(model.build().backend()));
+        for file in ["voice.GgUf", "chat_template.jinja"] {
+            let path = dir.join(file);
+            let original = std::fs::read(&path).unwrap();
+            let mut replacement = original.clone();
+            *replacement.last_mut().unwrap() = b'b';
+            for sends_piece in [false, true] {
+                let render = HiggsRender::bound(&server, HiggsWatch::new(&dir).unwrap());
+                let mut heard = Vec::new();
+                let result = render.stream(&model, &server, &held, |receive| {
+                    #[cfg(windows)]
+                    {
+                        assert_eq!(std::fs::write(&path, &replacement).unwrap_err().raw_os_error(), Some(32));
+                        // An existing input is pinned; an additional GGUF can
+                        // still appear and disappear while the server loads.
+                        let transient = dir.join("transient.gguf");
+                        std::fs::write(&transient, &replacement).unwrap();
+                        *server.lock().unwrap() = Some(std::fs::read(&transient).unwrap());
+                        std::fs::remove_file(transient).unwrap();
+                    }
+                    #[cfg(unix)]
+                    {
+                        std::fs::write(&path, &replacement).unwrap();
+                        *server.lock().unwrap() = Some(std::fs::read(&path).unwrap());
+                        std::fs::write(&path, &original).unwrap();
+                    }
+                    if sends_piece {
+                        assert!(matches!(receive(&[0.8]), Flow::Stop));
+                    }
+                }, &mut |samples| {
+                    heard.extend_from_slice(samples);
+                    Flow::Continue
+                }, |resident, unloaded| {
+                    assert!(std::ptr::eq(resident, server.as_ref()));
+                    assert_eq!(unloaded, id);
+                    assert_eq!(resident.lock().unwrap().take().unwrap(), replacement);
+                });
+                assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+                assert!(heard.is_empty());
+                assert!(server.lock().unwrap().is_none());
+                assert!(render.session.lock().unwrap().is_none());
+                assert_eq!(Model::selected_higgs(root).unwrap(), model);
+                let fresh = HiggsRender::bound(&server, HiggsWatch::new(&dir).unwrap());
+                fresh.stream(&model, &server, &held, |receive| {
+                    let mut resident = server.lock().unwrap();
+                    let weights = resident.get_or_insert_with(|| std::fs::read(&path).unwrap());
+                    assert_eq!(*weights, original);
+                    receive(&[0.2]);
+                }, &mut |samples| {
+                    heard.extend_from_slice(samples);
+                    Flow::Continue
+                }, |_, _| panic!("unloaded unchanged weights")).unwrap();
+                assert_eq!(heard, [0.2]);
+                server.lock().unwrap().take();
+            }
+        }
+    }
+
+    #[test]
+    fn higgs_render_reuses_only_an_unchanged_live_session() {
+        use super::{Arc, HiggsRender, Model, Mutex, SpeechServer};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        let model = Model::selected_higgs(root).unwrap();
+        let client = SpeechServer {
+            repo_root: root.into(), models_root: root.into(), build: model.build(), model,
+            current: Mutex::new(Arc::new(0)),
+        };
+        let stop = AtomicBool::new(false);
+        let live = client.current();
+        let bound = HiggsRender::bound(&live, super::HiggsWatch::new(&dir).unwrap());
+        with_server_gate(client.backend(), None, |held| {
+            let reused = client.refresh_higgs(held, &stop, Some(&bound), Some(live.clone()),
+                |_, _, _, _| panic!("first warm phrase reopened a verified session"))?;
+            assert!(Arc::ptr_eq(&live, &reused));
+            Ok(())
+        }).unwrap();
+        let render = HiggsRender::default();
+        let opens = std::cell::Cell::new(0);
+        let phrase = |running| with_server_gate(client.backend(), None, |held| {
+            client.refresh_higgs(held, &stop, Some(&render), running, |_, _, _, _| {
+                opens.set(opens.get() + 1);
+                Ok(Arc::new(opens.get()))
+            })
+        });
+        let first = phrase(None).unwrap();
+        for _ in 0..4 {
+            assert!(Arc::ptr_eq(&first, &phrase(Some(first.clone())).unwrap()));
+        }
+        assert_eq!(opens.get(), 1);
+        let second = phrase(None).unwrap();
+        assert_eq!(opens.get(), 2);
+        assert!(!Arc::ptr_eq(&first, &second));
+        for name in ["voice.GgUf", "tokenizer.json"] {
+            let path = dir.join(name);
+            let stamp = path.metadata().unwrap().modified().unwrap();
+            let original = std::fs::read(&path).unwrap();
+            let mut changed = original.clone();
+            let index = changed.iter().rposition(|b| *b == b'a').unwrap();
+            changed[index] = b'b';
+            let live = client.current();
+            std::fs::write(&path, changed).unwrap();
+            std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+            assert!(phrase(Some(live.clone())).is_err());
+            assert!(Arc::ptr_eq(&live, &client.current()));
+            std::fs::write(&path, original).unwrap();
+            phrase(Some(live)).unwrap();
+        }
+    }
+
+    #[test]
+    fn higgs_reconnect_and_deferred_unload_follow_the_loaded_session() {
+        use super::{Arc, Model, Mutex, SpeechServer, HIGGS, SUPERTONIC};
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = higgs_fixture(root);
+        for name in ["duration_predictor", "text_encoder", "vector_estimator", "vocoder"] {
+            touch(&root.join(format!("supertonic3/onnx/{name}.onnx")));
+        }
+        for voice in speech_engines::supertonic::VOICES {
+            touch(&root.join(format!("supertonic3/voice_styles/{voice}.json")));
+        }
+        let model = Model::selected_higgs(root).unwrap();
+        let id = super::higgs_id(model.higgs_entry().1);
+        assert!(id.starts_with("higgs-custom-"));
+        let build = model.build();
+        let backend = build.backend();
+        let running = Arc::new(super::config(root, super::catalogue(root, Some(model.higgs_entry())), build));
+        let supertonic = || {
+            let requested = super::config(root, super::models(root), build);
+            assert!(!requested.models.iter().any(|m| m.id.starts_with(HIGGS)));
+            let reused = super::shared_or_start(requested, SUPERTONIC, Some(running.clone()),
+                |s| s, |_| true, |_| panic!("restarted the shared server")).unwrap();
+            assert!(Arc::ptr_eq(&reused, &running));
+        };
+        supertonic();
+        let client = SpeechServer {
+            repo_root: root.into(), models_root: root.into(), build, model,
+            current: Mutex::new(Arc::new(0)),
+        };
+        let stop = AtomicBool::new(false);
+        let connect = |session| with_server_gate(client.backend(), None, |held| {
+            client.refresh_higgs(held, &stop, None, None, |_, config, build, requested| {
+                assert!(try_one_at_a_time(backend_key(build.backend())).is_none());
+                assert_eq!(requested, id);
+                assert!(config.models.iter().any(|m| m.id == id && m.path == dir.canonicalize().unwrap().join("voice.GgUf")));
+                assert!(config.models.iter().any(|m| m.id == SUPERTONIC));
+                assert!(!config.models.iter().any(|m| m.id == HIGGS));
+                Ok(Arc::new(session))
+            })
+        });
+        let first = connect(1).unwrap();
+        let second = connect(2).unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        let sidecar = dir.join("chat_template.jinja");
+        std::fs::write(&sidecar, "b").unwrap();
+        assert!(connect(3).is_err());
+        let changed_model = Model::selected_higgs(root).unwrap();
+        let changed = super::catalogue(root, Some(changed_model.higgs_entry()));
+        assert!(changed.iter().any(|m| m.id.starts_with("higgs-custom-") && m.id != id));
+        std::fs::remove_file(dir.join("tokenizer.json")).unwrap();
+        assert!(connect(4).is_err());
+        supertonic();
+        let requested = super::config(root, super::models(root), build);
+        let restarted = super::shared_or_start(requested, SUPERTONIC, Some(running.clone()),
+            |s| s, |_| false, |config| Ok(Arc::new(config))).unwrap();
+        assert!(!Arc::ptr_eq(&restarted, &running));
+        assert!(!restarted.models.iter().any(|m| m.id.starts_with(HIGGS)));
+        assert!(!super::higgs_gguf(root).is_file());
+        let remaining = super::models(root);
+        assert!(remaining.iter().any(|m| m.id == SUPERTONIC));
+        assert!(!remaining.iter().any(|m| m.id.starts_with(HIGGS)));
+        let (server, unload_id) = client.higgs_session();
+        let pool = super::PendingUnloads::default();
+        let (tx, rx) = channel();
+        let held = one_at_a_time(backend_key(backend));
+        let unload = pool.pool(backend).start(move || {
+            let _gate = one_at_a_time(backend_key(backend));
+            tx.send((server, unload_id)).unwrap();
+        }, |work| std::thread::Builder::new().spawn(work)).unwrap();
+        drop(client);
+        std::fs::write(root.join("active.json"), r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+        assert!(super::models(root).iter().any(|m| m.id == HIGGS && m.path.ends_with("q6_k.gguf")));
+        drop(held);
+        unload.join().unwrap();
+        let (server, unload_id) = rx.recv().unwrap();
+        assert!(Arc::ptr_eq(&server, &second));
+        assert_eq!(unload_id, id);
+    }
+
     /// Qwen3-TTS enters the same server's configuration at the quantisation the settings picked: the plain Base
     /// talker and the Russian-stress one, both on the performance preset with the voice-prompt cache.
     #[test]
@@ -1125,12 +3538,12 @@ pub(super) mod tests {
         let raw = higgs.server().speech_stream(&req, &std::sync::atomic::AtomicBool::new(false), &mut |_| super::Flow::Continue);
         eprintln!("before: the 0.6 s reference as it is cut: {:?}", raw.as_ref().map(|d| d.samples).map_err(|e| e.to_string()));
         let started = std::time::Instant::now();
-        let prepared = higgs.speak(text, Some(&short), None, opts(), &mut |_| {}, false, &|| {});
+        let prepared = higgs.speak(text, Some(&short), None, opts(), &mut |_| {}, false, &|| {}, None);
         eprintln!("after: the same reference prepared: {:?} in {:.1} s", prepared.as_ref().map(Vec::len), started.elapsed().as_secs_f64());
         let pid = higgs.server().pid();
         higgs.server().kill();
         let started = std::time::Instant::now();
-        let again = higgs.speak(text, None, None, opts(), &mut |_| {}, false, &|| {});
+        let again = higgs.speak(text, None, None, opts(), &mut |_| {}, false, &|| {}, None);
         eprintln!("server {pid} killed before a phrase: {:?} in {:.1} s, server now {}", again.as_ref().map(Vec::len), started.elapsed().as_secs_f64(), higgs.server().pid());
         let started = std::time::Instant::now();
         let mut pieces = 0;
@@ -1139,7 +3552,7 @@ pub(super) mod tests {
             if pieces == 3 {
                 higgs.cancel.store(true, Ordering::SeqCst);
             }
-        }, false, &|| {});
+        }, false, &|| {}, None);
         eprintln!("cancelled at the third piece: {:?} after {:.1} s", cancelled.as_ref().map(Vec::len), started.elapsed().as_secs_f64());
         assert!(prepared.is_ok() && again.is_ok());
     }
@@ -1249,7 +3662,7 @@ pub(super) mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"GGUFmodel").unwrap();
 
-        let config = super::config(root.path(), root.path(), Build::Cpu);
+        let config = super::config(root.path(), super::models(root.path()), Build::Cpu);
         let entries: Vec<_> = config.models.iter().filter(|model| model.id == super::VOXCPM2).collect();
         assert_eq!(entries.len(), 1);
         let entry = entries[0];

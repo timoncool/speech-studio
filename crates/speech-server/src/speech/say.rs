@@ -463,12 +463,29 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
         said.extend(ids.iter().zip(&phrases).map(|(id, p)| (std::time::Instant::now(), sid.clone(), id.clone(), p.clone())));
     }
     let started = enqueue(&paths, &queue, sid.clone(), json!({ "ids": ids, "aloud": true })).await;
-    if !started.status().is_success() {
-        return started;
+    let (parts, body) = started.into_parts();
+    let bytes = match axum::body::to_bytes(body, usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(e) => {
+            mark_failed_phrases(&paths.workspace, &sid, &ids, |_| Some(e.to_string()));
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string());
+        }
+    };
+    if !parts.status.is_success() {
+        let error = match serde_json::from_slice::<Value>(&bytes) {
+            Ok(reply) => reply["detail"].as_str().or_else(|| reply["error"].as_str())
+                .map(str::to_owned).unwrap_or_else(|| parts.status.to_string()),
+            Err(e) => format!("{}: {e}", parts.status),
+        };
+        mark_failed_phrases(&paths.workspace, &sid, &ids, |_| Some(error.clone()));
+        return Response::from_parts(parts, axum::body::Body::from(bytes));
     }
-    let job: Value = match axum::body::to_bytes(started.into_body(), usize::MAX).await.map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string())) {
+    let job: Value = match serde_json::from_slice(&bytes) {
         Ok(v) => v,
-        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e),
+        Err(e) => {
+            mark_failed_phrases(&paths.workspace, &sid, &ids, |_| Some(e.to_string()));
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string());
+        }
     };
     if let Some(job_id) = job["job_id"].as_str().map(str::to_string) {
         tokio::spawn(failed_job_marks_phrases(paths.workspace, queue, sid, job_id, ids.clone(), activity.clone()));
@@ -476,8 +493,6 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
     Json(json!({ "voicing": ids.len(), "blocks": ids })).into_response()
 }
 
-/// A voicing job that fails as a whole (an engine without the language, a missing model) leaves its phrases unsaid with
-/// its reason, so `state` says they failed instead of waiting for ever.
 async fn failed_job_marks_phrases(workspace: std::path::PathBuf, queue: jobs::JobQueue, sid: String, job_id: String, ids: Vec<String>, activity: Arc<archive::Activity>) {
     let end = loop {
         match queue.wait(&job_id, 300).await {
@@ -486,7 +501,19 @@ async fn failed_job_marks_phrases(workspace: std::path::PathBuf, queue: jobs::Jo
         }
     };
     match end.as_ref().and_then(|snap| snap["status"].as_str()) {
-        Some("done") => return,
+        Some("done") => {
+            // One job can serve multiple submissions; a failed block belongs
+            // only to the submission that queued it.
+            let Some(failed) = end.as_ref().and_then(|snap| snap["result"]["failed"].as_array()) else { return };
+            let errors: HashMap<_, _> = failed.iter().filter_map(|failure| {
+                Some((failure["block"].as_str()?, failure["error"].as_str()?))
+            }).collect();
+            if ids.iter().any(|id| errors.contains_key(id.as_str())) {
+                activity.failed();
+                mark_failed_phrases(&workspace, &sid, &ids, |id| errors.get(id).map(|error| error.to_string()));
+            }
+            return;
+        }
         Some("cancelled") => {
             activity.stopped();
             return;
@@ -495,19 +522,47 @@ async fn failed_job_marks_phrases(workspace: std::path::PathBuf, queue: jobs::Jo
         _ => {
             tracing::warn!("say: missing outcome for job {job_id} of {sid}");
             activity.failed();
-            return;
         }
     }
-    let Some(error) = end.and_then(|s| s["error"].as_str().map(str::to_string)) else { return };
-    let marked = crate::speech::edit(&workspace, &sid, |project| {
-        for id in &ids {
+    let error = end.and_then(|s| s["error"].as_str().map(str::to_string)).unwrap_or_else(|| t!("render-synth-thread-ended"));
+    mark_failed_phrases(&workspace, &sid, &ids, |_| Some(error.clone()));
+}
+
+fn mark_failed_phrases(workspace: &std::path::Path, sid: &str, ids: &[String], reason: impl Fn(&str) -> Option<String>) {
+    let marked = crate::speech::edit(workspace, sid, |project| {
+        for id in ids {
+            let Some(text) = reason(id) else { continue };
             if let Some(b) = project.block_mut(id).filter(|b| b.takes.is_empty() && b.error.is_none()) {
-                b.error = Some(sp::BlockError { key: String::new(), text: error.clone() });
+                b.error = Some(sp::BlockError { key: String::new(), text });
             }
         }
     });
     if let Err(e) = marked {
         tracing::error!("[ERROR] say: the failed phrases of {sid} were not marked: {e}");
+    }
+}
+
+#[cfg(test)]
+impl SpeechPaths {
+    pub(crate) async fn assert_higgs_partial_failure(&self) {
+        std::fs::create_dir_all(&self.workspace).unwrap();
+        let sid = sp::new_id();
+        let project = sp::from_lines("Session", "First.\nSecond.\nThird.", "Narrator");
+        let ids = project.blocks().map(|b| b.id.clone()).collect::<Vec<_>>();
+        let activity = archive::create(&self.workspace, &sid, &project).unwrap();
+        let queue = jobs::JobQueue::new();
+        let result = json!({"done": 1, "failed": [
+            {"block": ids[0], "error": t!("render-model-changed")},
+            {"block": ids[2], "error": "another submission"}
+        ]});
+        let job = queue.enqueue(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&sid)),
+            Box::new(move |_| Ok(result))).await.unwrap();
+        failed_job_marks_phrases(self.workspace.clone(), queue, sid.clone(), job, ids[..2].to_vec(), activity).await;
+        let project = crate::speech::load(&self.workspace, &sid).unwrap();
+        let blocks = &project.chapters[0].blocks;
+        assert_eq!(phrase_state(&blocks[0]), "failed");
+        assert_eq!(blocks[0].error.as_ref().unwrap().text, t!("render-model-changed"));
+        assert!(blocks[1].error.is_none() && blocks[2].error.is_none());
     }
 }
 

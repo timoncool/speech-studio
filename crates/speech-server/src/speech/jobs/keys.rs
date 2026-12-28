@@ -86,7 +86,7 @@ impl JobSnapshot {
     fn capture(p: &SpeechPaths, project: &SpeechProject, b: &Block, inputs: &mut VoxInputs) -> Result<Option<Self>, String> {
         let own = project.engine_of(b);
         if own != VOXCPM {
-            return tts_host::RenderSnapshot::capture(&p.models_root, own, render_preset(project, b))
+            return tts_host::RenderSnapshot::capture_for_render(&p.models_root, own, render_preset(project, b))
                 .map(|selected| selected.map(Self::Host));
         }
         let source = inputs.source(p)?.clone();
@@ -145,6 +145,14 @@ struct KeyBatch<'a> {
 }
 
 impl<'a> KeyBatch<'a> {
+    fn prepared(paths: &'a SpeechPaths, project: &'a SpeechProject, higgs: Option<&tts_host::RenderSnapshot>) -> Result<Self, String> {
+        let mut batch = Self::new(paths, project)?;
+        if let Some(selected) = higgs {
+            batch.engines.insert("higgs".into(), selected.tag());
+        }
+        Ok(batch)
+    }
+
     fn new(paths: &'a SpeechPaths, project: &'a SpeechProject) -> Result<Self, String> {
         let mut batch = Self::without_sources(paths, project)?;
         batch.index_sources();
@@ -485,12 +493,31 @@ fn drama_speech_changed(spoken: &str, normalized: bool, text: &str, opts: &prepa
 }
 
 pub(crate) fn keys_checked(p: &SpeechPaths, project: &SpeechProject) -> Result<BTreeMap<String, String>, String> {
+    keys_with_higgs(p, project, &mut None)
+}
+
+// A voice name can change between two passes. The model that made the audio cannot.
+pub(crate) fn keys_with_higgs(
+    p: &SpeechPaths, project: &SpeechProject, higgs: &mut Option<String>,
+) -> Result<BTreeMap<String, String>, String> {
     let mut batch = KeyBatch::new(p, project)?;
-    Ok(project.blocks().map(|b| (b.id.clone(), batch.key(b, None))).collect())
+    if let Some(tag) = higgs.as_ref() {
+        batch.engines.insert("higgs".into(), tag.clone());
+    }
+    let keys = project.blocks().map(|b| (b.id.clone(), batch.key(b, None))).collect();
+    *higgs = batch.engines.remove("higgs");
+    Ok(keys)
 }
 
 pub(crate) fn block_identity(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<KeyIdentity, String> {
-    let mut batch = KeyBatch::new(p, project)?;
+    prepared_identity(p, project, b, None)
+}
+
+fn prepared_identity(
+    p: &SpeechPaths, project: &SpeechProject, b: &Block, higgs: Option<&tts_host::RenderSnapshot>,
+) -> Result<KeyIdentity, String> {
+    verify_higgs(higgs, project, b)?;
+    let mut batch = KeyBatch::prepared(p, project, higgs)?;
     if project.engine_of(b) == VOXCPM {
         batch.vox.source(p)?;
         batch.vox.voice(p, project, b)?;
@@ -508,6 +535,24 @@ fn render_preset(project: &SpeechProject, b: &Block) -> Option<String> {
         Some(voice) => preset_of(engine, Some(&voice)).map(str::to_owned),
         None => crate::engines::get(engine)?.presets.first().map(|p| p.id.to_string()),
     }
+}
+
+// Capture before the first key lookup. Recomputing a key can replace the job's
+// cached observer; it must not replace the observer of an already planned render.
+type HiggsPlan = Result<tts_host::RenderSnapshot, String>;
+
+fn plan_higgs(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Option<HiggsPlan> {
+    (project.engine_of(b) == "higgs").then(|| {
+        tts_host::RenderSnapshot::capture(&p.models_root, "higgs", render_preset(project, b))?
+            .ok_or_else(|| t!("render-model-changed"))
+    })
+}
+
+fn verify_higgs(selected: Option<&tts_host::RenderSnapshot>, project: &SpeechProject, b: &Block) -> Result<(), String> {
+    if let Some(selected) = selected {
+        selected.verify(project.engine_of(b), render_preset(project, b), &selected.tag())?;
+    }
+    Ok(())
 }
 
 pub(crate) fn prepare_attempt(
@@ -2443,7 +2488,8 @@ mod batch_tests {
 /// Renames a library voice (`rename` moves its files) and the Speech projects that speak with it follow: they name
 /// the new voice, and a take made with the old name stays the block's voiced take, the voice being the same sound.
 pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
-    let mut using: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let mut higgs = None;
+    let mut using = Vec::new();
     for entry in std::fs::read_dir(&p.workspace).into_iter().flatten().flatten() {
         let pid = entry.file_name().to_string_lossy().into_owned();
         if !crate::speech::project_path(&p.workspace, &pid).is_file() {
@@ -2451,14 +2497,15 @@ pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce()
         }
         let Ok(project) = crate::speech::load(&p.workspace, &pid) else { continue };
         if project.clone().rename_voice(from, to) {
-            using.push((pid, keys(p, &project)));
+            let before = keys_with_higgs(p, &project, &mut higgs).unwrap_or_else(|_| invalid_keys(&project));
+            using.push((pid, before));
         }
     }
     rename()?;
     for (pid, before) in using {
         crate::speech::edit(&p.workspace, &pid, |project| {
             project.rename_voice(from, to);
-            let after = keys(p, project);
+            let after = keys_with_higgs(p, project, &mut higgs).unwrap_or_else(|_| invalid_keys(project));
             for b in project.chapters.iter_mut().flat_map(|c| c.blocks.iter_mut()) {
                 if let (Some(old), Some(new)) = (before.get(&b.id), after.get(&b.id)) {
                     b.takes.iter_mut().filter(|t| &t.key == old).for_each(|t| t.key = new.clone());
@@ -2467,6 +2514,64 @@ pub fn rename_voice(p: &SpeechPaths, from: &str, to: &str, rename: impl FnOnce()
         })?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+impl SpeechPaths {
+    pub(crate) fn assert_higgs_remap(&self, directory: &Path) {
+        use std::fs;
+        fs::create_dir_all(&self.voices_dir).unwrap();
+        let original = self.voices_dir.join("Before.wav");
+        fs::write(&original, b"reference").unwrap();
+        let mut book = sp::from_lines("Book", "Hello.", "Narrator");
+        book.settings.engine = "higgs".into();
+        book.settings.voice = Some("Before".into());
+        book.settings.auto_stress = false;
+        let key = block_key(self, &book, &book.chapters[0].blocks[0]).unwrap();
+        let engine = engine_tag(self, &book, "higgs");
+        let block = &mut book.chapters[0].blocks[0];
+        block.active = Some(1);
+        block.takes.push(Take {
+            n: 1, file: "one.wav".into(), text: block.text.clone(), key, engine,
+            voice: "Before".into(), source: "synth".into(), ..Default::default()
+        });
+        let pid = sp::new_id();
+        crate::speech::save(&self.workspace, &pid, &book).unwrap();
+        let template = directory.join("chat_template.jinja");
+        rename_voice(self, "Before", "After", || {
+            fs::write(&template, "b").unwrap();
+            fs::rename(original, self.voices_dir.join("After.wav")).map_err(|e| e.to_string())
+        }).unwrap();
+        let renamed = crate::speech::load(&self.workspace, &pid).unwrap();
+        let block = renamed.blocks().next().unwrap();
+        assert_eq!(renamed.voice_of(block).as_deref(), Some("After"));
+        assert_ne!(block.takes[0].key, block_key(self, &renamed, block).unwrap());
+        fs::write(template, "a").unwrap();
+        assert_eq!(block.takes[0].key, block_key(self, &renamed, block).unwrap());
+    }
+
+    pub(crate) fn assert_voxcpm_key(&self, directory: &Path) {
+        use std::fs;
+        fs::create_dir_all(&self.voices_dir).unwrap();
+        fs::write(self.voices_dir.join("Reader.wav"), b"reference").unwrap();
+        let mut book = sp::from_lines("Book", "Hello.", "Narrator");
+        book.settings.engine = VOXCPM.into();
+        book.settings.voice = Some("Reader".into());
+        book.settings.auto_stress = false;
+        let block = book.blocks().next().unwrap();
+        let key = || keys_cached(self, &book)[&block.id].clone();
+        let missing = key();
+        let weights = speech_engines::voxcpm::gguf(&self.models_root);
+        fs::create_dir_all(weights.parent().unwrap()).unwrap();
+        fs::write(&weights, b"GGUFa").unwrap();
+        let initial = key();
+        assert_ne!(initial, missing);
+        assert_eq!(initial, attempt_key(self, &book, block).unwrap().0);
+        fs::remove_file(directory.join("voice.GgUf")).unwrap();
+        assert_eq!(key(), initial);
+        fs::write(weights, b"GGUFb").unwrap();
+        assert_ne!(key(), initial);
+    }
 }
 
 /// Что за движок и модель озвучивают блок — часть ключа дубля.

@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use crate::engines::acpp::{PendingUnloads, UnloadPool, Unloading, PENDING_UNLOADS};
 use crate::engines::{acpp, models, qwen_tts};
+pub(crate) use super::prepared_host::*;
 use crate::jobs::ENGINE_STUCK;
 
 const GUARD_GRACE_SECS: u64 = 20;
@@ -31,7 +32,7 @@ pub const SEED_RANGE: u64 = 1 << 31;
 
 /// Модель на видеокарте: одна на процесс — Higgs или Drama 3 (Drama 3 занимает почти всю карту 24 ГБ).
 #[derive(Clone)]
-pub struct Tts(Arc<Resident<Voice>>, Option<RenderSnapshot>);
+pub struct Tts(Arc<Resident<Voice>>, Option<(VersionedSnapshot, Arc<acpp::HiggsRender>)>);
 
 enum Voice {
     Higgs(crate::engines::acpp::Higgs),
@@ -84,40 +85,173 @@ enum Talker {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Model {
+pub(super) struct Model {
     root: PathBuf,
     talker: Talker,
     quant: String,
+    physical_higgs: Option<PathBuf>,
     path: PathBuf,
     choice: &'static str,
     build: Build,
 }
 
+fn installed_higgs(root: &Path, settings: &Value) -> Result<(PathBuf, String), String> {
+    let (dir, quant) = models::resolve_tts(root, settings);
+    // Discovery can pick a neighbour, but an explicitly requested quant must exist.
+    if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() {
+        if let Some(requested) = settings.get("tts").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if requested != quant {
+                let missing = root.join(format!("higgs-{requested}/{requested}.gguf"));
+                return Err(t!("render-higgs-model-missing", path = missing.display().to_string()));
+            }
+        }
+    }
+    let path = dir.join(format!("{quant}.gguf"));
+    if !path.is_file() {
+        return Err(t!("render-higgs-model-missing", path = path.display().to_string()));
+    }
+    Ok((path, quant))
+}
+
+pub(super) fn custom_higgs_status(settings: &Value) -> Option<String> {
+    blocking_higgs_read(|| {
+        if let Some(error) = models::custom_higgs::status(settings) {
+            return Some(error);
+        }
+        let path = settings.get("higgs_model")?.as_str()?;
+        if path == "none" {
+            return None;
+        }
+        observe_higgs(path).err()
+    })
+}
+
+fn observe_higgs(path: &str) -> Result<Arc<acpp::HiggsWatch>, String> {
+    acpp::HiggsWatch::new(Path::new(path))
+        .map_err(|_| t!("render-higgs-model-custom-missing", path = path.to_owned()))
+}
+
+pub(super) fn higgs_unavailable(root: &Path) -> Option<String> {
+    let Ok(settings) = models::try_load_selection(root) else {
+        return Some(t!("render-higgs-model-custom-missing", path = "active.json".to_owned()));
+    };
+    if settings.get("higgs_model").is_some_and(|v| v != "none") {
+        custom_higgs_status(&settings)
+    } else {
+        installed_higgs(root, &settings).err()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    pub(super) static HIGGS_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn read_higgs_source(root: &Path) -> Result<(PathBuf, String), String> {
+    #[cfg(test)]
+    HIGGS_READS.set(HIGGS_READS.get() + 1);
+    blocking_higgs_read(|| models::higgs_source(root))
+}
+
+fn read_observed_source(watch: &acpp::HiggsWatch, directory: &Path) -> Result<(PathBuf, String), String> {
+    #[cfg(test)]
+    HIGGS_READS.set(HIGGS_READS.get() + 1);
+    blocking_higgs_read(|| watch.read_source(directory))
+}
+
+fn blocking_higgs_read<T>(read: impl FnOnce() -> T) -> T {
+    // Synchronous preflight can run inside an axum task. Hand its scheduler
+    // core back to Tokio while hashing, without losing the task's key cache.
+    if tokio::runtime::Handle::try_current().is_ok_and(|runtime| {
+        matches!(runtime.runtime_flavor(), tokio::runtime::RuntimeFlavor::MultiThread)
+    }) {
+        tokio::task::block_in_place(read)
+    } else {
+        read()
+    }
+}
+
 impl Model {
+    pub(super) fn selected_higgs(root: &Path) -> Result<Self, String> {
+        Self::read(root, Talker::Higgs)
+    }
+
+    pub(super) fn higgs_entry(&self) -> (&Path, Option<&str>) {
+        match &self.physical_higgs {
+            Some(path) => (path, Some(&self.quant)),
+            None => (&self.path, None),
+        }
+    }
+
+    pub(super) fn matches_directory(&self, directory: &Path) -> Result<bool, String> {
+        let selected = self.path.parent().ok_or_else(|| t!("render-model-changed"))?;
+        Ok(self.physical_higgs.as_deref().and_then(Path::parent) == Some(directory)
+            && selected.canonicalize().map_err(|_| t!("render-model-changed"))? == directory)
+    }
+
+    pub(super) fn build(&self) -> Build {
+        self.build
+    }
+
     fn read(root: &Path, talker: Talker) -> Result<Self, String> {
+        Self::read_observed(root, talker, None)
+    }
+
+    fn read_observed(root: &Path, talker: Talker, watch: Option<&Arc<acpp::HiggsWatch>>) -> Result<Self, String> {
+        // The digest can take seconds. Only reconcile the selection under the writer lock.
+        let source = if talker == Talker::Higgs {
+            let selection = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
+            let (path, quant) = if let Some(watch) = watch {
+                let directory = selection.get("higgs_model").and_then(Value::as_str)
+                    .ok_or_else(|| t!("render-model-changed"))?;
+                // Once a render has selected a custom directory, losing an
+                // input is a conflict, not a superseding project edit.
+                capture_higgs_source(root, Path::new(directory), watch).map_err(|error| {
+                    tracing::warn!("Higgs capture failed: {error}");
+                    t!("render-model-changed")
+                })?
+            } else {
+                read_higgs_source(root)?
+            };
+            // The lazy loader must never resolve a user-controlled junction again.
+            let physical = if selection.get("higgs_model").is_some_and(|v| v != "none") {
+                let parent = path.parent().ok_or_else(|| t!("render-model-changed"))?;
+                let name = path.file_name().ok_or_else(|| t!("render-model-changed"))?;
+                let directory = match watch {
+                    Some(watch) => watch.physical_dir().to_owned(),
+                    None => parent.canonicalize().map_err(|_| t!("render-model-changed"))?,
+                };
+                Some(directory.join(name))
+            } else {
+                None
+            };
+            Some((selection, path, quant, physical))
+        } else {
+            None
+        };
         let _selection = models::selection_writes();
         let settings = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
         let choice = models::server_choice(root, "tts_backend");
-        let (quant, path, build) = match talker {
+        let (quant, path, build, physical_higgs) = match talker {
             Talker::Higgs => {
-                let (dir, quant) = models::resolve_tts(root, &settings);
-                let path = acpp::higgs_gguf(root);
-                // resolve_tts also serves discovery, where a neighbouring installed quant is acceptable.
-                if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() {
-                    if let Some(requested) = settings.get("tts").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-                        if requested != quant {
-                            let missing = root.join(format!("higgs-{requested}/{requested}.gguf"));
-                            return Err(t!("render-higgs-model-missing", path = missing.display().to_string()));
-                        }
-                    }
-                }
-                if path != dir.join(format!("{quant}.gguf")) {
+                let (before, path, quant, physical) = source.expect("Higgs source");
+                if before.get("higgs_model") != settings.get("higgs_model") {
                     return Err(t!("render-model-changed"));
                 }
-                if !path.is_file() {
-                    return Err(t!("render-higgs-model-missing", path = path.display().to_string()));
+                let custom = settings.get("higgs_model").and_then(Value::as_str).filter(|s| *s != "none");
+                if let Some(dir) = custom {
+                    if path.parent() != Some(Path::new(dir)) {
+                        return Err(t!("render-model-changed"));
+                    }
+                } else {
+                    let (installed, selected) = installed_higgs(root, &settings)?;
+                    if settings.get("higgs_model").is_some_and(|v| v != "none")
+                        || selected != quant || path != installed
+                    {
+                        return Err(t!("render-model-changed"));
+                    }
                 }
-                (quant, path, acpp::build_for(choice)?)
+                (quant, path, acpp::build_for(choice)?, physical)
             }
             Talker::Qwen { .. } | Talker::Design => {
                 let quant = models::qwen_quant(root);
@@ -144,13 +278,29 @@ impl Model {
                     }
                     Talker::Higgs => unreachable!(),
                 };
-                (quant, path, build)
+                (quant, path, build, None)
             }
         };
-        Ok(Self { root: root.into(), talker, quant, path, choice, build })
+        Ok(Self { root: root.into(), talker, quant, physical_higgs, path, choice, build })
     }
 
-    fn check(&self) -> Result<(), String> {
+    pub(super) fn check_selection(&self) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        let _held = models::selection_writes();
+        let settings = models::try_load_selection(&self.root).map_err(|_| t!("render-model-changed"))?;
+        let same_source = if self.physical_higgs.is_some() {
+            settings.get("higgs_model").and_then(Value::as_str).map(Path::new) == self.path.parent()
+        } else {
+            settings.get("higgs_model").is_none_or(|v| v == "none")
+                && installed_higgs(&self.root, &settings).is_ok_and(|(path, quant)| path == self.path && quant == self.quant)
+        };
+        if !same_source || models::server_choice(&self.root, "tts_backend") != self.choice {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn check(&self) -> Result<(), String> {
         crate::jobs::check_cancelled()?;
         if Self::read(&self.root, self.talker).as_ref() != Ok(self) {
             return Err(t!("render-model-changed"));
@@ -159,13 +309,66 @@ impl Model {
     }
 
     fn bind<T>(&self, host: &Mutex<Option<Slot<T>>>, pending: &PendingUnloads, load: impl FnOnce() -> Result<T, String>) -> Result<Arc<Resident<T>>, String> {
-        let resident = load_or_reuse(host, HostKey::Model(self.clone()), self.build.backend(), pending, || self.check(), load)?;
-        self.admit(&resident)?;
+        self.bind_watched(host, pending, None, load)
+    }
+
+    fn bind_watched<T>(&self, host: &Mutex<Option<Slot<T>>>, pending: &PendingUnloads, watch: Option<&Arc<acpp::HiggsWatch>>, load: impl FnOnce() -> Result<T, String>) -> Result<Arc<Resident<T>>, String> {
+        let key = HostKey::Model(self.clone());
+        let backend = self.build.backend();
+        let cached = watch.and_then(|_| {
+            let slot = host.lock().unwrap_or_else(|p| p.into_inner());
+            slot.as_ref().filter(|slot| slot.current.key == key && slot.current.backend == backend)
+                .map(|slot| slot.current.clone())
+        });
+        let resident = if let Some(cached) = cached {
+            cached
+        } else {
+            load_or_reuse(host, key, backend, pending, || {
+                if let Some(watch) = watch {
+                    self.check_watched(watch)
+                } else {
+                    self.check()
+                }
+            }, load)?
+        };
+        if let Err(error) = self.admit_watched(&resident, watch.map(Arc::as_ref)) {
+            if watch.is_some() && error == t!("render-model-changed") {
+                retire_if_current(host, &resident);
+            }
+            return Err(error);
+        }
+        if let Some(watch) = watch {
+            let mut slot = host.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(slot) = slot.as_mut().filter(|slot| Arc::ptr_eq(&slot.current, &resident)) {
+                slot.higgs_watch = Some(watch.clone());
+            }
+        }
         Ok(resident)
+    }
+
+    fn check_watched(&self, watch: &acpp::HiggsWatch) -> Result<(), String> {
+        self.check_selection()?;
+        if !watch.unchanged(self)? {
+            return Err(t!("render-model-changed"));
+        }
+        // A shared-input comparison can outlive the selection it validated.
+        self.check_selection()
+    }
+
+    fn admit_watched<T>(&self, resident: &Resident<T>, watch: Option<&acpp::HiggsWatch>) -> Result<(), String> {
+        if let Some(watch) = watch {
+            self.check_watched(watch)?;
+            return self.check_resident(resident);
+        }
+        self.admit(resident)
     }
 
     fn admit<T>(&self, resident: &Resident<T>) -> Result<(), String> {
         self.check()?;
+        self.check_resident(resident)
+    }
+
+    fn check_resident<T>(&self, resident: &Resident<T>) -> Result<(), String> {
         if !matches!(&resident.key, HostKey::Model(model) if model == self)
             || resident.backend != self.build.backend() || resident.retired.get().is_some()
         {
@@ -184,13 +387,88 @@ impl Model {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct RenderSnapshot {
-    model: Model,
-    preset: Option<String>,
+#[derive(Clone, Debug)]
+pub(crate) enum HostSnapshot {
+    Versioned(VersionedSnapshot),
+    Fixed { root: PathBuf, engine: &'static str, preset: Option<String> },
 }
 
-impl RenderSnapshot {
+// Same cache identity as speech::jobs::engine_tag. These local engines
+// have no selectable quant and need no access to the Higgs selection.
+fn fixed_tag(engine: &str) -> String {
+    match engine {
+        crate::engines::supertonic::ENGINE => format!("{engine}:int8"),
+        crate::engines::audio8::ENGINE => format!("{engine}:q8_0"),
+        _ => engine.to_owned(),
+    }
+}
+
+impl HostSnapshot {
+    #[cfg(test)]
+    fn into_versioned(self) -> VersionedSnapshot {
+        let Self::Versioned(snapshot) = self else { panic!("expected a selectable model") };
+        snapshot
+    }
+
+    pub(crate) fn capture(root: &Path, id: &str, preset: Option<String>) -> Result<Option<Self>, String> {
+        let engine = match id {
+            crate::engines::supertonic::ENGINE => crate::engines::supertonic::ENGINE,
+            crate::engines::audio8::ENGINE => crate::engines::audio8::ENGINE,
+            models::DRAMA_TTS => models::DRAMA_TTS,
+            _ => return VersionedSnapshot::capture(root, id, preset).map(|s| s.map(Self::Versioned)),
+        };
+        Ok(Some(Self::Fixed { root: root.into(), engine, preset }))
+    }
+
+    pub(crate) fn tag(&self) -> String {
+        match self {
+            Self::Versioned(snapshot) => snapshot.tag(),
+            Self::Fixed { engine, .. } => fixed_tag(engine),
+        }
+    }
+
+    pub(crate) fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
+        match self {
+            Self::Versioned(snapshot) => snapshot.verify(id, preset, tag),
+            Self::Fixed { engine, preset: selected, .. } => {
+                crate::jobs::check_cancelled()?;
+                if id != *engine || &preset != selected || tag != fixed_tag(engine) {
+                    return Err(t!("render-model-changed"));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(crate) fn bind(&self, repo_root: &Path, id: &str, preset: Option<&str>) -> Result<Tts, String> {
+        match self {
+            Self::Versioned(snapshot) => snapshot.bind(repo_root, id, preset),
+            Self::Fixed { root, .. } => {
+                self.verify(id, preset.map(str::to_owned), &self.tag())?;
+                match id {
+                    crate::engines::supertonic::ENGINE => supertonic(repo_root, root),
+                    crate::engines::audio8::ENGINE => audio8(repo_root, root),
+                    models::DRAMA_TTS => drama(root),
+                    _ => Err(t!("render-model-changed")),
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct VersionedSnapshot {
+    model: Model,
+    preset: Option<String>,
+    watch: Option<Arc<acpp::HiggsWatch>>,
+}
+
+impl VersionedSnapshot {
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) fn watched_higgs(model: Model, watch: Arc<acpp::HiggsWatch>) -> Self {
+        Self { model, preset: None, watch: Some(watch) }
+    }
+
     pub(crate) fn capture(root: &Path, id: &str, preset: Option<String>) -> Result<Option<Self>, String> {
         let talker = match id {
             acpp::HIGGS => Talker::Higgs,
@@ -198,7 +476,29 @@ impl RenderSnapshot {
             qwen_tts::ENGINE_STRESS => Talker::Qwen { clone: true, stress: true },
             _ => return Ok(None),
         };
-        Ok(Some(Self { model: Model::read(root, talker)?, preset }))
+        // Arm before hashing so there is no unobserved gap between capture
+        // and the first request on an already resident server.
+        let watch = if talker == Talker::Higgs {
+            let settings = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
+            settings.get("higgs_model").and_then(Value::as_str)
+                .filter(|path| *path != "none" && models::is_selection_value("higgs_model", path))
+                .map(|path| acpp::HiggsWatch::new(Path::new(path)))
+                .transpose()?
+        } else {
+            None
+        };
+        #[cfg(windows)]
+        let _pins = watch.as_ref().map(|watch| watch.pin()).transpose()?;
+        let model = Model::read_observed(root, talker, watch.as_ref())?;
+        if model.physical_higgs.is_some() != watch.is_some() {
+            return Err(t!("render-model-changed"));
+        }
+        if let Some(watch) = &watch {
+            if !watch.observed_unchanged(&model)? {
+                return Err(t!("render-model-changed"));
+            }
+        }
+        Ok(Some(Self { model, preset, watch }))
     }
 
     pub(crate) fn tag(&self) -> String {
@@ -207,10 +507,28 @@ impl RenderSnapshot {
 
     pub(crate) fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
         crate::jobs::check_cancelled()?;
-        if tag != self.tag() || Self::capture(&self.model.root, id, preset)?.as_ref() != Some(self) {
+        if self.model.talker != Talker::Higgs {
+            if tag != self.tag() || Self::capture(&self.model.root, id, preset)?
+                .is_none_or(|current| current.model != self.model || current.preset != self.preset)
+            {
+                return Err(t!("render-model-changed"));
+            }
+            return Ok(());
+        }
+        if id != acpp::HIGGS || tag != self.tag() || preset != self.preset {
             return Err(t!("render-model-changed"));
         }
-        Ok(())
+        #[cfg(windows)]
+        let _pins = self.watch.as_ref().map(|watch| watch.pin()).transpose()?;
+        if let Some(watch) = &self.watch {
+            // Only observers that prove continuity can skip the content
+            // check at publication.
+            if acpp::build_for(self.model.choice).ok() != Some(self.model.build) {
+                return Err(t!("render-model-changed"));
+            }
+            return self.model.check_watched(watch);
+        }
+        self.model.check()
     }
 }
 
@@ -223,6 +541,7 @@ enum HostKey {
 struct Slot<T> {
     pool: Arc<UnloadPool>,
     current: Arc<Resident<T>>,
+    higgs_watch: Option<Arc<acpp::HiggsWatch>>,
 }
 
 impl<T> Drop for Slot<T> {
@@ -232,6 +551,181 @@ impl<T> Drop for Slot<T> {
 }
 
 static HOST: Mutex<Option<Slot<Voice>>> = Mutex::new(None);
+
+// A check job publishes many block keys after make_room has retired the
+// voice. Keep only the observed inputs, never the engine or the job itself.
+enum KeyOwner<J> {
+    Job(Weak<J>),
+    Listing(tokio::task::Id),
+}
+
+impl<J> PartialEq for KeyOwner<J> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Job(a), Self::Job(b)) => a.ptr_eq(b),
+            (Self::Listing(a), Self::Listing(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+struct JobHiggsKey<J> {
+    owner: KeyOwner<J>,
+    root: PathBuf,
+    directory: PathBuf,
+    path: PathBuf,
+    version: String,
+    watch: Arc<acpp::HiggsWatch>,
+}
+
+thread_local! {
+    static CHECK_KEY: std::cell::RefCell<Option<JobHiggsKey<crate::jobs::JobCtl>>> = const { std::cell::RefCell::new(None) };
+}
+
+fn higgs_key_owner() -> Option<KeyOwner<crate::jobs::JobCtl>> {
+    if let Some(job) = crate::jobs::current() {
+        Some(KeyOwner::Job(Arc::downgrade(&job)))
+    } else {
+        tokio::task::try_id().map(KeyOwner::Listing)
+    }
+}
+
+fn capture_higgs_source(
+    root: &Path, directory: &Path, observer: &Arc<acpp::HiggsWatch>,
+) -> Result<(PathBuf, String), String> {
+    let Some(owner) = higgs_key_owner() else {
+        return higgs_key_source(root, &HOST, directory, observer);
+    };
+    CHECK_KEY.with(|cell| {
+        let mut cached = cell.borrow_mut();
+        if let Some(key) = cached.as_ref().filter(|key| key.owner == owner && key.root == root) {
+            // The attempt must use the source that produced the prepared key.
+            // Keep the new observer armed across validation of the old one.
+            if key.directory != directory || key.watch.physical_dir() != observer.physical_dir()
+                || !blocking_higgs_read(|| key.watch.key_matches(directory, &key.version))?
+            {
+                return Err(t!("render-model-changed"));
+            }
+            observer.inherit_evidence(&key.watch);
+            return Ok((key.path.clone(), key.version.clone()));
+        }
+        let (path, version) = higgs_key_source(root, &HOST, directory, observer)?;
+        if observer.retain_key() {
+            *cached = Some(JobHiggsKey {
+                owner, root: root.into(), directory: directory.into(), path: path.clone(),
+                version: version.clone(), watch: observer.clone(),
+            });
+        }
+        Ok((path, version))
+    })
+}
+
+pub(crate) fn higgs_version(root: &Path) -> Result<String, String> {
+    let Some(owner) = higgs_key_owner() else {
+        return higgs_version_for(root, &HOST);
+    };
+    CHECK_KEY.with(|cell| {
+        let mut cached = cell.take();
+        let result = job_higgs_version(root, &HOST, owner, &mut cached, acpp::HiggsWatch::new);
+        cell.replace(cached);
+        result
+    })
+}
+
+// Directory observation cannot see Clear or a switch in active.json.
+// Reconcile after the last potentially blocking input check on either path.
+fn confirm_higgs_key(root: &Path, settings: &Value, version: String) -> Result<String, String> {
+    let current = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
+    if current.get("higgs_model") != settings.get("higgs_model") {
+        return Err(t!("render-model-changed"));
+    }
+    Ok(version)
+}
+
+fn job_higgs_version<T, J>(
+    root: &Path, host: &Mutex<Option<Slot<T>>>, owner: KeyOwner<J>, cached: &mut Option<JobHiggsKey<J>>,
+    observe: impl FnOnce(&Path) -> Result<Arc<acpp::HiggsWatch>, String>,
+) -> Result<String, String> {
+    let settings = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
+    let Some(directory) = settings.get("higgs_model").and_then(Value::as_str)
+        .filter(|path| *path != "none" && models::is_selection_value("higgs_model", path)).map(Path::new)
+    else {
+        *cached = None;
+        // Clear must not touch the retired custom directory, even if
+        // the backend still holds its resident.
+        return read_higgs_source(root).map(|(_, version)| version);
+    };
+    if let Some(key) = cached.as_ref() {
+        if key.owner == owner && key.root == root && key.directory == directory
+            && blocking_higgs_read(|| key.watch.key_matches(directory, &key.version))?
+        {
+            return confirm_higgs_key(root, &settings, key.version.clone());
+        }
+    }
+    *cached = None;
+    let watch = observe(directory)?;
+    #[cfg(windows)]
+    let _pins = watch.pin()?;
+    let (path, version) = higgs_key_source(root, host, directory, &watch)?;
+    if path.parent() != Some(directory) || !watch.matches_input_directory(directory)? {
+        return Err(t!("render-model-changed"));
+    }
+    let version = confirm_higgs_key(root, &settings, version)?;
+    // A private loader copy protects synthesis, not the current source.
+    // A shared mapping may change that source even within this same job.
+    if watch.retain_key() {
+        *cached = Some(JobHiggsKey {
+            owner, root: root.into(), directory: directory.into(), path, version: version.clone(), watch,
+        });
+    }
+    Ok(version)
+}
+
+fn higgs_version_for<T>(root: &Path, host: &Mutex<Option<Slot<T>>>) -> Result<String, String> {
+    // A synchronous lookup outside a task still needs the same observation
+    // guarantees, but must not retain a cache entry across callers.
+    job_higgs_version(root, host, KeyOwner::Job(std::sync::Weak::<()>::new()),
+        &mut None, acpp::HiggsWatch::new)
+}
+
+fn higgs_key_source<T>(
+    root: &Path, host: &Mutex<Option<Slot<T>>>, directory: &Path, observer: &acpp::HiggsWatch,
+) -> Result<(PathBuf, String), String> {
+    // A project edit must not wait for an engine load. Copy the validated
+    // identity and observer, never the resident or a file reservation.
+    let watched = match host.try_lock() {
+        Ok(slot) => slot.as_ref().and_then(|slot| {
+            let HostKey::Model(model) = &slot.current.key else { return None };
+            let watch = slot.higgs_watch.as_ref()?;
+            (model.physical_higgs.is_some() && model.root == root && model.path.parent() == Some(directory)
+                && watch.physical_dir() == observer.physical_dir() && watch.can_check_version())
+                .then(|| (model.clone(), watch.clone()))
+        }),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+        Err(std::sync::TryLockError::Poisoned(_)) => return Err(t!("render-model-changed")),
+    };
+    if let Some((model, watch)) = watched {
+        match blocking_higgs_read(|| watch.unchanged(&model)) {
+            Ok(true) => {
+                let settings = models::try_load_selection(root).map_err(|_| t!("render-model-changed"))?;
+                if settings.get("higgs_model").and_then(Value::as_str).map(Path::new) == model.path.parent() {
+                    observer.inherit_evidence(&watch);
+                    return Ok((model.path, model.quant));
+                }
+            }
+            Ok(false) => {}
+            Err(error) => tracing::warn!("Higgs key needs a fresh snapshot: {error}"),
+        }
+    }
+    read_observed_source(observer, directory)
+}
+
+fn retire_if_current<T>(host: &Mutex<Option<Slot<T>>>, resident: &Arc<Resident<T>>) {
+    let mut slot = host.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.as_ref().is_some_and(|cached| Arc::ptr_eq(&cached.current, resident)) {
+        *slot = None;
+    }
+}
 /// When the voicing model was last taken for a phrase: the idle watcher unloads it after the set minutes.
 static LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
 /// A card this small does not hold the voicing model next to recognition or separation.
@@ -267,7 +761,7 @@ fn load_or_reuse<T>(
         }
         check()?;
         let current = Arc::new(Resident { engine: load()?, key, backend, retired: OnceLock::new() });
-        *slot = Some(Slot { pool: pool.clone(), current: current.clone() });
+        *slot = Some(Slot { pool: pool.clone(), current: current.clone(), higgs_watch: None });
         return Ok(current);
     }
 }
@@ -334,12 +828,13 @@ pub fn watch_idle(models_root: PathBuf) {
 
 /// Higgs на сервере audio.cpp в выбранном кванте; другой квант или другая модель озвучки выгружаются.
 pub fn higgs(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
-    Model::read(models_root, Talker::Higgs)?.higgs(repo_root)
+    let snapshot = VersionedSnapshot::capture(models_root, acpp::HIGGS, None)?.expect("Higgs has a render snapshot");
+    snapshot.model.higgs(repo_root, snapshot.watch.as_ref())
 }
 
 impl Model {
-    fn higgs(&self, repo_root: &Path) -> Result<Tts, String> {
-        let engine = self.bind(&HOST, &PENDING_UNLOADS, || self.load_higgs(repo_root))?;
+    fn higgs(&self, repo_root: &Path, watch: Option<&Arc<acpp::HiggsWatch>>) -> Result<Tts, String> {
+        let engine = self.bind_watched(&HOST, &PENDING_UNLOADS, watch, || self.load_higgs(repo_root))?;
         touch();
         Ok(Tts(engine, None))
     }
@@ -354,15 +849,18 @@ impl Model {
                 _ => t!("render-higgs-no-gpu", card = card),
             });
         }
-        let e = acpp::Higgs::load(repo_root, &self.root)?;
-        self.check_higgs_server(e.backend())?;
+        let e = acpp::Higgs::load_expected(repo_root, &self.root, self.clone())?;
+        self.check_higgs_server(&e)?;
         tracing::info!("voicing: Higgs Audio v3 {} on audiocpp_server {:?}", self.path.display(), e.backend());
         Ok(Voice::Higgs(e))
     }
 
-    fn check_higgs_server(&self, backend: Backend) -> Result<(), String> {
+    fn check_higgs_server(&self, voice: &acpp::Higgs) -> Result<(), String> {
+        let backend = voice.backend();
+        let path = voice.server_path(self)?;
         if backend != self.build.backend() || !acpp_server::SERVERS.running(backend).is_some_and(|server| {
-            server.config().models.iter().any(|m| m.id == acpp::HIGGS && m.path == self.path)
+            let id = acpp::higgs_id(self.higgs_entry().1);
+            server.config().models.iter().any(|m| m.id == id && m.path == path)
         }) {
             return Err(t!("render-model-changed"));
         }
@@ -473,7 +971,7 @@ fn drama_load_error(error: &str, limit_mb: u32) -> String {
 
 
 /// Supertonic 3 на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другое устройство — перезагрузка.
-pub fn supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+pub(super) fn load_supertonic(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
     let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     let key = format!("{}:{}", crate::engines::supertonic::ENGINE, crate::engines::models::build_name(build));
     voice(key, build.backend(), || {
@@ -529,7 +1027,7 @@ pub fn voxcpm(repo_root: &Path, models_root: &Path, expected_key: &str) -> Resul
 /// Загруженный Qwen3-TTS выбранного кванта: CustomVoice для голосов модели, Base для клона (`clone`), Base с
 /// адаптером русских ударений (`stress`); другой квант, другой чекпоинт или другой движок выгружаются. На сборке
 /// устройства озвучки; другое устройство — после перезапуска, с причиной.
-pub fn qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
+pub(super) fn load_qwen(models_root: &Path, clone: bool, stress: bool) -> Result<Tts, String> {
     Model::read(models_root, Talker::Qwen { clone: clone || stress, stress })?.qwen()
 }
 
@@ -550,34 +1048,54 @@ impl Model {
     }
 }
 
-impl RenderSnapshot {
+impl VersionedSnapshot {
     pub(crate) fn bind(&self, repo_root: &Path, id: &str, preset: Option<&str>) -> Result<Tts, String> {
-        self.verify(id, preset.map(str::to_owned), &self.tag())?;
+        if self.model.talker == Talker::Higgs {
+            if id != acpp::HIGGS || preset != self.preset.as_deref() {
+                return Err(t!("render-model-changed"));
+            }
+        } else {
+            self.verify(id, preset.map(str::to_owned), &self.tag())?;
+        }
         let mut engine = match self.model.talker {
-            Talker::Higgs => self.model.higgs(repo_root)?,
+            Talker::Higgs => self.model.higgs(repo_root, self.watch.as_ref())?,
             _ => self.model.qwen()?,
         };
-        engine.1 = Some(self.clone());
+        let render = match (&engine.0.engine, &self.watch) {
+            (Voice::Higgs(higgs), Some(watch)) => higgs.bound_render(watch.clone()),
+            _ => acpp::HiggsRender::default(),
+        };
+        engine.1 = Some((self.clone(), Arc::new(render)));
         Ok(engine)
     }
 }
 
 impl Tts {
-    fn admit(&self, preset: Option<&str>) -> Result<&Model, String> {
+    fn expected(&self, preset: Option<&str>) -> Result<&Model, String> {
         let HostKey::Model(actual) = &self.0.key else { return Err(t!("render-model-changed")) };
-        if let Some(snapshot) = &self.1 {
+        if let Some((snapshot, _)) = &self.1 {
             if preset != snapshot.preset.as_deref() {
                 return Err(t!("render-model-changed"));
             }
-            snapshot.model.admit(&self.0)?;
-        } else {
-            actual.admit(&self.0)?;
+            return Ok(&snapshot.model);
         }
         Ok(actual)
     }
 
+    fn admit(&self, preset: Option<&str>) -> Result<&Model, String> {
+        let model = self.expected(preset)?;
+        let watch = self.1.as_ref().and_then(|(snapshot, _)| snapshot.watch.as_deref());
+        model.admit_watched(&self.0, watch)?;
+        Ok(model)
+    }
+
     pub(crate) fn checked_tag(&self, preset: Option<&str>) -> Result<String, String> {
-        Ok(self.admit(preset)?.tag())
+        match &self.0.engine {
+            Voice::Supertonic(_) => Ok(fixed_tag(crate::engines::supertonic::ENGINE)),
+            Voice::Audio8(_) => Ok(fixed_tag(crate::engines::audio8::ENGINE)),
+            Voice::Drama(_) => Ok(fixed_tag(models::DRAMA_TTS)),
+            _ => Ok(self.admit(preset)?.tag()),
+        }
     }
 }
 
@@ -1043,7 +1561,7 @@ impl Guard<'_> {
     }
 }
 
-fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation) -> Result<(Vec<f32>, i32, Option<String>), String> {
+fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation, retry: bool) -> Result<(Vec<f32>, i32, Option<String>), String> {
     let drama = matches!(engine.0.engine, Voice::Drama(_));
     let guard = Guard {
         name: engine.name(), operation, drama: drama.then_some(&DRAMA_GATE),
@@ -1068,8 +1586,9 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                 let sr = e.sample_rate();
                 let rewind = live.as_deref().map(LiveSink::retry_callback);
                 serde_json::from_str::<serde_json::Map<String, Value>>(&op).map_err(|e| e.to_string()).and_then(|opts| {
-                    let model = eng.admit(preset.as_deref())?;
-                    e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
+                    let model = eng.expected(preset.as_deref())?;
+                    model.check_resident(&eng.0)?;
+                    let result = e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
                         }
@@ -1077,11 +1596,15 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                         if let Some(rewind) = &rewind {
                             rewind();
                         }
-                    }).and_then(|samples| {
+                    }, eng.1.as_ref().filter(|_| !retry).map(|(_, render)| render.as_ref())).and_then(|samples| {
                         // Higgs refreshes the server inside speak; its id alone does not identify the GGUF.
-                        model.check_higgs_server(e.backend())?;
+                        model.check_higgs_server(e)?;
                         Ok((samples, sr as i32, None))
-                    })
+                    });
+                    if model.physical_higgs.is_some() && result.as_ref().is_err_and(|error| *error == t!("render-model-changed")) {
+                        retire_if_current(&HOST, &eng.0);
+                    }
+                    result
                 })
             }
             (Voice::Audio8(e), rw) => {
@@ -1334,7 +1857,7 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
         let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
         let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
         let started = Instant::now();
-        let ran = run_guarded(engine, call, timeout, req.live.clone(), operation);
+        let ran = run_guarded(engine, call, timeout, req.live.clone(), operation, attempt > 0);
         if ran.is_ok() || started.elapsed() >= timeout {
             note_pace(engine.name(), expected, started.elapsed(), ran.is_ok());
         }
@@ -1396,8 +1919,53 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use super::HostSnapshot as RenderSnapshot;
 
     const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    fn higgs_project(root: &Path) -> crate::speech::SpeechPaths {
+        crate::speech::SpeechPaths {
+            repo_root: root.into(), workspace: root.join("projects"),
+            voices_dir: root.join("voices"), models_root: root.into(),
+        }
+    }
+
+    #[test]
+    fn higgs_prepared_series_rejects_replacement_even_after_key_refresh_and_restore() {
+        let root = tempfile::tempdir().unwrap();
+        higgs_project(root.path()).assert_prepared_higgs_conflict(&acpp::tests::higgs_fixture(root.path()));
+    }
+
+    #[test]
+    fn higgs_repair_rejects_transient_sidecar_replacement_before_write() {
+        crate::speech::SpeechPaths::assert_higgs_repair_conflict();
+    }
+
+    #[test]
+    fn higgs_voice_rename_preserves_the_original_version() {
+        let root = tempfile::tempdir().unwrap();
+        higgs_project(root.path()).assert_higgs_remap(&acpp::tests::higgs_fixture(root.path()));
+    }
+
+    #[test]
+    fn higgs_import_cannot_relabel_verified_audio_after_replacement() {
+        let root = tempfile::tempdir().unwrap();
+        higgs_project(root.path()).assert_higgs_import(&acpp::tests::higgs_fixture(root.path()));
+    }
+
+    #[test]
+    fn higgs_disappearance_does_not_change_voxcpm_project_keys() {
+        let root = tempfile::tempdir().unwrap();
+        HIGGS_READS.set(0);
+        higgs_project(root.path()).assert_voxcpm_key(&acpp::tests::higgs_fixture(root.path()));
+        assert_eq!(HIGGS_READS.get(), 0);
+    }
+
+    #[tokio::test]
+    async fn higgs_partial_failure_completes_only_the_failed_live_phrase() {
+        let root = tempfile::tempdir().unwrap();
+        higgs_project(root.path()).assert_higgs_partial_failure().await;
+    }
 
     #[test]
     fn qwen_snapshot_checks_the_warm_talker_device_and_files_on_every_attempt() {
@@ -1423,7 +1991,7 @@ pub(crate) mod tests {
             (qwen_tts::ENGINE_STRESS, None, true, true),
         ] {
             select("Q4_K_M", "cpu");
-            let capture = || RenderSnapshot::capture(root, id, preset.clone()).unwrap().unwrap();
+            let capture = || RenderSnapshot::capture(root, id, preset.clone()).unwrap().unwrap().into_versioned();
             let snapshot = capture();
             assert_eq!(snapshot.model.talker, Talker::Qwen { clone, stress });
             assert_eq!(snapshot.tag(), format!("{id}:Q4_K_M"));
@@ -1433,7 +2001,7 @@ pub(crate) mod tests {
             let reuse = || snapshot.model.bind(&host, &pending, || panic!("unexpected load"));
             assert!(Arc::ptr_eq(&warm, &reuse().unwrap()));
             let generated = std::cell::Cell::new(0);
-            let speak = |choice: &RenderSnapshot| -> Result<(), String> {
+            let speak = |choice: &VersionedSnapshot| -> Result<(), String> {
                 choice.model.admit(&warm)?;
                 generated.set(generated.get() + 1);
                 Ok(())
@@ -1441,7 +2009,7 @@ pub(crate) mod tests {
             speak(&snapshot).unwrap();
             snapshot.verify(id, preset.clone(), &snapshot.tag()).unwrap();
             if !stress {
-                let other = RenderSnapshot::capture(root, id, clone.then(|| "ryan".into())).unwrap().unwrap();
+                let other = RenderSnapshot::capture(root, id, clone.then(|| "ryan".into())).unwrap().unwrap().into_versioned();
                 assert_eq!(other.tag(), snapshot.tag());
                 assert!(speak(&other).is_err());
             }
@@ -1470,6 +2038,520 @@ pub(crate) mod tests {
             next.verify(id, preset, &next.tag()).unwrap();
             assert_eq!(new_voice.engine, 2);
         }
+    }
+
+    #[test]
+    fn higgs_window_checks_weights_without_resolving_the_gpu() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let window = || crate::engines::for_window(root).into_iter().find(|e| e.id == acpp::HIGGS).unwrap();
+        HIGGS_READS.set(0);
+        std::fs::write(root.join("active.json"), json!({"tts_backend":"gpu","higgs_model":dir}).to_string()).unwrap();
+        assert!(window().unavailable.is_none());
+        std::fs::remove_file(dir.join("tokenizer.json")).unwrap();
+        assert!(window().unavailable.is_some());
+        std::fs::write(root.join("active.json"), json!({"tts_backend":"gpu","tts":"q6_k"}).to_string()).unwrap();
+        assert!(window().unavailable.is_none());
+        std::fs::write(root.join("active.json"), json!({"tts_backend":"gpu","tts":"q8_0"}).to_string()).unwrap();
+        assert!(window().unavailable.is_some());
+        assert_eq!(HIGGS_READS.get(), 0);
+    }
+
+    #[test]
+    fn higgs_stale_binding_preserves_unrelated_resident() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let snapshot = RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let unrelated = load_or_reuse(&host, HostKey::Other(acpp::SUPERTONIC.into()), Backend::Cpu,
+            &pending, || Ok(()), || Ok(17)).unwrap();
+        let weak = Arc::downgrade(&unrelated);
+        drop(unrelated);
+        std::fs::remove_file(dir.join("voice.GgUf")).unwrap();
+        let result = snapshot.model.bind_watched(&host, &pending, snapshot.watch.as_ref(), || panic!("loaded stale weights"));
+        assert_eq!(result.err().unwrap(), t!("render-model-changed"));
+        let resident = weak.upgrade().expect("stale binding evicted Supertonic");
+        assert!(resident.retired.get().is_none());
+        assert!(Arc::ptr_eq(&resident, &host.lock().unwrap().as_ref().unwrap().current));
+    }
+
+    #[test]
+    fn higgs_warm_admission_reuses_capture_but_publication_rechecks_content() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        HIGGS_READS.set(0);
+        let snapshot = RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let watch = snapshot.watch.as_ref();
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let first = snapshot.model.bind_watched(&host, &pending, watch, || Ok(1)).unwrap();
+        let warm = snapshot.model.bind_watched(&host, &pending, watch, || panic!("reloaded")).unwrap();
+        assert!(Arc::ptr_eq(&first, &warm));
+        snapshot.model.admit_watched(&warm, snapshot.watch.as_deref()).unwrap();
+        assert_eq!(HIGGS_READS.get(), 1);
+        snapshot.verify(acpp::HIGGS, None, &snapshot.tag()).unwrap();
+        assert_eq!(HIGGS_READS.get(), 1, "publication must not reread weights under the project lock");
+        let selection = root.join("active.json");
+        let saved = std::fs::read(&selection).unwrap();
+        std::fs::write(&selection, r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+        assert_eq!(snapshot.verify(acpp::HIGGS, None, &snapshot.tag()).unwrap_err(), t!("render-model-changed"));
+        std::fs::write(&selection, saved).unwrap();
+        std::fs::write(dir.join("chat_template.jinja"), "b").unwrap();
+        assert!(snapshot.model.admit_watched(&warm, snapshot.watch.as_deref()).is_err());
+        assert!(snapshot.verify(acpp::HIGGS, None, &snapshot.tag()).is_err());
+        std::fs::write(dir.join("chat_template.jinja"), "a").unwrap();
+        assert!(snapshot.model.admit_watched(&warm, snapshot.watch.as_deref()).is_err());
+        assert!(snapshot.verify(acpp::HIGGS, None, &snapshot.tag()).is_err());
+        assert!(snapshot.model.bind_watched(&host, &pending, watch, || panic!("reloaded")).is_err());
+        assert!(host.lock().unwrap().is_none());
+        assert!(warm.retired.get().is_some());
+        assert_eq!(HIGGS_READS.get(), 1, "a broken observer must not accept a restored digest");
+        drop(first);
+        drop(warm);
+        let restored = RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        assert_eq!(restored.tag(), snapshot.tag());
+        let next = restored.model.bind_watched(&host, &pending, restored.watch.as_ref(), || Ok(2)).unwrap();
+        assert_eq!(next.engine, 2);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn higgs_readiness_requires_observable_inputs_and_recovers_without_fallback() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let weights = dir.join("voice.GgUf");
+        let writer = std::fs::File::options().write(true).open(&weights).unwrap();
+        HIGGS_READS.set(0);
+        assert!(models::custom_higgs::status(&models::try_load_selection(root).unwrap()).is_none());
+        assert!(higgs_unavailable(root).is_some());
+        assert!(!acpp::higgs_gguf(root).is_file());
+        assert!(higgs_version(root).is_err());
+        assert!(RenderSnapshot::capture(root, acpp::HIGGS, None).is_err());
+        assert_eq!(HIGGS_READS.get(), 0);
+        drop(writer);
+        assert!(higgs_unavailable(root).is_none());
+        assert_eq!(acpp::higgs_gguf(root), weights);
+        assert_eq!(HIGGS_READS.get(), 0);
+        assert!(RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().is_some());
+        std::fs::write(root.join("active.json"), r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+        assert!(higgs_unavailable(root).is_none());
+        assert_eq!(higgs_version(root).unwrap(), "q6_k");
+    }
+
+    #[test]
+    fn higgs_cold_preflight_releases_the_only_async_worker() {
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(1).build().unwrap();
+        runtime.block_on(runtime.spawn(async {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            acpp::tests::higgs_fixture(root);
+            let (send, receive) = std::sync::mpsc::channel();
+            let other = tokio::spawn(async move { send.send(()).unwrap() });
+            blocking_higgs_read(|| receive.recv_timeout(TEST_WAIT).expect("scheduler stalled during digest"));
+            other.await.unwrap();
+            HIGGS_READS.set(0);
+            let window = crate::engines::for_window(root);
+            assert!(window.iter().find(|engine| engine.id == acpp::HIGGS).unwrap().unavailable.is_none());
+            assert_eq!(HIGGS_READS.get(), 0);
+            let version = higgs_version(root).unwrap();
+            assert!(version.starts_with("custom-"));
+            assert_eq!(higgs_version(root).unwrap(), version);
+            assert_eq!(HIGGS_READS.get(), 1);
+        })).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn higgs_shared_dirty_mapping_never_reuses_job_key() {
+        use std::os::fd::AsRawFd;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let host = Mutex::new(None::<Slot<()>>);
+        let job = Arc::new(());
+        for name in ["voice.GgUf", "chat_template.jinja"] {
+            let file = std::fs::File::options().read(true).write(true).open(dir.join(name)).unwrap();
+            let len = file.metadata().unwrap().len() as usize;
+            let mapping = unsafe {
+                libc::mmap(std::ptr::null_mut(), len, libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED, file.as_raw_fd(), 0)
+            };
+            assert_ne!(mapping, libc::MAP_FAILED);
+            drop(file);
+            // Dirty the page before capture: a later store need not update ctime.
+            let last = unsafe { mapping.cast::<u8>().add(len - 1) };
+            unsafe { last.write_volatile(b'a') };
+            let mut cached = None;
+            let key = |cache: &mut Option<JobHiggsKey<()>>| {
+                job_higgs_version(root, &host, KeyOwner::Job(Arc::downgrade(&job)),
+                    cache, acpp::HiggsWatch::shared_fixture)
+            };
+            let snapshot = VersionedSnapshot {
+                model: Model::selected_higgs(root).unwrap(), preset: None,
+                watch: Some(acpp::HiggsWatch::shared_fixture(&dir).unwrap()),
+            };
+            let tag = snapshot.tag();
+            snapshot.verify(acpp::HIGGS, None, &tag).unwrap();
+            HIGGS_READS.set(0);
+            let first = key(&mut cached).unwrap();
+            assert!(cached.is_none());
+            unsafe { last.write_volatile(b'b') };
+            let changed = key(&mut cached).unwrap();
+            unsafe { last.write_volatile(b'a') };
+            let restored = key(&mut cached).unwrap();
+            assert_eq!(HIGGS_READS.get(), 3);
+            unsafe { last.write_volatile(b'b') };
+            assert_eq!(snapshot.verify(acpp::HIGGS, None, &tag).unwrap_err(), t!("render-model-changed"));
+            unsafe { last.write_volatile(b'a') };
+            assert_eq!(unsafe { libc::munmap(mapping, len) }, 0);
+            assert_ne!(first, changed, "{name}");
+            assert_eq!(first, restored);
+        }
+    }
+
+    #[test]
+    fn higgs_cold_listing_reuses_only_this_blocking_tasks_verified_version() {
+        let runtime = tokio::runtime::Builder::new_current_thread().max_blocking_threads(1).build().unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        for iteration in 0..2 {
+            let paths = crate::speech::SpeechPaths {
+                repo_root: root.into(), workspace: root.join("projects"),
+                voices_dir: root.join("voices"), models_root: root.into(),
+            };
+            let file = dir.join("voice.GgUf");
+            runtime.block_on(runtime.spawn_blocking(move || {
+                assert!(crate::jobs::current().is_none());
+                HIGGS_READS.set(0);
+                let first = paths.higgs_listing_key("First");
+                let capture = || RenderSnapshot::capture(&paths.models_root, acpp::HIGGS, None);
+                let prepared = capture().unwrap().unwrap();
+                for i in 0..8 {
+                    paths.higgs_listing_key(&format!("Book {i}"));
+                    let phrase = capture().unwrap().unwrap();
+                    assert_eq!(phrase.tag(), prepared.tag());
+                    phrase.verify(acpp::HIGGS, None, &prepared.tag()).unwrap();
+                }
+                assert_eq!(HIGGS_READS.get(), 1);
+                let time = file.metadata().unwrap().modified().unwrap();
+                std::fs::write(&file, if iteration == 0 { "GGUFb" } else { "GGUFa" }).unwrap();
+                std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+                assert_eq!(capture().unwrap_err(), t!("render-model-changed"));
+                assert_ne!(paths.higgs_listing_key("First"), first);
+                assert_ne!(capture().unwrap().unwrap().tag(), prepared.tag());
+                assert_eq!(HIGGS_READS.get(), 2);
+            })).unwrap();
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn higgs_mixed_admission_and_qc_retain_protected_weights_after_retirement() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let job = Arc::new(());
+        let mut cached = None;
+        let key = |cache: &mut Option<JobHiggsKey<()>>| {
+            job_higgs_version(root, &host, KeyOwner::Job(Arc::downgrade(&job)),
+                cache, acpp::HiggsWatch::mixed_fixture)
+        };
+        let watch = acpp::HiggsWatch::mixed_fixture(&dir).unwrap();
+        HIGGS_READS.set(0);
+        let model = Model::read_observed(root, Talker::Higgs, Some(&watch)).unwrap();
+        assert_eq!(HIGGS_READS.get(), 1);
+        let resident = model.bind_watched(&host, &pending, Some(&watch), || Ok(1)).unwrap();
+        let warm = model.bind_watched(&host, &pending, Some(&watch), || panic!("reload")).unwrap();
+        assert!(Arc::ptr_eq(&resident, &warm));
+        assert_eq!(key(&mut cached).unwrap(), model.quant);
+        assert!(cached.is_some());
+        drop(warm);
+        drop(resident);
+        drop(host.lock().unwrap().take());
+        for _ in 0..10 {
+            assert_eq!(key(&mut cached).unwrap(), model.quant);
+        }
+        assert_eq!(HIGGS_READS.get(), 1);
+        let sidecar = dir.join("chat_template.jinja");
+        let time = sidecar.metadata().unwrap().modified().unwrap();
+        std::fs::write(&sidecar, "b").unwrap();
+        std::fs::File::options().write(true).open(&sidecar).unwrap().set_modified(time).unwrap();
+        assert_ne!(key(&mut cached).unwrap(), model.quant);
+        assert_eq!(HIGGS_READS.get(), 2);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn higgs_job_digest_is_bound_to_the_observed_alias_target() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let other = tempfile::tempdir().unwrap();
+        let replacement = acpp::tests::higgs_fixture(other.path());
+        std::fs::write(replacement.join("voice.GgUf"), "GGUFb").unwrap();
+        let expected = models::higgs_source(root).unwrap().1;
+        let alias = root.join("alias");
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        std::fs::write(root.join("active.json"), serde_json::json!({"higgs_model":alias}).to_string()).unwrap();
+        let watch = acpp::HiggsWatch::new(&alias).unwrap();
+        let host = Mutex::new(None::<Slot<()>>);
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&replacement, &alias).unwrap();
+        let result = higgs_key_source(root, &host, &alias, &watch);
+        std::fs::remove_file(&alias).unwrap();
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+        assert_eq!(higgs_key_source(root, &host, &alias, &watch).unwrap().1, expected);
+    }
+
+    #[test]
+    fn higgs_prepared_attempt_losing_a_required_input_reports_conflict() {
+        for file in ["voice.GgUf", "config.json", "tokenizer.json"] {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let dir = acpp::tests::higgs_fixture(root);
+            let paths = crate::speech::SpeechPaths {
+                repo_root: root.into(), workspace: root.join("projects"),
+                voices_dir: root.join("voices"), models_root: root.into(),
+            };
+            let (_, prepared, attempt) = paths.higgs_test_keys();
+            assert_eq!(attempt.unwrap(), prepared);
+            std::fs::remove_file(dir.join(file)).unwrap();
+            let (_, offline, attempt) = paths.higgs_test_keys();
+            assert_ne!(offline, prepared);
+            assert_eq!(attempt.unwrap_err(), t!("render-model-changed"));
+            assert!(higgs_unavailable(root).is_some());
+        }
+    }
+
+    #[test]
+    fn higgs_fixed_preview_versions_are_independent_of_custom_inputs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let weights = acpp::tests::higgs_fixture(root).join("voice.GgUf");
+        HIGGS_READS.set(0);
+        for version in [Some("GGUFa"), Some("GGUFb"), None] {
+            match version {
+                Some(bytes) => std::fs::write(&weights, bytes).unwrap(),
+                None => std::fs::remove_file(&weights).unwrap(),
+            }
+            for (id, tag) in [
+                (crate::engines::supertonic::ENGINE, format!("{}:int8", crate::engines::supertonic::ENGINE)),
+                (crate::engines::audio8::ENGINE, format!("{}:q8_0", crate::engines::audio8::ENGINE)),
+                (models::DRAMA_TTS, models::DRAMA_TTS.to_owned()),
+            ] {
+                let selected = RenderSnapshot::capture(root, id, None).unwrap().unwrap();
+                assert_eq!(selected.tag(), tag);
+                selected.verify(id, None, &tag).unwrap();
+                assert!(selected.verify(acpp::HIGGS, None, &tag).is_err());
+            }
+        }
+        assert_eq!(HIGGS_READS.get(), 0);
+    }
+
+    #[test]
+    fn higgs_cached_key_reconciles_clear_and_switch_after_input_validation() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let other = tempfile::tempdir().unwrap();
+        let replacement = acpp::tests::higgs_fixture(other.path());
+        let settings = models::try_load_selection(root).unwrap();
+        let host = Mutex::new(None::<Slot<()>>);
+        let job = Arc::new(());
+        let mut cached = None;
+        let version = job_higgs_version(root, &host, KeyOwner::Job(Arc::downgrade(&job)),
+            &mut cached, acpp::HiggsWatch::new).unwrap();
+        let key = cached.unwrap();
+        assert_eq!(confirm_higgs_key(root, &settings, version.clone()).unwrap(), version);
+        for selection in [json!({"tts":"q6_k"}), json!({"higgs_model":replacement})] {
+            std::fs::write(root.join("active.json"), selection.to_string()).unwrap();
+            assert!(key.watch.key_matches(&dir, &version).unwrap());
+            assert_eq!(confirm_higgs_key(root, &settings, version.clone()).unwrap_err(), t!("render-model-changed"));
+        }
+        std::fs::write(root.join("active.json"), settings.to_string()).unwrap();
+        assert_eq!(confirm_higgs_key(root, &settings, version.clone()).unwrap(), version);
+    }
+
+    #[test]
+    fn higgs_clear_does_not_validate_the_previous_custom_resident() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        acpp::tests::higgs_fixture(root);
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let selected = RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let _resident = selected.model.bind_watched(&host, &pending, selected.watch.as_ref(), || Ok(1)).unwrap();
+        std::fs::write(root.join("active.json"), r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+        // Installed lookup must not even enter the host.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _held = host.lock().unwrap();
+            panic!("poison isolated host");
+        }));
+        assert!(host.is_poisoned());
+        assert_eq!(higgs_version_for(root, &host).unwrap(), "q6_k");
+    }
+
+    #[test]
+    fn higgs_check_job_keeps_verified_keys_after_voice_retirement() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let job = Arc::new(());
+        let mut cached = None;
+        let first = RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let resident = first.model.bind_watched(&host, &pending, first.watch.as_ref(), || Ok(1)).unwrap();
+        let weak = Arc::downgrade(&resident);
+        drop(resident);
+        HIGGS_READS.set(0);
+        let mut key = |job: &Arc<()>| job_higgs_version(root, &host, KeyOwner::Job(Arc::downgrade(job)), &mut cached, acpp::HiggsWatch::new);
+        let version = key(&job).unwrap();
+        assert_eq!(version, first.model.quant);
+        drop(first);
+        drop(host.lock().unwrap().take());
+        assert!(weak.upgrade().is_none());
+        for _ in 0..10 {
+            assert_eq!(key(&job).unwrap(), version);
+        }
+        assert_eq!(HIGGS_READS.get(), 0);
+        let next = Arc::new(());
+        for _ in 0..10 {
+            assert_eq!(key(&next).unwrap(), version);
+        }
+        assert_eq!(HIGGS_READS.get(), 1);
+        let file = dir.join("chat_template.jinja");
+        let time = file.metadata().unwrap().modified().unwrap();
+        std::fs::write(&file, "b").unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        assert_ne!(key(&next).unwrap(), version);
+        assert_eq!(HIGGS_READS.get(), 2);
+        std::fs::remove_file(dir.join("voice.GgUf")).unwrap();
+        assert!(key(&next).is_err());
+    }
+
+    #[test]
+    fn higgs_project_keys_reuse_only_the_verified_warm_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let paths = crate::speech::SpeechPaths {
+            repo_root: root.into(), workspace: root.join("projects"),
+            voices_dir: root.join("voices"), models_root: root.into(),
+        };
+        HIGGS_READS.set(0);
+        let (tag, key, attempt) = paths.higgs_test_keys();
+        assert_eq!(key, attempt.unwrap());
+        assert_eq!(HIGGS_READS.get(), 3, "cold engine_tag, keys_checked and attempt capture");
+
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let capture = || RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let version = || higgs_version_for(root, &host);
+        let first = capture();
+        assert_eq!(first.tag(), tag);
+        first.model.bind_watched(&host, &pending, first.watch.as_ref(), || Ok(1)).unwrap();
+        drop(first);
+        HIGGS_READS.set(0);
+        assert_eq!(format!("higgs:{}", version().unwrap()), tag);
+        let next = capture();
+        next.model.bind_watched(&host, &pending, next.watch.as_ref(), || panic!("reloaded")).unwrap();
+        next.verify(acpp::HIGGS, None, &tag).unwrap();
+        assert_eq!(format!("higgs:{}", version().unwrap()), tag);
+        assert_eq!(HIGGS_READS.get(), 1, "only capture hashes weights, not publication or surrounding key checks");
+
+        let selection = root.join("active.json");
+        let saved = std::fs::read(&selection).unwrap();
+        std::fs::write(&selection, r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+        assert_eq!(version().unwrap(), "q6_k");
+        std::fs::write(&selection, saved).unwrap();
+        let path = dir.join("voice.GgUf");
+        let stamp = path.metadata().unwrap().modified().unwrap();
+        std::fs::write(&path, "GGUFb").unwrap();
+        std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+        let changed = version().unwrap();
+        assert_ne!(changed, next.model.quant);
+        assert_eq!(changed, capture().model.quant);
+        std::fs::remove_file(dir.join("tokenizer.json")).unwrap();
+        assert!(version().is_err());
+    }
+
+    #[test]
+    fn higgs_content_controls_warm_voice_project_attempt_and_publication() {
+        use std::fs;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let dir = acpp::tests::higgs_fixture(root);
+        let paths = crate::speech::SpeechPaths {
+            repo_root: root.into(), workspace: root.join("projects"),
+            voices_dir: root.join("voices"), models_root: root.into(),
+        };
+        let capture = || RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let keys = || {
+            let (tag, key, attempt) = paths.higgs_test_keys();
+            assert_eq!(key, attempt.unwrap());
+            assert_eq!(tag, capture().tag());
+            key
+        };
+        let original = capture();
+        let first = keys();
+        let pending = PendingUnloads::default();
+        let host = Mutex::new(None);
+        let warm = original.model.bind(&host, &pending, || Ok(1)).unwrap();
+        for file in fs::read_dir(&dir).unwrap() {
+            let prepared = capture();
+            prepared.verify(acpp::HIGGS, None, &original.tag()).unwrap();
+            let path = file.unwrap().path();
+            let stamp = path.metadata().unwrap().modified().unwrap();
+            let bytes = fs::read(&path).unwrap();
+            let mut changed = bytes.clone();
+            let index = bytes.iter().rposition(|&b| b == b'a').unwrap();
+            changed[index] = b'b';
+            let overwrite = |data: &[u8]| {
+                fs::write(&path, data).unwrap();
+                fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+                assert_eq!(path.metadata().unwrap().modified().unwrap(), stamp);
+            };
+            overwrite(&changed);
+            let next = capture();
+            assert_eq!(original.model.path, next.model.path);
+            assert_ne!(original.tag(), next.tag());
+            assert_ne!(keys(), first);
+            let isolated = Mutex::new(None::<Slot<()>>);
+            assert!(prepared.model.bind_watched(&isolated, &pending, prepared.watch.as_ref(),
+                || panic!("dispatched obsolete weights for {}", path.display())).is_err());
+            assert!(original.model.admit(&warm).is_err());
+            assert!(next.model.admit(&warm).is_err());
+            assert!(original.verify(acpp::HIGGS, None, &original.tag()).is_err());
+            overwrite(&bytes);
+            assert_eq!(keys(), first);
+            let restored = capture();
+            restored.verify(acpp::HIGGS, None, &original.tag()).unwrap();
+            assert!(restored.verify(acpp::HIGGS, None, &next.tag()).is_err());
+            assert!(next.verify(acpp::HIGGS, None, &next.tag()).is_err());
+            assert!(prepared.verify(acpp::HIGGS, None, &prepared.tag()).is_err());
+            original.model.admit(&warm).unwrap();
+        }
+        fs::remove_file(dir.join("voice.GgUf")).unwrap();
+        assert!(original.model.admit(&warm).is_err());
+        let (tag, unavailable, attempt) = paths.higgs_test_keys();
+        assert!(attempt.is_err());
+        assert_eq!(tag, "higgs:!unavailable");
+        assert!(!tag.contains(dir.to_str().unwrap()));
+        assert_ne!(unavailable, first);
+        assert!(crate::engines::for_window(root).iter().find(|e| e.id == "higgs").unwrap().unavailable.is_some());
+        fs::write(root.join("active.json"), r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+        assert_eq!(capture().tag(), "higgs:q6_k");
+        assert_ne!(keys(), unavailable);
     }
 
     fn qwen_reference_decoded(source: &[u8]) -> Vec<f32> {
@@ -1713,7 +2795,7 @@ pub(crate) mod tests {
             fs::write(dir.join(format!("{quant}.gguf")), b"marker").unwrap();
         }
         select("q6_k");
-        let capture = || RenderSnapshot::capture(root, acpp::HIGGS, None);
+        let capture = || RenderSnapshot::capture(root, acpp::HIGGS, None).map(|snapshot| snapshot.map(RenderSnapshot::into_versioned));
         let snapshot = capture().unwrap().unwrap();
         let pending = PendingUnloads::default();
         let host = Mutex::new(None);
@@ -1724,7 +2806,7 @@ pub(crate) mod tests {
         assert_eq!(wrong.tag(), snapshot.tag());
         assert!(wrong.model.admit(&warm).is_err());
         let published = std::cell::Cell::new(0);
-        let publish = |choice: &RenderSnapshot| -> Result<(), String> {
+        let publish = |choice: &VersionedSnapshot| -> Result<(), String> {
             choice.verify(acpp::HIGGS, None, &snapshot.tag())?;
             published.set(published.get() + 1);
             Ok(())
