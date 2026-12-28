@@ -796,6 +796,23 @@ pub(super) mod tests {
         }, |_| Engine::stream_base(req, stop, Some(&|_| panic!("late or empty audio")), stream)).map(drop)
     }
 
+    pub(crate) fn transfer_request(stress: bool, say: &Say) -> SpeechRequest {
+        let root = base_files();
+        let client = ServerSide::new(root.path(), Build::Cpu, "Q4_K_M", stress).unwrap();
+        let req = Engine::server_request(client.id, say).unwrap();
+        let stop = AtomicBool::new(false);
+        client.request(&stop, |_, models, _, _, _| Ok(FakeServer::new(models, "Q4_K_M", stress)), |_| {
+            let mut sent = None;
+            let pcm = Engine::stream_base(req, &stop, None, |request, emit| {
+                sent = Some(request.clone());
+                assert_eq!(emit(&[0.1, 0.2]), Flow::Continue);
+                Ok(())
+            })?;
+            assert_eq!(pcm, [0.1, 0.2]);
+            Ok(sent.unwrap())
+        }).unwrap()
+    }
+
     #[test]
     fn native_init_guards_only_the_selected_device_and_preserves_defaults() {
         use speech_sys::hw::{GpuCard, GpuReport};

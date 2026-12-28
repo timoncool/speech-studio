@@ -1775,6 +1775,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                 serde_json::from_str::<serde_json::Map<String, Value>>(&op).map_err(|e| e.to_string()).and_then(|opts| {
                     let model = eng.expected(preset.as_deref())?;
                     model.check_resident(&eng.0)?;
+                    let language = matches!(operation, Operation::Transfer(_)).then_some(lang.as_str());
                     let result = e.speak(&t, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
@@ -1783,7 +1784,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                         if let Some(rewind) = &rewind {
                             rewind();
                         }
-                    }, eng.1.as_ref().filter(|_| !retry).map(|(_, render)| render.as_ref())).and_then(|samples| {
+                    }, eng.1.as_ref().filter(|_| !retry).map(|(_, render)| render.as_ref()), language).and_then(|samples| {
                         // Higgs refreshes the server inside speak; its id alone does not identify the GGUF.
                         model.check_higgs_server(e)?;
                         Ok((samples, sr as i32, None))
@@ -1994,7 +1995,7 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 }
 
 pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Result<Synth, String> {
-    let probe = crate::jobs::current().is_some_and(|job| job.probe);
+    let probe = matches!(operation, Operation::Transfer(_)) || crate::jobs::current().is_some_and(|job| job.probe);
     let take = synth_attempts(engine, req, operation, probe)?;
     if probe {
         crate::jobs::check_cancelled()?;
@@ -2027,7 +2028,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
             "top_k": p.top_k,
             "top_p": p.top_p,
             "max_tokens": cap,
-            "allow_incomplete_generation": true,
+            "allow_incomplete_generation": !probe,
             "seed": seed,
         })
         .to_string();
@@ -2054,7 +2055,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         }
         let pace_key = format!("{}:{}", engine.name(), acpp::backend_key(engine.0.backend));
         let mut timing = engine.0.attempt(guard_timeout(&pace_key, expected));
-        timing.single_shot |= aloud;
+        timing.single_shot |= aloud || probe;
         timing.owner = Some(Arc::downgrade(&engine.0));
         let timing = Arc::new(timing);
         // A probe must not publish a prefix of a response that may still fail.
@@ -2068,6 +2069,12 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
                 crate::jobs::check_cancelled()?;
                 if made.0.is_empty() {
                     return Err(format!("{}: empty speech response", engine.name()));
+                }
+                if made.1 <= 0 || made.0.iter().any(|s| !s.is_finite()) || made.0.iter().all(|s| *s == 0.0) {
+                    return Err(format!("{}: invalid speech response", engine.name()));
+                }
+                if matches!(engine.0.engine, Voice::Higgs(_)) {
+                    check_higgs_length(made.0.len(), made.1, cap)?;
                 }
             }
             Ok(made)
@@ -2133,12 +2140,75 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
     Err(t!("tts-defective", defects = defects.iter().map(|d| defect_name(d)).collect::<Vec<_>>().join(", ")))
 }
 
+fn check_higgs_length(samples: usize, rate: i32, cap: usize) -> Result<(), String> {
+    // Delayed codebooks consume tokens without adding decoded audio.
+    let frames = samples as f64 * FRAMES_PER_SEC / f64::from(rate);
+    if frames + f64::from(CODEBOOK_DELAY) >= cap as f64 {
+        return Err("Higgs: generation reached max_tokens".into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
     use super::HostSnapshot as RenderSnapshot;
 
+    #[test]
+    fn higgs_transfer_rejects_the_last_decodable_frame_at_the_token_limit() {
+        assert!(check_higgs_length(119 * 960, 24000, 128).is_ok());
+        assert!(check_higgs_length(120 * 960, 24000, 128).is_err());
+        assert!(check_higgs_length(128 * 960, 24000, 128).is_err());
+    }
+
     const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn transfer_language_and_transcript_do_not_select_the_qwen_host_or_seed() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("active.json"), r#"{"tts_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#).unwrap();
+        let dir = qwen_tts::dir(root);
+        std::fs::create_dir_all(&dir).unwrap();
+        for path in [qwen_tts::talker(root, "Q4_K_M", true).unwrap(), dir.join(qwen_tts::CODEC), dir.join(qwen_tts::STRESS_LORA)] {
+            std::fs::write(path, b"fixture").unwrap();
+        }
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let audio = [0.25, -0.25];
+        for stress in [false, true] {
+            let read = || Model::read(root, Talker::Qwen { clone: true, stress }).unwrap();
+            let resident = read().bind(&host, &pending, || Ok(stress)).unwrap();
+            assert_eq!(resident.engine, stress);
+            let id = if stress { qwen_tts::ENGINE_STRESS } else { qwen_tts::ENGINE };
+            for (lang, name) in [("ru", "russian"), ("en", "english")] {
+                if stress && lang != "ru" {
+                    continue;
+                }
+                for transcript in [None, Some("Source.")] {
+                    let warm = read().bind(&host, &pending, || panic!("unexpected reload")).unwrap();
+                    assert!(Arc::ptr_eq(&resident, &warm));
+                    let say = qwen_tts::Say {
+                        text: "Target.", lang, speaker: None, reference: Some((&audio, transcript)),
+                        instruct: None, seed: 0, temperature: 0.65, top_k: 23, top_p: 0.8, max_new_tokens: 128,
+                    };
+                    let sent = super::super::qwen_runtime::tests::transfer_request(stress, &say);
+                    assert_eq!(sent.model, id);
+                    assert_eq!(sent.input, say.text);
+                    assert_eq!(sent.language.as_deref(), Some(name));
+                    assert_eq!(sent.reference_text.as_deref(), transcript);
+                    assert_eq!(sent.stall, Duration::from_secs(120));
+                    let Some(acpp_server::VoiceRef::Wav(wav)) = sent.voice_ref else { panic!("missing cut") };
+                    assert_eq!(wav, crate::audio::wavio::encode_wav(&audio, 24000, 1));
+                    let mut options = json!({"seed":"0","temperature":0.65f32,"top_k":23,"top_p":0.8f32,"max_tokens":128});
+                    if transcript.is_none() {
+                        options["x_vector_only_mode"] = json!(true);
+                    }
+                    assert_eq!(Value::Object(sent.options), options);
+                }
+            }
+        }
+    }
 
     #[test]
     fn qwen_replacement_at_the_same_path_is_cold_and_a_late_stop_cannot_retire_another_device() {

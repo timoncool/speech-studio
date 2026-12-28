@@ -10,6 +10,7 @@ use super::{library as lib, prepare_reference};
 use crate::engines::{qwen_tts, tts_host};
 
 pub(super) mod modes;
+pub(super) mod render;
 pub(super) mod snapshot;
 
 const MAX_CHARS: usize = 240;
@@ -23,6 +24,8 @@ const TRANSFER: tts_host::Operation = tts_host::Operation::Transfer(1);
 struct Preview {
     card: lib::VoiceCard,
     text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    recipe: Option<Value>,
 }
 
 pub(super) fn model_installed(models: &Path) -> bool {
@@ -117,6 +120,13 @@ pub(super) fn generate(
         },
         TRANSFER,
     )?;
+    finish(voices, original, lang, text, audio, progress, None, || Ok(()))
+}
+
+fn finish(
+    voices: &Path, original: lib::VoiceCard, lang: &str, text: &str, audio: tts_host::Synth,
+    progress: &dyn Fn(Value), recipe: Option<Value>, verify: impl FnOnce() -> Result<(), String>,
+) -> Result<Value, String> {
     if let Some(defect) = audio.flawed {
         return Err(tts_host::defect_name(defect));
     }
@@ -156,16 +166,26 @@ pub(super) fn generate(
     let metadata = serde_json::to_vec(&Preview {
         card,
         text: text.into(),
+        recipe,
     })
     .map_err(|e| e.to_string())?;
     let path = dir.path().join(METADATA_FILE);
     fs::write(&path, metadata).map_err(|e| format!("{}: {e}", path.display()))?;
-    crate::jobs::check_cancelled()?;
-    let dir = dir.keep();
-    let id = dir
+    verify()?;
+    commit(dir)
+}
+
+fn commit(dir: tempfile::TempDir) -> Result<Value, String> {
+    let id = dir.path()
         .file_name()
         .expect("temporary directory has a name")
-        .to_string_lossy();
+        .to_string_lossy().into_owned();
+    let publish = || { let _ = dir.keep(); };
+    if let Some(job) = crate::jobs::current() {
+        job.commit_preview(publish)?;
+    } else {
+        publish();
+    }
     Ok(json!({ "id": id }))
 }
 

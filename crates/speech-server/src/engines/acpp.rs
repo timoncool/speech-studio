@@ -70,13 +70,22 @@ pub(super) fn request_wav(url: &str, body: &Value, timeout: Duration, cancel: &A
 
 pub(super) fn request_wav_rate(url: &str, body: &Value, timeout: Duration, cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
     let bytes = request_local(url, Some(body), timeout, cancel)?;
+    decode_wav(&bytes, cancel)
+}
+
+fn decode_wav(bytes: &[u8], cancel: &AtomicBool) -> Result<(Vec<f32>, u32), String> {
+    if bytes.len() < 12 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WAVE"
+        || u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize != bytes.len() - 8
+    {
+        return Err("audiocpp_server: invalid WAV header or length".into());
+    }
     let mut file = tempfile::Builder::new().prefix("acpp-").suffix(".wav").tempfile().map_err(|e| e.to_string())?;
-    std::io::Write::write_all(&mut file, &bytes).map_err(|e| e.to_string())?;
+    std::io::Write::write_all(&mut file, bytes).map_err(|e| e.to_string())?;
     let (samples, rate) = crate::audio::wavio::read_mono_f32(file.path())?;
     if cancel.load(Ordering::SeqCst) {
         return Err(crate::jobs::CANCELLED.into());
     }
-    if rate == 0 || samples.is_empty() {
+    if rate == 0 || samples.is_empty() || samples.iter().any(|s| !s.is_finite()) {
         return Err("audiocpp_server: invalid WAV".into());
     }
     Ok((samples, rate))
@@ -2079,6 +2088,20 @@ fn after_drop(heard: usize, aloud: bool) -> AfterDrop {
     }
 }
 
+fn complete_higgs_stream(
+    answer: Result<usize, AcppError>, samples: Vec<f32>, cancel: &AtomicBool,
+) -> Result<Vec<f32>, String> {
+    tts_host::remaining(SPEECH_STALL)?;
+    if cancel.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.into());
+    }
+    let count = answer.map_err(|e| localize(&e))?;
+    if samples.is_empty() || count != samples.len() {
+        return Err("Higgs: empty or incomplete speech stream".into());
+    }
+    Ok(samples)
+}
+
 impl Higgs {
     /// On the build of the voicing device chosen in the settings (`tts_backend`, else `local_backend`; «auto» — see
     /// [`build_for`]).
@@ -2145,7 +2168,7 @@ impl Higgs {
     /// pieces it already gave are taken back with `rewind` first, or the consumer's player would sound the prefix twice,
     /// and a server that ended is started again. A phrase played aloud as it comes is given up instead once a piece of
     /// it reached a live player: it has heard that prefix, and a second take would say the phrase again over it.
-    pub(super) fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn(), render: Option<&HiggsRender>) -> Result<Vec<f32>, String> {
+    pub(super) fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn(), render: Option<&HiggsRender>, language: Option<&str>) -> Result<Vec<f32>, String> {
         const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
@@ -2157,7 +2180,7 @@ impl Higgs {
             input: text.to_string(),
             voice_ref: reference.map(VoiceRef::Path),
             reference_text: reference_text.filter(|t| !t.trim().is_empty()).map(str::to_string),
-            language: None,
+            language: language.map(str::to_owned),
             options,
             stall: SPEECH_STALL,
         };
@@ -2205,6 +2228,9 @@ impl Higgs {
                     }
                 },
             )?;
+            if tts_host::single_shot() {
+                return complete_higgs_stream(answer.map(|done| done.samples), all, &self.cancel);
+            }
             let dropped = match answer {
                 Ok(_) => return Ok(all),
                 Err(AcppError::Cancelled) => return Err(crate::jobs::CANCELLED.into()),
@@ -2214,9 +2240,6 @@ impl Higgs {
                 return Err(crate::jobs::CANCELLED.into());
             }
             let heard = all.len();
-            if tts_host::single_shot() {
-                return Err(localize(&dropped));
-            }
             match after_drop(heard, aloud) {
                 AfterDrop::Stop => return Err(localize(&dropped)),
                 AfterDrop::Again if heard == 0 => {
@@ -2261,6 +2284,32 @@ pub(crate) mod tests {
     use std::time::Duration;
     use std::io::{BufRead, Read, Write};
     use std::net::{TcpListener, TcpStream};
+
+    #[test]
+    fn transfer_requires_complete_wav_header_and_data() {
+        let stop = AtomicBool::new(false);
+        let wav = crate::audio::wavio::encode_wav(&[0.25; 16], 48000, 1);
+        for end in [0, 7, 30, wav.len() - 2, wav.len() - 1] {
+            assert!(super::decode_wav(&wav[..end], &stop).is_err());
+        }
+        assert_eq!(super::decode_wav(&wav, &stop).unwrap().0.len(), 16);
+        let empty = crate::audio::wavio::encode_wav(&[], 48000, 1);
+        assert!(super::decode_wav(&empty, &stop).is_err());
+    }
+
+    #[test]
+    fn higgs_transfer_never_keeps_a_prefix_after_error_or_short_completion() {
+        use super::{AcppError, complete_higgs_stream};
+        let stop = AtomicBool::new(false);
+        let frames = vec![0.25; 1920];
+        assert_eq!(complete_higgs_stream(Ok(1920), frames.clone(), &stop).unwrap(), frames);
+        assert!(complete_higgs_stream(Ok(0), Vec::new(), &stop).is_err());
+        assert!(complete_higgs_stream(Ok(2880), frames.clone(), &stop).is_err());
+        let broken = AcppError::Protocol("missing [DONE]".into());
+        assert!(complete_higgs_stream(Err(broken), frames.clone(), &stop).is_err());
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(complete_higgs_stream(Ok(1920), frames, &stop).unwrap_err(), crate::jobs::CANCELLED);
+    }
 
     pub(crate) fn receive(listener: &TcpListener) -> (TcpStream, String, Vec<u8>) {
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -3620,12 +3669,12 @@ pub(crate) mod tests {
         let raw = higgs.server().speech_stream(&req, &std::sync::atomic::AtomicBool::new(false), &mut |_| super::Flow::Continue);
         eprintln!("before: the 0.6 s reference as it is cut: {:?}", raw.as_ref().map(|d| d.samples).map_err(|e| e.to_string()));
         let started = std::time::Instant::now();
-        let prepared = higgs.speak(text, Some(&short), None, opts(), &mut |_| {}, false, &|| {}, None);
+        let prepared = higgs.speak(text, Some(&short), None, opts(), &mut |_| {}, false, &|| {}, None, None);
         eprintln!("after: the same reference prepared: {:?} in {:.1} s", prepared.as_ref().map(Vec::len), started.elapsed().as_secs_f64());
         let pid = higgs.server().pid();
         higgs.server().kill();
         let started = std::time::Instant::now();
-        let again = higgs.speak(text, None, None, opts(), &mut |_| {}, false, &|| {}, None);
+        let again = higgs.speak(text, None, None, opts(), &mut |_| {}, false, &|| {}, None, None);
         eprintln!("server {pid} killed before a phrase: {:?} in {:.1} s, server now {}", again.as_ref().map(Vec::len), started.elapsed().as_secs_f64(), higgs.server().pid());
         let started = std::time::Instant::now();
         let mut pieces = 0;
@@ -3634,7 +3683,7 @@ pub(crate) mod tests {
             if pieces == 3 {
                 higgs.cancel.store(true, Ordering::SeqCst);
             }
-        }, false, &|| {}, None);
+        }, false, &|| {}, None, None);
         eprintln!("cancelled at the third piece: {:?} after {:.1} s", cancelled.as_ref().map(Vec::len), started.elapsed().as_secs_f64());
         assert!(prepared.is_ok() && again.is_ok());
     }
