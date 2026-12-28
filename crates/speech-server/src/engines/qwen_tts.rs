@@ -118,11 +118,14 @@ struct Api {
 /// at the address it had (its terminate handler would already be the one it installs), so freeing the library and
 /// loading it again aborts the process. Its device backends are modules it loads beside itself as a device is first
 /// used, so one library serves every device and a device change only reloads the model.
-static LOADED: std::sync::Mutex<Option<(Library, Api)>> = std::sync::Mutex::new(None);
+static LOADED: Mutex<Option<(Library, Api, PathBuf)>> = Mutex::new(None);
 
 fn library(dir: &Path) -> Result<Api, String> {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, api)) = loaded.as_ref() {
+    if let Some((_, api, loaded_dir)) = loaded.as_ref() {
+        if loaded_dir != dir {
+            return Err("qwen3-tts: restart required to switch the native library".into());
+        }
         return Ok(*api);
     }
     let path = dir.join(LIBRARY);
@@ -163,7 +166,7 @@ fn library(dir: &Path) -> Result<Api, String> {
             voice_ref_free: sym!("qt_voice_ref_free"),
         }
     };
-    *loaded = Some((lib, api));
+    *loaded = Some((lib, api, dir.to_owned()));
     Ok(api)
 }
 
@@ -176,6 +179,7 @@ enum Inner {
 
 /// A loaded native talker and codec on the GPU; freed on drop.
 struct Native {
+    _weights: Option<Arc<crate::app::component_sessions::Lease>>,
     api: Api,
     raw: *mut RawContext,
     /// The last reference's conditioning by the hash of its samples: a block's phrases and retries share it.
@@ -211,10 +215,20 @@ impl BaseServer for Server {
     }
 }
 
+thread_local! {
+    // audio.cpp builds the catalogue synchronously. A generation has no active.json.
+    static CATALOGUE: std::cell::RefCell<Option<(PathBuf, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn catalogue_quant(root: &Path) -> Option<String> {
+    CATALOGUE.with_borrow(|slot| slot.as_ref().filter(|(path, _)| path == root).map(|(_, q)| q.clone()))
+}
+
 /// Both quantisations share the same model id. Only the server process may change between phrases.
 struct ServerSide<S: BaseServer = Server> {
     root: PathBuf,
     models_root: PathBuf,
+    generation: Option<(PathBuf, Arc<crate::app::component_sessions::Lease>)>,
     build: Build,
     id: &'static str,
     quant: String,
@@ -223,10 +237,17 @@ struct ServerSide<S: BaseServer = Server> {
 
 impl<S: BaseServer> ServerSide<S> {
     fn new(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Self, String> {
-        if talker(models_root, quant, true).is_none() {
-            return Err(format!("qwen3-tts: no quantisation {quant}"));
+        let base = talker(models_root, quant, true)
+            .ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
+        let generation = talker_generation(quant, &base, "base")?;
+        if let Some((_, lease)) = &generation {
+            if stress {
+                lease.lookup(&format!("models/{DIR}/{STRESS_LORA}"))
+                    .map_err(|e| format!("qwen3-tts: incompatible Base stress adapter: {e:#}"))?;
+            }
         }
         Ok(Self {
+            generation,
             root: repo_root(models_root)?,
             models_root: models_root.to_path_buf(),
             build,
@@ -252,9 +273,19 @@ impl<S: BaseServer> ServerSide<S> {
             return Err(crate::jobs::CANCELLED.to_string());
         }
         self.check_quant()?;
-        let server = get(&self.root, &self.models_root, self.build, self.id, held)?;
+        let weights = self.generation.as_ref().map_or(&self.models_root, |(root, _)| root);
+        let server = if self.generation.is_some() {
+            struct Restore(Option<(PathBuf, String)>);
+            impl Drop for Restore {
+                fn drop(&mut self) { CATALOGUE.replace(self.0.take()); }
+            }
+            let _restore = Restore(CATALOGUE.replace(Some((weights.clone(), self.quant.clone()))));
+            get(&self.root, weights, self.build, self.id, held)?
+        } else {
+            get(&self.root, weights, self.build, self.id, held)?
+        };
         // Settings can change and change back while the server builds its catalogue.
-        let expected = server_model(&self.models_root, &self.quant, self.id == ENGINE_STRESS)
+        let expected = server_model(weights, &self.quant, self.id == ENGINE_STRESS)
             .ok_or_else(|| format!("{}: missing model files for {}", self.id, self.quant))?;
         let actual = server.models().iter().find(|m| m.id == self.id)
             .ok_or_else(|| format!("{}: missing from the server catalogue", self.id))?;
@@ -265,6 +296,9 @@ impl<S: BaseServer> ServerSide<S> {
                 self.id, self.quant, expected.path.display(), actual.path.display()));
         }
         let rate = server.rate(self.id)?;
+        if let Some((_, lease)) = &self.generation {
+            lease.confirm(lease.generation(), false).map_err(|e| format!("qwen3-tts: {e:#}"))?;
+        }
         if rate != SAMPLE_RATE {
             return Err(format!("qwen3-tts: the server answers at {rate} Hz, not {SAMPLE_RATE}"));
         }
@@ -458,6 +492,28 @@ enum Talker {
     VoiceDesign,
 }
 
+fn talker_generation(quant: &str, path: &Path, role: &str)
+    -> Result<Option<(PathBuf, Arc<crate::app::component_sessions::Lease>)>, String>
+{
+    let suffix = match quant {
+        "Q4_K_M" => "",
+        "Q8_0" => "-q8_0",
+        _ => return Err(format!("qwen3-tts: no quantisation {quant}")),
+    };
+    let prefix = match role {
+        "base" => ENGINE,
+        "custom_voice" => "qwen3-tts-customvoice",
+        "voice_design" => "qwen3-tts-design",
+        _ => return Err(format!("qwen3-tts: unknown role {role}")),
+    };
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or("invalid Qwen talker path")?;
+    let generation = super::models::tts_generation(&format!("{prefix}{suffix}"), &format!("{DIR}/{name}"))?;
+    if let Some((_, lease)) = &generation {
+        lease.lookup(&format!("models/{DIR}/{CODEC}")).map_err(|e| format!("qwen3-tts codec: {e:#}"))?;
+    }
+    Ok(generation)
+}
+
 impl Engine {
     /// The talker of `quant`: Base when `clone` — on the audio.cpp server, with the Russian stress adapter when
     /// `stress` — else the native CustomVoice library.
@@ -500,8 +556,19 @@ impl Engine {
     }
 
     fn open_native(models_root: &Path, build: Build, talker: &Path, stress: bool, expected: &str) -> Result<Engine, String> {
-        let d = dir(models_root);
-        let lib = d.clone();
+        let quant = QUANTS.iter().find(|(q, custom, _)| {
+            (expected == "custom_voice" && talker.ends_with(custom))
+                || (expected == "voice_design" && talker == design_talker(models_root, q))
+        }).ok_or("qwen3-tts: unsupported native checkpoint")?.0;
+        let generation = talker_generation(quant, talker, expected)?;
+        let d = dir(generation.as_ref().map_or(models_root, |(root, _)| root.as_path()));
+        let talker = d.join(talker.file_name().ok_or("invalid Qwen talker path")?);
+        let lib = dir(models_root);
+        if let (Some(unit), Some(module)) = (module_component(build), module(build)) {
+            if super::models::tts_generation(unit, &format!("{DIR}/{module}"))?.is_some() {
+                return Err("qwen3-tts: native module requires a matching projected library and restart".into());
+            }
+        }
         // its ggml libraries sit beside it under names other engines' libraries could share: this folder comes first
         let path = std::env::var("PATH").unwrap_or_default();
         if !std::env::split_paths(&path).any(|p| p == lib) {
@@ -520,7 +587,9 @@ impl Engine {
             return Err(format!("qwen3-tts: {}", unsafe { last_error(&api) }));
         }
         let engine = Engine {
-            inner: Inner::Native(Native { api, raw, voice: std::sync::Mutex::new(None) }),
+            inner: Inner::Native(Native {
+                _weights: generation.map(|(_, lease)| lease), api, raw, voice: Mutex::new(None),
+            }),
             stop: AtomicBool::new(false),
         };
         let Inner::Native(native) = &engine.inner else { unreachable!("built above") };
@@ -655,7 +724,8 @@ impl Engine {
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         self.stop.store(false, Ordering::SeqCst);
         let spoken = engine.request(&self.stop, |repo, models, build, id, held| {
-            let server = acpp::server_under_gate(repo, models, build, id, held)?;
+            let data = acpp::server_root(repo, &engine.models_root, build, id)?;
+            let server = acpp::open_under_gate(&data, models, build, id, held)?;
             acpp::speech_session(&server, id)?;
             Ok(server)
         }, |server| Self::stream_base(req, &self.stop, on_chunk, |request, emit| {

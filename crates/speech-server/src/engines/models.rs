@@ -40,6 +40,9 @@ pub(crate) fn try_load_selection(mroot: &Path) -> std::io::Result<Value> {
 
 /// The chosen Qwen3-TTS talker quantisation; the first of `qwen_tts::QUANTS` when none is chosen.
 pub fn qwen_quant(mroot: &Path) -> String {
+    if let Some(quant) = super::qwen_runtime::catalogue_quant(mroot) {
+        return quant;
+    }
     load_selection(mroot)
         .get("qwen_tts_quant")
         .and_then(|v| v.as_str())
@@ -721,9 +724,28 @@ pub fn drama_vram_limit_mb(mroot: &Path) -> u32 {
     pick(&load_selection(mroot), "drama_vram_gb").and_then(|v| v.parse::<u32>().ok()).map_or(0, |gb| gb.saturating_mul(1024))
 }
 
-/// Веса и движок Drama 3 на месте (последний слой весов и DLL).
+pub(crate) fn tts_generation(
+    unit: &str, member: &str,
+) -> Result<Option<(PathBuf, std::sync::Arc<crate::app::component_sessions::Lease>)>, String> {
+    let Some(snapshot) = crate::jobs::current_components() else { return Ok(None) };
+    let lease = match snapshot.acquire(unit) {
+        Ok(lease) => lease,
+        Err(error) if error.to_string() == "not_selected" => return Ok(None),
+        Err(error) => return Err(format!("{unit}: {error:#}")),
+    };
+    let path = lease.lookup(&format!("models/{member}")).map_err(|e| format!("{unit}: {e:#}"))?;
+    let root = path.ancestors().nth(Path::new(member).components().count())
+        .ok_or_else(|| format!("{unit}: invalid generation path"))?;
+    Ok(Some((root.to_owned(), lease)))
+}
+
 pub fn drama_installed(mroot: &Path) -> bool {
-    mroot.join(DRAMA_TTS).join("layer39.safetensors").is_file() && drama_dll(mroot).is_file()
+    let weights = mroot.join(DRAMA_TTS);
+    drama_dll(mroot).is_file()
+        && [".gitattributes", "LICENSE", "NOTICE", "README.md", "codec.safetensors",
+            "drama.json", "globals.safetensors", "tokenizer.json", "tower.safetensors"]
+            .iter().all(|name| weights.join(name).is_file())
+        && (0..40).all(|layer| weights.join(format!("layer{layer:02}.safetensors")).is_file())
 }
 
 pub fn drama_dll(mroot: &Path) -> PathBuf {

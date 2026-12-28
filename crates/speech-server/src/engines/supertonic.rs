@@ -12,6 +12,11 @@ use serde_json::{json, Map, Value};
 
 pub use speech_engines::supertonic::*;
 
+pub fn installed(models_root: &Path) -> bool {
+    speech_engines::supertonic::installed(models_root)
+        && ["tts.json", "unicode_indexer.json"].iter().all(|name| dir(models_root).join("onnx").join(name).is_file())
+}
+
 /// The longest wait for the phrase; the first one also waits for the model to load.
 const SPEECH_STALL: Duration = Duration::from_secs(120);
 
@@ -41,7 +46,16 @@ impl Model {
     /// On the build of the voicing device chosen in the settings (`tts_backend`; «auto» — see `acpp::build_for`).
     pub fn load(repo_root: &Path, models_root: &Path) -> Result<Model, String> {
         let _selection = crate::speech::SpeechPaths::queued_backend(models_root)?;
-        let (connection, rate) = acpp::SpeechServer::load(repo_root, models_root, acpp::SUPERTONIC)?;
+        let generation = super::models::tts_generation(DIR, "supertonic3/onnx/tts.json")?;
+        let root = generation.as_ref().map_or(models_root, |(root, _)| root.as_path());
+        if !installed(root) {
+            return Err(format!("supertonic: incomplete model in {}", dir(root).display()));
+        }
+        let build = acpp::build_for(super::models::server_choice(models_root, "tts_backend"))?;
+        let (connection, rate) = acpp::SpeechServer::load_on(repo_root, root, build, acpp::SUPERTONIC)?;
+        if let Some((_, lease)) = generation {
+            lease.confirm(lease.generation(), false).map_err(|e| format!("supertonic: {e:#}"))?;
+        }
         Ok(Model { connection, rate, cancel: AtomicBool::new(false) })
     }
 
