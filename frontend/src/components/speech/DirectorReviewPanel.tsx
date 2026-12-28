@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Flag, Play, Square, X } from "lucide-react";
@@ -10,6 +10,8 @@ import { previews, review, type DirectorReport } from "../../lib/directorReview"
 import { speechApi, type SpeechProject } from "../../lib/speech";
 import DirectorReviewAnnotations from "./DirectorReviewAnnotations";
 import DirectorChapterBaseline from "./DirectorChapterBaseline";
+import DirectorCompare from "./DirectorCompare";
+import DirectorPronunciation from "./DirectorPronunciation";
 
 type Props = {
   pid: string; refresh: unknown; textOf: (id: string) => string; onJump: (id: string) => void;
@@ -40,6 +42,14 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   const audio = useRef<HTMLAudioElement | null>(null);
   const [playing, setPlaying] = useState<string | null>(null);
   const [position, setPosition] = useState({ time: 0, duration: 0 });
+  const [session, setSession] = useState<{
+    project: SpeechProject; chapter: string; id: string; snapshot: string; mode: "pronunciation" | "blindComparison";
+  } | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEscapeLayer(() => setSession(null), !!session);
+  useLayoutEffect(() => {
+    if (session) dialog.current?.showModal();
+  }, [session]);
 
   function stop() {
     const player = audio.current;
@@ -86,6 +96,14 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     setIssue("staleReport");
   }
   const saved = speechProjectOf(refresh) || project;
+  const owners = useMemo(() => {
+    const byBlock = new Map<string, string>();
+    if (saved) for (const c of saved.chapters) {
+      for (const b of c.blocks) if (b.active != null) byBlock.set(b.id, c.id);
+    }
+    return byBlock;
+  }, [saved]);
+  const selected = session?.project.chapters.find(c => c.id === session.chapter)?.blocks.find(b => b.id === session.id);
 
   function failed(error: unknown) {
     stop();
@@ -220,6 +238,15 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
         ))}
       </div>}
       {issue && <p role="alert" className="text-[var(--color-warn)]">{t(`directorReviewUi.${issue}`)}</p>}
+      {session && selected && selected.active != null && <dialog ref={dialog} aria-label={t(`directorCompareUi.${session.mode}`)}
+        className="m-auto w-[min(94vw,560px)] rounded-xl glass-panel p-4 text-[var(--color-text)]"
+        onCancel={() => setSession(null)}>
+        <button className="ml-auto block" {...named(t("a11y.close"))} onClick={() => setSession(null)}><X size={16} /></button>
+        {session.mode === "pronunciation"
+          ? <DirectorPronunciation pid={pid} snapshot={session.snapshot} blockId={selected.id} take={selected.active} />
+          : <DirectorCompare pid={pid} snapshot={session.snapshot} project={session.project} block={selected} chapter={session.chapter}
+              onClose={() => setSession(null)} onChanged={() => { reset(); setIssue("staleReport"); }} />}
+      </dialog>}
       {scope === "chapter" && saved?.chapters.filter(c => c.id === chapter).map(c =>
         <DirectorChapterBaseline key={c.id} pid={pid} chapter={c} refresh={refresh} onJump={onJump} />
       )}
@@ -246,6 +273,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
             const join = joins.get(block.id);
             const url = join && urls.get(join.join_id);
             const flagged = signals.has(block.id);
+            const owner = owners.get(block.id);
             return <div key={block.id} className="flex items-center flex-wrap gap-2 py-1">
               {flagged && markers && block.start !== null && createPortal(
                 <button className="absolute text-[var(--color-warn)]" style={{ left: block.start / report.coverage.sample_rate * pps }}
@@ -253,6 +281,11 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
                   onClick={() => onJump(block.id)}><Flag size={16} /></button>, markers)}
               <button className="max-w-48 truncate text-[var(--color-accent)]" onClick={() => onJump(block.id)}
                 {...named(t("directorReviewUi.jumpToBlock", { block: label(block.id) }))}>{label(block.id)}</button>
+              {saved && owner && block.start !== null && (["pronunciation", "blindComparison"] as const).map(mode =>
+                <button key={mode} className={button} onClick={() => {
+                  stop();
+                  setSession({ project: saved, chapter: owner, id: block.id, snapshot: report.snapshot, mode });
+                }}>{t(`directorCompareUi.${mode}`)}</button>)}
               {block.wpm === null || block.active_wpm === null
                 ? t(block.reason === "no_timings" ? "directorReviewUi.noTimings" : block.reason === "too_few_words" ? "directorReviewUi.tooFewWords" : "directorReviewUi.noAudio")
                 : <>
