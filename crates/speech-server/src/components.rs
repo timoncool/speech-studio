@@ -508,14 +508,18 @@ fn apply_to_manifest(loaded: &Loaded, builds: Builds, manifest: Vec<Component>) 
 fn transform(loaded: &Loaded, digest: [u8; 32], builds: Builds, mut manifest: Vec<Component>) -> Vec<Component> {
     static CACHE: Mutex<BTreeMap<CacheKey, Option<Tables>>> = Mutex::new(BTreeMap::new());
     // A revision number can be reused after rollback, but not for the same cache entry.
-    let packages = loaded.catalogue.packages.as_ref()
-        .map(|doc| (doc, packages::destinations(&manifest)));
+    let packages = loaded.catalogue.packages.as_ref().map(|doc| {
+        let ids = doc.units().iter().map(|unit| unit.unit_id.as_str()).collect::<std::collections::BTreeSet<_>>();
+        (doc, ids, packages::destinations(&manifest))
+    });
     manifest.retain_mut(|component| {
-        if let Some((doc, owners)) = &packages {
+        if let Some((doc, ids, owners)) = &packages {
             if component.delivery != speech_setup::Delivery::Download || component.external_url.is_some() {
                 return true;
             }
-            if doc.units().iter().any(|unit| unit.unit_id == component.id) {
+            let variant = builds.key(component.id).filter(|&key| key != component.id && ids.contains(key));
+            let grouped = ids.contains(component.id);
+            if grouped || variant.is_some() {
                 let backend = match component.id {
                     "qwen3-tts-cuda" => builds.qwen,
                     "llama" => Some(builds.llama),
@@ -527,8 +531,11 @@ fn transform(loaded: &Loaded, digest: [u8; 32], builds: Builds, mut manifest: Ve
                     "higgs-engine" => Some(builds.audio),
                     _ => Some(Build::Cpu),
                 };
-                let result = backend.context("backend_unavailable")
-                    .and_then(|build| packages::project_default(doc, build, component, digest, owners));
+                let result = backend.context("backend_unavailable").and_then(|build| {
+                    ensure!(!grouped || variant.is_none(), "ambiguous_package");
+                    let unit_id = variant.unwrap_or(component.id);
+                    packages::project_default(doc, build, unit_id, component, digest, owners)
+                });
                 if let Err(error) = result {
                     tracing::warn!(component = component.id, %error, "package unavailable");
                     return false;

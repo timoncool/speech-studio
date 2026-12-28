@@ -12,7 +12,9 @@ pub(super) fn direct_consumer(id: &str) -> Option<(&'static str, &'static str)> 
     match id {
         "langid" => Some(("langid", analysis::LANGID)),
         "parakeet" => Some(("parakeet", analysis::PARAKEET)),
-        "qwen3-tts-cuda" if !cfg!(target_os = "macos") => Some(("qwen3-tts-cuda", tts::CUDA)),
+        "qwen3-tts-cuda" | "qwen3-tts-cuda12" | "qwen3-tts-cuda13" if !cfg!(target_os = "macos") => {
+            Some(("qwen3-tts-cuda", tts::CUDA))
+        }
         _ => None,
     }
 }
@@ -23,7 +25,7 @@ pub(super) struct Registry {
 }
 
 impl Registry {
-    pub fn new(build: Build) -> Self {
+    pub fn new(build: Build, units: &[Unit]) -> Self {
         let backend = match build {
             Build::Cpu => "cpu",
             Build::Vulkan => "vulkan",
@@ -36,7 +38,10 @@ impl Registry {
         if std::is_x86_feature_detected!("avx2") {
             features.insert("avx2".into());
         }
-        let driver = if matches!(build, Build::Cuda12 | Build::Cuda13) {
+        let driver = if matches!(build, Build::Cuda12 | Build::Cuda13)
+            && units.iter().flat_map(|unit| &unit.releases).flat_map(|release| &release.builds)
+                .any(|candidate| candidate.requirements.min_driver.is_some())
+        {
             speech_sys::hw::gpu_report().driver_version.as_deref()
                 .and_then(|s| s.split('.').map(str::parse).collect::<Result<Vec<u32>, _>>().ok())
         } else {
@@ -77,7 +82,8 @@ impl Registry {
     pub fn accepts(&self, index: usize, unit: &Unit) -> bool {
         match self.owners[index] {
             Some(owner) => owner == unit.unit_id,
-            None => !self.owners.iter().flatten().any(|owner| *owner == unit.unit_id),
+            None => direct_consumer(&unit.unit_id).is_none()
+                && !self.owners.iter().flatten().any(|owner| *owner == unit.unit_id),
         }
     }
 }

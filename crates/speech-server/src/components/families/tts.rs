@@ -7,9 +7,16 @@ pub(super) const CUDA: &str = if cfg!(windows) {
 };
 
 pub(super) fn register(registry: &mut Registry, build: Build) {
-    if !matches!(build, Build::Cuda12 | Build::Cuda13) || cfg!(target_os = "macos") {
+    if cfg!(target_os = "macos") {
         return;
     }
-    registry.register(Some("qwen3-tts-cuda"), Kind::Engine, "tts", "qwen3-tts", "ggml", "cuda",
-        file("module", Root::Models, CUDA.strip_prefix("models/").unwrap(), Extract::None, &[]));
+    let key = match build {
+        Build::Cuda12 => "qwen3-tts-cuda12",
+        Build::Cuda13 => "qwen3-tts-cuda13",
+        _ => return,
+    };
+    for owner in ["qwen3-tts-cuda", key] {
+        registry.register(Some(owner), Kind::Engine, "tts", "qwen3-tts", "ggml", "cuda",
+            file("module", Root::Models, CUDA.strip_prefix("models/").unwrap(), Extract::None, &[]));
+    }
 }

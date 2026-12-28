@@ -205,6 +205,9 @@ fn new_model_exact_requests_dependencies_and_unknown_neighbors() {
     assert!(exact(&snap, "one", "q8_0").unwrap().choices()[1].pinned);
     assert!(exact(&snap, "one", "q4").is_err());
     assert!(exact(&snap, "two", "q8_0").err().unwrap().to_string().contains("unsupported_abi"));
+    let mut incompatible = doc.clone();
+    incompatible["packages"]["units"][1]["releases"][0]["builds"][0]["needs"][0]["abi"] = json!("future");
+    assert!(exact(&snapshot(&incompatible), "one", "q8_0").err().unwrap().to_string().contains("dependency_abi"));
     doc["packages"]["units"][0]["releases"][0]["withdrawn"] = json!(true);
     assert!(exact(&snapshot(&doc), "one", "q8_0").err().unwrap().to_string().contains("withdrawn"));
 }
@@ -232,11 +235,71 @@ fn independent_backends_select_their_own_generation() {
 }
 
 #[test]
+#[cfg(not(target_os = "macos"))]
+fn selected_qwen_build_owns_the_shared_module_and_never_falls_through_to_v1() {
+    const MODULE: &str = if cfg!(windows) {
+        "models/qwen3-tts/ggml-cuda.dll"
+    } else {
+        "models/qwen3-tts/libggml-cuda.so"
+    };
+    let mut base = langid();
+    base.id = "qwen3-tts-cuda";
+    base.size = 7;
+    base.files = &[speech_setup::FileSpec {
+        url: "https://example.org/old", dest_rel: MODULE, size: 7, sha256: "0", extract: Extract::None,
+    }];
+    base.markers = &[speech_setup::Marker { rel: MODULE, expect: 7 }];
+    for (backend, key, selected, other) in [
+        ("cuda12", "qwen3-tts-cuda12", Build::Cuda12, Build::Cuda13),
+        ("cuda13", "qwen3-tts-cuda13", Build::Cuda13, Build::Cuda12),
+    ] {
+        let builds = super::super::Builds { qwen: Some(selected), ..BUILDS };
+        let mut doc = document();
+        doc["components"][key] = doc["components"]["langid"].clone();
+        let file = &mut doc["packages"]["files"][0];
+        file["path"] = json!(MODULE.strip_prefix("models/").unwrap());
+        file["role"] = json!("module");
+        let unit = &mut doc["packages"]["units"][0];
+        unit["unit_id"] = json!(key);
+        unit["kind"] = json!("engine");
+        unit["family"] = json!("tts");
+        let release = &mut unit["releases"][0];
+        release["protocol"] = json!("qwen3-tts");
+        release["abi"] = json!("ggml");
+        release["builds"][0] = json!({
+            "os":std::env::consts::OS, "arch":std::env::consts::ARCH, "backend":backend,
+            "variant":"cuda", "roles":[{"role":"module","file_id":"model"}]
+        });
+        let snap = snapshot(&doc);
+        let projected = snap.manifest(builds, vec![base.clone()]);
+        assert_eq!(projected[0].id, base.id);
+        assert_eq!(projected[0].files[0].dest_rel, MODULE);
+        assert_eq!(projected[0].files[0].url, "https://example.org/model");
+        assert_eq!(projected[0].markers[0].expect, 17);
+        assert!(snap.resolve(other, &[key.into()], &BTreeMap::new(), BTreeMap::new()).is_err());
+        let mut ambiguous = doc.clone();
+        let mut group = ambiguous["packages"]["units"][0].clone();
+        group["unit_id"] = json!(base.id);
+        ambiguous["packages"]["units"].as_array_mut().unwrap().push(group);
+        let ambiguous = snapshot(&ambiguous);
+        assert!(ambiguous.manifest(builds, vec![base.clone()]).is_empty());
+        let plan = ambiguous.resolve(selected, &[key.into(), base.id.into()], &BTreeMap::new(), BTreeMap::new()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let error = plan.transfer(root.path(), root.path(), vec![base.clone()]).err().unwrap();
+        assert_eq!(error.to_string(), "ambiguous_package");
+        doc["packages"]["units"][0]["releases"][0]["withdrawn"] = json!(true);
+        assert!(snapshot(&doc).manifest(builds, vec![base.clone()]).is_empty());
+    }
+}
+
+#[test]
 #[cfg(windows)]
 fn archive_adapters_bind_local_programs_and_tree_layout() {
     for (id, kind, family, protocol, abi, variant, root, archive, mode, role, members) in [
         ("ffmpeg", "tool", "tools", "ffmpeg", "cli", "pair", "tools", "ffmpeg/_ffmpeg.zip",
             "pick", "archive", vec![("bin/ffmpeg.exe", "ffmpeg"), ("bin/ffprobe.exe", "ffprobe")]),
+        ("ffmpeg", "tool", "tools", "ffmpeg", "cli", "pair", "tools", "ffmpeg/_ffmpeg.zip",
+            "pick", "archive", vec![("video/ffmpeg.exe", "ffmpeg"), ("probe/ffprobe.exe", "ffprobe")]),
         ("onnxruntime", "runtime", "runtime", "onnxruntime", "1.31.1", "cpu", "runtime", "_ort.zip",
             "tree", "runtime", vec![("onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll", "library")]),
     ] {
@@ -261,6 +324,9 @@ fn archive_adapters_bind_local_programs_and_tree_layout() {
             "variant":variant,"backend":"cpu","roles":[{"role":role,"file_id":"model"}]});
         let selection = choose(&snapshot(&doc), id).unwrap();
         assert_eq!(selection.files()[0].contents.len(), members.len());
+        let mut moved = doc.clone();
+        moved["packages"]["files"][0]["contents"][0]["path"] = json!(format!("other/{}", members[0].0));
+        assert!(choose(&snapshot(&moved), id).err().unwrap().to_string().contains("layout_denied"));
         doc["packages"]["files"][0]["contents"][0]["role"] = json!("installer");
         assert!(choose(&snapshot(&doc), id).err().unwrap().to_string().contains("layout_denied"));
     }

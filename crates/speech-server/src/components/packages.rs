@@ -91,7 +91,7 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
 {
     ensure!(!ids.is_empty(), "empty_selection");
     ensure!(variants.keys().all(|id| ids.contains(id)), "unknown_unit");
-    let mut registry = Registry::new(backend);
+    let mut registry = Registry::new(backend, doc.units());
     registry.host.variants = variants;
     let plan = doc.resolve_scoped(&registry.host, ids, releases, |i, unit| registry.accepts(i, unit))?;
     let choices = plan.units.iter().map(|unit| Choice {
@@ -175,6 +175,7 @@ impl Selection {
         let mut ids = Vec::new();
         for index in 0..self.choices.len() {
             let selected = self.component(index, &owners)?;
+            ensure!(!ids.iter().any(|id| id == selected.id), "ambiguous_package");
             ids.push(selected.id.to_owned());
             if let Some(local) = manifest.iter_mut().find(|c| c.id == selected.id) {
                 project(local, &selected)?;
@@ -206,9 +207,9 @@ fn project(local: &mut Component, selected: &Component) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn project_default(doc: &pkg::Catalogue, backend: Build, component: &mut Component, digest: [u8; 32],
-    owners: &BTreeMap<String, &'static str>) -> Result<()> {
-    let plan = resolve(doc, backend, &[component.id.into()], &BTreeMap::new(), BTreeMap::new(), digest)?;
+pub(super) fn project_default(doc: &pkg::Catalogue, backend: Build, unit_id: &str, component: &mut Component,
+    digest: [u8; 32], owners: &BTreeMap<String, &'static str>) -> Result<()> {
+    let plan = resolve(doc, backend, &[unit_id.into()], &BTreeMap::new(), BTreeMap::new(), digest)?;
     ensure!(plan.choices.len() == 1, "dependency_transfer_required");
     project(component, &plan.component(0, owners)?)
 }
