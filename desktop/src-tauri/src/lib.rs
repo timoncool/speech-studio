@@ -10,6 +10,7 @@
 
 #[cfg(target_os = "linux")]
 mod gst_cache;
+mod acting_settings;
 mod layout;
 mod network_policy;
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -404,7 +405,8 @@ pub fn run() {
     let children_bound = speech_server::process_group::bind_children_to_this_process();
     #[cfg(windows)]
     hide_console_window();
-    let context = tauri::generate_context!();
+    let mut context = tauri::generate_context!();
+    acting_settings::authorize(&mut context);
     service::set_app_version(context.package_info().version.to_string());
     if !children_bound {
         eprintln!("[ERROR] процесс не встал в свой job object: сайдкары гасятся только своими деструкторами");
@@ -477,6 +479,7 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--autostarted"]),
         ))
+        .invoke_handler(tauri::generate_handler![acting_settings::author])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
             // Окно открывается только после ответа /health, чтобы не встать на пустую страницу.
@@ -525,6 +528,7 @@ pub fn run() {
                 WebviewUrl::External(url.parse().expect("валидный URL")),
             )
             .initialization_script(runtime_version_script(service::app_version()))
+            .initialization_script(acting_settings::main_bridge_script())
             .title(format!("Speech Studio {}", app.package_info().version))
             .inner_size(1600.0, 1040.0)
             .min_inner_size(1280.0, 800.0)
