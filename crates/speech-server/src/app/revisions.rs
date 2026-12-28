@@ -230,7 +230,11 @@ pub(super) fn revision_at(dir: &Path) -> Result<u64, String> {
     let files = Files::open(dir)?;
     let _available = files.available()?;
     let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
-    saves.observe(&files)
+    saves.observe(&files).inspect_err(|error| {
+        if error.starts_with(PROJECT_CHANGED) {
+            context::record_conflict();
+        }
+    })
 }
 
 #[derive(Debug)]
