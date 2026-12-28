@@ -413,8 +413,8 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "say_start",
-            description: "Start speaking aloud in the studio as you write: say_text sends your text piece by piece while you write it, each finished phrase is voiced at once and heard from the studio's window, without waiting for the end. voice is a voice of voices_list or an engine's own voice, engine an id of engines_list (default qwen3-tts: the first sound in about 0.1 s), lang a code or auto, direction how it should sound. Refused when the studio's window is not open, there being nothing to play it on. Answers the session id.",
-            schema: || object(json!({ "voice": { "type": "string" }, "engine": { "type": "string" }, "lang": { "type": "string" }, "direction": { "type": "string" } }), &[]),
+            description: "Start speaking aloud in the studio as you write: say_text sends your text piece by piece while you write it, each finished phrase is voiced at once and heard from the studio's window, without waiting for the end. voice is a voice of voices_list or an engine's own voice, engine an id of engines_list (default qwen3-tts: the first sound in about 0.1 s), lang a code or auto, direction how it should sound. Refused when the studio's window is not open, there being nothing to play it on. reading: literal (default) or markdown (send unchanged pieces; reads completed headings, paragraphs, items and link labels without destinations, URLs, tables or code blocks). Answers the session id.",
+            schema: || object(json!({ "reading": { "type": "string", "enum": ["literal", "markdown"], "default": "literal" }, "voice": { "type": "string" }, "engine": { "type": "string" }, "lang": { "type": "string" }, "direction": { "type": "string" } }), &[]),
             call: |args| post("/speech/say".into(), args.clone()),
         },
         Tool {

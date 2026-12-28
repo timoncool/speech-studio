@@ -19,6 +19,7 @@ use super::SpeechPaths;
 
 pub(super) mod archive;
 pub(super) mod played;
+mod reading;
 
 #[cfg(not(test))]
 use super::{jobs::warm, synthesis::enqueue};
@@ -30,6 +31,7 @@ const LONG_PHRASE: usize = 300;
 
 struct Session {
     activity: Arc<archive::Activity>,
+    reading: reading::Reading,
     buf: String,
     direction: String,
     /// Grows with every piece of text, so a later flush can tell no text came since.
@@ -114,7 +116,13 @@ pub fn takes_the_floor(heard: &str) -> bool {
 /// sound may still play included. Answers whether there was a session to stop.
 pub fn interrupt(workspace: &std::path::Path, queue: &jobs::JobQueue) -> bool {
     // the open sessions, and the ended ones whose last phrases a window may still be playing
-    let mut open: Vec<String> = sessions().keys().cloned().collect();
+    let mut open: Vec<String> = sessions().iter_mut().map(|(sid, session)| {
+        if session.reading.interrupt() {
+            session.buf.clear();
+            session.pieces += 1;
+        }
+        sid.clone()
+    }).collect();
     {
         let said = SAID.lock().unwrap_or_else(|p| p.into_inner());
         for (_, sid, _, _) in said.iter().filter(|(at, _, _, _)| at.elapsed().as_secs() < ECHO_SECS) {
@@ -292,9 +300,13 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
     Json(chosen).into_response()
 }
 
-/// POST /speech/say {voice?, engine?, lang?, direction?, name?} — a session said aloud as its text comes; refused when no
+/// POST /speech/say {voice?, engine?, lang?, direction?, name?, reading?} — a session said aloud as its text comes; refused when no
 /// window listens, there being nothing to play it on.
 pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
+    let reading = match reading::Reading::new(body.get("reading")) {
+        Some(reading) => reading,
+        None => return refuse(StatusCode::BAD_REQUEST, "bad_reading", "reading: literal | markdown".to_string()),
+    };
     if !crate::speech::live::listening() {
         return refuse(StatusCode::CONFLICT, "no_window", t!("speak-aloud-no-window"));
     }
@@ -328,7 +340,7 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e),
     };
     let follows = own_engine.is_none() && field("voice").is_none();
-    sessions().insert(pid.clone(), Session { activity, buf: String::new(), direction: field("direction").unwrap_or_default(), pieces: 0, follows });
+    sessions().insert(pid.clone(), Session { activity, reading, buf: String::new(), direction: field("direction").unwrap_or_default(), pieces: 0, follows });
     let (paths, engine, voice, lang) = (crate::speech::api::paths(&st), project.settings.engine.clone(), project.settings.voice.clone(), project.settings.lang.clone());
     tokio::task::spawn_blocking(move || {
         crate::speech::live::voice_loading(Some(&engine));
@@ -353,7 +365,7 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
         let Some(session) = all.get_mut(&sid) else {
             return refuse(StatusCode::NOT_FOUND, "no_session", t!("say-no-session", session = sid));
         };
-        session.buf.push_str(piece);
+        session.reading.push(piece, end, &mut session.buf);
         session.pieces += 1;
         let phrases = cut(&mut session.buf, end);
         let direction = session.direction.clone();
@@ -371,10 +383,7 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
             tokio::time::sleep(std::time::Duration::from_millis(SETTLE_MS)).await;
             let settled = {
                 let mut all = sessions();
-                match all.get_mut(&sid2) {
-                    Some(s) if s.pieces == pieces && ends_a_phrase(&s.buf) => Some((cut(&mut s.buf, true), s.direction.clone(), s.activity.clone())),
-                    _ => None,
-                }
+                all.get_mut(&sid2).and_then(|s| s.settle(pieces))
             };
             if let Some((phrases, direction, activity)) = settled {
                 let reply = voice(paths2, queue2, sid2, phrases, direction, follows, &activity).await;
@@ -394,6 +403,13 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
         }
     }
     reply
+}
+
+impl Session {
+    fn settle(&mut self, pieces: u64) -> Option<(Vec<String>, String, Arc<archive::Activity>)> {
+        (self.pieces == pieces && ends_a_phrase(&self.buf))
+            .then(|| (cut(&mut self.buf, true), self.direction.clone(), self.activity.clone()))
+    }
 }
 
 /// The chapter the spoken phrases go into: the project's first, or one made for a session whose project was cleared
@@ -1038,6 +1054,65 @@ pub fn guard_mic(workspace: std::path::PathBuf) {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    async fn ok(response: Response) -> Value {
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn send(st: &AppState, sid: &str, piece: &str, end: bool) -> Value {
+        ok(text(State(st.clone()), AxPath(sid.into()), Json(json!({"text":piece,"end":end}))).await).await
+    }
+
+    #[tokio::test]
+    async fn reading_is_validated_before_creation_and_is_local_to_each_stream() {
+        let _floor = crate::speech::FLOOR_SLOT.lock().await;
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = crate::speech::live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let _window = crate::speech::live::events(axum::extract::Query(HashMap::new())).await;
+        for mode in [json!("other"), json!(" markdown "), json!(null), json!(false), json!(1), json!([]), json!({})] {
+            let response = start(State(st.clone()), Json(json!({"reading":mode}))).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(std::fs::read_dir(&st.workspace).unwrap().count(), 0);
+        let mut ids = Vec::new();
+        for body in [json!({"reading":"markdown"}), json!({}), json!({"reading":"literal"}), json!({"reading":"markdown"})] {
+            let reply = ok(start(State(st.clone()), Json(body)).await).await;
+            ids.push(reply["session"].as_str().unwrap().to_owned());
+        }
+        let sid = &ids[0];
+        assert_eq!(send(&st, sid, "Вступление\n\n[Ссылка](https://private.", false).await["voicing"], 1);
+        {
+            let mut all = sessions();
+            let session = all.get_mut(sid).unwrap();
+            let pieces = session.pieces;
+            assert!(session.settle(pieces).is_none());
+        }
+        let snapshot = ok(state(State(st.clone()), AxPath(sid.clone()), axum::extract::Query(HashMap::new())).await).await;
+        assert_eq!(snapshot["waiting_text"], "");
+        assert_eq!(snapshot["phrases"][0]["text"], "Вступление");
+        assert!(!snapshot.to_string().contains("private"));
+        for literal in &ids[1..3] {
+            assert_eq!(send(&st, literal, "# **Привет**  ", false).await["voicing"], 0);
+            assert_eq!(send(&st, literal, "мир!", true).await["voicing"], 1);
+            let project = crate::speech::load(&st.workspace, literal).unwrap();
+            assert_eq!(project.blocks().next().unwrap().text, "# **Привет**  мир!");
+        }
+        let stopped = &ids[3];
+        assert_eq!(send(&st, stopped, "```\nкод.", false).await["voicing"], 0);
+        ok(stop(State(st.clone()), AxPath(stopped.clone())).await).await;
+        let late = text(State(st.clone()), AxPath(stopped.clone()), Json(json!({"text":"ещё","end":true}))).await;
+        assert_eq!(late.status(), StatusCode::NOT_FOUND);
+        assert_eq!(send(&st, sid, "invalid)\n\n```\nкод.", false).await["voicing"], 1);
+        assert!(interrupt(&st.workspace, &st.jobs));
+        assert_eq!(send(&st, sid, "секрет.\n\n", true).await["voicing"], 0);
+        let project = crate::speech::load(&st.workspace, sid).unwrap();
+        assert_eq!(project.blocks().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Вступление", "Ссылка"]);
+        SAID.lock().unwrap().retain(|(_, id, _, _)| !ids.contains(id));
+    }
 
     #[test]
     fn finished_phrases_are_cut_and_the_rest_waits() {

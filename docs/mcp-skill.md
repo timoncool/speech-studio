@@ -128,6 +128,11 @@ connected and the address to paste.
   the studio's window, the next one ready before the last stops; `end: true` with the last piece says the rest.
   `say_stop` falls silent at once (the person speaks over you), `say_state` shows each phrase and how soon it was
   heard. It needs the studio's window open; a session is a Speech project, kept with its takes.
+  In `say_start` (POST /speech/say), omit `reading` or use `reading: "literal"` for ordinary speech.
+  For a Markdown reply use `reading: "markdown"` and pass the original pieces to `say_text`, including spaces
+  and newlines. Complete blocks (blank line or end) give headings, paragraphs, list items and link labels;
+  link and image destinations, web URLs, tables and code blocks are not read. Pausing does not finish a block.
+  After an interruption close that input with `end: true` and start a new session for the next answer.
 - **Talk with a person by voice** (the studio as an agent's walkie-talkie): only the person turns the microphone on,
   with Live's button in the window - no tool and no `ui_*` click or key does, and the window shows while it is on
   (`mic_state`, with the recogniser that hears now). With no window of the studio open for a few seconds it turns off by itself. `voice_listen_start` joins

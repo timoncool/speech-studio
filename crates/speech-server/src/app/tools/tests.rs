@@ -2,6 +2,26 @@ use super::*;
 
 mod director;
 
+#[test]
+fn say_reading_is_optional_and_pieces_are_verbatim() {
+    let start = tools().iter().find(|tool| tool.name == "say_start").unwrap();
+    let schema = (start.schema)();
+    assert_eq!(schema["properties"]["reading"]["enum"], json!(["literal", "markdown"]));
+    assert_eq!(schema["properties"]["reading"]["default"], "literal");
+    assert!(!schema["required"].as_array().is_some_and(|keys| keys.contains(&json!("reading"))));
+    for args in [json!({}), json!({"reading":"literal"}), json!({"reading":"markdown"})] {
+        let call = (start.call)(&args).unwrap();
+        assert_eq!(call.path, "/speech/say");
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(body, args);
+    }
+    let send = tools().iter().find(|tool| tool.name == "say_text").unwrap();
+    let piece = "  [пример](https://example.invalid)  \n\n ";
+    let call = (send.call)(&json!({"session":"sid","text":piece})).unwrap();
+    let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+    assert_eq!(body["text"], piece);
+}
+
 fn private_project() -> Value {
     let nested = json!({
         "wordNotes":"PRIVATE-words","IPA":"PRIVATE-ipa","ownRef":"PRIVATE-ref",
