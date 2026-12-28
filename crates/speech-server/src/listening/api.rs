@@ -851,5 +851,17 @@ mod tests {
         let (headers, saved) = request(&router, Some((2, current.clone())), StatusCode::OK).await;
         assert_eq!(headers["x-project-rev"], "3");
         assert_eq!(saved, current);
+
+        let (repeat, revision) = storage::snapshot(&ws, pid).unwrap();
+        storage::commit_recognition(&ws, pid, revision, repeat).unwrap();
+        let (headers, latest) = request(&router, None, StatusCode::OK).await;
+        assert_eq!(headers["x-project-rev"], "4");
+        assert_eq!(latest["recognition_generation"], 2);
+        let bytes = std::fs::read(&path).unwrap();
+        let (_, error) = request(&router, Some((4, saved)), StatusCode::CONFLICT).await;
+        assert_eq!(error["error"], "project_changed");
+        assert!(error["detail"].as_str().unwrap().contains(&t!("listen-recognition-changed")));
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(storage::snapshot(&ws, pid).unwrap().1, 4);
     }
 }

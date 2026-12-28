@@ -290,7 +290,13 @@ mod tests {
     fn cut_does_not_transfer_marks_to_renumbered_words() {
         let root = tempfile::tempdir().unwrap();
         let ws = root.path();
-        let project = interview(ws);
+        let mut project = interview(ws);
+        project.made = Some(Made { by: "parakeet".into(), at: 123, lang: "ru".into(), ..Default::default() });
+        commit_recognition(ws, PID, 0, project.clone()).unwrap();
+        project.recognition_generation = 1;
+        for mark in &mut project.speaker_marks {
+            mark.generation = project.recognition_generation;
+        }
         save(ws, PID, &project).unwrap();
         let mut samples = vec![0.0; 160_000];
         samples[..4000].fill(0.25);
@@ -302,7 +308,11 @@ mod tests {
             workspace: ws.into(), repo_root: ws.into(), models_root: ws.join("models"), sortformer_onnx: ws.join("none"),
         };
         let result = crate::listening::jobs::cut(&paths, PID, &|_| {}).unwrap();
-        let edited = load(ws, result["pid"].as_str().unwrap()).unwrap();
+        let edited_pid = result["pid"].as_str().unwrap();
+        assert_ne!(edited_pid, PID);
+        let (edited, revision) = snapshot(ws, edited_pid).unwrap();
+        assert_eq!((edited.recognition_generation, revision), (0, 1));
+        assert_eq!(edited.made, project.made);
         assert!(edited.speaker_marks.is_empty());
         assert_eq!(edited.lines[0].id, "l0");
         assert!(edited.lines[0].start < 8.0);

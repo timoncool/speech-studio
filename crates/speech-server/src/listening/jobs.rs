@@ -439,9 +439,9 @@ fn recognise(p: &ListenPaths, engine: &Engine, wav: &Path, work: &Path, s: &lp::
 
 /// Распознать запись проекта заново (прежний транскрипт заменяется; имена спикеров по ключам сохраняются).
 pub fn transcribe(p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    crate::engines::tts_host::make_room(&p.models_root);
     let (mut project, revision) = super::storage::snapshot(&p.workspace, pid)?;
     let src = crate::listening::source_path(&p.workspace, pid, &project)?;
+    crate::engines::tts_host::make_room(&p.models_root);
     let mut s = project.settings.clone();
     let mut engine = ready_engine(p, &project, &s.lang, progress)?;
     let diar = s.speakers != 1;
