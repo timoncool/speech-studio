@@ -1,6 +1,7 @@
 mod transaction;
 mod installation;
 mod transfer_plan;
+mod verified_parts;
 pub use self::transfer_plan::{fetch_plan, TransferPlan};
 
 /// Bind a verified program or model to the same file and change generation without
@@ -377,6 +378,7 @@ fn done_manifest_path(part: &Path) -> PathBuf {
 /// Офсеты готовых чанков из манифеста (нет манифеста — ничего не готово).
 fn completed_offsets(part: &Path, total: u64) -> std::io::Result<std::collections::HashSet<u64>> {
     match std::fs::read(done_manifest_path(part)) {
+        Ok(b) if verified_parts::is_journal(&b) => Ok(verified_parts::read(part, total, None, &|| false)?.into_keys().collect()),
         Ok(b) => Ok(
             b.as_chunks::<8>() // рваный хвост (<8 байт при килле) отбрасывается
                 .0
@@ -1059,6 +1061,21 @@ fn asked_to_wait(h: &ureq::http::HeaderMap) -> u64 {
 
 type Resp = ureq::http::Response<ureq::Body>;
 
+#[cfg(test)]
+thread_local! {
+    static TEST_TRANSPORT: std::cell::RefCell<Option<Box<dyn FnMut(&str, Option<(u64, u64)>) -> Result<Resp, DlError>>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn source_on_attempt<'a>(original: &'a str, mirror: &'a str, attempt: u32) -> &'a str {
+    let primary = download_url(original, mirror);
+    if attempt == 0 || primary == original || !original.starts_with("https://") {
+        return primary;
+    }
+    tracing::info!("Retrying pinned transfer at original source");
+    original
+}
+
 /// Один GET со слотом из общего бюджета. 429/5xx — не ошибка, а очередь: ждём, сколько попросил сервер, не
 /// тратя попыток; слот на время ожидания отпускается. Вернувшийся слот держать до конца чтения тела.
 fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn() -> bool,
@@ -1067,6 +1084,7 @@ fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn
     loop {
         wait_for_server(stop)?;
         let slot = acquire_slot(stop)?;
+        if stop() { return Err(cancelled()); }
         let mut req = agent.get(url);
         if let Some((a, b)) = range {
             // Заглохшее соединение (Xet под нагрузкой) иначе висит вечно: кусок — не дольше 10 минут, потом повтор.
@@ -1076,7 +1094,14 @@ fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn
                 .timeout_recv_body(Some(Duration::from_secs(600)))
                 .build();
         }
-        let resp = req.call().map_err(|e| DlError::new("network", format!("{url}: {e}")))?;
+        #[cfg(test)]
+        let injected = TEST_TRANSPORT.with(|slot| slot.borrow_mut().as_mut().map(|send| send(url, range)));
+        #[cfg(not(test))]
+        let injected: Option<Result<Resp, DlError>> = None;
+        let resp = match injected {
+            Some(result) => result?,
+            None => req.call().map_err(|e| DlError::new("network", format!("{url}: {e}")))?,
+        };
         let status = resp.status().as_u16();
         if status == 429 || (500..600).contains(&status) {
             let pause = asked_to_wait(resp.headers());
@@ -1166,9 +1191,9 @@ fn dl_proxy(url: &reqwest::Url) -> Result<ureq::Proxy, String> {
 /// content-range на ureq-запрос (reqwest/curl-UA CAS душит 403). Сетевой сбой — повтор с паузой.
 fn probe(agent: &ureq::Agent, url: &str, stop: &dyn Fn() -> bool) -> Result<(u64, bool), DlError> {
     let mirrored = mirror_url(url);
-    let url = download_url(url, &mirrored);
     let mut last = String::new();
     for attempt in 0..RETRIES {
+        let url = source_on_attempt(url, &mirrored, attempt);
         match probe_once(agent, url, stop) {
             Ok(v) => return Ok(v),
             Err(e) if e.code != "network" => return Err(e),
@@ -1195,14 +1220,29 @@ fn probe_once(agent: &ureq::Agent, url: &str, stop: &dyn Fn() -> bool,
     if status == 206 {
         let total = header_num("content-range", true);
         if total > 0 {
+            check_response(&resp, total, Some((0, 0)))?;
             return Ok((total, true));
         }
+        return Err(DlError::new("invalid_range", "Missing range size"));
     }
-    if !(200..300).contains(&status) {
+    if status != 200 {
         return Err(DlError::new("http_status", t!("setup-http-status", url = url.to_string(), status = status),
         ));
     }
     Ok((header_num("content-length", false), false))
+}
+
+fn check_response(resp: &Resp, total: u64, range: Option<(u64, u64)>) -> Result<(), DlError> {
+    let headers = resp.headers();
+    let expected = range.map(|(a, b)| format!("bytes {a}-{b}/{total}"));
+    let len = range.map_or(total, |(a, b)| b - a + 1);
+    if resp.status().as_u16() != if range.is_some() { 206 } else { 200 }
+        || headers.get_all("content-range").iter().count() != usize::from(range.is_some())
+        || header_str(headers, "content-range") != expected.as_deref()
+        || headers.get_all("content-length").iter().any(|v| v.to_str().ok().and_then(|s| s.parse().ok()) != Some(len)) {
+        return Err(DlError::new("invalid_range", format!("Unexpected download response: {}", resp.status())));
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1223,7 +1263,7 @@ fn write_at(f: &File, buf: &[u8], off: u64) -> std::io::Result<usize> {
 #[allow(clippy::too_many_arguments)]
 fn download_range(
     agent: &ureq::Agent,
-    url: &str,
+    pin: &FileSpec,
     file: &Arc<File>,
     start: u64,
     end: u64,
@@ -1231,8 +1271,8 @@ fn download_range(
     abort: &Arc<AtomicBool>,
     done: &Arc<Mutex<File>>,
 ) -> Result<(), DlError> {
+    let url = pin.url;
     let mirrored = mirror_url(url);
-    let url = download_url(url, &mirrored);
     let stop = || abort.load(Ordering::Relaxed);
     let want = end - start + 1;
     let mut last = String::new();
@@ -1241,20 +1281,19 @@ fn download_range(
             return Err(cancelled());
         }
         let mut got = 0u64;
-        let res = download_range_once(agent, url, file, start, end, downloaded, &stop, &mut got);
+        let source = source_on_attempt(url, &mirrored, attempt);
+        let res = download_range_once(agent, source, file, pin.size, start, end, downloaded, &stop, &mut got);
         match res {
-            Ok(()) if got == want => {
+            Ok(hash) if got == want => {
                 // Сначала данные чанка на диск, потом отметка в манифесте: иначе при потере питания манифест
                 // опередил бы данные, и докачка пропустила бы дыру.
                 file.sync_data().map_err(installation::io_error)?;
                 let mut m = lock(done);
-                use std::io::Write;
-                m.write_all(&start.to_le_bytes())
-                    .and_then(|_| m.sync_data())
+                verified_parts::append(&mut m, pin, start, &hash)
                     .map_err(|e| DlError::new("io", t!("setup-chunk-manifest", error = e.to_string())))?;
                 return Ok(());
             }
-            Ok(()) => last = t!("setup-range-incomplete", got = got, want = want),
+            Ok(_) => last = t!("setup-range-incomplete", got = got, want = want),
             Err(e) if e.code != "network" => {
                 downloaded.fetch_sub(got.min(downloaded.load(Ordering::Relaxed)), Ordering::Relaxed,
                 );
@@ -1276,13 +1315,17 @@ fn download_range_once(
     agent: &ureq::Agent,
     url: &str,
     file: &Arc<File>,
+    total: u64,
     start: u64,
     end: u64,
     downloaded: &Arc<AtomicU64>,
     stop: &dyn Fn() -> bool,
     got: &mut u64,
-) -> Result<(), DlError> {
+) -> Result<[u8; 32], DlError> {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
     let (resp, _slot) = send(agent, url, Some((start, end)), stop)?;
+    check_response(&resp, total, Some((start, end)))?;
     let status = resp.status().as_u16();
     if status != 206 {
         return Err(DlError::new("http_status", t!("setup-range-status", start = start, end = end, status = status),
@@ -1299,6 +1342,10 @@ fn download_range_once(
         if n == 0 {
             break;
         }
+        if n as u64 > end + 1 - offset {
+            return Err(DlError::new("invalid_range", "Oversized range"));
+        }
+        hash.update(&buf[..n]);
         let mut w = 0;
         while w < n {
             let k = write_at(file, &buf[w..n], offset + w as u64).map_err(|e| DlError::new("io", t!("setup-write", error = e.to_string())))?;
@@ -1311,26 +1358,28 @@ fn download_range_once(
         *got += n as u64;
         downloaded.fetch_add(n as u64, Ordering::Relaxed);
     }
-    Ok(())
+    Ok(hash.finalize().into())
 }
 
 /// Скачать файл целиком одним потоком (сервер без Range): каждая попытка начинает файл заново.
 fn download_whole(
     agent: &ureq::Agent,
     url: &str,
+    total: u64,
     dest: &Path,
     downloaded: &Arc<AtomicU64>,
     abort: &Arc<AtomicBool>,
 ) -> Result<(), DlError> {
     let mirrored = mirror_url(url);
-    let url = download_url(url, &mirrored);
     use std::io::Write;
     let stop = || abort.load(Ordering::Relaxed);
     let mut last = String::new();
     for attempt in 0..RETRIES {
+        let url = source_on_attempt(url, &mirrored, attempt);
         let mut got = 0u64;
         let res = (|| -> Result<(), DlError> {
             let (resp, _slot) = send(agent, url, None, &stop)?;
+            check_response(&resp, total, None)?;
             let status = resp.status().as_u16();
             if !(200..300).contains(&status) {
                 return Err(DlError::new("http_status", t!("setup-http-status", url = url.to_string(), status = status),
@@ -1347,11 +1396,13 @@ fn download_whole(
                 if n == 0 {
                     break;
                 }
+                if n as u64 > total - got { return Err(DlError::new("size_mismatch", "Oversized body")); }
                 file.write_all(&buf[..n]).map_err(|e| DlError::new("io", t!("setup-write", error = e.to_string())))?;
                 got += n as u64;
                 downloaded.fetch_add(n as u64, Ordering::Relaxed);
             }
-            file.flush().map_err(|e| DlError::new("io", format!("flush: {e}")))
+            if got != total { return Err(DlError::new("network", "Incomplete body")); }
+            file.sync_data().map_err(installation::io_error)
         })();
         match res {
             Ok(()) => return Ok(()),
@@ -1524,9 +1575,9 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
     // Чанки всех файлов в ОДНУ очередь; счётчик прогресса — на КАЖДЫЙ компонент (comp_done[ci]).
     enum Task {
         // done — манифест завершённых чанков (дозапись offset при успехе) для РЕЗЮМА при следующем запуске.
-        Range { file: Arc<File>, url: &'static str, start: u64, end: u64, ci: usize, done: Arc<Mutex<File>>,
+        Range { file: Arc<File>, pin: &'static FileSpec, start: u64, end: u64, ci: usize, done: Arc<Mutex<File>>,
         },
-        Whole { url: &'static str, dest: PathBuf, ci: usize,
+        Whole { pin: &'static FileSpec, dest: PathBuf, ci: usize,
         },
     }
     let ncomp = selected.len();
@@ -1553,7 +1604,7 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         }
         comp_total[p.ci] = comp_total[p.ci].saturating_add(p.f.size);
         if !(ranged && total > 0) {
-            tasks.push(Task::Whole { url: p.f.url, dest: p.part.clone(), ci: p.ci,
+            tasks.push(Task::Whole { pin: p.f, dest: p.part.clone(), ci: p.ci,
             });
             continue;
         }
@@ -1561,7 +1612,7 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         let done_path = done_manifest_path(&p.part);
         let resuming = file_len(&p.part) == total && done_path.is_file();
         let completed = if resuming {
-            completed_offsets(&p.part, total)?
+            verified_parts::read(&p.part, total, Some(p.f.sha256), cancel)?
         } else {
             if let Err(e) = std::fs::remove_file(&done_path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
@@ -1581,24 +1632,24 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
         }
         let file = Arc::new(file);
         open_files.push(file.clone());
-        let done = std::fs::OpenOptions::new()
+        if cancel() { return Err(cancelled()); }
+        let mut done = std::fs::OpenOptions::new()
             .create(true)
             .write(true)
-            .append(true)
+            .truncate(true)
             .open(&done_path)
             .map_err(|e| DlError::new("io", t!("setup-manifest-write", path = done_path.display().to_string(), error = e.to_string())))?;
-        let len = done.metadata()?.len();
-        if len % 8 != 0 {
-            done.set_len(len - len % 8)?;
+        for (&start, hash) in &completed {
+            verified_parts::append(&mut done, p.f, start, hash)?;
         }
         let done = Arc::new(Mutex::new(done));
         let mut start = 0u64;
         while start < total {
             let end = start.saturating_add(CHUNK - 1).min(total - 1);
-            if completed.contains(&start) {
+            if completed.contains_key(&start) {
                 comp_done[p.ci].fetch_add(end - start + 1, Ordering::Relaxed);
             } else {
-                tasks.push(Task::Range { file: file.clone(), url: p.f.url, start, end, ci: p.ci, done: done.clone(),
+                tasks.push(Task::Range { file: file.clone(), pin: p.f, start, end, ci: p.ci, done: done.clone(),
                 });
             }
             start = end + 1;
@@ -1626,11 +1677,11 @@ fn download_parts(roots: &Roots, selected: &[&Component], planned: &[&Planned], 
                     let Some(task) = lock(&queue).pop_front() else { break;
                     };
                     let res = match &task {
-                        Task::Range { file, url, start, end, ci, done,
-                        } => download_range(&agent, url, file, *start, *end, &comp_done[*ci], &abort, done,
+                        Task::Range { file, pin, start, end, ci, done,
+                        } => download_range(&agent, pin, file, *start, *end, &comp_done[*ci], &abort, done,
                         ),
-                        Task::Whole { url, dest, ci } => {
-                            download_whole(&agent, url, dest, &comp_done[*ci], &abort)
+                        Task::Whole { pin, dest, ci } => {
+                            download_whole(&agent, pin.url, pin.size, dest, &comp_done[*ci], &abort)
                         }
                     };
                     if let Err(e) = res {

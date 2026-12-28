@@ -32,6 +32,37 @@ Disconnecting cancels the wait or playback request; no persistent job is created
 
 # Signed component catalogue
 
+### Versioned packages
+
+`GET /setup/status` adds `packages` (empty when the signed catalogue has no packages).
+Each compatible release/variant has `unitId, kind, family, label` (language map),
+`digest` (64 lowercase hex characters), `releaseId, version, variant, backend`,
+nullable `installedReleaseId, selectedReleaseId, runningReleaseId, previousReleaseId`,
+`held, busy, restartRequired, reason` (nullable), `downloadBytes`,
+`dependencies` (array of `{unitId,releaseId,variant}`) and `actions`.
+Use release IDs, not version string comparisons.
+
+POST `/setup/download` accepts exactly one target: the existing ids, requirement or
+queue control, or `{"package":{"unitId":"primary","releaseId":"a","variant":"q8_0","digest":"<digest>","action":"install","offline":false}}`.
+Actions: install, update, select, hold, unhold, repair, rollback. Offline forbids
+network transfer. Install stages a generation; select chooses it. Update asks to
+select after verification; selection can wait for unload or restart.
+
+POST `/setup/import` also accepts `{"path":"<absolute folder>","package":<same package object>}`
+with offline true and install, update or repair. Supply the signed files (including
+original archives) at their root-relative paths in that folder. The direct import
+form `{path,id?}` retains its existing report.
+
+Package success is HTTP 200 with exactly `{"download":<DownloadJob>}` for queued
+work (same item schema as status.queue.items; control by id and attempt), or
+`{"status":<GET /setup/status response>}` for synchronous actions including import.
+Package mutations are local-window only (403 window_required for an agent header
+or foreign Origin). Errors use `{code,detail}`: 400 invalid_request, 409 digest_changed,
+package_incompatible, busy, held, not_installed, selection_changed, dependency_busy,
+rollback_unavailable, offline_missing or offline_import_failed, 507 disk_space.
+
+### Catalogue metadata
+
 `GET /setup/catalogue` reads the signed component channel without starting a check. All five routes return the same state on success (HTTP 200), not the file table:
 
 - Active catalogue: `revision`, `digest` (SHA-256 of the signed JSON), `updated_at`, `source` (`built-in` or `downloaded`), `overrides_count`, `status` (`built-in`, `updated` or `error`), `can_rollback`, `built_in_revision` and `highest_revision` (highest confirmed revision).

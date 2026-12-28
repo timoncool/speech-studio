@@ -34,6 +34,51 @@ pub struct TransferPlan {
 }
 
 impl TransferPlan {
+    pub fn stage_offline(folder: &Path, stage: &Path, files: &[package_catalogue::FileEntry]) -> Result<(), DlError> {
+        let invalid = || DlError::new("offline_import_failed", "Invalid package contents");
+        if !folder.is_absolute() || !folder.is_dir() { return Err(invalid()); }
+        for parent in folder.ancestors() {
+            if storage::linked(&std::fs::symlink_metadata(parent)?) { return Err(invalid()); }
+        }
+        for file in files {
+            let rel = file.root.destination(&file.path);
+            if !safe_relative(&rel) { return Err(invalid()); }
+            let source = folder.join(&rel);
+            storage::check_below(folder, &source)?;
+            let meta = std::fs::symlink_metadata(&source)?;
+            if storage::linked(&meta) || !meta.is_file() || meta.len() != file.bytes { return Err(invalid()); }
+            let dest = stage.join(&rel);
+            storage::check_below(stage, &dest)?;
+            let parent = dest.parent().ok_or_else(invalid)?;
+            std::fs::create_dir_all(parent)?;
+            ensure_space(parent, file.bytes)?;
+            let mut output = File::create_new(&dest)?;
+            let copied = std::io::copy(&mut File::open(source)?.take(file.bytes.saturating_add(1)), &mut output)?;
+            drop(output);
+            if copied != file.bytes || installation::digest(&dest, &|| false)? != file.sha256 {
+                return Err(invalid());
+            }
+            use package_catalogue::Extract as Format;
+            let extract = match file.extract {
+                Format::None => continue,
+                Format::Flat => Extract::Flat,
+                Format::Tree => Extract::Tree,
+                Format::Pick => Extract::Pick,
+                Format::Libs => Extract::Libs,
+            };
+            let written = extract_archive(&dest, &rel, extract, parent).map_err(|_| invalid())?;
+            if written.len() != file.contents.len() { return Err(invalid()); }
+            for member in &file.contents {
+                let target = stage.join(file.root.destination(&file.member_path(member)));
+                if !written.contains(&target) || !std::fs::symlink_metadata(&target)?.is_file()
+                    || file_len(&target) != member.bytes || installation::digest(&target, &|| false)? != member.sha256 {
+                    return Err(invalid());
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn full(data: &Path, models: &Path, all: Vec<Component>, ids: &[String]) -> Result<Self, DlError> {
         Self::build(data, models, all, ids, &[])
     }

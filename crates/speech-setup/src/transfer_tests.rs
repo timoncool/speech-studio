@@ -53,6 +53,94 @@ fn no_neighbor(path: &Path, _: u64) -> Option<(PathBuf, String)> {
     panic!("unexpected source lookup: {}", path.display())
 }
 
+#[test]
+fn measured_range_rejects_wrong_responses_and_cancel_before_retry() {
+    let temp = tempfile::tempdir().unwrap();
+    let part = temp.path().join("pin.part");
+    let pin = spec("models/pin", b"abc", Extract::None);
+    let file = Arc::new(File::create(&part).unwrap());
+    let done = Arc::new(Mutex::new(File::create(done_manifest_path(&part)).unwrap()));
+    let downloaded = Arc::new(AtomicU64::new(0));
+    let abort = Arc::new(AtomicBool::new(false));
+    let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let stop = abort.clone();
+    TEST_TRANSPORT.with(|slot| {
+        *slot.borrow_mut() = Some(Box::new(move |_, range| {
+            let mut seen = lock(&seen);
+            seen.push(range);
+            let (status, content, body) = match seen.len() {
+                1 => (200, "bytes 0-2/3", "abc"),
+                2 => (416, "bytes */3", ""),
+                3 => (206, "bytes 1-3/4", "bcd"),
+                4 => (206, "bytes 0-2/3", "abcd"),
+                5 => (206, "bytes 0-2/3", "abc"),
+                _ => {
+                    stop.store(true, Ordering::SeqCst);
+                    return Err(DlError::new("network", "connection lost"));
+                }
+            };
+            Ok(ureq::http::Response::builder().status(status).header("content-range", content)
+                .body(ureq::Body::builder().data(body.as_bytes())).unwrap())
+        }));
+    });
+    let get = || download_range(&agent, &pin, &file, 0, 2, &downloaded, &abort, &done);
+    for _ in 0..4 {
+        assert_eq!(get().unwrap_err().code, "invalid_range");
+        assert_eq!(file.metadata().unwrap().len(), 0);
+    }
+    get().unwrap();
+    assert_eq!(fs::read(&part).unwrap(), b"abc");
+    assert_eq!(get().unwrap_err().code, CANCELLED);
+    assert_eq!(*lock(&calls), vec![Some((0, 2)); 6]);
+    TEST_TRANSPORT.with(|slot| *slot.borrow_mut() = None);
+}
+
+#[test]
+fn verified_restart_ignores_damage_other_pins_and_torn_tail() {
+    use std::io::Write;
+    let tmp = tempfile::tempdir().unwrap();
+    let part = tmp.path().join("model.part");
+    let bytes = vec![7; CHUNK as usize + 5];
+    let pin = spec("models/model", &bytes, Extract::None);
+    write(&part, &bytes);
+    let mut done = File::create(done_manifest_path(&part)).unwrap();
+    for start in [0, CHUNK] {
+        let hash = Sha256::digest(&bytes[start as usize..((start + CHUNK).min(pin.size)) as usize]);
+        verified_parts::append(&mut done, &pin, start, &hash.into()).unwrap();
+    }
+    done.write_all(b"SPE").unwrap();
+    drop(done);
+    let resume = |sha| verified_parts::read(&part, pin.size, Some(sha), &|| false).unwrap();
+    assert_eq!(resume(pin.sha256).len(), 2);
+    let other = "0".repeat(64);
+    assert!(resume(&other).is_empty());
+    write_at(&File::options().write(true).open(&part).unwrap(), &[9], 0).unwrap();
+    assert_eq!(resume(pin.sha256).into_keys().collect::<Vec<_>>(), [CHUNK]);
+}
+
+#[test]
+fn offline_archive_checks_source_and_member_before_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let archive = tar(&[("lib.bin", b"ok", None)]);
+    let path = tmp.path().join("models/tool.tar.gz");
+    write(&path, &archive);
+    let file: package_catalogue::FileEntry = serde_json::from_value(json!({
+        "file_id":"tool","role":"runtime","root":"models","path":"tool.tar.gz",
+        "url":"https://example.invalid/tool","bytes":archive.len(),"extract":"tree",
+        "sha256":spec("archive",&archive,Extract::Tree).sha256,
+        "contents":[{"path":"lib.bin","bytes":2,"role":"library","sha256":spec("lib",b"ok",Extract::None).sha256}]
+    })).unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    TransferPlan::stage_offline(tmp.path(),stage.path(),std::slice::from_ref(&file)).unwrap();
+    assert_eq!(fs::read(stage.path().join("models/lib.bin")).unwrap(), b"ok");
+    write(&path, &vec![0; archive.len()]);
+    let next = tempfile::tempdir().unwrap();
+    assert!(TransferPlan::stage_offline(tmp.path(),next.path(),&[file]).is_err());
+    assert!(!next.path().join("models/lib.bin").exists());
+}
+
 fn failure(root: &Path, c: &Component, cancel: &dyn Fn() -> bool) -> DlError {
     let ids = [c.id.to_string()];
     let result: Result<(), _> = installation::fetch(root, std::slice::from_ref(c), &ids, cancel, &|_| {}, no_neighbor,

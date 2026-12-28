@@ -1,6 +1,34 @@
 use super::*;
 use axum::body::to_bytes;
 
+async fn post_import(st: &AppState, body: Value) -> Response {
+    use axum::handler::Handler;
+    let request = axum::http::Request::post("/setup/import")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_string())).unwrap();
+    Handler::call(setup_import, request, st.clone()).await
+}
+
+#[tokio::test]
+async fn package_window_and_revision_checked_before_dispatch() {
+    use axum::handler::Handler;
+    let tmp = tempfile::tempdir().unwrap();
+    let st = AppState::new(tmp.path());
+    let package = json!({"unitId":"primary","releaseId":"a","variant":"q8_0",
+        "digest":"0".repeat(64),"action":"install","offline":true});
+    let body = json!({"package":package});
+    for (key, value) in [("x-speech-agent","0"),("origin","https://example.org"),("origin","http://localhost:80@evil.org")] {
+        let request = axum::http::Request::post("/setup/download").header(key,value)
+            .header("content-type","application/json").body(axum::body::Body::from(body.to_string())).unwrap();
+        assert_eq!(Handler::call(setup_download, request, st.clone()).await.status(), StatusCode::FORBIDDEN);
+    }
+    assert_eq!(error(post_download(&st, &body.to_string()).await).await["code"], "digest_changed");
+    assert_eq!(error(post_import(&st, json!({"path":tmp.path(),"package":package})).await).await["code"], "digest_changed");
+    assert_eq!(post_download(&st, &json!({"ids":["langid"],"package":package}).to_string()).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(post_import(&st, json!({"path":tmp.path(),"id":"langid","package":package})).await.status(), StatusCode::BAD_REQUEST);
+    assert!(st.downloads.snapshot().unwrap().queue.items.is_empty());
+}
+
 async fn post_download(st: &AppState, body: &str) -> Response {
     use axum::handler::Handler;
     let request = axum::http::Request::post("/setup/download")
@@ -84,7 +112,7 @@ async fn conflicts() {
     assert_eq!(error(setup_storage_move(State(st.clone()), request()).await).await["error"], "move_in_progress");
     assert_eq!(error(post_download(&st, &ids().0.to_string()).await).await["code"], "busy");
     assert_eq!(error(setup_remove(State(st.clone()), ids()).await).await["code"], "busy");
-    assert_eq!(error(setup_import(State(st.clone()), Json(json!({"path":tmp.path()}))).await).await["code"], "busy");
+    assert_eq!(error(post_import(&st, json!({"path":tmp.path()})).await).await["code"], "busy");
     assert_eq!(error(setup_open_models(State(st.clone())).await).await["code"], "busy");
     assert_eq!(app::engine_setup::download_components(&st.repo_root, &["langid".into()], &|| false, &|_| {}).unwrap_err().code, "busy");
     drop(moving);
@@ -272,7 +300,7 @@ async fn fifo_controls_preserve_files_attempts_and_storage_exclusion() {
     assert_eq!(st.downloads.snapshot().unwrap().queue.revision, revision);
     let remove = setup_remove(State(st.clone()), Json(json!({"ids":["langid"]}))).await;
     assert_eq!(error(remove).await["code"], "busy");
-    let import = setup_import(State(st.clone()), Json(json!({"path":tmp.path()}))).await;
+    let import = post_import(&st, json!({"path":tmp.path()})).await;
     assert_eq!(error(import).await["code"], "busy");
     let target = tmp.path().join("target");
     let movement = Json(model_storage::MoveRequest { target: Some(target.display().to_string()) });

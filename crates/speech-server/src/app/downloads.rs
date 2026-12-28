@@ -16,6 +16,9 @@ use crate::setup::{self, DlError};
 use super::engine_setup::repair::Prepared;
 
 mod queue;
+pub(super) mod packages;
+#[cfg(test)]
+mod package_tests;
 pub use queue::{DownloadSnapshot, MutationGuard, QueueSnapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

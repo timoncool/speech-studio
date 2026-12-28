@@ -1,4 +1,5 @@
 use super::files::open_folder;
+use super::downloads::packages;
 use crate::{app, model_storage, setup, AppState};
 use crate::integrations::ytdlp;
 use axum::extract::State;
@@ -16,6 +17,10 @@ mod tests;
 /// Ответ на отказ закачки/удаления: HTTP-статус по коду + {code, detail}.
 pub(super) fn dl_error_response(e: setup::DlError) -> Response {
     let status = match e.code {
+        "digest_changed" | "package_incompatible" | "generation_changed" | "selection_changed"
+        | "held" | "not_installed" | "rollback_unavailable" | "dependency_busy"
+        | "offline_missing" | "offline_import_failed" => StatusCode::CONFLICT,
+        "window_required" => StatusCode::FORBIDDEN,
         "busy" | "requirement_blocked" | "requirement_changed" => StatusCode::CONFLICT,
         "invalid_installation" | "unknown_requirement" | "invalid_request" => StatusCode::BAD_REQUEST,
         "disk_space" => StatusCode::INSUFFICIENT_STORAGE,
@@ -44,15 +49,18 @@ pub(super) async fn full_setup_status(root: std::path::PathBuf, downloads: &supe
 
 async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, detailed: bool) -> Result<Value, String> {
     let catalog = downloads.catalog;
-    let mut status = tokio::task::spawn_blocking(move || {
-        app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed)
+    let (mut status, packages) = tokio::task::spawn_blocking(move || {
+        (app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed),
+            packages::rows(&root))
     })
         .await
         .map_err(|e| e.to_string())?;
     let snapshot = downloads.snapshot().map_err(|e| e.detail)?;
     status.active = snapshot.active;
     status.queue = snapshot.queue;
-    serde_json::to_value(status).map_err(|e| e.to_string())
+    let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
+    value["packages"] = Value::Array(packages.map_err(|e| e.to_string())?);
+    Ok(value)
 }
 
 pub(super) fn internal_error(detail: String) -> Response {
@@ -73,6 +81,7 @@ pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Ur
 }
 
 pub(super) enum DownloadRequest {
+    Package(packages::Target),
     Components(Vec<String>),
     Mode(String),
     Control { id: String, attempt: u64, action: String },
@@ -97,6 +106,7 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
                 while let Some(field) = map.next_key::<String>()? {
                     invalid |= target.is_some();
                     match field.as_str() {
+                        "package" => target = Some(DownloadRequest::Package(map.next_value()?)),
                         "ids" => target = Some(DownloadRequest::Components(map.next_value()?)),
                         "requirement" => target = Some(DownloadRequest::Mode(map.next_value()?)),
                         "id" if id.is_none() => id = Some(map.next_value()?),
@@ -127,6 +137,36 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
     }
 }
 
+fn window(headers: &axum::http::HeaderMap) -> Result<(), setup::DlError> {
+    let origins = headers.get_all("origin");
+    if headers.contains_key("x-speech-agent") || !app::local_origin(headers)
+        || origins.iter().count() > 1 || origins.iter().any(|v| !v.to_str().is_ok_and(|s| {
+            s == "tauri://localhost" || s.parse::<axum::http::Uri>().is_ok_and(|uri|
+                matches!(uri.scheme_str(), Some("http" | "https"))
+                && uri.authority().is_some_and(|a| !a.as_str().contains('@')
+                    && matches!(a.host(), "localhost" | "tauri.localhost" | "127.0.0.1" | "[::1]")
+                    && s.ends_with(a.as_str())))
+        })) {
+        return Err(setup::DlError::new("window_required", "Local window required"));
+    }
+    Ok(())
+}
+
+async fn package_action(st: AppState, headers: axum::http::HeaderMap, target: packages::Target,
+    folder: Option<std::path::PathBuf>) -> Response {
+    if let Err(e) = window(&headers) { return dl_error_response(e); }
+    let dl = st.downloads.clone();
+    match tokio::task::spawn_blocking(move || dl.package(target, folder.as_deref())).await {
+        Ok(Ok(Some(job))) => Json(json!({"download":job})).into_response(),
+        Ok(Ok(None)) => match full_setup_status(st.repo_root, &st.downloads).await {
+            Ok(status) => Json(json!({"status":status})).into_response(),
+            Err(e) => internal_error(e),
+        },
+        Ok(Err(e)) => dl_error_response(e),
+        Err(e) => join_failure(e),
+    }
+}
+
 /// POST /setup/download — добавить компоненты, режим или повторную попытку в FIFO.
 pub(super) async fn setup_download(
     State(st): State<AppState>, headers: axum::http::HeaderMap,
@@ -136,14 +176,19 @@ pub(super) async fn setup_download(
         return dl_error_response(setup::DlError::new("invalid_request", t!("setup-no-ids")));
     };
     let dl = st.downloads.clone();
+    if let DownloadRequest::Package(package) = request {
+        return package_action(st, headers, package, None).await;
+    }
     let target = headers.get("x-setup-target").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
     match tokio::task::spawn_blocking(move || match request {
+        DownloadRequest::Package(_) => unreachable!(),
         DownloadRequest::Components(ids) if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
         DownloadRequest::Mode(requirement) if !requirement.trim().is_empty() => dl.start_requirement(requirement, target),
         DownloadRequest::Control { id, attempt, action } => {
             if id.trim().is_empty() || attempt == 0 || !matches!(action.as_str(), "resume" | "retry") {
                 return Err(setup::DlError::new("invalid_request", "Invalid download action"));
             }
+            if dl.package_job(&id)? { window(&headers)?; }
             dl.control(&id, attempt, &action)
         }
         _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
@@ -164,6 +209,7 @@ enum CancelRequest {
 pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extract::Request) -> Response {
     use axum::extract::FromRequest;
     let (parts, body) = request.into_parts();
+    let local = window(&parts.headers);
     let invalid = || dl_error_response(setup::DlError::new("invalid_request", "Invalid download control"));
     let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else { return invalid() };
     let request = if bytes.is_empty() {
@@ -188,6 +234,7 @@ pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extr
                 let Some(job) = dl.snapshot()?.active.filter(|j| j.status == app::downloads::DownloadStatus::Downloading) else {
                     return Ok(json!({"paused":false}));
                 };
+                if dl.package_job(&job.id)? { local?; }
                 dl.control(&job.id, job.attempt, "pause")?;
                 return Ok(json!({"paused":true}));
             }
@@ -196,6 +243,7 @@ pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extr
                 (id, attempt, action),
             _ => return Err(setup::DlError::new("invalid_request", "Invalid download action")),
         };
+        if dl.package_job(&id)? { local?; }
         let job = dl.control(&id, attempt, &action)?;
         Ok(json!({"paused":action == "pause", "download":job}))
     }).await {
@@ -295,8 +343,22 @@ pub(super) async fn setup_browse(State(st): State<AppState>, Json(body): Json<Va
 
 /// POST /setup/import {path, id?} — импортировать готовые веса из заданной папки (без диалога):
 /// {imported, files, errors, status}.
-pub(super) async fn setup_import(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let path = body.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(super) enum ImportRequest {
+    Package { path: String, package: packages::Target },
+    Direct { path: String, id: Option<String> },
+}
+
+pub(super) async fn setup_import(State(st): State<AppState>, headers: axum::http::HeaderMap,
+    body: Result<Json<ImportRequest>, axum::extract::rejection::JsonRejection>) -> Response {
+    let (path, only) = match body {
+        Ok(Json(ImportRequest::Package { path, package })) => {
+            return package_action(st, headers, package, Some(path.into())).await;
+        }
+        Ok(Json(ImportRequest::Direct { path, id })) => (path, id),
+        Err(_) => return dl_error_response(setup::DlError::new("invalid_request", "Invalid import")),
+    };
     if path.is_empty() || !Path::new(&path).is_dir() {
         return (
             StatusCode::BAD_REQUEST,
@@ -304,7 +366,6 @@ pub(super) async fn setup_import(State(st): State<AppState>, Json(body): Json<Va
         )
             .into_response();
     }
-    let only = body.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
     let root = st.repo_root.clone();
     let dl = st.downloads.clone();
     let report =
