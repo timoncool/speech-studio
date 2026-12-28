@@ -10,6 +10,9 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
+pub mod removals;
+pub use removals::{Removal, RemovalKind, StoredRemoval};
+
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Default)]
 pub struct Chapter {
     pub title: String,
@@ -29,6 +32,11 @@ pub struct Book {
     /// What was taken out of the text because a book's reader does not say it: footnote marks and site addresses.
     #[serde(default)]
     pub removed: Removed,
+    /// Where each removed mark, note or address belonged in the cleaned chapter.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<StoredRemoval>,
+    #[serde(skip)]
+    pending_removals: Vec<removals::Pending>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -36,9 +44,6 @@ pub struct Removed {
     pub notes: usize,
     pub links: usize,
 }
-
-static NOTE_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\d{1,3}\]|\[\*\]|[¹²³⁴⁵⁶⁷⁸⁹⁰]+").expect("note mark"));
-static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)[ \t]*\(?\b(?:https?://|www\.)[^\s<>«»]*[^\s<>«».,;:!?)]\)?").expect("link"));
 
 static CAPITAL_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[А-ЯЁ][а-яё]{2,}\b").expect("capital word"));
 
@@ -59,28 +64,6 @@ pub fn names(chapters: &[Chapter], min: usize, limit: usize) -> Vec<(String, usi
     out.truncate(limit);
     out
 }
-
-/// Footnote marks and site addresses out of a chapter, counted. A superscript after a digit or a unit of measure is a
-/// power («10³», «50 м²»), not a mark, and stays.
-fn strip_marks(text: &str, removed: &mut Removed) -> String {
-    let t = NOTE_MARK.replace_all(text, |c: &regex::Captures| {
-        let m = c.get(0).expect("the match");
-        let before: String = text[..m.start()].chars().rev().take_while(|ch| ch.is_alphanumeric()).collect::<Vec<_>>().into_iter().rev().collect();
-        let power = m.as_str().starts_with(|ch: char| "¹²³⁴⁵⁶⁷⁸⁹⁰".contains(ch))
-            && (before.chars().last().is_some_and(|ch| ch.is_ascii_digit()) || UNITS.contains(&before.to_lowercase().as_str()));
-        if power {
-            return m.as_str().to_string();
-        }
-        removed.notes += 1;
-        String::new()
-    });
-    removed.links += LINK.find_iter(&t).count();
-    LINK.replace_all(&t, "").into_owned()
-}
-
-/// Units a power follows: «м²», «км²», «см³».
-const UNITS: [&str; 14] = ["м", "см", "мм", "км", "дм", "дюйм", "фут", "m", "cm", "mm", "km", "dm", "ft", "in"];
-
 
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[ \t\u{a0}\u{2009}\u{202f}]+").expect("spaces"));
 static BLANKS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\n{3,}").expect("blanks"));
@@ -143,17 +126,50 @@ pub(super) fn parse_with_cancel(file_name: &str, bytes: &[u8], check: &dyn Fn() 
     if book.title.trim().is_empty() {
         book.title = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("book").to_string();
     }
-    let mut removed = std::mem::take(&mut book.removed);
-    for c in &mut book.chapters {
-        check()?;
-        let text = strip_marks(&c.text, &mut removed);
-        check()?;
-        c.text = tidy(&text);
-        c.title = SPACES.replace_all(c.title.trim(), " ").into_owned();
+    let pending = std::mem::take(&mut book.pending_removals);
+    let mut pending_by_chapter = vec![Vec::new(); book.chapters.len()];
+    for event in pending {
+        if let Some(events) = pending_by_chapter.get_mut(event.chapter) {
+            events.push(event);
+        }
     }
-    book.removed = removed;
-    check()?;
-    book.chapters.retain(|c| !c.text.is_empty() || !c.title.is_empty());
+    let mut cleaned = Vec::with_capacity(book.chapters.len());
+    for (index, mut chapter) in std::mem::take(&mut book.chapters).into_iter().enumerate() {
+        check()?;
+        let (text, events) = removals::clean_chapter(&chapter.text, &pending_by_chapter[index]);
+        check()?;
+        chapter.text = text;
+        chapter.title = SPACES.replace_all(chapter.title.trim(), " ").into_owned();
+        cleaned.push((chapter, events));
+    }
+    cleaned.retain(|(chapter, _)| !chapter.text.is_empty() || !chapter.title.is_empty());
+    book.removals.clear();
+    let mut notes = 0;
+    let mut links = 0;
+    for (chapter_index, (chapter, events)) in cleaned.into_iter().enumerate() {
+        let mut ordinals = [0usize; 2];
+        for mut event in events {
+            let ordinal = match event.kind {
+                RemovalKind::Note => &mut ordinals[0],
+                RemovalKind::Link => &mut ordinals[1],
+            };
+            *ordinal += 1;
+            event.id = format!(
+                "chapter-{chapter_index}-{}-{ordinal}",
+                event.kind.as_str()
+            );
+            match event.kind {
+                RemovalKind::Note => notes += 1,
+                RemovalKind::Link => links += 1,
+            }
+            book.removals.push(StoredRemoval {
+                chapter: chapter_index,
+                removal: event,
+            });
+        }
+        book.chapters.push(chapter);
+    }
+    book.removed = Removed { notes, links };
     check()?;
     if book.chapters.is_empty() {
         return Err(t!("book-empty", name = file_name.to_string()));
@@ -177,13 +193,49 @@ pub fn decode(bytes: &[u8]) -> String {
 }
 
 fn superscript_mark(text: &str) -> bool {
-    text.trim().chars().all(|ch| ch.is_ascii_digit() || matches!(ch, '*' | '[' | ']'))
+    text.trim().chars().all(|ch| {
+        ch.is_ascii_digit()
+            || "¹²³⁴⁵⁶⁷⁸⁹⁰".contains(ch)
+            || matches!(ch, '*' | '[' | ']')
+    })
+}
+
+fn superscript_digits(text: &str) -> String {
+    text.chars()
+        .map(|ch| match ch {
+            '0' => '⁰',
+            '1' => '¹',
+            '2' => '²',
+            '3' => '³',
+            '4' => '⁴',
+            '5' => '⁵',
+            '6' => '⁶',
+            '7' => '⁷',
+            '8' => '⁸',
+            '9' => '⁹',
+            other => other,
+        })
+        .collect()
 }
 
 /// Текст HTML-фрагмента: абзацы и заголовки — с новой строки, скрипты и стили — мимо.
-fn html_text(doc: &scraper::Html, check: Check<'_>) -> Result<String, String> {
+fn html_text(
+    doc: &scraper::Html,
+    check: Check<'_>,
+) -> Result<(String, Vec<(usize, usize, RemovalKind, String)>), String> {
     let mut out = String::new();
-    fn walk(node: ego_tree::NodeRef<scraper::Node>, out: &mut String, check: Check<'_>) -> Result<(), String> {
+    let mut notes = Vec::new();
+    let mut bodies = Vec::new();
+    let mut next_seq = 0;
+    fn walk(
+        node: ego_tree::NodeRef<scraper::Node>,
+        out: &mut String,
+        notes: &mut Vec<EpubNote>,
+        bodies: &mut Vec<EpubBody>,
+        next_seq: &mut usize,
+        in_heading: usize,
+        check: Check<'_>,
+    ) -> Result<(), String> {
         check()?;
         for child in node.children() {
             match child.value() {
@@ -193,18 +245,84 @@ fn html_text(doc: &scraper::Html, check: Check<'_>) -> Result<String, String> {
                     if matches!(name, "script" | "style" | "head" | "title" | "nav") {
                         continue;
                     }
-                    // a footnote and its mark: EPUB 3 and DPUB-ARIA say so, older books put the number in <sup>
-                    let kind = e.attr("epub:type").or_else(|| e.attr("role")).unwrap_or("");
-                    if ["noteref", "footnote", "endnote", "rearnote", "doc-noteref", "doc-footnote", "doc-endnote"].iter().any(|k| kind.contains(k))
-                        || (name == "sup" && child.children().all(|c| c.value().as_text().is_some_and(|t| superscript_mark(t))))
-                    {
+                    let kinds = [e.attr("epub:type"), e.attr("role")]
+                        .into_iter()
+                        .flatten()
+                        .flat_map(str::split_ascii_whitespace);
+                    let mut handled = false;
+                    for kind in kinds {
+                        if matches!(kind, "noteref" | "doc-noteref") {
+                            let seq = *next_seq;
+                            *next_seq += 1;
+                            notes.push(EpubNote {
+                                at: out.len(),
+                                seq,
+                                text: html_plain(child, check)?,
+                                target: e.attr("href").and_then(fragment_target),
+                            });
+                            handled = true;
+                            break;
+                        }
+                        if matches!(
+                            kind,
+                            "footnote"
+                                | "footnotes"
+                                | "endnote"
+                                | "endnotes"
+                                | "rearnote"
+                                | "rearnotes"
+                                | "doc-footnote"
+                                | "doc-endnote"
+                                | "doc-endnotes"
+                        ) {
+                            bodies.push(EpubBody {
+                                id: e.attr("id").map(str::to_string),
+                                text: html_plain(child, check)?,
+                            });
+                            handled = true;
+                            break;
+                        }
+                    }
+                    if handled {
                         continue;
+                    }
+                    if name == "sup" {
+                        let text = html_plain(child, check)?;
+                        if superscript_mark(&text) && !text.is_empty() {
+                            let numeric = text
+                                .chars()
+                                .all(|ch| ch.is_ascii_digit() || "¹²³⁴⁵⁶⁷⁸⁹⁰".contains(ch));
+                            if in_heading == 0 && numeric && removals::is_power_before(out) {
+                                out.push_str(&superscript_digits(&text));
+                                continue;
+                            }
+                            if in_heading == 0 {
+                                let seq = *next_seq;
+                                *next_seq += 1;
+                                notes.push(EpubNote {
+                                    at: out.len(),
+                                    seq,
+                                    text,
+                                    target: None,
+                                });
+                                continue;
+                            }
+                        }
                     }
                     let block = matches!(name, "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "section" | "tr" | "pre");
                     if block {
                         out.push_str("\n\n");
                     }
-                    walk(child, out, check)?;
+                    let heading = matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+                    walk(
+                        child,
+                        out,
+                        notes,
+                        bodies,
+                        next_seq,
+                        in_heading + usize::from(heading),
+                        check,
+                    )?;
                     if block {
                         out.push_str("\n\n");
                     }
@@ -214,8 +332,16 @@ fn html_text(doc: &scraper::Html, check: Check<'_>) -> Result<String, String> {
         }
         Ok(())
     }
-    walk(doc.tree.root(), &mut out, check)?;
-    Ok(out)
+    walk(
+        doc.tree.root(),
+        &mut out,
+        &mut notes,
+        &mut bodies,
+        &mut next_seq,
+        0,
+        check,
+    )?;
+    Ok((out, resolved_notes(notes, bodies)))
 }
 
 fn first_heading(doc: &scraper::Html) -> Option<String> {
@@ -261,13 +387,122 @@ struct EpubTarget<'a> {
     label: &'a str,
 }
 
+fn xml_plain(node: roxmltree::Node, check: Check<'_>) -> Result<String, String> {
+    fn walk(node: roxmltree::Node, out: &mut String, check: Check<'_>) -> Result<(), String> {
+        check()?;
+        for child in node.children() {
+            if child.is_text() {
+                out.push_str(child.text().expect("XML text node"));
+            } else if child.is_element() {
+                let name = child.tag_name().name();
+                if matches!(name, "head" | "nav" | "script" | "style" | "title") {
+                    continue;
+                }
+                let block = matches!(name, "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                    | "blockquote" | "section" | "tr" | "pre" | "article" | "aside" | "header" | "footer");
+                if block {
+                    out.push_str("\n\n");
+                }
+                walk(child, out, check)?;
+                if block {
+                    out.push_str("\n\n");
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut out = String::new();
+    walk(node, &mut out, check)?;
+    Ok(tidy(&out))
+}
+
+fn html_plain(node: ego_tree::NodeRef<scraper::Node>, check: Check<'_>) -> Result<String, String> {
+    fn walk(node: ego_tree::NodeRef<scraper::Node>, out: &mut String, check: Check<'_>) -> Result<(), String> {
+        check()?;
+        for child in node.children() {
+            match child.value() {
+                scraper::Node::Text(text) => out.push_str(text),
+                scraper::Node::Element(element) => {
+                    let name = element.name();
+                    if matches!(name, "head" | "nav" | "script" | "style" | "title") {
+                        continue;
+                    }
+                    let block = matches!(name, "p" | "div" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+                        | "blockquote" | "section" | "tr" | "pre" | "article" | "aside" | "header" | "footer");
+                    if block {
+                        out.push_str("\n\n");
+                    }
+                    walk(child, out, check)?;
+                    if block {
+                        out.push_str("\n\n");
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+    let mut out = String::new();
+    walk(node, &mut out, check)?;
+    Ok(tidy(&out))
+}
+
+fn fragment_target(href: &str) -> Option<String> {
+    let (_, fragment) = href.split_once('#')?;
+    (!fragment.is_empty()).then(|| {
+        percent_encoding::percent_decode_str(fragment)
+            .decode_utf8_lossy()
+            .into_owned()
+    })
+}
+
+struct EpubNote {
+    at: usize,
+    seq: usize,
+    text: String,
+    target: Option<String>,
+}
+
+struct EpubBody {
+    id: Option<String>,
+    text: String,
+}
+
+/// The first reference to a note absorbs its body; later references keep only their own mark.
+fn resolved_notes(
+    notes: Vec<EpubNote>,
+    mut bodies: Vec<EpubBody>,
+) -> Vec<(usize, usize, RemovalKind, String)> {
+    let mut events = Vec::new();
+    for note in notes {
+        let mut text = note.text;
+        if let Some(target) = note.target.as_deref() {
+            if let Some(index) = bodies
+                .iter()
+                .position(|body| body.id.as_deref() == Some(target))
+            {
+                let body = bodies.remove(index);
+                if !body.text.is_empty() {
+                    text = body.text;
+                }
+            }
+        }
+        events.push((note.at, note.seq, RemovalKind::Note, text));
+    }
+    events.sort_by_key(|&(at, seq, _, _)| (at, seq));
+    events
+}
+
 #[derive(Default)]
 struct EpubText {
     text: String,
     content_end: usize,
     anchors: HashMap<String, usize>,
     heading: Option<std::ops::Range<usize>>,
-    notes: usize,
+    notes: Vec<EpubNote>,
+    bodies: Vec<EpubBody>,
+    next_seq: usize,
+    in_heading: usize,
 }
 
 impl EpubText {
@@ -292,10 +527,27 @@ impl EpubText {
     }
 
     fn push_text(&mut self, text: &str, superscript: bool) {
+        let mut rendered = Cow::Borrowed(text);
         if superscript && superscript_mark(text) && !text.trim().is_empty() {
-            self.notes += 1;
-            return;
+            let mark = text.trim();
+            let numeric = mark.chars().all(|ch| ch.is_ascii_digit() || "¹²³⁴⁵⁶⁷⁸⁹⁰".contains(ch));
+            if numeric && self.in_heading == 0 && removals::is_power_before(&self.text) {
+                rendered = Cow::Owned(superscript_digits(text));
+            } else if self.in_heading > 0 {
+                // A heading number is not a footnote mark.
+            } else {
+                let seq = self.next_seq;
+                self.next_seq += 1;
+                self.notes.push(EpubNote {
+                    at: self.text.len(),
+                    seq,
+                    text: mark.to_string(),
+                    target: None,
+                });
+                return;
+            }
         }
+        let text = rendered.as_ref();
         // Adjacent anchors separated only by block boundaries or indentation share a cut.
         let visible = text.trim_end();
         if !visible.is_empty() {
@@ -316,7 +568,12 @@ impl EpubText {
                     "xml:id" => child.attribute(("http://www.w3.org/XML/1998/namespace", "id")),
                     _ => child.attribute(key),
                 };
-                self.element(child.tag_name().name(), attr, |out| out.xml_children(child, check))?;
+                self.element(
+                    child.tag_name().name(),
+                    attr,
+                    || xml_plain(child, check),
+                    |out| out.xml_children(child, check),
+                )?;
             }
         }
         Ok(())
@@ -328,7 +585,12 @@ impl EpubText {
         for child in node.children() {
             match child.value() {
                 scraper::Node::Text(text) => self.push_text(text, superscript),
-                scraper::Node::Element(e) => self.element(e.name(), |key| e.attr(key), |out| out.html_children(child, check))?,
+                scraper::Node::Element(e) => self.element(
+                    e.name(),
+                    |key| e.attr(key),
+                    || html_plain(child, check),
+                    |out| out.html_children(child, check),
+                )?,
                 _ => {}
             }
         }
@@ -339,6 +601,7 @@ impl EpubText {
         &mut self,
         name: &str,
         attr: impl Fn(&str) -> Option<&'a str>,
+        plain: impl Fn() -> Result<String, String>,
         children: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Result<(), String> {
         if matches!(name, "head" | "nav" | "script" | "style" | "title") {
@@ -348,11 +611,24 @@ impl EpubText {
         for kind in kinds {
             match kind {
                 "noteref" | "doc-noteref" => {
-                    self.notes += 1;
+                    let seq = self.next_seq;
+                    self.next_seq += 1;
+                    self.notes.push(EpubNote {
+                        at: self.text.len(),
+                        seq,
+                        text: plain()?,
+                        target: attr("href").and_then(fragment_target),
+                    });
                     return Ok(());
                 }
                 "footnote" | "footnotes" | "endnote" | "endnotes" | "rearnote" | "rearnotes"
-                | "doc-footnote" | "doc-endnote" | "doc-endnotes" => return Ok(()),
+                | "doc-footnote" | "doc-endnote" | "doc-endnotes" => {
+                    self.bodies.push(EpubBody {
+                        id: attr("id").or_else(|| attr("xml:id")).map(str::to_string),
+                        text: plain()?,
+                    });
+                    return Ok(());
+                }
                 _ => {}
             }
         }
@@ -366,7 +642,15 @@ impl EpubText {
             self.text.push_str("\n\n");
         }
         let start = self.text.len();
-        children(self)?;
+        let heading = matches!(name, "h1" | "h2" | "h3" | "h4" | "h5" | "h6");
+        if heading {
+            self.in_heading += 1;
+        }
+        let result = children(self);
+        if heading {
+            self.in_heading -= 1;
+        }
+        result?;
         if matches!(name, "h1" | "h2" | "h3") && self.heading.is_none() && self.content_end > start {
             self.heading = Some(start..self.content_end);
         }
@@ -378,7 +662,6 @@ impl EpubText {
 
     fn append_chapters(self, targets: Option<&[EpubTarget]>, book: &mut Book, check: Check<'_>) -> Result<(), String> {
         check()?;
-        book.removed.notes += self.notes;
         let mut cuts = Vec::new();
         for target in targets.into_iter().flatten() {
             check()?;
@@ -400,10 +683,36 @@ impl EpubText {
             let title = self.heading.filter(|range| range.end <= end).map(|range| &self.text[range]).unwrap_or("");
             cuts.insert(0, (0, title));
         }
+        let events = resolved_notes(self.notes, self.bodies);
+
+        let first_chapter = book.chapters.len();
+        let mut ranges = Vec::with_capacity(cuts.len());
         for (index, &(start, title)) in cuts.iter().enumerate() {
             check()?;
             let end = cuts.get(index + 1).map_or(self.text.len(), |cut| cut.0);
             book.chapters.push(Chapter { title: title.to_string(), text: self.text[start..end].to_string(), skip: None });
+            ranges.push(start..end);
+        }
+        for (at, seq, kind, text) in events {
+            let chapter = ranges
+                .iter()
+                .position(|range| {
+                    (range.start <= at && at < range.end)
+                        || (range.end == self.text.len() && at == range.end)
+                })
+                .or_else(|| {
+                    ranges
+                        .iter()
+                        .rposition(|range| range.start <= at)
+                });
+            let Some(chapter) = chapter else { continue };
+            book.pending_removals.push(removals::Pending {
+                chapter: first_chapter + chapter,
+                at: at - ranges[chapter].start,
+                seq,
+                kind,
+                text,
+            });
         }
         Ok(())
     }
@@ -500,7 +809,20 @@ fn fb2(source: &str, check: Check<'_>) -> Result<Book, String> {
             }
         }
     }
-    fn section_text(node: roxmltree::Node, out: &mut String, removed: &mut Removed, check: Check<'_>) -> Result<(), String> {
+    struct Fb2Event {
+        at: usize,
+        seq: usize,
+        kind: RemovalKind,
+        text: String,
+    }
+    fn section_text(
+        node: roxmltree::Node,
+        out: &mut String,
+        events: &mut Vec<Fb2Event>,
+        next_seq: &mut usize,
+        note_bodies: &mut HashMap<String, String>,
+        check: Check<'_>,
+    ) -> Result<(), String> {
         if node.is_text() {
             out.push_str(node.text().expect("XML text node"));
             return Ok(());
@@ -508,7 +830,25 @@ fn fb2(source: &str, check: Check<'_>) -> Result<Book, String> {
         check()?;
         let name = node.tag_name().name();
         if name == "a" && node.attribute("type") == Some("note") {
-            removed.notes += 1;
+            let mut ref_text = String::new();
+            fb2_plain(node, &mut ref_text, check)?;
+            let ref_text = tidy(&ref_text);
+            let target = node
+                .attributes()
+                .find(|attribute| attribute.name() == "href")
+                .and_then(|attribute| attribute.value().strip_prefix('#'));
+            let text = target
+                .and_then(|id| note_bodies.remove(id))
+                .filter(|text| !text.is_empty())
+                .unwrap_or(ref_text);
+            let seq = *next_seq;
+            *next_seq += 1;
+            events.push(Fb2Event {
+                at: out.len(),
+                seq,
+                kind: RemovalKind::Note,
+                text,
+            });
             return Ok(());
         }
         let block = matches!(name, "title" | "p" | "v" | "subtitle" | "text-author" | "empty-line");
@@ -516,12 +856,59 @@ fn fb2(source: &str, check: Check<'_>) -> Result<Book, String> {
             out.push_str("\n\n");
         }
         for child in node.children() {
-            section_text(child, out, removed, check)?;
+            section_text(child, out, events, next_seq, note_bodies, check)?;
         }
         if block {
             out.push_str("\n\n");
         }
         Ok(())
+    }
+    fn fb2_plain(node: roxmltree::Node, out: &mut String, check: Check<'_>) -> Result<(), String> {
+        if node.is_text() {
+            out.push_str(node.text().expect("XML text node"));
+            return Ok(());
+        }
+        check()?;
+        let name = node.tag_name().name();
+        let block = matches!(name, "title" | "p" | "v" | "subtitle" | "text-author" | "empty-line");
+        if block {
+            out.push_str("\n\n");
+        }
+        for child in node.children() {
+            fb2_plain(child, out, check)?;
+        }
+        if block {
+            out.push_str("\n\n");
+        }
+        Ok(())
+    }
+    fn push_chapter(out: &mut Book, chapter: Chapter, events: Vec<Fb2Event>) {
+        let chapter_index = out.chapters.len();
+        out.chapters.push(chapter);
+        for event in events {
+            out.pending_removals.push(removals::Pending {
+                chapter: chapter_index,
+                at: event.at,
+                seq: event.seq,
+                kind: event.kind,
+                text: event.text,
+            });
+        }
+    }
+    let mut note_bodies: HashMap<String, String> = HashMap::new();
+    for body in root.children().filter(|c| c.tag_name().name() == "body") {
+        if !body.attribute("name").is_some_and(|n| n.eq_ignore_ascii_case("notes") || n.eq_ignore_ascii_case("comments")) {
+            continue;
+        }
+        for section in body.descendants().filter(|node| node.is_element() && node.tag_name().name() == "section") {
+            let Some(id) = section.attribute("id") else { continue };
+            let mut text = String::new();
+            fb2_plain(section, &mut text, check)?;
+            let text = tidy(&text);
+            if !text.is_empty() {
+                note_bodies.entry(id.to_string()).or_insert(text);
+            }
+        }
     }
     for body in root.children().filter(|c| c.tag_name().name() == "body") {
         check()?;
@@ -529,6 +916,8 @@ fn fb2(source: &str, check: Check<'_>) -> Result<Book, String> {
             continue;
         }
         let mut outside = Chapter::default();
+        let mut outside_events = Vec::new();
+        let mut outside_seq = 0;
         for child in body.children() {
             check()?;
             if child.is_text() && child.text().is_some_and(|text| text.trim().is_empty()) {
@@ -538,25 +927,57 @@ fn fb2(source: &str, check: Check<'_>) -> Result<Book, String> {
                 "title" => continue,
                 "section" => {
                     if !outside.text.trim().is_empty() {
-                        out.chapters.push(std::mem::take(&mut outside));
+                        push_chapter(
+                            &mut out,
+                            std::mem::take(&mut outside),
+                            std::mem::take(&mut outside_events),
+                        );
+                        outside_seq = 0;
                     }
                     let mut chapter = Chapter::default();
+                    let mut chapter_events = Vec::new();
+                    let mut chapter_seq = 0;
                     for part in child.children() {
                         if part.tag_name().name() == "title" {
                             let mut title = String::new();
-                            section_text(part, &mut title, &mut out.removed, check)?;
+                            let start = chapter_events.len();
+                            section_text(
+                                part,
+                                &mut title,
+                                &mut chapter_events,
+                                &mut chapter_seq,
+                                &mut note_bodies,
+                                check,
+                            )?;
+                            for event in &mut chapter_events[start..] {
+                                event.at = 0;
+                            }
                             chapter.title = title.split("\n\n").map(str::trim).filter(|s| !s.is_empty()).collect::<Vec<_>>().join(". ");
                         } else {
-                            section_text(part, &mut chapter.text, &mut out.removed, check)?;
+                            section_text(
+                                part,
+                                &mut chapter.text,
+                                &mut chapter_events,
+                                &mut chapter_seq,
+                                &mut note_bodies,
+                                check,
+                            )?;
                         }
                     }
-                    out.chapters.push(chapter);
+                    push_chapter(&mut out, chapter, chapter_events);
                 }
-                _ => section_text(child, &mut outside.text, &mut out.removed, check)?,
+                _ => section_text(
+                    child,
+                    &mut outside.text,
+                    &mut outside_events,
+                    &mut outside_seq,
+                    &mut note_bodies,
+                    check,
+                )?,
             }
         }
         if !outside.text.trim().is_empty() {
-            out.chapters.push(outside);
+            push_chapter(&mut out, outside, outside_events);
         }
     }
     Ok(out)
@@ -684,7 +1105,17 @@ fn html(source: &str, check: Check<'_>) -> Result<Book, String> {
         parts.push(part);
     }
     if parts.len() <= 1 {
-        out.chapters.push(Chapter { title: first_heading(&doc).unwrap_or_default(), text: html_text(&doc, check)?, skip: None });
+        let (text, events) = html_text(&doc, check)?;
+        out.chapters.push(Chapter { title: first_heading(&doc).unwrap_or_default(), text, skip: None });
+        for (at, seq, kind, text) in events {
+            out.pending_removals.push(removals::Pending {
+                chapter: out.chapters.len() - 1,
+                at,
+                seq,
+                kind,
+                text,
+            });
+        }
         return Ok(out);
     }
     for part in parts {
@@ -692,13 +1123,25 @@ fn html(source: &str, check: Check<'_>) -> Result<Book, String> {
         let frag = scraper::Html::parse_fragment(&format!("<h1{part}"));
         check()?;
         let title = first_heading(&frag).unwrap_or_default();
-        let mut text = html_text(&frag, check)?;
+        let (mut text, mut events) = html_text(&frag, check)?;
         if let Some(rest) = text.trim_start().strip_prefix(title.as_str()) {
+            let shift = text.len() - rest.len();
+            for event in &mut events {
+                event.0 = event.0.saturating_sub(shift);
+            }
             text = rest.to_string();
         }
         out.chapters.push(Chapter { title, text, skip: None });
+        for (at, seq, kind, text) in events {
+            out.pending_removals.push(removals::Pending {
+                chapter: out.chapters.len() - 1,
+                at,
+                seq,
+                kind,
+                text,
+            });
+        }
     }
-    out.chapters.retain(|c| !(c.title.is_empty() && c.text.trim().is_empty()));
     Ok(out)
 }
 
@@ -854,6 +1297,164 @@ mod tests {
         let units = parse("u.txt", "Дом в 120 м², куб 10³ см³.".as_bytes()).unwrap();
         assert_eq!(units.chapters[0].text, "Дом в 120 м², куб 10³ см³.");
         assert_eq!(units.removed.notes, 0);
+    }
+
+    fn restored_chapter(book: &Book, chapter: usize) -> String {
+        let chars: Vec<char> = book.chapters[chapter].text.chars().collect();
+        let mut out = String::new();
+        for at in 0..=chars.len() {
+            for stored in book
+                .removals
+                .iter()
+                .filter(|stored| stored.chapter == chapter && stored.removal.offset == at)
+            {
+                out.push_str(&stored.removal.text);
+            }
+            if let Some(ch) = chars.get(at) {
+                out.push(*ch);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn epub_removals_follow_toc_targets_formulas_translation_and_links() {
+        let xhtml = r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+            <body>
+                <p id="one">Старт 😀 x<sup>2</sup> + 10<sup>3</sup> + F1 + H2O + 120 м²<a epub:type="noteref" href="#n1">[1]</a> (https://example.com/a).</p>
+                <p id="two">Глава 1. Слово<a epub:type="noteref" href="#n2">2</a>.</p>
+                <aside id="n1" epub:type="footnote"><p>[1] Полезный перевод.</p></aside>
+                <aside id="n2" epub:type="footnote"><p>[2] Второй перевод.</p></aside>
+            </body></html>"##;
+        let bytes = epub_fixture(&[("#one", "Первая"), ("#two", "Вторая")], xhtml);
+        let book = parse("notes.epub", &bytes).unwrap();
+        assert_eq!(chapter_pairs(&book), [
+            ("Первая", "Старт 😀 x² + 10³ + F1 + H2O + 120 м²."),
+            ("Вторая", "Глава 1. Слово."),
+        ]);
+        assert_eq!(book.removed, Removed { notes: 2, links: 1 });
+        assert_eq!(
+            book.removals.iter().map(|stored| stored.chapter).collect::<Vec<_>>(),
+            vec![0, 0, 1]
+        );
+
+        let first: Vec<&StoredRemoval> =
+            book.removals.iter().filter(|stored| stored.chapter == 0).collect();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].removal.kind, RemovalKind::Note);
+        assert_eq!(first[0].removal.text, "[1] Полезный перевод.");
+        assert_eq!(first[1].removal.kind, RemovalKind::Link);
+        assert_eq!(first[1].removal.text, " (https://example.com/a)");
+        assert_eq!(first[0].removal.offset, "Старт 😀 x² + 10³ + F1 + H2O + 120 м²".chars().count());
+        assert_eq!(first[1].removal.offset, first[0].removal.offset);
+        assert_eq!((first[0].removal.order, first[1].removal.order), (0, 1));
+        assert!(first[0].removal.before.ends_with("120 м²"));
+        assert!(first[0].removal.after.starts_with('.'));
+        assert_eq!(first[0].removal.id, "chapter-0-note-1");
+        assert_eq!(first[1].removal.id, "chapter-0-link-1");
+
+        let second = book.removals.iter().find(|stored| stored.chapter == 1).unwrap();
+        assert_eq!(second.removal.kind, RemovalKind::Note);
+        assert_eq!(second.removal.text, "[2] Второй перевод.");
+        assert_eq!(second.removal.offset, "Глава 1. Слово".chars().count());
+        assert!(second.removal.before.ends_with("Слово"));
+        assert!(second.removal.after.starts_with('.'));
+        assert_eq!(second.removal.id, "chapter-1-note-1");
+
+        let restored = restored_chapter(&book, 0);
+        assert!(restored.contains("Полезный перевод."));
+        assert!(restored.contains("https://example.com/a"));
+        let blocks = crate::speech::project::blocks_of(&restored, "n", None);
+        assert!(blocks.iter().any(|block| block.text.contains("Полезный перевод.")));
+    }
+
+    #[test]
+    fn fb2_links_a_note_body_once_and_keeps_formulas_and_numbers() {
+        let xml = r##"<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>
+            <title><p>Глава 1</p></title>
+            <p>Формула x² + 10³ + F1 + H2O + 120 м²: перевод<a type="note" l:href="#n">7</a>.</p>
+            <p>Повтор<a type="note" l:href="#n">8</a>.</p>
+        </section></body><body name="notes"><section id="n"><p>7. Полезный перевод.</p></section></body></FictionBook>"##;
+        let book = parse("notes.fb2", xml.as_bytes()).unwrap();
+        assert_eq!(book.chapters[0].title, "Глава 1");
+        assert_eq!(
+            book.chapters[0].text,
+            "Формула x² + 10³ + F1 + H2O + 120 м²: перевод.\n\nПовтор."
+        );
+        assert_eq!(book.removed, Removed { notes: 2, links: 0 });
+        assert_eq!(book.removals.len(), 2);
+        assert_eq!(book.removals[0].removal.text, "7. Полезный перевод.");
+        assert_eq!(book.removals[1].removal.text, "8");
+        assert_eq!(
+            book.removals[0].removal.offset,
+            "Формула x² + 10³ + F1 + H2O + 120 м²: перевод".chars().count()
+        );
+        assert_eq!(
+            book.removals[1].removal.offset,
+            "Формула x² + 10³ + F1 + H2O + 120 м²: перевод.\n\nПовтор"
+                .chars()
+                .count()
+        );
+        let restored = restored_chapter(&book, 0);
+        assert_eq!(restored.matches("Полезный перевод.").count(), 1);
+    }
+
+    #[test]
+    fn plain_text_removals_survive_emoji_tidy_duplicate_lines_and_cp1251() {
+        let text = "Глава 1\n😀 До [1] середины. Ссылка (https://example.com/a).\nСтрока [2].\nСтрока [2].\n\nГлава 2\nТекст[3].";
+        let book = parse("plain.txt", text.as_bytes()).unwrap();
+        assert_eq!(book.chapters.len(), 2);
+        assert_eq!(
+            book.chapters[0].text,
+            "😀 До середины. Ссылка.\nСтрока .\nСтрока ."
+        );
+        assert_eq!(book.removed, Removed { notes: 4, links: 1 });
+        assert_eq!(
+            book.removals
+                .iter()
+                .filter(|stored| stored.chapter == 0)
+                .map(|stored| stored.removal.kind)
+                .collect::<Vec<_>>(),
+            vec![
+                RemovalKind::Note,
+                RemovalKind::Link,
+                RemovalKind::Note,
+                RemovalKind::Note,
+            ]
+        );
+        let first = book.removals.iter().find(|stored| stored.chapter == 0).unwrap();
+        assert_eq!(first.removal.offset, "😀 До".chars().count());
+        assert_eq!(first.removal.text, " [1]");
+        let duplicate_lines: Vec<usize> = book
+            .removals
+            .iter()
+            .filter(|stored| stored.chapter == 0 && stored.removal.text == "[2]")
+            .map(|stored| stored.removal.offset)
+            .collect();
+        assert_eq!(duplicate_lines.len(), 2);
+        assert_ne!(duplicate_lines[0], duplicate_lines[1]);
+        assert_eq!(
+            restored_chapter(&book, 0),
+            "😀 До [1] середины. Ссылка (https://example.com/a).\nСтрока [2].\nСтрока [2]."
+        );
+
+        let cyrillic = "Глава 1\nТекст [4] и конец.\nГлава 2\nКонец.";
+        let (bytes, _, _) = encoding_rs::WINDOWS_1251.encode(cyrillic);
+        let decoded = parse("legacy.txt", &bytes).unwrap();
+        assert_eq!(decoded.chapters[0].text, "Текст и конец.");
+        assert_eq!(decoded.removed, Removed { notes: 1, links: 0 });
+        assert_eq!(decoded.removals.len(), 1);
+        assert_eq!(decoded.removals[0].removal.offset, "Текст".chars().count());
+        assert_eq!(decoded.removals[0].removal.text, " [4]");
+    }
+
+    #[test]
+    fn old_book_json_without_removal_details_still_loads() {
+        let old = r#"{"title":"Книга","author":"Автор","lang":"ru","chapters":[{"title":"Глава","text":"Текст"}],"removed":{"notes":0,"links":0}}"#;
+        let book: Book = serde_json::from_str(old).unwrap();
+        assert!(book.removals.is_empty());
+        assert!(book.pending_removals.is_empty());
+        assert_eq!(book.chapters[0].text, "Текст");
     }
 
     #[test]

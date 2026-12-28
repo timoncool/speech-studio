@@ -249,10 +249,19 @@ pub async fn book_chapter(State(st): State<AppState>, AxPath((id, index)): AxPat
     }
     let path = import_dir(&st, &id).join("book.json");
     let book: Result<crate::speech::book_import::Book, String> = std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()));
-    match book.ok().and_then(|b| b.chapters.into_iter().nth(index)) {
-        Some(c) => Json(json!({ "title": c.title, "text": c.text })).into_response(),
-        None => refuse(StatusCode::NOT_FOUND, "no_chapter", format!("{id}/{index}")),
-    }
+    let Some(book) = book.ok() else {
+        return refuse(StatusCode::NOT_FOUND, "no_chapter", format!("{id}/{index}"));
+    };
+    let Some(chapter) = book.chapters.get(index) else {
+        return refuse(StatusCode::NOT_FOUND, "no_chapter", format!("{id}/{index}"));
+    };
+    let removals: Vec<&book_import::Removal> = book
+        .removals
+        .iter()
+        .filter(|stored| stored.chapter == index)
+        .map(|stored| &stored.removal)
+        .collect();
+    Json(json!({ "title": chapter.title, "text": chapter.text, "removals": removals })).into_response()
 }
 
 #[derive(serde::Deserialize)]
@@ -624,6 +633,83 @@ mod tests {
             .header(header::HOST, "localhost:8797")
             .header(header::CONTENT_TYPE, if path == PREVIEW { FORM } else { "application/json" })
             .body(body.into()).unwrap()
+    }
+
+    fn get(path: &str) -> Request {
+        axum::http::Request::get(path)
+            .header(header::HOST, "localhost:8797")
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    fn upload(name: &str, bytes: &[u8]) -> Request {
+        let mut body = format!(
+            "--book\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\r\n"
+        )
+        .into_bytes();
+        body.extend_from_slice(bytes);
+        body.extend_from_slice(b"\r\n--book--\r\n");
+        post(PREVIEW, Body::from(body))
+    }
+
+    fn epub_fixture(xhtml: &str) -> Vec<u8> {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+
+        let ncx = r#"<ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+            <head><meta name="dtb:uid" content="book-removals"/></head><docTitle><text>Книга</text></docTitle>
+            <navMap>
+                <navPoint id="p1" playOrder="1"><navLabel><text>Первая</text></navLabel><content src="book.xhtml#one"/></navPoint>
+                <navPoint id="p2" playOrder="2"><navLabel><text>Вторая</text></navLabel><content src="book.xhtml#two"/></navPoint>
+            </navMap></ncx>"#;
+        let container = r#"<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container" version="1.0">
+            <rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#;
+        let opf = r#"<package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="uid">
+            <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+                <dc:identifier id="uid">book-removals</dc:identifier><dc:title>Книга</dc:title><dc:language>ru</dc:language>
+            </metadata>
+            <manifest><item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+                <item id="book" href="book.xhtml" media-type="application/xhtml+xml"/></manifest>
+            <spine toc="ncx"><itemref idref="book"/></spine></package>"#;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        for (path, data) in [
+            ("mimetype", "application/epub+zip"),
+            ("META-INF/container.xml", container),
+            ("content.opf", opf),
+            ("toc.ncx", ncx),
+            ("book.xhtml", xhtml),
+        ] {
+            zip.start_file(path, options).unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    fn restore_chapter(chapter: &Value) -> String {
+        let chars: Vec<char> = chapter["text"].as_str().unwrap().chars().collect();
+        let mut removals: Vec<&Value> = chapter["removals"].as_array().unwrap().iter().collect();
+        removals.sort_by_key(|removal| {
+            (
+                removal["offset"].as_u64().unwrap(),
+                removal["order"].as_u64().unwrap(),
+            )
+        });
+        let mut out = String::new();
+        let mut next = 0;
+        for at in 0..=chars.len() {
+            while next < removals.len()
+                && removals[next]["offset"].as_u64() == Some(at as u64)
+            {
+                out.push_str(removals[next]["text"].as_str().unwrap());
+                next += 1;
+            }
+            if let Some(ch) = chars.get(at) {
+                out.push(*ch);
+            }
+        }
+        assert_eq!(next, removals.len());
+        out
     }
 
     fn window(mut request: Request, owner: &str, id: Option<Uuid>) -> Request {
@@ -1656,5 +1742,162 @@ mod tests {
         assert_eq!(saved.chapters[0].blocks[0].takes[0].file, "b.wav");
         assert_eq!(saved.chapters[1].blocks[0].takes[0].file, "a.wav");
         assert_eq!((saved.chapters[0].blocks[0].active, saved.chapters[1].blocks[0].active), (Some(1), Some(1)));
+    }
+
+    #[tokio::test]
+    async fn preview_chapters_expose_safe_removals_from_epub_fb2_and_cp1251() {
+        if !crate::mcp::isolated_test("speech::api::books::tests::preview_chapters_expose_safe_removals_from_epub_fb2_and_cp1251") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let api = crate::app::build_router(st.clone());
+
+        let xhtml = r##"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body>
+            <p id="one">😀 H2O, F1, 120 м²<a epub:type="noteref" href="#n">[1]</a> (https://example.com/a).</p>
+            <p id="two">Глава 1. Перевод<a epub:type="noteref" href="#t">2</a>.</p>
+            <aside id="n" epub:type="footnote"><p>[1] Полезный перевод.</p></aside>
+            <aside id="t" epub:type="footnote"><p>[2] Второе примечание.</p></aside>
+        </body></html>"##;
+        let epub = epub_fixture(xhtml);
+        let preview = send(&api, upload("notes.epub", &epub), 200).await;
+        let cache = preview["id"].as_str().unwrap();
+        assert_eq!(preview["removed"], json!({"notes": 2, "links": 1}));
+        assert_eq!(preview["chapters"][0]["title"], "Первая");
+        assert_eq!(preview["chapters"][1]["title"], "Вторая");
+
+        let first = send(&api, get(&format!("/books/{cache}/chapters/0")), 200).await;
+        let first_text = first["text"].as_str().unwrap();
+        assert_eq!(first_text, "😀 H2O, F1, 120 м².");
+        let first_removals = first["removals"].as_array().unwrap();
+        assert_eq!(first_removals.len(), 2);
+        assert_eq!(first_removals[0].as_object().unwrap().len(), 7);
+        assert_eq!(first_removals[0]["kind"], "note");
+        assert_eq!(first_removals[0]["text"], "[1] Полезный перевод.");
+        assert_eq!(first_removals[1]["kind"], "link");
+        assert_eq!(first_removals[1]["text"], " (https://example.com/a)");
+        assert_eq!(first_removals[0]["offset"], first_removals[1]["offset"]);
+        assert_eq!((&first_removals[0]["order"], &first_removals[1]["order"]), (&json!(0), &json!(1)));
+        assert!(first_removals[0].get("chapter").is_none());
+        let rendered = first.to_string();
+        assert!(!rendered.contains(".imports") && !rendered.contains(&st.workspace.to_string_lossy().to_string()));
+
+        let second = send(&api, get(&format!("/books/{cache}/chapters/1")), 200).await;
+        assert_eq!(second["text"], "Глава 1. Перевод.");
+        let second_removals = second["removals"].as_array().unwrap();
+        assert_eq!(second_removals.len(), 1);
+        assert_eq!(second_removals[0]["text"], "[2] Второе примечание.");
+        assert_eq!(second_removals[0]["offset"], "Глава 1. Перевод".chars().count());
+        assert!(!second.to_string().contains("Полезный перевод"));
+        assert!(!first.to_string().contains("Второе примечание"));
+        let restored = restore_chapter(&first);
+        assert!(restored.contains("Полезный перевод."));
+        assert!(restored.contains("https://example.com/a"));
+        assert!(sp::blocks_of(&restored, "n", None)
+            .iter()
+            .any(|block| block.text.contains("Полезный перевод.")));
+        let notes = first_removals.iter().chain(second_removals).filter(|r| r["kind"] == "note").count();
+        let links = first_removals.iter().chain(second_removals).filter(|r| r["kind"] == "link").count();
+        assert_eq!(preview["removed"], json!({"notes": notes, "links": links}));
+
+        let fb2 = r##"<FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>
+            <title><p>Глава 1</p></title>
+            <p>😀 F1, H2O и 120 м²<a type="note" l:href="#n">1</a>.</p>
+        </section></body><body name="notes"><section id="n"><p>[1] Полезный перевод.</p></section></body></FictionBook>"##;
+        let fb2_preview = send(&api, upload("notes.fb2", fb2.as_bytes()), 200).await;
+        assert_eq!(fb2_preview["removed"], json!({"notes": 1, "links": 0}));
+        let fb2_id = fb2_preview["id"].as_str().unwrap();
+        let fb2_chapter = send(&api, get(&format!("/books/{fb2_id}/chapters/0")), 200).await;
+        assert_eq!(fb2_chapter["title"], "Глава 1");
+        assert_eq!(fb2_chapter["text"], "😀 F1, H2O и 120 м².");
+        assert_eq!(fb2_chapter["removals"][0]["text"], "[1] Полезный перевод.");
+
+        let legacy = "Глава 1\nТекст [1] и ссылка (https://example.com).\nГлава 2\nКонец.";
+        let (encoded, _, _) = encoding_rs::WINDOWS_1251.encode(legacy);
+        let legacy_preview = send(&api, upload("legacy.txt", &encoded), 200).await;
+        assert_eq!(legacy_preview["removed"], json!({"notes": 1, "links": 1}));
+        let legacy_id = legacy_preview["id"].as_str().unwrap();
+        let legacy_chapter = send(&api, get(&format!("/books/{legacy_id}/chapters/0")), 200).await;
+        assert_eq!(legacy_chapter["title"], "Глава 1");
+        assert_eq!(legacy_chapter["text"], "Текст и ссылка.");
+        assert_eq!(legacy_chapter["removals"].as_array().unwrap().len(), 2);
+        assert_eq!(legacy_chapter["removals"][0]["text"], " [1]");
+        assert_eq!(legacy_chapter["removals"][1]["kind"], "link");
+
+        let old = json!({
+            "title":"Старая", "author":"Автор", "lang":"ru",
+            "chapters":[{"title":"Глава","text":"Старый текст"}],
+            "removed":{"notes":0,"links":0}
+        });
+        fs::write(import_dir(&st, legacy_id).join("book.json"), old.to_string()).unwrap();
+        let old_chapter = send(&api, get(&format!("/books/{legacy_id}/chapters/0")), 200).await;
+        assert_eq!(old_chapter["text"], "Старый текст");
+        assert_eq!(old_chapter["removals"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn book_removals_stay_with_their_chapter_across_dry_run_and_reimport_subset() {
+        if !crate::mcp::isolated_test("speech::api::books::tests::book_removals_stay_with_their_chapter_across_dry_run_and_reimport_subset") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let api = crate::app::build_router(st.clone());
+        voiced(&st, "story");
+        let text = "Глава 1\nПервый [1].\nГлава 2\nВторой (https://example.com/a).\nГлава 3\nТретий [3].";
+        let preview = send(&api, upload("chapters.txt", text.as_bytes()), 200).await;
+        let cache = preview["id"].as_str().unwrap();
+        assert_eq!(preview["removed"], json!({"notes": 2, "links": 1}));
+
+        let first = send(&api, get(&format!("/books/{cache}/chapters/0")), 200).await;
+        let second = send(&api, get(&format!("/books/{cache}/chapters/1")), 200).await;
+        let third = send(&api, get(&format!("/books/{cache}/chapters/2")), 200).await;
+        assert_eq!(first["removals"][0]["text"], "[1]");
+        assert_eq!(second["removals"][0]["kind"], "link");
+        assert_eq!(second["removals"][0]["text"], " (https://example.com/a)");
+        assert_eq!(second["removals"][0]["offset"], "Второй".chars().count());
+        assert_eq!(third["removals"][0]["text"], "[3]");
+        assert!(!first.to_string().contains("https://example.com/a"));
+        assert!(!second.to_string().contains("[3]"));
+        assert!(!third.to_string().contains("[1]"));
+
+        let restored = restore_chapter(&second);
+        assert_eq!(restored, "Второй (https://example.com/a).");
+        let before = tree(&st.workspace);
+        let count = post(
+            IMPORT,
+            json!({
+                "id":cache, "into":"story", "dry_run":true, "summary_only":true,
+                "chapters":[{"index":1, "text":restored}]
+            }).to_string(),
+        );
+        let counted = send(&api, count, 200).await;
+        assert!(counted["stats"]["added"].as_u64().unwrap() >= 1);
+        assert!(counted.get("project").is_none() && counted.get("backup").is_none());
+        assert_eq!(tree(&st.workspace), before);
+        assert_eq!(crate::speech::load(&st.workspace, "story").unwrap().chapters[0].blocks[0].text, "First page.");
+        let still_first = send(&api, get(&format!("/books/{cache}/chapters/0")), 200).await;
+        let still_second = send(&api, get(&format!("/books/{cache}/chapters/1")), 200).await;
+        assert_eq!(still_first["removals"].as_array().unwrap().len(), 1);
+        assert_eq!(still_second["removals"].as_array().unwrap().len(), 1);
+
+        let source = import_dir(&st, cache);
+        assert_eq!(source, st.workspace.join(".imports").join(cache));
+        let created = send(
+            &api,
+            post(
+                IMPORT,
+                json!({"id":cache, "chapters":[{"index":1, "text":restored}]}).to_string(),
+            ),
+            200,
+        ).await;
+        let pid = created["project_id"].as_str().unwrap();
+        let saved = crate::speech::load(&st.workspace, pid).unwrap();
+        assert_eq!(saved.chapters.len(), 1);
+        assert_eq!(saved.chapters[0].title, "Глава 2");
+        let spoken: Vec<&str> = saved.chapters[0].blocks.iter().map(|block| block.text.as_str()).collect();
+        assert!(spoken.iter().any(|line| line.contains("https://example.com/a")));
+        assert!(spoken.iter().all(|line| !line.contains("Первый") && !line.contains("Третий")));
+        assert!(!source.exists());
     }
 }
