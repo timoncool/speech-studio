@@ -16,7 +16,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
-use crate::speech::jobs as speech_jobs;
+mod speech_jobs {
+    pub(super) use crate::speech::jobs::*;
+    pub(super) use crate::speech::jobs::scoped_ab_takes as ab_takes;
+}
 
 use crate::speech::jobs::SpeechPaths;
 use crate::speech::project as sp;
@@ -206,28 +209,52 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
     }
 }
 
+pub(super) fn parse_put(mut body: Value) -> serde_json::Result<SpeechProject> {
+    // Even a malformed client snapshot is irrelevant: only the locked project can supply it.
+    if let Some(chapters) = body.get_mut("chapters").and_then(Value::as_array_mut) {
+        for chapter in chapters {
+            let Some(blocks) = chapter.get_mut("blocks").and_then(Value::as_array_mut) else { continue };
+            for block in blocks {
+                let Some(takes) = block.get_mut("takes").and_then(Value::as_array_mut) else { continue };
+                for take in takes.iter_mut().filter_map(Value::as_object_mut) {
+                    take.remove("origin");
+                    take.remove("comparison");
+                    take.remove("key_recording");
+                    take.remove("metadata_recording");
+                    take.remove("recording_rename");
+                }
+            }
+        }
+    }
+    serde_json::from_value(body)
+}
+
+pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut SpeechProject) -> Result<(), String> {
+    // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
+    // сохранённый. Непустой — запись старой версии, ей и следуем.
+    if project.dictionary.is_empty() {
+        project.dictionary = std::mem::take(&mut was.dictionary);
+    }
+    sp::reset_moved_checks(&mut project, was);
+    project.kind = sp::KIND.into();
+    speech_jobs::reconcile_comparison_names(p, &mut project)?;
+    *was = project;
+    Ok(())
+}
+
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
-    let parsed: SpeechProject = match serde_json::from_value(body) {
+    let parsed = match parse_put(body) {
         Ok(project) => project,
         Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_project", e.to_string()),
     };
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         // То же критическое сечение, что и у правки проекта (включая PUT /projects/{pid}/dictionary): иначе
         // автосохранение окна, прочитавшее проект до записи словаря, вернуло бы старый словарь поверх нового.
-        crate::speech::edit(&p.workspace, &pid, |was| {
-            let mut project = parsed;
-            // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
-            // сохранённый. Непустой — запись старой версии, ей и следуем.
-            if project.dictionary.is_empty() {
-                project.dictionary = std::mem::take(&mut was.dictionary);
-            }
-            // A take whose edges moved is checked anew: the old verdict was about another part of its sound.
-            sp::reset_moved_checks(&mut project, was);
-            project.kind = sp::KIND.into();
-            *was = project;
-            was.clone()
+        crate::speech::storage::try_edit(&p.workspace, &pid, |was| {
+            apply_put(&p, parsed, was)?;
+            Ok(was.clone())
         }).map(|project| shown(&p, &project))
     }))
     .await);

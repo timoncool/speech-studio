@@ -6,7 +6,7 @@ pub(super) fn same_recording(block: &Block, expected: &Take) -> bool {
             && take.source == expected.source && take.created == expected.created
             && take.bytes == expected.bytes && take.cut == expected.cut && take.text == expected.text
             && take.spoken_text == expected.spoken_text && take.spoken_lang == expected.spoken_lang
-            && take.duration == expected.duration && take.flawed == expected.flawed
+            && take.duration == expected.duration && take.flawed == expected.flawed && take.origin == expected.origin
     })
 }
 
@@ -60,6 +60,7 @@ fn repair_plan(p: &SpeechPaths, project: &SpeechProject, b: &Block, old: &Take, 
 /// a tail or a gap cut, or the block voiced again whole when nothing can be mended in place. The new take is checked by
 /// recognition and becomes the active one when it does better than the old.
 pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let _references = take_origin::ReferenceJob::default();
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let mut source = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)).cloned().ok_or_else(|| t!("speech-fix-no-take"))?;
@@ -123,6 +124,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let out = crate::speech::take_fix::splice(&x, sr, &plan.edits, &pieces);
         // the patch's sound carries the predecessor's inserted silence less what its cuts took away
         let mut take = old.clone();
+        take.origin = Some(sp::TakeOrigin::Partial);
         take.duration = out.len() as f64 / sr as f64;
         take.qc = None;
         take.cut = None;
@@ -131,6 +133,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         take.tidy_pauses = None;
         (out, take)
     };
+    take.comparison = sp::voted_comparison(&project, b).cloned();
     let pending = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let current = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         let key = block_key(p, fresh, current)?;
@@ -142,9 +145,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         let key = if current.pinned.is_some() || sp::active_approved(current) {
             key
         } else {
-            let mut probe = current.clone();
-            probe.active = None;
-            block_key(p, fresh, &probe)?
+            KeyBatch::new(p, fresh)?.key_with_active(current, None, None).0
         };
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         let n = last_attempt(block, 1)?;
@@ -335,6 +336,20 @@ pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usiz
         |n| check_takes(p, pid, &BTreeMap::from([(id.into(), vec![n])]), true, progress))
 }
 
+impl KeyBatch<'_> {
+    fn fragment_key(&mut self, probe: &Block, comparison: Option<&mut sp::Comparison>) -> Result<String, String> {
+        let key = if probe.pinned.is_none() {
+            self.key_with_active(probe, None, None).0
+        } else {
+            self.key(probe, None)
+        };
+        if let Some(choice) = comparison {
+            choice.corrected_inputs(self.comparison_voice(probe)?)?;
+        }
+        Ok(key)
+    }
+}
+
 fn revoice_with(
     p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str,
     source: Option<&FragmentSource>, progress: &dyn Fn(Value),
@@ -432,7 +447,8 @@ fn revoice_with(
     // an engine caches its speech by the text and take number: a fresh number keeps a retry from replaying the rejected
     // attempt (the take itself gets its number under the commit lock)
     let attempt = last_attempt(&b, 1)?;
-    let (samples, _, voiced) = synth(&project, &one, attempt)?;
+    let (samples, _, mut voiced) = synth(&project, &one, attempt)?;
+    voiced.comparison = sp::voted_comparison(&project, &b).cloned();
     let said = voiced.spoken_text.as_deref().filter(|s| s.chars().any(char::is_alphanumeric))
         .ok_or_else(|| t!("speech-fragment-context"))?;
     if samples.is_empty() || !samples.iter().all(|s| s.is_finite()) {
@@ -485,10 +501,7 @@ fn revoice_with(
         // fails leaves the block with the text and take it had
         let mut probe = block.clone();
         probe.text = new_text.clone();
-        if probe.pinned.is_none() {
-            probe.active = None;
-        }
-        let key = block_key(p, fresh, &probe)?;
+        let key = KeyBatch::new(p, fresh)?.fragment_key(&probe, voiced.comparison.as_mut())?;
         // the trim the block has now: another window may have moved the take's edges while the phrase was voiced. The fit
         // above was measured over the trim the take had then, so a trim changed meanwhile is refused rather than saved
         // unfitted for the part the project now keeps
@@ -505,6 +518,9 @@ fn revoice_with(
         let take = add_take(block, &old, file, audio.len, duration, key, transcript, &voiced, replaced_all)?;
         take.cut = cut;
         take.fit_stretch = already * fitted.stretch;
+        if let Some(sp::TakeOrigin::Rendered { fit_stretch, .. }) = &mut take.origin {
+            *fit_stretch = take.fit_stretch;
+        }
         take.fit_lead = fitted.lead;
         take.fit_over = fitted.over;
         let previous = stx::written_pause(&old.text).inserted_s;
@@ -674,6 +690,7 @@ fn add_take<'a>(
     transcript: String, voiced: &Take, replaced_all: bool,
 ) -> Result<&'a mut Take, String> {
     let mut take = old.clone();
+    take.comparison.clone_from(&voiced.comparison);
     take.n = last_attempt(block, 1)?;
     take.file = file;
     take.bytes = bytes;
@@ -707,9 +724,11 @@ fn add_take<'a>(
 /// repeat read the seed and the sampling here, and the old take's (or an imported recording's empty) values would lie.
 fn fresh_synthesis(take: &mut Take, voiced: &Take, replaced_all: bool) {
     if !replaced_all {
+        take.origin = Some(sp::TakeOrigin::Partial);
         take.spoken_text = None;
         return;
     }
+    take.origin.clone_from(&voiced.origin);
     take.spoken_text = voiced.spoken_text.clone();
     take.spoken_lang = voiced.spoken_lang.clone();
     take.voice = voiced.voice.clone();

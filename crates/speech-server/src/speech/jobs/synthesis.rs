@@ -18,14 +18,62 @@ fn local_phrases(text: &str, lang: &str, engine: &str, max_chars: usize) -> (Vec
 }
 
 #[derive(Default)]
-struct RequestWords(String);
+struct RequestWords {
+    words: String,
+    input: String,
+    rates: Vec<(f64, usize)>,
+    host_reference: take_origin::HostReference,
+}
 
 impl RequestWords {
-    fn push(&mut self, phrase: &str) {
-        if !self.0.is_empty() {
-            self.0.push(' ');
+    fn sent_local(&mut self, engine: &str, phrase: &str, rate: f64, instruct: Option<&str>) {
+        // Repair compares the adapter transcript, not the native engine's
+        // control prefix or character filtering. Only origin uses the latter.
+        self.push(phrase);
+        if engine == crate::engines::models::DRAMA_TTS {
+            if let Some(style) = instruct.map(take_origin::drama_style).filter(|s| !s.is_empty()) {
+                self.record_input(&format!("[{style}] {phrase}"), rate);
+                return;
+            }
         }
-        self.0.push_str(phrase);
+        if engine != crate::engines::supertonic::ENGINE {
+            self.record_input(phrase, rate);
+            return;
+        }
+        // Match supertonic::is_emoji on the final SpeechRequest input,
+        // without changing the host's phrase sizing or retry decisions.
+        let filtered: String = phrase.chars().filter(|&c| !matches!(c as u32,
+            0x1F600..=0x1F64F | 0x1F300..=0x1F5FF | 0x1F680..=0x1F6FF |
+            0x1F700..=0x1F77F | 0x1F780..=0x1F7FF | 0x1F800..=0x1F8FF |
+            0x1F900..=0x1F9FF | 0x1FA00..=0x1FA6F | 0x1FA70..=0x1FAFF |
+            0x2600..=0x26FF | 0x2700..=0x27BF | 0x1F1E6..=0x1F1FF
+        )).collect();
+        if !filtered.is_empty() {
+            self.record_input(&filtered, rate);
+        }
+    }
+
+    fn push(&mut self, phrase: &str) {
+        if !self.words.is_empty() {
+            self.words.push(' ');
+        }
+        self.words.push_str(phrase);
+    }
+
+    fn sent(&mut self, phrase: &str, rate: f64) {
+        self.push(phrase);
+        self.record_input(phrase, rate);
+    }
+
+    fn record_input(&mut self, phrase: &str, rate: f64) {
+        self.input.push_str(phrase);
+        let rate = if (rate - 1.0).abs() > 1e-3 { rate } else { 1.0 };
+        let chars = phrase.chars().count();
+        if let Some((_, length)) = self.rates.last_mut().filter(|run| run.0 == rate) {
+            *length += chars;
+        } else {
+            self.rates.push((rate, chars));
+        }
     }
 
     fn finish(self, prepared: &str, lang: &str, engine: &str) -> String {
@@ -33,7 +81,7 @@ impl RequestWords {
         if stx::has_stress(prepared) && matches!(stx::adapter(engine), crate::text::adapter::Adapter::Plain { acute: true, .. }) {
             projected_words(prepared, lang, engine)
         } else {
-            request_words(&self.0)
+            request_words(&self.words)
         }
     }
 }
@@ -88,12 +136,88 @@ fn synth_local(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
     entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&JobSnapshot>,
 ) -> Result<(Vec<f32>, Value, Take), String> {
-    #[cfg(test)]
-    if let Some(JobSnapshot::Host(selected)) = snapshot {
-        if let Some(render) = render_snapshot_tests::RENDER.take() {
-            return render(selected, n);
+    let render = || -> Result<LocalRender, String> {
+        #[cfg(test)]
+        if let Some(JobSnapshot::Host(selected)) = snapshot {
+            if let Some(render) = render_snapshot_tests::RENDER.take() {
+                let revision = if project.voice_of(b).is_some_and(|voice| {
+                    preset_of(project.engine_of(b), Some(&voice)).is_none()
+                }) {
+                    let mut batch = KeyBatch::new(p, project)?;
+                    batch.key(b, None);
+                    batch.comparison_voice(b)?.map(|(_, _, revision)| revision)
+                } else {
+                    None
+                };
+                let (samples, ignored, take) = render(selected, n)?;
+                return Ok((samples, ignored, take, revision));
+            }
+        }
+        synth_local_captured(p, pid, project, b, n, entries, spoken, snapshot)
+    };
+    let (samples, ignored, mut take, captured) = render()?;
+    if let Some(revision) = captured {
+        take.key_recording = sp::retake_recording(project, b, revision.clone());
+        if take.key_recording.is_none() {
+            take.metadata_recording = Some(revision);
         }
     }
+    Ok((samples, ignored, take))
+}
+
+// The fourth value identifies the library bundle actually prepared for this
+// attempt. It is not proof of the host's decoded samples.
+type LocalRender = (Vec<f32>, Value, Take, Option<String>);
+
+fn synth_local_captured(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
+    entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&JobSnapshot>,
+) -> Result<LocalRender, String> {
+    let own = project.engine_of(b);
+    let bind = |preset: Option<&str>| {
+        if let Some(JobSnapshot::Vox { source, .. }) = snapshot {
+            return LocalEngine::vox(p, source);
+        }
+        if let Some(JobSnapshot::Host(selected)) = snapshot {
+            selected.bind(&p.repo_root, own, preset)
+        } else if own == crate::engines::models::DRAMA_TTS {
+            tts_host::drama(&p.models_root)
+        } else if own == crate::engines::supertonic::ENGINE {
+            tts_host::supertonic(&p.repo_root, &p.models_root)
+        } else if own == crate::engines::audio8::ENGINE {
+            tts_host::audio8(&p.repo_root, &p.models_root)
+        } else {
+            Err(t!("render-model-changed"))
+        }.map(LocalEngine::Host)
+    };
+    synth_local_using(p, pid, project, b, n, entries, spoken, snapshot, bind, crate::engines::acpp::prepared_reference,
+        LocalEngine::synth,
+        |engine, preset| match (snapshot, engine) {
+            (Some(selected @ JobSnapshot::Vox { .. }), _) => Ok(selected.tag()),
+            (_, LocalEngine::Host(host)) => host.checked_tag(preset),
+            #[cfg(test)]
+            _ => unreachable!("mock bound outside VoxCPM2"),
+        }, |samples| fit_to_cue(project, b, samples))
+}
+
+fn reference_limit_for(p: &SpeechPaths, engine: &str) -> f64 {
+    let limit = ref_limit(&p.models_root);
+    if engine == crate::engines::qwen_tts::ENGINE_STRESS {
+        limit.min(crate::engines::qwen_tts::STRESS_REF_SECS)
+    } else {
+        limit
+    }
+}
+
+fn synth_local_using<E>(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
+    entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&JobSnapshot>,
+    bind: impl FnOnce(Option<&str>) -> Result<E, String>,
+    prepare_reference: fn(&Path, &Path) -> Result<PathBuf, String>,
+    mut generate: impl FnMut(&E, &tts_host::Request, tts_host::Operation) -> Result<tts_host::Synth, String>,
+    checked_tag: impl Fn(&E, Option<&str>) -> Result<String, String>,
+    mut fit: impl FnMut(Vec<f32>) -> Result<Fitted, String>,
+) -> Result<LocalRender, String> {
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
     let manifest = crate::engines::get(own);
@@ -115,34 +239,38 @@ fn synth_local(
         (false, Some(_)) if clones_too => None,
         (false, Some(v)) => return Err(t!("speech-voice-not-preset", voice = v.to_string(), engine = manifest.as_ref().map_or("", |m| m.name).to_string())),
     };
-    let limit = if own == crate::engines::qwen_tts::ENGINE_STRESS { ref_limit(&p.models_root).min(crate::engines::qwen_tts::STRESS_REF_SECS) } else { ref_limit(&p.models_root) };
+    let limit = reference_limit_for(p, own);
     let clones = preset.is_none();
     let continues = manifest.as_ref().is_some_and(|m| m.continuation);
-    let own_ref = b.own_ref.as_ref().filter(|r| clones && !r.file.is_empty());
+    let explicit = sp::comparison_replaces_reference(project, b);
+    let own_ref = b.own_ref.as_ref().filter(|r| !explicit && clones && !r.file.is_empty());
     if let (Some(JobSnapshot::Vox { reference, .. }), Some(r)) = (snapshot, own_ref) {
-        let path = p.workspace.join(pid).join("refs").join(&r.file);
-        if !path.is_file() {
-            return Err(t!("speech-own-ref-missing", file = r.file.clone()));
-        }
+        let path = recording_path(&p.workspace.join(pid).join("refs"), &r.file)?;
         let digest = vox_digest(&path)?;
         reference.set((path, digest)).map_err(|_| t!("render-model-changed"))?;
     }
-    let continued = sp::continuation_source(project, b).filter(|(_, t)| own_ref.is_none() && clones && continues && t.duration > 0.5 && t.duration <= limit + 0.5);
-    if let (None, None, Some(v)) = (own_ref, &continued, voice.as_deref().filter(|_| clones && own != VOXCPM)) {
-        let vp = crate::voices::VoicePaths { repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone() };
-        // a reference without its text is heard here, as «Recognise the reference text» would do
-        if crate::voices::read_transcript(&p.voices_dir, v).is_none_or(|t| t.trim().is_empty()) {
-            crate::voices::transcribe_in(&vp, v, project.lang_of(b), &|_| {})?;
-        }
-        crate::voices::ensure_words(&vp, v, limit)?;
-    }
+    let continued = sp::continuation_source(project, b).filter(|(_, t)| !explicit && own_ref.is_none() && clones && continues && t.duration > 0.5 && t.duration <= limit + 0.5);
+    let mut library = None;
     let reference = match (own_ref, continued, voice.as_deref().filter(|_| clones)) {
         (Some(r), _, _) => Some(own_reference(&p.workspace.join(pid), r, limit)?),
-        (None, Some((src, take)), _) => Some(continuation_ref(&takes_dir(p, pid), take, &take_transcript(p, project, src, take, entries)?)?),
-        (None, None, Some(v)) => Some(crate::voices::prepare_reference(&p.voices_dir, v, limit, n)?),
+        (None, Some((src, take)), _) => {
+            let transcript = take_transcript(p, project, src, take, entries)?;
+            Some(continuation_ref(&takes_dir(p, pid), take, &transcript)?)
+        }
+        (None, None, Some(v)) => {
+            // Prepare from the same immutable bundle as the card, not a name/mtime cache shared with older audio.
+            let vp = crate::voices::VoicePaths { repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone() };
+            let source = library.insert(if own == VOXCPM {
+                crate::voices::RenderVoice::capture_with(&p.voices_dir, v, Some((limit, n)), crate::voices::prepare_reference)?
+            } else {
+                crate::voices::RenderVoice::for_synthesis(&vp, v, project.lang_of(b), limit, n, crate::voices::prepare_reference)?
+            });
+            let (path, text) = source.piece();
+            Some(take_origin::ReferenceWitness::pin(path, text, Some(source.piece_revision()))?)
+        }
         (None, None, None) => None,
     };
-    if drama && reference.as_ref().is_some_and(|(_, text)| text.as_deref().is_none_or(|t| t.trim().is_empty())) {
+    if drama && reference.as_ref().is_some_and(|piece| piece.text.as_deref().is_none_or(|t| t.trim().is_empty())) {
         return Err(match voice.as_deref().filter(|_| own_ref.is_none()) {
             Some(v) if crate::voices::read_transcript(&p.voices_dir, v).is_some() => t!("drama-voice-no-piece", name = v.to_string(), secs = format!("{limit:.0}")),
             Some(v) => t!("drama-voice-no-text", name = v.to_string()),
@@ -150,31 +278,47 @@ fn synth_local(
         });
     }
     crate::jobs::check_cancelled()?;
-    let engine = if let Some(JobSnapshot::Vox { source, voice, reference: captured }) = snapshot {
-        let (wav, _) = reference.as_ref().ok_or_else(|| t!("render-voxcpm-needs-voice"))?;
+    if let Some(JobSnapshot::Vox { voice, reference: captured, .. }) = snapshot {
+        if reference.is_none() {
+            return Err(t!("render-voxcpm-needs-voice"));
+        }
         if let Some((dir, name, expected)) = voice {
-            let current = (wav.clone(), vox_digest(wav)?);
-            if captured.get_or_init(|| current.clone()) != &current || vox_voice(dir, name)? != *expected {
+            // The prepared WAV is private to this render. Recheck the durable
+            // recording at publication, and guard the private piece through synthesis.
+            let source = library.as_ref().ok_or_else(|| t!("render-model-changed"))?;
+            let bundle = source.audio().parent().ok_or_else(|| t!("render-model-changed"))?;
+            let audio = crate::voices::lookup_audio(dir, name)?.ok_or_else(|| t!("render-model-changed"))?;
+            let current = (audio.to_path_buf(), vox_digest(&audio)?);
+            if captured.get_or_init(|| current.clone()) != &current
+                || vox_voice(bundle, name)? != *expected || vox_voice(dir, name)? != *expected
+            {
                 return Err(t!("render-model-changed"));
             }
         }
-        LocalEngine::vox(p, source)?
-    } else if let Some(JobSnapshot::Host(selected)) = snapshot {
-        LocalEngine::Host(selected.bind(&p.repo_root, own, preset.as_deref())?)
-    } else if drama {
-        LocalEngine::Host(tts_host::drama(&p.models_root)?)
-    } else if own == crate::engines::supertonic::ENGINE {
-        LocalEngine::Host(tts_host::supertonic(&p.repo_root, &p.models_root)?)
-    } else if own == crate::engines::audio8::ENGINE {
-        LocalEngine::Host(tts_host::audio8(&p.repo_root, &p.models_root)?)
-    } else {
-        return Err(t!("render-model-changed"));
-    };
-    crate::jobs::check_cancelled()?;
+    }
+    let voice_origin = take_origin::local_voice(preset.as_deref(), None, None, false)?;
+    let tag = snapshot.map_or_else(|| engine_tag(p, project, own), JobSnapshot::tag);
+    let instruct = Some(b.direction.trim()).filter(|d| !d.is_empty() && (drama || crate::engines::qwen_tts::is_engine(own)));
+    let spoken_lang = take_language(project, b);
     let lang = match project.lang_of(b) {
         "auto" => "",
         own => own,
     };
+    let mut origin = take_origin::Attempt::local(&p.models_root, own, &tag, voice_origin, lang, instruct)?;
+    let engine = bind(preset.as_deref())?;
+    let bound_tag = snapshot.map(|_| checked_tag(&engine, preset.as_deref())).transpose()?;
+    origin.bound(bound_tag.as_deref())?;
+    crate::jobs::check_cancelled()?;
+    // Cold Higgs binding prunes the reference cache. Acquire its input and
+    // derivative only after that pruning, before the first phrase.
+    let engine_reference = reference.as_ref().map(|piece| piece.bind(&p.repo_root, own, prepare_reference)).transpose()?;
+    let sent_reference = engine_reference.as_ref().map(|r| r.sent.as_path());
+    if let Some(source) = &library {
+        source.verify(voice.as_deref().expect("library voice"))?;
+    }
+    if sent_reference.is_some() {
+        origin.set_reference(sent_reference, library.as_ref(), continued.is_some())?;
+    }
     let mut ignored = stx::Ignored::default();
     let (mut secs, mut retried, mut flawed) = (0.0, Vec::<String>::new(), Vec::<String>::new());
     let fresh = seed_for(&b.id, n);
@@ -238,10 +382,10 @@ fn synth_local(
                             pace: if speeds { tts_host::pace_of(params.speed) } else { 1.0 },
                             text: phrase,
                             lang,
-                            ref_wav: reference.as_ref().map(|(w, _)| w.as_path()),
-                            ref_text: reference.as_ref().and_then(|(_, t)| t.as_deref()),
+                            ref_wav: engine_reference.as_ref().map(|r| r.input.as_path()),
+                            ref_text: reference.as_ref().and_then(|piece| piece.text.as_deref()),
                             preset: preset.as_deref(),
-                            instruct: Some(b.direction.trim()).filter(|d| !d.is_empty() && (drama || crate::engines::qwen_tts::is_engine(own))),
+                            instruct,
                             params,
                             recommended: &recommended,
                             fresh_seed: fresh.wrapping_add(salt).wrapping_add(k as u64).wrapping_add((j as u64) << 32),
@@ -249,9 +393,12 @@ fn synth_local(
                         };
                         phrase_number += 1;
                         let operation = tts_host::Operation::Block { phrase: phrase_number, joined: joined || joins_next };
-                        let s = engine.synth(&req, operation)?;
+                        let s = generate(&engine, &req, operation)?;
                         crate::jobs::check_cancelled()?;
-                        words.push(req.text);
+                        if let Some(reference) = engine_reference.as_ref().filter(|_| crate::engines::qwen_tts::is_engine(own)) {
+                            words.host_reference.observe(reference.witnessed_audio(s.reference_digest.as_deref()));
+                        }
+                        words.sent_local(own, req.text, rate, req.instruct);
                         if (k == 0 && j == 0) || seed == 0 {
                             seed = s.seed;
                             temperature = s.temperature;
@@ -286,7 +433,7 @@ fn synth_local(
     if out.is_empty() {
         return Err(t!("speech-block-silent"));
     }
-    let mut fitted = fit_to_cue(project, b, out)?;
+    let mut fitted = fit(out)?;
     if fitted.over {
         // the fitplan ladder of Dub: once more, faster while the engine's speed has room, else another seed
         let mut again = params.clone();
@@ -297,7 +444,7 @@ fn synth_local(
         }
         let (second, s2, t2, second_words) = render(&again, FIT_RETRY_SALT, None)?;
         retried.push("fit".to_string());
-        let second = fit_to_cue(project, b, second)?;
+        let second = fit(second)?;
         if !second.samples.is_empty() && second.needed < fitted.needed {
             (fitted, params, seed, temperature, words) = (second, again, s2, t2, second_words);
             native_speed = (params.speed / base_speed).max(1.0);
@@ -315,6 +462,11 @@ fn synth_local(
             tidy
         }
     });
+    if let Some(reference) = &engine_reference {
+        reference.verify()?;
+    }
+    origin.host_reference = words.host_reference;
+    origin.delivery(&words.input);
     let take = Take {
         n,
         seed,
@@ -327,21 +479,16 @@ fn synth_local(
         tidy: Some(tidy),
         tidy_pauses,
         text: b.text.clone(),
+        origin: Some(origin.finish(sent_reference, speeds.then_some(params.speed), std::mem::take(&mut words.rates), fitted.stretch)?),
         spoken_text: Some(words.finish(&text, lang, own)),
-        spoken_lang: Some(take_language(project, b)),
+        spoken_lang: Some(spoken_lang),
         direction: b.direction.clone(),
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
         top_k: params.top_k,
         top_p: params.top_p,
         max_tokens: params.max_tokens,
-        voice: b.own_ref.as_ref().filter(|r| clones && !r.file.is_empty()).map(|r| format!("ref:{}", r.file)).or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default(),
-        engine: match (snapshot, &engine) {
-            (Some(selected @ JobSnapshot::Vox { .. }), _) => selected.tag(),
-            (Some(JobSnapshot::Host(_)), LocalEngine::Host(host)) => host.checked_tag(preset.as_deref())?,
-            (None, _) => engine_tag(p, project, own),
-            #[cfg(test)]
-            _ => unreachable!("mock bound outside VoxCPM2"),
-        },
+        voice: own_ref.map(|r| format!("ref:{}", r.file)).or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default(),
+        engine: if snapshot.is_some() { checked_tag(&engine, preset.as_deref())? } else { tag },
         fit_stretch: fitted.stretch,
         fit_lead: fitted.lead,
         fit_over: fitted.over,
@@ -352,9 +499,15 @@ fn synth_local(
         flawed,
         ..Default::default()
     };
+    // Release the piece handle before a standalone render drops its bundle.
+    drop(reference);
+    let recording = library.as_ref().map(|voice| voice.recording_revision().to_owned());
+    if let Some(reference) = engine_reference {
+        take_origin::ReferenceJob::keep(library, reference);
+    }
     time_aloud(&live, &take);
     live.end(true);
-    Ok((out, prepared.as_ref().map(|p| serde_json::to_value(&p.ignored).unwrap_or(Value::Null)).unwrap_or_else(|| serde_json::to_value(&ignored).unwrap_or(Value::Null)), take))
+    Ok((out, prepared.as_ref().map(|p| serde_json::to_value(&p.ignored).unwrap_or(Value::Null)).unwrap_or_else(|| serde_json::to_value(&ignored).unwrap_or(Value::Null)), take, recording))
 }
 
 struct Fitted {
@@ -458,33 +611,62 @@ pub(crate) fn kept_fit(project: &SpeechProject, b: &Block, clip: f64) -> (f64, b
     (lead, needed > 1.0 + 1e-6)
 }
 
+// Downstream caches key by path and timestamps. Neither the original nor a
+// derivative named only after the block can identify the bytes of this attempt.
+fn snapshot_reference(src: &Path, dir: &Path, revision: &str) -> Result<(PathBuf, crate::voices::RenderInput), String> {
+    let mut dest = dir.join(revision);
+    if let Some(ext) = src.extension() {
+        dest.set_extension(ext);
+    }
+    std::fs::copy(src, &dest).map_err(|e| e.to_string())?;
+    let guard = crate::voices::RenderInput::open(&dest)?;
+    if crate::voices::audio_revision(&dest)? != revision {
+        return Err(t!("speech-fragment-edited"));
+    }
+    guard.verify(&dest)?;
+    Ok((dest, guard))
+}
+
+fn recording_path(dir: &Path, file: &str) -> Result<PathBuf, String> {
+    let missing = || t!("speech-own-ref-missing", file = file.to_owned());
+    if !sp::recording_file(file) {
+        return Err(missing());
+    }
+    let src = dir.join(file);
+    let parent = dir.parent().ok_or_else(missing)?.canonicalize().map_err(|_| missing())?;
+    let expected = parent.join(dir.file_name().ok_or_else(missing)?).join(file);
+    if !src.symlink_metadata().is_ok_and(|m| m.is_file()) || src.canonicalize().map_err(|_| missing())? != expected {
+        return Err(missing());
+    }
+    Ok(src)
+}
+
 /// Реф реплики из `refs/` проекта: целиком (продолжение клипа) или его начало до предела рефа.
-fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<(PathBuf, Option<String>), String> {
-    let src = project_dir.join("refs").join(&r.file);
-    if !src.is_file() {
-        return Err(t!("speech-own-ref-missing", file = r.file.clone()));
-    }
-    let text = Some(r.text.trim().to_string()).filter(|t| !t.is_empty());
-    if r.whole || crate::audio::media::duration(&src)? <= limit + 0.5 {
-        return Ok((src, text));
-    }
-    let cut = project_dir.join("refs").join(format!(".{}-{limit:.1}.wav", r.file.trim_end_matches(".wav")));
-    if !cut.is_file() {
-        crate::audio::media::trim_ref(&src, &cut, 0.0, limit)?;
-    }
-    // a cut reference no longer says the whole transcript, so the engine clones the timbre without it
-    Ok((cut, None))
+fn own_reference(project_dir: &Path, r: &sp::OwnRef, limit: f64) -> Result<take_origin::ReferenceWitness, String> {
+    let src = recording_path(&project_dir.join("refs"), &r.file)?;
+    let preparation = if r.whole {
+        take_origin::ProjectPreparation::Whole
+    } else {
+        take_origin::ProjectPreparation::Limited(limit.to_bits())
+    };
+    take_origin::ReferenceJob::project(&src, preparation, &r.text, |input| {
+        if r.whole || crate::audio::media::duration(input)? <= limit + 0.5 {
+            return Ok(input.to_owned());
+        }
+        let cut = input.with_extension("cut.wav");
+        crate::audio::media::trim_ref(input, &cut, 0.0, limit)?;
+        Ok(cut)
+    })
 }
 
 /// Реф продолжения: дубль предыдущего блока (24 кГц моно) и транскрипт того, что в нём сказано.
-fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<(PathBuf, Option<String>), String> {
-    let src = takes.join(&take.file);
-    let wav = takes.join(format!(".ref-{}.wav", take.file.trim_end_matches(".flac")));
-    if !wav.is_file() {
-        crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
-    }
-    let said = transcript.trim().to_string();
-    Ok((wav, (!said.is_empty()).then_some(said)))
+fn continuation_ref(takes: &Path, take: &sp::Take, transcript: &str) -> Result<take_origin::ReferenceWitness, String> {
+    let src = recording_path(takes, &take.file)?;
+    take_origin::ReferenceJob::project(&src, take_origin::ProjectPreparation::Continuation(SR), transcript, |input| {
+        let wav = input.with_extension("continuation.wav");
+        crate::audio::media::extract_audio(input, &wav, SR, 1)?;
+        Ok(wav)
+    })
 }
 
 /// What a take's audio says: the words its engine was given, projected with the engine the take names — the visible
@@ -539,6 +721,7 @@ fn take_params(base: &tts_host::Params, n: u32) -> tts_host::Params {
 /// A dictionary rule tried by ear: the phrase as written (no dictionaries) and with this one rule, in the voice asked or
 /// the project's, by the project's local engine. The audio is kept in the project's `tries/` by what it was made of.
 pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pron_dict::Entry, voice: Option<String>, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let _references = take_origin::ReferenceJob::default();
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = Block { id: "try".into(), voice: voice.filter(|v| !v.trim().is_empty()), text: phrase.trim().to_string(), ..Default::default() };
     if crate::engines::is_cloud(project.engine_of(&b)) {

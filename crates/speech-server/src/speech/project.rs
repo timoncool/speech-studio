@@ -75,6 +75,151 @@ pub(crate) fn parse_block_chars(value: Option<&Value>) -> Result<Option<usize>, 
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum TakeOrigin {
+    Rendered {
+        app_version: String,
+        engine: String,
+        model: String,
+        weights: WeightOrigin,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        manifest_revisions: Vec<String>,
+        voice: VoiceOrigin,
+        language: Option<String>,
+        direction_digest: Option<String>,
+        engine_speed: Option<f64>,
+        rates: Vec<f64>,
+        /// Unicode scalar count per rate run in the concatenated engine requests,
+        /// excluding separators added only for display. Absent in older snapshots.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        rate_chars: Vec<usize>,
+        fit_stretch: f64,
+    },
+    Partial,
+    Unverified {
+        #[serde(skip)]
+        claim: Option<Box<TakeOrigin>>,
+    },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum WeightOrigin {
+    NotApplicable,
+    Unknown,
+    Verified { sha256: Vec<String> },
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum VoiceOrigin {
+    NoReference,
+    Cloud { id: Option<String> },
+    Preset { id: String },
+    OwnRef { audio_revision: String },
+    Continuation { audio_revision: String },
+    Library {
+        audio_revision: String,
+        reference_revision: String,
+        source_revision: Option<String>,
+        restrictions: Restrictions,
+    },
+    Unknown,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Restrictions {
+    Unknown,
+    Attribution,
+    NonCommercial,
+    OtherTerms,
+    DeclaredAttribution,
+    DeclaredNonCommercial,
+    DeclaredOtherTerms,
+}
+
+fn read_origin<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<TakeOrigin>, D::Error> {
+    let Some(value) = Option::<Value>::deserialize(input)? else { return Ok(None) };
+    // Packages deserialize the same project type as the workspace. A claim must not
+    // survive a save as evidence until the workspace loader has admitted it.
+    let claim = match serde_json::from_value::<TakeOrigin>(value) {
+        Ok(origin) if matches!(origin, TakeOrigin::Partial) || origin.safe_render() => Some(Box::new(origin)),
+        _ => None,
+    };
+    Ok(Some(TakeOrigin::Unverified { claim }))
+}
+
+impl TakeOrigin {
+    pub(super) fn cloud_model_id(model: &str) -> bool {
+        model.len() <= 128 && model.split('/').count() <= 2 && model.split('/').all(|part| {
+            part.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && part.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
+        })
+    }
+
+    pub(super) fn language_code(value: &str) -> Option<String> {
+        let mut parts = value.split(['-', '_']);
+        let lang = parts.next()?;
+        if !(2..=3).contains(&lang.len()) || !lang.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return None;
+        }
+        let mut code = lang.to_ascii_lowercase();
+        if let Some(region) = parts.next() {
+            if region.len() != 2 || !region.bytes().all(|b| b.is_ascii_alphabetic()) || parts.next().is_some() {
+                return None;
+            }
+            code.push('-');
+            code.push_str(&region.to_ascii_uppercase());
+        }
+        Some(code)
+    }
+
+    fn safe_render(&self) -> bool {
+        let Self::Rendered {
+            app_version, engine, model, weights, manifest_revisions, voice, language,
+            direction_digest, engine_speed, rates, rate_chars, fit_stretch,
+        } = self else { return false };
+        let hex = |s: &str, len| s.len() == len && s.bytes().all(|b| b.is_ascii_hexdigit());
+        let digest = |s: &str| s.strip_prefix("blake3:").is_some_and(|s| hex(s, 64));
+        let cloud = crate::engines::is_cloud(engine);
+        let known_model = if cloud {
+            Self::cloud_model_id(model)
+        } else {
+            model == "drama3" && engine == model || model.split_once(':').is_some_and(|(id, quant)|
+                id == engine && matches!(quant, "q8_0" | "q6_k" | "q4_k_m" | "Q8_0" | "Q4_K_M" | "int8"))
+        };
+        let safe_voice = match voice {
+            VoiceOrigin::Cloud { id } => cloud && id.as_deref().is_none_or(digest),
+            VoiceOrigin::Preset { id } => !cloud && digest(id),
+            VoiceOrigin::Library { audio_revision, reference_revision, source_revision, .. } =>
+                !cloud && hex(audio_revision, 64) && hex(reference_revision, 64)
+                    && source_revision.as_deref().is_none_or(|s| hex(s, 40)),
+            VoiceOrigin::OwnRef { audio_revision } | VoiceOrigin::Continuation { audio_revision } =>
+                !cloud && hex(audio_revision, 64),
+            VoiceOrigin::NoReference | VoiceOrigin::Unknown => !cloud,
+        };
+        static ENGINES: LazyLock<Vec<&'static str>> =
+            LazyLock::new(|| crate::engines::all().into_iter().map(|engine| engine.id).collect());
+        app_version.starts_with(|c: char| c.is_ascii_digit()) && app_version.len() <= 64
+            && app_version.bytes().all(|b| b.is_ascii_alphanumeric() || b".-+".contains(&b))
+            && ENGINES.contains(&engine.as_str()) && (known_model || digest(model)) && safe_voice
+            && match weights {
+                WeightOrigin::NotApplicable => cloud,
+                WeightOrigin::Unknown => !cloud,
+                WeightOrigin::Verified { sha256 } => !cloud && !sha256.is_empty() && sha256.iter().all(|s| hex(s, 64)),
+            }
+            && manifest_revisions.iter().all(|s| hex(s, 40))
+            && language.as_deref().is_none_or(|s| Self::language_code(s).as_deref() == Some(s))
+            && direction_digest.as_deref().is_none_or(digest)
+            && engine_speed.is_none_or(|s| s.is_finite() && s > 0.0)
+            && !rates.is_empty() && rates.iter().all(|r| r.is_finite() && *r > 0.0)
+            && (rate_chars.is_empty() || (rate_chars.len() == rates.len() && !rate_chars.contains(&0)))
+            && fit_stretch.is_finite() && *fit_stretch > 0.0
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct Take {
@@ -114,6 +259,19 @@ pub struct Take {
     pub max_tokens: u32,
     pub voice: String,
     pub engine: String,
+    #[serde(default, deserialize_with = "read_origin", skip_serializing_if = "Option::is_none")]
+    pub origin: Option<TakeOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<Comparison>,
+    /// Recording input of a content-bound retake. Not an origin claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_recording: Option<String>,
+    /// Prepared input for name-only migration of a metadata key. This
+    /// does not attest to the reference consumed by a synthesis host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_recording: Option<String>,
+    #[serde(default, skip_serializing_if = "RecordingRename::untrusted")]
+    pub recording_rename: Option<RecordingRename>,
     /// Подгонка под реплику: ускорение, на сколько секунд начат раньше, не влез и с ускорением.
     pub fit_stretch: f64,
     pub fit_lead: f64,
@@ -217,6 +375,10 @@ pub struct OwnRef {
     pub file: String,
     pub text: String,
     pub whole: bool,
+}
+
+pub(super) fn recording_file(file: &str) -> bool {
+    super::naming::safe_file(file) && !file.contains([':', '\0']) && !file.ends_with(['.', ' '])
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -341,6 +503,261 @@ pub struct AbVote {
     pub sides: Vec<AbSide>,
     /// The side picked, by its place in `sides`; none — no difference heard.
     pub picked: Option<usize>,
+}
+
+/// A vote selects render inputs, not a permanent readiness verdict. The live
+/// key still has to match the recording, just as for ordinary synthesis.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Comparison {
+    pair: String,
+    index: usize,
+    side: AbSide,
+    block_voice: Option<String>,
+    one_voice: bool,
+    project_engine: String,
+    project_voice: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    renamed_inheritance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    original_ref: Option<String>,
+    // A portable input constraint, never authority to migrate a render key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recording_revision: Option<String>,
+    #[serde(default, skip_serializing_if = "ComparisonVoice::untrusted")]
+    library: Option<ComparisonVoice>,
+}
+
+/// An inactive ordinary take can use a different key format from the
+/// selected recording. Only a local rename can authorize checking its old key.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RecordingRename {
+    pub(super) from: String,
+    pub(super) key: String,
+    #[serde(skip)]
+    pub(super) trusted: bool,
+}
+
+impl RecordingRename {
+    fn untrusted(value: &Option<Self>) -> bool {
+        value.as_ref().is_none_or(|rename| !rename.trusted)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct ComparisonVoice {
+    name: String,
+    inputs: String,
+    renamed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before_rename: Option<String>,
+    #[serde(skip)]
+    trusted: bool,
+    #[serde(skip)]
+    checking_rename: bool,
+}
+
+impl ComparisonVoice {
+    fn untrusted(value: &Option<Self>) -> bool {
+        value.as_ref().is_none_or(|v| !v.trusted)
+    }
+}
+
+impl Comparison {
+    pub(super) fn rendered(
+        pair: &str, index: usize, side: &AbSide, project: &SpeechProject, block: &Block, take: &Take,
+        library: Option<(String, String, String)>,
+    ) -> Self {
+        Self {
+            pair: pair.into(), index, side: AbSide { take: take.n, ..side.clone() },
+            block_voice: side.voice.clone().or_else(|| block.voice.clone()), one_voice: project.settings.one_voice,
+            project_engine: project.settings.engine.clone(), project_voice: project.settings.voice.clone(),
+            recording_revision: library.as_ref().map(|(_, _, revision)| revision.clone()),
+            library: library.map(|(name, inputs, _)| ComparisonVoice {
+                name, inputs, renamed: false, before_rename: None, trusted: true, checking_rename: false,
+            }),
+            original_ref: Self::reference_id(block),
+            renamed_inheritance: None,
+        }
+    }
+
+    fn reference_id(block: &Block) -> Option<String> {
+        block.own_ref.as_ref().map(|r| {
+            blake3::hash(&serde_json::to_vec(r).expect("recording reference")).to_hex().to_string()
+        })
+    }
+
+    fn matches(&self, take: &Take) -> bool {
+        self.side.take == take.n && take.source == "ab" && !self.pair.is_empty()
+            && !crate::engines::is_cloud(&self.side.engine)
+            && crate::engines::get(&self.side.engine).is_some()
+    }
+
+    // Package import remaps the vote and the recording's display name together.
+    // An edit to a vote alone cannot change which recording a side names.
+    fn matches_side(&self, side: &AbSide, take: &Take) -> bool {
+        self.side == *side || (self.side.engine == side.engine && self.side.take == side.take
+            && self.side.voice.is_some() && !take.voice.is_empty()
+            && side.voice.as_deref() == Some(take.voice.as_str()))
+    }
+
+    pub(super) fn bind_render_engine(&mut self, engine: &str) {
+        self.project_engine = engine.into();
+    }
+
+    pub(super) fn corrected_inputs(&mut self, library: Option<(String, String, String)>) -> Result<(), String> {
+        if self.recording_revision.as_ref() != library.as_ref().map(|(_, _, revision)| revision) {
+            return Err(t!("speech-fragment-edited"));
+        }
+        self.library = library.map(|(name, inputs, _)| ComparisonVoice {
+            name, inputs, renamed: false, before_rename: None, trusted: true, checking_rename: false,
+        });
+        Ok(())
+    }
+
+    pub(super) fn pending_rename(&self, engine: &str) -> Option<(&str, &str, Option<&str>)> {
+        if engine != self.side.engine {
+            return None;
+        }
+        let voice = self.library.as_ref().filter(|voice| voice.trusted && voice.renamed)?;
+        Some((&voice.name, &voice.inputs, voice.before_rename.as_deref()))
+    }
+
+    pub(super) fn reconciled(&mut self) {
+        if let Some(voice) = &mut self.library {
+            voice.renamed = false;
+            voice.before_rename = None;
+        }
+    }
+}
+
+pub(super) fn voted_comparison<'a>(project: &SpeechProject, block: &'a Block) -> Option<&'a Comparison> {
+    if block.ab.is_empty() {
+        return None;
+    }
+    let take = active_take(block)?;
+    let evidence = take.comparison.as_ref()?;
+    // Selection is portable project configuration, not a claim about who
+    // rendered the audio. A replacement recording never inherits the vote.
+    if evidence.one_voice != project.settings.one_voice
+        || evidence.original_ref != Comparison::reference_id(block)
+        || (take.source == "ab" && !evidence.matches(take))
+        || take.source == "own"
+        || (evidence.one_voice && evidence.project_engine != project.settings.engine)
+        || block.engine.as_ref() != Some(&evidence.side.engine)
+    {
+        return None;
+    }
+    let vote = block.ab.iter().rev().find(|vote| vote.sides.iter().any(|side| side.take == evidence.side.take))?;
+    let picked = vote.sides.get(evidence.index)?;
+    let rendered = block.takes.iter().find(|t| t.n == picked.take)?;
+    // An implicit clone can consume the project's own WAV rather than any
+    // library recording. Its reference identity was checked above; neither
+    // a remapped default nor a remapped hidden voice identifies that WAV.
+    let used_own = picked.voice.is_none() && block.own_ref.as_ref().is_some_and(|reference| {
+        !reference.file.is_empty() && rendered.voice.strip_prefix("ref:") == Some(reference.file.as_str())
+    });
+    // In single-voice mode an implicit side never used the block's hidden
+    // override. Package import may remap it independently of the actual voice.
+    let block_voice_matches = match &picked.voice {
+        Some(name) => block.voice.as_ref() == Some(name),
+        None => evidence.one_voice || used_own || block.voice == evidence.block_voice
+            || (evidence.block_voice.is_some() && !rendered.voice.is_empty()
+                && block.voice.as_ref() == Some(&rendered.voice)),
+    };
+    if vote.picked != Some(evidence.index) || vote.sides.len() != 2 || !evidence.matches_side(picked, rendered)
+        || !block_voice_matches
+    {
+        return None;
+    }
+    // A separately named side never consumed the project default. Portable
+    // imports may rename that default without touching either side of the vote.
+    let used_preset = evidence.project_voice.as_ref() == Some(&rendered.voice)
+        && crate::engines::get(&picked.engine).is_some_and(|e| e.presets.iter().any(|p| p.id == rendered.voice))
+        && !crate::engines::get(&evidence.project_engine).is_some_and(|e| e.presets.iter().any(|p| p.id == rendered.voice));
+    let mut project_voice_matches = used_own || used_preset || !evidence.one_voice || evidence.project_voice == project.settings.voice
+        || (evidence.side.voice.is_some() && evidence.side.voice != evidence.project_voice);
+    for (index, side) in vote.sides.iter().enumerate() {
+        let other = block.takes.iter().find(|t| t.n == side.take)?;
+        let proof = other.comparison.as_ref()?;
+        if !proof.matches(other) || proof.pair != evidence.pair || proof.index != index || !proof.matches_side(side, other) {
+            return None;
+        }
+        if proof.side.voice.is_some() && proof.side.voice == evidence.project_voice && side.voice == project.settings.voice {
+            project_voice_matches = true;
+        } else if proof.side.voice.is_none() && !other.voice.is_empty()
+            && proof.project_voice == evidence.project_voice && project.settings.voice.as_ref() == Some(&other.voice)
+        {
+            // A continuation has no library revision, but the package
+            // remaps its recorded voice together with the project default.
+            project_voice_matches = true;
+        }
+    }
+    project_voice_matches.then_some(evidence)
+}
+
+pub(super) fn comparison_replaces_reference(project: &SpeechProject, block: &Block) -> bool {
+    voted_comparison(project, block).is_some_and(|choice| {
+        choice.side.voice.is_some() && (choice.one_voice || block.own_ref.is_some())
+    })
+}
+
+impl Block {
+    /// Keep the selected recording's key format but not the winning vote's
+    /// engine, voice or reference overrides in the render view.
+    pub(super) fn for_render(mut self) -> Self {
+        self.ab.clear();
+        self
+    }
+}
+
+// A vote is not a recording binding. An existing take must be checked in
+// its own key format, even if another take once won under the same name.
+fn recording_bindings<'a>(block: &'a Block, engine: &'a str, name: &'a str) -> impl Iterator<Item = (&'a str, bool)> {
+    block.takes.iter().filter_map(move |take| {
+        match block.active {
+            Some(n) if take.n != n => return None,
+            None if take.key_recording.is_none() => return None,
+            _ => {}
+        }
+        if take.comparison.is_none() && take.key_recording.is_none() {
+            return None;
+        }
+        let comparison = take.comparison.as_ref();
+        let recorded_engine = comparison.map(|c| c.side.engine.as_str())
+            .unwrap_or_else(|| take.engine.split(':').next().unwrap_or_default());
+        if recorded_engine != engine {
+            return None;
+        }
+        let recorded_name = if take.voice.is_empty() {
+            comparison.and_then(|c| c.library.as_ref()).map(|v| v.name.as_str())
+        } else {
+            Some(take.voice.as_str())
+        };
+        if recorded_name != Some(name) {
+            return None;
+        }
+        if let Some(digest) = take.key_recording.as_deref() {
+            return Some((digest, true));
+        }
+        comparison?.recording_revision.as_deref().map(|digest| (digest, false))
+    })
+}
+
+fn content_key_required<'a>(
+    block: &Block, mut bindings: impl Iterator<Item = (&'a str, bool)>, revision: &str,
+) -> bool {
+    if block.active.is_none() {
+        // Without a selection, only reproduce a content-bound key for
+        // the exact recording it was issued for.
+        return bindings.any(|(digest, bound)| bound && digest == revision);
+    }
+    bindings.any(|(digest, bound)| bound || digest != revision)
+}
+
+pub(super) fn retake_recording(project: &SpeechProject, block: &Block, revision: String) -> Option<String> {
+    let name = project.voice_of(block)?;
+    let bindings = recording_bindings(block, project.engine_of(block), &name);
+    content_key_required(block, bindings, &revision).then_some(revision)
 }
 
 pub const MARKERS: [&str; 5] = ["red", "amber", "green", "blue", "violet"];
@@ -815,22 +1232,107 @@ impl SpeechProject {
     /// did anywhere.
     pub fn rename_voice(&mut self, from: &str, to: &str) -> bool {
         let mut changed = false;
-        let mut swap = |v: &mut String| {
-            if v == from {
+        let library = |engine: &str| {
+            let id = engine.split(':').next().unwrap_or_default();
+            !crate::engines::is_cloud(id)
+                && !crate::engines::get(id).is_some_and(|e| e.presets.iter().any(|p| p.id == from))
+        };
+        // A shared default may be a preset for one engine and a library
+        // name for another. Split only the consumers that must diverge.
+        let mut overrides = BTreeMap::new();
+        let mut inherited = std::collections::HashSet::new();
+        for b in self.blocks().filter(|b| b.voice.as_deref().is_none_or(str::is_empty)) {
+            let Some((name, declared)) = self.inherited_voice(b) else { continue };
+            if name == from {
+                // The local override survives a switch back out of one-voice mode.
+                let consumes = library(self.block_engine(b));
+                if !b.takes.is_empty() {
+                    inherited.insert(b.id.clone());
+                }
+                if consumes != library(declared) {
+                    overrides.insert(b.id.clone(), if consumes { to } else { from });
+                }
+            }
+        }
+        changed |= !overrides.is_empty();
+        let mut swap = |engine: &str, v: &mut String| {
+            if v == from && library(engine) {
                 *v = to.to_string();
                 changed = true;
             }
         };
+        let default = self.settings.engine.as_str();
+        let speaker_engine = |speaker: &str| self.cast_engines.get(speaker).map(String::as_str)
+            .filter(|engine| !engine.is_empty()).unwrap_or(default);
         if let Some(v) = self.settings.voice.as_mut() {
-            swap(v);
+            swap(default, v);
         }
-        self.settings.lang_voices.values_mut().for_each(&mut swap);
-        self.cast.values_mut().for_each(&mut swap);
+        for v in self.settings.lang_voices.values_mut() {
+            swap(default, v);
+        }
+        for (speaker, v) in &mut self.cast {
+            swap(speaker_engine(speaker), v);
+        }
         for b in self.chapters.iter_mut().flat_map(|c| c.blocks.iter_mut()) {
-            if let Some(v) = b.voice.as_mut() {
-                swap(v);
+            let engine = b.engine.as_deref().filter(|e| !e.is_empty()).unwrap_or_else(|| speaker_engine(&b.speaker));
+            let shared_name = inherited.contains(&b.id) || b.voice.as_deref() == Some(from);
+            let materialized = overrides.remove(&b.id);
+            if let Some(name) = materialized {
+                b.voice = Some(name.into());
+            } else if let Some(v) = b.voice.as_mut() {
+                swap(engine, v);
             }
-            b.takes.iter_mut().for_each(|t| swap(&mut t.voice));
+            for side in b.ab.iter_mut().flat_map(|vote| &mut vote.sides) {
+                if let Some(voice) = &mut side.voice {
+                    swap(if side.engine.is_empty() { engine } else { &side.engine }, voice);
+                }
+            }
+            let has_bound = b.takes.iter().any(|take| take.voice == from && take.key_recording.is_some());
+            let mixed_keys = has_bound && b.takes.iter().any(|take| take.voice == from && take.key_recording.is_none());
+            for take in &mut b.takes {
+                let rendered_engine = take.comparison.as_ref().map(|choice| choice.side.engine.as_str())
+                    .unwrap_or(if take.engine.is_empty() { engine } else { &take.engine });
+                let followed_name = take.voice == from;
+                swap(rendered_engine, &mut take.voice);
+                if mixed_keys && followed_name && take.voice != from && take.comparison.is_none()
+                    && matches!(take.source.as_str(), "synth" | "multitake" | "retry")
+                    && take.recording_rename.as_ref().is_none_or(|previous| previous.key != take.key)
+                {
+                    take.recording_rename = Some(RecordingRename {
+                        from: from.into(), key: take.key.clone(), trusted: true,
+                    });
+                }
+                if let Some(choice) = &mut take.comparison {
+                    // Before voting the editor and an implicit side can still
+                    // inherit the same name from different engine namespaces.
+                    let split = shared_name && !choice.one_voice && choice.side.voice.is_none()
+                        && (choice.renamed_inheritance.as_deref() == Some(from)
+                            || (followed_name && library(engine) != library(&choice.side.engine)));
+                    if let Some(voice) = choice.library.as_mut().filter(|voice| voice.name == from) {
+                        // The bulk migration may also encounter a currently
+                        // inactive side sharing the ordinary block's old key.
+                        voice.before_rename.get_or_insert_with(|| take.key.clone());
+                        swap(&choice.side.engine, &mut voice.name);
+                        voice.renamed = true;
+                        voice.checking_rename = voice.trusted;
+                    }
+                    for voice in [&mut choice.side.voice, &mut choice.block_voice].into_iter().flatten() {
+                        swap(&choice.side.engine, voice);
+                    }
+                    if split {
+                        let editor_name = if library(engine) { to } else { from };
+                        choice.renamed_inheritance = Some(editor_name.to_owned());
+                        choice.block_voice.clone_from(&b.voice);
+                    } else if materialized.is_some() && choice.side.voice.is_none() && choice.side.engine == engine
+                        && choice.block_voice.as_deref().is_none_or(str::is_empty)
+                    {
+                        choice.block_voice.clone_from(&b.voice);
+                    }
+                    if let Some(voice) = &mut choice.project_voice {
+                        swap(&choice.project_engine, voice);
+                    }
+                }
+            }
         }
         if changed {
             self.voice_rename = Some((from.to_owned(), to.to_owned()));
@@ -838,27 +1340,74 @@ impl SpeechProject {
         changed
     }
 
-    /// Движок, что озвучивает блок: свой блока, персонажа, проекта; в режиме одного голоса — проекта.
+    /// Engine for the selected recording, including a validated comparison.
     pub fn engine_of<'a>(&'a self, b: &'a Block) -> &'a str {
+        if let Some(choice) = voted_comparison(self, b) {
+            return &choice.side.engine;
+        }
+        self.editor_engine(b)
+    }
+
+    /// Движок, что озвучивает блок: свой блока, персонажа, проекта; в режиме одного голоса — проекта.
+    pub(super) fn editor_engine<'a>(&'a self, b: &'a Block) -> &'a str {
         if self.settings.one_voice {
             return &self.settings.engine;
         }
+        self.block_engine(b)
+    }
+
+    fn block_engine<'a>(&'a self, b: &'a Block) -> &'a str {
         b.engine.as_deref().filter(|e| !e.is_empty()).or_else(|| self.cast_engines.get(&b.speaker).map(String::as_str).filter(|e| !e.is_empty())).unwrap_or(&self.settings.engine)
+    }
+
+    /// Voice for the selected recording, including a validated comparison.
+    pub fn voice_of(&self, b: &Block) -> Option<String> {
+        if let Some(choice) = voted_comparison(self, b) {
+            if choice.side.voice.is_some() {
+                return b.voice.clone();
+            }
+            // The default's engine and the implicit side can interpret the
+            // same name differently. Only the library use follows a rename.
+            let renamed = choice.renamed_inheritance.is_some() && choice.renamed_inheritance == self.editor_voice(b);
+            let shared_default = choice.one_voice && choice.side.engine != choice.project_engine
+                && choice.project_voice.as_deref().is_some_and(|v| !v.is_empty());
+            if renamed || shared_default {
+                if let Some(rendered) = b.takes.iter().find(|t| t.n == choice.side.take && !t.voice.is_empty()) {
+                    if choice.recording_revision.is_some()
+                        || crate::engines::get(&choice.side.engine).is_some_and(|e| e.presets.iter().any(|p| p.id == rendered.voice))
+                    {
+                        return Some(rendered.voice.clone());
+                    }
+                }
+            }
+        }
+        self.editor_voice(b)
     }
 
     /// Голос блока: свой, иначе по языку блока, иначе спикера по составу, иначе голос проекта; `None` — базовый голос
     /// движка. В режиме одного голоса — голос проекта.
-    pub fn voice_of(&self, b: &Block) -> Option<String> {
+    pub(super) fn editor_voice(&self, b: &Block) -> Option<String> {
         if self.settings.one_voice {
             return self.settings.voice.clone().filter(|v| !v.is_empty());
         }
-        let own_lang = (!b.lang.is_empty() && b.lang != self.settings.lang).then(|| self.settings.lang_voices.get(&b.lang)).flatten();
         b.voice
             .clone()
             .filter(|v| !v.is_empty())
-            .or_else(|| own_lang.cloned().filter(|v| !v.is_empty()))
-            .or_else(|| self.cast.get(&b.speaker).cloned().filter(|v| !v.is_empty()))
-            .or_else(|| self.settings.voice.clone().filter(|v| !v.is_empty()))
+            .or_else(|| self.inherited_voice(b).map(|(name, _)| name.to_owned()))
+    }
+
+    fn inherited_voice(&self, b: &Block) -> Option<(&str, &str)> {
+        let default = self.settings.engine.as_str();
+        if !b.lang.is_empty() && b.lang != self.settings.lang {
+            if let Some(name) = self.settings.lang_voices.get(&b.lang).filter(|name| !name.is_empty()) {
+                return Some((name, default));
+            }
+        }
+        if let Some(name) = self.cast.get(&b.speaker).filter(|name| !name.is_empty()) {
+            let engine = self.cast_engines.get(&b.speaker).map(String::as_str).filter(|id| !id.is_empty()).unwrap_or(default);
+            return Some((name, engine));
+        }
+        self.settings.voice.as_deref().filter(|name| !name.is_empty()).map(|name| (name, default))
     }
 
     /// The sampling the block is voiced with: its own, else its speaker's, else the project's; with one voice the
@@ -943,6 +1492,9 @@ impl SpeechProject {
             for b in &c.blocks {
                 if b.id.is_empty() || !seen.insert(format!("b:{}", b.id)) {
                     return Err(format!("block id {:?} is empty or repeated", b.id));
+                }
+                if b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty() && !recording_file(&r.file)) {
+                    return Err(format!("block {}: reference must be a file in refs/", b.id));
                 }
                 let mut numbers = std::collections::HashSet::new();
                 for take in &b.takes {
@@ -1567,17 +2119,23 @@ pub fn from_files_split_with_limit(name: &str, files: &[(String, String)], narra
 
 /// Блок, чей дубль служит рефом продолжения: ближайший видимый выше с тем же голосом и выбранным дублем.
 pub fn continuation_source<'a>(project: &'a SpeechProject, b: &Block) -> Option<(&'a Block, &'a Take)> {
+    continuation_for(project, b, SpeechProject::voice_of)
+}
+
+fn continuation_for<'a>(
+    project: &'a SpeechProject, b: &Block, voice_of: fn(&SpeechProject, &Block) -> Option<String>,
+) -> Option<(&'a Block, &'a Take)> {
     if !project.settings.continuation {
         return None;
     }
-    let voice = project.voice_of(b);
+    let voice = voice_of(project, b);
     let blocks: Vec<&Block> = project.blocks().collect();
     let at = blocks.iter().position(|x| x.id == b.id)?;
     blocks[..at]
         .iter()
         .rev()
         .filter(|x| !x.hidden && !says_nothing(&x.text))
-        .find(|x| project.voice_of(x) == voice)
+        .find(|x| voice_of(project, x) == voice)
         .and_then(|x| x.active.and_then(|n| x.takes.iter().find(|t| t.n == n)).map(|t| (*x, t)))
 }
 
@@ -1610,27 +2168,40 @@ pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
 }
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
+/// Only editor inputs enter a new synthesis key. A saved recording's
+/// identity is checked separately when evaluating the selected take.
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
-    let source = if b.own_ref.is_some() { None } else { continuation_source(project, b) };
-    indexed_key(project, b, voice_tag, engine, ref_limit, prep, source)
+    let source = if b.own_ref.is_some() { None } else { continuation_for(project, b, SpeechProject::editor_voice) };
+    let parameters = key_parameters(project, b, project.editor_engine(b), ref_limit);
+    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, reference_key(b, source).as_deref())
 }
 
-pub(super) fn indexed_key(
-    project: &SpeechProject,
-    b: &Block,
-    voice_tag: &str,
-    engine: &str,
-    ref_limit: f64,
-    prep: &str,
-    source: Option<(&Block, &Take)>,
-) -> String {
-    let parameters = synthesis_parameters(project, b, ref_limit);
-    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, source)
+// A NUL cannot occur in a library file name. The evidence after it is
+// internal to a batch and never part of the ordinary metadata key.
+pub(super) fn voice_evidence<'a>(
+    signature: &'a str, engine: &str, name: &str,
+) -> (&'a str, Result<Option<&'a str>, String>) {
+    if engine == speech_engines::voxcpm::ENGINE {
+        let revision = signature.strip_prefix(name).and_then(|rest| rest.strip_prefix('|'))
+            .and_then(|suffix| suffix.split_once('|')).map(|(digest, _)| digest);
+        return (signature, Ok(revision));
+    }
+    match signature.split_once('\0') {
+        Some((label, evidence)) => match evidence.strip_prefix('!') {
+            Some(error) => (label, Err(error.to_owned())),
+            None => (label, Ok(Some(evidence))),
+        },
+        None => (signature, Ok(None)),
+    }
 }
 
 fn synthesis_parameters(project: &SpeechProject, b: &Block, ref_limit: f64) -> String {
+    key_parameters(project, b, project.engine_of(b), ref_limit)
+}
+
+fn key_parameters(project: &SpeechProject, b: &Block, own: &str, ref_limit: f64) -> String {
     use crate::engines::supertonic;
-    let own = project.engine_of(b);
+
     let p = project.params_of(b);
     if crate::engines::is_cloud(own) {
         String::new()
@@ -1644,6 +2215,77 @@ fn synthesis_parameters(project: &SpeechProject, b: &Block, ref_limit: f64) -> S
         } else {
             format!("{}|{}|{}|{}|{seed}|{ref_limit}", p.temperature, p.top_k, p.top_p, p.max_tokens)
         }
+    }
+}
+
+fn reference_key(b: &Block, source: Option<(&Block, &Take)>) -> Option<String> {
+    if let Some(r) = &b.own_ref {
+        Some(format!("own-ref:{}:{}:{}", r.file, r.text.trim(), r.whole))
+    } else {
+        source.map(|(src, take)| format!("continue:{}:{}", src.id, take.file))
+    }
+}
+
+pub(super) fn indexed_key(
+    project: &SpeechProject,
+    b: &Block,
+    voice_tag: &str,
+    engine: &str,
+    ref_limit: f64,
+    prep: &str,
+    source: Option<(&Block, &Take)>,
+) -> String {
+    let own = project.engine_of(b);
+    let parameters = key_parameters(project, b, own, ref_limit);
+    let displaced = comparison_replaces_reference(project, b);
+    let reference = if displaced { None } else { reference_key(b, source) };
+    let key = |tag: &str| hash_key(project, b, KEY_VERSION, tag, engine, &parameters, prep, reference.as_deref());
+    let name = project.voice_of(b);
+    let (label, evidence) = voice_evidence(voice_tag, own, name.as_deref().unwrap_or_default());
+    let Some(name) = name else { return key(label) };
+    let Some(suffix) = label.strip_prefix(name.as_str()).and_then(|rest| rest.strip_prefix('|')) else {
+        return key(label);
+    };
+    let mut bindings = recording_bindings(b, own, &name).peekable();
+    let migrating = active_take(b).and_then(|take| take.comparison.as_ref())
+        .filter(|comparison| comparison.side.engine == own)
+        .and_then(|comparison| comparison.library.as_ref()).filter(|v| v.checking_rename);
+    if bindings.peek().is_none() && migrating.is_none() {
+        return key(label);
+    }
+    if !displaced && (b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty())
+        || (crate::engines::get(own).is_some_and(|m| m.continuation)
+            && source.is_some_and(|(_, take)| take.duration > 0.5 && take.duration <= ref_limit + 0.5)))
+    {
+        return key(label);
+    }
+    let revision = match evidence {
+        Ok(Some(revision)) => revision,
+        // Bare metadata cannot distinguish recordings sharing a label.
+        // Reproduce a bound key only if the snapshot is unambiguous.
+        Ok(None) => {
+            if let Some((digest, true)) = bindings.next() {
+                if bindings.all(|binding| binding == (digest, true)) {
+                    return key(&format!("{digest}|{label}"));
+                }
+            }
+            return key(label);
+        }
+        Err(error) => {
+            tracing::warn!("comparison recording unavailable: {error}");
+            return key(&format!("comparison-recording-unavailable:{label}"));
+        }
+    };
+    // Only the rename transaction may migrate the current take in bulk.
+    if let Some(library) = migrating.filter(|v| v.name == name) {
+        if key(&format!("{revision}|{suffix}")) != library.inputs {
+            return key(&format!("changed-rename-inputs:{label}"));
+        }
+    }
+    if content_key_required(b, bindings, revision) {
+        key(&format!("{revision}|{label}"))
+    } else {
+        key(label)
     }
 }
 
@@ -1664,7 +2306,8 @@ pub(super) fn indexed_key_v1(
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
     let parameters = format!("{:.3}|{}|{:.3}|{seed}|{ref_limit:.1}", p.temperature, p.top_k, p.top_p);
-    hash_key(project, b, "speech-key-v1", voice_tag, engine, &parameters, prep, source)
+    let reference = if comparison_replaces_reference(project, b) { None } else { reference_key(b, source) };
+    hash_key(project, b, "speech-key-v1", voice_tag, engine, &parameters, prep, reference.as_deref())
 }
 
 fn hash_key(
@@ -1675,7 +2318,7 @@ fn hash_key(
     engine: &str,
     parameters: &str,
     prep: &str,
-    source: Option<(&Block, &Take)>,
+    reference: Option<&str>,
 ) -> String {
     let mut h = blake3::Hasher::new();
     for part in [
@@ -1693,10 +2336,9 @@ fn hash_key(
     if stress_applies(project, b, &b.text) {
         h.update(b"auto-stress\x1f");
     }
-    if let Some(r) = &b.own_ref {
-        h.update(format!("own-ref:{}:{}:{}\x1f", r.file, r.text.trim(), r.whole).as_bytes());
-    } else if let Some((src, take)) = source {
-        h.update(format!("continue:{}:{}\x1f", src.id, take.file).as_bytes());
+    if let Some(reference) = reference {
+        h.update(reference.as_bytes());
+        h.update(b"\x1f");
     }
     if !prep.is_empty() {
         h.update(prep.as_bytes());
@@ -1845,6 +2487,26 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
                         }
                     }
                 }
+                // A vote selects an existing render; it cannot issue a new render key.
+                take.comparison = None;
+                take.key_recording = None;
+                take.metadata_recording = None;
+                take.recording_rename = None;
+                if let Some(previous) = prior.filter(|t| (t.comparison.is_some() || t.key_recording.is_some()
+                    || t.metadata_recording.is_some() || t.recording_rename.is_some()) && t.file == take.file) {
+                    take.key.clone_from(&previous.key);
+                    if previous.source == take.source && previous.created == take.created && previous.bytes == take.bytes
+                        && previous.voice == take.voice && previous.engine == take.engine && previous.text == take.text
+                    {
+                        take.comparison.clone_from(&previous.comparison);
+                        take.key_recording.clone_from(&previous.key_recording);
+                        take.metadata_recording.clone_from(&previous.metadata_recording);
+                        take.recording_rename.clone_from(&previous.recording_rename);
+                    }
+                }
+                // Trimming changes the verdict, not the recording that was rendered.
+                take.origin = prior.filter(|t| t.file == take.file && t.key == take.key && t.created == take.created
+                    && t.source == take.source && t.bytes == take.bytes).and_then(|t| t.origin.clone());
                 if prior.and_then(|t| t.cut) != take.cut {
                     take.qc = None;
                     if active == Some(take.n) {
@@ -2018,6 +2680,21 @@ pub fn active_approved(b: &Block) -> bool {
 
 pub(super) fn infer_approvals(project: &mut SpeechProject) {
     for block in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
+        // Storage calls this only after attaching the workspace dictionary. A package
+        // is saved first, so its unverified claims are already gone at this boundary.
+        for take in &mut block.takes {
+            if let Some(rename) = &mut take.recording_rename {
+                rename.trusted = true;
+            }
+            if let Some(voice) = take.comparison.as_mut().and_then(|choice| choice.library.as_mut()) {
+                voice.trusted = true;
+            }
+            if let Some(TakeOrigin::Unverified { claim }) = &mut take.origin {
+                if let Some(rendered) = claim.take() {
+                    take.origin = Some(*rendered);
+                }
+            }
+        }
         if block.approved_take.is_none() {
             block.approved_take = approved_number(block);
             if block.approved_take.is_some() {

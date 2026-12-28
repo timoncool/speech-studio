@@ -109,6 +109,9 @@ fn cloud_request(
     }
     let (mut out, mut rate, started) = (Vec::new(), 1.0f64, std::time::Instant::now());
     let (mut cost, mut estimate) = (None::<f64>, None::<f64>);
+    let spoken_lang = take_language(project, b);
+    let mut origin = take_origin::Attempt::cloud(provider, &model, voice.as_deref(), &b.direction);
+    origin.catalog_controls(&project.settings.cloud_values);
     let voice = voice.unwrap_or_default();
     let mut words = RequestWords::default();
     let live = crate::speech::live::Phrase::begin(pid, &b.id);
@@ -128,14 +131,10 @@ fn cloud_request(
                 guard()?;
                 crate::jobs::check_cancelled()?;
                 let samples = if let Some(g) = &google {
-                    let request = || {
-                        #[cfg(test)]
-                        if let Some(send) = cloud_order_tests::PHRASE.take() {
-                            return send(&g.voice, &say, b.direction.trim(), n);
-                        }
-                        crate::app::google::phrase(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, g, &say, b.direction.trim(), n)
-                    };
-                    let (samples, est) = request()?;
+                    let project_dir = p.workspace.join(pid);
+                    let (samples, est) = origin.google_phrase(&project_dir, &g.model, &g.voice, &say, b.direction.trim(), n, |dir| {
+                        crate::app::google::phrase(&p.repo_root, &p.models_root, dir, pid, g, &say, b.direction.trim(), n)
+                    })?;
                     estimate = match (estimate, est) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                     samples
                 } else if provider == "openrouter" {
@@ -146,13 +145,22 @@ fn cloud_request(
                 } else {
                     let handle = p.workspace.join(pid).join("cloud").join(format!("{}-{n}-{k}.json", b.id));
                     let run = crate::app::remote::Run { repo_root: &p.repo_root, models_root: &p.models_root, project: pid, task: vs_providers::Task::Speech, handle_file: &handle };
-                    let (samples, done) = crate::app::remote::speak(&run, provider, &model, &project.settings.cloud_values, &say)?;
-                    cost = match (cost, done.cost) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
-                    estimate = match (estimate, done.estimate) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
+                    let request = || {
+                        #[cfg(test)]
+                        if let Some(send) = cloud_order_tests::CATALOG.take() {
+                            return send(provider, &say);
+                        }
+                        crate::app::remote::speak(&run, provider, &model, &project.settings.cloud_values, &say)
+                            .map(|(samples, done)| (samples, done.submitted, done.cost, done.estimate))
+                    };
+                    let (samples, submitted, paid, estimated) = request()?;
+                    origin.catalog_submission(Some(submitted));
+                    cost = match (cost, paid) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
+                    estimate = match (estimate, estimated) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
                     samples
                 };
                 let samples = if (rate - 1.0).abs() > 1e-3 { at_rate(&samples, rate)? } else { samples };
-                words.push(&say);
+                words.sent(&say, rate);
                 live.chunk(&samples, SR);
                 out.extend(samples);
             }
@@ -179,8 +187,9 @@ fn cloud_request(
         tidy: Some(tidy),
         tidy_pauses,
         text: b.text.clone(),
+        origin: Some(origin.finish(None, None, std::mem::take(&mut words.rates), fitted.stretch)?),
         spoken_text: Some(words.finish(&text, &lang, provider)),
-        spoken_lang: Some(take_language(project, b)),
+        spoken_lang: Some(spoken_lang),
         direction: b.direction.clone(),
         // the pauses this synthesis inserted between the phrases: its sound carries them, and the check subtracts them
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
@@ -212,7 +221,7 @@ fn google_prefetch(p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, ta
 fn prefetch_series(
     p: &SpeechPaths, pid: &str, ids: &[String], scope: &Scope, takes: u32, progress: &dyn Fn(Value),
     planned: Option<(&BTreeMap<&str, &Block>, &BTreeMap<String, String>)>,
-) -> Result<std::collections::HashSet<String>, String> {
+) -> Result<take_origin::SynthesisSession, String> {
     crate::jobs::check_cancelled()?;
     let project = crate::speech::load(&p.workspace, pid)?;
     let mut blocks = synthesis_candidates(p, &project, ids, scope)?;
@@ -252,13 +261,19 @@ fn prefetch_series(
             }
         }
     }
-    dispatch_prefetch(p, pid, scope, &keys, phrases, |wants| {
-        #[cfg(test)]
-        if let Some(send) = cloud_order_tests::PREFETCH.take() {
-            return send(&g.voice, wants);
-        }
-        crate::app::google::prefetch(&p.repo_root, &p.models_root, &p.workspace.join(pid), pid, &g, wants, progress).map(|_| ())
-    })
+    let mut series = take_origin::SynthesisSession::default();
+    let dispatched = dispatch_prefetch(p, pid, scope, &keys, phrases, |wants| {
+        series.prefetch(&p.workspace.join(pid), &g.model, &g.voice, wants, |dir, _written| {
+            #[cfg(test)]
+            if let Some(send) = cloud_order_tests::PREFETCH.take() {
+                return send(dir, &g.voice, wants, _written);
+            }
+            // The current transport returns only aggregate statistics. Keep
+            // its immediate cache publication and live recovery journal.
+            crate::app::google::prefetch(&p.repo_root, &p.models_root, dir, pid, &g, wants, progress).map(|_| ())
+        })
+    })?;
+    Ok(series.dispatched(dispatched))
 }
 
 fn dispatch_prefetch(
@@ -310,14 +325,16 @@ mod cloud_order_tests {
     use std::cell::Cell;
     use std::fs;
 
-    type Batch = Box<dyn FnOnce(&str, &[Want]) -> Result<(), String>>;
+    type Batch = Box<dyn FnOnce(&Path, &str, &[Want], &take_origin::GoogleWriter<'_>) -> Result<(), String>>;
     type Phrase = Box<dyn FnOnce(&str, &str, &str, u32) -> Result<(Vec<f32>, Option<f64>), String>>;
+    type Catalog = Box<dyn FnOnce(&str, &str) -> Result<(Vec<f32>, bool, Option<f64>, Option<f64>), String>>;
     thread_local! {
+        pub(super) static CATALOG: Cell<Option<Catalog>> = const { Cell::new(None) };
         pub(super) static PREFETCH: Cell<Option<Batch>> = const { Cell::new(None) };
         pub(super) static PHRASE: Cell<Option<Phrase>> = const { Cell::new(None) };
     }
 
-    fn fixture(root: &Path) -> (SpeechPaths, SpeechProject) {
+    pub(super) fn fixture(root: &Path) -> (SpeechPaths, SpeechProject) {
         let paths = SpeechPaths {
             repo_root: root.into(), workspace: root.join("ws"),
             models_root: root.join("models"), voices_dir: root.join("voices"),
@@ -343,7 +360,7 @@ mod cloud_order_tests {
         let (p, book) = fixture(root.path());
         let ids = wanted(&book, &Scope::default());
         let pid = sp::new_id();
-        PREFETCH.set(Some(Box::new(|_, _| panic!("unexpected prefetch"))));
+        PREFETCH.set(Some(Box::new(|_, _, _, _| panic!("unexpected prefetch"))));
         PHRASE.set(Some(Box::new(|_, _, _, _| panic!("unexpected phrase"))));
         for cause in ["params", "regex", "number", "pin", "provider", "global"] {
             let mut bad = book.clone();
@@ -414,7 +431,7 @@ mod cloud_order_tests {
         for force in [false, true] {
             for selected in [None, Some(ids.clone())] {
                 let scope = Scope { force, ids: selected, ..Default::default() };
-                PREFETCH.set(Some(Box::new(|g, wants| {
+                PREFETCH.set(Some(Box::new(|_, g, wants, _| {
                     assert_eq!(g, "Kore");
                     let actual: Vec<_> = wants.iter().map(|w| (w.text.as_str(), w.style.as_str(), w.n)).collect();
                     assert_eq!(actual, [("kitten", "calm", 1), ("kitten", "calm", 2)]);
