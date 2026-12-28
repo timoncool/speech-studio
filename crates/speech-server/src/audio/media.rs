@@ -7,6 +7,83 @@ use serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use crate::app::component_sessions::JobSnapshot;
+
+static SERVICE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn set_service_root(root: &Path) -> std::io::Result<()> {
+    let root = std::path::absolute(root)?;
+    if SERVICE_ROOT.get_or_init(|| root.clone()) != &root {
+        return Err(std::io::Error::other("media root changed: restart required"));
+    }
+    Ok(())
+}
+
+pub(crate) fn executable(path: &Path) -> Result<(), String> {
+    let meta = path.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !path.is_absolute() || !meta.is_file() {
+        return Err(format!("invalid executable: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!("not executable: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn tool_snapshot(root: &Path) -> Result<JobSnapshot, String> {
+    match crate::jobs::current_components() {
+        Some(snapshot) => Ok(snapshot),
+        None => crate::model_storage::sessions(root).pin().map_err(|e| e.to_string()),
+    }
+}
+
+struct MediaPair {
+    dir: PathBuf,
+    _snapshot: Option<JobSnapshot>,
+}
+
+fn media_pair() -> Result<MediaPair, String> {
+    let root = SERVICE_ROOT.get().map(PathBuf::as_path);
+    let snapshot = match root {
+        Some(root) => Some(tool_snapshot(root)?),
+        None => crate::jobs::current_components(),
+    };
+    let dir = media_directory(root, snapshot.as_ref())?;
+    Ok(MediaPair { dir, _snapshot: snapshot })
+}
+
+pub(crate) fn media_directory(root: Option<&Path>, snapshot: Option<&JobSnapshot>) -> Result<PathBuf, String> {
+    crate::jobs::check_cancelled()?;
+    let mut version = |cmd: &mut Command| {
+        let output = dub_core::proc::output(cmd).map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!("-version: {}", output.status));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    if let Some(snapshot) = snapshot {
+        match snapshot.acquire("ffmpeg") {
+            Ok(lease) => {
+                let lookup = |name| lease.lookup(&format!("tools/ffmpeg/{name}")).map_err(|e| e.to_string());
+                let pair = [lookup(FFMPEG)?, lookup(FFPROBE)?];
+                for path in &pair { executable(path)?; }
+                smoke::check_build(&pair, &mut version)?;
+                lease.confirm(lease.generation(), true).map_err(|e| e.to_string())?;
+                return Ok(pair[0].parent().unwrap().to_owned());
+            }
+            Err(e) if e.to_string() == "not_selected" => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let paths: Vec<_> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute() && (dir.join(FFMPEG).is_file() || dir.join(FFPROBE).is_file()))
+        .collect();
+    smoke::select_directory(root, &paths, version)
+}
 
 #[cfg(windows)]
 const FFMPEG: &str = "ffmpeg.exe";
@@ -40,8 +117,12 @@ fn probe_command(ffprobe: &Path, input: &Path) -> Command {
 
 /// ffprobe -show_format -show_streams (json) -> MediaMeta. Ошибка если нет видеопотока/длительности.
 pub fn probe(input: &Path) -> Result<MediaMeta, String> {
-    let out = probe_command(Path::new(FFPROBE), input)
-        .output()
+    let pair = media_pair()?;
+    probe_in(&pair, input)
+}
+
+fn probe_in(pair: &MediaPair, input: &Path) -> Result<MediaMeta, String> {
+    let out = dub_core::proc::output(&mut probe_command(&pair.dir.join(FFPROBE), input))
         .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
     if !out.status.success() {
         return Err(t!(
@@ -101,7 +182,8 @@ fn ffmpeg_command(ffmpeg: &Path, args: &[&OsStr]) -> Command {
 }
 
 fn run_ff(args: &[&std::ffi::OsStr]) -> Result<(), String> {
-    let out = dub_core::proc::output(&mut ffmpeg_command(Path::new(FFMPEG), args)).map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
+    let pair = media_pair()?;
+    let out = dub_core::proc::output(&mut ffmpeg_command(&pair.dir.join(FFMPEG), args)).map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: String = err.chars().rev().take(1500).collect::<String>().chars().rev().collect();
@@ -154,10 +236,10 @@ pub fn to_16k_mono(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Длительность файла в секундах (ffprobe format.duration). Порт media.duration.
 pub fn duration(path: &Path) -> Result<f64, String> {
-    let out = dub_core::proc::host_command(FFPROBE)
+    let pair = media_pair()?;
+    let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFPROBE))
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
-        .arg(path)
-        .output()
+        .arg(path))
         .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
     if !out.status.success() {
         return Err(t!("media-ffprobe-duration-exit", code = format!("{:?}", out.status.code())));
@@ -166,7 +248,7 @@ pub fn duration(path: &Path) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(seconds) => Ok(seconds),
         // контейнер без format.duration (ffprobe печатает N/A): длительность есть у потоков
-        Err(_) => probe(path).map(|meta| meta.duration).map_err(|e| format!("{}: {e}", path.display())),
+        Err(_) => probe_in(&pair, path).map(|meta| meta.duration).map_err(|e| format!("{}: {e}", path.display())),
     }
 }
 
@@ -268,10 +350,10 @@ fn trim_ref_args(src: &Path, dst: &Path, start: f64, end: f64, rate: Option<u32>
 
 /// Частота первого звукового потока файла (ffprobe).
 pub fn audio_rate(src: &Path) -> Result<u32, String> {
-    let out = dub_core::proc::host_command(FFPROBE)
+    let pair = media_pair()?;
+    let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFPROBE))
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "csv=p=0"])
-        .arg(src)
-        .output()
+        .arg(src))
         .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     match (out.status.success(), text.trim().parse::<u32>()) {
@@ -370,18 +452,17 @@ pub fn segment_wav(src: &Path, out_dir: &Path, pattern: &str, win_sec: f64, sr: 
     ])
 }
 
-#[cfg(test)]
 pub(crate) mod smoke {
     use super::*;
 
-    fn check_build(
+    pub(super) fn check_build(
         pair: &[PathBuf; 2],
-        version_output: &mut impl FnMut(&Command) -> Result<String, String>,
+        version_output: &mut impl FnMut(&mut Command) -> Result<String, String>,
     ) -> Result<(), String> {
         let mut version = |path: &Path, name: &str| -> Result<String, String> {
             let mut command = dub_core::proc::host_command(path);
             command.arg("-version");
-            let output = version_output(&command).map_err(|e| format!("{}: {e}", path.display()))?;
+            let output = version_output(&mut command).map_err(|e| format!("{}: {e}", path.display()))?;
             output.lines().next()
                 .and_then(|line| line.strip_prefix(&format!("{name} version ")))
                 .and_then(|text| text.split_whitespace().next())
@@ -396,20 +477,33 @@ pub(crate) mod smoke {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn ffmpeg_dir(
         root: &Path,
         paths: &[PathBuf],
-        mut version_output: impl FnMut(&Command) -> Result<String, String>,
+        version_output: impl FnMut(&mut Command) -> Result<String, String>,
     ) -> Result<PathBuf, String> {
-        let own = root.join("tools/ffmpeg");
+        select_directory(Some(root), paths, version_output)
+    }
+
+    pub(crate) fn select_directory(
+        root: Option<&Path>,
+        paths: &[PathBuf],
+        mut version_output: impl FnMut(&mut Command) -> Result<String, String>,
+    ) -> Result<PathBuf, String> {
+        let own = root.map(|root| root.join("tools/ffmpeg"));
         let mut rejected = Vec::new();
-        for dir in std::iter::once(&own).chain(paths) {
+        for dir in own.iter().chain(paths) {
             let pair = [dir.join(FFMPEG), dir.join(FFPROBE)];
             if let Some(missing) = pair.iter().find(|path| !path.is_file()) {
                 rejected.push(format!("missing {}", missing.display()));
                 continue;
             }
-            if dir.ends_with("tools/ffmpeg") {
+            if let Err(error) = pair.iter().try_for_each(|path| executable(path)) {
+                rejected.push(error);
+                continue;
+            }
+            if own.as_ref() == Some(dir) {
                 let install_root = dir.parent().unwrap().parent().unwrap();
                 let component = crate::setup::manifest().into_iter().find(|c| c.id == "ffmpeg").expect("ffmpeg in manifest");
                 let status = crate::setup::component_status(install_root, &component);
@@ -420,13 +514,19 @@ pub(crate) mod smoke {
                 }
             }
             match check_build(&pair, &mut version_output) {
-                Ok(()) => return Ok(dir.clone()),
+                Ok(()) => {
+                    if !rejected.is_empty() {
+                        tracing::debug!("using {} after rejecting {}", dir.display(), rejected.join("; "));
+                    }
+                    return Ok(dir.clone());
+                }
                 Err(error) => rejected.push(error),
             }
         }
         Err(format!("ffmpeg_missing: {}", rejected.join("; ")))
     }
 
+    #[cfg(test)]
     pub(crate) fn installed_pair(root: &Path, valid_pin: bool) -> PathBuf {
         let dir = root.join("tools/ffmpeg");
         std::fs::create_dir_all(&dir).unwrap();
@@ -441,6 +541,11 @@ pub(crate) mod smoke {
                 }
                 let size = marker.expect.max(1);
                 std::fs::File::create(root.join(marker.rel)).unwrap().set_len(size).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(root.join(marker.rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
                 files.push(serde_json::json!({"path": marker.rel, "size": size}));
             }
             assert!(!files.is_empty());
@@ -451,7 +556,8 @@ pub(crate) mod smoke {
         dir
     }
 
-    pub(crate) fn matching_version(cmd: &Command) -> Result<String, String> {
+    #[cfg(test)]
+    pub(crate) fn matching_version(cmd: &mut Command) -> Result<String, String> {
         assert!(cmd.get_args().eq([OsStr::new("-version")]));
         let program = Path::new(cmd.get_program()).file_stem().unwrap().to_str().unwrap();
         Ok(format!("{program} version N-123-test build\n"))

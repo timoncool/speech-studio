@@ -27,6 +27,7 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
             crate::components::load_downloaded(root);
             let sessions = crate::model_storage::sessions(root);
             sessions.drain(true).map_err(std::io::Error::other)?;
+            crate::audio::media::set_service_root(root)?;
             if std::env::var_os("ORT_DYLIB_PATH").is_none() {
                 let snapshot = sessions.pin().map_err(std::io::Error::other)?;
                 match snapshot.acquire("onnxruntime") {
