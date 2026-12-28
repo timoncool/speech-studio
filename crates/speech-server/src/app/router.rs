@@ -358,7 +358,7 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/voices/transfer/suggest",
             post(voice_api::suggest)
-                .layer(axum::extract::DefaultBodyLimit::max(8192))
+                .layer::<axum::extract::DefaultBodyLimit, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(8192))
                 .layer(axum::Extension(voice_api::Suggestions::default())),
         )
         .route("/voices/transfer/sample", get(voice_api::transfer_sample))

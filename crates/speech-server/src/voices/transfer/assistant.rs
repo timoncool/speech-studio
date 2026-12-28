@@ -320,8 +320,8 @@ mod tests {
                 }
                 _ => {
                     let (late, wait) = tokio::sync::oneshot::channel::<String>();
-                    let stream = futures_util::stream::once(async { Ok::<_, std::io::Error>(" ") })
-                        .chain(futures_util::stream::once(async move { Ok(wait.await.unwrap()) }));
+                    let stream = futures_util::stream::once(async { Ok::<_, std::io::Error>(String::from(" ")) })
+                        .chain(futures_util::stream::once(async move { Ok::<_, std::io::Error>(wait.await.unwrap()) }));
                     reply.send(Response::new(Body::from_stream(stream))).unwrap();
                     assert!(tokio::time::timeout(Duration::from_millis(50), &mut pending).await.is_err());
                     if mode == "cancel" {
