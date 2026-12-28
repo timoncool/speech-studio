@@ -103,7 +103,7 @@ pub(super) fn tools() -> &'static [Tool] {
                     "properties":{
                         "job_id":{"type":"string","minLength":1}, "download_id":{"type":"string","minLength":1},
                         "attempt":{"type":"integer","minimum":1}, "seconds":{"type":"integer"},
-                        "until":{"type":"string","enum":["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "separate", "download", "voices_pack"]}
+                        "until":{"type":"string","enum":["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "voice_transfer", "separate", "download", "voices_pack"]}
                     },
                     "oneOf":[
                         {"required":["download_id"],"not":{"anyOf":[{"required":["job_id"]},{"required":["until"]}]}},

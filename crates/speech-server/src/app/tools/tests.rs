@@ -2,6 +2,45 @@ use super::*;
 
 mod director;
 
+#[tokio::test]
+async fn transfer_job_uses_the_same_id_for_direct_status_and_batch_cancel() {
+    use crate::jobs::{JobKind, JobMeta};
+
+    if !crate::mcp::isolated_test("app::tools::tests::transfer_job_uses_the_same_id_for_direct_status_and_batch_cancel") {
+        return;
+    }
+    let wait = tools().iter().find(|tool| tool.name == "studio_wait").unwrap();
+    assert!((wait.schema)()["properties"]["until"]["enum"].as_array().unwrap().contains(&json!("voice_transfer")));
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(root.path());
+    let _api = crate::build_router(state.clone());
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let first = state.jobs.enqueue(JobMeta::new(JobKind::VoiceTransfer, None), Box::new(move |_| {
+        blocked.recv_timeout(Duration::from_secs(10)).map_err(|error| error.to_string())?;
+        Ok(json!({}))
+    })).await.unwrap();
+    let id = state.jobs.enqueue(JobMeta::new(JobKind::VoiceTransfer, Some("voice:transfer")),
+        Box::new(|_| panic!("cancelled preview ran"))).await.unwrap();
+    let args = json!({"job_id":id});
+    let get_job = tools().iter().find(|tool| tool.name == "job_get").unwrap();
+    let Answer::Json(job) = run_for_agent(get_job, &args).await.unwrap() else { panic!("expected job") };
+    assert_eq!(job["kind"], "voice_transfer");
+    assert_eq!(job["id"], id);
+    assert_eq!(job["status"], "queued");
+    let answer = chat_call("studio_batch", &json!({"calls":[
+        {"name":"job_cancel","arguments":args},
+        {"name":"studio_wait","arguments":args}
+    ]})).await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(state.jobs.wait(&first, 5).await.unwrap()["status"], "done");
+    let result: Value = serde_json::from_str(&answer.text).unwrap();
+    let terminal = &result["calls"][1]["result"];
+    assert_eq!(terminal["done"], true, "{result}");
+    assert_eq!(terminal["state"]["id"], id);
+    assert_eq!(terminal["state"]["status"], "cancelled");
+    assert!(terminal["state"]["result"].is_null());
+}
+
 #[test]
 fn say_reading_is_optional_and_pieces_are_verbatim() {
     let start = tools().iter().find(|tool| tool.name == "say_start").unwrap();
