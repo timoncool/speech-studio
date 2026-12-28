@@ -181,7 +181,21 @@ include!("jobs/cloud.rs");
 include!("jobs/synthesis.rs");
 include!("jobs/queue.rs");
 pub(crate) mod qc_shared;
-pub(crate) mod epub_overlay;
+mod export_sources;
+#[path = "jobs"]
+pub(crate) mod epub_overlay {
+    use super::*;
+    #[path = "epub_overlay.rs"]
+    pub(super) mod package;
+    pub(crate) use package::*;
+    pub(crate) use super::export_sources::export_epub as export;
+
+    fn plan_export<'a>(
+        p: &SpeechPaths, pid: &str, project: &'a SpeechProject, opts: &ExportOpts, snapshot: Option<&Path>,
+    ) -> Result<(SelectedExport<'a>, usize), String> {
+        planned_selection(p, pid, project, opts, &ExportRequest::default(), snapshot)
+    }
+}
 include!("jobs/checks.rs");
 include!("jobs/scope.rs");
 include!("jobs/timeline.rs");
