@@ -39,8 +39,43 @@ async function setup() {
   };
   const generate = () => click(i18n.t("voices.transferGenerate"));
   const keep = () => click(i18n.t("voices.designKeep"));
-  return { api, JobCancelledError, request, container, generate, keep, onKept, change: () => rerender(screen("Second")) };
+  return { api, JobCancelledError, request, container, generate, keep, onKept, click, i18n, change: () => rerender(screen("Second")) };
 }
+
+it("keeps the clip and quick preview anonymous and stable until reveal", async () => {
+  const { api, request, container, generate, keep, click, i18n } = await setup();
+  vi.spyOn(api, "watchJob").mockResolvedValue({ id: "secretSample" });
+  await click(i18n.t("clipCompare.add"));
+  const end = container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1];
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(end, "16000");
+    end.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  request.mockResolvedValueOnce(Response.json({
+    reference_id: "secretClip", name: "First", source: "current", lang: "en", span: { start: 0, end: 16000 },
+    draft: "privateDraft", modes: [{ engine: "privateEngine", mode: "ref_text", max_samples: 32000 }],
+    rate: 16000, max_samples: 32000, expires_in_s: 60,
+  }));
+  await click(i18n.t("clipCompare.prepare"));
+  expect(container.textContent).toContain("privateEngine");
+  await click(i18n.t("clipCompare.use"));
+  await generate();
+  expect(request.mock.calls.some(([url]) => url.includes("reference?reference_id=secretClip"))).toBe(true);
+  expect(request.mock.calls.some(([url]) => url.includes("sample?id=secretSample"))).toBe(true);
+  const sources = () => [...container.querySelectorAll("audio")].map(player => player.src);
+  const order = sources();
+  expect(new Set(order).size).toBe(2);
+  expect(container.innerHTML).not.toMatch(/First|secretClip|secretSample|privateDraft|privateEngine|Qwen|WeSpeaker/);
+  expect(container.textContent).not.toContain(i18n.t("voices.designKeep"));
+  await click(i18n.t("clipCompare.reveal"));
+  expect(sources()).toEqual(order);
+  expect(container.textContent).toContain(i18n.t("clipCompare.limits"));
+  expect(request.mock.calls.some(([url]) => url.endsWith("/keep"))).toBe(false);
+  await keep();
+  const saves = request.mock.calls.filter(([url]) => url.endsWith("/keep"));
+  expect(saves).toHaveLength(1);
+  expect(JSON.parse(String(saves[0][1]?.body)).id).toBe("secretSample");
+});
 
 it("ignores a late job after changing source and saves only the current preview on request", async () => {
   const { api, request, container, change, generate, keep, onKept } = await setup();

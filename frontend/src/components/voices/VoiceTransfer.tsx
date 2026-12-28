@@ -9,6 +9,7 @@ import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
 import { useStore } from "../../store";
 import { errorText, voiceLabel } from "../../lib/voices";
+import TransferDialog from "./TransferDialog";
 
 type TransferLanguage = keyof typeof samples;
 const languages = Object.keys(samples) as TransferLanguage[];
@@ -38,6 +39,12 @@ function TransferSession({ source, onClose, onKept }: Props) {
   const [name, setName] = useState(() => suggestedName(label, lang));
   const [preview, setPreview] = useState<string | null>(null);
   const [audio, setAudio] = useState("");
+  const [editingClip, setEditingClip] = useState(false);
+  const [clip, setClip] = useState("");
+  const [sampleFirst, setSampleFirst] = useState(false);
+  const [revealed, setRevealed] = useState(false);
+  const blind = !!preview && !!clip && !revealed;
+  useEffect(() => () => { if (clip) URL.revokeObjectURL(clip); }, [clip]);
   const [linked, setLinked] = useState(false);
   const [variant, setVariant] = useState("");
   const parent = source.card.variant_of || source.name;
@@ -56,6 +63,7 @@ function TransferSession({ source, onClose, onKept }: Props) {
   useEscapeLayer(() => { if (!busy) onClose(); });
 
   const changeLang = (next: TransferLanguage) => {
+    setClip("");
     setLang(next);
     setText(samples[next]);
     setName(suggestedName(label, next));
@@ -89,6 +97,8 @@ function TransferSession({ source, onClose, onKept }: Props) {
       const blob = await api.voiceTransferAudio(result.id, "sample", controller.signal);
       if (controller.signal.aborted) return;
       setAudio(URL.createObjectURL(blob));
+      setSampleFirst(Math.random() < 0.5);
+      setRevealed(false);
       useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null);
       playSfx("success");
       setPreview(result.id);
@@ -124,7 +134,7 @@ function TransferSession({ source, onClose, onKept }: Props) {
   };
 
   const save = async () => {
-    if (!preview || busy || !name.trim() || (linked && !variant.trim())) return;
+    if (!preview || blind || busy || !name.trim() || (linked && !variant.trim())) return;
     setBusy("save");
     setError(null);
     try {
@@ -145,6 +155,7 @@ function TransferSession({ source, onClose, onKept }: Props) {
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
           <button type="button" onClick={onClose} disabled={!!busy} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
         </div>
+        {!blind && <>
         <p className="text-[12px] text-[var(--color-muted)]">{t("voices.transferHint", { name: label })}</p>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.transferLanguage")}</span>
@@ -156,17 +167,44 @@ function TransferSession({ source, onClose, onKept }: Props) {
           <span>{t("voices.designSample")}</span>
           <textarea lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={(e) => { setText(e.target.value); setPreview(null); setStatus(""); setError(null); }} />
         </label>
-        <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={!!busy} className={secondary} onClick={() => {
+          setPreview(null);
+          setError(null);
+          setStatus("");
+          setClip("");
+          setEditingClip(!editingClip && !clip);
+        }}>{t(editingClip || clip ? "clipCompare.remove" : "clipCompare.add")}</button>
+        {editingClip && <TransferDialog key={lang} source={source} lang={lang} field={field} secondary={secondary}
+          onReady={blob => { setClip(URL.createObjectURL(blob)); setEditingClip(false); }} />}
+        {!editingClip && <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => void generate()} disabled={!!busy || !text.trim()} className={preview ? secondary : primary}>
             {busy === "generate" ? <Loader2 size={14} className="animate-spin" /> : <Languages size={14} />}{t(preview ? "voices.designAgain" : "voices.transferGenerate")}
           </button>
           {jobId && <button type="button" onClick={() => void stop()} disabled={stopping} className={secondary}>{t(stopping ? "jobs.cancelling" : "jobs.cancel")}</button>}
           {!preview && <span role="status" className="text-[12px] text-[var(--color-muted)]">{stopping ? t("jobs.cancelling") : status || (busy === "generate" ? t("voices.transferWorking") : "")}</span>}
-        </div>
-        {preview && (
+        </div>}
+        </>}
+        {preview && clip && <div className="space-y-2 text-[12px]">
+          {[sampleFirst, !sampleFirst].map((sample, index) => {
+            const side = t("clipCompare.side", { n: (index + 1).toLocaleString(i18n.language) });
+            return <div key={side}>
+              {side}{revealed && <> · {t(sample ? "clipCompare.generated" : "clipCompare.source")}</>}
+              <audio controls src={sample ? audio : clip} aria-label={side} className="block w-full"
+                onPlay={e => {
+                  for (const player of e.currentTarget.closest('[role="dialog"]')!.querySelectorAll("audio")) {
+                    if (player !== e.currentTarget) player.pause();
+                  }
+                }}
+                onError={() => { setPreview(null); setError({ detail: t("voices.transferPlaybackError") }); }} />
+            </div>;
+          })}
+          {blind ? <button type="button" className={primary} onClick={() => setRevealed(true)}>{t("clipCompare.reveal")}</button>
+            : <p>{t("clipCompare.limits")}</p>}
+        </div>}
+        {preview && !blind && (
           <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
-            <audio key={preview} controls preload="metadata" src={audio} aria-label={t("voices.transferPreview")}
-              onError={() => { setPreview(null); setError({ detail: t("voices.transferPlaybackError") }); }} className="block w-full" />
+            {!clip && <audio key={preview} controls preload="metadata" src={audio} aria-label={t("voices.transferPreview")}
+              onError={() => { setPreview(null); setError({ detail: t("voices.transferPlaybackError") }); }} className="block w-full" />}
             <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
               <span>{t("voices.designName")}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} disabled={!!busy} className={field} />
