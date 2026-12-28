@@ -76,7 +76,7 @@ fn possible_window(samples: &[f32], output_rate: u32, max_len: f64) -> bool {
 
 // FFmpeg seeks to -ss and trims for (-to - -ss). Round the two millisecond
 // quantities independently, including exact half-sample ties at 44.1 kHz.
-fn sample_window(start: f64, end: f64, rate: u32) -> std::ops::Range<usize> {
+pub(super) fn sample_window(start: f64, end: f64, rate: u32) -> std::ops::Range<usize> {
     let start_ms = (start * 1000.0).round() as u64;
     let end_ms = (end * 1000.0).round() as u64;
     let samples = |ms: u64| ((ms * u64::from(rate) + 500) / 1000) as usize;
@@ -84,7 +84,7 @@ fn sample_window(start: f64, end: f64, rate: u32) -> std::ops::Range<usize> {
     first..first + samples(end_ms - start_ms)
 }
 
-fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32, max_len: f64) -> Vec<Candidate> {
+pub(super) fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32, max_len: f64) -> Vec<Candidate> {
     let total = samples.len() as f64 / sr as f64;
     let min_len = (max_len * 0.4).min(5.0);
     if whole_words_in(words, total, 0.0, total).is_none() {
@@ -96,6 +96,7 @@ fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32, max_len: 
         if candidate.issues.contains(&"clipped") || !candidate.score.is_finite() {
             continue;
         }
+        let Some(intended) = whole_words_in(words, total, candidate.start, candidate.end) else { continue };
         let start = (candidate.start * 1000.0).round() / 1000.0;
         let end = (candidate.end * 1000.0).round() / 1000.0;
         let rate = output_rate as f64;
@@ -105,7 +106,8 @@ fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32, max_len: 
             continue;
         }
         let Some(inside) = whole_words_in(words, total, span.start as f64 / rate, span.end as f64 / rate) else { continue };
-        if join_reference_words(inside.iter().map(|w| w.word.as_str())) != candidate.text {
+        // Equal text does not identify an occurrence when a syllable repeats.
+        if inside != intended || join_reference_words(inside.iter().map(|w| w.word.as_str())) != candidate.text {
             continue;
         }
         if !usable_audio(&samples[sample_window(start, end, sr)]) {
@@ -699,7 +701,7 @@ fn save_candidate(
     }
 }
 
-fn render_candidate(
+pub(super) fn render_candidate(
     audio: &Path, dst: &Path, words: &[Word], candidate: &Candidate, total: f64, output_rate: u32, max_len: f64,
     cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
 ) -> Result<(Vec<Word>, f64), String> {

@@ -1,61 +1,178 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
-use super::{library, ref_pick};
+use super::{library, ref_pick, ref_selection, snapshot};
+use crate::audio::{media, wavio};
 use crate::speech::SpeechPaths;
 
-/// Реф голоса под лимит движка: короткий — как есть (WAV); длинный — лучший кусок по словам распознавания с его
-/// текстом (у голоса с `rotate` — кусок по очереди для дубля `take`), а без таймингов — первые `limit` секунд без
-/// текста (клон по одному звуку). Готовые куски кэшируются по размеру и времени файла.
-pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32) -> Result<(PathBuf, Option<String>), String> {
-    let lib = library::get(voices, name)?;
-    let audio = library::audio_path(voices, name).ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    let meta = std::fs::metadata(&audio).map_err(|e| format!("{}: {e}", audio.display()))?;
-    let stamp = meta
-        .modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    let cache = voices.join(".work").join("refs");
-    std::fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
-    let words = library::read_words(voices, name);
-    let turn = if lib.card.rotate { take.saturating_sub(1) as usize } else { 0 };
-    // the text and the word timings are in the key: a piece cut before they were edited or recognised again is stale
-    let timed = words.as_ref().map(|w| serde_json::to_string(w).unwrap_or_default()).unwrap_or_default();
-    let tag = blake3::hash(format!("{name}|{}|{stamp}|{limit:.1}|{turn}|{}|{timed}", meta.len(), lib.transcript.as_deref().unwrap_or("")).as_bytes()).to_hex()[..16].to_string();
-    let wav = cache.join(format!("{tag}.wav"));
-    let txt = cache.join(format!("{tag}.txt"));
-    if wav.is_file() {
-        return Ok((wav, std::fs::read_to_string(&txt).ok().filter(|t| !t.trim().is_empty())));
+type Piece = (PathBuf, Option<String>);
+
+fn request_key(voice: &snapshot::VoiceSnapshot, limit: f64, turn: usize) -> Result<String, String> {
+    // Bundle revisions cover the names and byte digests of all sidecars and the recording.
+    let bytes = serde_json::to_vec(&(
+        "reference-v2", voice.source, &voice.name, &voice.revision, &voice.audio_revision,
+        voice.parent.as_ref().map(|p| (&p.name, &p.revision)), limit.to_bits(), turn,
+    )).map_err(|e| e.to_string())?;
+    Ok(blake3::hash(&bytes).to_hex().to_string())
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Receipt {
+    first: usize,
+    frames: usize,
+    rate: u32,
+    tag: String,
+}
+
+impl Receipt {
+    fn digest(&self, key: &str, wav: &Path, text: Option<&str>) -> Result<String, String> {
+        let bytes = serde_json::to_vec(&(
+            key, self.first, self.frames, self.rate, library::audio_revision(wav)?, text,
+        )).map_err(|e| e.to_string())?;
+        Ok(blake3::hash(&bytes).to_hex().to_string())
     }
-    let duration = crate::audio::media::duration(&audio)?;
-    let (start, end, text) = if duration <= limit + 0.5 {
-        (0.0, duration, lib.transcript.clone())
-    } else if let Some(words) = words {
-        SpeechPaths::check_dispatch()?;
+}
+
+fn cached(dir: &Path, key: &str) -> Result<Option<Piece>, String> {
+    let Some(bytes) = snapshot::sidecar_bytes(&dir.join("ready.json"))? else { return Ok(None) };
+    let Ok(receipt) = serde_json::from_slice::<Receipt>(&bytes) else { return Ok(None) };
+    if receipt.tag.len() != 64 || !receipt.tag.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Ok(None);
+    }
+    let wav = dir.join(format!("{}.wav", receipt.tag));
+    let Some(bytes) = snapshot::sidecar_bytes(&wav.with_extension("txt"))? else { return Ok(None) };
+    let Ok(text) = String::from_utf8(bytes) else { return Ok(None) };
+    let text = Some(text).filter(|s| !s.is_empty());
+    if !wav.try_exists().map_err(|e| e.to_string())? || receipt.digest(key, &wav, text.as_deref())? != receipt.tag {
+        return Ok(None);
+    }
+    Ok(Some((wav, text)))
+}
+
+fn publish(
+    dir: &Path, key: &str, start: f64, text: Option<String>,
+    encode: impl FnOnce(&Path) -> Result<(), String>,
+    verify: impl FnOnce() -> Result<(), String>,
+    write_text: impl FnOnce(&Path, &str) -> std::io::Result<()>,
+) -> Result<Piece, String> {
+    let io = |e: std::io::Error| e.to_string();
+    let stage = tempfile::tempdir_in(dir.parent().ok_or(library::CHANGED)?).map_err(io)?;
+    let wav = stage.path().join("piece.wav");
+    SpeechPaths::cache_reference(&wav, encode, || Ok(()))?;
+    let reader = hound::WavReader::open(&wav).map_err(|e| e.to_string())?;
+    let rate = reader.spec().sample_rate;
+    let frames = reader.duration() as usize;
+    drop(reader);
+    if rate == 0 || frames == 0 {
+        return Err(t!("voice-ref-invalid"));
+    }
+    let first = ref_selection::sample_window(start, start, rate).start;
+    let mut receipt = Receipt { first, frames, rate, tag: String::new() };
+    receipt.tag = receipt.digest(key, &wav, text.as_deref())?;
+    let file = format!("{}.wav", receipt.tag);
+    let staged = stage.path().join(&file);
+    fs::rename(wav, &staged).map_err(io)?;
+    write_text(&staged.with_extension("txt"), text.as_deref().unwrap_or("")).map_err(io)?;
+    fs::write(stage.path().join("ready.json"), serde_json::to_vec(&receipt).map_err(|e| e.to_string())?).map_err(io)?;
+
+    // Only a complete directory is visible. A prior corrupt generation stays
+    // in place until the replacement and its source have both been checked.
+    let _publication = SpeechPaths::queued_guard()?;
+    verify()?;
+    if dir.try_exists().map_err(io)? {
+        let retired = tempfile::tempdir_in(dir.parent().ok_or(library::CHANGED)?).map_err(io)?;
+        fs::rename(dir, retired.path().join("invalid")).map_err(io)?;
+    }
+    fs::rename(stage.path(), dir).map_err(io)?;
+    Ok((dir.join(file), text))
+}
+
+pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32) -> Result<Piece, String> {
+    if !limit.is_finite() || limit <= 0.0 {
+        return Err(t!("voice-ref-invalid"));
+    }
+    library::get(voices, name)?;
+    let voice = snapshot::capture_in(voices, name, "current")?;
+    let turn = if voice.card.rotate { take.saturating_sub(1) as usize } else { 0 };
+    let key = request_key(&voice, limit, turn)?;
+    let work = voices.join(library::WORK);
+    let cache = work.join("refs");
+    fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
+    let dir = cache.join(&key);
+    let locks = work.join("ref-locks");
+    fs::create_dir_all(&locks).map_err(|e| format!("{}: {e}", locks.display()))?;
+    let lock = fs::File::options().read(true).write(true).create(true).truncate(false)
+        .open(locks.join(&key)).map_err(|e| e.to_string())?;
+    lock.lock().map_err(|e| e.to_string())?;
+    let verify = || {
+        if !snapshot::same_snapshot_in(voices, &voice)? {
+            return Err(library::CHANGED.to_string());
+        }
+        Ok(())
+    };
+    if let Some(piece) = cached(&dir, &key)? {
+        verify()?;
+        return Ok(piece);
+    }
+    SpeechPaths::check_dispatch()?;
+    let frozen = voice.freeze_audio()?;
+    let audio = &frozen.path;
+    let duration = media::duration(audio)?;
+    let cjk = voice.words.as_deref().is_some_and(ref_pick::cjk_timed_reference);
+    let mut strict = None;
+    let (start, end, text) = if duration <= limit || (!cjk && duration <= limit + 0.5) {
+        // The seek API accepts milliseconds; let EOF, not rounding down, end a complete word.
+        let end = if cjk { (duration * 1000.0).ceil() / 1000.0 } else { duration };
+        (0.0, end, voice.transcript.clone())
+    } else if let Some(words) = &voice.words {
         let tmp = tempfile::Builder::new().suffix(".wav").tempfile_in(&cache)
             .map_err(|e| e.to_string())?.into_temp_path();
-        crate::audio::media::to_16k_mono(&audio, &tmp)?;
-        let (samples, sr) = crate::audio::wavio::read_mono_f32(&tmp)?;
-        let pieces = ref_pick::candidates(
-            &words,
-            &samples,
-            sr,
-            (limit * 0.4).min(5.0),
-            limit,
-            if lib.card.rotate { 4 } else { 1 },
-        );
-        match pieces.get(turn % pieces.len().max(1)) {
-            Some(c) => (c.start, c.end, Some(c.text.clone())),
-            None => (0.0, limit, None),
+        let rate = ref_selection::convert(audio, &tmp)?;
+        let (samples, sr) = wavio::read_mono_f32(&tmp)?;
+        if cjk {
+            if sr != 16_000 || rate == 0 || samples.iter().any(|x| !x.is_finite()) {
+                return Err(t!("voice-ref-invalid"));
+            }
+            let mut pieces = ref_selection::windows(words, &samples, sr, rate, limit);
+            pieces.truncate(4);
+            if pieces.is_empty() {
+                return Err(t!("voice-ref-invalid"));
+            }
+            let candidate = pieces.swap_remove(turn % pieces.len());
+            let cut = (candidate.start, candidate.end, Some(candidate.text.clone()));
+            strict = Some((words, candidate, samples.len() as f64 / sr as f64, rate));
+            cut
+        } else {
+            let pieces = ref_pick::candidates(words, &samples, sr, (limit * 0.4).min(5.0), limit,
+                if voice.card.rotate { 4 } else { 1 });
+            match pieces.get(turn % pieces.len().max(1)) {
+                Some(c) => (c.start, c.end, Some(c.text.clone())),
+                None => (0.0, limit, None),
+            }
         }
     } else {
         (0.0, limit, None)
     };
-    SpeechPaths::cache_reference(&wav, |staged| crate::audio::media::trim_ref(&audio, staged, start, end), || {
-        std::fs::write(&txt, text.as_deref().unwrap_or("")).map_err(|e| format!("{}: {e}", txt.display()))
-    })?;
-    Ok((wav, text.filter(|t| !t.trim().is_empty())))
+    publish(&dir, &key, start, text.filter(|s| !s.trim().is_empty()), |dst| {
+        if let Some((words, candidate, total, rate)) = strict {
+            ref_selection::render_candidate(audio, dst, words, &candidate, total, rate, limit, media::trim_ref)?;
+            Ok(())
+        } else {
+            media::trim_ref(audio, dst, start, end)?;
+            if cjk {
+                let reader = hound::WavReader::open(dst).map_err(|e| e.to_string())?;
+                let total = reader.duration() as f64 / reader.spec().sample_rate as f64;
+                let words = voice.words.as_deref().ok_or(library::CHANGED)?;
+                if total > limit || ref_pick::whole_words_in(words, total, 0.0, total).is_none() {
+                    return Err(t!("voice-ref-invalid"));
+                }
+            }
+            Ok(())
+        }
+    }, || {
+        frozen.verify()?;
+        verify()
+    }, |path, text| fs::write(path, text))
 }
 
 #[cfg(test)]
