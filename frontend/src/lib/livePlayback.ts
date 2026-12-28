@@ -296,7 +296,7 @@ export class LivePlayer {
             this.playbackError(error);
             return null;
           });
-        take.timer = window.setInterval(() => { this.sample(take); this.report(take, "progress"); this.drain(take); }, 250);
+        take.timer = window.setInterval(() => { this.sample(leasedTake); this.report(leasedTake, "progress"); this.drain(leasedTake); }, 250);
       }
     }
     if (take.ended) return;
@@ -394,7 +394,7 @@ export class LivePlayer {
 
   private sample(take: Take): void {
     if (!this.active.has(take) || !this.ctx) return;
-    const timestamp = typeof this.ctx.getOutputTimestamp === "function" ? this.ctx.getOutputTimestamp().contextTime : NaN;
+    const timestamp: number = typeof this.ctx.getOutputTimestamp === "function" ? Number(this.ctx.getOutputTimestamp().contextTime) : NaN;
     const valid = this.ctx.state === "running" && this.volume > 0 && this.duck > 0 &&
       (take.player == null || take.player === this.me) && Number.isFinite(timestamp);
     const now = Number.isFinite(timestamp) ? timestamp : this.ctx.currentTime;
@@ -407,7 +407,7 @@ export class LivePlayer {
   }
 
   private drain(take: Take): void {
-    const timestamp = this.ctx && typeof this.ctx.getOutputTimestamp === "function" ? this.ctx.getOutputTimestamp().contextTime : NaN;
+    const timestamp: number = this.ctx && typeof this.ctx.getOutputTimestamp === "function" ? Number(this.ctx.getOutputTimestamp().contextTime) : NaN;
     this.playing = this.playing.filter((piece) => piece.take !== take || !piece.rendered || (Number.isFinite(timestamp) && timestamp < piece.until));
     this.finish(take);
   }

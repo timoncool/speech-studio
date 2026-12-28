@@ -14,12 +14,12 @@ vi.hoisted(() => {
 
 describe("setup queue", () => {
   it("keeps the latest attempt in server order without inventing a legacy queue", () => {
-    const legacy = { active: null } as SetupStatus;
+    const legacy = { active: null } as unknown as SetupStatus;
     expect(queueSupported(legacy)).toBe(false);
     expect(queueItems(legacy)).toEqual([]);
     const status = { queue: { revision: 3, items: [
       { id: "a", attempt: 1 }, { id: "b", attempt: 1 }, { id: "a", attempt: 2 },
-    ] } } as unknown as SetupStatus;
+    ] } } as unknown as unknown as SetupStatus;
     expect(queueItems(status).map(job => `${job.id}:${job.attempt}`)).toEqual(["b:1", "a:2"]);
   });
 });
@@ -29,7 +29,7 @@ const job = (id: string, status: QueueJob["status"], attempt = 1, ids = [id]): Q
   downloaded: 1, total: 10, speedBps: 0, waitingS: 0, parts: [], startedAt: 1, updatedAt: 2,
 });
 const snapshot = (revision: number, items: QueueJob[], active: QueueJob | null): SetupStatus =>
-  ({ active, queue: { revision, items } }) as SetupStatus;
+  ({ active, queue: { revision, items } }) as unknown as SetupStatus;
 const response = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
 let root: Root;
 let container: HTMLDivElement;
@@ -57,7 +57,7 @@ beforeEach(async () => {
   document.body.appendChild(container);
   root = createRoot(container);
   const initial = current;
-  current = { active: null } as SetupStatus;
+  current = { active: null } as unknown as SetupStatus;
   function Reset() { useSetupStatus(); return null; }
   await act(async () => root.render(createElement(Reset)));
   await act(async () => root.unmount());
@@ -329,9 +329,9 @@ describe("setup polling", () => {
     await mount();
     expect(settled).not.toHaveBeenCalled();
     const active = job("legacy", "downloading");
-    current = { active } as SetupStatus;
+    current = { active } as unknown as SetupStatus;
     await read();
-    current = { active: { ...active, status: "completed" } } as SetupStatus;
+    current = { active: { ...active, status: "completed" } } as unknown as SetupStatus;
     await read();
     expect(settled.mock.calls.map(([value]) => value.id)).toEqual(["legacy"]);
   });
@@ -363,7 +363,7 @@ describe("retry after download", () => {
   });
 
   it("does not retry a legacy request when active completed unrelated ids", async () => {
-    current = { active: job("other", "completed", 1, ["other-model"]) } as SetupStatus;
+    current = { active: job("other", "completed", 1, ["other-model"]) } as unknown as SetupStatus;
     const error = vi.fn(), retry = vi.fn();
     let after!: ReturnType<typeof useAfterDownload>;
     function Component() { after = useAfterDownload(error); return null; }
