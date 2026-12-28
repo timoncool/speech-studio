@@ -42,7 +42,7 @@ $runner = {
         [IO.File]::ReadAllText($Start.FileName) -cne "candidate-$scenario") {
         throw 'Unexpected standalone check invocation'
     }
-    $response = @{ version = '1.2.3'; id = $expectedId; count = 8 }
+    $response = @{ version = '1.2.3'; id = $expectedId; count = $files.Count }
     switch ($scenario) {
         'wrong-version' { $response.version = '1.2.2' }
         'wrong-count' { $response.count = 7 }
@@ -71,16 +71,7 @@ function Invoke-Case([string]$Scenario, [string]$Failure, [string]$Steps = 'buil
     $script:cases++
 }
 
-$folder = [IO.Directory]::CreateDirectory($root)
-try {
-    $files = [ordered]@{
-        'frontend/dist/assets/main-aB012_34.js' = 'run()'
-        'frontend/dist/index.html' = '<div id="root"></div><script src="./assets/main-aB012_34.js"></script>'
-    }
-    foreach ($name in 'MSVCP140.dll','MSVCP140_1.dll','MSVCP140_ATOMIC_WAIT.dll','VCOMP140.DLL','VCRUNTIME140.dll','VCRUNTIME140_1.dll') {
-        $files.Add("models/higgs-engine/$name", 'abc')
-        $pins.Add($name, @{ Size = 3; Sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' })
-    }
+function Write-Fixture {
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         $fixture = "1.2.3`n"
@@ -92,9 +83,22 @@ try {
             $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
             $fixture += "$path`t$($bytes.Length)`t$digest`n"
         }
-        $expectedId = [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes("$fixture`n"))).Replace('-', '').ToLowerInvariant()
+        return [BitConverter]::ToString($sha.ComputeHash($utf8.GetBytes("$fixture`n"))).Replace('-', '').ToLowerInvariant()
     }
     finally { $sha.Dispose() }
+}
+
+$folder = [IO.Directory]::CreateDirectory($root)
+try {
+    $files = [ordered]@{
+        'frontend/dist/assets/main-aB012_34.js' = 'run()'
+        'frontend/dist/index.html' = '<div id="root"></div><script src="./assets/main-aB012_34.js"></script>'
+    }
+    foreach ($name in 'MSVCP140.dll','MSVCP140_1.dll','MSVCP140_ATOMIC_WAIT.dll','VCOMP140.DLL','VCRUNTIME140.dll','VCRUNTIME140_1.dll') {
+        $files.Add("models/higgs-engine/$name", 'abc')
+        $pins.Add($name, @{ Size = 3; Sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad' })
+    }
+    $expectedId = Write-Fixture
 
     & $builder -Standalone -StandaloneStaging $inputRoot -DryRun
     & $checker @parameters -DryRun -Execute $runner
@@ -126,6 +130,43 @@ try {
     [IO.File]::Delete($dll)
     Invoke-Case 'missing-runtime' 'Missing runtime file' ''
     [IO.File]::WriteAllText($dll, 'abc')
+    $editorKey = 'frontend/dist/assets/acting-editor.js'
+    $panelKey = 'frontend/dist/assets/panel-abcdefgh.js'
+    $files.Insert(0, $editorKey, 'import "./shared-12345678.js";import("./panel-abcdefgh.js")')
+    $files['frontend/dist/assets/main-aB012_34.js'] = 'import "./shared-12345678.js"'
+    $files.Insert(2, $panelKey, 'export default 1')
+    $files.Insert(3, 'frontend/dist/assets/shared-12345678.js', 'export default 2')
+    $expectedId = Write-Fixture
+    Invoke-Case 'editor'
+    $files['frontend/dist/index.html'] += '<link rel="modulepreload" href="./assets/acting-editor.js">'
+    $expectedId = Write-Fixture
+    Invoke-Case 'editor-preload'
+    $editor = Join-Path $inputRoot $editorKey
+    $panel = Join-Path $inputRoot $panelKey
+    [IO.File]::WriteAllText($panel, 'export default 3')
+    Invoke-Case 'changed-panel' 'Standalone identity mismatch'
+    [IO.File]::Delete($panel)
+    Invoke-Case 'missing-panel' 'Missing UI resource' ''
+    [IO.File]::WriteAllText($panel, $files[$panelKey])
+    [IO.File]::WriteAllText($editor, 'import "../panel-abcdefgh.js"')
+    Invoke-Case 'traversal' 'Missing UI resource' ''
+    [IO.File]::WriteAllText($editor, '')
+    Invoke-Case 'empty-editor' 'Empty or duplicate' ''
+    $files['frontend/dist/index.html'] = '<div id="root"></div><script src="./assets/main-aB012_34.js"></script>'
+    $expectedId = Write-Fixture
+    [IO.File]::Delete($editor)
+    Invoke-Case 'orphan-panel' 'Unreferenced UI file' ''
+    foreach ($name in 'Acting-editor.js','other.js') {
+        $extra = Join-Path $inputRoot "frontend/dist/assets/$name"
+        [IO.File]::WriteAllText($extra, $files[$editorKey])
+        Invoke-Case $name 'Unexpected UI file' ''
+        [IO.File]::Delete($extra)
+    }
+    [IO.File]::WriteAllText($editor, $files[$editorKey])
+    [IO.File]::Delete($js)
+    Invoke-Case 'missing-main' 'Missing UI resource' ''
+    [IO.File]::WriteAllText((Join-Path $inputRoot 'frontend/dist/index.html'), '<div id="root"></div><script src="./assets/acting-editor.js"></script>')
+    Invoke-Case 'editor-as-main' 'Missing UI resource' ''
     [IO.File]::Delete((Join-Path $inputRoot 'frontend/dist/index.html'))
     Invoke-Case 'missing-ui' 'Missing index.html' ''
     [IO.File]::WriteAllText((Join-Path $inputRoot 'models/higgs-engine/model.bin'), 'excluded')

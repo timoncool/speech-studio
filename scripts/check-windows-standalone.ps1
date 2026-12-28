@@ -20,6 +20,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $tauri = Join-Path (Split-Path -Parent $PSScriptRoot) 'desktop\src-tauri'
+$editorPath = 'frontend/dist/assets/acting-editor.js'
+$assetPattern = '\Afrontend/dist/assets/[^./][^/]*-[A-Za-z0-9_-]{8}\.(js|css|svg|png|jpg|webp|woff2|woff|wasm)\z'
 
 function Assert-LocalPath([string]$Path) {
     if ($Path -notmatch '^[a-z]:\\' -or $Path.Substring(2) -match '[:*?"<>|/]|(?:^|\\)\.{1,2}(?:\\|$)|[. ](?:\\|$)' -or
@@ -49,8 +51,8 @@ function Read-Stage([IO.DirectoryInfo]$Directory, [string]$Prefix) {
         if ($relative.StartsWith('models/higgs-engine/')) {
             if ($entry.Name -cnotin $Expected.Keys) { throw "Unexpected runtime: $relative" }
         }
-        elseif ($relative -cnotin 'frontend/dist/index.html','frontend/dist/favicon.svg' -and
-                $relative -cnotmatch '\Afrontend/dist/assets/[^./][^/]*-[A-Za-z0-9_-]{8}\.(js|css|svg|png|jpg|webp|woff2|woff|wasm)\z') {
+        elseif (!$editorPath.Equals($relative) -and $relative -cnotin 'frontend/dist/index.html','frontend/dist/favicon.svg' -and
+                $relative -cnotmatch $assetPattern) {
             throw "Unexpected UI file: $relative"
         }
         if (!$entry.Length -or !$names.Add($relative)) { throw "Empty or duplicate file: $relative" }
@@ -59,8 +61,62 @@ function Read-Stage([IO.DirectoryInfo]$Directory, [string]$Prefix) {
             $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
             $key = [BitConverter]::ToString([Text.Encoding]::UTF8.GetBytes($relative))
             $rows.Add($key, "$relative`t$($stream.Length)`t$hash`n")
+            if ($relative.StartsWith('frontend/dist/')) {
+                $text = if ($relative -cmatch '\.(html|js|css)$') {
+                    $stream.Position = 0
+                    $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false, $true), $false)
+                    try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+                }
+                $ui.Add($relative, $text)
+            }
         }
         finally { $stream.Dispose() }
+    }
+}
+
+function Assert-UiTree {
+    $index = 'frontend/dist/index.html'
+    if (!$ui.ContainsKey($index)) { throw 'Missing index.html' }
+    $html = $ui[$index]
+    $pending = [Collections.Generic.Stack[string]]::new()
+    $visited = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    [void]$visited.Add($index)
+    if ($ui.ContainsKey($editorPath)) { $pending.Push($editorPath) }
+    $entry = $false
+    foreach ($attribute in [regex]::Matches($html, '(src|href)="([^"]*)"')) {
+        $url = $attribute.Groups[2].Value
+        if ($attribute.Groups[1].Value -ceq 'href' -and $url.StartsWith('https://')) { continue }
+        $path = 'frontend/dist/' + ($url -creplace '^\.?/', '')
+        if (($editorPath.Equals($path) -and $attribute.Groups[1].Value -ceq 'src') -or !$ui.ContainsKey($path)) {
+            throw "Missing UI resource: $url"
+        }
+        if ($attribute.Groups[1].Value -ceq 'src' -and $path.EndsWith('.js') -and
+            $html.Substring(0, $attribute.Index) -cmatch '<script [^<>]*\z') { $entry = $true }
+        $pending.Push($path)
+    }
+    if (!$html.Contains('id="root"') -or !$entry) { throw 'Invalid Speech Studio index.html' }
+
+    $literal = '(?:(?<import>import(?:\s*\()?|from)\s*)?(?<quote>["''`])(?=(?<url>[^"''`()\r\n]+)\k<quote>)|url\((?<url>[^"''`()\r\n]+)\)'
+    while ($pending.Count) {
+        $path = $pending.Pop()
+        if (!$visited.Add($path) -or $path -cnotmatch '\.(js|css)$') { continue }
+        foreach ($reference in [regex]::Matches($ui[$path], $literal)) {
+            $url = $reference.Groups['url'].Value
+            if (!$url.Contains('.') -or $url.Contains('${')) { continue }
+            $isImport = $reference.Groups['import'].Success
+            $target = if ($url.StartsWith('/')) {
+                "frontend/dist$url"
+            } elseif (!$isImport -and ($url.StartsWith('assets/') -or $url -ceq 'favicon.svg')) {
+                "frontend/dist/$url"
+            } else { 'frontend/dist/assets/' + ($url -creplace '^\./', '') }
+            if (!$isImport -and $target -cnotmatch $assetPattern -and
+                $target -cnotin $editorPath,'frontend/dist/favicon.svg' -and $url -cnotmatch '^\.\.?/.*\.(js|css)$') { continue }
+            if (!$ui.ContainsKey($target)) { throw "Missing UI resource: $url in $path" }
+            $pending.Push($target)
+        }
+    }
+    foreach ($path in $ui.Keys) {
+        if (!$visited.Contains($path)) { throw "Unreferenced UI file: $path" }
     }
 }
 
@@ -94,11 +150,12 @@ if ($DryRun) {
 
 # Bytewise UTF-8 order and LF, exactly as in payload::pack.
 $names = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$ui = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
 $rows = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
 $sha = [Security.Cryptography.SHA256]::Create()
 try {
     Read-Stage $stage ''
-    if (!$names.Contains('frontend/dist/index.html')) { throw 'Missing index.html' }
+    Assert-UiTree
     $runtime = Join-Path $StagingRoot 'models\higgs-engine'
     & (Join-Path $PSScriptRoot 'Invoke-SpeechSetupGate.ps1') -Directory $runtime -Expected $Expected
     $inventory = "$Version`n" + ($rows.Values -join '') + "`n"
