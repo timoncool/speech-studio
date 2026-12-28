@@ -79,10 +79,22 @@ pub(crate) fn media_directory(root: Option<&Path>, snapshot: Option<&JobSnapshot
             Err(e) => return Err(e.to_string()),
         }
     }
-    let paths: Vec<_> = std::env::var_os("PATH").iter().flat_map(std::env::split_paths)
+    let homebrew = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        .then_some(Path::new("/opt/homebrew/bin"));
+    let paths = media_paths(std::env::var_os("PATH").as_deref(), homebrew);
+    smoke::select_directory(root, &paths, version)
+}
+
+fn media_paths(path: Option<&OsStr>, homebrew: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = path.into_iter().flat_map(std::env::split_paths)
         .filter(|dir| dir.is_absolute() && (dir.join(FFMPEG).is_file() || dir.join(FFPROBE).is_file()))
         .collect();
-    smoke::select_directory(root, &paths, version)
+    if let Some(bin) = homebrew {
+        if !paths.iter().any(|dir| dir == bin) {
+            paths.push(bin.to_owned());
+        }
+    }
+    paths
 }
 
 #[cfg(windows)]
@@ -561,6 +573,44 @@ pub(crate) mod smoke {
         assert!(cmd.get_args().eq([OsStr::new("-version")]));
         let program = Path::new(cmd.get_program()).file_stem().unwrap().to_str().unwrap();
         Ok(format!("{program} version N-123-test build\n"))
+    }
+
+    #[test]
+    fn finder_uses_homebrew_only_after_configured_pairs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Studio Data");
+        let brew = temp.path().join("opt/homebrew/bin");
+        let explicit = temp.path().join("My Media Tools");
+        let select = |path: Option<&OsStr>| {
+            let paths = media_paths(path, Some(&brew));
+            ffmpeg_dir(&root, &paths, matching_version)
+        };
+        assert!(select(None).unwrap_err().contains("ffmpeg_missing"));
+        std::fs::create_dir_all(&brew).unwrap();
+        let tool = |path: PathBuf| {
+            std::fs::write(&path, b"fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        tool(brew.join(FFMPEG));
+        assert!(select(None).unwrap_err().contains(FFPROBE));
+        tool(brew.join(FFPROBE));
+        assert_eq!(select(None).unwrap(), brew);
+        std::fs::create_dir_all(&explicit).unwrap();
+        let path = std::env::join_paths([&explicit]).unwrap();
+        tool(explicit.join(FFMPEG));
+        assert_eq!(select(Some(&path)).unwrap(), brew);
+        tool(explicit.join(FFPROBE));
+        assert_eq!(select(Some(&path)).unwrap(), explicit);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(brew.join(FFPROBE), std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(select(None).unwrap_err().contains("not executable"));
+        }
     }
 
     #[test]

@@ -10,7 +10,7 @@ use serde_json::Value;
 
 pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
     let o = &st.opts;
-    let ffmpeg = which_ffmpeg();
+    let ffmpeg = which_ffmpeg(&st).await;
     // Текущий выбор вариантов (active.json) — фронт рисует по нему селекторы движка/модели/кванта ASR.
     // Без секретов: вместо ключа OpenRouter и пароля прокси — флаги or_key_set / proxy_password_set.
     let mut sel = crate::speech::floor_settings::with_defaults(crate::app::cloud_tts::with_defaults(models::public_selection(&st.models_root)));
@@ -67,8 +67,22 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
     }))
 }
 
-pub(super) fn which_ffmpeg() -> bool {
-    setup::ffmpeg_on_path()
+pub(super) async fn which_ffmpeg(st: &AppState) -> bool {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return setup::ffmpeg_on_path();
+    }
+    let root = st.repo_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let snapshot = crate::audio::media::tool_snapshot(&root)?;
+        crate::audio::media::media_directory(Some(&root), Some(&snapshot))
+    }).await.map_err(|error| error.to_string()).and_then(|result| result);
+    match result {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("ffmpeg unavailable: {error}");
+            false
+        }
+    }
 }
 
 /// PUT /settings/hf-mirror {"source":"official"|"mirror"}: where huggingface.co downloads go (official host or

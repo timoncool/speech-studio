@@ -14,6 +14,33 @@ fn sized(path: &Path, bytes: u64) {
     std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
 }
 
+#[tokio::test]
+async fn preset_inventory_keeps_custom_selection_and_reports_media_capability() {
+    use crate::app::{capabilities_api, endpoints};
+    use axum::extract::State;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut state = crate::AppState::new(root.path());
+    state.models_root = selection(root.path(), json!({
+        "tts_provider": "google", "llm_provider": "server", "tts_backend": "auto"
+    }));
+    let file = state.models_root.join("active.json");
+    let before = std::fs::read(&file).unwrap();
+    let ffmpeg = capabilities_api::which_ffmpeg(&state).await;
+    let response = endpoints::presets_list(State(state)).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["current"], "custom");
+    assert_eq!(body["presets"].as_array().unwrap().len(), crate::engines::presets::PRESETS.len());
+    assert!(body["hardware"]["recommended"].is_string());
+    assert!(body["hardware"]["platform"].is_string());
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert_eq!(body["hardware"]["platform"], "macos-arm64");
+    assert_eq!(body["hardware"]["ffmpeg_available"], ffmpeg);
+    assert_eq!(std::fs::read(file).unwrap(), before);
+}
+
 fn install_files(root: &Path, id: &str) {
     let component = manifest().into_iter().find(|c| c.id == id).unwrap();
     assert!(component.files.iter().all(|f| f.extract == setup::Extract::None));

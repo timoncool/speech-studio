@@ -210,7 +210,14 @@ pub async fn presets_list(State(st): State<AppState>) -> Response {
         .iter()
         .map(|p| json!({ "id": p.id, "title": (p.title)(), "subtitle": (p.subtitle)() }))
         .collect();
-    Json(json!({ "presets": list, "hardware": rec, "current": current })).into_response()
+    let mut hardware = json!(rec);
+    let arch = match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        arch => arch,
+    };
+    hardware["platform"] = format!("{}-{arch}", std::env::consts::OS).into();
+    hardware["ffmpeg_available"] = super::capabilities_api::which_ffmpeg(&st).await.into();
+    Json(json!({ "presets": list, "hardware": hardware, "current": current })).into_response()
 }
 
 pub async fn preset_apply(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
