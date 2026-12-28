@@ -687,6 +687,26 @@ pub(super) fn versioned(dir: &Path, name: &str) -> Result<Value, String> {
     Ok(voice)
 }
 
+pub(super) fn pin_download(dir: &Path, name: &str, include_card: bool) -> Result<impl FnOnce() -> Result<(), String>, String> {
+    let mut pins = Vec::new();
+    let receipt = dir.join(WORK).join(format!("{name}.snapshot"));
+    for path in AUDIO_EXTS.into_iter().chain(["txt", "words.json"]).chain(include_card.then_some("json"))
+        .map(|ext| dir.join(format!("{name}.{ext}"))).chain([receipt]) {
+        let proof = regular(&path)?.then(|| InstallFile::open(&path)).transpose()?;
+        pins.push((path, proof));
+    }
+    Ok(move || {
+        for (path, proof) in pins {
+            if let Some(owner) = proof {
+                owner.verify(&path)?;
+            } else if regular(&path)? {
+                return Err(CHANGED.into());
+            }
+        }
+        Ok(())
+    })
+}
+
 // Word timings are derived locally, not part of the downloaded set. A missing transcript
 // and an empty transcript must produce different receipts.
 fn download_receipt(dir: &Path, name: &str, files: &[String]) -> Result<Vec<u8>, String> {
@@ -705,33 +725,176 @@ fn download_receipt(dir: &Path, name: &str, files: &[String]) -> Result<Vec<u8>,
     serde_json::to_vec(&hashes).map_err(|e| e.to_string())
 }
 
-pub(super) fn publish_pack(dir: &Path, stage: tempfile::TempDir, files: &[&str]) -> Result<(), String> {
-    let mut names = std::collections::BTreeSet::new();
-    let mut moves = Vec::new();
-    for &file in files {
-        let (stem, ext) = file.rsplit_once('.').ok_or(CHANGED)?;
-        let owner = if ext == "txt" {
-            stem.rsplit_once('.').filter(|(_, suffix)| AUDIO_EXTS.contains(&suffix.to_ascii_lowercase().as_str()))
-                .map_or(stem, |(base, _)| base)
-        } else {
-            stem
-        };
-        names.insert(owner);
-        moves.push((stage.path().join(file), dir.join(file)));
+pub(super) fn install_error(dir: &Path, error: String) -> String {
+    if error.contains("; recovery:") || error.contains(dir.to_string_lossy().as_ref()) {
+        tracing::error!("voice installation: {error}");
+        return t!("voice-source-changed");
     }
-    let _writers = namespace::writers(dir, names.iter().copied())?;
-    let _moves = read_lock(dir, BUNDLE_MOVES)?;
-    let _locks = names.iter().map(|name| lock(dir, name)).collect::<Result<Vec<_>, _>>()?;
-    let (occupied, _) = occupied_names(dir)?;
-    for name in names {
-        check_pending(dir, name)?;
-        if namespace::keys(name).any(|key| occupied.contains(&key)) {
+    error
+}
+
+struct InstallFile {
+    handle: std::fs::File,
+    digest: String,
+}
+
+impl InstallFile {
+    fn open(path: &Path) -> Result<Self, String> {
+        if !regular(path)? {
+            return Err(CHANGED.into());
+        }
+        let handle = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let digest = recording_digest(&handle, path)?;
+        Ok(Self { handle, digest })
+    }
+
+    fn verify(&self, path: &Path) -> Result<(), String> {
+        let current = Self::open(path)?;
+        if current.digest != self.digest || file_key(&current.handle)? != file_key(&self.handle)? {
+            return Err(format!("{}: {CHANGED}", path.display()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn file_key(file: &std::fs::File) -> Result<(u64, u64), String> {
+    super::unix_identity(file).map(|(dev, ino, _)| (dev, ino)).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn file_key(file: &std::fs::File) -> Result<(u64, u64), String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is borrowed for the call and info is writable.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok((info.dwVolumeSerialNumber.into(), (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow)))
+}
+
+pub(super) fn move_install(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+        let wide = |p: &Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        // SAFETY: both terminated path buffers live through the non-replacing move.
+        if unsafe { MoveFileW(wide(from).as_ptr(), wide(to).as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let from = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+        let to = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+        // SAFETY: the terminated paths live through the non-replacing rename.
+        if unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        std::fs::hard_link(from, to)?;
+        std::fs::remove_file(from)
+    }
+}
+
+fn publish_install(
+    stage: tempfile::TempDir,
+    moves: impl IntoIterator<Item = (PathBuf, PathBuf)>,
+    mut move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
+    verify: impl Fn(bool) -> Result<(), String>,
+) -> Result<(), String> {
+    let moves: Vec<_> = moves.into_iter().collect();
+    let mut owners = std::collections::BTreeMap::new();
+    for (from, _) in &moves {
+        if owners.insert(from.clone(), InstallFile::open(from)?).is_some() {
             return Err(CHANGED.into());
         }
     }
-    moves.sort_by_key(|(_, path)| path.extension().and_then(|s| s.to_str())
-        .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str())));
-    transaction::publish(stage, moves, |from, to| std::fs::rename(from, to), || Ok(()))
+    verify(false)?;
+    // The same callback runs in reverse on rollback. A path is not proof of ownership.
+    let owners = std::rc::Rc::new(std::cell::RefCell::new(owners));
+    let final_owners = owners.clone();
+    transaction::publish(stage, moves, move |from, to| {
+        let mut live = owners.borrow_mut();
+        let owner = live.get(from).ok_or_else(|| std::io::Error::other(CHANGED))?;
+        owner.verify(from).map_err(std::io::Error::other)?;
+        if let Some(known) = live.get(to) {
+            known.verify(to).map_err(std::io::Error::other)?;
+        } else if regular(to).map_err(std::io::Error::other)? {
+            return Err(std::io::Error::other(CHANGED));
+        }
+        move_file(from, to)?;
+        let owner = live.remove(from).expect("verified source");
+        live.insert(to.to_owned(), owner);
+        Ok(())
+    }, move || {
+        for (path, owner) in final_owners.borrow().iter() {
+            owner.verify(path)?;
+        }
+        verify(true)
+    })
+}
+
+pub(super) fn publish_pack(
+    dir: &Path, stage: tempfile::TempDir, manifest: &[(&str, u64, &str)], missing: &[&str],
+) -> Result<(), String> {
+    use std::collections::{BTreeMap, BTreeSet};
+    let mut groups = BTreeMap::<&str, BTreeSet<String>>::new();
+    let mut moves = Vec::new();
+    for &(file, _, _) in manifest {
+        let (name, ext) = file.rsplit_once('.').ok_or(CHANGED)?;
+        let ext = ext.to_ascii_lowercase();
+        if check_name(name)? != name || !super::checked_zip::safe_name(file)
+            || !(AUDIO_EXTS.contains(&ext.as_str()) || matches!(ext.as_str(), "txt" | "lab"))
+            || !groups.entry(name).or_default().insert(file.to_owned()) {
+            return Err(CHANGED.into());
+        }
+        if missing.contains(&file) {
+            moves.push((stage.path().join(file), dir.join(file)));
+        }
+    }
+    let audio = |path: &Path| path.extension().and_then(|s| s.to_str())
+        .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()));
+    if moves.len() != missing.len() || groups.values().any(|files| {
+        files.len() != 2 || files.iter().filter(|file| audio(Path::new(file))).count() != 1
+    }) {
+        return Err(CHANGED.into());
+    }
+    let _writers = namespace::writers(dir, groups.keys().copied())?;
+    let _namespace = namespace_access(dir)?;
+    let _moves = read_lock(dir, BUNDLE_MOVES)?;
+    let _locks = groups.keys().map(|name| lock(dir, name)).collect::<Result<Vec<_>, _>>()?;
+    let pending = stage.path().to_owned();
+    moves.sort_by_key(|(_, path)| audio(path));
+    publish_install(stage, moves, move_install, |installed| {
+        let (occupied, _) = occupied_names(dir)?;
+        for (&name, files) in &groups {
+            check_pending(dir, name)?;
+            namespace::check_family_pending(dir, name)?;
+            let expected: BTreeSet<_> = files.iter().filter(|file| installed || !missing.contains(&file.as_str())).cloned().collect();
+            if namespace::family_files(dir, name)? != expected
+                || (expected.is_empty() && namespace::keys(name).any(|key| occupied.contains(&key)))
+                || regular(&dir.join(WORK).join(format!("{name}.snapshot")))? {
+                return Err(CHANGED.into());
+            }
+        }
+        for &(file, size, digest) in manifest {
+            let root = if !installed && missing.contains(&file) { pending.as_path() } else { dir };
+            let path = root.join(file);
+            if !regular(&path)? || path.metadata().map_err(|e| e.to_string())?.len() != size
+                || crate::setup::sha256_file(&path, &|| false).map_err(|e| e.to_string())?.as_deref() != Some(digest) {
+                return Err(format!("{file}: {CHANGED}"));
+            }
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn publish_download(
@@ -745,9 +908,32 @@ pub(super) fn publish_download(
     let _namespace = namespace_access(dir)?;
     let _moves = read_lock(dir, BUNDLE_MOVES)?;
     let _visible = check_pending(dir, name)?;
-    namespace::ownership(dir, name)?;
+    namespace::check_family_pending(dir, name)?;
+    let family = namespace::family_files(dir, name)?;
     transaction::check_slots(dir, name)?;
     let conflict = || format!("refusing to replace a local voice or its edits: {name}");
+    let mut next = std::collections::BTreeSet::new();
+    let mut audio_count = 0;
+    for file in incoming {
+        let (stem, ext) = file.rsplit_once('.').ok_or(CHANGED)?;
+        if stem != name || !next.insert(file.clone()) || !regular(&stage.path().join(file))? {
+            return Err(conflict());
+        }
+        if AUDIO_EXTS.contains(&ext) {
+            audio_count += 1;
+        } else if !matches!(ext, "txt" | "json") {
+            return Err(conflict());
+        }
+    }
+    if audio_count != 1 || namespace::family_files(stage.path(), name)? != next {
+        return Err(conflict());
+    }
+    if next.contains(&format!("{name}.json")) {
+        let card = read_card(stage.path(), name)?;
+        if !card.variant_of.is_empty() || !card.variant.is_empty() {
+            return Err(conflict());
+        }
+    }
     if audio_path(dir, name).is_none() {
         namespace::vacant(dir, name).map_err(|e| if e == CHANGED { conflict() } else { e })?;
     }
@@ -773,25 +959,37 @@ pub(super) fn publish_download(
     }
     let receipt = dir.join(WORK).join(format!("{name}.snapshot"));
     let has_receipt = regular(&receipt)?;
+    for file in family.difference(&previous.iter().cloned().collect()) {
+        if !PHOTO_EXTS.iter().any(|ext| file.eq_ignore_ascii_case(&format!("{name}.{ext}"))) {
+            return Err(conflict());
+        }
+        next.insert(file.clone());
+    }
+    if previous.is_empty() && has_receipt {
+        return Err(conflict());
+    }
     let pending = stage.path().to_path_buf();
     let next_receipt = download_receipt(&pending, name, incoming)?;
+    let prior_revision = audio_path(dir, name).map(|_| installed_revision(dir, name)).transpose()?;
+    let proof = has_receipt.then(|| std::fs::read(&receipt).map_err(|e| format!("{}: {e}", receipt.display()))).transpose()?;
     if !previous.is_empty() {
         let card_file = format!("{name}.json");
         let current = download_receipt(dir, name, &previous)?;
         if !previous.contains(&card_file) || !incoming.contains(&card_file) {
             // A cardless legacy fetch can be repeated, but cannot establish ownership of different bytes.
-            if previous.len() == incoming.len() && current == next_receipt {
+            if previous.len() == incoming.len() && current == next_receipt
+                && proof.as_ref().is_none_or(|bytes| *bytes == current) {
                 return Ok(());
             }
             return Err(conflict());
         }
-        if !has_receipt || std::fs::read(&receipt).map_err(|e| format!("{}: {e}", receipt.display()))? != current {
+        if proof.as_ref() != Some(&current) {
             return Err(conflict());
         }
         let old = read_card(dir, name)?;
         let new = read_card(stage.path(), name)?;
         if !old.source_revision.as_deref().is_some_and(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            || old.cleaned || old.kind != "clone" || !old.variant_of.is_empty() || !old.variant.is_empty()
+            || old.source != new.source || old.cleaned || old.kind != "clone" || !old.variant_of.is_empty() || !old.variant.is_empty()
             || old.favorite != new.favorite || old.tags != new.tags || old.rotate != new.rotate
             || old.license != new.license || old.consent != new.consent
         {
@@ -800,14 +998,38 @@ pub(super) fn publish_download(
     }
 
     let staged_receipt = pending.join("receipt");
-    std::fs::write(&staged_receipt, next_receipt).map_err(|e| format!("{}: {e}", staged_receipt.display()))?;
+    std::fs::write(&staged_receipt, &next_receipt).map_err(|e| format!("{}: {e}", staged_receipt.display()))?;
     let backup = pending.join("previous");
     std::fs::create_dir(&backup).map_err(|e| format!("{}: {e}", backup.display()))?;
     let save = previous.iter().map(|file| (dir.join(file), backup.join(file)))
         .chain(has_receipt.then(|| (receipt.clone(), backup.join("receipt"))));
-    let install = std::iter::once((staged_receipt, receipt))
+    let install = std::iter::once((staged_receipt, receipt.clone()))
         .chain(incoming.iter().map(|file| (pending.join(file), dir.join(file))));
-    transaction::publish(stage, save.chain(install), &mut move_file, || Ok(()))
+    publish_install(stage, save.chain(install), &mut move_file, |installed| {
+        check_pending(dir, name)?;
+        namespace::check_family_pending(dir, name)?;
+        let expected = if installed { &next } else { &family };
+        if &namespace::family_files(dir, name)? != expected {
+            return Err(conflict());
+        }
+        let root = if installed { dir } else { &pending };
+        if download_receipt(root, name, incoming)? != next_receipt {
+            return Err(conflict());
+        }
+        let expected_proof = if installed { Some(&next_receipt) } else { proof.as_ref() };
+        if regular(&receipt)? != expected_proof.is_some() {
+            return Err(conflict());
+        }
+        if let Some(bytes) = expected_proof {
+            if std::fs::read(&receipt).map_err(|e| e.to_string())? != *bytes {
+                return Err(conflict());
+            }
+        }
+        if !installed && audio_path(dir, name).map(|_| installed_revision(dir, name)).transpose()? != prior_revision {
+            return Err(conflict());
+        }
+        Ok(())
+    })
 }
 
 pub(super) fn commit_transcript(
@@ -1239,6 +1461,7 @@ pub(super) fn check_reuse(dir: &Path, name: &str, ambiguous: &std::collections::
     if super::checked_zip::portable_keys(name).iter().any(|key| ambiguous.contains(key)) {
         return Err(format!("{name}: ambiguous voice sidecar"));
     }
+    namespace::check_family_pending(dir, name)?;
     namespace::ownership(dir, name)?;
     transaction::check_slots(dir, name)
 }
@@ -1307,7 +1530,13 @@ pub(super) fn import_files(dir: &Path, name: &str, files: &[(String, Vec<u8>)]) 
 pub(super) struct PreparedImport {
     tx: Transaction,
     name: String,
-    files: Vec<(String, String)>,
+    files: Vec<(String, InstallFile)>,
+}
+
+impl PreparedImport {
+    pub(super) fn digests(&self) -> impl Iterator<Item = &str> {
+        self.files.iter().map(|(_, file)| file.digest.as_str())
+    }
 }
 
 pub(super) fn commit_imports<T>(
@@ -1379,7 +1608,19 @@ pub(super) fn commit_with_markers<T>(
                 }
                 return Err(error);
             }
-            let voice = tx.commit(Change::Import).map_err(|error| {
+            let voice = tx.commit_checked(Change::Import, |from, to| {
+                let key = from.file_name().and_then(|file| file.to_str());
+                let (_, owner) = files.iter().find(|(file, _)| Some(file.as_str()) == key)
+                    .ok_or_else(|| std::io::Error::other(CHANGED))?;
+                owner.verify(from).map_err(std::io::Error::other)?;
+                move_install(from, to)
+            }, || {
+                namespace::check_pending_aliases(dir, &name)?;
+                if !namespace::family_files(dir, &name)?.is_empty() {
+                    return Err(CHANGED.into());
+                }
+                Ok(())
+            }).map_err(|error| {
                 if files.iter().all(|(file, _)| matches!(dir.join(file).try_exists(), Ok(false))) {
                     if let Err(e) = marker.set_len(0) {
                         return format!("{error}; rollback {name}: {e}");
@@ -1395,6 +1636,15 @@ pub(super) fn commit_with_markers<T>(
         for (name, _, _) in &installed {
             let marker = marker_file(name, true)?;
             mark(&marker, false).map_err(|e| format!("{name}: publication failed: {e}"))?;
+        }
+        for (name, files, _) in &installed {
+            namespace::check_pending_aliases(dir, name)?;
+            if namespace::family_files(dir, name)?.len() != files.len() {
+                return Err(CHANGED.into());
+            }
+            for (file, owner) in files {
+                owner.verify(&dir.join(file))?;
+            }
         }
         let value = finish(installed.iter().map(|(name, _, revision)| (name.clone(), revision.clone())).collect())?;
         // A successful project callback still holds the collection gate.
@@ -1437,14 +1687,12 @@ pub(super) fn commit_with_markers<T>(
                 }
                 let stage = tempfile::tempdir_in(dir.join(WORK)).map_err(|e| e.to_string())?;
                 let mut moves = Vec::new();
-                for (file, digest) in files {
+                for (file, owner) in files {
                     let path = dir.join(&file);
-                    if !regular(&path)? || audio_revision(&path)? != digest {
-                        return Err(CHANGED.into());
-                    }
+                    owner.verify(&path)?;
                     moves.push((path, stage.path().join(file)));
                 }
-                transaction::publish(stage, moves, |from, to| std::fs::rename(from, to), || Ok(()))?;
+                publish_install(stage, moves, move_install, |_| Ok(()))?;
                 marker.set_len(0).map_err(|e| e.to_string())
             };
             if let Err(cause) = undo() {
@@ -1521,7 +1769,7 @@ pub(super) fn prepare_import<'a, R: std::io::Read>(
             // defaults here can turn a transferable card into an oversized one.
             read_card(&tx.next, name)?;
         }
-        installed.push((file, audio_revision(&path)?));
+        installed.push((file, InstallFile::open(&path)?));
     }
     transaction::check_slots(dir, name)?;
     transaction::check_slots(&tx.next, name)?;
@@ -1818,6 +2066,66 @@ mod tests {
         assert!(!dir.join("Anna.wav").exists());
         assert!(!dir.join("Anna.json").exists());
         assert!(save_microphone(dir, "Anna", &wav, write_card).is_ok());
+    }
+
+    #[test]
+    fn pack_rechecks_the_complete_manifest_even_when_nothing_is_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let stage = tempfile::tempdir_in(dir).unwrap();
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        std::fs::write(stage.path().join("A.lab"), b"text").unwrap();
+        let hash = |file: PathBuf| crate::setup::sha256_file(&file, &|| false).unwrap().unwrap();
+        let audio = hash(dir.join("A.wav"));
+        let text = hash(stage.path().join("A.lab"));
+        let manifest = [("A.wav", 5, audio.as_str()), ("A.lab", 4, text.as_str())];
+        publish_pack(dir, stage, &manifest, &["A.lab"]).unwrap();
+        let repeat = || publish_pack(dir, tempfile::tempdir_in(dir).unwrap(), &manifest, &[]);
+        repeat().unwrap();
+        for file in ["A.flac", "A.wav.txt", ".work/A.words.pending", "A.json"] {
+            std::fs::write(dir.join(file), b"mine").unwrap();
+            assert!(repeat().is_err(), "{file}");
+            assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"mine");
+            std::fs::remove_file(dir.join(file)).unwrap();
+        }
+        std::fs::write(dir.join("A.lab"), b"mine").unwrap();
+        assert!(repeat().is_err());
+        assert_eq!(std::fs::read(dir.join("A.lab")).unwrap(), b"mine");
+        std::fs::write(dir.join("A.lab"), b"text").unwrap();
+        repeat().unwrap();
+    }
+
+    #[test]
+    fn replaced_download_sidecar_survives_undo_and_the_old_copy_is_recoverable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let files = ["A.txt".to_owned(), "A.json".to_owned(), "A.wav".to_owned()];
+        let prepare = |revision: &str| {
+            let stage = tempfile::tempdir_in(dir).unwrap();
+            std::fs::write(stage.path().join("A.wav"), revision).unwrap();
+            std::fs::write(stage.path().join("A.txt"), revision).unwrap();
+            write_card(stage.path(), "A", &VoiceCard {
+                source_revision: Some(revision.repeat(40)), ..Default::default()
+            }).unwrap();
+            stage
+        };
+        publish_download(dir, "A", prepare("a"), &files, move_install).unwrap();
+        let stage = prepare("b");
+        let recovery = stage.path().to_owned();
+        let text = dir.join("A.txt");
+        let error = publish_download(dir, "A", stage, &files, |from, to| {
+            if to == dir.join("A.wav") && from == recovery.join("A.wav") {
+                std::fs::rename(&text, dir.join("displaced"))?;
+                std::fs::write(&text, b"b")?;
+                return Err(std::io::Error::other("interrupted"));
+            }
+            move_install(from, to)
+        }).unwrap_err();
+        assert!(error.contains("interrupted") && error.contains("rollback"), "{error}");
+        assert!(error.contains(&recovery.display().to_string()), "{error}");
+        assert_eq!(std::fs::read(&text).unwrap(), b"b");
+        assert_eq!(std::fs::read(recovery.join("previous/A.txt")).unwrap(), b"a");
+        assert!(!install_error(dir, error).contains(&dir.display().to_string()));
     }
 
     #[test]

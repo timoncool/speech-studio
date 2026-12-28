@@ -994,6 +994,7 @@ const FETCH_TRIES: u32 = 3;
 pub fn fetch_voice(dir: &std::path::Path, name: &str) -> Result<(), String> {
     type Prepare = fn(&Path, &serde_json::Value, &str) -> Result<(), String>;
     fetch_voice_at(dir, name, None, None::<Prepare>, &hf_client()?, hf_api())
+        .map_err(|error| library::install_error(dir, error))
 }
 
 pub(crate) fn fetch_voice_snapshot(
@@ -1003,6 +1004,7 @@ pub(crate) fn fetch_voice_snapshot(
     prepare_card: impl FnOnce(&std::path::Path, &serde_json::Value, &str) -> Result<(), String>,
 ) -> Result<(), String> {
     fetch_voice_at(dir, name, required, Some(prepare_card), &hf_client()?, hf_api())
+        .map_err(|error| library::install_error(dir, error))
 }
 
 fn fetch_voice_at(
@@ -1019,6 +1021,7 @@ fn fetch_voice_at(
     library::published(dir, name)?;
     let current = || library::audio_path(dir, name).map(|_| library::voice_revision(dir, name)).transpose();
     let expected = current()?;
+    let verify_owner = library::pin_download(dir, name, true)?;
     let (catalog, revision) = fetch_catalog(client, api, required)?;
     let entry = catalog["voices"]
         .as_array()
@@ -1059,6 +1062,7 @@ fn fetch_voice_at(
         files.push(txt);
     }
     std::fs::rename(&audio_part, stage.path().join(&audio)).map_err(|e| format!("{}: {e}", audio_part.display()))?;
+    let verify_media = library::pin_download(stage.path(), name, false)?;
     if let Some(prepare) = prepare_card {
         prepare(stage.path(), entry, &revision)?;
         let json = format!("{name}.json");
@@ -1080,16 +1084,21 @@ fn fetch_voice_at(
     if current()? != expected {
         return Err(library::CHANGED.into());
     }
-    library::publish_download(dir, name, stage, &files, |from, to| std::fs::rename(from, to))
+    verify_owner()?;
+    verify_media()?;
+    library::publish_download(dir, name, stage, &files, library::move_install)
 }
 
 /// Скачать пак голосов (VibeVoice) закреплённой ревизии, сверить SHA-256 и распаковать в `dir` (плоско, .mp3+.txt
 /// пары). Прогресс -> cb. Пак, который уже лежит у другой программы timoncool (Dub Studio), берётся у неё без закачки.
 pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
-    let stage = tempfile::tempdir_in(dir.join(library::WORK)).map_err(|e| e.to_string())?;
+    let work = dir.join(library::WORK);
+    std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let stage = tempfile::tempdir_in(&work).map_err(|e| e.to_string())?;
+    let manifest: Vec<_> = pack_files().collect();
     let mut missing = Vec::new();
-    for (name, size, digest) in pack_files() {
+    for &(name, size, digest) in &manifest {
         let path = dir.join(name);
         match path.symlink_metadata() {
             Ok(meta) if meta.is_file() && meta.len() == size
@@ -1100,8 +1109,8 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
         }
     }
     if let Some(app) = take_pack_from_neighbor(stage.path(), &missing)? {
-        library::publish_pack(dir, stage, &missing)?;
-        let count = pack_files().count();
+        library::publish_pack(dir, stage, &manifest, &missing).map_err(|error| library::install_error(dir, error))?;
+        let count = manifest.len();
         let msg = if app.is_empty() { t!("voices-pack-done", count = count) } else { t!("voices-pack-taken", count = count, app = crate::setup::program_name(&app).to_string()) };
         cb(serde_json::json!({ "stage": "voicepack", "msg": msg, "pct": 100 }));
         return Ok(serde_json::json!({ "extracted": count, "taken_from": (!app.is_empty()).then_some(app) }));
@@ -1142,7 +1151,7 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
     if count != missing.len() {
         return Err("incomplete voice pack".into());
     }
-    library::publish_pack(dir, stage, &missing)?;
+    library::publish_pack(dir, stage, &manifest, &missing).map_err(|error| library::install_error(dir, error))?;
     if let Err(e) = std::fs::remove_file(&zip_path) {
         tracing::warn!("{}: the pack archive was not removed after unpacking: {e}", zip_path.display());
     }
@@ -1302,6 +1311,38 @@ mod tests {
         }
         let server = serve(replies);
         fetch_voice_at(dir, "A", Some(revision), Some(card), client, &server.base()).unwrap();
+    }
+
+    #[test]
+    fn swapping_the_installed_file_or_staged_text_during_card_preparation_aborts_publication() {
+        let client = reqwest::blocking::Client::builder().no_proxy().build().unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let old = "a".repeat(40);
+        let next = "b".repeat(40);
+        install_snapshot(&client, dir, &old, "A.wav", true);
+        let revision = library::voice_revision(dir, "A").unwrap();
+        for live in [true, false] {
+            let mut replies = listing(&next, "A.mp3", true);
+            replies.push(Reply::bytes(200, "audio/mpeg", b"new".to_vec()));
+            replies.push(Reply::bytes(200, "text/plain", b"text".to_vec()));
+            let server = serve(replies);
+            let result = fetch_voice_at(dir, "A", Some(&next), Some(|stage: &Path, entry: &serde_json::Value, rev: &str| {
+                if live {
+                    let path = dir.join("A.wav");
+                    std::fs::rename(&path, dir.join("displaced")).unwrap();
+                    std::fs::copy(dir.join("displaced"), &path).unwrap();
+                } else {
+                    std::fs::write(stage.join("A.txt"), b"mine").unwrap();
+                }
+                card(stage, entry, rev)
+            }), &client, &server.base());
+            assert!(result.is_err());
+            assert_eq!(library::voice_revision(dir, "A").unwrap(), revision);
+            assert!(!dir.join("A.mp3").exists());
+        }
+        install_snapshot(&client, dir, &next, "A.mp3", true);
+        assert_ne!(library::voice_revision(dir, "A").unwrap(), revision);
     }
 
     #[test]

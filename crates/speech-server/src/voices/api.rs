@@ -1034,6 +1034,7 @@ struct StagedVoiceFile {
     ext: String,
     path: PathBuf,
     size: u64,
+    digest: String,
 }
 
 pub(crate) struct PreparedVoiceArchive {
@@ -1042,6 +1043,7 @@ pub(crate) struct PreparedVoiceArchive {
     pub(crate) added: Vec<(String, String)>,
     pub(crate) same: Vec<String>,
     pub(crate) reused: std::collections::BTreeMap<String, String>,
+    reuse_files: std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>,
     files: std::collections::BTreeMap<String, Vec<StagedVoiceFile>>,
 }
 
@@ -1110,6 +1112,7 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
     let mut targets = std::collections::BTreeMap::<String, String>::new();
     let mut same = Vec::new();
     let mut reused = std::collections::BTreeMap::new();
+    let mut reuse_files = std::collections::BTreeMap::new();
     let mut external_parents = std::collections::BTreeSet::new();
     let mut rewritten_cards = std::collections::BTreeMap::new();
     order.sort_by_key(|(_, bundle, _, _)| bundle.variant);
@@ -1127,9 +1130,11 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
                     rewritten_cards.insert(stem.clone(), target.clone());
                 }
             } else if external_parents.insert(parent.clone()) {
+                if !audio_stems.contains(parent.as_str()) || lib::audio_path(dir, parent).is_none() {
+                    return Err(format!("{stem}: missing variant parent {parent}"));
+                }
                 let before = lib::voice_revision_readonly(dir, parent)?;
-                if !audio_stems.contains(parent.as_str()) || lib::audio_path(dir, parent).is_none()
-                    || !lib::read_card(dir, parent)?.variant_of.is_empty() {
+                if !lib::read_card(dir, parent)?.variant_of.is_empty() {
                     return Err(format!("{stem}: missing variant parent {parent}"));
                 }
                 lib::check_reuse(dir, parent, &ambiguous)?;
@@ -1146,11 +1151,22 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
         let same_revision = if existing {
             let before = lib::voice_revision_readonly(dir, &name)?;
             if lib::matches_reference(dir, &name, audio, size, bundle.transcript, &card)? {
+                lib::check_reuse(dir, &name, &ambiguous)?;
+                let mut expected = std::collections::BTreeMap::new();
+                for (ext, (path, _)) in &bundle.files {
+                    expected.insert(format!("{name}.{ext}"), lib::audio_revision(path)?);
+                }
+                let exact = matches_bundle(dir, &name, &expected)?;
                 let after = lib::voice_revision_readonly(dir, &name)?;
                 if after != before {
                     return Err(lib::CHANGED.into());
                 }
-                Some(after)
+                if exact {
+                    reuse_files.insert(name.clone(), expected);
+                    Some(after)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -1158,8 +1174,9 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
             None
         };
         let target = if let Some(revision) = same_revision {
-            lib::check_reuse(dir, &name, &ambiguous)?;
-            reused.insert(name.clone(), revision);
+            if reused.insert(name.clone(), revision.clone()).is_some_and(|old| old != revision) {
+                return Err(lib::CHANGED.into());
+            }
             same.push(stem.clone());
             name
         } else if super::namespace::keys(&name).any(|key| occupied.contains(&key))
@@ -1199,7 +1216,7 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
                 }
             }
             let path = install.join(format!("{target}.{ext}"));
-            if let Some(parent) = rewritten_parent.filter(|_| ext == "json") {
+            let size = if let Some(parent) = rewritten_parent.filter(|_| ext == "json") {
                 let mut original: Value = serde_json::from_reader(BufReader::new(
                     std::fs::File::open(&source).map_err(|e| format!("{}: {e}", source.display()))?,
                 )).map_err(|e| format!("{}: {e}", source.display()))?;
@@ -1210,17 +1227,31 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
                 }
                 let output = std::fs::File::create_new(&path).map_err(|e| format!("{}: {e}", path.display()))?;
                 serde_json::to_writer(output, &original).map_err(|e| format!("{}: {e}", path.display()))?;
-                let size = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len();
-                staged.push(StagedVoiceFile { ext, path, size });
+                std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?.len()
             } else {
                 std::fs::rename(&source, &path).map_err(|e| format!("{}: {e}", path.display()))?;
-                staged.push(StagedVoiceFile { ext, path, size });
-            }
+                size
+            };
+            let digest = lib::audio_revision(&path)?;
+            staged.push(StagedVoiceFile { ext, path, size, digest });
         }
         files.insert(target.clone(), staged);
         added.push((stem, target));
     }
-    Ok(PreparedVoiceArchive { stage, names: targets, added, same, reused, files })
+    Ok(PreparedVoiceArchive { stage, names: targets, added, same, reused, reuse_files, files })
+}
+
+fn matches_bundle(dir: &Path, name: &str, expected: &std::collections::BTreeMap<String, String>) -> Result<bool, String> {
+    let files = super::namespace::family_files(dir, name)?;
+    if files.iter().ne(expected.keys()) {
+        return Ok(false);
+    }
+    for (file, digest) in expected {
+        if lib::audio_revision(&dir.join(file))? != *digest {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 pub(crate) fn import_zip_with<R: Read + Seek, T>(
@@ -1249,10 +1280,9 @@ pub(crate) fn commit_voice_archive<T>(
         reserved.extend(keys);
         lib::check_reuse(dir, target, &ambiguous)?;
     }
-    let PreparedVoiceArchive { stage, added, same, reused, files, .. } = prepared;
+    let PreparedVoiceArchive { stage, added, same, reused, reuse_files, files, .. } = prepared;
     // Keep the private staging directory alive until every file has been copied
     // into the verified library transaction.
-    let _stage = stage;
     let mut commits = Vec::new();
     let mut plan = Vec::new();
     for (source, target) in added {
@@ -1261,12 +1291,32 @@ pub(crate) fn commit_voice_archive<T>(
             let input = std::fs::File::open(&file.path).map_err(|e| format!("{}: {e}", file.path.display()))?;
             Ok((file.ext.as_str(), input, file.size))
         });
-        commits.push(lib::prepare_import(dir, &target, sources)?);
+        let commit = lib::prepare_import(dir, &target, sources)?;
+        if commit.digests().ne(staged.iter().map(|file| file.digest.as_str())) {
+            return Err(lib::CHANGED.into());
+        }
+        commits.push(commit);
         plan.push((source, target));
     }
     lib::commit_imports(dir, commits, |mut installed| {
-        installed.extend(reused);
-        with_voice_revisions(dir, installed, || finish(plan, same))
+        installed.extend(reused.clone());
+        with_voice_revisions(dir, installed, || {
+            for name in reused.keys() {
+                lib::check_reuse(dir, name, &ambiguous)?;
+                if let Some(expected) = reuse_files.get(name) {
+                    if !matches_bundle(dir, name, expected)? {
+                        return Err(lib::CHANGED.into());
+                    }
+                }
+            }
+            finish(plan, same)
+        })
+    }).map_err(|mut error| {
+        if error.contains("; rollback ") {
+            error.push_str(&format!("; recovery: {}", stage.keep().join("install").display()));
+            tracing::error!("voice archive: {error}");
+        }
+        error
     })
 }
 
@@ -1280,6 +1330,7 @@ fn with_voice_revisions<T>(
     let mut pins = Vec::new();
     for (name, revision) in revisions {
         let guard = lib::read_lock(dir, &name)?;
+        super::namespace::ownership(dir, &name)?;
         if lib::installed_revision(dir, &name)? != revision {
             return Err(lib::CHANGED.into());
         }
@@ -1337,7 +1388,7 @@ pub async fn import_zip_route(State(st): State<AppState>, mut multipart: Multipa
             }
             Json(json!({ "added": added, "already": same })).into_response()
         }
-        Ok(Err(e)) => bad(e),
+        Ok(Err(e)) => bad(lib::install_error(&st.voices_dir, e)),
         Err(r) => r,
     }
 }
@@ -2546,6 +2597,61 @@ mod tests {
         assert_eq!(result.unwrap_err(), "project failed");
         assert!(!dir.join("A.wav").exists());
         assert_eq!(import_zip(dir, &bytes).unwrap().0, ["A"]);
+    }
+
+    #[test]
+    fn reuse_requires_the_same_extension_and_every_sidecar_at_commit() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let dir = dst.path();
+        for folder in [src.path(), dir] {
+            std::fs::write(folder.join("A.wav"), b"audio").unwrap();
+            std::fs::write(folder.join("A.txt"), b"text").unwrap();
+            std::fs::write(folder.join("A.jpg"), b"photo").unwrap();
+        }
+        let zip = export_zip(src.path(), &["A".into()]).unwrap();
+        let prepare = || prepare_voice_archive(dir, std::io::Cursor::new(&zip)).unwrap();
+        std::fs::rename(dir.join("A.wav"), dir.join("A.flac")).unwrap();
+        assert!(prepare().same.is_empty());
+        std::fs::rename(dir.join("A.flac"), dir.join("A.wav")).unwrap();
+        std::fs::write(dir.join("A.txt"), b"text ").unwrap();
+        assert!(prepare().same.is_empty());
+        std::fs::write(dir.join("A.txt"), b"text").unwrap();
+        for file in ["A.jpg", "A.flac", ".work/A.words.pending"] {
+            let plan = prepare();
+            assert_eq!(plan.same, ["A"]);
+            std::fs::create_dir_all(dir.join(".work")).unwrap();
+            std::fs::write(dir.join(file), b"other").unwrap();
+            let result: Result<(), String> = commit_voice_archive(dir, plan, |_, _| panic!("stale reuse"));
+            assert!(result.is_err());
+            assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"other");
+            std::fs::remove_file(dir.join(file)).unwrap();
+            std::fs::write(dir.join("A.jpg"), b"photo").unwrap();
+        }
+        assert_eq!(import_zip(dir, &zip).unwrap().1, ["A"]);
+    }
+
+    #[test]
+    fn removed_external_parent_aborts_the_variant_and_allows_retry() {
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let dir = dst.path();
+        for folder in [src.path(), dir] {
+            std::fs::write(folder.join("P.wav"), b"parent").unwrap();
+        }
+        std::fs::write(src.path().join("V.wav"), b"variant").unwrap();
+        lib::write_card(src.path(), "V", &lib::VoiceCard {
+            variant_of: "P".into(), variant: "soft".into(), ..Default::default()
+        }).unwrap();
+        let zip = export_zip(src.path(), &["V".into()]).unwrap();
+        let plan = prepare_voice_archive(dir, std::io::Cursor::new(&zip)).unwrap();
+        std::fs::remove_file(dir.join("P.wav")).unwrap();
+        let result: Result<(), String> = commit_voice_archive(dir, plan, |_, _| panic!("orphan published"));
+        assert!(result.is_err());
+        assert!(!dir.join("V.wav").exists() && !dir.join("V.json").exists());
+        assert!(import_zip(dir, &zip).is_err());
+        std::fs::write(dir.join("P.wav"), b"parent").unwrap();
+        assert_eq!(import_zip(dir, &zip).unwrap().0, ["V"]);
     }
 
     #[test]

@@ -76,7 +76,12 @@ pub(super) fn vacant(dir: &Path, name: &str) -> Result<(), String> {
 
 // A case-insensitive open cannot tell which spelling owns the sidecar.
 pub(super) fn ownership(dir: &Path, name: &str) -> Result<(), String> {
+    family_files(dir, name).map(|_| ())
+}
+
+pub(super) fn family_files(dir: &Path, name: &str) -> Result<BTreeSet<String>, String> {
     let family: BTreeSet<_> = keys(name).collect();
+    let mut files = BTreeSet::new();
     for folder in [dir.to_owned(), dir.join(".originals")] {
         let entries = match fs::read_dir(&folder) {
             Ok(entries) => entries,
@@ -102,6 +107,39 @@ pub(super) fn ownership(dir: &Path, name: &str) -> Result<(), String> {
             if (stem != name && !alternate) || !entry.file_type().map_err(|e| e.to_string())?.is_file() {
                 return Err(CHANGED.into());
             }
+            if folder == dir {
+                files.insert(file.into_owned());
+            }
+        }
+    }
+    Ok(files)
+}
+
+pub(super) fn check_family_pending(dir: &Path, name: &str) -> Result<(), String> {
+    library::marker(dir, name)?;
+    check_pending_aliases(dir, name)
+}
+
+pub(super) fn check_pending_aliases(dir: &Path, name: &str) -> Result<(), String> {
+    let family: BTreeSet<_> = keys(name).collect();
+    let work = dir.join(library::WORK);
+    let entries = match fs::read_dir(&work) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("{}: {e}", work.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let filename = entry.file_name();
+        let file = filename.to_string_lossy();
+        let Some((stem, ext)) = file.rsplit_once('.') else { continue };
+        if file != format!("{name}.pending") && ext.eq_ignore_ascii_case("pending")
+            && keys(stem).any(|key| family.contains(&key)) {
+            if !entry.file_type().map_err(|e| e.to_string())?.is_file()
+                || entry.metadata().map_err(|e| e.to_string())?.len() != 0 {
+                return Err(CHANGED.into());
+            }
+            library::marker(dir, stem)?;
         }
     }
     Ok(())
