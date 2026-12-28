@@ -1,5 +1,6 @@
 mod acx;
 mod api;
+pub(crate) mod archive_import;
 mod auto_cast;
 mod bench;
 mod book_import;

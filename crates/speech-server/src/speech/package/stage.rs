@@ -389,6 +389,29 @@ fn publish_project(
     }
 }
 
+#[allow(dead_code)]
+pub(super) fn publish_coordinated(
+    p: &SpeechPaths, prepared: PreparedImport,
+) -> Result<(String, Vec<String>), String> {
+    let PreparedImport {
+        pid, project_stage, project_root, resources, mut project, voices, proof, before, added, ..
+    } = prepared;
+    for resource in &resources {
+        let file = project_root.join(&resource.relative);
+        let info = fs::symlink_metadata(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        if !info.is_file() || info.len() != resource.size {
+            return Err(format!("{}: staged resource changed", file.display()));
+        }
+    }
+    let names = added.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    let stage = project_stage.path().to_owned();
+    super::super::archive_import::coordinate(p, &pid, project_stage, voices, |private| {
+        finish_project_keys(private, &mut project, &proof, &before)?;
+        write_private_project(&stage, &pid, &project)
+    })?;
+    Ok((pid, names))
+}
+
 pub(super) fn publish_prepared(
     p: &SpeechPaths, prepared: PreparedImport,
 ) -> Result<(String, Vec<String>), String> {
