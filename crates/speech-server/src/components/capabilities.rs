@@ -245,7 +245,7 @@ fn route(engine: &str, family: &str, model: &str, task: &str, mode: Mode, select
     json!({
         "engine": engine, "family": family, "model": model, "task": task, "mode": mode,
         "backend": null, "available": false, "installed": false, "selected": selected,
-        "running": false, "release_id": null, "protocol": null, "abi": null, "generation": null,
+        "running": false, "release_id": null, "protocol": null, "abi": null, "generation": null, "files": null,
         "requested_backend": null, "planned_backend": null, "requested_device": null, "actual_device": null,
         "session_params": [], "request_params": [], "usable": false, "reason": null,
         "requestedTargetId": null, "plannedTargetId": null, "runningTargetId": null,
@@ -262,7 +262,7 @@ fn response(mut routes: Vec<Value>) -> Value {
     })
 }
 
-fn audio_specs() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
+pub(crate) fn audio_specs() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
     use acpp::*;
     use Mode::{Offline, Streaming};
     let mut specs = vec![
@@ -377,10 +377,10 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
         row["reason"] = json!(result.err());
         routes.push(row);
     }
-    let mut result = response(routes);
-    let rows = result["routes"].as_array_mut().expect("route array");
     let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
-    for row in rows.iter_mut().filter(|row| row["engine"] == "audio.cpp") {
+    for row in routes.iter_mut().filter(|row| row["engine"] == "audio.cpp") {
+        // Device revisions include the address; selection also needs the published targets.
+        row["route_id"] = engines::profiles::route_id(row).into();
         let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
         devices.publish(row, build, package, external, snapshot.digest());
     }
@@ -391,7 +391,7 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
         stale["reason"] = "generation_changed".into();
         return stale;
     }
-    result
+    response(routes)
 }
 
 pub(crate) async fn snapshot(state: &crate::AppState, selection: Value) -> Value {

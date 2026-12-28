@@ -20,6 +20,65 @@ fn select(row: &Value) -> ProfileSelection {
 }
 
 #[test]
+fn selection_round_trips_without_probe_data() {
+    let row = audio8("cpu");
+    assert_eq!(row["identity_reason"], "identity_unknown");
+    let body = json!({"route_id":row["route_id"],"targetId":"card-a",
+        "session":{"incremental_streaming":false},"request":{"seed":u64::MAX}});
+    let choice: ProfileSelection = serde_json::from_value(body.clone()).unwrap();
+    assert_eq!(serde_json::to_value(choice).unwrap(), body);
+    let legacy = select(&row);
+    assert_eq!(serde_json::to_value(legacy).unwrap(),
+        json!({"route_id":row["route_id"],"session":{},"request":{}}));
+}
+
+#[test]
+fn recomputed_address_cannot_register_an_executor() {
+    for (key, value) in [("model", json!("other")), ("mode", json!(Mode::Offline)),
+        ("task", json!("asr")), ("family", json!("gigaam_asr"))] {
+        let mut row = audio8("cpu");
+        row[key] = value;
+        describe(std::slice::from_mut(&mut row));
+        assert_eq!(row["selection_reason"], "unsupported_mode");
+        assert_eq!(row["profile_params"], json!({"session":{},"request":{}}));
+    }
+    assert_eq!(audio8("unknown")["selectable"], false);
+}
+
+#[test]
+fn automatic_policy_pins_the_planned_card_until_reselection() {
+    let mut row = audio8("cuda");
+    row["targets"] = json!([
+        {"targetId":"auto","kind":"auto","backend":"cuda","state":"ready"},
+        {"targetId":"a","kind":"cuda","backend":"cuda","state":"ready"},
+        {"targetId":"b","kind":"cuda","backend":"cuda","state":"ready"}
+    ]);
+    row["requestedTargetId"] = json!("auto");
+    row["plannedTargetId"] = json!("a");
+    row["revision"] = json!("first");
+    describe(std::slice::from_mut(&mut row));
+    assert_eq!(row["selectable"], true);
+    let mut choice = select(&row);
+    choice.target_id = Some("auto".into());
+    let saved = resolve(&[row.clone()], &choice, None).unwrap();
+    for (key, value, reason) in [
+        ("revision", json!("next"), "generation_changed"),
+        ("plannedTargetId", json!("b"), "generation_changed"),
+        ("runningTargetId", json!("b"), "target_conflict"),
+        ("plannedTargetId", Value::Null, "target_missing"),
+    ] {
+        let mut pending = row.clone();
+        pending[key] = value;
+        assert_eq!(resolve(&[pending], &choice, Some(&saved)), Err(reason));
+    }
+    let mut blocked = row.clone();
+    blocked["targets"][1]["state"] = json!("blocked");
+    describe(std::slice::from_mut(&mut blocked));
+    assert_eq!(blocked["selection_reason"], "target_conflict");
+    assert_eq!(resolve(&[row], &choice, Some(&saved)), Ok(saved));
+}
+
+#[test]
 fn address_is_exact_and_unique() {
     let cpu = audio8("cpu");
     let gpu = audio8("cuda");

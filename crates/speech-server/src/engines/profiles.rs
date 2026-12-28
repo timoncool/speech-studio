@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(untagged)]
 pub(crate) enum Parameter {
     Flag(bool),
@@ -15,7 +15,7 @@ pub(crate) enum Parameter {
 
 type Fields = BTreeMap<String, Parameter>;
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProfileSelection {
     pub route_id: String,
@@ -23,8 +23,9 @@ pub(crate) struct ProfileSelection {
     pub session: Fields,
     #[serde(default)]
     pub request: Fields,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
-    #[serde(rename = "targetId")]
+    #[serde(rename = "targetId", skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
 }
 
@@ -35,7 +36,7 @@ pub(crate) struct ProfileSnapshot {
     actual_device: Value,
 }
 
-fn route_id(row: &Value) -> String {
+pub(crate) fn route_id(row: &Value) -> String {
     // A cold and a running instance of the same planned backend share an address.
     let address = json!([row["engine"], row["family"], row["model"], row["task"], row["mode"],
         row["planned_backend"]]);
@@ -44,9 +45,21 @@ fn route_id(row: &Value) -> String {
     format!("r1-{hex}")
 }
 
+fn registered(row: &Value) -> bool {
+    use acpp_server::Backend;
+    let known_backend = [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan]
+        .into_iter().any(|backend| row["planned_backend"] == super::acpp::backend_key(backend));
+    known_backend && row["engine"] == "audio.cpp" && crate::components::capabilities::audio_specs().into_iter()
+        .any(|(model, family, task, mode)| row["model"] == model && row["family"] == family
+            && row["task"] == task && row["mode"] == json!(mode))
+}
+
 fn schema(row: &Value) -> Value {
     let mut schema = json!({"session":{}, "request":{}});
-    if row["engine"] != "audio.cpp" || row["running"] != true || row["usable"] != true {
+    if row["running"] != true || row["usable"] != true || !registered(row)
+        || row["backend"] != row["planned_backend"] || row["backend"].is_null()
+        || !row["reason"].is_null() || row.get("schema").is_some_and(|s| s != 1)
+    {
         return schema;
     }
     let has = |scope: &str, key: &str| row[scope].as_array().is_some_and(|a| a.iter().any(|v| v == key));
@@ -110,16 +123,21 @@ pub(crate) fn resolve<'a>(
     if row["installed"] != true || row["available"] != true {
         return Err(row["reason"].as_str().unwrap_or("unavailable"));
     }
-    if let Some(reason) = row["reason"].as_str() {
-        if reason != "not_running" || previous.is_some() {
-            return Err(reason);
-        }
+    let cold = row["reason"] == "not_running" && previous.is_none()
+        && row["running"] == false && row["usable"] == false;
+    if !cold && !row["reason"].is_null() {
+        return Err(row["reason"].as_str().unwrap_or("unknown_schema"));
     }
-    if row["running"] == true && (row["backend"].is_null() || row["backend"] != row["planned_backend"]) {
+    if !registered(row) {
+        return Err("unsupported_mode");
+    }
+    if (!row["backend"].is_null() && row["backend"] != row["planned_backend"])
+        || (row["running"] == true && row["backend"].is_null())
+    {
         return Err("backend_conflict");
     }
-    if row["planned_backend"].as_str().is_none()
-        || ((previous.is_some() || row["reason"] != "not_running") && (row["running"] != true || row["usable"] != true))
+    if row["planned_backend"].as_str().is_none_or(|s| s.trim().is_empty())
+        || (!cold && (row["running"] != true || row["usable"] != true))
     {
         return Err("probe_required");
     }
@@ -137,9 +155,31 @@ pub(crate) fn resolve<'a>(
             if !target["reason"].is_null() || target["state"] != "ready" {
                 return Err(target["reason"].as_str().unwrap_or("target_unavailable"));
             }
-            json!([id, target["kind"], target["capability"]])
+            let planned = &row["plannedTargetId"];
+            let physical_target = if target["kind"] == "auto" {
+                let physical = planned.as_str().ok_or("target_missing")?;
+                let mut cards = targets.iter().filter(|t| t["targetId"] == physical);
+                let card = cards.next().ok_or("target_missing")?;
+                if cards.next().is_some() || card["kind"] == "auto" || card["backend"] != target["backend"]
+                    || card["state"] != "ready" || !card["reason"].is_null()
+                {
+                    return Err("target_conflict");
+                }
+                card
+            } else {
+                if !planned.is_null() && planned.as_str() != Some(id.as_str()) {
+                    return Err("target_conflict");
+                }
+                target
+            };
+            if !row["runningTargetId"].is_null() && row["runningTargetId"] != physical_target["targetId"] {
+                return Err("target_conflict");
+            }
+            json!([id, target["kind"], target["capability"], planned,
+                physical_target["kind"], physical_target["capability"], physical_target["build"],
+                row["requestedTargetId"], row["revision"]])
         }
-        _ => return Err("target_missing"),
+        _ => return Err(row["targetReason"].as_str().unwrap_or("target_missing")),
     };
     let binding = json!([row["release_id"], row["protocol"], row["abi"], row["generation"],
         row["files"], row["requested_backend"], row["requested_device"], target]);
@@ -163,13 +203,15 @@ pub(crate) fn describe(routes: &mut [Value]) {
         }
         row["route_id"] = route_id(row).into();
         row["profile_params"] = schema(row);
-        row["identity_reason"] = json!(["release_id", "protocol", "abi", "generation"]
+        row["identity_reason"] = json!(["release_id", "protocol", "abi", "generation", "files"]
             .iter().any(|key| row[*key].is_null()).then_some("identity_unknown"));
     }
     for index in 0..routes.len() {
+        let row = &routes[index];
         let selection = ProfileSelection {
-            route_id: route_id(&routes[index]), session: Fields::new(), request: Fields::new(),
-            resource: None, target_id: None,
+            route_id: route_id(row), session: Fields::new(), request: Fields::new(),
+            resource: None, target_id: row["requestedTargetId"].as_str()
+                .or_else(|| row["plannedTargetId"].as_str()).map(str::to_owned),
         };
         let result = resolve(routes, &selection, None);
         let reason = json!(result.err());
