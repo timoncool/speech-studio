@@ -1132,6 +1132,12 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
                     return Err(format!("{stem}: missing variant parent {parent}"));
                 }
                 lib::check_reuse(dir, parent, &ambiguous)?;
+                let mut expected = std::collections::BTreeMap::new();
+                for file in super::namespace::family_files(dir, parent)? {
+                    let digest = lib::audio_revision(&dir.join(&file))?;
+                    expected.insert(file, digest);
+                }
+                reuse_files.insert(parent.clone(), expected);
                 let after = lib::voice_revision_readonly(dir, parent)?;
                 if after != before {
                     return Err(lib::CHANGED.into());
@@ -1297,10 +1303,9 @@ pub(crate) fn commit_voice_archive<T>(
         with_voice_revisions(dir, installed, || {
             for name in reused.keys() {
                 lib::check_reuse(dir, name, &ambiguous)?;
-                if let Some(expected) = reuse_files.get(name) {
-                    if !matches_bundle(dir, name, expected)? {
-                        return Err(lib::CHANGED.into());
-                    }
+                let expected = reuse_files.get(name).ok_or(lib::CHANGED)?;
+                if !matches_bundle(dir, name, expected)? {
+                    return Err(lib::CHANGED.into());
                 }
             }
             finish(plan, same)
@@ -2658,6 +2663,13 @@ mod tests {
             legacy.write_all(&std::fs::read(src.path().join(file)).unwrap()).unwrap();
         }
         let zip = legacy.finish().unwrap().into_inner();
+        let plan = prepare_voice_archive(dir, std::io::Cursor::new(&zip)).unwrap();
+        std::fs::write(dir.join("P.jpg"), b"foreign").unwrap();
+        let result: Result<(), String> = commit_voice_archive(dir, plan, |_, _| panic!("changed parent"));
+        assert!(result.is_err());
+        assert!(!dir.join("V.wav").exists() && !dir.join("V.json").exists());
+        assert_eq!(std::fs::read(dir.join("P.jpg")).unwrap(), b"foreign");
+        std::fs::remove_file(dir.join("P.jpg")).unwrap();
         let plan = prepare_voice_archive(dir, std::io::Cursor::new(&zip)).unwrap();
         std::fs::remove_file(dir.join("P.wav")).unwrap();
         let result: Result<(), String> = commit_voice_archive(dir, plan, |_, _| panic!("orphan published"));

@@ -733,13 +733,13 @@ pub(super) fn install_error(dir: &Path, error: String) -> String {
     error
 }
 
-struct InstallFile {
+pub(super) struct InstallFile {
     handle: std::fs::File,
     digest: String,
 }
 
 impl InstallFile {
-    fn open(path: &Path) -> Result<Self, String> {
+    pub(super) fn open(path: &Path) -> Result<Self, String> {
         if !regular(path)? {
             return Err(CHANGED.into());
         }
@@ -843,7 +843,8 @@ fn publish_install(
 }
 
 pub(super) fn publish_pack(
-    dir: &Path, stage: tempfile::TempDir, manifest: &[(&str, u64, &str)], missing: &[&str],
+    dir: &Path, stage: tempfile::TempDir, manifest: &[(&str, u64, &str)],
+    reused: &std::collections::BTreeMap<&str, InstallFile>,
 ) -> Result<(), String> {
     use std::collections::{BTreeMap, BTreeSet};
     let mut groups = BTreeMap::<&str, BTreeSet<String>>::new();
@@ -856,13 +857,21 @@ pub(super) fn publish_pack(
             || !groups.entry(name).or_default().insert(file.to_owned()) {
             return Err(CHANGED.into());
         }
-        if missing.contains(&file) {
+        if !reused.contains_key(file) {
             moves.push((stage.path().join(file), dir.join(file)));
         }
     }
     let audio = |path: &Path| path.extension().and_then(|s| s.to_str())
         .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str()));
-    if moves.len() != missing.len() || groups.values().any(|files| {
+    let mut reserved = BTreeSet::new();
+    for name in groups.keys() {
+        let keys: BTreeSet<_> = namespace::keys(name).collect();
+        if !reserved.is_disjoint(&keys) {
+            return Err(CHANGED.into());
+        }
+        reserved.extend(keys);
+    }
+    if groups.is_empty() || moves.len() + reused.len() != manifest.len() || groups.values().any(|files| {
         files.len() != 2 || files.iter().filter(|file| audio(Path::new(file))).count() != 1
     }) {
         return Err(CHANGED.into());
@@ -878,7 +887,7 @@ pub(super) fn publish_pack(
         for (&name, files) in &groups {
             check_pending(dir, name)?;
             namespace::check_family_pending(dir, name)?;
-            let expected: BTreeSet<_> = files.iter().filter(|file| installed || !missing.contains(&file.as_str())).cloned().collect();
+            let expected: BTreeSet<_> = files.iter().filter(|file| installed || reused.contains_key(file.as_str())).cloned().collect();
             if namespace::family_files(dir, name)? != expected
                 || (expected.is_empty() && namespace::keys(name).any(|key| occupied.contains(&key)))
                 || regular(&dir.join(WORK).join(format!("{name}.snapshot")))? {
@@ -886,8 +895,11 @@ pub(super) fn publish_pack(
             }
         }
         for &(file, size, digest) in manifest {
-            let root = if !installed && missing.contains(&file) { pending.as_path() } else { dir };
+            let root = if !installed && !reused.contains_key(file) { pending.as_path() } else { dir };
             let path = root.join(file);
+            if let Some(owner) = reused.get(file) {
+                owner.verify(&path)?;
+            }
             if !regular(&path)? || path.metadata().map_err(|e| e.to_string())?.len() != size
                 || crate::setup::sha256_file(&path, &|| false).map_err(|e| e.to_string())?.as_deref() != Some(digest) {
                 return Err(format!("{file}: {CHANGED}"));
@@ -1025,7 +1037,8 @@ pub(super) fn publish_download(
                 return Err(conflict());
             }
         }
-        if !installed && audio_path(dir, name).map(|_| installed_revision(dir, name)).transpose()? != prior_revision {
+        if !installed && (audio_path(dir, name).map(|_| installed_revision(dir, name)).transpose()? != prior_revision
+            || (has_receipt && proof.as_ref() != Some(&download_receipt(dir, name, &previous)?))) {
             return Err(conflict());
         }
         Ok(())
@@ -2079,10 +2092,18 @@ mod tests {
         let audio = hash(dir.join("A.wav"));
         let text = hash(stage.path().join("A.lab"));
         let manifest = [("A.wav", 5, audio.as_str()), ("A.lab", 4, text.as_str())];
-        publish_pack(dir, stage, &manifest, &["A.lab"]).unwrap();
-        let repeat = || publish_pack(dir, tempfile::tempdir_in(dir).unwrap(), &manifest, &[]);
+        let mut reused = std::collections::BTreeMap::from([("A.wav", InstallFile::open(&dir.join("A.wav")).unwrap())]);
+        publish_pack(dir, stage, &manifest, &reused).unwrap();
+        reused.insert("A.lab", InstallFile::open(&dir.join("A.lab")).unwrap());
+        let repeat = || publish_pack(dir, tempfile::tempdir_in(dir).unwrap(), &manifest, &reused);
         repeat().unwrap();
-        for file in ["A.flac", "A.wav.txt", ".work/A.words.pending", "A.json"] {
+        std::fs::rename(dir.join("A.wav"), dir.join("saved")).unwrap();
+        std::fs::write(dir.join("A.wav"), b"audio").unwrap();
+        assert!(repeat().is_err());
+        assert_eq!(std::fs::read(dir.join("A.wav")).unwrap(), b"audio");
+        std::fs::remove_file(dir.join("A.wav")).unwrap();
+        std::fs::rename(dir.join("saved"), dir.join("A.wav")).unwrap();
+        for file in ["A.flac", "A.wav.txt", ".work/A.words.pending", ".work/A.wav.snapshot", "A.json"] {
             std::fs::write(dir.join(file), b"mine").unwrap();
             assert!(repeat().is_err(), "{file}");
             assert_eq!(std::fs::read(dir.join(file)).unwrap(), b"mine");

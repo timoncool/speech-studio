@@ -1092,24 +1092,34 @@ fn fetch_voice_at(
 /// Скачать пак голосов (VibeVoice) закреплённой ревизии, сверить SHA-256 и распаковать в `dir` (плоско, .mp3+.txt
 /// пары). Прогресс -> cb. Пак, который уже лежит у другой программы timoncool (Dub Studio), берётся у неё без закачки.
 pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
+    install_pack(dir, cb).map_err(|error| library::install_error(dir, error))
+}
+
+fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
     let work = dir.join(library::WORK);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let stage = tempfile::tempdir_in(&work).map_err(|e| e.to_string())?;
     let manifest: Vec<_> = pack_files().collect();
     let mut missing = Vec::new();
+    let mut reused = std::collections::BTreeMap::new();
     for &(name, size, digest) in &manifest {
         let path = dir.join(name);
         match path.symlink_metadata() {
-            Ok(meta) if meta.is_file() && meta.len() == size
-                && crate::setup::sha256_file(&path, &|| false).map_err(|e| e.to_string())?.as_deref() == Some(digest) => {}
+            Ok(meta) if meta.is_file() && meta.len() == size => {
+                let owner = library::InstallFile::open(&path)?;
+                if crate::setup::sha256_file(&path, &|| false).map_err(|e| e.to_string())?.as_deref() != Some(digest) {
+                    return Err(format!("{name}: {}", library::CHANGED));
+                }
+                reused.insert(name, owner);
+            }
             Ok(_) => return Err(library::CHANGED.into()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(name),
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
     }
-    if let Some(app) = take_pack_from_neighbor(stage.path(), &missing)? {
-        library::publish_pack(dir, stage, &manifest, &missing).map_err(|error| library::install_error(dir, error))?;
+    if let Some(app) = take_pack_from_neighbor(stage.path(), &manifest, &missing)? {
+        library::publish_pack(dir, stage, &manifest, &reused)?;
         let count = manifest.len();
         let msg = if app.is_empty() { t!("voices-pack-done", count = count) } else { t!("voices-pack-taken", count = count, app = crate::setup::program_name(&app).to_string()) };
         cb(serde_json::json!({ "stage": "voicepack", "msg": msg, "pct": 100 }));
@@ -1151,7 +1161,7 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
     if count != missing.len() {
         return Err("incomplete voice pack".into());
     }
-    library::publish_pack(dir, stage, &manifest, &missing).map_err(|error| library::install_error(dir, error))?;
+    library::publish_pack(dir, stage, &manifest, &reused)?;
     if let Err(e) = std::fs::remove_file(&zip_path) {
         tracing::warn!("{}: the pack archive was not removed after unpacking: {e}", zip_path.display());
     }
@@ -1171,11 +1181,11 @@ fn pack_files() -> impl Iterator<Item = (&'static str, u64, &'static str)> {
 /// The whole pack linked from the `voices` folder of another program that has every file of it (only the pack's own
 /// files, each by its SHA-256: the rest of that folder is the person's voices and is not touched); the program's id,
 /// empty when the pack is here already, or None when no program has all of it (a file already here and whole is kept).
-fn take_pack_from_neighbor(stage: &Path, missing: &[&str]) -> Result<Option<String>, String> {
+fn take_pack_from_neighbor(stage: &Path, manifest: &[(&str, u64, &str)], missing: &[&str]) -> Result<Option<String>, String> {
     if missing.is_empty() {
         return Ok(Some(String::new()));
     }
-    let files: Vec<_> = pack_files().filter(|(name, _, _)| missing.contains(name)).collect();
+    let files: Vec<_> = manifest.iter().copied().filter(|(name, _, _)| missing.contains(name)).collect();
     for neighbor in studio_hub_client::neighbors::current() {
         let theirs = neighbor.data_dir.join("voices");
         if !files.iter().all(|(name, size, _)| theirs.join(name).metadata().is_ok_and(|m| m.len() == *size)) {
@@ -1184,7 +1194,10 @@ fn take_pack_from_neighbor(stage: &Path, missing: &[&str]) -> Result<Option<Stri
         for (name, _, sha256) in &files {
             studio_hub_client::neighbors::take_file(&theirs.join(name), &stage.join(name), true, |p| {
                 matches!(crate::setup::sha256_file(p, &|| false), Ok(Some(h)) if h == *sha256)
-            }).map_err(|e| format!("{name} from {}: {e}", neighbor.app))?;
+            }).map_err(|e| {
+                tracing::error!("voice pack: {name} from {}: {e}", neighbor.app);
+                format!("{name}: {}", t!("voice-source-changed"))
+            })?;
         }
         return Ok(Some(neighbor.app));
     }

@@ -133,6 +133,10 @@ pub(super) fn check_pending_aliases(dir: &Path, name: &str) -> Result<(), String
         let filename = entry.file_name();
         let file = filename.to_string_lossy();
         let Some((stem, ext)) = file.rsplit_once('.') else { continue };
+        if ext.eq_ignore_ascii_case("snapshot") && file != format!("{name}.snapshot")
+            && keys(stem).any(|key| family.contains(&key)) {
+            return Err(CHANGED.into());
+        }
         if file != format!("{name}.pending") && ext.eq_ignore_ascii_case("pending")
             && keys(stem).any(|key| family.contains(&key)) {
             if !entry.file_type().map_err(|e| e.to_string())?.is_file()
