@@ -51,6 +51,27 @@ Both actions require an `application/json` object of at most 1024 bytes, with no
 
 # Speech export
 
+### Verified playback
+
+Use the existing `/projects/{pid}/exports/{file}` URL with the URL-encoded export ID
+from `GET /renders` (including for nested files), not a filesystem path. The list
+does not fingerprint audio. Ordinary downloads, recipes and the MCP tool are unchanged.
+
+1. For the selected audio only, send `HEAD ?render_probe=1` with caching disabled.
+   On 200 read `X-Speech-Render-Revision` (opaque 64 hexadecimal characters, bound
+   to project, export ID and all bytes). Compare it with the saved value before
+   resuming. This is neither a project revision nor an access token.
+2. Set the media URL to the same path with `?render_rev=<URL-encoded revision>`.
+   GET supports 200, a single byte range (206), or 416 with `Content-Range: bytes */size`.
+   HEAD on this URL rechecks the version without a response body. Both variants
+   send `Cache-Control: no-store`; the studio origin can read the revision header.
+3. On playback failure recheck with that conditional HEAD. 409 means changed
+   (`render_changed` on GET), 404 missing, 423 unfinished import (`import_pending`),
+   503 verification unavailable, 403 access denied. Never switch to an unchecked URL.
+   Empty, duplicate, combined or malformed parameters, paths, non-audio probes and
+   GET with `render_probe` return 400. If an already streaming file changes,
+   the stream can terminate early; no unverified block is sent.
+
 `POST /projects/{pid}/export` returns a job ID. By default it exports the entire project. Pass `chapter` for a chapter, `ids` for a set of block IDs, or both for their intersection. Blocks follow project order. Hidden and non-speaking blocks are skipped. Additional timeline tracks are included only in whole-project exports.
 
 With `per_block: true`, the job encodes each take as its own file. An optional `folder` names an existing absolute destination directory, typically obtained via `POST /pick-folder`. Each run creates a new subfolder there and publishes finished files individually. The terminal result gives that subfolder and its relative `files` and `recipe`. When `folder` is omitted, the existing project export directory and result paths still apply.

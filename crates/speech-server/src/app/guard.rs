@@ -88,6 +88,7 @@ pub(crate) fn cors() -> CorsLayer {
         .allow_headers(Any)
         .expose_headers([
             header::HeaderName::from_static(crate::app::tools::REV_HEADER),
+            header::HeaderName::from_static("x-speech-render-revision"),
             header::HeaderName::from_static(crate::app::text_api::DICTIONARY_REV_HEADER),
             header::ETAG,
             header::HeaderName::from_static("x-source-etag"),
@@ -222,7 +223,7 @@ mod tests {
                 .map(|name| name.trim().to_ascii_lowercase())
                 .collect();
             exposed.sort_unstable();
-            assert_eq!(exposed, ["etag", "x-dictionary-rev", "x-project-rev", "x-source-etag"]);
+            assert_eq!(exposed, ["etag", "x-dictionary-rev", "x-project-rev", "x-source-etag", "x-speech-render-revision"]);
 
             for (origin, host) in [
                 ("https://evil.example", HOST),

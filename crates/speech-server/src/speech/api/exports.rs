@@ -8,6 +8,9 @@ use axum::http::HeaderMap;
 use crate::app::agent::by_agent;
 
 mod save_safety;
+mod render_version;
+#[cfg(test)]
+mod render_version_tests;
 use save_safety::Destination;
 
 #[cfg(test)]
@@ -203,11 +206,26 @@ fn relative_export_path(parts: &[String]) -> String {
     path.to_string_lossy().into_owned()
 }
 
+async fn visible_project(st: &AppState, pid: &str) -> Result<(), Response> {
+    use crate::speech::archive_import::{project_state, ImportState};
+    let workspace = st.workspace.clone();
+    let pid = pid.to_owned();
+    match joined(tokio::task::spawn_blocking(move || project_state(&workspace, &pid)).await)? {
+        Ok(ImportState::Pending) => Err(refuse(StatusCode::LOCKED, "import_pending", "project import pending")),
+        Ok(_) => Ok(()),
+        Err(error) => {
+            tracing::warn!("export visibility: {error}");
+            Err(refuse(StatusCode::SERVICE_UNAVAILABLE, "render_unavailable", "cannot verify project visibility"))
+        }
+    }
+}
+
 // Keep the checked file pinned against replacement through the subsequent open.
 async fn check_export(st: &AppState, pid: &str, file: &str, headers: &HeaderMap) -> Result<Option<std::fs::File>, Response> {
     let valid_name = sp::is_pid(pid) && safe_file(file) && save_safety::valid_part(file);
     let pending_parts = if valid_name { resolve_export_parts(file).ok() } else { None };
     if let Some(parts) = pending_parts.as_ref() {
+        visible_project(st, pid).await?;
         let base = parts.last().map(String::as_str).unwrap_or(file);
         if speech_jobs::epub_overlay::name_pending(&st.workspace, pid, base) {
             return Err(refuse(StatusCode::NOT_FOUND, "no_file", file));
@@ -256,6 +274,9 @@ async fn check_export(st: &AppState, pid: &str, file: &str, headers: &HeaderMap)
 
 /// GET /projects/{pid}/exports/{file} — файл экспорта (скачивание).
 pub async fn export_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>, req: axum::http::Request<axum::body::Body>) -> Response {
+    if let Some(response) = render_version::request(&st, &pid, &file, req.uri(), req.method(), req.headers()).await {
+        return response;
+    }
     let agent_file = by_agent(req.headers())
         && resolve_export_parts(&file).ok().and_then(|parts| parts.last().cloned())
             .and_then(|name| Path::new(&name).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase))
@@ -387,6 +408,9 @@ pub async fn exports_list(State(st): State<AppState>, AxPath(pid): AxPath<String
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", pid);
     }
+    if let Err(response) = visible_project(&st, &pid).await {
+        return response;
+    }
     let dir = st.workspace.join(&pid).join("exports");
     let mut files: Vec<Value> = speech_jobs::epub_overlay::with_publication_read(&st.workspace, &pid, |pending| {
         export_files(&dir).into_iter().filter_map(|(parts, path)| {
@@ -414,6 +438,18 @@ pub async fn renders(State(st): State<AppState>) -> Response {
         let mut out: Vec<Value> = Vec::new();
         for entry in std::fs::read_dir(&workspace).into_iter().flatten().flatten() {
             let pid = entry.file_name().to_string_lossy().into_owned();
+            use crate::speech::archive_import::{project_state, ImportState};
+            if !sp::is_pid(&pid) {
+                continue;
+            }
+            match project_state(&workspace, &pid) {
+                Ok(ImportState::Pending) => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!("render visibility: {error}");
+                    continue;
+                }
+            }
             let exports = entry.path().join("exports");
             let listing = export_files(&exports);
             if listing.is_empty() {
@@ -464,12 +500,12 @@ pub async fn renders(State(st): State<AppState>) -> Response {
     }
 }
 
-fn reveal_export(
+fn reveal_export<T>(
     workspace: &Path,
     pid: &str,
     parts: &[String],
-    reveal: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> Option<std::io::Result<()>> {
+    reveal: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> Option<std::io::Result<T>> {
     if parts.is_empty() {
         return None;
     }
