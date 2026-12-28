@@ -35,6 +35,28 @@ fn choose(snapshot: &Snapshot, id: &str) -> Result<Selection> {
     snapshot.resolve(Build::Cpu, &[id.into()], &BTreeMap::new(), BTreeMap::new())
 }
 
+#[test]
+fn profile_fragment_slot_policy_is_unique_and_scoped() {
+    let table = include_str!("../../engines/profiles/slot_names.tsv");
+    let mut previous = "";
+    let mut count = 0;
+    for line in table.lines() {
+        let columns: Vec<_> = line.split('\t').collect();
+        assert_eq!(columns.len(), 3);
+        let [name, owner, stages] = columns.as_slice() else { unreachable!() };
+        assert!(*name > previous);
+        assert!(name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+        assert!(["audio", "tts", "analysis", "-"].contains(owner));
+        let stages: Vec<_> = stages.split(',').collect();
+        assert!(stages.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(stages.iter().all(|stage| ["asr", "live", "tts", "vc", "ops", "duplex"].contains(stage)));
+        if *name == "haru" { assert_eq!((*owner, stages.as_slice()), ("audio", ["duplex"].as_slice())); }
+        previous = name;
+        count += 1;
+    }
+    assert_eq!(count, 44);
+}
+
 fn langid() -> Component {
     speech_setup::manifest().into_iter().find(|c| c.id == "langid").unwrap()
 }
