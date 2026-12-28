@@ -27,18 +27,20 @@ pub(super) async fn enqueue(paths: &SpeechPaths, queue: &jobs::JobQueue, pid: St
     };
     // blocks with no voice are told before voicing starts, so the window takes the person to choosing one
     let wanted = speech_jobs::wanted(&project, &scope);
-    if let Some((code, e)) = speech_jobs::preflight(paths, &project, &wanted, &scope) {
-        return refuse(StatusCode::CONFLICT, code, e);
-    }
+    let targets = match speech_jobs::preflight(paths, &project, &wanted, &scope) {
+        Ok(targets) => targets,
+        Err((code, e)) => return refuse(StatusCode::CONFLICT, code, e),
+    };
     let aloud = body.get("aloud").and_then(Value::as_bool).unwrap_or(false);
     for _ in 0..40 {
         if let Some((job_id, jobs::JobKind::Synth)) = queue.active_for(&pid).await {
-            if let Some(n) = speech_jobs::try_queue(&pid, &scope) {
+            if let Some(n) = speech_jobs::try_queue(&pid, &scope, &targets) {
                 return Json(json!({ "job_id": job_id, "queued": n })).into_response();
             }
         }
         let p = paths.clone();
         let (pid2, scope2) = (pid.clone(), scope.clone());
+        let submitted = targets.clone();
         let playing = match aloud.then(|| crate::speech::live::aloud(&pid)).transpose() {
             Ok(playing) => playing,
             Err(e) => return refuse(StatusCode::CONFLICT, "no_window", e),
@@ -46,7 +48,7 @@ pub(super) async fn enqueue(paths: &SpeechPaths, queue: &jobs::JobQueue, pid: St
         let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
             let _playing = playing;
             let cb = |ev: Value| progress(ev);
-            speech_jobs::synth(&p, &pid2, &scope2, &cb)
+            speech_jobs::synth(&p, &pid2, scope2, submitted, &cb)
         });
         match queue.enqueue(jobs::JobMeta::new(jobs::JobKind::Synth, Some(&pid)), job).await {
             Ok(job_id) => return Json(json!({ "job_id": job_id })).into_response(),

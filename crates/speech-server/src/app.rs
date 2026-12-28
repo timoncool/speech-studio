@@ -97,32 +97,16 @@ static TOOL_ROOTS: std::sync::OnceLock<SubmissionRoots> = std::sync::OnceLock::n
 type SubmittedPlans = Result<Vec<SynthesisPlan>, String>;
 
 tokio::task_local! {
-    static SUBMISSION: (Option<SubmissionRoots>, std::cell::RefCell<Option<Vec<SynthesisPlan>>>);
-    static JOB_PLANS: std::cell::RefCell<Option<SubmittedPlans>>;
-    static TOOL_DESIGN: std::cell::RefCell<Option<SubmittedPlans>>;
+    static DESIGN_ROOTS: Option<SubmissionRoots>;
+    static DESIGN_PLANS: std::cell::RefCell<Option<SubmittedPlans>>;
 }
 
 pub(crate) async fn submission_scope<T>(design: Option<SubmissionRoots>, work: impl std::future::Future<Output = T>) -> T {
-    SUBMISSION.scope((design, Default::default()), work).await
-}
-
-pub(crate) fn remember_submission(plans: Vec<SynthesisPlan>) {
-    let _ = SUBMISSION.try_with(|(_, slot)| slot.replace(Some(plans)));
-}
-
-pub(crate) fn remember_blocks(assignments: &std::collections::BTreeMap<String, String>) {
-    let _ = SUBMISSION.try_with(|(_, slot)| {
-        if let Some(plans) = slot.borrow_mut().as_mut() {
-            for plan in plans {
-                plan.submitted_blocks = assignments.iter().filter(|(_, key)| **key == plan.key)
-                    .map(|(id, _)| id.clone()).collect();
-            }
-        }
-    });
+    DESIGN_ROOTS.scope(design, work).await
 }
 
 pub(crate) fn take_design_submission() -> Option<SubmittedPlans> {
-    TOOL_DESIGN.try_with(|slot| slot.take()).ok().flatten().or_else(take_submission)
+    DESIGN_PLANS.try_with(|slot| slot.take()).ok().flatten()
 }
 
 fn design_target(roots: &SubmissionRoots) -> SubmittedPlans {
@@ -130,28 +114,16 @@ fn design_target(roots: &SubmissionRoots) -> SubmittedPlans {
     SynthesisPlan::targets(&roots.0, &roots.1, &[format!("qwen-design:{quant}")])
 }
 
-pub(crate) fn take_submission() -> Option<SubmittedPlans> {
-    JOB_PLANS.try_with(|slot| slot.take()).ok().flatten()
-}
-
 pub(crate) fn carry_job<A, R>(work: impl FnOnce(A) -> R + Send + 'static) -> impl FnOnce(A) -> R + Send + 'static {
     // Capture only when the handler actually submits a job, after request validation.
     // Each closure owns its snapshot, even for identical concurrent requests.
-    let plans = SUBMISSION.try_with(|(design, speech)| {
-        if let Some(roots) = design {
-            Some(design_target(roots))
-        } else {
-            speech.take().map(Ok)
-        }
-    }).ok().flatten();
-    let tool_design = if plans.is_none() && current_actor() == "agent" {
-        TOOL_ROOTS.get().map(design_target)
-    } else {
-        None
+    let plans = match DESIGN_ROOTS.try_with(Clone::clone).ok().flatten() {
+        Some(roots) => Some(design_target(&roots)),
+        None if current_actor() == "agent" => TOOL_ROOTS.get().map(design_target),
+        None => None,
     };
     let job = context::carry_job(work);
-    move |argument| JOB_PLANS.sync_scope(std::cell::RefCell::new(plans), ||
-        TOOL_DESIGN.sync_scope(std::cell::RefCell::new(tool_design), || job(argument)))
+    move |argument| DESIGN_PLANS.sync_scope(std::cell::RefCell::new(plans), || job(argument))
 }
 
 pub(crate) use events::publish;

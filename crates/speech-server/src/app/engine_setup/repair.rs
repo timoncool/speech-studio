@@ -324,15 +324,12 @@ pub(super) fn ready_plans(data: &Path, models: &Path, keys: &[String], all: Vec<
 
 pub(crate) fn check_requirements(
     data: &Path, models: &Path, keys: &[String], readiness: Readiness<'_>,
-) -> Result<(), (&'static str, String)> {
+) -> Result<Vec<Plan>, (&'static str, String)> {
     if keys.is_empty() {
-        if matches!(readiness, Readiness::Repairable) {
-            crate::app::remember_submission(Vec::new());
-        }
-        return Ok(());
+        return Ok(Vec::new());
     }
     if matches!(readiness, Readiness::Ready) {
-        return ready_plans(data, models, keys, manifest()).map(|_| ());
+        return ready_plans(data, models, keys, manifest());
     }
     check_selection(models, keys).map_err(|e| ("model_missing", e))?;
     let plans = modes(data, models, &manifest(), keys).map_err(|e| {
@@ -344,12 +341,8 @@ pub(crate) fn check_requirements(
             plan.check_files(data, models).map_err(|e| ("model_missing", e.detail))?;
         }
     }
-    let submitting = matches!(readiness, Readiness::Repairable);
     check_plans(&plans, readiness)?;
-    if submitting {
-        crate::app::remember_submission(plans);
-    }
-    Ok(())
+    Ok(plans)
 }
 
 pub(super) fn check_plans(plans: &[Plan], readiness: Readiness<'_>) -> Result<(), (&'static str, String)> {

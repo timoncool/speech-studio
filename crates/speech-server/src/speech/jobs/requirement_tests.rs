@@ -1,48 +1,159 @@
 use super::*;
 
-#[tokio::test]
-async fn mixed_submission_keeps_each_blocks_talker() {
+fn submission_fixture(root: &Path) -> (SpeechPaths, SpeechProject) {
+    let paths = SpeechPaths {
+        repo_root: root.into(), workspace: root.join("workspace"),
+        models_root: root.join("models"), voices_dir: root.join("voices"),
+    };
+    std::fs::create_dir(&paths.models_root).unwrap();
+    std::fs::write(paths.models_root.join("active.json"), br#"{"tts_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#).unwrap();
+    let mut project = SpeechProject::default();
+    project.settings.lang = "en".into();
+    project.settings.engine = "qwen3-tts".into();
+    project.settings.one_voice = false;
+    project.settings.auto_stress = false;
+    project.chapters.push(sp::Chapter {
+        id: "chapter".into(),
+        blocks: vec![
+            Block { id: "library".into(), voice: Some("Anna".into()), text: "Hello".into(), ..Default::default() },
+            Block { id: "preset".into(), voice: Some("ryan".into()), text: "Goodbye".into(), ..Default::default() },
+        ],
+        ..Default::default()
+    });
+    (paths, project)
+}
+
+#[test]
+fn mixed_submission_keeps_each_blocks_talker() {
     let root = tempfile::tempdir().unwrap();
-    let models = root.path().join("models");
-    std::fs::create_dir(&models).unwrap();
-    std::fs::write(models.join("active.json"), br#"{"tts_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#).unwrap();
+    let (paths, project) = submission_fixture(root.path());
     let base = "qwen-base:Q4_K_M".to_owned();
     let custom = "qwen-custom:Q4_K_M".to_owned();
     let library = "library".to_owned();
     let preset = "preset".to_owned();
-    let job = crate::app::submission_scope(None, async {
-        crate::app::check_requirements(root.path(), &models, &[base.clone(), custom.clone()],
-            crate::app::Readiness::Repairable).unwrap();
-        crate::app::remember_blocks(&BTreeMap::from([(library.clone(), base.clone()), (preset.clone(), custom.clone())]));
-        crate::app::carry_job(|()| crate::app::take_submission().unwrap().unwrap())
-    }).await;
-    let plans = job(());
+    let blocks = speech_selection(&paths, &project, &[library.clone(), preset.clone()]).unwrap().render;
+    let plans = synthesis_targets(&paths, &project, &blocks).unwrap();
     assert_eq!(submitted_mode(&plans, &library), Some(&base));
     assert_eq!(submitted_mode(&plans, &preset), Some(&custom));
     assert_ne!(submitted_mode(&plans, &library), Some(&custom));
 }
 
-#[tokio::test]
-async fn independent_submissions_carry_their_own_targets_to_job_queue_workers() {
+#[test]
+fn independent_submissions_keep_their_own_targets() {
     let root = tempfile::tempdir().unwrap();
-    let models = root.path().join("models");
-    std::fs::create_dir(&models).unwrap();
-    let mut jobs = Vec::new();
-    for quant in ["Q4_K_M", "Q8_0"] {
-        std::fs::write(models.join("active.json"), json!({"tts_backend":"cpu","qwen_tts_quant":quant}).to_string()).unwrap();
-        jobs.push(crate::app::submission_scope(None, async {
-            crate::app::check_requirements(root.path(), &models, &[format!("qwen-base:{quant}")],
-                crate::app::Readiness::Repairable).unwrap();
-            crate::app::carry_job(|()| crate::app::take_submission().unwrap().unwrap())
-        }).await);
-    }
-    let current = jobs.pop().unwrap()(());
+    let (paths, project) = submission_fixture(root.path());
+    let blocks = speech_selection(&paths, &project, &["library".into()]).unwrap().render;
+    let old = synthesis_targets(&paths, &project, &blocks).unwrap();
+    crate::engines::models::set_selection(&paths.models_root, "qwen_tts_quant", "Q8_0").unwrap();
+    let current = synthesis_targets(&paths, &project, &blocks).unwrap();
     assert_eq!(current[0].key, "qwen-base:Q8_0");
-    let old = jobs.pop().unwrap()(());
     assert_eq!(old[0].key, "qwen-base:Q4_K_M");
-    let result = crate::app::SynthesisPlan::ensure_matching(root.path(), &models, &[current[0].key.clone()], &old,
+    let result = crate::app::SynthesisPlan::ensure_matching(root.path(), &paths.models_root, &[current[0].key.clone()], &old,
         &|_| panic!("unexpected transfer"));
     assert!(result.unwrap_err().contains("selection changed"));
+}
+
+async fn deferred_preset(paths: &SpeechPaths, queue: &crate::jobs::JobQueue, pid: &str) -> Value {
+    let (paths, queue, pid) = (paths.clone(), queue.clone(), pid.to_owned());
+    let response = tokio::spawn(async move {
+        crate::speech::synthesis::enqueue(&paths, &queue, pid, json!({"ids":["preset"], "seed":42})).await
+    }).await.unwrap();
+    let status = response.status();
+    let body: Value = serde_json::from_slice(&axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert!(status.is_success(), "{body}");
+    body
+}
+
+#[tokio::test]
+async fn independent_submissions_carry_their_own_targets_to_job_queue_workers() {
+    use crate::jobs::{JobKind, JobMeta, JobQueue};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, project) = submission_fixture(root.path());
+    let old = sp::new_id();
+    let current = sp::new_id();
+    for pid in [&old, &current] {
+        crate::speech::save(&paths.workspace, pid, &project).unwrap();
+    }
+    let queue = JobQueue::new();
+    let (release, gate) = std::sync::mpsc::channel();
+    queue.enqueue(JobMeta::new(JobKind::Synth, None), Box::new(move |_| {
+        gate.recv().unwrap();
+        Ok(Value::Null)
+    })).await.unwrap();
+    let first = deferred_preset(&paths, &queue, &old).await;
+    crate::engines::models::set_selection(&paths.models_root, "qwen_tts_quant", "Q8_0").unwrap();
+    let second = deferred_preset(&paths, &queue, &current).await;
+    assert_ne!(first["job_id"], second["job_id"]);
+    // Only the still-current submission may reach the storage writer.
+    let _no_transfer = crate::model_storage::reserve(root.path()).unwrap();
+    let busy = crate::model_storage::writer(root.path()).unwrap_err().detail;
+    release.send(()).unwrap();
+    for (pid, response, expected) in [(old, first, t!("render-model-changed")), (current, second, busy)] {
+        assert!(response.get("queued").is_none());
+        let job = queue.wait(response["job_id"].as_str().unwrap(), 10).await.unwrap();
+        assert_eq!(job["status"], "error");
+        assert_eq!(job["error"], expected);
+        assert!(!takes_dir(&paths, &pid).exists());
+    }
+}
+
+#[tokio::test]
+async fn active_project_dequeues_each_scope_with_its_own_snapshot() {
+    for final_quant in ["Q4_K_M", "Q8_0"] {
+        run_active_project(final_quant).await;
+    }
+}
+
+async fn run_active_project(final_quant: &str) {
+    use crate::jobs::{JobKind, JobMeta, JobQueue};
+    let root = tempfile::tempdir().unwrap();
+    let (paths, mut project) = submission_fixture(root.path());
+    let first = project.block_mut("library").unwrap();
+    first.engine = Some("higgs".into());
+    first.voice = None;
+    let pid = sp::new_id();
+    crate::speech::save(&paths.workspace, &pid, &project).unwrap();
+    let queue = JobQueue::new();
+    let (started, running) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let (worker, id) = (paths.clone(), pid.clone());
+    let (job_id, done) = queue.enqueue_awaitable(JobMeta::new(JobKind::Synth, Some(&pid)), Box::new(move |_| {
+        let scope = Scope { ids: Some(vec!["library".into()]), ..Default::default() };
+        let started = std::cell::Cell::new(Some(started));
+        synth(&worker, &id, scope, Vec::new().into(), &|event| {
+            assert_eq!(event["stage"], "speech_synth");
+            started.take().unwrap().send(()).unwrap();
+            gate.recv().unwrap();
+        })
+    })).await.unwrap();
+    running.await.unwrap();
+    let first = deferred_preset(&paths, &queue, &pid).await;
+    assert_eq!(first, json!({"job_id":job_id, "queued":1}));
+    crate::engines::models::set_selection(&paths.models_root, "qwen_tts_quant", "Q8_0").unwrap();
+    let second = deferred_preset(&paths, &queue, &pid).await;
+    assert_eq!(second, json!({"job_id":job_id, "queued":2}));
+    let pending = queue_of(&pid);
+    assert_eq!(pending.len(), 2);
+    for (item, key) in pending.iter().zip(["qwen-custom:Q4_K_M", "qwen-custom:Q8_0"]) {
+        assert_eq!(item.targets.len(), 1);
+        assert_eq!(item.targets[0].key, key);
+        assert_eq!(item.targets[0].submitted_blocks, ["preset"]);
+        assert_eq!(item.scope.seed, Some(42));
+        assert_eq!(serde_json::to_value(item).unwrap(), json!({"n":item.n,"scope":item.scope,"added":item.added}));
+    }
+    assert_eq!(unqueue(&pid, Some(1)), 1);
+    crate::speech::edit(&paths.workspace, &pid, |project| project.block_mut("library").unwrap().hidden = true).unwrap();
+    crate::engines::models::set_selection(&paths.models_root, "qwen_tts_quant", final_quant).unwrap();
+    let _no_transfer = crate::model_storage::reserve(root.path()).unwrap();
+    let expected = if final_quant == "Q8_0" {
+        crate::model_storage::writer(root.path()).unwrap_err().detail
+    } else {
+        t!("render-model-changed")
+    };
+    release.send(()).unwrap();
+    assert_eq!(done.await.unwrap().unwrap_err(), expected);
+    assert!(!voicing(&pid));
+    assert!(!takes_dir(&paths, &pid).exists());
 }
 
 #[test]
@@ -244,18 +355,18 @@ fn enqueue_accepts_repairable_modes_while_preview_reports_missing_files() {
     let scope = Scope { ids: Some(vec!["one".into()]), force: true, ..Default::default() };
     let ids = wanted(&project, &scope);
     assert_eq!(not_ready(&p, &project, &ids).unwrap().0, "model_missing");
-    assert_eq!(preflight(&p, &project, &ids, &scope), None);
+    assert_eq!(preflight(&p, &project, &ids, &scope).unwrap()[0].key, "supertonic");
     project.settings.engine = "higgs".into();
     project.settings.one_voice = false;
     project.settings.voice = Some("library-voice".into());
     project.chapters[0].blocks[0].engine = Some("supertonic".into());
     let blocks = planned_blocks(&p, &project, &ids, &scope).unwrap();
-    assert_eq!(preflight(&p, &project, &ids, &scope).unwrap().0, "no_voice");
+    assert_eq!(preflight(&p, &project, &ids, &scope).unwrap_err().0, "no_voice");
     let error = prepare_modes(&p, &project, &blocks, |_| panic!("must not download")).unwrap_err();
     assert!(error.contains("library-voice"), "{error}");
     project.chapters[0].blocks[0].engine = Some("qwen3-tts".into());
     std::fs::write(p.models_root.join("active.json"), br#"{"qwen_tts_quant":"invalid"}"#).unwrap();
-    let (code, error) = preflight(&p, &project, &ids, &scope).unwrap();
+    let (code, error) = preflight(&p, &project, &ids, &scope).unwrap_err();
     assert_eq!(code, "no_voice");
     assert!(error.contains("library-voice"), "{error}");
     assert!(!p.models_root.join(".setup-download.json").exists());

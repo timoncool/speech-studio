@@ -19,12 +19,16 @@ impl Scope {
     }
 }
 
+pub(super) type SynthesisTargets = std::sync::Arc<[crate::app::SynthesisPlan]>;
+
 /// Запрос озвучки, вставший в очередь, пока проект озвучивается.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Queued {
     pub n: u64,
     pub scope: Scope,
     pub added: u64,
+    #[serde(skip)]
+    targets: SynthesisTargets,
 }
 
 /// Очереди озвучки по проектам. `None` — задача проекта уже заканчивается: новые запросы ставятся новой задачей.
@@ -35,11 +39,11 @@ pub fn queue_of(pid: &str) -> Vec<Queued> {
 }
 
 /// Встать в очередь работающей задачи проекта; `None` — задачи нет или она уже заканчивается.
-pub fn try_queue(pid: &str, scope: &Scope) -> Option<u64> {
+pub(super) fn try_queue(pid: &str, scope: &Scope, targets: &SynthesisTargets) -> Option<u64> {
     let mut q = QUEUE.lock().ok()?;
     let list = q.get_mut(pid)?.as_mut()?;
     let n = list.iter().map(|x| x.n).max().unwrap_or(0) + 1;
-    list.push(Queued { n, scope: scope.clone(), added: sp::now() });
+    list.push(Queued { n, scope: scope.clone(), added: sp::now(), targets: targets.clone() });
     Some(n)
 }
 
