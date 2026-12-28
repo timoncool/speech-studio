@@ -902,6 +902,10 @@ pub struct SpeechProject {
     pub(crate) queued_performance: Option<QueuedPerformance>,
     #[serde(skip)]
     pub(crate) editor_update: bool,
+    // Editor reconciliation is infallible at the call site; the locked writer
+    // checks the transition together with book validation before publication.
+    #[serde(skip)]
+    pub(crate) transition_error: Option<String>,
     #[serde(skip)]
     pub(crate) voice_rename: Option<(String, String)>,
     #[serde(skip)]
@@ -1009,7 +1013,7 @@ pub struct BookMeta {
 
 impl Default for SpeechProject {
     fn default() -> Self {
-        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), attached_root: None, queued_performance: None, editor_update: false, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
+        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), attached_root: None, queued_performance: None, editor_update: false, transition_error: None, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
     }
 }
 
@@ -1058,7 +1062,13 @@ impl SpeechProject {
         self.reading_revisions.clear();
     }
 
-    pub(super) fn replace_text_chapters(&mut self, chapters: Vec<Chapter>) {
+    pub(super) fn replace_text_chapters(&mut self, mut chapters: Vec<Chapter>) {
+        let existing: std::collections::HashSet<_> = self.blocks().map(|b| b.id.as_str()).collect();
+        for block in chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+            if !existing.contains(block.id.as_str()) {
+                super::acting::clear_new_block(block);
+            }
+        }
         self.chapters = chapters;
         self.reconcile_rebuilt_chapters();
     }
@@ -1437,6 +1447,9 @@ impl SpeechProject {
     }
 
     pub(super) fn validate_book(&self, rules: &ValidationRules) -> Result<(), String> {
+        if let Some(error) = &self.transition_error {
+            return Err(error.clone());
+        }
         if self.kind != KIND {
             return Err(format!("this is a {} project, not a speech one", self.kind));
         }
@@ -2431,13 +2444,32 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
             }
         }
     }
+    project.transition_error = super::acting::reconcile_roles(was, project).err();
     let previous: HashMap<_, _> = was.blocks().map(|b| (b.id.as_str(), b)).collect();
+    let retained_ids: std::collections::HashSet<_> = project.blocks().map(|b| b.id.as_str()).collect();
+    let replaces_approved = previous.values().any(|b| approved_number(b).is_some()
+        && !retained_ids.contains(b.id.as_str())) && project.blocks().any(|b| !previous.contains_key(b.id.as_str()));
+    if replaces_approved {
+        project.transition_error = Some("cannot replace approved block with a new identity".into());
+    }
     let recordings: HashMap<_, _> =
         was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t))).collect();
+    let unverified: std::collections::HashSet<_> = recordings.values()
+        .filter(|take| take.source == "own" && !take.file.is_empty()
+            && (take.pending_recording.is_some() || take.qc.as_ref().is_some_and(|qc| !qc.ok())))
+        .map(|take| take.file.to_lowercase()).collect();
+    let mut projected = std::collections::HashSet::new();
     let referenced = project.performance.as_ref().map(referenced_takes);
     for chapter in &mut project.chapters {
         for block in &mut chapter.blocks {
             let old = previous.get(block.id.as_str()).copied();
+            if old.is_none() && !replaces_approved {
+                // Sanitizing the copy would hide a moved import from the locked recording check.
+                if block.takes.iter().any(|t| unverified.contains(&t.file.to_lowercase())) {
+                    project.transition_error = Some(format!("block {}: renumbered unverified recording", block.id));
+                }
+                super::acting::clear_new_block(block);
+            }
             if block.own_ref.is_none() && !block.own_ref_cleared {
                 block.own_ref = old.and_then(|b| b.own_ref.clone());
             }
@@ -2455,6 +2487,7 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
                     native_speed: native_speed_one(), ..Default::default()
                 };
                 if *take == public {
+                    projected.insert((block.id.clone(), take.n));
                     take.clone_from(prior);
                 } else if take.source == prior.source && take.file == prior.file
                     && take.created == prior.created && take.bytes == prior.bytes
@@ -2528,6 +2561,10 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
     }
     project.reconcile_selection(was.selection_inputs());
     freeze_selected_sources(project);
+    if project.transition_error.is_none() {
+        let replay = project.queued_performance.as_ref().is_some_and(|q| q.replayed.is_some());
+        project.transition_error = super::acting::check_transition(was, project, replay, &projected).err();
+    }
 }
 
 #[derive(Debug)]
@@ -2632,7 +2669,16 @@ impl SpeechProject {
             let role = role_languages.get(&line.speaker).copied();
             language.check_block_language(&self.settings.lang, role, &line.lang).is_err()
         };
+        let previous_speakers: HashMap<_, _> = before.layout.iter()
+            .map(|(_, block, speaker, _)| (block, speaker)).collect();
         for binding in doc.bindings.iter_mut().flatten() {
+            if let (Some(previous), Some(current)) =
+                (previous_speakers.get(&binding.block_id), speakers.get(&binding.block_id))
+            {
+                if **previous != current.speaker {
+                    binding.sample = None;
+                }
+            }
             if changed_text.contains(&binding.block_id) {
                 binding.reading = None;
                 binding.language_plan = None;
