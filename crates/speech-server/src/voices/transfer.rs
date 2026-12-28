@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use super::{library as lib, prepare_reference};
 use crate::engines::{qwen_tts, tts_host};
 
+pub(super) mod assistant;
 pub(super) mod modes;
 pub(super) mod render;
 pub(super) mod snapshot;
@@ -41,6 +42,10 @@ pub(super) fn validate_text(lang: &str, text: &str) -> Result<(), String> {
     if !qwen_tts::LANGS.contains(&lang) {
         return Err(t!("voice-transfer-language"));
     }
+    validate_content(text)
+}
+
+fn validate_content(text: &str) -> Result<(), String> {
     if text.chars().count() > MAX_CHARS
         || text.contains('\0')
         || !text.chars().any(char::is_alphanumeric)

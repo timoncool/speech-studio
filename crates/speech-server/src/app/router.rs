@@ -141,6 +141,20 @@ async fn project_access(
 }
 
 async fn track_request(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    if request.uri().path() == "/voices/transfer/suggest" {
+        let headers = request.headers();
+        let local = match single_header(headers, "origin").and_then(|value| value.split_once("://")) {
+            Some(("tauri", "localhost")) => true,
+            Some(("http" | "https", host)) => valid_authority(host) && guard::local_origin(headers),
+            _ => false,
+        };
+        if !local || !single_header(headers, "host").is_some_and(valid_authority)
+            || single_header(headers, "x-speech-window").is_none()
+            || tools::by_agent(headers) || super::current_actor() == "agent"
+        {
+            return super::refuse(axum::http::StatusCode::FORBIDDEN, "transfer_window_only", "window");
+        }
+    }
     if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| route.as_str() == "/projects/from-book") {
         let response = tools::track(request, next).await;
         // A revision race at storage commit makes track replace the handler's
@@ -341,6 +355,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/voices/design/sample", get(voice_api::design_sample))
         .route("/voices/design/keep", post(voice_api::design_keep))
         .route("/voices/transfer", post(voice_api::transfer))
+        .route(
+            "/voices/transfer/suggest",
+            post(voice_api::suggest)
+                .layer(axum::extract::DefaultBodyLimit::max(8192))
+                .layer(axum::Extension(voice_api::Suggestions::default())),
+        )
         .route("/voices/transfer/sample", get(voice_api::transfer_sample))
         .route("/voices/transfer/keep", post(voice_api::transfer_keep))
         .route("/voices/restore", post(voice_api::restore))

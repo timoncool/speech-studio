@@ -1053,6 +1053,7 @@ pub(crate) fn import_audio(
 }
 
 pub(crate) mod http {
+    pub(crate) use super::transfer::assistant::{suggest, Suggestions};
     pub(crate) use super::exact_copies::exact_copies;
     pub(crate) use super::api::{
         asr_options, clean, commit_voice_archive, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import,
