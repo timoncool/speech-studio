@@ -48,6 +48,17 @@ struct Destinations {
 }
 
 impl Destinations {
+    fn install(&mut self, root: Root, path: &str) -> Result<(), Error> {
+        let destination = root.destination(path);
+        let lower = destination.to_ascii_lowercase();
+        if matches!(lower.as_str(), "models/active.json" | "models/active.json.tmp")
+            || lower.split('/').any(|s| s.ends_with(".part") || s.ends_with(".part.done") || s.ends_with(".json.tmp"))
+        {
+            return Err(Error::new("bad_path"));
+        }
+        self.add(&destination)
+    }
+
     fn add(&mut self, value: &str) -> Result<(), Error> {
         if !path(value) {
             return Err(Error::new("bad_path"));
@@ -84,7 +95,7 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
     if !address(&file.url) || !file.mirrors.iter().all(|url| address(url)) {
         return Err(Error::new("bad_url"));
     }
-    places.add(&file.path)?;
+    places.install(file.root, &file.path)?;
     if file.extract == Extract::None {
         if !file.contents.is_empty() || file.marker.as_ref().is_some_and(|m| m != &file.path) {
             return Err(Error::new("direct_contents"));
@@ -94,9 +105,12 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
     if file.contents.is_empty() {
         return Err(Error::new("missing_contents"));
     }
+    places.install(file.root, &format!("{}.json", file.path))?;
     let mut members = Destinations::default();
     let mut marker_found = file.marker.is_none();
     let mut unpacked = 0u64;
+    let mut roles = HashSet::new();
+    let mut names = BTreeSet::new();
     for member in &file.contents {
         if !id(&member.role) {
             return Err(Error::new("bad_id"));
@@ -105,12 +119,26 @@ fn check_file(file: &FileEntry, places: &mut Destinations) -> Result<(), Error> 
         unpacked = unpacked.checked_add(member.bytes).ok_or_else(|| Error::new("size_overflow"))?;
         members.add(&member.path)?;
         let name = member.path.rsplit('/').next().unwrap();
-        let target = match file.path.rsplit_once('/') {
-            Some((folder, _)) => format!("{folder}/{name}"),
-            None => name.to_owned(),
-        };
-        places.add(&target)?;
+        let target = file.member_path(member);
+        places.install(file.root, &target)?;
+        if !roles.insert(&member.role) {
+            return Err(Error::new("bad_roles"));
+        }
+        names.insert(name);
+        if file.extract == Extract::Libs {
+            let leaf = name.to_ascii_lowercase();
+            if member.path.split('/').any(|p| p.eq_ignore_ascii_case("stubs"))
+                || !(leaf.ends_with(".dll") || leaf.ends_with(".so") || leaf.contains(".so."))
+            {
+                return Err(Error::new("bad_library"));
+            }
+        }
         marker_found |= file.marker.as_ref() == Some(&target);
+    }
+    if file.extract == Extract::Pick && names != BTreeSet::from(["ffmpeg", "ffprobe"])
+        && names != BTreeSet::from(["ffmpeg.exe", "ffprobe.exe"])
+    {
+        return Err(Error::new("bad_pick"));
     }
     if !marker_found {
         return Err(Error::new("bad_marker"));
@@ -158,6 +186,21 @@ fn check_build(build: &mut Build, kind: Kind, files: &BTreeMap<&str, &FileEntry>
         if role.role != file.role {
             return Err(Error::new("role_mismatch"));
         }
+        if matches!(file.extract, Extract::Pick | Extract::Libs) {
+            for member in &file.contents {
+                let leaf = member.path.rsplit('/').next().unwrap().to_ascii_lowercase();
+                let compatible = match (file.extract, build.os.as_str()) {
+                    (Extract::Pick, "windows") => leaf.ends_with(".exe"),
+                    (Extract::Pick, "linux" | "macos") => !leaf.ends_with(".exe"),
+                    (Extract::Libs, "windows") => leaf.ends_with(".dll"),
+                    (Extract::Libs, "linux" | "macos") => leaf.ends_with(".so") || leaf.contains(".so."),
+                    _ => false,
+                };
+                if !compatible {
+                    return Err(Error::new("bad_platform"));
+                }
+            }
+        }
     }
     build.needs.sort_by(|a, b| a.unit_id.cmp(&b.unit_id));
     if build.needs.windows(2).any(|pair| pair[0].unit_id == pair[1].unit_id)
@@ -172,12 +215,12 @@ pub(super) fn validate(doc: &mut Document) -> Result<(), Error> {
     if doc.format != 1 {
         return Err(Error::new("unsupported_format"));
     }
-    let mut destinations = BTreeMap::<Root, Destinations>::new();
+    let mut destinations = Destinations::default();
     let mut files = BTreeMap::new();
     let mut pins = BTreeMap::new();
     for file in &mut doc.files {
         file.contents.sort_by(|a, b| a.path.cmp(&b.path));
-        check_file(file, destinations.entry(file.root).or_default())?;
+        check_file(file, &mut destinations)?;
         if files.insert(file.file_id.as_str(), &*file).is_some() {
             return Err(Error::new("duplicate_file"));
         }

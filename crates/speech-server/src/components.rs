@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 mod channel;
+mod families;
+pub(crate) mod packages;
 pub(crate) use channel::ChannelState;
 use channel::STORE;
 
@@ -66,9 +68,25 @@ pub(crate) struct Catalogue {
     pub components: BTreeMap<String, ComponentOverride>,
 }
 
+#[derive(Debug, Deserialize)]
+struct Envelope {
+    #[serde(flatten)]
+    catalogue: Catalogue,
+    #[serde(default, deserialize_with = "packages::present")]
+    packages: Option<speech_setup::package_catalogue::Catalogue>,
+}
+
+impl std::ops::Deref for Envelope {
+    type Target = Catalogue;
+
+    fn deref(&self) -> &Catalogue {
+        &self.catalogue
+    }
+}
+
 #[derive(Debug)]
 struct Loaded {
-    catalogue: Catalogue,
+    catalogue: Envelope,
     json: Vec<u8>,
     signature: Vec<u8>,
     source: &'static str,
@@ -121,16 +139,18 @@ fn normalize(mut catalogue: Catalogue) -> Result<Catalogue> {
     Ok(catalogue)
 }
 
-fn parse(json: &[u8]) -> Result<Catalogue> {
-    let catalogue: Catalogue = serde_json::from_slice(json).context("read the component catalogue")?;
-    normalize(catalogue)
+fn parse(json: &[u8]) -> Result<Envelope> {
+    let mut envelope: Envelope = serde_json::from_slice(json)
+        .map_err(|_| anyhow::anyhow!("invalid component catalogue document"))?;
+    envelope.catalogue = normalize(envelope.catalogue)?;
+    Ok(envelope)
 }
 
-fn verify(json: &[u8], signature: &[u8]) -> Result<Catalogue> {
+fn verify(json: &[u8], signature: &[u8]) -> Result<Envelope> {
     verify_with_keys(json, signature, PUBLIC_KEYS)
 }
 
-fn verify_with_keys(json: &[u8], signature: &[u8], keys: &[&str]) -> Result<Catalogue> {
+fn verify_with_keys(json: &[u8], signature: &[u8], keys: &[&str]) -> Result<Envelope> {
     ensure!(json.len() <= LIMIT, "the component catalogue is larger than {LIMIT} bytes");
     let trusted = keys.iter().filter_map(|key| minisign_verify::PublicKey::from_base64(key).ok());
     verify_signature(json, signature, trusted, "component catalogue")?;
@@ -476,18 +496,47 @@ pub(crate) fn apply_manifest(manifest: Vec<Component>) -> Vec<Component> {
         llama: speech_setup::llama_build(),
         qwen: speech_setup::build::build_for("gpu").ok(),
     };
-    apply_to_manifest(&current(), builds, manifest)
+    packages::Snapshot::current().manifest(builds, manifest)
 }
 
-fn apply_to_manifest(loaded: &Loaded, builds: Builds, mut manifest: Vec<Component>) -> Vec<Component> {
+#[cfg(test)]
+fn apply_to_manifest(loaded: &Loaded, builds: Builds, manifest: Vec<Component>) -> Vec<Component> {
     use sha2::Digest;
+    transform(loaded, sha2::Sha256::digest(&loaded.json).into(), builds, manifest)
+}
+
+fn transform(loaded: &Loaded, digest: [u8; 32], builds: Builds, mut manifest: Vec<Component>) -> Vec<Component> {
     static CACHE: Mutex<BTreeMap<CacheKey, Option<Tables>>> = Mutex::new(BTreeMap::new());
     // A revision number can be reused after rollback, but not for the same cache entry.
-    let digest = sha2::Sha256::digest(&loaded.json).into();
-    let mut cache = CACHE.lock().expect("component override cache");
-    for component in &mut manifest {
+    let packages = loaded.catalogue.packages.as_ref()
+        .map(|doc| (doc, packages::destinations(&manifest)));
+    manifest.retain_mut(|component| {
+        if let Some((doc, owners)) = &packages {
+            if component.delivery == speech_setup::Delivery::Download
+                && doc.units().iter().any(|unit| unit.unit_id == component.id)
+            {
+                let backend = match component.id {
+                    "qwen3-tts-cuda" => builds.qwen,
+                    "llama" => Some(builds.llama),
+                    "audiocpp-cpu" => Some(Build::Cpu),
+                    "audiocpp-vulkan" => Some(Build::Vulkan),
+                    "audiocpp-cuda12" => Some(Build::Cuda12),
+                    "audiocpp-cuda13" => Some(Build::Cuda13),
+                    "audiocpp-metal" => Some(Build::Metal),
+                    "higgs-engine" => Some(builds.audio),
+                    _ => Some(Build::Cpu),
+                };
+                let result = backend.context("backend_unavailable")
+                    .and_then(|build| packages::project_default(doc, build, component, digest, owners));
+                if let Err(error) = result {
+                    tracing::warn!(component = component.id, %error, "package unavailable");
+                    return false;
+                }
+                return true;
+            }
+        }
         let Some(variant) = builds.key(component.id) else {
-            continue;
+            return true;
         };
         let key = CacheKey {
             digest,
@@ -497,13 +546,15 @@ fn apply_to_manifest(loaded: &Loaded, builds: Builds, mut manifest: Vec<Componen
             markers: (component.markers.as_ptr() as usize, component.markers.len()),
         };
         // Construct static tables under the lock so concurrent status requests share one allocation.
+        let mut cache = CACHE.lock().expect("component override cache");
         let cached = cache.entry(key).or_insert_with(|| replacement_tables(&loaded.catalogue, component, variant));
         if let Some(tables) = cached {
             component.size = tables.size;
             component.files = tables.files;
             component.markers = tables.markers;
         }
-    }
+        true
+    });
     manifest
 }
 

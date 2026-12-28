@@ -1,7 +1,4 @@
-#[path = "../src/package_catalogue.rs"]
-mod package_catalogue;
-
-use package_catalogue::*;
+use speech_setup::package_catalogue::*;
 use serde_json::{Value, json};
 
 const MINIMAL: &str = r#"{"format":1,"files":[{"file_id":"m","role":"w","root":"models","path":"m/a","url":"https://example.org/a","bytes":1,"sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","extract":"none"}],"units":[{"unit_id":"m","kind":"model","family":"f","label":{"en":"M","ru":"М","zh":"模","es":"M","pt":"M","fr":"M"},"releases":[{"release_id":"2","version":"2","order":2,"protocol":"p","abi":"a","builds":[{"variant":"v","os":"any","arch":"any","backend":"any","roles":[{"role":"w","file_id":"m"}]}]}]}]}"#;
@@ -374,4 +371,109 @@ fn trainer_compatibility_is_a_whole_host_tuple() {
         changed["units"][0]["releases"][0]["builds"][0]["requirements"]["training"][field] = value;
         denied(&changed, &local, "unsupported_training");
     }
+}
+
+fn archive(extract: &str, names: &[&str]) -> Value {
+    let mut doc = native("windows", "x86_64", "cpu");
+    let file = &mut doc["files"][0];
+    file["extract"] = json!(extract);
+    file["contents"] = json!(names.iter().enumerate().map(|(index, name)| json!({
+        "path":name, "role":format!("member-{index}"), "bytes":7, "sha256":"e".repeat(64)
+    })).collect::<Vec<_>>());
+    doc
+}
+
+#[test]
+fn tree_and_pick_project_real_members_not_archive_names() {
+    for (mode, extract, names, marker) in [
+        ("tree", Extract::Tree, ["ort/lib/ort.dll", "ort/bin/ort.dll"], "m/ort/lib/ort.dll"),
+        ("pick", Extract::Pick, ["video/ffmpeg.exe", "probe/ffprobe.exe"], "m/ffprobe.exe"),
+    ] {
+        let mut doc = archive(mode, &names);
+        doc["files"][0]["marker"] = json!(marker);
+        let mut local = cpu();
+        let rule = &mut local.adapters[2].files[0];
+        rule.extract = extract;
+        rule.members = names.into_iter().enumerate()
+            .map(|(i, name)| (name.to_string(), format!("member-{i}"))).collect();
+        let parsed = catalogue(&doc);
+        let plan = parsed.resolve(&local, &["m".into()]).unwrap();
+        let file = plan.files[0];
+        assert_eq!(file.marker_bytes(), Some(7));
+        assert!(file.contents.iter().any(|m| file.member_path(m) == marker && m.bytes == 7));
+        let mut changed = doc.clone();
+        changed["files"][0]["contents"][0]["path"] = json!("../danger");
+        invalid(&changed, "bad_path");
+        changed["files"][0]["contents"][0]["path"] = json!(names[0]);
+        changed["files"][0]["contents"][0]["role"] = json!("member-1");
+        invalid(&changed, "bad_roles");
+        changed["files"][0]["contents"][0]["role"] = json!("other");
+        denied(&changed, &local, "layout_denied");
+        doc["files"][0]["marker"] = json!("m/wrong");
+        invalid(&doc, "bad_marker");
+    }
+    invalid(&archive("pick", &["ffmpeg.exe", "x/ffplay.exe"]), "bad_pick");
+    invalid(&archive("pick", &["ffmpeg.exe", "x/ffmpeg.exe"]), "destination_conflict");
+    invalid(&archive("pick", &["ffmpeg", "ffprobe"]), "bad_platform");
+    invalid(&archive("libs", &["STUBS/bin/lib.dll"]), "bad_library");
+    invalid(&archive("libs", &["bin/lib.so.12"]), "bad_platform");
+    invalid(&archive("libs", &["bin/run.exe"]), "bad_library");
+    let mut tree = archive("tree", &["ort/lib/ort.dll"]);
+    let mut direct = document()["files"][0].clone();
+    direct["file_id"] = json!("other");
+    direct["root"] = json!("tools");
+    direct["path"] = json!("M/ort/lib/ort.dll");
+    tree["files"].as_array_mut().unwrap().push(direct);
+    invalid(&tree, "destination_conflict");
+}
+
+#[test]
+fn clients_only_see_protocols_with_local_consumers() {
+    let mut doc = document();
+    newer(&mut doc["units"][0])["protocol"] = json!("p2");
+    let parsed = catalogue(&doc);
+    let ids = ["m".into()];
+    let older = parsed.resolve(&cpu(), &ids).unwrap();
+    assert_eq!(older.units[0].release_id, "2");
+    assert_eq!(older.units[0].skipped[0].cause.code, "unsupported_protocol");
+    let mut current = cpu();
+    let mut second = adapter(Kind::Model, Root::Models);
+    second.protocol = "p2".into();
+    current.adapters.push(second);
+    assert_eq!(parsed.resolve(&current, &ids).unwrap().units[0].release_id, "10");
+    let exact = [("m".into(), "10".into())].into();
+    assert_eq!(parsed.resolve_exact(&cpu(), &ids, &exact).unwrap_err().code, "unsupported_protocol");
+    doc["units"][0]["releases"][1]["withdrawn"] = json!(true);
+    assert_eq!(catalogue(&doc).resolve_exact(&current, &ids, &exact).unwrap_err().code, "withdrawn");
+}
+
+#[test]
+fn exact_release_uses_the_same_closure_and_versioned_destination_policy() {
+    let mut doc = shared_runtime();
+    doc["files"][0]["path"] = json!("m/2/a");
+    let mut next = doc["files"][0].clone();
+    next["file_id"] = json!("new");
+    next["path"] = json!("m/10/a");
+    next["sha256"] = json!("f".repeat(64));
+    doc["files"].as_array_mut().unwrap().push(next);
+    newer(&mut doc["units"][0])["builds"][0]["roles"][0]["file_id"] = json!("new");
+    let mut local = cpu();
+    local.adapters[0].files[0].path = "{unit_id}/{release_id}/a".into();
+    let ids = ["m".into()];
+    let exact = [("m".into(), "2".into())].into();
+    let parsed = catalogue(&doc);
+    assert_eq!(parsed.resolve(&local, &ids).unwrap().units[1].release_id, "10");
+    let pinned = parsed.resolve_exact(&local, &ids, &exact).unwrap();
+    assert!(pinned.units[1].pinned);
+    assert_eq!(pinned.units[1].release_id, "2");
+    assert_eq!(pinned.units[0].unit_id, "rt");
+    doc["units"][2]["releases"][0]["withdrawn"] = json!(true);
+    assert_eq!(catalogue(&doc).resolve_exact(&local, &ids, &exact).unwrap_err().code, "withdrawn");
+    doc["units"][2]["releases"][0]["withdrawn"] = json!(false);
+    doc["files"][0]["path"] = json!("m/3/a");
+    assert_eq!(catalogue(&doc).resolve_exact(&local, &ids, &exact).unwrap_err().code, "layout_denied");
+    doc["files"][0]["path"] = json!("m/10/a");
+    invalid(&doc, "destination_conflict");
+    doc["files"][0]["path"] = json!("runtime/rt/a");
+    invalid(&doc, "destination_conflict");
 }

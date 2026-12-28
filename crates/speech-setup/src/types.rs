@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+#[path = "package_catalogue.rs"]
+pub mod package_catalogue;
+
 // ── Тип файла-члена компонента ──────────────────────────────────────────────
 
 /// Одна закачиваемая единица компонента: закреплённый URL + относительный путь назначения (от repo_root) +

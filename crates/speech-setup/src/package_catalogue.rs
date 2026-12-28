@@ -41,6 +41,20 @@ impl std::error::Error for Error {}
 #[serde(transparent)]
 pub struct Catalogue(Document);
 
+impl<'de> Deserialize<'de> for Catalogue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut doc = Document::deserialize(deserializer)?;
+        validation::validate(&mut doc).map_err(serde::de::Error::custom)?;
+        Ok(Self(doc))
+    }
+}
+
+impl Catalogue {
+    pub fn units(&self) -> &[Unit] {
+        &self.0.units
+    }
+}
+
 #[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Document {
@@ -71,6 +85,49 @@ pub enum Extract {
     None,
     Flat,
     Libs,
+    Tree,
+    Pick,
+}
+
+impl Root {
+    pub fn destination(self, path: &str) -> String {
+        let prefix = match self {
+            Self::Models => "models",
+            Self::Tools => "tools",
+            Self::Runtime => "models/runtime",
+            Self::Voice => "models/voices",
+            Self::Training => "models/training",
+        };
+        format!("{prefix}/{path}")
+    }
+}
+
+impl FileEntry {
+    pub fn marker_bytes(&self) -> Option<u64> {
+        let marker = self.marker.as_ref()?;
+        if self.extract == Extract::None {
+            return (marker == &self.path).then_some(self.bytes);
+        }
+        self.contents.iter().find(|m| self.member_path(m) == *marker).map(|m| m.bytes)
+    }
+
+    pub fn same_execution(&self, other: &Self) -> bool {
+        self.file_id == other.file_id && self.role == other.role && self.root == other.root
+            && self.path == other.path && self.bytes == other.bytes && self.sha256 == other.sha256
+            && self.extract == other.extract && self.contents == other.contents && self.marker == other.marker
+    }
+
+    pub fn member_path(&self, member: &Member) -> String {
+        let name = if self.extract == Extract::Tree {
+            member.path.as_str()
+        } else {
+            member.path.rsplit('/').next().unwrap()
+        };
+        match self.path.rsplit_once('/') {
+            Some((folder, _)) => format!("{folder}/{name}"),
+            None => name.to_owned(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -95,7 +152,7 @@ pub struct FileEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Member {
-    /// Exact archive name. Its basename is installed beside the archive.
+    /// Exact archive name. Tree preserves it; the other modes use its basename.
     pub path: String,
     pub role: String,
     pub bytes: u64,
@@ -230,7 +287,7 @@ pub struct Adapter {
 pub struct FileRule {
     pub role: String,
     pub root: Root,
-    /// Exact path or a host template with a single-segment {unit_id} substitution.
+    /// Exact path or a host template with {unit_id} and {release_id} segments.
     pub path: String,
     pub extract: Extract,
     /// Member path to role.
@@ -277,10 +334,6 @@ impl Plan<'_> {
                     && a.build == b.build
             })
             && self.files.len() == other.files.len()
-            && self.files.iter().zip(&other.files).all(|(a, b)| {
-                a.file_id == b.file_id && a.role == b.role && a.root == b.root && a.path == b.path
-                    && a.bytes == b.bytes && a.sha256 == b.sha256 && a.extract == b.extract
-                    && a.contents == b.contents && a.marker == b.marker
-            })
+            && self.files.iter().zip(&other.files).all(|(a, b)| a.same_execution(b))
     }
 }

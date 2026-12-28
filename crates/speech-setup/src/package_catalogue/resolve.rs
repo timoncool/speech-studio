@@ -15,9 +15,18 @@ fn meets(actual: Option<&[u32]>, minimum: Option<&[u32]>) -> bool {
 }
 
 impl FileRule {
-    fn permits(&self, unit: &Unit, file: &FileEntry) -> bool {
+    fn permits(&self, unit: &Unit, release: &Release, file: &FileEntry) -> bool {
+        let mut release_seen = false;
+        let matches = self.path.split('/').map(|segment| match segment {
+            "{unit_id}" => unit.unit_id.as_str(),
+            "{release_id}" if !release_seen => {
+                release_seen = true;
+                release.release_id.as_str()
+            }
+            other => other,
+        }).eq(file.path.split('/'));
         self.role == file.role && self.root == file.root && self.extract == file.extract
-            && self.path.replace("{unit_id}", &unit.unit_id) == file.path
+            && matches
             && self.members.len() == file.contents.len()
             && file.contents.iter().all(|m| self.members.get(&m.path) == Some(&m.role))
     }
@@ -25,7 +34,9 @@ impl FileRule {
 
 struct Resolver<'a, 'h> {
     host: &'h Host,
+    accepts: &'h dyn Fn(usize, &Unit) -> bool,
     requested: BTreeSet<&'a str>,
+    exact: BTreeMap<&'a str, &'a Release>,
     units: BTreeMap<&'a str, &'a Unit>,
     files: BTreeMap<&'a str, &'a FileEntry>,
     chosen: BTreeMap<&'a str, Selected<'a>>,
@@ -38,8 +49,9 @@ impl<'a> Resolver<'a, '_> {
         if release.withdrawn {
             return Err(fail("withdrawn"));
         }
-        let mut adapters: Vec<_> = self.host.adapters.iter()
-            .filter(|a| a.kind == unit.kind && a.family == unit.family).collect();
+        let mut adapters: Vec<_> = self.host.adapters.iter().enumerate()
+            .filter(|(index, a)| a.kind == unit.kind && a.family == unit.family && (self.accepts)(*index, unit))
+            .map(|(_, a)| a).collect();
         if adapters.is_empty() {
             return Err(fail("unsupported_family"));
         }
@@ -89,7 +101,7 @@ impl<'a> Resolver<'a, '_> {
         }
         if !adapters.iter().any(|a| {
             a.files.len() == build.roles.len() && build.roles.iter().all(|r| {
-                a.files.iter().any(|rule| rule.permits(unit, self.files[r.file_id.as_str()]))
+                a.files.iter().any(|rule| rule.permits(unit, release, self.files[r.file_id.as_str()]))
             })
         }) {
             return Err(fail("layout_denied"));
@@ -109,6 +121,9 @@ impl<'a> Resolver<'a, '_> {
         while let Some(step) = stack.pop() {
             match step {
                 Visit::Enter(unit, release) => {
+                    if self.exact.get(unit.unit_id.as_str()).is_some_and(|r| r.release_id != release.release_id) {
+                        return Err(refused(unit, release, "version_conflict"));
+                    }
                     if let Some(previous) = self.chosen.get(unit.unit_id.as_str()) {
                         if previous.release_id != release.release_id {
                             return Err(refused(unit, release, "version_conflict"));
@@ -150,7 +165,7 @@ impl<'a> Resolver<'a, '_> {
                         protocol: &release.protocol,
                         abi: &release.abi,
                         build,
-                        pinned: unit.unit_id != root.unit_id,
+                        pinned: unit.unit_id != root.unit_id || self.exact.contains_key(unit.unit_id.as_str()),
                         skipped: Vec::new(),
                     });
                 }
@@ -179,7 +194,11 @@ impl<'a> Resolver<'a, '_> {
                 index += 1;
                 continue;
             }
-            if let Some(release) = unit.releases.get(skipped[index].len()) {
+            let candidate = match self.exact.get(unit.unit_id.as_str()) {
+                Some(pin) => skipped[index].is_empty().then_some(*pin),
+                None => unit.releases.get(skipped[index].len()),
+            };
+            if let Some(release) = candidate {
                 match self.expand(unit, release) {
                     Ok(()) => {
                         self.chosen.get_mut(unit.unit_id.as_str()).unwrap().skipped = skipped[index].clone();
@@ -228,13 +247,38 @@ impl<'a> Resolver<'a, '_> {
 
 impl Catalogue {
     pub fn resolve(&self, host: &Host, requested: &[String]) -> Result<Plan<'_>, Error> {
+        self.resolve_exact(host, requested, &BTreeMap::new())
+    }
+
+    pub fn resolve_exact(&self, host: &Host, requested: &[String], releases: &BTreeMap<String, String>)
+        -> Result<Plan<'_>, Error>
+    {
+        self.resolve_scoped(host, requested, releases, |_, _| true)
+    }
+
+    /// A local consumer may restrict a host adapter to one installed component.
+    pub fn resolve_scoped(&self, host: &Host, requested: &[String], releases: &BTreeMap<String, String>,
+        accepts: impl Fn(usize, &Unit) -> bool) -> Result<Plan<'_>, Error>
+    {
         let units: BTreeMap<_, _> = self.0.units.iter().map(|u| (u.unit_id.as_str(), u)).collect();
         let mut roots = BTreeSet::new();
         for id in requested {
             let unit = units.get(id.as_str()).ok_or_else(|| Error::new("unknown_unit"))?;
             roots.insert(unit.unit_id.as_str());
         }
+        let mut exact = BTreeMap::new();
+        for (id, release) in releases {
+            if !roots.contains(id.as_str()) {
+                return Err(Error::new("unknown_unit"));
+            }
+            let unit = units[id.as_str()];
+            let pin = unit.releases.iter().find(|r| r.release_id == *release)
+                .ok_or_else(|| Error::new("missing_release"))?;
+            exact.insert(unit.unit_id.as_str(), pin);
+        }
         Resolver {
+            accepts: &accepts,
+            exact,
             host,
             requested: roots,
             units,
