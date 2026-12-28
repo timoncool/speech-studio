@@ -2006,11 +2006,26 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
     Ok(take)
 }
 
+pub(crate) fn transfer_limit(engine: &str, req: &Request) -> u32 {
+    if engine == models::DRAMA_TTS {
+        drama_frames(expected_secs(req.text, req.lang), req.params.max_tokens)
+    } else {
+        speech_limit(req, req.text.chars().filter(|c| c.is_alphanumeric()).count())
+    }
+}
+
+fn speech_limit(req: &Request, chars: usize) -> u32 {
+    if req.params.max_tokens > 0 {
+        return req.params.max_tokens;
+    }
+    token_cap(chars, pace_lang(req.text, req.lang))
+}
+
 fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool) -> Result<Synth, String> {
     req.params.checked()?;
     let expected = expected_secs(req.text, req.lang);
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
-    let cap = if req.params.max_tokens > 0 { req.params.max_tokens as usize } else { token_cap(chars, pace_lang(req.text, req.lang)) as usize };
+    let cap = speech_limit(req, chars) as usize;
     let fixed = req.params.seed_mode != "random";
     let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud || probe { 1 } else { 3 };

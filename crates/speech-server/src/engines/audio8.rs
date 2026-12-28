@@ -49,7 +49,7 @@ fn supports_chunks(bytes: &[u8]) -> Result<bool, String> {
 
 fn request(
     base: &str, mut req: SpeechRequest, cancel: &AtomicBool, emit: &mut dyn FnMut(&[f32]) -> Flow,
-    stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), AcppError>,
+    stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<usize, AcppError>,
 ) -> Result<(), String> {
     let models = acpp::request_local(&format!("{base}/v1/models?include_params=true"), None, tts_host::remaining(req.stall)?, cancel)?;
     let chunks = supports_chunks(&models)?;
@@ -59,10 +59,26 @@ fn request(
     }
     if chunks {
         req.options.insert(CHUNK_FRAMES.into(), json!(8));
-        return stream(&req, emit).map_err(|e| match e {
+        let mut received = 0;
+        let mut invalid = false;
+        let reported = stream(&req, &mut |delta| {
+            if invalid || delta.iter().any(|s| !s.is_finite()) {
+                invalid = true;
+                return Flow::Stop;
+            }
+            received += delta.len();
+            emit(delta)
+        }).map_err(|e| match e {
             AcppError::Io(_) | AcppError::Stalled { .. } | AcppError::Exited { .. } => format!("{}{e}", acpp::TRANSPORT_ERROR),
             _ => acpp::localize(&e),
-        });
+        })?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        if invalid || reported != received || received <= TERMINAL_FRAME {
+            return Err(format!("Audio8: invalid codec stream ({received}/{reported} samples)"));
+        }
+        return Ok(());
     }
     tracing::info!("Audio8: {base} does not advertise {CHUNK_FRAMES} for audio8; requesting a whole WAV");
     let Some(VoiceRef::Path(path)) = req.voice_ref else {
@@ -81,7 +97,10 @@ fn request(
     if !req.options.is_empty() {
         body["options"] = Value::Object(req.options);
     }
-    let samples = acpp::request_wav(&format!("{base}/v1/audio/speech"), &body, req.stall, cancel)?;
+    let (samples, rate) = acpp::request_wav_rate(&format!("{base}/v1/audio/speech"), &body, req.stall, cancel)?;
+    if rate as usize != CODEC_RATE || samples.len() <= TERMINAL_FRAME {
+        return Err(format!("Audio8: invalid WAV ({} samples at {rate} Hz)", samples.len()));
+    }
     emit(&samples);
     Ok(())
 }
@@ -150,6 +169,9 @@ impl Model {
         }
         let _selection = crate::speech::SpeechPaths::queued_backend(models_root)?;
         let (connection, rate) = acpp::SpeechServer::load(repo_root, models_root, acpp::AUDIO8)?;
+        if rate as usize != CODEC_RATE {
+            return Err(format!("Audio8: unexpected sample rate {rate}"));
+        }
         Ok(Model { connection, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
@@ -189,7 +211,7 @@ impl Model {
             acpp::speech_session(&server, acpp::AUDIO8)?;
             let base = Self::base(&server.config().config_path())?;
             request(&base, req.clone(), &token, emit, |req, emit| {
-                server.speech_stream(req, &token, emit).map(|_| ())
+                server.speech_stream(req, &token, emit).map(|done| done.samples)
             })
         })
     }
@@ -297,6 +319,32 @@ pub(super) mod tests {
             assert_eq!(live, samples);
             assert_eq!(samples.len(), 32);
             assert!(samples.iter().all(|s| (s - 0.5).abs() < 0.001));
+        });
+    }
+
+    #[test]
+    fn a_short_codec_stream_cannot_publish_a_partial_take() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (mut socket, _, _) = acpp::tests::receive(&listener);
+                let body = json!({"data":[{"id":"audio8","params":[{"name":CHUNK_FRAMES}]}]}).to_string();
+                write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let cancel = AtomicBool::new(false);
+            let result = render(44_100, &cancel, &mut |_| {}, |emit| {
+                let req = SpeechRequest {
+                    model: ENGINE.into(), input: "test".into(), voice_ref: Some(VoiceRef::Path("test.wav".into())),
+                    reference_text: Some("ref".into()), language: Some("en".into()),
+                    options: Map::new(), stall: Duration::from_secs(5),
+                };
+                request(&base, req, &cancel, emit, |_, delta| {
+                    delta(&[0.1; 4096]);
+                    Ok(6144)
+                })
+            });
+            assert!(result.unwrap_err().contains("4096/6144"));
         });
     }
 

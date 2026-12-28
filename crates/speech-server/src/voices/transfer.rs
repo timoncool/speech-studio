@@ -123,12 +123,17 @@ pub(super) fn generate(
     finish(voices, original, lang, text, audio, progress, None, || Ok(()))
 }
 
-fn finish(
+fn finish<G>(
     voices: &Path, original: lib::VoiceCard, lang: &str, text: &str, audio: tts_host::Synth,
-    progress: &dyn Fn(Value), recipe: Option<Value>, verify: impl FnOnce() -> Result<(), String>,
+    progress: &dyn Fn(Value), recipe: Option<Value>, verify: impl FnOnce() -> Result<G, String>,
 ) -> Result<Value, String> {
     if let Some(defect) = audio.flawed {
         return Err(tts_host::defect_name(defect));
+    }
+    if audio.sr <= 0 || audio.samples.is_empty() || audio.samples.iter().any(|s| !s.is_finite())
+        || audio.samples.iter().all(|s| *s == 0.0)
+    {
+        return Err(t!("voice-ref-invalid"));
     }
     crate::jobs::check_cancelled()?;
 
@@ -145,10 +150,20 @@ fn finish(
         .rand_bytes(PREVIEW_ID_LEN)
         .tempdir_in(&root)
         .map_err(|e| format!("{}: {e}", root.display()))?;
-    let raw_dir = tempfile::tempdir_in(&root).map_err(|e| format!("{}: {e}", root.display()))?;
-    let raw = raw_dir.path().join(AUDIO_FILE);
-    crate::audio::wavio::write_mono_f32(&raw, &audio.samples, audio.sr as u32)?;
-    lib::normalize_reference(&raw, &dir.path().join(AUDIO_FILE))?;
+    let sample = dir.path().join(AUDIO_FILE);
+    let duration = audio.samples.len() as f64 / f64::from(audio.sr);
+    if recipe.is_some() {
+        crate::audio::wavio::write_mono_f32(&sample, &audio.samples, audio.sr as u32)?;
+        let (decoded, rate) = crate::audio::wavio::read_mono_f32(&sample)?;
+        if rate != audio.sr as u32 || decoded != audio.samples {
+            return Err(t!("voice-ref-invalid"));
+        }
+    } else {
+        let raw_dir = tempfile::tempdir_in(&root).map_err(|e| format!("{}: {e}", root.display()))?;
+        let raw = raw_dir.path().join(AUDIO_FILE);
+        crate::audio::wavio::write_mono_f32(&raw, &audio.samples, audio.sr as u32)?;
+        lib::normalize_reference(&raw, &sample)?;
+    }
 
     let card = lib::VoiceCard {
         lang: lang.into(),
@@ -160,19 +175,27 @@ fn finish(
         license: original.license,
         description: original.description,
         birth_year: original.birth_year,
-        duration_s: Some(audio.samples.len() as f64 / f64::from(audio.sr)),
+        duration_s: Some(duration),
         ..Default::default()
     };
     let metadata = serde_json::to_vec(&Preview {
         card,
         text: text.into(),
-        recipe,
+        recipe: recipe.clone(),
     })
     .map_err(|e| e.to_string())?;
     let path = dir.path().join(METADATA_FILE);
     fs::write(&path, metadata).map_err(|e| format!("{}: {e}", path.display()))?;
-    verify()?;
-    commit(dir)
+    let _guards = verify()?;
+    let mut result = commit(dir)?;
+    if let Some(recipe) = recipe {
+        result["recipe"] = recipe;
+        result["format"] = json!("wav_f32");
+        result["channels"] = json!(1);
+        result["rate"] = json!(audio.sr);
+        result["duration_s"] = json!(duration);
+    }
+    Ok(result)
 }
 
 fn commit(dir: tempfile::TempDir) -> Result<Value, String> {
@@ -213,6 +236,15 @@ pub(super) fn keep(voices: &Path, id: &str, name: &str) -> Result<lib::Voice, St
     let preview: Preview =
         serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
     let card = serde_json::to_vec_pretty(&preview.card).map_err(|e| e.to_string())?;
+    let work;
+    let sample = if preview.recipe.is_some() {
+        work = tempfile::tempdir_in(preview_root(voices)).map_err(|e| e.to_string())?;
+        let normalized = work.path().join(AUDIO_FILE);
+        lib::normalize_reference(&sample, &normalized)?;
+        normalized
+    } else {
+        sample
+    };
     let mut audio = fs::File::open(&sample).map_err(|e| format!("{}: {e}", sample.display()))?;
     let mut published = Vec::new();
     // The voice becomes visible only after its card and transcript are ready.
