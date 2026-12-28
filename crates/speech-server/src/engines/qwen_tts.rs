@@ -14,7 +14,7 @@ use acpp_server::{Flow, ModelEntry, Server, SpeechRequest, VoiceRef as ServerVoi
 use libloading::Library;
 use serde_json::{json, Map, Value};
 
-use crate::engines::acpp;
+use crate::engines::{acpp, tts_host};
 pub use speech_engines::qwen::*;
 
 #[cfg(windows)]
@@ -281,6 +281,7 @@ impl<S: BaseServer> ServerSide<S> {
         stream: impl FnOnce(&S) -> Result<T, String>,
     ) -> Result<T, String> {
         let held = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.build.backend()), stop)?;
+        tts_host::admitted()?;
         let server = self.resolve(&held, stop, get)?;
         *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(server.clone());
         stream(&server)
@@ -491,8 +492,8 @@ impl Engine {
     fn open_server(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Engine, String> {
         let engine = ServerSide::new(models_root, build, quant, stress)?;
         let stop = AtomicBool::new(false);
-        let held = acpp::one_at_a_time(acpp::backend_key(build.backend()));
-        engine.resolve(&held, &stop, acpp::server_under_gate)?;
+        // Resolve under the phrase gate: server startup and lazy weights share the same deadline.
+        engine.check_quant()?;
         // audio.cpp b257ecbf exposes no clamp control; its internal precision is not reported.
         tracing::info!(?build, stress, "qwen3-tts audio.cpp Base: clamp_fp16 not client-controlled");
         Ok(Engine { inner: Inner::Server(engine), stop })
@@ -646,18 +647,37 @@ impl Engine {
         let req = Self::server_request(engine.id, say)?;
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         self.stop.store(false, Ordering::SeqCst);
+        let spoken = engine.request(&self.stop, |repo, models, build, id, held| {
+            let server = acpp::server_under_gate(repo, models, build, id, held)?;
+            acpp::speech_session(&server, id)?;
+            Ok(server)
+        }, |server| Self::stream_base(req, on_chunk, |request, emit| {
+            server.speech_stream(request, &self.stop, emit).map(|_| ()).map_err(|e| acpp::localize(&e))
+        }));
+        self.stop.store(false, Ordering::SeqCst);
+        spoken
+    }
+
+    fn stream_base(
+        mut req: SpeechRequest, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>,
+        stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String>,
+    ) -> Result<Vec<f32>, String> {
         let mut gathered = Vec::new();
-        let spoken = engine.request(&self.stop, acpp::server_under_gate, |server| {
-            server.speech_stream(&req, &self.stop, &mut |delta| {
+        req.stall = tts_host::remaining(SPEECH_STALL)?;
+        stream(&req, &mut |delta| {
+            if tts_host::remaining(SPEECH_STALL).is_err() {
+                return Flow::Stop;
+            }
+            if !delta.is_empty() {
                 gathered.extend_from_slice(delta);
                 if let Some(f) = on_chunk {
                     f(delta);
                 }
-                Flow::Continue
-            }).map_err(|e| acpp::localize(&e))
-        });
-        self.stop.store(false, Ordering::SeqCst);
-        spoken.map(|_| gathered)
+            }
+            Flow::Continue
+        })?;
+        tts_host::remaining(SPEECH_STALL)?;
+        Ok(gathered)
     }
 }
 
@@ -703,7 +723,7 @@ unsafe fn last_error(api: &Api) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -741,6 +761,22 @@ mod tests {
             std::fs::File::create(folder.join(file)).unwrap();
         }
         root
+    }
+
+    pub(crate) fn controlled_base(
+        stop: &AtomicBool, start: impl FnOnce() -> Result<(), String>,
+        stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let root = base_files();
+        let client = ServerSide::new(root.path(), Build::Cpu, "Q4_K_M", false)?;
+        let req = Engine::server_request(ENGINE, &Say {
+            text: "test", lang: "en", speaker: None, reference: Some((&[0.1; 64], None)),
+            instruct: None, seed: 1, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 10,
+        })?;
+        client.request(stop, |_, models, _, _, _| {
+            start()?;
+            Ok(FakeServer::new(models, "Q4_K_M", false))
+        }, |_| Engine::stream_base(req, Some(&|_| panic!("late or empty audio")), stream)).map(drop)
     }
 
     #[test]

@@ -20,8 +20,7 @@ use crate::jobs::ENGINE_STUCK;
 
 const GUARD_GRACE_SECS: u64 = 20;
 const GUARD_POLL: Duration = Duration::from_millis(200);
-/// The first phrase of an engine in a process pays for its weights being read into memory, which the guard cannot tell
-/// from slow speech: it waits this much longer than the phrase is worth.
+/// Extra time for lazy weight loading, once per cold attempt.
 const WEIGHTS_LOAD_SECS: u64 = 120;
 /// Higgs v3 in audio.cpp counts `max_tokens` in codec frames of 40 ms (model_specs/higgs_audio_tts.json).
 const FRAMES_PER_SEC: f64 = 25.0;
@@ -74,7 +73,20 @@ struct Resident<T> {
     engine: T,
     key: HostKey,
     backend: Backend,
+    warm: Mutex<Option<Warm>>,
     retired: OnceLock<Unloading>,
+}
+
+impl<T> Resident<T> {
+    fn attempt(&self, base: Duration) -> Attempt {
+        let previous = self.warm.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        Attempt::new(base, previous)
+    }
+
+    fn completed(&self, attempt: &Attempt) {
+        let warm = attempt.server.get().map_or(Warm::Local, |server| Warm::Server(server.clone()));
+        *self.warm.lock().unwrap_or_else(|p| p.into_inner()) = Some(warm);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -90,9 +102,15 @@ pub(super) struct Model {
     talker: Talker,
     quant: String,
     physical_higgs: Option<PathBuf>,
+    weights: Vec<speech_setup::FileIdentity>,
     path: PathBuf,
     choice: &'static str,
     build: Build,
+}
+
+fn revision(path: &Path) -> Result<speech_setup::FileIdentity, String> {
+    std::fs::File::open(path).and_then(|file| speech_setup::opened_identity(&file))
+        .map_err(|_| t!("render-model-changed"))
 }
 
 fn installed_higgs(root: &Path, settings: &Value) -> Result<(PathBuf, String), String> {
@@ -281,7 +299,19 @@ impl Model {
                 (quant, path, build, None)
             }
         };
-        Ok(Self { root: root.into(), talker, quant, physical_higgs, path, choice, build })
+        let mut weights = Vec::new();
+        // External Higgs already has a content digest and a directory observer.
+        if physical_higgs.is_none() {
+            weights.push(revision(&path)?);
+        }
+        if talker != Talker::Higgs {
+            let dir = qwen_tts::dir(root);
+            weights.push(revision(&dir.join(qwen_tts::CODEC))?);
+            if matches!(talker, Talker::Qwen { stress: true, .. }) {
+                weights.push(revision(&dir.join(qwen_tts::STRESS_LORA))?);
+            }
+        }
+        Ok(Self { root: root.into(), talker, quant, physical_higgs, weights, path, choice, build })
     }
 
     pub(super) fn check_selection(&self) -> Result<(), String> {
@@ -294,7 +324,10 @@ impl Model {
             settings.get("higgs_model").is_none_or(|v| v == "none")
                 && installed_higgs(&self.root, &settings).is_ok_and(|(path, quant)| path == self.path && quant == self.quant)
         };
-        if !same_source || models::server_choice(&self.root, "tts_backend") != self.choice {
+        if !same_source || models::server_choice(&self.root, "tts_backend") != self.choice
+            || acpp::build_for(self.choice).ok() != Some(self.build)
+            || (self.physical_higgs.is_none() && self.weights.first() != Some(&revision(&self.path)?))
+        {
             return Err(t!("render-model-changed"));
         }
         Ok(())
@@ -532,9 +565,10 @@ impl VersionedSnapshot {
     }
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 enum HostKey {
     Model(Model),
+    Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity },
     Other(String),
 }
 
@@ -760,7 +794,8 @@ fn load_or_reuse<T>(
             continue;
         }
         check()?;
-        let current = Arc::new(Resident { engine: load()?, key, backend, retired: OnceLock::new() });
+        let engine = load()?;
+        let current = Arc::new(Resident { engine, key, backend, warm: Mutex::new(None), retired: OnceLock::new() });
         *slot = Some(Slot { pool: pool.clone(), current: current.clone(), higgs_watch: None });
         return Ok(current);
     }
@@ -987,16 +1022,38 @@ pub(super) fn load_supertonic(repo_root: &Path, models_root: &Path) -> Result<Tt
 
 /// Audio8 TTS на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
-    let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
-    let key = format!("{}:{}", crate::engines::audio8::ENGINE, crate::engines::models::build_name(build));
-    voice(key, build.backend(), || {
-        if !crate::engines::audio8::installed(models_root) {
-            return Err(t!("render-audio8-missing"));
-        }
+    if !crate::engines::audio8::installed(models_root) {
+        return Err(t!("render-audio8-missing"));
+    }
+    let build = acpp::build_for(models::server_choice(models_root, "tts_backend"))?;
+    let key = HostKey::Audio8 {
+        repo: repo_root.into(), root: models_root.into(), build,
+        weights: revision(&crate::engines::audio8::gguf(models_root))?,
+    };
+    let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_audio8(), || {
         let e = crate::engines::audio8::Model::load(repo_root, models_root).map_err(|e| t!("render-audio8-load-failed", error = e))?;
+        key.check_audio8()?;
+        if e.backend() != build.backend() {
+            return Err(t!("render-model-changed"));
+        }
         tracing::info!("voicing: Audio8 TTS on audiocpp_server {:?}", e.backend());
         Ok(Voice::Audio8(e))
-    })
+    })?;
+    touch();
+    Ok(Tts(engine, None))
+}
+
+impl HostKey {
+    fn check_audio8(&self) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        let Self::Audio8 { root, build, weights, .. } = self else { return Err(t!("render-model-changed")) };
+        if acpp::build_for(models::server_choice(root, "tts_backend"))? != *build
+            || revision(&crate::engines::audio8::gguf(root))? != *weights
+        {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(())
+    }
 }
 
 fn voxcpm_cache_key(build: Build, path: &Path, content_key: &str) -> String {
@@ -1092,7 +1149,10 @@ impl Tts {
     pub(crate) fn checked_tag(&self, preset: Option<&str>) -> Result<String, String> {
         match &self.0.engine {
             Voice::Supertonic(_) => Ok(fixed_tag(crate::engines::supertonic::ENGINE)),
-            Voice::Audio8(_) => Ok(fixed_tag(crate::engines::audio8::ENGINE)),
+            Voice::Audio8(_) => {
+                self.0.key.check_audio8()?;
+                Ok(fixed_tag(crate::engines::audio8::ENGINE))
+            }
             Voice::Drama(_) => Ok(fixed_tag(models::DRAMA_TTS)),
             _ => Ok(self.admit(preset)?.tag()),
         }
@@ -1487,6 +1547,106 @@ fn drama_phrase(
     Ok((samples, sr as i32))
 }
 
+#[derive(Clone)]
+enum Warm {
+    Local,
+    Server(Weak<()>),
+}
+
+struct Attempt {
+    now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    owner: Option<Weak<Resident<Voice>>>,
+    started: OnceLock<Instant>,
+    base: Duration,
+    previous: Option<Warm>,
+    server: OnceLock<Weak<()>>,
+    cold: std::sync::atomic::AtomicBool,
+    stopped: std::sync::atomic::AtomicBool,
+}
+
+thread_local! {
+    // Only the guard's dedicated phrase thread may spend this budget.
+    static ATTEMPT: OnceLock<Arc<Attempt>> = const { OnceLock::new() };
+}
+
+impl Attempt {
+    fn new(base: Duration, previous: Option<Warm>) -> Self {
+        Self {
+            now: Arc::new(Instant::now), owner: None, started: OnceLock::new(), base,
+            cold: std::sync::atomic::AtomicBool::new(previous.is_none()),
+            previous, server: OnceLock::new(), stopped: Default::default(),
+        }
+    }
+
+    fn begin(&self) {
+        self.started.get_or_init(|| (self.now)());
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.get().map_or(Duration::ZERO, |start| (self.now)().saturating_duration_since(*start))
+    }
+
+    fn timeout(&self) -> Duration {
+        if self.cold.load(std::sync::atomic::Ordering::Acquire) {
+            self.base + Duration::from_secs(WEIGHTS_LOAD_SECS)
+        } else {
+            self.base
+        }
+    }
+
+    fn remaining(&self) -> Duration {
+        self.timeout().saturating_sub(self.elapsed())
+    }
+}
+
+pub(super) fn admitted() -> Result<(), String> {
+    ATTEMPT.with(|slot| {
+        let Some(attempt) = slot.get() else { return Ok(()) };
+        attempt.begin();
+        let Some(owner) = &attempt.owner else { return Ok(()) };
+        let resident = owner.upgrade().ok_or_else(|| t!("render-model-changed"))?;
+        if resident.retired.get().is_some() {
+            return Err(t!("render-model-changed"));
+        }
+        match &resident.key {
+            HostKey::Audio8 { .. } => resident.key.check_audio8(),
+            HostKey::Model(model) if model.talker != Talker::Higgs => model.admit(&resident),
+            _ => Ok(()),
+        }
+    })?;
+    remaining(Duration::MAX).map(drop)
+}
+
+pub(super) fn remaining(default: Duration) -> Result<Duration, String> {
+    ATTEMPT.with(|slot| {
+        let Some(attempt) = slot.get() else { return Ok(default) };
+        let left = attempt.remaining();
+        if left.is_zero() || attempt.stopped.load(std::sync::atomic::Ordering::Acquire) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        Ok(left)
+    })
+}
+
+pub(super) fn controlled() -> bool {
+    ATTEMPT.with(|slot| slot.get().is_some())
+}
+
+pub(super) fn server_session(weights: Option<&Arc<()>>) -> Result<(), String> {
+    remaining(Duration::MAX)?;
+    ATTEMPT.with(|slot| {
+        let Some(attempt) = slot.get() else { return };
+        if let Some(weights) = weights {
+            let current = attempt.server.get_or_init(|| Arc::downgrade(weights));
+            if matches!(&attempt.previous, Some(Warm::Server(old)) if old.ptr_eq(current)) {
+                return;
+            }
+        }
+        attempt.cold.store(true, std::sync::atomic::Ordering::Release);
+    });
+    Ok(())
+}
+
 struct Guard<'a> {
     name: &'static str,
     operation: Operation,
@@ -1497,11 +1657,23 @@ struct Guard<'a> {
 }
 
 impl Guard<'_> {
+    #[cfg(test)]
     fn run<T: Send + 'static>(
         &self, live: Option<Arc<crate::speech::stream::Phrase>>, cancelled: impl Fn() -> bool,
         cancel: impl Fn(), retire: impl FnOnce(),
         work: impl FnOnce(Option<Arc<LiveSink>>) -> Result<T, String> + Send + 'static,
     ) -> Result<T, String> {
+        let attempt = Arc::new(Attempt::new(self.timeout, Some(Warm::Local)));
+        attempt.begin();
+        self.run_attempt(attempt, live, cancelled, cancel, retire, work)
+    }
+
+    fn run_attempt<T: Send + 'static>(
+        &self, attempt: Arc<Attempt>, live: Option<Arc<crate::speech::stream::Phrase>>, cancelled: impl Fn() -> bool,
+        cancel: impl Fn(), retire: impl FnOnce(),
+        work: impl FnOnce(Option<Arc<LiveSink>>) -> Result<T, String> + Send + 'static,
+    ) -> Result<T, String> {
+        debug_assert_eq!(self.timeout, attempt.base);
         if cancelled() {
             return Err(crate::jobs::CANCELLED.into());
         }
@@ -1510,9 +1682,10 @@ impl Guard<'_> {
         let worker_lease = lease.clone();
         let live = live.map(|phrase| Arc::new(LiveSink(Mutex::new(Some(phrase)))));
         let sink = live.clone();
-        let started = Instant::now();
+        let worker_attempt = attempt.clone();
         let (tx, rx) = mpsc::channel();
         std::thread::spawn(move || {
+            ATTEMPT.with(|slot| assert!(slot.set(worker_attempt).is_ok()));
             let sender = tx;
             let reservation = worker_lease;
             let result = work(sink.clone());
@@ -1523,27 +1696,28 @@ impl Guard<'_> {
             let _ = sender.send(result);
         });
 
-        let mut deadline = started + self.timeout;
-        let mut stopping = false;
+        let mut stopping = None;
         loop {
             let stop_requested = cancelled();
-            if !stopping && (stop_requested || Instant::now() >= deadline) {
+            if stopping.is_none() && (stop_requested || attempt.remaining().is_zero()) {
+                attempt.stopped.store(true, std::sync::atomic::Ordering::Release);
                 if let Some(sink) = &live {
                     sink.close();
                 }
                 let reason = if stop_requested { "stop requested" } else { "phrase timed out" };
-                tracing::warn!("voicing guard: asking {} ({operation}) to stop after {:.1}s ({reason})", self.name, started.elapsed().as_secs_f64());
-                stopping = true;
-                deadline = Instant::now() + self.grace;
+                tracing::warn!("voicing guard: asking {} ({operation}) to stop after {:.1}s ({reason})", self.name, attempt.elapsed().as_secs_f64());
+                stopping = Some(Instant::now() + self.grace);
             }
-            if stopping {
+            let left = if let Some(deadline) = stopping {
                 // A native call can clear its stop flag as it starts.
                 cancel();
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
+                deadline.saturating_duration_since(Instant::now())
+            } else {
+                attempt.remaining()
+            };
             match rx.recv_timeout(left.min(self.poll)) {
-                Err(mpsc::RecvTimeoutError::Timeout) if stopping && left.is_zero() => {
-                    let error = t!("render-engine-stuck", engine = self.name, seconds = started.elapsed().as_secs());
+                Err(mpsc::RecvTimeoutError::Timeout) if stopping.is_some() && left.is_zero() => {
+                    let error = t!("render-engine-stuck", engine = self.name, seconds = attempt.elapsed().as_secs());
                     tracing::error!("voicing guard: {error} ({operation})");
                     retire();
                     return Err(format!("{ENGINE_STUCK}: {error} ({operation})"));
@@ -1551,8 +1725,8 @@ impl Guard<'_> {
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ if stop_requested || cancelled() => return Err(crate::jobs::CANCELLED.into()),
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err(format!("{} ({operation})", t!("render-synth-thread-ended"))),
-                Ok(_) if stopping => {
-                    let error = t!("render-synth-timeout", engine = self.name, seconds = self.timeout.as_secs());
+                Ok(_) if stopping.is_some() || attempt.remaining().is_zero() => {
+                    let error = t!("render-synth-timeout", engine = self.name, seconds = attempt.timeout().as_secs());
                     return Err(format!("{error} ({operation})"));
                 }
                 Ok(result) => return result,
@@ -1561,21 +1735,24 @@ impl Guard<'_> {
     }
 }
 
-fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation, retry: bool) -> Result<(Vec<f32>, i32, Option<String>), String> {
+fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc<crate::speech::stream::Phrase>>, operation: Operation, retry: bool) -> Result<(Vec<f32>, i32, Option<String>), String> {
+    if engine.0.retired.get().is_some() {
+        return Err(t!("render-model-changed"));
+    }
     let drama = matches!(engine.0.engine, Voice::Drama(_));
     let guard = Guard {
         name: engine.name(), operation, drama: drama.then_some(&DRAMA_GATE),
-        timeout, grace: Duration::from_secs(GUARD_GRACE_SECS), poll: GUARD_POLL,
+        timeout: attempt.base, grace: Duration::from_secs(GUARD_GRACE_SECS), poll: GUARD_POLL,
     };
     let aloud = played_aloud(&live);
     let eng = engine.clone();
-    let retire = || {
-        let mut slot = host();
-        if slot.as_ref().is_some_and(|s| Arc::ptr_eq(&s.current, &engine.0)) {
-            *slot = None;
-        }
-    };
-    guard.run(live, crate::jobs::cancelled, || engine.cancel(), retire, move |live| {
+    let retire = || retire_if_current(&HOST, &engine.0);
+    if !matches!(engine.0.engine, Voice::Audio8(_) | Voice::Higgs(_))
+        && !matches!(&engine.0.key, HostKey::Model(Model { talker: Talker::Qwen { clone: true, .. }, .. }))
+    {
+        attempt.begin();
+    }
+    guard.run_attempt(attempt, live, crate::jobs::cancelled, || engine.cancel(), retire, move |live| {
         let Call { text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
         let t = native_text(t, instruct.as_deref(), drama);
         // an engine that does not stream gives the window the whole take once it is done
@@ -1608,6 +1785,7 @@ fn run_guarded(engine: &Tts, call: Call, timeout: Duration, live: Option<Arc<cra
                 })
             }
             (Voice::Audio8(e), rw) => {
+                eng.0.key.check_audio8()?;
                 streamed = live.is_some();
                 let sr = e.sample_rate();
                 serde_json::from_str::<serde_json::Map<String, Value>>(&op).map_err(|e| e.to_string()).and_then(|opts| {
@@ -1852,14 +2030,19 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
                 live.rewind(mark);
             }
         }
-        // The first phrase of an engine in this process pays for its weights: the guard waits longer for that one, as a
-        // cold start is not a hung engine.
-        let first_phrase = PACE.lock().unwrap_or_else(|p| p.into_inner()).iter().all(|(e, _)| e != engine.name());
-        let timeout = guard_timeout(engine.name(), expected) + if first_phrase { Duration::from_secs(WEIGHTS_LOAD_SECS) } else { Duration::ZERO };
-        let started = Instant::now();
-        let ran = run_guarded(engine, call, timeout, req.live.clone(), operation, attempt > 0);
-        if ran.is_ok() || started.elapsed() >= timeout {
-            note_pace(engine.name(), expected, started.elapsed(), ran.is_ok());
+        let pace_key = format!("{}:{}", engine.name(), acpp::backend_key(engine.0.backend));
+        let mut timing = engine.0.attempt(guard_timeout(&pace_key, expected));
+        timing.owner = Some(Arc::downgrade(&engine.0));
+        let timing = Arc::new(timing);
+        let ran = run_guarded(engine, call, timing.clone(), req.live.clone(), operation, attempt > 0);
+        let elapsed = timing.elapsed();
+        let cold = timing.cold.load(std::sync::atomic::Ordering::Acquire);
+        tracing::info!(engine = %pace_key, cold, ?elapsed, timeout = ?timing.timeout(), "voicing attempt");
+        if ran.is_ok() {
+            engine.0.completed(&timing);
+        }
+        if !cold && (ran.is_ok() || elapsed >= timing.timeout()) {
+            note_pace(&pace_key, expected, elapsed, ran.is_ok());
         }
         let (mut samples, sr, reference_digest) = match ran {
             Ok(made) => made,
@@ -1870,7 +2053,7 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
             }
             Err(e) => return Err(e),
         };
-        let seconds = started.elapsed().as_secs_f64();
+        let seconds = elapsed.as_secs_f64();
         if !aloud && soften_tail_click(&mut samples, sr.max(0) as usize) {
             tracing::info!("voicing: {} ended the take with a click, its last 30 ms are faded out", engine.name());
         }
@@ -1922,6 +2105,110 @@ pub(crate) mod tests {
     use super::HostSnapshot as RenderSnapshot;
 
     const TEST_WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn qwen_replacement_at_the_same_path_is_cold_and_a_late_stop_cannot_retire_another_device() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        std::fs::write(root.join("active.json"), r#"{"tts_backend":"cpu","qwen_tts_quant":"Q4_K_M"}"#).unwrap();
+        let dir = qwen_tts::dir(root);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = qwen_tts::talker(root, "Q4_K_M", true).unwrap();
+        std::fs::write(&path, b"first").unwrap();
+        std::fs::write(dir.join(qwen_tts::CODEC), b"codec").unwrap();
+        let read = || Model::read(root, Talker::Qwen { clone: true, stress: false }).unwrap();
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let first = read();
+        let resident = first.bind(&host, &pending, || Ok(1)).unwrap();
+        let base = Duration::from_secs(45);
+        let cold = resident.attempt(base);
+        assert_eq!(cold.timeout(), base + Duration::from_secs(WEIGHTS_LOAD_SECS));
+        resident.completed(&cold);
+        let warm = read().bind(&host, &pending, || panic!("unexpected reload")).unwrap();
+        assert!(Arc::ptr_eq(&resident, &warm));
+        assert_eq!(warm.attempt(base).timeout(), base);
+        std::fs::rename(&path, dir.join("previous")).unwrap();
+        std::fs::write(&path, b"other").unwrap();
+        assert!(first.admit(&warm).is_err());
+        let old = Arc::downgrade(&warm);
+        drop(warm);
+        drop(resident);
+        let next = read();
+        let replacement = next.bind(&host, &pending, || Ok(2)).unwrap();
+        assert!(old.upgrade().is_none());
+        assert_eq!(replacement.attempt(base).timeout(), cold.timeout());
+        let mut switched = next.clone();
+        switched.build = Build::Vulkan;
+        let key = HostKey::Model(switched);
+        let current = load_or_reuse(&host, key.clone(), Backend::Vulkan, &pending, || Ok(()), || Ok(3)).unwrap();
+        assert!(next.admit(&replacement).is_err());
+        retire_if_current(&host, &replacement);
+        let again = load_or_reuse(&host, key, Backend::Vulkan, &pending, || Ok(()), || panic!("late stop")).unwrap();
+        assert!(Arc::ptr_eq(&current, &again));
+        assert_eq!(current.attempt(base).timeout(), cold.timeout());
+    }
+
+    #[test]
+    fn controlled_stream_uses_the_weight_generation_and_does_not_replay_transport_errors() {
+        let gate = DramaGate::default();
+        let guard = Guard { name: "Audio8 TTS", drama: None, ..test_guard(&gate) };
+        let loaded = Arc::new(());
+        for (generation, cold) in [(loaded.clone(), false), (Arc::new(()), true)] {
+            let previous = Some(Warm::Server(Arc::downgrade(&loaded)));
+            let attempt = Arc::new(Attempt::new(guard.timeout, previous));
+            let result = guard.run_attempt(attempt.clone(), None, || false, || panic!(), || panic!(), move |_| {
+                admitted()?;
+                server_session(Some(&generation))?;
+                crate::engines::audio8::tests::dropped_stream()
+            });
+            assert_eq!(result.unwrap_err(), format!("{}reset", acpp::TRANSPORT_ERROR));
+            assert_eq!(attempt.cold.load(std::sync::atomic::Ordering::Acquire), cold);
+        }
+    }
+
+    #[test]
+    fn queued_qwen_start_and_empty_stream_spend_one_deadline() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let gate = DramaGate::default();
+        let guard = Guard { name: "Qwen3-TTS", drama: None, grace: TEST_WAIT, ..test_guard(&gate) };
+        let ticks = Arc::new(AtomicU64::new(0));
+        let now = ticks.clone();
+        let epoch = Instant::now();
+        let mut attempt = Attempt::new(guard.timeout, None);
+        attempt.now = Arc::new(move || epoch + Duration::from_secs(now.load(Ordering::SeqCst)));
+        let attempt = Arc::new(attempt);
+        let budget = attempt.timeout();
+        let stop = Arc::new(AtomicBool::new(false));
+        let token = stop.clone();
+        let (cancel, cancelled) = mpsc::channel();
+        let result = guard.run_attempt(attempt.clone(), None, || false, || {
+            if !stop.swap(true, Ordering::SeqCst) {
+                cancel.send(()).unwrap();
+            }
+        }, || panic!("cooperative timeout retired the host"), move |_| {
+            ticks.store(3600, Ordering::SeqCst);
+            super::super::qwen_runtime::tests::controlled_base(&token, || {
+                assert_eq!(remaining(Duration::from_secs(60))?, budget);
+                ticks.fetch_add(40, Ordering::SeqCst);
+                Ok(())
+            }, |request, emit| {
+                assert_eq!(request.stall, budget - Duration::from_secs(40));
+                for spent in 40..budget.as_secs() {
+                    assert_eq!(remaining(Duration::from_secs(120))?, budget - Duration::from_secs(spent));
+                    assert_eq!(emit(&[]), acpp_server::Flow::Continue);
+                    ticks.fetch_add(1, Ordering::SeqCst);
+                }
+                cancelled.recv_timeout(TEST_WAIT).unwrap();
+                assert!(remaining(Duration::from_secs(120)).is_err());
+                assert_eq!(emit(&[0.2]), acpp_server::Flow::Stop);
+                Ok(())
+            })
+        });
+        assert!(stop.load(Ordering::SeqCst));
+        assert_eq!(attempt.elapsed(), budget);
+        assert!(result.unwrap_err().contains("synth phrase #7"));
+    }
 
     fn higgs_project(root: &Path) -> crate::speech::SpeechPaths {
         crate::speech::SpeechPaths {

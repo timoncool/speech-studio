@@ -372,9 +372,59 @@ fn configured_server(repo_root: &Path, config: ServerConfig, build: Build, model
     if !config.models.iter().any(|m| m.id == model) {
         return Err(t!("acpp-no-model", model = model.to_string()));
     }
-    let server = acpp_server::SERVERS.get(&config, READY_WITHIN, &|_| {}).map_err(|e| localize(&e))?;
+    if tts_host::controlled() && !acpp_server::SERVERS.running(build.backend())
+        .is_some_and(|running| running.config() == &config && running.alive())
+    {
+        tts_host::server_session(None)?;
+    }
+    let ready = tts_host::remaining(READY_WITHIN)?;
+    let server = acpp_server::SERVERS.get(&config, ready, &|_| {}).map_err(|e| localize(&e))?;
     tracing::info!("audiocpp_server {} ({build:?}) carries {:?}", server.pid(), config.models.iter().map(|m| m.id.as_str()).collect::<Vec<_>>());
     Ok(server)
+}
+
+// A process can survive an explicit model unload. Its Arc alone is not a warm-weight receipt.
+struct LoadedWeights {
+    server: std::sync::Weak<Server>,
+    model: String,
+    generation: Arc<()>,
+    unload_error: Option<String>,
+}
+
+static WEIGHTS: Mutex<Vec<LoadedWeights>> = Mutex::new(Vec::new());
+
+pub(super) fn speech_session(server: &Arc<Server>, model: &str) -> Result<(), String> {
+    if !tts_host::controlled() {
+        return Ok(());
+    }
+    let mut weights = WEIGHTS.lock().unwrap_or_else(|p| p.into_inner());
+    weights.retain(|entry| entry.server.strong_count() != 0);
+    let target = Arc::downgrade(server);
+    if let Some(entry) = weights.iter().find(|entry| entry.server.ptr_eq(&target) && entry.model == model) {
+        if let Some(error) = &entry.unload_error {
+            return Err(error.clone());
+        }
+        return tts_host::server_session(Some(&entry.generation));
+    }
+    let generation = Arc::new(());
+    tts_host::server_session(Some(&generation))?;
+    weights.push(LoadedWeights { server: target, model: model.into(), generation, unload_error: None });
+    Ok(())
+}
+
+fn unload_under_gate(server: &Arc<Server>, ids: &[&str]) {
+    let error = server.unload(ids).err().map(|e| localize(&e));
+    if let Some(error) = &error {
+        tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {error}", server.pid());
+    }
+    let target = Arc::downgrade(server);
+    WEIGHTS.lock().unwrap_or_else(|p| p.into_inner()).retain_mut(|entry| {
+        if entry.server.ptr_eq(&target) && ids.contains(&entry.model.as_str()) {
+            entry.unload_error.clone_from(&error);
+            return error.is_some();
+        }
+        entry.server.strong_count() != 0
+    });
 }
 
 /// Frees the memory of these models on every running server; their next request loads them again.
@@ -389,9 +439,10 @@ pub fn unload(ids: &[&str]) {
             continue;
         }
         let _one = one_at_a_time(backend_key(backend));
-        if let Err(e) = server.unload(&present) {
-            tracing::error!("[ERROR] audiocpp_server {} did not unload {present:?}: {e}", server.pid());
+        if !acpp_server::SERVERS.running(backend).is_some_and(|current| Arc::ptr_eq(&server, &current)) {
+            continue;
         }
+        unload_under_gate(&server, &present);
     }
 }
 
@@ -483,10 +534,11 @@ fn defer_unload_owned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'st
     let pid = server.pid();
     let unload = move || {
         let _one = one_at_a_time(backend_key(backend));
-        let ids: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
-        if let Err(e) = server.unload(&ids) {
-            tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {e}", server.pid());
+        if !acpp_server::SERVERS.running(backend).is_some_and(|current| Arc::ptr_eq(&server, &current)) {
+            return;
         }
+        let ids: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
+        unload_under_gate(&server, &ids);
     };
     if let Err(e) = PENDING_UNLOADS.pool(backend).start(unload, |work| {
         std::thread::Builder::new().name("acpp-unload".into()).spawn(work)
@@ -576,7 +628,7 @@ impl<S> SpeechServer<S> {
     }
 }
 
-use super::tts_host::Model;
+use super::tts_host::{self, Model};
 
 const HIGGS_SIDECARS: [&str; 5] = [
     "config.json", "tokenizer.json", "tokenizer_config.json",
@@ -2078,6 +2130,7 @@ impl Higgs {
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         let speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
+        tts_host::admitted()?;
         let reference = reference.map(|r| prepared_reference(&reference_cache(&self.connection.repo_root), r)).transpose()?;
         let req = SpeechRequest {
             model: higgs_id(self.connection.model.higgs_entry().1),
@@ -2107,15 +2160,21 @@ impl Higgs {
             attempt += 1;
             let unload = || server.unload(&[req.model.as_str()]).map_err(|error| localize(&error));
             DIRTY_HIGGS.clear(&server, &speaking, false, unload)?;
+            speech_session(&server, &req.model)?;
             let answer = operation.stream(&self.connection.model, &server, &speaking,
                 |receive| {
                     // The watchdog may have fired while validating mapped inputs.
                     if self.cancel.load(Ordering::SeqCst) {
                         return Err(AcppError::Cancelled);
                     }
-                    server.speech_stream(&req, &self.cancel, receive)
+                    let mut request = req.clone();
+                    request.stall = tts_host::remaining(SPEECH_STALL).map_err(|_| AcppError::Cancelled)?;
+                    server.speech_stream(&request, &self.cancel, receive)
                 },
                 &mut |samples| {
+                    if tts_host::remaining(SPEECH_STALL).is_err() {
+                        return Flow::Stop;
+                    }
                     piece(samples);
                     all.extend_from_slice(samples);
                     Flow::Continue
@@ -2135,6 +2194,9 @@ impl Higgs {
                 return Err(crate::jobs::CANCELLED.into());
             }
             let heard = all.len();
+            if tts_host::controlled() {
+                return Err(localize(&dropped));
+            }
             match after_drop(heard, aloud) {
                 AfterDrop::Stop => return Err(localize(&dropped)),
                 AfterDrop::Again if heard == 0 => {

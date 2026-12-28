@@ -11,7 +11,7 @@ use std::time::Duration;
 use acpp_server::{AcppError, Backend, Flow, SpeechRequest, VoiceRef};
 use serde_json::{json, Map, Value};
 
-use super::acpp;
+use super::{acpp, tts_host};
 
 pub use speech_engines::audio8::*;
 
@@ -51,8 +51,9 @@ fn request(
     base: &str, mut req: SpeechRequest, cancel: &AtomicBool, emit: &mut dyn FnMut(&[f32]) -> Flow,
     stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), AcppError>,
 ) -> Result<(), String> {
-    let models = acpp::request_local(&format!("{base}/v1/models?include_params=true"), None, req.stall, cancel)?;
+    let models = acpp::request_local(&format!("{base}/v1/models?include_params=true"), None, tts_host::remaining(req.stall)?, cancel)?;
     let chunks = supports_chunks(&models)?;
+    req.stall = tts_host::remaining(req.stall)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(crate::jobs::CANCELLED.into());
     }
@@ -98,7 +99,7 @@ fn render(
         let mut samples = Vec::new();
         let mut sent = 0;
         let result = ask(&mut |delta| {
-            if cancel.load(Ordering::SeqCst) {
+            if cancel.load(Ordering::SeqCst) || tts_host::remaining(SPEECH_STALL).is_err() {
                 return Flow::Stop;
             }
             samples.extend_from_slice(delta);
@@ -118,7 +119,7 @@ fn render(
                 samples.truncate(sent);
                 return Ok(samples);
             }
-            Err(e) if sent == 0 && attempt < ATTEMPTS && e.starts_with(acpp::TRANSPORT_ERROR) => {
+            Err(e) if !tts_host::controlled() && sent == 0 && attempt < ATTEMPTS && e.starts_with(acpp::TRANSPORT_ERROR) => {
                 tracing::warn!("Audio8: attempt {attempt} of {ATTEMPTS} dropped before the first sample: {e}");
             }
             Err(e) => return Err(e),
@@ -167,6 +168,7 @@ impl Model {
         let token = Arc::new(AtomicBool::new(false));
         *self.cancel.lock().unwrap_or_else(|p| p.into_inner()) = token.clone();
         let held = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.backend()), &token)?;
+        tts_host::admitted()?;
         let prepared = acpp::prepared_reference(&acpp::reference_cache(&self.repo_root), reference)?;
         let req = SpeechRequest {
             model: acpp::AUDIO8.into(),
@@ -179,6 +181,7 @@ impl Model {
         };
         render(self.rate, &token, piece, |emit| {
             let server = self.connection.refresh(&held, &token)?;
+            acpp::speech_session(&server, acpp::AUDIO8)?;
             let base = Self::base(&server.config().config_path())?;
             request(&base, req.clone(), &token, emit, |req, emit| {
                 server.speech_stream(req, &token, emit).map(|_| ())
@@ -203,10 +206,20 @@ impl Drop for Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::io::Write;
     use std::net::TcpListener;
+
+    pub(crate) fn dropped_stream() -> Result<Vec<f32>, String> {
+        let mut requests = 0;
+        render(44_100, &AtomicBool::new(false), &mut |_| panic!("published empty stream"), |emit| {
+            requests += 1;
+            assert_eq!(requests, 1);
+            assert_eq!(emit(&[]), Flow::Continue);
+            Err(format!("{}reset", acpp::TRANSPORT_ERROR))
+        })
+    }
 
     #[test]
     fn only_the_selected_models_own_valid_params_can_choose_a_transport() {
