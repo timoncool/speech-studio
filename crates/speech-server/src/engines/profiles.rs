@@ -39,7 +39,9 @@ fn route_id(row: &Value) -> String {
     // A cold and a running instance of the same planned backend share an address.
     let address = json!([row["engine"], row["family"], row["model"], row["task"], row["mode"],
         row["planned_backend"]]);
-    format!("r1-{:x}", Sha256::digest(address.to_string()))
+    let digest = Sha256::digest(address.to_string());
+    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("r1-{hex}")
 }
 
 fn schema(row: &Value) -> Value {
