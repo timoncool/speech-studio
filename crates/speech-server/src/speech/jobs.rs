@@ -68,6 +68,7 @@ mod take_origin;
 mod export_sources;
 mod reference_bleed;
 mod pace_forecast;
+pub(super) mod ensemble;
 
 pub const SR: u32 = 24_000;
 
