@@ -113,6 +113,53 @@ async fn queue_pins_closure_until_unload_and_last_manual_choice_wins() {
 }
 
 #[tokio::test]
+async fn external_library_is_read_only_input_and_offline_import_is_addressed() {
+    let profile = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let media = tempfile::tempdir().unwrap();
+    let root = profile.path();
+    let models = external.path().join("library");
+    write(&models, "asr/primary/a/model.gguf", "a");
+    write(&models, "active.json", "{}");
+    write(root, MODEL, "x");
+    let sessions = Sessions::open_in(root, models.clone());
+    *sessions.fixture.lock().unwrap() = Some(catalogue());
+    let downloads = super::super::Downloads::open(root);
+    let a = plan(&sessions, "a", Action::Update);
+    a.execute(&downloads).unwrap();
+    let queue = crate::JobQueue::new().with_sessions(sessions.clone());
+    let (_, result) = queue.enqueue_awaitable(JobMeta::new(JobKind::Analyze, None), Box::new(|_| {
+        let lease = jobs::current_components().unwrap().acquire("primary").unwrap();
+        let path = lease.lookup(MODEL).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"a");
+        Ok(json!(path))
+    })).await.unwrap();
+    let path: PathBuf = serde_json::from_value(result.await.unwrap().unwrap()).unwrap();
+    assert!(path.starts_with(root.join(BASE)));
+    let b = plan(&sessions, "b", Action::Update);
+    let target = "models/asr/primary/b/model.gguf";
+    write(media.path(), target, "x");
+    write(media.path(), OTHER, "d");
+    assert!(b.import_from_dir(media.path()).is_err());
+    assert!(!b.status().unwrap().verified);
+    assert_eq!(b.status().unwrap().selected, Some(a.receipt.key.clone()));
+    write(media.path(), target, "b");
+    b.import_from_dir(media.path()).unwrap();
+    b.import_from_dir(media.path()).unwrap();
+    assert!(!plan(&sessions, "d", Action::Install).status().unwrap().verified);
+    speech_setup::recover_installation(root, &models).unwrap();
+    let reopened = Sessions::open_in(root, models.clone());
+    *reopened.fixture.lock().unwrap() = Some(catalogue());
+    let lease = reopened.pin().unwrap().acquire("primary").unwrap();
+    assert_eq!(fs::read(lease.lookup(target).unwrap()).unwrap(), b"b");
+    assert_eq!(fs::read(models.join("active.json")).unwrap(), b"{}");
+    assert_eq!(fs::read(models.join("asr/primary/a/model.gguf")).unwrap(), b"a");
+    assert!(!models.join("asr/primary/b").exists());
+    assert!(!models.join(".speech-generations").exists());
+    assert_eq!(fs::read(root.join(MODEL)).unwrap(), b"x");
+}
+
+#[tokio::test]
 async fn wrong_digest_wrong_bytes_hold_and_shared_dependency() {
     let (dir, state) = studio();
     let sessions = &state.sessions;

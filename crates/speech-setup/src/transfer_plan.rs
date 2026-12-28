@@ -1,5 +1,29 @@
 use super::*;
 
+impl MoveWriter {
+    pub fn generation_source(data: &Path, models: &Path, rel: &str) -> std::io::Result<PathBuf> {
+        Roots::new(data, models).checked(rel)
+    }
+
+    pub fn publish_generation(
+        data: &Path, models: &Path, expected: Option<&[u8]>, index: &[u8],
+        copies: &[(PathBuf, PathBuf, String)], receipts: &[(PathBuf, Vec<u8>)],
+        verify: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Self::commit_generation(data, models, expected, index, copies, receipts, None,
+            |path| sha256_file(path, &|| false), verify)
+    }
+
+    pub fn import_generation(
+        data: &Path, models: &Path, folder: &Path, expected: Option<&[u8]>, index: &[u8],
+        copies: &[(PathBuf, PathBuf, String)], receipts: &[(PathBuf, Vec<u8>)],
+        verify: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        Self::commit_generation(data, models, expected, index, copies, receipts, Some(folder),
+            |path| sha256_file(path, &|| false), verify)
+    }
+}
+
 pub struct TransferPlan {
     roots: Roots,
     all: Vec<Component>,

@@ -487,14 +487,17 @@ pub struct MoveWriter {
 }
 
 impl MoveWriter {
-    /// Publish immutable generation members and their profile index through the same recovery journal.
-    pub fn publish_generation(
+    /// Import sources are relative to the chosen directory; destinations always belong to the profile.
+    pub(crate) fn commit_generation(
         data: &Path, models: &Path, expected: Option<&[u8]>, index: &[u8],
         copies: &[(PathBuf, PathBuf, String)], receipts: &[(PathBuf, Vec<u8>)],
+        import_root: Option<&Path>,
+        digest_file: impl Fn(&Path) -> io::Result<Option<String>>,
         verify: impl FnOnce() -> io::Result<()>,
     ) -> io::Result<()> {
         let mut tx = Transaction::begin(data, models)?;
-        let base = std::path::absolute(models)?.join(".speech-generations");
+        // The writer covers the configured library, but selection and private copies belong to the profile.
+        let base = std::path::absolute(data)?.join("models/.speech-generations");
         let pointer = base.join("index.json");
         let checked = tx.roots.active(&tx.roots.target(&pointer)?, false)?;
         let current = match metadata(&checked)? {
@@ -508,12 +511,15 @@ impl MoveWriter {
         for (source, relative, digest) in copies {
             let target = base.join(relative);
             let staged = tx.stage_path(&target)?;
-            let source = tx.roots.active(&tx.roots.target(&std::path::absolute(source)?)?, false)?;
+            let source = match import_root {
+                Some(folder) => resolve(folder, &self::relative(source)?, false)?,
+                None => tx.roots.active(&tx.roots.target(&std::path::absolute(source)?)?, false)?,
+            };
             if !metadata(&source)?.is_some_and(|m| m.is_file() && !link(&m)) {
                 return Err(invalid("unsafe generation source"));
             }
             fs::copy(source, &staged)?;
-            if crate::sha256_file(&staged, &|| false)?.as_ref() != Some(digest) {
+            if digest_file(&staged)?.as_ref() != Some(digest) {
                 return Err(invalid("generation pin mismatch"));
             }
             tx.replace(&target, &staged)?;

@@ -147,6 +147,7 @@ struct Live {
 
 pub(crate) struct Sessions {
     root: PathBuf,
+    models: PathBuf,
     live: Mutex<Result<Live, String>>,
     #[cfg(test)]
     fixture: Mutex<Option<Snapshot>>,
@@ -168,10 +169,11 @@ const BASE: &str = "models/.speech-generations";
 
 impl Sessions {
     pub(crate) fn open(root: &Path) -> Arc<Self> {
+        Self::open_in(root, super::models_root(root))
+    }
+
+    fn open_in(root: &Path, models: PathBuf) -> Arc<Self> {
         let read = || -> Result<Live> {
-            if super::models_root(root) != root.join("models") {
-                return Ok(Live::default());
-            }
             let path = checked(root, &format!("{BASE}/index.json"))?;
             match std::fs::read(path) {
                 Ok(bytes) => Ok(Live { index: serde_json::from_slice(&bytes)?, bytes: Some(bytes), ..Live::default() }),
@@ -179,7 +181,7 @@ impl Sessions {
                 Err(e) => Err(e.into()),
             }
         };
-        Arc::new(Self { root: root.into(), live: Mutex::new(read().map_err(|e| e.to_string())),
+        Arc::new(Self { root: root.into(), models, live: Mutex::new(read().map_err(|e| e.to_string())),
             #[cfg(test)] fixture: Mutex::new(None) })
     }
 
@@ -210,7 +212,6 @@ impl Sessions {
     }
 
     pub(crate) fn prepare(self: &Arc<Self>, request: Request) -> Result<Plan> {
-        ensure!(super::models_root(&self.root) == self.root.join("models"), "external_root");
         let snapshot = self.catalogue();
         ensure!(snapshot.digest() == request.digest, "digest_changed");
         let id = &request.unit_id;
@@ -228,7 +229,7 @@ impl Sessions {
     fn publish(&self, live: &mut Live, index: Index) -> Result<()> {
         let bytes = serde_json::to_vec(&index)?;
         if live.bytes.as_ref() != Some(&bytes) {
-            speech_setup::MoveWriter::publish_generation(&self.root, &self.root.join("models"),
+            speech_setup::MoveWriter::publish_generation(&self.root, &self.models,
                 live.bytes.as_deref(), &bytes, &[], &[], || Ok(()))?;
             live.bytes = Some(bytes);
             live.index = index;
@@ -335,12 +336,12 @@ impl Plan {
 
     pub(super) fn transfer(&self) -> Result<speech_setup::TransferPlan, DlError> {
         let root = &self.owner.root;
-        self.selection.staged_transfer(root, &root.join("models"), &self.receipt.key)
+        self.selection.staged_transfer(root, &self.owner.models, &self.receipt.key)
             .map_err(|_| DlError::new("invalid_installation", "Unsupported generation transfer"))
     }
 
     pub(super) fn complete(&self) -> Result<(), DlError> {
-        self.install(&format!("models/.speech-incoming/{}/", self.receipt.key))
+        self.install(&Selection::incoming(&self.owner.root, &self.owner.models, &self.receipt.key), None)
             .and_then(|_| self.owner.apply(&self.receipt, Some(&self.intent), false))
             .map_err(|_| DlError::new("generation_changed", "Generation publication failed"))
     }
@@ -373,7 +374,7 @@ impl Plan {
             let _permit = self.owner.permit()?;
             let mut available = true;
             for file in &self.receipt.files {
-                let source = checked(&self.owner.root, &file.path)?;
+                let source = speech_setup::MoveWriter::generation_source(&self.owner.root, &self.owner.models, &file.path)?;
                 if !source.try_exists()? || verify_file(&source, file).is_err() {
                     available = false;
                     break;
@@ -383,13 +384,25 @@ impl Plan {
                 ensure!(!self.intent.request.offline, "offline_missing");
                 return downloads.enqueue_generation(self).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
             }
-            self.install("")?;
+            self.install("", None)?;
         }
         self.owner.apply(&self.receipt, Some(&self.intent), false)?;
         Ok(None)
     }
 
-    fn install(&self, prefix: &str) -> Result<()> {
+    pub(crate) fn import_from_dir(&self, folder: &Path) -> Result<()> {
+        let request = &self.intent.request;
+        ensure!(request.offline && matches!(request.action, Action::Install | Action::Update | Action::Repair),
+            "invalid_offline_action");
+        ensure!(folder.is_absolute() && folder.is_dir(), "invalid_import_root");
+        let installed = self.owner.access(|live| Ok(live.index.installed.get(&self.receipt.key) == Some(&self.receipt)))?;
+        if !installed || request.action == Action::Repair {
+            self.install("", Some(folder)).map_err(|_| anyhow::anyhow!("offline_import_failed"))?;
+        }
+        self.owner.apply(&self.receipt, Some(&self.intent), false)
+    }
+
+    fn install(&self, prefix: &str, import_root: Option<&Path>) -> Result<()> {
         let sessions = &self.owner;
         let _permit = sessions.permit()?;
         let receipt = &self.receipt;
@@ -401,16 +414,23 @@ impl Plan {
             Ok((live.index.clone(), live.bytes.clone()))
         })?;
         let copies = receipt.files.iter().map(|file| {
-            let source = checked(&sessions.root, &format!("{prefix}{}", file.path))?;
+            let source = if import_root.is_some() {
+                PathBuf::from(&file.path)
+            } else {
+                speech_setup::MoveWriter::generation_source(&sessions.root, &sessions.models, &format!("{prefix}{}", file.path))?
+            };
             Ok((source, Path::new(key).join(&file.path), file.sha256.clone()))
         }).collect::<Result<Vec<_>>>()?;
         index.installed.insert(key.clone(), receipt.clone());
         let bytes = serde_json::to_vec(&index)?;
         let receipts = [(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
-        speech_setup::MoveWriter::publish_generation(&sessions.root, &sessions.root.join("models"),
-            expected.as_deref(), &bytes, &copies, &receipts, || {
-                sessions.verify(receipt).map_err(std::io::Error::other)
-            })?;
+        let verify = || sessions.verify(receipt).map_err(std::io::Error::other);
+        match import_root {
+            Some(folder) => speech_setup::MoveWriter::import_generation(&sessions.root, &sessions.models,
+                folder, expected.as_deref(), &bytes, &copies, &receipts, verify)?,
+            None => speech_setup::MoveWriter::publish_generation(&sessions.root, &sessions.models,
+                expected.as_deref(), &bytes, &copies, &receipts, verify)?,
+        }
         sessions.access(|live| {
             ensure!(live.bytes == expected, "selection_changed");
             live.index = index;

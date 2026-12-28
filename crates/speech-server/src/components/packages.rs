@@ -124,6 +124,11 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
 }
 
 impl Selection {
+    pub(crate) fn incoming(data: &Path, models: &Path, key: &str) -> String {
+        let base = if models == data.join("models") { "models" } else { "models/runtime" };
+        format!("{base}/.speech-incoming/{key}/")
+    }
+
     pub(crate) fn staged_transfer(&self, data: &Path, models: &Path, key: &str) -> Result<TransferPlan> {
         ensure!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()), "invalid_generation");
         let manifest = speech_setup::manifest();
@@ -138,7 +143,8 @@ impl Selection {
             let id = super::families::direct_consumer(&choice.unit_id).map(|p| p.0).unwrap_or(&choice.unit_id);
             ensure!(!manifest.iter().any(|c| c.id == id && (c.external_url.is_some() || c.delivery != Delivery::Download)),
                 "external_component");
-            let destination = |path: &str| format!("models/.speech-incoming/{key}/{}", file.root.destination(path));
+            let incoming = Self::incoming(data, models, key);
+            let destination = |path: &str| format!("{incoming}{}", file.root.destination(path));
             let dest = destination(&file.path);
             let entry = staged.entry((dest.clone(), file.url.clone())).or_insert_with(|| {
                 let extract = match file.extract {
