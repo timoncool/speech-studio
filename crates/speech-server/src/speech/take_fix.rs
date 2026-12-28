@@ -583,9 +583,11 @@ pub(super) fn replace_timed(
     tempo: impl FnOnce(&[f32], f64) -> Result<Vec<f32>, String>,
 ) -> Result<(), String> {
     let len = window.len();
-    let usable = |x: &[f32]| x.iter().all(|s| s.is_finite()) && x.iter().any(|s| s.abs() > 1e-6);
+    // An impulse at a zero-weight endpoint cannot stand in for speech.
+    let usable = |x: &[f32]| x.len() > 2 && x.iter().all(|s| s.is_finite())
+        && x[1..x.len() - 1].iter().any(|s| s.abs() > 1e-6);
     if sr == 0 || len < 2 || len < sr as usize / 20 || window.end > samples.len()
-        || !cap.is_finite() || cap < 1.0 || !usable(&piece)
+        || !cap.is_finite() || cap < 1.0 || !usable(&piece) || samples.iter().any(|s| !s.is_finite())
     {
         return Err(t!("speech-repair-time"));
     }
@@ -806,6 +808,20 @@ mod tests {
             }).unwrap();
             assert!(samples[6001..17999].iter().all(|x| *x > 0.0));
             assert!(samples[..6000].iter().chain(&samples[18000..]).all(|x| *x == 0.0));
+        }
+    }
+
+    #[test]
+    fn timed_fit_refuses_unusable_tempo_output_before_changing_the_recording() {
+        let sr = 24_000;
+        let original: Vec<_> = (0..sr).map(|i| (i as f32 * 0.13).sin() * 0.2).collect();
+        let mut samples = original.clone();
+        let mut impulse = vec![0.0; 12_000];
+        impulse[0] = 0.25;
+        for output in [impulse, vec![f32::NAN; 12_000], vec![0.0; 12_000], vec![0.2; 11_699], vec![0.2; 12_301]] {
+            let result = replace_timed(&mut samples, sr, 6001..18001, vec![0.2; 13_000], 1.25, |_, _| Ok(output));
+            assert_eq!(result.unwrap_err(), t!("speech-repair-time"));
+            assert_eq!(samples, original);
         }
     }
 

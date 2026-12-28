@@ -74,6 +74,8 @@ pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(St
             let Ok(request) = serde_json::from_value::<TimedFragment>(body) else { return bad() };
             let Ok(cut) = serde_json::from_value::<Option<[f64; 2]>>(request.expect_cut) else { return bad() };
             if request.from >= request.to || request.to > request.expect_text.chars().count() || request.text.trim().is_empty()
+                || [&request.expect_text, &request.expect_file, &request.expect_ref_file, &request.expect_key]
+                    .iter().any(|s| s.trim().is_empty())
                 || cut.is_some_and(|[a, z]| !a.is_finite() || !z.is_finite() || a < 0.0 || a >= z)
             {
                 return bad();
@@ -295,6 +297,29 @@ mod tests {
         }
         release.send(()).unwrap();
         finished.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn timed_fragment_refuses_a_substituted_recording_even_with_current_metadata() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(root.path());
+        state.models_root = root.path().join("models");
+        let p = paths(&state);
+        let pid = sp::new_id();
+        let project = p.timed_recordings(&pid);
+        let b = &project.chapters[0].blocks[0];
+        let active = &b.takes[1];
+        let request = json!({
+            "from":4, "to":7, "text":"dos", "keep_timing":true,
+            "expect_text":b.text, "expect_take":active.n, "expect_file":active.file,
+            "expect_ref_file":b.own_ref.as_ref().unwrap().file, "expect_key":active.key, "expect_cut":active.cut,
+        });
+        let dir = speech_jobs::takes_dir(&p, &pid);
+        assert_eq!(active.bytes, b.takes[0].bytes);
+        std::fs::copy(dir.join(&b.takes[0].file), dir.join(&active.file)).unwrap();
+        let response = fragment(State(state), AxPath((pid.clone(), b.id.clone())), Json(request)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(crate::speech::load(&p.workspace, &pid).unwrap().chapters[0].blocks[0], *b);
     }
 
     #[tokio::test]

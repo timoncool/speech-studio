@@ -216,6 +216,24 @@ pub(super) struct OwnTiming {
     max_stretch: f64,
 }
 
+// The recognition decoder produces a 16-bit WAV. A previous insertion in a
+// 24-bit FLAC must survive another edit at its native precision and rate.
+fn decode_timed(path: &Path) -> Result<Vec<f32>, String> {
+    use crate::audio::wavio;
+    let (samples, sr) = match wavio::take_audio(path)? {
+        wavio::TakeAudio::Wav(1) => wavio::read_mono_f32(path)?,
+        wavio::TakeAudio::Flac(1) => {
+            let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+            decode_export(path, work.path(), None)?
+        }
+        _ => return Err(t!("speech-fragment-stale")),
+    };
+    if sr != SR || samples.is_empty() || samples.iter().any(|s| !s.is_finite()) {
+        return Err(t!("speech-fragment-stale"));
+    }
+    Ok(samples)
+}
+
 impl FragmentSource {
     pub(super) fn timed(
         p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, text: &str, n: u32,
@@ -248,7 +266,9 @@ impl FragmentSource {
             return Err(t!("render-drama-no-ref-text"));
         }
         if active.source == "own-fragment" && (active.voice != format!("ref:{}", reference.file)
-            || active.file == original.file || active.spoken_text.is_none()) {
+            || active.engine.split(':').next() != Some(engine) || active.direction != b.direction
+            || active.file == original.file || active.origin != Some(sp::TakeOrigin::Partial)
+            || active.spoken_text.as_deref().is_none_or(sp::says_nothing)) {
             return Err(stale());
         }
         let path = recording_path(&p.workspace.join(pid).join("refs"), &reference.file)?;
@@ -268,7 +288,8 @@ impl FragmentSource {
             asr: crate::app::recognition::CheckModel::selected(&p.repo_root, &p.models_root)?,
             max_stretch: project.settings.max_stretch,
         };
-        timing.verify(p, pid, project, b)?;
+        timing.asr.supports(&recorded_language(project, b, active), true)?;
+        timing.verify(p, pid, project, b, active)?;
         // Only the WAV remains content-addressed after import QC clears pending_recording.
         // Bind the FLAC to that WAV once, then check the captured bytes across queue and QC.
         let (reference, rate) = wavio::read_mono_f32(&timing.reference.audio.path)?;
@@ -278,17 +299,13 @@ impl FragmentSource {
         {
             return Err(stale());
         }
-        let path = &timing.recording.audio.path;
-        let recording = match wavio::take_audio(path)? {
-            wavio::TakeAudio::Flac(1) => decode_for_check(path)?,
-            wavio::TakeAudio::Wav(1) => wavio::read_mono_f32(path)?.0,
-            _ => return Err(stale()),
-        };
-        if recording != reference {
+        if decode_timed(&timing.recording.audio.path)? != reference {
             return Err(stale());
         }
         if let Some(fragment) = &timing.fragment {
-            if !matches!(wavio::take_audio(&fragment.audio.path)?, wavio::TakeAudio::Flac(1) | wavio::TakeAudio::Wav(1)) {
+            if !active.file.ends_with(&format!("-{}.flac", fragment.digest))
+                || decode_timed(&fragment.audio.path)?.len() != reference.len()
+            {
                 return Err(stale());
             }
         }
@@ -324,19 +341,15 @@ impl OwnTiming {
         Ok(())
     }
 
-    fn verify(&self, p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block) -> Result<(), String> {
+    fn verify(&self, p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, expected: &Take) -> Result<(), String> {
         let edited = || t!("speech-fragment-edited");
         let before = &self.before;
         let active = b.takes.iter().find(|t| Some(t.n) == b.active).ok_or_else(edited)?;
-        let mut expected = before.takes.iter().find(|t| Some(t.n) == before.active).cloned().ok_or_else(edited)?;
-        if !expected.qc.as_ref().is_some_and(|q| q.text_checked && !q.timed.is_empty()) {
-            expected.qc.clone_from(&active.qc);
-        }
         Self::check_voice(project, b)?;
         if pid != self.pid || !same_selection(b, before) || b.speaker != before.speaker
             || b.start != before.start || b.end != before.end || b.error != before.error
             || project.settings.max_stretch != self.max_stretch || project.voice_of(b) != self.voice
-            || project.engine_of(b) != self.render.engine || active != &expected
+            || project.engine_of(b) != self.render.engine || active != expected
             || (active.n != self.original.n && !b.takes.contains(&self.original))
             || key_for_text(p, project, b, &self.original.text) != self.original.key
             || (active.n != self.original.n && key_for_text(p, project, b, &b.text) != active.key)
@@ -368,10 +381,7 @@ impl OwnTiming {
         self.verify_inputs(p)?;
         let project = crate::speech::load(&p.workspace, pid)?;
         let b = project.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-fragment-edited"))?;
-        if b.active != Some(old.n) || !b.takes.contains(old) {
-            return Err(t!("speech-fragment-edited"));
-        }
-        self.verify(p, pid, &project, b)
+        self.verify(p, pid, &project, b, old)
     }
 }
 
@@ -526,9 +536,10 @@ impl RepairContext {
 /// the active one, otherwise the take in place keeps its text as well. A text or take changed meanwhile (another window,
 /// an agent) is refused whole instead of overwritten.
 pub fn revoice_range(p: &SpeechPaths, pid: &str, id: &str, from: usize, to: usize, phrase: &str, source: Option<&FragmentSource>, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let decode = if source.is_some_and(|s| s.timing.is_some()) { decode_timed } else { decode_for_check };
     revoice_with(p, pid, id, from, to, phrase, source, progress,
         |project, b, n, higgs| repair_synth(p, pid, project, b, n, Some(&b.text), higgs),
-        decode_for_check, write_flac,
+        decode, write_flac,
         |n| check_takes(p, pid, &BTreeMap::from([(id.into(), vec![n])]), true, progress))
 }
 
@@ -568,7 +579,9 @@ fn revoice_with(
     }
     let timing = source.and_then(|s| s.timing.as_deref());
     if let Some(timing) = timing {
-        timing.verify(p, pid, &project, &b)?;
+        let selected = timing.before.takes.iter().find(|t| Some(t.n) == timing.before.active)
+            .ok_or_else(|| t!("speech-fragment-edited"))?;
+        timing.verify(p, pid, &project, &b, selected)?;
         timing.verify_inputs(p)?;
     }
     // the take's audio goes word by word: a phrase that cuts through a word replaces the whole word
@@ -582,7 +595,8 @@ fn revoice_with(
         return Err(t!("speech-fragment-stale"));
     }
     let context = RepairContext::capture(p, pid, &project, &b, &source_take)?;
-    if !source_take.qc.as_ref().is_some_and(|c| c.text_checked && !c.timed.is_empty()) {
+    let needs_times = !source_take.qc.as_ref().is_some_and(|c| c.text_checked && !c.timed.is_empty());
+    if needs_times {
         progress(json!({ "type": "progress", "stage": "speech_fragment", "msg": t!("speech-fragment-checking"), "pct": 10 }));
         if let Some(timing) = timing {
             timing.verify_current(p, pid, id, &source_take)?;
@@ -593,9 +607,11 @@ fn revoice_with(
     let project = crate::speech::load(&p.workspace, pid)?;
     let b = project.blocks().find(|b| b.id == id).cloned().ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
     let old = b.takes.iter().find(|t| t.n == source_take.n).cloned().ok_or_else(|| t!("speech-fragment-no-take"))?;
-    source_take.qc = old.qc.clone();
+    if needs_times || timing.is_none() {
+        source_take.qc = old.qc.clone();
+    }
     if let Some(timing) = timing {
-        timing.verify(p, pid, &project, &b)?;
+        timing.verify(p, pid, &project, &b, &source_take)?;
         timing.verify_inputs(p)?;
     }
     // the re-check may have taken a moment: a text or take changed meanwhile would move the chars the phrase replaces
@@ -620,7 +636,9 @@ fn revoice_with(
     if a >= z || qc.timed.iter().any(|(_, left, right)| *left < start || *right > end) {
         return Err(t!("speech-fragment-no-words"));
     }
-    let window = (a * SR as f64) as usize..(z * SR as f64) as usize;
+    // A sample boundary expressed as seconds can round just below the
+    // original frame, especially after adding the recognition margin.
+    let window = sample_at(a, SR)..sample_at(z, SR);
     let (a, z) = if timing.is_some() {
         if window.len() < SR as usize / 20 {
             return Err(t!("speech-fragment-no-words"));
@@ -728,25 +746,33 @@ fn revoice_with(
         let cut = fit_cut.map(|[a, z]| [a / fitted.stretch, (z / fitted.stretch).min(duration)]);
         (fitted.samples, cut, already * fitted.stretch, fitted.lead, fitted.over)
     };
-    let file = format!("{id}-{}.flac", sp::new_id());
-    let path = takes_dir(p, pid).join(&file);
+    let dir = takes_dir(p, pid);
+    let attempt_id = sp::new_id();
     verify_higgs(higgs, &project, &b)?;
-    if let Some(timing) = timing {
-        let work = tempfile::tempdir_in(takes_dir(p, pid)).map_err(|e| e.to_string())?;
-        let staged = work.path().join(&file);
+    let file = if let Some(timing) = timing {
+        let work = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
+        let staged = work.path().join("candidate.flac");
         write(&out, &staged)?;
+        // Unlike the import, an edited take has no identical WAV to compare
+        // against on the next request. Keep its byte digest with its unique id.
+        let digest = CheckSource::digest(&staged)?;
+        let file = format!("{id}-{attempt_id}-{digest}.flac");
         timing.verify_current(p, pid, id, &old)?;
-        std::fs::hard_link(&staged, &path).map_err(|e| e.to_string())?;
+        std::fs::hard_link(&staged, dir.join(&file)).map_err(|e| e.to_string())?;
+        file
     } else {
-        write(&out, &path)?;
-    }
+        let file = format!("{id}-{attempt_id}.flac");
+        write(&out, &dir.join(&file))?;
+        file
+    };
+    let path = dir.join(&file);
     let audio = take_audio(&path)?;
     let pending = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         // the key names the text, voice, direction, engine and params the take was voiced with: any of them changed
         // meanwhile and this fragment is not the block's to overwrite
         let block = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         if let Some(timing) = timing {
-            timing.verify(p, pid, fresh, block)?;
+            timing.verify(p, pid, fresh, block, &old)?;
         }
         let current_key = prepared_identity(p, fresh, block, higgs)?.into_selected();
         if !fragment_on_same_take(block, &current_key, &origin_text, &old) || !same_selection(block, &b)
@@ -899,7 +925,7 @@ fn check_repair_with(
         if let Some(timing) = timing {
             let mut original = block.clone();
             original.text.clone_from(&before.text);
-            timing.verify(p, pid, project, &original)?;
+            timing.verify(p, pid, project, &original, old)?;
             let current = block.takes.iter().find(|t| t.n == candidate.n).ok_or_else(|| t!("speech-fragment-edited"))?;
             if current.voice != candidate.voice || current.pending_recording.is_some() {
                 return Err(t!("speech-fragment-edited"));
@@ -920,6 +946,9 @@ fn check_repair_with(
         let failed = check(candidate.n)?;
         if let Some(timing) = timing {
             timing.verify_inputs(p)?;
+            if !candidate.file.ends_with(&format!("-{}.flac", CheckSource::digest(&audio.path)?)) {
+                return Err(t!("speech-fragment-edited"));
+            }
         }
         crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
             verify(fresh)?;
@@ -1386,6 +1415,69 @@ mod repair {
         assert!(timed_source(&p, &missing).is_err());
         std::fs::remove_file(dir.join("recording-2.flac")).unwrap();
         assert!(timed_source(&p, &project).is_err());
+    }
+
+    #[test]
+    fn fractional_word_times_use_the_same_sample_edges_for_audio_and_result() {
+        let root = tempfile::tempdir().unwrap();
+        let p = timed_paths(root.path());
+        let book = p.timed_recordings_with("book", |b| {
+            let word = &mut b.takes[1].qc.as_mut().unwrap().timed[1];
+            word.1 = 2.08003;
+            word.2 = 2.92003;
+        });
+        let result = run_timed(&p, &timed_source(&p, &book).unwrap(), "first").unwrap();
+        let saved = crate::speech::load(&p.workspace, "book").unwrap();
+        let takes = &saved.chapters[0].blocks[0].takes;
+        let dir = takes_dir(&p, "book");
+        let old = decode_timed(&dir.join(&takes[1].file)).unwrap();
+        let new = decode_timed(&dir.join(&takes[2].file)).unwrap();
+        let start = 2 * SR as usize + 1;
+        let end = start + SR as usize;
+        assert_eq!(result["range_seconds"], json!([start as f64 / SR as f64, end as f64 / SR as f64]));
+        assert_eq!(new[..start], old[..start]);
+        assert_ne!(new[start..end], old[start..end]);
+        assert_eq!(new[end..], old[end..]);
+    }
+
+    #[test]
+    fn timed_repair_cannot_adopt_another_checks_times_while_queued() {
+        let root = tempfile::tempdir().unwrap();
+        let p = timed_paths(root.path());
+        let initial = p.timed_recordings_with("book", |b| b.takes[1].qc = None);
+        let source = timed_source(&p, &initial).unwrap();
+        let b = &initial.chapters[0].blocks[0];
+        let mut changed = timed_check(&b.text);
+        changed.timed[1].1 += 0.02;
+        crate::speech::edit(&p.workspace, "book", |fresh| {
+            fresh.block_mut(&b.id).unwrap().takes[1].qc = Some(changed.clone());
+        }).unwrap();
+        let result = revoice_with(&p, "book", &b.id, 4, 7, "dos", Some(&source), &|_| {},
+            |_, _, _, _| panic!("changed timings reached synthesis"), decode_timed,
+            |_, _| panic!("write"), |_| panic!("check"));
+        assert_eq!(result.unwrap_err(), t!("speech-fragment-edited"));
+        let saved = crate::speech::load(&p.workspace, "book").unwrap();
+        assert_eq!(saved.chapters[0].blocks[0].takes[1].qc.as_ref(), Some(&changed));
+    }
+
+    #[test]
+    fn a_repeated_edit_rejects_same_size_substitution_of_the_corrected_audio() {
+        let root = tempfile::tempdir().unwrap();
+        let p = timed_paths(root.path());
+        let initial = p.timed_recordings("book");
+        run_timed(&p, &timed_source(&p, &initial).unwrap(), "first").unwrap();
+        let book = crate::speech::load(&p.workspace, "book").unwrap();
+        let b = &book.chapters[0].blocks[0];
+        let candidate = &b.takes[2];
+        let path = takes_dir(&p, "book").join(&candidate.file);
+        let mut samples = decode_timed(&path).unwrap();
+        let index = 5 * SR as usize;
+        samples[index] = 1.0 / 8_388_608.0;
+        wavio::write_mono_f32(&path, &samples, SR).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), candidate.bytes);
+        assert_eq!(decode_timed(&path).unwrap()[index], samples[index]);
+        assert!(timed_source(&p, &book).is_err());
+        assert_eq!(crate::speech::load(&p.workspace, "book").unwrap().chapters[0].blocks[0], *b);
     }
 
     #[test]
