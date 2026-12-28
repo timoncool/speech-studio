@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, getCodedPolled, postCoded, type DownloadJob, type SetupStatus } from "./api";
 import { refreshEngines } from "./engines";
-import { useStore } from "../store";
+import { runningProgress, useStore } from "../store";
+import { validateQueue } from "./setupQueue";
 
 // The last status this window saw (components, gpu and the active download): a reopened Models tab seeds from it,
 // so a running download keeps its progress bar and Cancel instead of flashing a loader until the next poll.
 let lastStatus: SetupStatus | null = null;
+let statusOrder = 0;
+let lastStatusOrder = 0;
 
 export function cachedStatus(): SetupStatus | null {
   return lastStatus;
@@ -37,33 +40,73 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   const [catalogue, setCatalogue] = useState<SetupCatalogue | null>(null);
   const [catalogueErr, setCatalogueErr] = useState<CatalogueError | null>(null);
   const [catalogueBusy, setCatalogueBusy] = useState<"refresh" | "rollback" | null>(null);
-  const wasRunning = useRef(false);
+  const previous = useRef<SetupStatus | null>(status);
+  const delivered = useRef(new Set<string>());
+  const request = useRef(0);
+  const applied = useRef(0);
+  const mounted = useRef(true);
+  const pollingRequest = useRef(false);
   const settled = useRef(onSettled);
   useEffect(() => { settled.current = onSettled; }, [onSettled]);
 
   const apply = useCallback((s: SetupStatus) => {
+    validateQueue(s);
+    const prior = previous.current;
+    previous.current = s;
     setStatus(s);
     lastStatus = s;
     setError(null);
     const running = s.active?.status === "downloading";
     // Закачка идёт мимо очереди джоб: шапка узнаёт о ней отсюда, как о шаге «download».
-    if (running && s.active) {
+    const progress = useStore.getState().progress;
+    if (running && s.active && !progress.job && (progress.stage === "download" || !runningProgress(progress))) {
       const a = s.active;
       useStore.getState().setProgress("download", "", a.total > 0 ? Math.round((a.downloaded / a.total) * 100) : null);
-    } else if (wasRunning.current) {
+    } else if (!running && prior?.active?.status === "downloading" && !progress.job && progress.stage === "download") {
       useStore.getState().setProgress("", "", null);
     }
-    // A finished download can make an engine available: pickers that are already open read the list again.
-    if (wasRunning.current && !running && s.active) {
+    if (prior && s.queue && prior.queue) {
+      const observed = new Set(prior.queue.items.map(job => JSON.stringify([job.id, job.attempt])));
+      for (const job of s.queue.items) {
+        const key = JSON.stringify([job.id, job.attempt]);
+        if (observed.has(key) && !delivered.current.has(key) && job.status !== "queued" && job.status !== "downloading" &&
+            prior.queue.items.some(old => old.id === job.id && old.attempt === job.attempt && (old.status === "queued" || old.status === "downloading"))) {
+          delivered.current.add(key);
+          refreshEngines();
+          settled.current?.(job, s);
+        }
+      }
+    } else if (prior?.active?.status === "downloading" && s.active?.id === prior.active.id && !running) {
       refreshEngines();
       settled.current?.(s.active, s);
     }
-    wasRunning.current = running;
     return s;
   }, []);
   const fail = useCallback((e: unknown) => { setError(e instanceof Error ? e.message : String(e)); }, []);
   // Ошибка запроса и показывается (error), и отдаётся вызывающему.
-  const refresh = useCallback(() => api.setupStatus().then(apply, (e: unknown) => { fail(e); throw e; }), [apply, fail]);
+  const refresh = useCallback(async () => {
+    const ticket = ++request.current;
+    const order = ++statusOrder;
+    try {
+      const answer = await api.setupStatus();
+      validateQueue(answer);
+      if (!mounted.current || ticket < applied.current || order < lastStatusOrder ||
+          (answer.queue && lastStatus?.queue && answer.queue.revision < lastStatus.queue.revision) ||
+          (answer.queue && previous.current?.queue && answer.queue.revision < previous.current.queue.revision)) {
+        throw new Error("obsolete setup status");
+      }
+      applied.current = ticket;
+      lastStatusOrder = order;
+      return apply(answer);
+    } catch (e) {
+      if (mounted.current && ticket >= applied.current && order >= lastStatusOrder &&
+          !(e instanceof Error && e.message === "obsolete setup status")) {
+        applied.current = ticket;
+        fail(e);
+      }
+      throw e;
+    }
+  }, [apply, fail]);
 
   // The catalogue revision is read once when the section opens; a failure is shown, not retried in a loop.
   const loadCatalogue = useCallback(() => {
@@ -88,22 +131,32 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   const rollbackCatalogue = useCallback(() => runCatalogue("rollback"), [runCatalogue]);
 
   const downloading = status?.active?.status === "downloading";
+  const polling = downloading || !!status?.queue?.items.some(job => job.status === "queued" || job.status === "downloading");
   useEffect(() => {
-    const load = () => { api.setupStatus().then(apply, fail); };
+    mounted.current = true;
+    const load = () => {
+      if (pollingRequest.current) return;
+      pollingRequest.current = true;
+      void refresh().then(
+        () => { pollingRequest.current = false; },
+        () => { pollingRequest.current = false; },
+      );
+    };
     load();
-    if (!downloading) return;
-    const id = setInterval(load, 1000);
-    return () => clearInterval(id);
-  }, [downloading, apply, fail]);
+    const id = polling ? setInterval(load, 1000) : undefined;
+    return () => { mounted.current = false; if (id !== undefined) clearInterval(id); };
+  }, [polling, refresh]);
 
-  // Статус пришёл из ответа другого маршрута (удаление/импорт) — принимаем его без перехода закачки.
   const adopt = useCallback((s: SetupStatus) => {
-    setStatus(s);
-    lastStatus = s;
-    wasRunning.current = s.active?.status === "downloading";
+    validateQueue(s);
+    if (s.queue && lastStatus?.queue && s.queue.revision < lastStatus.queue.revision) return;
+    if (s.queue && previous.current?.queue && s.queue.revision < previous.current.queue.revision) return;
+    applied.current = ++request.current;
+    lastStatusOrder = ++statusOrder;
+    apply(s);
     // A component that was just removed or imported changes which engines are available.
     refreshEngines();
-  }, []);
+  }, [apply]);
 
   return { status, error, refresh, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue };
 }

@@ -377,7 +377,7 @@ export type SetupComponent = {
   missing: string[]; detail?: string | null; externalUrl?: string | null; vram?: number; fitsVram?: boolean | null; takenFrom?: string | null;
 };
 // Фоновая закачка (мимо GPU-очереди): её состояние приходит в /setup/status.active, опрос вместо SSE.
-export type DownloadStatus = "downloading" | "completed" | "paused" | "interrupted" | "failed";
+export type DownloadStatus = "downloading" | "completed" | "paused" | "interrupted" | "failed" | "queued" | "cancelled";
 export type DownloadPhase = "" | "waiting" | "verify" | "download" | "extract";
 export type DownloadJob = {
   requirement?: string | null;
@@ -386,6 +386,8 @@ export type DownloadJob = {
   parts: { id: string; done: number; total: number }[];
   errorCode?: string | null; error?: string | null; startedAt: number; updatedAt: number;
 };
+export type QueueJob = DownloadJob & { attempt: number; position: number | null };
+export type QueueAction = "pause" | "cancel" | "resume" | "retry";
 // Видеокарта против требований CUDA 13 (драйвер 580+, compute capability 7.5+).
 export type GpuReason = "no_nvidia" | "no_device" | "cuda_init" | "driver_old" | "gpu_old" | "gpu_missing";
 export type GpuCard = { index: number; name: string; memoryMb: number };
@@ -401,6 +403,7 @@ export type SetupStatus = {
   updates: { id: string; name: string; reason: string }[];
   downloadPending: number; driverOk: boolean; llamaBuild: string; llamaNote: string | null;
   modelsDir: string; freeBytes: number | null; gpu: GpuReport; active: DownloadJob | null;
+  queue?: { revision: number; items: QueueJob[] };
 };
 export type ImportResult = { imported: string[]; files: number; errors: string[]; status: SetupStatus };
 
@@ -1051,11 +1054,16 @@ export function requestSetupDetails() {
 
 export const api = {
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
-  setupStatus: () => getPolled<SetupStatus>(detailedReaders ? "/setup/status" : "/setup/status?summary=1"),
+  setupStatus: () => fetch(`${BASE}${detailedReaders ? "/setup/status" : "/setup/status?summary=1"}`,
+    { headers: POLLED, signal: AbortSignal.timeout(10_000) }).then(j<SetupStatus>),
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
   setupRequirement: (requirement: string, target?: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }, target),
   resumeRequirement: (resume: string) => setupPost<{ download: DownloadJob }>("/setup/download", { resume }),
   setupCancel: () => setupPost<{ paused: boolean }>("/setup/cancel", {}),   // пауза: скачанное остаётся, «Продолжить» докачивает
+  setupQueueAction: (job: QueueJob, action: QueueAction) => setupPost<{ download: DownloadJob }>(
+    action === "pause" || action === "cancel" ? "/setup/cancel" : "/setup/download",
+    { id: job.id, attempt: job.attempt, action },
+  ),
   setupRemove: (ids: string[]) => setupPost<{ removed: string[]; freedBytes: number; errors: string[]; status: SetupStatus }>("/setup/remove", { ids }),
   setupOpenModels: () => setupPost<{ path: string }>("/setup/open-models", {}),
   hwSnapshot: () => getPolled<HwSnapshot>("/hw/snapshot"),
