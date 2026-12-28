@@ -49,7 +49,9 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
     })
         .await
         .map_err(|e| e.to_string())?;
-    status.active = downloads.active();
+    let snapshot = downloads.snapshot().map_err(|e| e.detail)?;
+    status.active = snapshot.active;
+    status.queue = snapshot.queue;
     serde_json::to_value(status).map_err(|e| e.to_string())
 }
 
@@ -73,6 +75,7 @@ pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Ur
 pub(super) enum DownloadRequest {
     Components(Vec<String>),
     Mode(String),
+    Control { id: String, attempt: u64, action: String },
 }
 
 impl<'de> serde::Deserialize<'de> for DownloadRequest {
@@ -87,17 +90,30 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
 
             fn visit_map<M: serde::de::MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
                 let mut target = None;
+                let mut id = None;
+                let mut attempt = None;
+                let mut action = None;
                 let mut invalid = false;
                 while let Some(field) = map.next_key::<String>()? {
                     invalid |= target.is_some();
                     match field.as_str() {
                         "ids" => target = Some(DownloadRequest::Components(map.next_value()?)),
                         "requirement" => target = Some(DownloadRequest::Mode(map.next_value()?)),
+                        "id" if id.is_none() => id = Some(map.next_value()?),
+                        "attempt" if attempt.is_none() => attempt = Some(map.next_value()?),
+                        "action" if action.is_none() => action = Some(map.next_value()?),
                         _ => {
                             invalid = true;
                             map.next_value::<serde::de::IgnoredAny>()?;
                         }
                     }
+                }
+                if id.is_some() || attempt.is_some() || action.is_some() {
+                    return match (target, id, attempt, action) {
+                        (None, Some(id), Some(attempt), Some(action)) if !invalid =>
+                            Ok(DownloadRequest::Control { id, attempt, action }),
+                        _ => Err(serde::de::Error::custom("invalid download control")),
+                    };
                 }
                 // Empty IDs still produce the router's no_ids response, never a download.
                 match target {
@@ -111,8 +127,7 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
     }
 }
 
-/// POST /setup/download {ids:[...]} | {requirement} — запустить фоновую закачку (мимо GPU-очереди): {download}. Идущая
-/// закачка — 409 busy, нехватка места — 507 disk_space. Прогресс — в GET /setup/status (active).
+/// POST /setup/download — добавить компоненты, режим или повторную попытку в FIFO.
 pub(super) async fn setup_download(
     State(st): State<AppState>, headers: axum::http::HeaderMap,
     body: Result<Json<DownloadRequest>, axum::extract::rejection::JsonRejection>,
@@ -125,6 +140,12 @@ pub(super) async fn setup_download(
     match tokio::task::spawn_blocking(move || match request {
         DownloadRequest::Components(ids) if !ids.is_empty() && ids.iter().all(|id| !id.trim().is_empty()) => dl.start(ids),
         DownloadRequest::Mode(requirement) if !requirement.trim().is_empty() => dl.start_requirement(requirement, target),
+        DownloadRequest::Control { id, attempt, action } => {
+            if id.trim().is_empty() || attempt == 0 || !matches!(action.as_str(), "resume" | "retry") {
+                return Err(setup::DlError::new("invalid_request", "Invalid download action"));
+            }
+            dl.control(&id, attempt, &action)
+        }
         _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
     }).await {
         Ok(Ok(job)) => Json(json!({ "download": job })).into_response(),
@@ -133,9 +154,55 @@ pub(super) async fn setup_download(
     }
 }
 
-/// POST /setup/cancel — пауза фоновой закачки: скачанное остаётся и докачивается следующим /setup/download.
-pub(super) async fn setup_cancel(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "paused": st.downloads.pause() }))
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+enum CancelRequest {
+    Legacy {},
+    Control { id: String, attempt: u64, action: String },
+}
+
+pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extract::Request) -> Response {
+    use axum::extract::FromRequest;
+    let (parts, body) = request.into_parts();
+    let invalid = || dl_error_response(setup::DlError::new("invalid_request", "Invalid download control"));
+    let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else { return invalid() };
+    let request = if bytes.is_empty() {
+        CancelRequest::Legacy {}
+    } else {
+        if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+            return invalid();
+        }
+        if parts.headers.contains_key(axum::http::header::CONTENT_TYPE) {
+            let request = axum::http::Request::from_parts(parts, bytes.into());
+            let Ok(Json(control)) = Json::<CancelRequest>::from_request(request, &()).await else { return invalid() };
+            control
+        } else {
+            let Ok(CancelRequest::Legacy {}) = serde_json::from_slice(&bytes) else { return invalid() };
+            CancelRequest::Legacy {}
+        }
+    };
+    let dl = st.downloads;
+    match tokio::task::spawn_blocking(move || {
+        let (id, attempt, action) = match request {
+            CancelRequest::Legacy {} => {
+                let Some(job) = dl.snapshot()?.active.filter(|j| j.status == app::downloads::DownloadStatus::Downloading) else {
+                    return Ok(json!({"paused":false}));
+                };
+                dl.control(&job.id, job.attempt, "pause")?;
+                return Ok(json!({"paused":true}));
+            }
+            CancelRequest::Control { id, attempt, action }
+                if !id.trim().is_empty() && attempt > 0 && matches!(action.as_str(), "pause" | "cancel") =>
+                (id, attempt, action),
+            _ => return Err(setup::DlError::new("invalid_request", "Invalid download action")),
+        };
+        let job = dl.control(&id, attempt, &action)?;
+        Ok(json!({"paused":action == "pause", "download":job}))
+    }).await {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(e)) => dl_error_response(e),
+        Err(e) => join_failure(e),
+    }
 }
 
 /// POST /setup/remove {ids:[...]} — удалить скачанные компоненты: {removed, freedBytes, errors, status}.
@@ -147,7 +214,7 @@ pub(super) async fn setup_remove(State(st): State<AppState>, Json(body): Json<Va
     let root = st.repo_root.clone();
     let dl = st.downloads.clone();
     let res = tokio::task::spawn_blocking(move || {
-        let _permit = model_storage::writer(&root)?;
+        let _mutation = dl.begin_mutation(Some(&ids))?;
         let mut report = app::engine_setup::remove_components(&root, &ids)?;
         dl.forget_covering(&ids);
         if ids.iter().any(|id| id == ytdlp::COMPONENT) {
@@ -185,8 +252,10 @@ pub(super) async fn setup_open_models(State(st): State<AppState>) -> Response {
     Json(json!({ "path": dir.to_string_lossy() })).into_response()
 }
 
-fn import_folder(root: &Path, folder: &Path, only: Option<&str>) -> Result<setup::ImportReport, setup::DlError> {
+fn import_folder(root: &Path, dl: &super::Downloads, folder: &Path, only: Option<&str>) -> Result<setup::ImportReport, setup::DlError> {
     let _permit = model_storage::writer(root)?;
+    let ids = only.map(|id| [id.to_owned()]);
+    let _mutation = dl.begin_mutation(ids.as_ref().map(|ids| ids.as_slice()))?;
     setup::try_import_from_dir(root, folder, only)
 }
 
@@ -194,6 +263,7 @@ fn import_folder(root: &Path, folder: &Path, only: Option<&str>) -> Result<setup
 /// докачки): {picked, imported, files, errors, status}.
 pub(super) async fn setup_browse(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let root = st.repo_root.clone();
+    let dl = st.downloads.clone();
     let only = body.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
     let res = tokio::task::spawn_blocking(move || {
         let title = if only.is_some() {
@@ -204,7 +274,7 @@ pub(super) async fn setup_browse(State(st): State<AppState>, Json(body): Json<Va
         rfd::FileDialog::new()
             .set_title(title)
             .pick_folder()
-            .map(|d| import_folder(&root, &d, only.as_deref()))
+            .map(|d| import_folder(&root, &dl, &d, only.as_deref()))
             .transpose()
     })
     .await;
@@ -236,8 +306,9 @@ pub(super) async fn setup_import(State(st): State<AppState>, Json(body): Json<Va
     }
     let only = body.get("id").and_then(|v| v.as_str()).map(|s| s.to_string());
     let root = st.repo_root.clone();
+    let dl = st.downloads.clone();
     let report =
-        match tokio::task::spawn_blocking(move || import_folder(&root, Path::new(&path), only.as_deref())).await {
+        match tokio::task::spawn_blocking(move || import_folder(&root, &dl, Path::new(&path), only.as_deref())).await {
             Ok(Ok(r)) => r,
             Ok(Err(e)) => return dl_error_response(e),
             Err(e) => return join_failure(e),
@@ -257,5 +328,16 @@ pub(super) async fn setup_storage(State(st): State<AppState>) -> Response {
 /// POST /setup/storage/move {target} — move the models folder (junction/symlink left behind), or {target:null}
 /// to bring it back into the studio folder. Refused while a download or a studio job is running.
 pub(super) async fn setup_storage_move(State(st): State<AppState>, Json(body): Json<model_storage::MoveRequest>) -> Response {
+    let dl = st.downloads.clone();
+    let _mutation = match tokio::task::spawn_blocking(move || dl.begin_mutation(None)).await {
+        Ok(Ok(guard)) => guard,
+        Ok(Err(e)) if e.code == "busy" => {
+            let code = if model_storage::writer(&st.repo_root).is_err() { "move_in_progress" } else { "busy" };
+            return (StatusCode::CONFLICT, Json(json!({"error":code, "detail":e.detail}))).into_response();
+        }
+        Ok(Err(e)) => return dl_error_response(e),
+        Err(e) => return join_failure(e),
+    };
+    // storage_move takes the exclusive counterpart of the FIFO writer permit and moves it into the worker.
     model_storage::storage_move(State(st), Json(body)).await
 }

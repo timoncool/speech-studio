@@ -14,6 +14,42 @@ async fn response_json(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
 }
 
+async fn post_cancel(st: &AppState, body: &str) -> Response {
+    use axum::handler::Handler;
+    let request = axum::http::Request::post("/setup/cancel")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body.to_owned())).unwrap();
+    Handler::call(setup_cancel, request, st.clone()).await
+}
+
+#[tokio::test]
+async fn cancel_never_treats_invalid_controls_as_legacy_pause() {
+    let tmp = tempfile::tempdir().unwrap();
+    let st = AppState::new(tmp.path().join("data"));
+    for body in ["", "{}"] {
+        assert_eq!(response_json(post_cancel(&st, body).await).await, json!({"paused":false}));
+    }
+    for body in [
+        "{", "null", "[]", " ", r#"{"id":"x"}"#, r#"{"attempt":1}"#,
+        r#"{"id":"x","action":"pause"}"#, r#"{"id":"x","attempt":0,"action":"cancel"}"#,
+        r#"{"id":"x","attempt":1,"action":"resume"}"#,
+        r#"{"id":"x","attempt":1,"action":"pause","action":"cancel"}"#,
+        r#"{"id":"unknown","attempt":1,"action":"cancel"}"#,
+    ] {
+        assert_eq!(post_cancel(&st, body).await.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    for body in [
+        r#"{"id":"x","attempt":1,"action":"pause"}"#,
+        r#"{"id":"x","attempt":1,"action":"retry","ids":["langid"]}"#,
+        r#"{"requirement":"supertonic","id":"x","attempt":1,"action":"resume"}"#,
+        r#"{"id":"x","attempt":1,"attempt":2,"action":"retry"}"#,
+        r#"{"id":"x","attempt":1,"action":"retry","digest":"abc"}"#,
+    ] {
+        assert_eq!(post_download(&st, body).await.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert!(st.downloads.snapshot().unwrap().queue.items.is_empty());
+}
+
 async fn error(response: Response) -> Value {
     assert_eq!(response.status(), StatusCode::CONFLICT);
     serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()
@@ -150,6 +186,7 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
         .find(|r| r["key"] == KEY).unwrap().clone();
     let summary = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status?summary=1")).await).await;
     assert!(summary.get("requirements").is_none());
+    assert_eq!(summary["queue"], json!({"revision":0,"items":[]}));
     let before = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status")).await).await;
     assert_eq!(mode(&before)["downloadBytes"], 3);
     assert_eq!(mode(&before)["state"], "missing");
@@ -174,10 +211,150 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     assert_eq!(status["active"]["id"], job["id"]);
     assert_eq!(status["active"]["requirement"], KEY);
     assert_eq!(status["active"]["status"], "completed");
+    assert_eq!(status["queue"]["items"][0], status["active"]);
+    assert_eq!(status["active"]["attempt"], 1);
+    assert_eq!(status["active"]["position"], Value::Null);
     assert_eq!(mode(&status)["state"], "ready");
     assert_eq!(mode(&status)["downloadBytes"], 0);
     assert_eq!(fs::read(data.join(CODEC)).unwrap(), b"abc");
     assert_eq!(fs::read_to_string(active).unwrap(), selection);
+}
+
+#[tokio::test]
+async fn fifo_controls_preserve_files_attempts_and_storage_exclusion() {
+    use crate::app::engine_setup::repair_tests::tiny;
+    use std::sync::{mpsc, Mutex};
+    use std::time::Duration;
+    use std::fs;
+
+    static GATE: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>> = Mutex::new(None);
+    fn catalog() -> Vec<setup::Component> {
+        use acpp_server::asset::Build;
+        if std::thread::current().name() == Some("setup-download") {
+            let guard = GATE.lock().unwrap();
+            let (entered, release) = guard.as_ref().unwrap();
+            entered.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(15)).unwrap();
+        }
+        let build = if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu };
+        vec![
+            tiny(crate::engines::acpp::component(build), "models/server.bin"),
+            tiny("qwen3-tts-engine", "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf"),
+            tiny("qwen3-tts-q8_0", "models/qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf"),
+            tiny("qwen3-tts", "models/qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf"),
+        ]
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let mut st = AppState::new(tmp.path().join("data"));
+    st.downloads.catalog = catalog;
+    fs::create_dir_all(st.models_root.join("qwen3-tts")).unwrap();
+    fs::write(st.models_root.join("active.json"), br#"{"tts_backend":"cpu","local_backend":"cpu"}"#).unwrap();
+    fs::write(st.models_root.join("server.bin"), b"abc").unwrap();
+    for c in catalog().iter().skip(1) {
+        fs::write(st.repo_root.join(format!("{}.part", c.files[0].dest_rel)), b"abc").unwrap();
+    }
+    let langid = setup::manifest().into_iter().find(|c| c.id == "langid").unwrap();
+    let part = setup::part_path(&st.repo_root, &langid.files[0]);
+    fs::create_dir_all(part.parent().unwrap()).unwrap();
+    fs::write(&part, b"keep").unwrap();
+    let (entered, wait) = mpsc::channel();
+    let (release, recv) = mpsc::channel();
+    *GATE.lock().unwrap() = Some((entered, recv));
+    let started = || wait.recv_timeout(Duration::from_secs(10)).unwrap();
+    let a = response_json(post_download(&st, r#"{"requirement":"qwen-base:Q8_0"}"#).await).await;
+    started();
+    let ids = r#"{"ids":["langid"]}"#;
+    let b = response_json(post_download(&st, ids).await).await;
+    assert_eq!(b["download"]["status"], "queued");
+    assert_eq!(b["download"]["position"], 1);
+    let revision = st.downloads.snapshot().unwrap().queue.revision;
+    assert_eq!(response_json(post_download(&st.clone(), ids).await).await, b);
+    assert_eq!(st.downloads.snapshot().unwrap().queue.revision, revision);
+    let remove = setup_remove(State(st.clone()), Json(json!({"ids":["langid"]}))).await;
+    assert_eq!(error(remove).await["code"], "busy");
+    let import = setup_import(State(st.clone()), Json(json!({"path":tmp.path()}))).await;
+    assert_eq!(error(import).await["code"], "busy");
+    let target = tmp.path().join("target");
+    let movement = Json(model_storage::MoveRequest { target: Some(target.display().to_string()) });
+    assert_eq!(error(setup_storage_move(State(st.clone()), movement).await).await["error"], "busy");
+    assert!(!target.exists());
+    let control = |job: &Value, action: &str| json!({"id":job["download"]["id"],"attempt":1,"action":action}).to_string();
+    assert_eq!(error(post_cancel(&st, &control(&b, "pause")).await).await["code"], "busy");
+    let cancelled = response_json(post_cancel(&st, &control(&b, "cancel")).await).await;
+    assert_eq!(cancelled["paused"], false);
+    assert_eq!(cancelled["download"]["status"], "cancelled");
+    assert_eq!(fs::read(&part).unwrap(), b"keep");
+    assert_eq!(post_cancel(&st, r#"{"id":"bad"}"#).await.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(st.downloads.active().unwrap().id, a["download"]["id"]);
+    let c = response_json(post_download(&st, r#"{"requirement":"qwen-base:Q4_K_M"}"#).await).await;
+    assert_eq!(c["download"]["position"], 1);
+    assert_eq!(response_json(post_cancel(&st, "").await).await["paused"], true);
+    let resumed = response_json(post_download(&st, &control(&a, "resume")).await).await;
+    assert_eq!(resumed["download"]["attempt"], 2);
+    assert_eq!(resumed["download"]["position"], 2);
+    assert_eq!(error(post_cancel(&st, &control(&a, "cancel")).await).await["code"], "busy");
+    release.send(()).unwrap();
+    started();
+    let uri = axum::http::Uri::from_static("/setup/status?summary=1");
+    let status = response_json(setup_status(State(st.clone()), uri.clone()).await).await;
+    assert_eq!(status["active"]["id"], c["download"]["id"]);
+    assert_eq!(status["active"]["status"], "downloading");
+    assert_eq!(status["queue"]["items"][2], status["active"]);
+    assert_eq!(status["queue"]["items"][3]["position"], 1);
+    release.send(()).unwrap();
+    started();
+    release.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while model_storage::reserve(&st.repo_root).is_err() {
+            tokio::task::yield_now().await;
+        }
+    }).await.unwrap();
+    *GATE.lock().unwrap() = None;
+    let status = response_json(setup_status(State(st.clone()), uri).await).await;
+    let items = &status["queue"]["items"];
+    assert_eq!(items[0]["status"], "paused");
+    assert_eq!(items[1], cancelled["download"]);
+    assert_eq!(items[2]["status"], "completed", "{items}");
+    assert_eq!(items[3]["status"], "completed", "{items}");
+    assert_eq!(items[3], status["active"]);
+    let removed = response_json(setup_remove(State(st), Json(json!({"ids":["langid"]}))).await).await;
+    assert_eq!(removed["status"]["queue"]["items"].as_array().unwrap().len(), 3);
+    assert!(!part.exists());
+}
+
+#[tokio::test]
+async fn setup_refuses_unreadable_queue_and_oversized_repair() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path().join("data");
+    let mut st = AppState::new(&data);
+    std::fs::create_dir_all(&st.models_root).unwrap();
+    std::fs::write(st.models_root.join("active.json"), br#"{"tts_backend":"cpu","local_backend":"cpu"}"#).unwrap();
+    st.downloads.catalog = || {
+        use crate::app::engine_setup::repair_tests::tiny;
+        use acpp_server::asset::Build;
+        let build = if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu };
+        let mut base = tiny("qwen3-tts-q8_0", "models/qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf");
+        let mut file = base.files[0].clone();
+        file.size = 1 << 62;
+        base.size = file.size;
+        base.files = vec![file].leak();
+        vec![
+            tiny(crate::engines::acpp::component(build), "models/server.bin"),
+            tiny("qwen3-tts-engine", "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf"),
+            base,
+        ]
+    };
+    let response = post_download(&st, r#"{"requirement":"qwen-base:Q8_0"}"#).await;
+    assert_eq!(response.status(), StatusCode::INSUFFICIENT_STORAGE);
+    assert!(st.downloads.snapshot().unwrap().queue.items.is_empty());
+    let path = st.models_root.join(".setup-download.json");
+    std::fs::write(&path, b"{broken").unwrap();
+    let reopened = AppState::new(&data);
+    let uri = axum::http::Uri::from_static("/setup/status");
+    assert_eq!(setup_status(State(reopened.clone()), uri).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(post_cancel(&reopened, "{}").await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(post_download(&reopened, r#"{"ids":["langid"]}"#).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(std::fs::read(path).unwrap(), b"{broken");
 }
 
 #[tokio::test]

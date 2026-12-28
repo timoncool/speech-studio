@@ -52,6 +52,7 @@ pub struct SetupStatus {
     pub gpu: crate::engines::hw::GpuReport,
     /// Фоновая закачка (идёт, на паузе, прервана перезапуском, упала или завершилась). Заполняет обработчик.
     pub active: Option<super::downloads::DownloadJob>,
+    pub queue: super::downloads::QueueSnapshot,
 }
 
 /// Запас видеопамяти под рабочий стол и окна поверх оценки модели.
@@ -191,6 +192,7 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         free_bytes: crate::model_storage::space(&mroot),
         gpu,
         active: None,
+        queue: Default::default(),
     }
 }
 
