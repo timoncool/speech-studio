@@ -11,6 +11,7 @@ function fragmentOrigin(pid: string, block: Block, engine: string) {
   return {
     pid, id: block.id, engine, text: block.text, active: block.active,
     take: take && { ...take }, start: take?.cut?.[0], end: take?.cut?.[1],
+    ref: block.own_ref && { ...block.own_ref },
   };
 }
 
@@ -19,7 +20,9 @@ function matchesOrigin(origin: ReturnType<typeof fragmentOrigin>, pid: string, b
   return pid === origin.pid && block.id === origin.id && engine === origin.engine &&
     block.text === origin.text && block.active === origin.active &&
     (block.active === null || sameRecording(origin.take, take)) &&
-    take?.cut?.[0] === origin.start && take?.cut?.[1] === origin.end;
+    take?.cut?.[0] === origin.start && take?.cut?.[1] === origin.end &&
+    block.own_ref?.file === origin.ref?.file && block.own_ref?.text === origin.ref?.text &&
+    block.own_ref?.whole === origin.ref?.whole;
 }
 
 /** Voice again only the words selected in a block's text, the phrase corrected first when it reads wrong: the corrected
