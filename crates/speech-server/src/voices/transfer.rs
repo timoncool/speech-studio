@@ -17,7 +17,7 @@ pub(super) mod snapshot;
 
 const MAX_CHARS: usize = 240;
 const PREVIEW_ID_LEN: usize = 20;
-const PREVIEW_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
+pub(super) const PREVIEW_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
 const AUDIO_FILE: &str = "sample.wav";
 const METADATA_FILE: &str = "sample.json";
 const TRANSFER: tts_host::Operation = tts_host::Operation::Transfer(1);

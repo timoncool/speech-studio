@@ -423,6 +423,8 @@ fn route_of(pattern: &str, path: &str) -> bool {
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/voices/transfer/suggest", "only the author window can approve sending this exact transfer text to the displayed recipient"),
+    ("POST", "/voices/transfer/reference", "the author window selects a temporary private reference and reviews its transcript"),
+    ("GET", "/voices/transfer/reference", "only the selecting window can listen to the temporary reference"),
     ("GET", "/speech/live/archive/policy", "only the person in the window chooses how long new Live sessions are kept; retention is not an agent setting"),
     ("PUT", "/speech/live/archive/policy", "only the person in the window chooses how long new Live sessions are kept; retention is not an agent setting"),
     ("POST", "/speech/live/archive/{pid}/promote", "only the person in the window promotes a Live session into the ordinary library; an agent must not pin or convert it"),

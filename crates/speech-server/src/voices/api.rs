@@ -335,6 +335,220 @@ pub async fn design_keep(State(st): State<AppState>, Json(body): Json<Value>) ->
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReferenceRequest {
+    name: String,
+    source: String,
+    span: std::ops::Range<usize>,
+    lang: String,
+    draft: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReferenceQuery {
+    reference_id: String,
+}
+
+struct Reference {
+    reviews: voice_transfer::snapshot::Reviews,
+    deadline: std::time::Instant,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct References(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Reference>>>);
+
+fn reference_error(error: String) -> Response {
+    if error == t!("voice-transfer-gone") {
+        return refuse(StatusCode::GONE, "transfer_gone", error);
+    }
+    if error == lib::CHANGED || error == t!("voice-ref-invalid") {
+        return bad(error);
+    }
+    tracing::warn!("transfer reference: {error}");
+    refuse(StatusCode::INTERNAL_SERVER_ERROR, "transfer_reference_failed", t!("voice-ref-invalid"))
+}
+
+impl References {
+    fn prepare(&self, p: &VoicePaths, owner: &str, request: ReferenceRequest) -> Result<Value, String> {
+        let ReferenceRequest { name, source, span, lang, draft } = request;
+        if lang.trim().is_empty() || lang.contains('\0') || lib::check_name(&name).as_deref() != Ok(name.as_str())
+            || !matches!(source.as_str(), "current" | "original")
+        {
+            return Err(t!("voice-ref-invalid"));
+        }
+        let deadline = std::time::Instant::now() + voice_transfer::PREVIEW_LIFETIME;
+        let mut reviews = voice_transfer::snapshot::Reviews::default();
+        let id = reviews.register(p, owner, &name, &source, span)?;
+        if draft.is_some() {
+            reviews.edit(p, owner, &id, draft)?;
+        }
+        let mut result = reviews.with_review(p, owner, &id, |review| {
+            let config = crate::engines::models::try_load_selection(&p.models_root).map_err(|e| e.to_string())?;
+            let seconds = match config.get("higgs_ref_secs") {
+                None => 12.0,
+                Some(value) => value.as_str().and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| t!("voice-ref-invalid"))?,
+            };
+            let max_samples = (seconds * f64::from(review.rate)).floor() as usize;
+            if review.samples.len() > max_samples {
+                return Err(t!("voice-ref-invalid"));
+            }
+            let mut modes = Vec::new();
+            for engine in review.modes(&p.models_root, &lang)? {
+                for (mode, enabled) in [("timbre", engine.timbre), ("ref_text", engine.ref_text)] {
+                    if enabled {
+                        modes.push(json!({"engine":engine.engine, "mode":mode, "max_samples":engine.max_samples}));
+                    }
+                }
+            }
+            Ok(json!({
+                "reference_id":id, "url":format!("/voices/transfer/reference?reference_id={id}"),
+                "name":review.voice.name, "source":review.voice.source, "span":review.span, "rate":review.rate,
+                "draft":review.draft.or(review.inherited), "lang":lang, "modes":modes, "max_samples":max_samples
+            }))
+        })?;
+        reviews.with_review(p, owner, &id, |_| Ok(()))?;
+        let mut entries = self.0.lock().map_err(|_| "reference cache poisoned")?;
+        let now = std::time::Instant::now();
+        entries.retain(|_, entry| entry.deadline > now);
+        if entries.len() >= 128 {
+            return Err("reference cache full".into());
+        }
+        result["expires_in_s"] = json!(deadline.checked_duration_since(now).ok_or_else(|| t!("voice-transfer-gone"))?.as_secs());
+        entries.insert(id.clone(), Reference { reviews, deadline });
+        let cache = std::sync::Arc::downgrade(&self.0);
+        tokio::spawn(async move {
+            tokio::time::sleep_until(deadline.into()).await;
+            if let Some(cache) = cache.upgrade() {
+                match cache.lock() {
+                    Ok(mut entries) => { entries.remove(&id); }
+                    Err(error) => tracing::error!("reference expiry: {error}"),
+                }
+            }
+        });
+        Ok(result)
+    }
+
+    fn read<T>(&self, p: &VoicePaths, owner: &str, id: &str, read: impl FnOnce(&[f32], u32) -> Result<T, String>) -> Result<T, String> {
+        let mut entries = self.0.lock().map_err(|_| "reference cache poisoned")?;
+        entries.retain(|_, entry| entry.deadline > std::time::Instant::now());
+        let entry = entries.get_mut(id).ok_or_else(|| t!("voice-transfer-gone"))?;
+        let result = entry.reviews.with_review(p, owner, id, |review| read(review.samples, review.rate))
+            .and_then(|value| entry.reviews.with_review(p, owner, id, |_| Ok(value)));
+        if matches!(&result, Err(error) if error == lib::CHANGED) {
+            entries.remove(id);
+        }
+        result
+    }
+}
+
+pub(crate) async fn transfer_reference(
+    State(st): State<AppState>, axum::Extension(cache): axum::Extension<References>,
+    Json(request): Json<ReferenceRequest>,
+) -> Response {
+    let owner = crate::app::current_actor();
+    if !owner.starts_with("window:") {
+        return refuse(StatusCode::FORBIDDEN, "transfer_window_only", "window");
+    }
+    match joined(tokio::task::spawn_blocking(move || cache.prepare(&paths(&st), &owner, request)).await) {
+        Ok(Ok(info)) => ([(header::CACHE_CONTROL, "no-store")], Json(info)).into_response(),
+        Ok(Err(error)) => reference_error(error),
+        Err(response) => response,
+    }
+}
+
+pub(crate) async fn reference_audio(
+    State(st): State<AppState>, axum::Extension(cache): axum::Extension<References>,
+    Query(query): Query<ReferenceQuery>, req: axum::extract::Request,
+) -> Response {
+    let owner = crate::app::current_actor();
+    if !owner.starts_with("window:") {
+        return refuse(StatusCode::FORBIDDEN, "transfer_window_only", "window");
+    }
+    match joined(tokio::task::spawn_blocking(move || {
+        cache.read(&paths(&st), &owner, &query.reference_id, |samples, rate| {
+            let wav = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|e| e.to_string())?;
+            crate::audio::wavio::write_mono_f32(wav.path(), samples, rate)?;
+            Ok(wav)
+        })
+    }).await) {
+        Ok(Ok(wav)) => {
+            let mut response = crate::app::serve_file_range(wav.path(), req, None).await;
+            response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Ok(Err(error)) => reference_error(error),
+        Err(response) => response,
+    }
+}
+
+#[cfg(test)]
+mod reference_tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn reference_is_window_private_and_ranges_only_the_cut() {
+        let (tmp, p) = ref_selection::tests::fixture();
+        let mut state = AppState::new(tmp.path());
+        state.voices_dir = p.voices_dir;
+        state.models_root = p.models_root;
+        let router = crate::build_router(state);
+        let post = "/voices/transfer/reference";
+        let send = |path: &str, window: &str, agent: bool, body: Option<Value>| {
+            let mut request = if body.is_some() { Request::post(path) } else { Request::get(path) }
+                .header("host", "localhost").header("origin", "http://localhost")
+                .header("content-type", "application/json").header("range", "bytes=0-3");
+            if !window.is_empty() { request = request.header("x-speech-window", window); }
+            if agent { request = request.header("x-speech-agent", "1"); }
+            router.clone().oneshot(request.body(body.map_or_else(Body::empty, |v| Body::from(v.to_string()))).unwrap())
+        };
+        let input = |end| Some(json!({"name":"A","source":"current","lang":"ru","span":{"start":4001,"end":end}}));
+        assert_eq!(send(post, "main", true, input(36000)).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(send(post, "main", false, input(36002)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let response = send(post, "main", false, input(36000)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        let info: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(info["rate"], 16000);
+        assert_eq!(info["max_samples"], 32000);
+        assert!(info["draft"].is_null() && info["modes"].is_array());
+        let url = info["url"].as_str().unwrap();
+        assert_eq!(send(url, "main", true, None).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(send(url, "other", false, None).await.unwrap().status(), StatusCode::GONE);
+        let audio = send(url, "main", false, None).await.unwrap();
+        assert_eq!(audio.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(audio.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(&axum::body::to_bytes(audio.into_body(), 4).await.unwrap()[..], b"RIFF");
+        let old = Some(json!({"source":"A","lang":"en","text":"Hello"}));
+        assert_eq!(send("/voices/transfer", "", false, old).await.unwrap().status(), StatusCode::CONFLICT);
+        std::fs::remove_file(tmp.path().join("A.wav")).unwrap();
+        assert_eq!(send(url, "main", false, None).await.unwrap().status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn expiry_and_edits_during_read_discard_only_the_affected_reference() {
+        let (_tmp, p) = ref_selection::tests::fixture();
+        let cache = References::default();
+        let register = || cache.prepare(&p, "main", ReferenceRequest {
+            name:"A".into(), source:"current".into(), span:4000..36000, lang:"ru".into(), draft:None,
+        }).unwrap()["reference_id"].as_str().unwrap().to_owned();
+        let expired = register();
+        let current = register();
+        cache.0.lock().unwrap().get_mut(&expired).unwrap().deadline = std::time::Instant::now();
+        assert!(cache.read(&p, "main", &expired, |_,_| Ok(())).is_err());
+        assert_eq!(cache.read(&p, "main", &current, |samples,_| Ok(samples.len())).unwrap(), 32000);
+        assert_eq!(cache.read(&p, "main", &current, |_,_| {
+            std::fs::write(p.voices_dir.join("A.txt"), "edited").unwrap();
+            Ok(())
+        }).unwrap_err(), lib::CHANGED);
+        assert!(cache.0.lock().unwrap().is_empty());
+    }
+}
+
 /// POST /voices/transfer {source, lang, text} — образец голоса `source` в другом языке задачей (VoiceTransfer).
 pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let source = match exact_name(&body, "source") { Ok(n) => n, Err(e) => return bad(e) };

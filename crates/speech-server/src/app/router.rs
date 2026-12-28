@@ -141,7 +141,7 @@ async fn project_access(
 }
 
 async fn track_request(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
-    if request.uri().path() == "/voices/transfer/suggest" {
+    if matches!(request.uri().path(), "/voices/transfer/suggest" | "/voices/transfer/reference") {
         let headers = request.headers();
         let local = match single_header(headers, "origin").and_then(|value| value.split_once("://")) {
             Some(("tauri", "localhost")) => true,
@@ -355,6 +355,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/voices/design/sample", get(voice_api::design_sample))
         .route("/voices/design/keep", post(voice_api::design_keep))
         .route("/voices/transfer", post(voice_api::transfer))
+        .route(
+            "/voices/transfer/reference",
+            post(voice_api::transfer_reference).get(voice_api::reference_audio)
+                .layer::<axum::extract::DefaultBodyLimit, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(8192))
+                .layer(axum::Extension(voice_api::References::default())),
+        )
         .route(
             "/voices/transfer/suggest",
             post(voice_api::suggest)
