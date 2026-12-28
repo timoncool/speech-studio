@@ -36,6 +36,54 @@ fn apply_reference(args: &Value) -> Result<Call, String> {
     post("/voices/ref-apply".into(), body)
 }
 
+fn model_schema(cancel: bool) -> Value {
+    let mut schema = object(json!({
+        "id":{"type":"string","minLength":1},
+        "attempt":{"type":"integer","minimum":1},
+        "action":{"type":"string","enum":if cancel { ["pause","cancel"] } else { ["resume","retry"] }}
+    }), &[]);
+    schema["additionalProperties"] = json!(false);
+    let control = json!({"required":["id","attempt","action"],"maxProperties":3});
+    schema["oneOf"] = if cancel {
+        json!([{"maxProperties":0},control])
+    } else {
+        schema["properties"]["ids"] = json!({"type":"array","minItems":1,"items":{"type":"string","minLength":1}});
+        schema["properties"]["requirement"] = json!({"type":"string","minLength":1});
+        json!([{"required":["ids"],"maxProperties":1},{"required":["requirement"],"maxProperties":1},control])
+    };
+    schema
+}
+
+fn model_call(args: &Value, cancel: bool) -> Result<Call, String> {
+    let fields = args.as_object().ok_or("Expected a download request object")?;
+    let control = fields.len() == 3 && fields.contains_key("id") && fields.contains_key("attempt") && fields.contains_key("action");
+    if control {
+        let actions = if cancel { ["pause", "cancel"] } else { ["resume", "retry"] };
+        if !args["id"].as_str().is_some_and(model_key)
+            || !args["attempt"].as_u64().is_some_and(|n| n > 0)
+            || !args["action"].as_str().is_some_and(|action| actions.contains(&action))
+        {
+            return Err("Invalid download id, attempt or action".into());
+        }
+    } else if cancel {
+        if !fields.is_empty() {
+            return Err("Pass id, attempt and action together, or {} to pause the active download".into());
+        }
+    } else if fields.len() != 1 || !(args["requirement"].as_str().is_some_and(model_key)
+        || args["ids"].as_array().is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.as_str().is_some_and(model_key))))
+    {
+        return Err("Pass only ids, requirement, or id with attempt and action".into());
+    }
+    // A legacy cancel handler ignores the body and would pause the wrong download.
+    // execute_tool prepares calls on a blocking thread; catalog inspection has no router.
+    if control && API.get().is_some() {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Cannot check download queue support")?;
+        let setup = runtime.block_on(fetch("/setup/status")).map_err(|_| "Cannot read model download status")?;
+        queue_items(&setup)?;
+    }
+    post(if cancel { "/setup/cancel" } else { "/setup/download" }.into(), args.clone())
+}
+
 pub(super) fn tools() -> &'static [Tool] {
     static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
     TOOLS.get_or_init(|| {
@@ -49,9 +97,23 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "studio_wait",
-                description: "Wait for work to finish instead of polling: a job (job_id, as project_synth, project_export, project_cast_characters, project_enrich, podcast_write, listen_transcribe, listen_cut, voice_transcribe, voice_clean, voices_download_pack or a one-call tool answering done false returned it, or the fetch.id of a download by link), or until one kind of work is over - synth, export, analyze (recognition), remix (cut by text), write (podcast script), cast (characters), enrich (the director's tags), voice_transcript, voice_clean, separate, download, voices_pack - or everything (until: idle, the default). Returns when it is done or after seconds (30 by default, at most 55, under the minute clients allow a call) with how far it got; call it again to keep waiting.",
-                schema: || object(json!({ "job_id": { "type": "string" }, "until": { "type": "string", "enum": ["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "separate", "download", "voices_pack"] }, "seconds": { "type": "integer" } }), &[]),
-                call: |_| composite("wait"),
+                description: "Wait by job_id (including fetch.id for a link), by download_id (models_download download.id, optional attempt, latest at first check), or until a kind finishes (download includes queued models and links; idle waits for everything by default). After 30 seconds by default, at most 55, repeat with the returned attempt if done is false. For models done means the attempt ended; only completed means installed. Check status and errorCode.",
+                schema: || json!({
+                    "type":"object", "additionalProperties":false,
+                    "properties":{
+                        "job_id":{"type":"string","minLength":1}, "download_id":{"type":"string","minLength":1},
+                        "attempt":{"type":"integer","minimum":1}, "seconds":{"type":"integer"},
+                        "until":{"type":"string","enum":["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "separate", "download", "voices_pack"]}
+                    },
+                    "oneOf":[
+                        {"required":["download_id"],"not":{"anyOf":[{"required":["job_id"]},{"required":["until"]}]}},
+                        {"not":{"anyOf":[{"required":["download_id"]},{"required":["attempt"]}]}}
+                    ]
+                }),
+                call: |args| {
+                    wait_download(args)?;
+                    composite("wait")
+                },
             },
             Tool {
                 name: "studio_system",
@@ -87,21 +149,21 @@ pub(super) fn tools() -> &'static [Tool] {
             // ---------------------------------------------------------------- models and settings
             Tool {
                 name: "models_status",
-                description: "Every model and engine the studio uses: whether it is installed, its size, what is on disk, the video memory it takes, whether it is required, and whether the required set is ready (ready, driver_ok). Download what is missing with models_download.",
+                description: "Installed models and engines, sizes, VRAM, required set readiness and download queue. queue.items includes past attempts, status, position (one-based while queued), progress and errorCode. Use id and attempt for control or studio_wait download_id. Without queue only legacy controls are available.",
                 schema: nothing,
                 call: |_| get("/setup/status".into()),
             },
             Tool {
                 name: "models_download",
-                description: "Download components by id (from models_status): models, their quantisations, engines and runtimes. It runs in the background beside the jobs, not as a job: studio_wait until download waits for it, models_status shows it. Resumes what is partly there; every file is checked against its pinned SHA-256.",
-                schema: || object(json!({ "ids": ids("component ids from models_status") }), &["ids"]),
-                call: |args| post("/setup/download".into(), json!({ "ids": args.get("ids").cloned().unwrap_or_default() })),
+                description: "Queue exactly one: component ids from models_status, a requirement key (e.g. qwen-base:Q4_K_M), or id + attempt + action (resume paused/interrupted, retry failed). Repeats of live requests reuse them. Follow download.id and download.attempt with studio_wait download_id and attempt; until download waits for all.",
+                schema: || model_schema(false),
+                call: |args| model_call(args, false),
             },
             Tool {
                 name: "models_cancel_download",
-                description: "Pause the running models download: what came is kept, and models_download with the same ids continues from there.",
-                schema: nothing,
-                call: |_| post("/setup/cancel".into(), json!({})),
+                description: "Pass {} to pause the active model download, or id + attempt + action from models_status: pause the running attempt or cancel a queued or running attempt. Partial files are kept.",
+                schema: || model_schema(true),
+                call: |args| model_call(args, true),
             },
             Tool {
                 name: "models_remove",

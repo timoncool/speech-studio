@@ -516,6 +516,20 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
     match tool.name {
+        "models_download" => return vec![
+            json!({"ids":["qwen"]}), json!({"requirement":"qwen-base:Q4_K_M"}),
+            json!({"id":"B","attempt":1,"action":"resume"}),
+            json!({"id":"B","attempt":2,"action":"retry"}),
+        ],
+        "models_cancel_download" => return vec![
+            json!({}), json!({"id":"B","attempt":1,"action":"pause"}),
+            json!({"id":"B","attempt":2,"action":"cancel"}),
+        ],
+        "studio_wait" => return vec![
+            json!({}), json!({"job_id":"j"}), json!({"job_id":"url123"}),
+            json!({"until":"download"}), json!({"until":"idle"}),
+            json!({"download_id":"B"}), json!({"download_id":"B","attempt":2}),
+        ],
         "listen_process" => return vec![json!({
             "pid":"recording1","operation":"isolate_speech","model":"roformer","rev":0,"start":0.0,"end":1.5
         })],
@@ -562,6 +576,195 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
     }
     director::extend_samples(tool, &mut all);
     all
+}
+
+#[test]
+fn model_queue_calls_preserve_selectors_and_reject_mixtures() {
+    let tool = |name: &str| tools().iter().find(|tool| tool.name == name).unwrap();
+    for (name, path) in [
+        ("models_download", "/setup/download"), ("models_cancel_download", "/setup/cancel"),
+        ("studio_wait", "composite:wait"), ("models_status", "/setup/status"),
+    ] {
+        let tool = tool(name);
+        let schema = (tool.schema)();
+        if name != "models_status" {
+            assert_eq!(schema["properties"]["attempt"]["minimum"], 1);
+            assert!(schema["oneOf"].is_array());
+        }
+        for args in samples(tool, Path::new(".")) {
+            let call = (tool.call)(&args).unwrap();
+            assert_eq!(call.path, path);
+            if name.starts_with("models_") && name != "models_status" {
+                assert_eq!(call.method, Method::POST);
+                let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+                assert_eq!(body, args);
+            }
+        }
+    }
+    for args in [
+        json!({"ids":["x"],"requirement":"supertonic"}),
+        json!({"ids":["x"],"id":"B","attempt":1,"action":"retry"}),
+        json!({"requirement":"supertonic","id":"B","attempt":1,"action":"resume"}),
+        json!({"attempt":1}), json!({"id":"B"}), json!({"action":"pause"}),
+        json!({"id":"B","action":"cancel"}), json!({"id":"B","attempt":1}),
+        json!({"id":"B","attempt":0,"action":"cancel"}), json!({"ids":[]}),
+        json!({"id":"B","attempt":1,"action":"cancel","ids":["x"]}),
+        json!({"path":"private"}), json!(null),
+    ] {
+        for name in ["models_download","models_cancel_download"] {
+            assert!((tool(name).call)(&args).is_err(), "{name}: {args}");
+        }
+    }
+    for (name, action) in [("models_download","pause"), ("models_cancel_download","retry")] {
+        assert!((tool(name).call)(&json!({"id":"B","attempt":1,"action":action})).is_err());
+    }
+    for args in [
+        json!({"download_id":"B","job_id":"url1"}), json!({"download_id":"B","job_id":"j"}),
+        json!({"download_id":"B","until":"idle"}), json!({"attempt":1}),
+        json!({"download_id":"B","attempt":0}), json!({"download_id":"B","attempt":null}),
+        json!({"download_id":" "}), json!({"download_id":"B","fetch_id":"url1"}),
+    ] {
+        assert!((tool("studio_wait").call)(&args).is_err(), "{args}");
+    }
+}
+
+#[test]
+fn model_wait_tracks_one_attempt_through_handover_and_retry() {
+    let first = json!({"id":"A","attempt":1,"status":"downloading","position":null});
+    let waiting = json!({"id":"B","attempt":1,"status":"queued","position":1});
+    let start = json!({"active":first,"queue":{"revision":1,"items":[first,waiting]}});
+    let mut summary = json!({"jobs":[]});
+    append_models(&mut summary, &start).unwrap();
+    assert_eq!(busy(&summary,"idle").unwrap(), ["download","download"]);
+    assert_eq!(summary["jobs"][1]["position"],1);
+    let mut attempt = None;
+    let (done, state) = download_step(&start, "B", &mut attempt).unwrap();
+    assert_eq!(attempt, Some(1));
+    assert!(wait_answer(done, state.clone(), false).is_none());
+    let timeout = wait_answer(done, state, true).unwrap();
+    assert_eq!(timeout["done"],false);
+    assert_eq!(timeout["state"]["position"],1);
+    let ended = json!({"id":"A","attempt":1,"status":"completed"});
+    let gap = json!({"active":ended,"queue":{"revision":2,"items":[ended,waiting]}});
+    let mut summary = json!({"jobs":[]});
+    append_models(&mut summary, &gap).unwrap();
+    assert_eq!(busy(&summary,"download").unwrap(), ["download"]);
+    assert!(!download_step(&gap,"B",&mut attempt).unwrap().0);
+    let running = json!({"id":"B","attempt":1,"status":"downloading"});
+    let middle = json!({"active":running,"queue":{"revision":3,"items":[ended,running]}});
+    assert!(!download_step(&middle,"B",&mut attempt).unwrap().0);
+    let next = json!({"id":"C","attempt":1,"status":"downloading"});
+    let retry = json!({"id":"B","attempt":2,"status":"queued","position":1});
+    for status in ["completed","cancelled","paused","interrupted","failed"] {
+        let terminal = json!({"id":"B","attempt":1,"status":status,"errorCode":"network","error":"PRIVATE"});
+        let last = json!({"active":next,"queue":{"revision":5,"items":[ended,terminal,next,retry]}});
+        let (done, state) = download_step(&last,"B",&mut attempt).unwrap();
+        let answer = wait_answer(done, state, false).unwrap();
+        assert_eq!(answer["done"],true);
+        assert_eq!(answer["state"]["status"],status);
+        assert_eq!(answer["state"]["attempt"],1);
+        assert_eq!(answer["state"]["errorCode"],"network");
+        assert!(!answer.to_string().contains("PRIVATE"));
+        let mut latest = None;
+        assert!(!download_step(&last,"B",&mut latest).unwrap().0);
+        assert_eq!(latest, Some(2));
+        assert!(download_step(&last,"B",&mut Some(3)).is_err());
+    }
+    let gone = json!({"active":next,"queue":{"revision":6,"items":[next,retry]}});
+    assert!(download_step(&gone,"B",&mut attempt).is_err());
+    assert!(download_step(&gone,"X",&mut None).is_err());
+    let old = json!({"active":first});
+    assert!(download_step(&old,"A",&mut None).is_err());
+    let mut summary = json!({"jobs":[{"kind":"export"},fetch_row(&json!({"id":"url1","status":"downloading"}))]});
+    append_models(&mut summary,&old).unwrap();
+    assert_eq!(busy(&summary,"idle").unwrap(), ["export","download","download"]);
+    summary["models_error"] = json!("unavailable");
+    assert!(busy(&summary,"idle").is_err());
+    assert!(busy(&summary,"download").is_err());
+    assert!(busy(&summary,"export").is_ok());
+    assert!(finished(&fetch_row(&json!({"id":"url1","status":"completed"}))));
+}
+
+#[test]
+fn model_replies_project_progress_without_local_data() {
+    let job = json!({
+        "id":"B","attempt":3,"status":"failed","position":null,"ids":["qwen"],
+        "requirement":"qwen-base:Q4_K_M","phase":"verify","downloaded":4,"total":8,
+        "waitingS":1,"speedBps":2,"parts":[{"id":"qwen","done":4,"total":8,"path":"PRIVATE"}],
+        "errorCode":"hash_mismatch","error":"C:/PRIVATE","resumeTarget":"PRIVATE",
+        "transferTarget":"PRIVATE","url":"https://PRIVATE","settings":{"token":"PRIVATE"}
+    });
+    let setup = json!({"active":job,"queue":{"revision":9,"items":[job]},"manifest":"PRIVATE","modelsDir":"PRIVATE"});
+    for args in [json!({}),json!({"response_format":"detailed"})] {
+        let models = shape("models_status",&args,redact(setup.clone()));
+        assert_eq!(models["queue"]["revision"],9);
+        assert!(!models.to_string().contains("PRIVATE"));
+        let item = &models["queue"]["items"][0];
+        for key in ["id","attempt","position","status","ids","requirement","phase","downloaded","total","waitingS","speedBps","errorCode"] {
+            assert_eq!(item[key],job[key],"{key}");
+        }
+        assert_eq!(item["parts"],json!([{"id":"qwen","done":4,"total":8}]));
+        for name in ["models_download","models_cancel_download"] {
+            let result = shape(name,&args,json!({"download":job,"raw":"PRIVATE"}));
+            assert_eq!(&result["download"],item);
+            assert!(!result.to_string().contains("PRIVATE"));
+        }
+    }
+    assert_eq!(shape("models_cancel_download",&json!({}),json!({"paused":false})),json!({"paused":false}));
+    let error = agent_text(json!({"code":"io","detail":"C:/PRIVATE?key=PRIVATE"}).to_string());
+    assert!(error.contains("io") && !error.contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn old_model_server_never_receives_addressed_cancel() {
+    if !crate::mcp::isolated_test("app::tools::tests::old_model_server_never_receives_addressed_cancel") {
+        return;
+    }
+    install(Router::new()
+        .route("/setup/status", axum::routing::get(|| async { Json(json!({"active":null})) }))
+        .route("/setup/cancel", axum::routing::post(|| async { Json(json!({"paused":true})) })));
+    for (name,args) in [
+        ("models_cancel_download",json!({"id":"B","attempt":1,"action":"cancel"})),
+        ("models_download",json!({"id":"B","attempt":1,"action":"resume"})),
+        ("studio_wait",json!({"download_id":"B"})),
+    ] {
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let error = run_tool(tool,&args,Caller::Agent).await.err().unwrap();
+        assert!(error.contains("does not support"),"{error}");
+    }
+    let cancel = tools().iter().find(|tool| tool.name == "models_cancel_download").unwrap();
+    let args = json!({});
+    let answer = route_answer(studio_api().unwrap(), (cancel.call)(&args).unwrap(), cancel.name, &args, |_| {}).await.unwrap();
+    let Answer::Json(value) = answer else { panic!("expected JSON") };
+    assert_eq!(value,json!({"paused":true}));
+}
+
+#[tokio::test]
+async fn model_wait_reads_terminal_status_and_rejects_unavailable_snapshot() {
+    if !crate::mcp::isolated_test("app::tools::tests::model_wait_reads_terminal_status_and_rejects_unavailable_snapshot") {
+        return;
+    }
+    let requests = AtomicU64::new(0);
+    let requests = std::sync::Arc::new(requests);
+    install(Router::new().route("/setup/status", axum::routing::get(move || {
+        let n = requests.fetch_add(1, Ordering::Relaxed);
+        async move {
+            if n == 0 {
+                Json(json!({"queue":{"revision":2,"items":[
+                    {"id":"B","attempt":1,"status":"cancelled","error":"PRIVATE"},
+                    {"id":"B","attempt":2,"status":"downloading"}
+                ]}})).into_response()
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"code":"internal","detail":"PRIVATE"}))).into_response()
+            }
+        }
+    })));
+    let args = json!({"download_id":"B","attempt":1});
+    let result = wait_for(&args).await.unwrap();
+    assert_eq!(result["done"],true);
+    assert_eq!(result["state"]["status"],"cancelled");
+    assert!(!result.to_string().contains("PRIVATE"));
+    assert_eq!(wait_for(&args).await.unwrap_err(),"Cannot read model download status");
 }
 
 /// The routes a composite tool serves by running the studio's code itself.
