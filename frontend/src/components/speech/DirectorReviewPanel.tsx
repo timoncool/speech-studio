@@ -9,6 +9,7 @@ import { useEscapeLayer, LAYER_OPENED } from "../../lib/escape";
 import { previews, review, type DirectorReport } from "../../lib/directorReview";
 import { speechApi, type SpeechProject } from "../../lib/speech";
 import DirectorReviewAnnotations from "./DirectorReviewAnnotations";
+import DirectorChapterBaseline from "./DirectorChapterBaseline";
 
 type Props = {
   pid: string; refresh: unknown; textOf: (id: string) => string; onJump: (id: string) => void;
@@ -219,6 +220,9 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
         ))}
       </div>}
       {issue && <p role="alert" className="text-[var(--color-warn)]">{t(`directorReviewUi.${issue}`)}</p>}
+      {scope === "chapter" && saved?.chapters.filter(c => c.id === chapter).map(c =>
+        <DirectorChapterBaseline key={c.id} pid={pid} chapter={c} refresh={refresh} onJump={onJump} />
+      )}
       {saved && <DirectorReviewAnnotations pid={pid} project={saved} textOf={label}
         snapshot={report ? report.snapshot : null} revision={report ? report.revision : null} signals={reviewSignals} />}
       {report && <>
