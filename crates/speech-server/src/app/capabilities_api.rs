@@ -113,6 +113,10 @@ mod tests {
         assert_eq!(caps["schema"], 1);
         assert!(!caps.to_string().contains("private-choice"));
         let routes = caps["routes"].as_array().unwrap();
+        let ids: std::collections::HashSet<_> = routes.iter().map(|r| r["route_id"].as_str().unwrap()).collect();
+        assert_eq!(ids.len(), routes.len());
+        assert!(routes.iter().all(|r| r["selectable"] == false && r["selection_reason"].is_string()));
+        assert!(!caps.to_string().contains("isolated"));
         assert!(routes.iter().any(|r| r["model"] == "parakeet-ultra" && r["selected"] == true));
         assert!(!routes.iter().any(|r| r["task"] == "tts" && r["selected"] == true));
     }

@@ -188,7 +188,7 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
         let name = param["name"].as_str().filter(|s| !s.is_empty()).ok_or("unknown_schema")?;
         let group = match (entry.family.as_str(), name) {
             ("audio8_tts", "incremental_streaming") | ("qwen3_tts", "qwen3_tts.perf_mode"
-                | "qwen3_tts.voice_prompt_cache_slots" | "qwen3_tts.lora_scale")
+                | "qwen3_tts.voice_prompt_cache_slots")
             | ("gigaam_asr", "gigaam_asr.future_context_ms") | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
             ("audio8_tts", "stream_chunk_frames" | "seed") | ("qwen3_tts", "text_conditioning_mode")
             | ("crisperwhisper", "transcription_mode" | "return_timestamps")
@@ -220,6 +220,7 @@ fn inspect(row: &mut Value, entry: &ModelEntry, build: Build, observation: Check
     let (session, request) = parameters(entry, observation)?;
     row["running"] = true.into();
     row["backend"] = json!(acpp::backend_key(build.backend()));
+    row["actual_device"] = json!(observation.config.device);
     row["session_params"] = json!(session);
     row["request_params"] = json!(request);
     if entry.mode == Mode::Streaming && entry.id == acpp::AUDIO8
@@ -239,12 +240,14 @@ fn route(engine: &str, family: &str, model: &str, task: &str, mode: Mode, select
     json!({
         "engine": engine, "family": family, "model": model, "task": task, "mode": mode,
         "backend": null, "available": false, "installed": false, "selected": selected,
-        "running": false, "release_id": null, "protocol": null, "abi": null,
+        "running": false, "release_id": null, "protocol": null, "abi": null, "generation": null,
+        "requested_backend": null, "planned_backend": null, "requested_device": null, "actual_device": null,
         "session_params": [], "request_params": [], "usable": false, "reason": null,
     })
 }
 
-fn response(routes: Vec<Value>) -> Value {
+fn response(mut routes: Vec<Value>) -> Value {
+    engines::profiles::describe(&mut routes);
     json!({
         "schema": 1,
         "inventory": { "audio_cpp_families": AUDIO, "transcribe_cpp_variants": TRANSCRIBE },
@@ -265,7 +268,9 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
     let mut routes = Vec::new();
     if let Some(model) = tcpp_asr::model("parakeet-ultra") {
         let mut row = route("transcribe.cpp", model.id, model.id, "asr", Offline, local_asr && selected == model.id);
-        let installed = tcpp_asr::installed(library, models::tcpp_build(library), model);
+        let build = models::tcpp_build(library);
+        row["planned_backend"] = json!(build.dir());
+        let installed = tcpp_asr::installed(library, build, model);
         row["installed"] = installed.into();
         row["available"] = installed.into();
         row["reason"] = json!(if installed { "abi_unknown" } else { "artifact_missing" });
@@ -306,9 +311,9 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
     let engines = engines::all();
     let snapshot = packages::Snapshot::current();
     let resolve = |stage| {
-        let build = build_for(models::server_choice(library, stage)).map_err(|_| "backend_unavailable")?;
-        check_package(&snapshot, build)?;
-        Ok::<_, &'static str>(build)
+        let choice = models::server_choice(library, stage);
+        let build = build_for(choice).map_err(|_| "backend_unavailable");
+        (choice, build, build.and_then(|build| check_package(&snapshot, build)))
     };
     let asr = resolve("asr_backend");
     let diarization = resolve("diar_backend");
@@ -320,11 +325,15 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
             row["needs_voice"] = json!(engine.needs_voice);
         }
         let result = (|| -> Check<()> {
-            let build = match task {
+            let (choice, build, package) = match task {
                 "asr" => asr,
                 "diar" => diarization,
                 _ => speech,
-            }?;
+            };
+            row["requested_backend"] = json!(choice);
+            let build = build?;
+            row["planned_backend"] = json!(backend_key(build.backend()));
+            package?;
             let entry = entries.iter().find(|m| m.id == id).ok_or("artifact_missing")?;
             if entry.family != family || entry.task != task || entry.mode != mode {
                 return Err("unsupported_mode");

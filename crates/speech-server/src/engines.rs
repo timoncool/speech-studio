@@ -54,6 +54,7 @@ pub(crate) mod denoise;
 pub(crate) mod hw;
 pub(crate) mod models;
 pub(crate) mod presets;
+pub(crate) mod profiles;
 #[path = "engines/qwen_tts.rs"]
 mod qwen_runtime;
 #[path = "engines/supertonic.rs"]
