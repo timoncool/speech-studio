@@ -39,7 +39,7 @@ async function setup() {
   request.mockClear();
   const view = await mount(screen("Private"));
   const { container } = view;
-  const button = (key: string) => [...container.querySelectorAll("button")].find(b => b.textContent === i18n.t(key));
+  const button = (key: string) => [...container.querySelectorAll("button")].find(b => b.textContent === (i18n.t as unknown as (k: string) => string)(key));
   const click = async (key: string) => {
     expect(button(key)?.disabled).toBe(false);
     await act(async () => button(key)!.click());

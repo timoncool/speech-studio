@@ -23,7 +23,7 @@ const project = {
   chapters: [{ id: "c", title: "Intro", blocks: [
     { id: "a &+", text: "Alpha" }, { id: "b", hidden: true }, { id: "c", text: "Middle" }, { id: "d", text: "Delta" },
   ] }],
-} as SpeechProject;
+} as unknown as SpeechProject;
 let root: Root;
 let host: HTMLElement;
 const request = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();

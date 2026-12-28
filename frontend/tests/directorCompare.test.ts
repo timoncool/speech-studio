@@ -59,7 +59,8 @@ class Player {
   onloadedmetadata: (() => void) | null = null;
   ontimeupdate: (() => void) | null = null;
   onerror: (() => void) | null = null;
-  constructor(public src: string) { clips.push(this); }
+  src: string;
+  constructor(src: string) { this.src = src; clips.push(this); }
   play = vi.fn(async () => { this.paused = false; });
   pause() { this.paused = true; }
   load() {}
@@ -133,7 +134,7 @@ it("resolves each independent translation and its parameters without fallback", 
     for (const field of fields) {
       const key = `directorCompareUi.${field}` as const;
       const value = pack[lang].directorCompareUi[field];
-      expect(bundles[lang].directorCompareUi[field]).toBe(value);
+      expect((bundles[lang] as unknown as typeof pack[typeof lang]).directorCompareUi[field]).toBe(value);
       expect(i18n.getResource(lang, "t", key)).toBe(value);
       const rendered = value.replace(/{{(.*?)}}/g, (_, name: keyof typeof samples) => samples[name]);
       expect(translate(key, { ...samples, returnDetails: true })).toMatchObject({ usedLng: lang, usedNS: "t", res: rendered });
