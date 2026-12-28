@@ -172,7 +172,7 @@ pub fn space(path: &Path) -> Option<u64> {
     crate::setup::storage_free_bytes(path)
 }
 
-fn linked(meta: &fs::Metadata) -> bool {
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -591,6 +591,7 @@ pub struct MoveRequest {
 
 #[derive(Default)]
 struct Profile {
+    sessions: OnceLock<Arc<crate::app::component_sessions::Sessions>>,
     access: Arc<tokio::sync::RwLock<()>>,
     job: Mutex<MoveState>,
 }
@@ -600,6 +601,10 @@ fn profile(root: &Path) -> Arc<Profile> {
     let profiles = PROFILES.get_or_init(Default::default);
     let mut profiles = profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     profiles.entry(root.to_owned()).or_default().clone()
+}
+
+pub(crate) fn sessions(root: &Path) -> Arc<crate::app::component_sessions::Sessions> {
+    profile(root).sessions.get_or_init(|| crate::app::component_sessions::Sessions::open(root)).clone()
 }
 
 pub(crate) fn writer(root: &Path) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, DlError> {

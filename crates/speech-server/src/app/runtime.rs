@@ -22,7 +22,11 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
     prepare_with(
         repo_root,
         models_override(),
-        crate::setup::recover_installation,
+        |root, models| {
+            crate::setup::recover_installation(root, models)?;
+            crate::components::load_downloaded(root);
+            crate::model_storage::sessions(root).drain(true).map_err(std::io::Error::other)
+        },
         apply_gpu_choice,
         augment_path_for_tools,
         init_proxy_route,

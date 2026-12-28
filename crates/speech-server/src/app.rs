@@ -36,6 +36,7 @@ mod url_import;
 mod voice_rename;
 
 mod asr;
+pub(crate) mod component_sessions;
 mod downloads;
 mod engine_setup;
 #[cfg(test)]

@@ -487,6 +487,49 @@ pub struct MoveWriter {
 }
 
 impl MoveWriter {
+    /// Publish immutable generation members and their profile index through the same recovery journal.
+    pub fn publish_generation(
+        data: &Path, models: &Path, expected: Option<&[u8]>, index: &[u8],
+        copies: &[(PathBuf, PathBuf, String)], receipts: &[(PathBuf, Vec<u8>)],
+        verify: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<()> {
+        let mut tx = Transaction::begin(data, models)?;
+        let base = std::path::absolute(models)?.join(".speech-generations");
+        let pointer = base.join("index.json");
+        let checked = tx.roots.active(&tx.roots.target(&pointer)?, false)?;
+        let current = match metadata(&checked)? {
+            Some(meta) if meta.is_file() && !link(&meta) => Some(fs::read(checked)?),
+            Some(_) => return Err(invalid("unsafe generation index")),
+            None => None,
+        };
+        if current.as_deref() != expected {
+            return Err(invalid("generation selection changed"));
+        }
+        for (source, relative, digest) in copies {
+            let target = base.join(relative);
+            let staged = tx.stage_path(&target)?;
+            let source = tx.roots.active(&tx.roots.target(&std::path::absolute(source)?)?, false)?;
+            if !metadata(&source)?.is_some_and(|m| m.is_file() && !link(&m)) {
+                return Err(invalid("unsafe generation source"));
+            }
+            fs::copy(source, &staged)?;
+            if crate::sha256_file(&staged, &|| false)?.as_ref() != Some(digest) {
+                return Err(invalid("generation pin mismatch"));
+            }
+            tx.replace(&target, &staged)?;
+        }
+        for (relative, bytes) in receipts {
+            let target = base.join(relative);
+            let staged = tx.stage_path(&target)?;
+            fs::write(&staged, bytes)?;
+            tx.replace(&target, &staged)?;
+        }
+        let staged = tx.stage_path(&pointer)?;
+        fs::write(&staged, index)?;
+        tx.replace(&pointer, &staged)?;
+        tx.commit(&|| false, verify)
+    }
+
     pub fn stored_identity(path: &Path) -> io::Result<String> {
         let service = path.join(SERVICE);
         let lock = service.join(WRITER);

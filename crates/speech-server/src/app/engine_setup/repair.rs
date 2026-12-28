@@ -19,6 +19,7 @@ fn same_target(old: &Plan, new: &Plan) -> bool {
 }
 
 pub(in crate::app) struct Prepared {
+    pub(in crate::app) generation: Option<String>,
     data: PathBuf,
     models: PathBuf,
     pub(in crate::app) transfer: TransferPlan,
@@ -137,7 +138,13 @@ impl Plan {
 }
 
 impl Prepared {
+    pub(in crate::app) fn generation(data: &Path, models: &Path, transfer: TransferPlan, intent: String) -> Self {
+        Self { data: data.into(), models: models.into(), transfer, generation: Some(intent),
+            choices: Vec::new(), before: Value::Null, modes: Vec::new() }
+    }
+
     pub(in crate::app) fn resume_target(&self) -> Option<String> {
+        if self.generation.is_some() { return self.generation.clone(); }
         self.modes.first().map(|mode| mode.fingerprint(&self.before))
     }
 
@@ -157,7 +164,7 @@ impl Prepared {
             }
         }
         let before = if choices.is_empty() { Value::Null } else { models::try_load_selection(models)? };
-        Ok(Self { data: data.into(), models: models.into(), transfer, choices, before, modes: Vec::new() })
+        Ok(Self { data: data.into(), models: models.into(), transfer, choices, before, modes: Vec::new(), generation: None })
     }
 
     pub(in crate::app) fn requirements(data: &Path, models: &Path, keys: &[String]) -> Result<Self, DlError> {
@@ -170,7 +177,7 @@ impl Prepared {
         let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
             .filter_map(|part| part.dest_rel.map(|path| (part.component_id, path))).collect();
         let transfer = TransferPlan::addressed(data, models, all, &addresses)?;
-        Ok(Self { data: data.into(), models: models.into(), transfer, choices: Vec::new(), before, modes })
+        Ok(Self { data: data.into(), models: models.into(), transfer, choices: Vec::new(), before, modes, generation: None })
     }
 
     pub(in crate::app) fn check_admission(&self) -> Result<(), DlError> {

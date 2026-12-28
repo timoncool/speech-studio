@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, Mutex};
 
 use crate::jobs::store as job_store;
+use crate::app::component_sessions::{Sessions, JobSnapshot};
 
 /// Функция джобы: получает колбэк прогресса (msg + произвольные поля), возвращает JSON-результат.
 pub type JobFn = Box<dyn FnOnce(ProgressFn) -> Result<Value, String> + Send + 'static>;
@@ -317,6 +318,8 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    pub(crate) components: std::sync::Mutex<Option<JobSnapshot>>,
+    sessions: Option<Arc<Sessions>>,
     pub(crate) probe: bool,
     cancel: AtomicBool,
     children: std::sync::Mutex<HashSet<u32>>,
@@ -345,6 +348,8 @@ impl JobCtl {
     fn new(store: Option<(PathBuf, String)>, probe: bool) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            components: Default::default(),
+            sessions: None,
             probe,
             cancel: AtomicBool::new(false),
             children: std::sync::Mutex::new(HashSet::new()),
@@ -580,7 +585,29 @@ fn child_hook(pid: u32, alive: bool) {
 
 fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
     let ctl = current();
-    Box::new(move || Box::new(ctl.map(enter)))
+    let components = current_components();
+    Box::new(move || {
+        let previous = CARRIED.replace(components);
+        Box::new((ctl.map(enter), Carried(previous)))
+    })
+}
+
+thread_local! {
+    static CARRIED: RefCell<Option<JobSnapshot>> = const { RefCell::new(None) };
+}
+
+struct Carried(Option<JobSnapshot>);
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        CARRIED.replace(self.0.take());
+    }
+}
+
+pub(crate) fn current_components() -> Option<JobSnapshot> {
+    let ctl = current()?;
+    let snapshot = ctl.components.lock().unwrap().clone();
+    snapshot.or_else(|| CARRIED.with(|slot| slot.borrow().clone()))
 }
 
 struct VoiceSelection {
@@ -716,6 +743,7 @@ pub struct Subscription {
 
 #[derive(Clone)]
 pub struct JobQueue {
+    sessions: Option<Arc<Sessions>>,
     inner: Arc<Mutex<Inner>>,
     submit_tx: tokio::sync::mpsc::UnboundedSender<(String, JobFn)>,
 }
@@ -782,11 +810,17 @@ impl JobQueue {
                     if ctl_b.probe && ctl_b.is_cancelled() {
                         return Err(CANCELLED.into());
                     }
+                    if let Some(sessions) = &ctl_b.sessions {
+                        let snapshot = sessions.pin().map_err(|e| e.to_string())?;
+                        *ctl_b.components.lock().unwrap() = Some(snapshot);
+                    }
                     let _entered = enter(ctl_b);
                     fn_(progress)
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("job panicked: {e}")));
+                let snapshot = ctl.components.lock().unwrap().take();
+                drop(snapshot);
                 let cancelled;
                 let (completion, sender) = {
                     let mut g = worker_inner.lock().await;
@@ -869,7 +903,12 @@ impl JobQueue {
             }
         });
 
-        JobQueue { inner, submit_tx }
+        JobQueue { inner, submit_tx, sessions: None }
+    }
+
+    pub(crate) fn with_sessions(mut self, sessions: Arc<Sessions>) -> Self {
+        self.sessions = Some(sessions);
+        self
     }
 
     async fn insert(
@@ -894,7 +933,9 @@ impl JobQueue {
             }
             None => None,
         };
-        let ctl = Arc::new(JobCtl::new(store_dir, meta.probe));
+        let mut ctl = JobCtl::new(store_dir, meta.probe);
+        ctl.sessions = self.sessions.clone();
+        let ctl = Arc::new(ctl);
         g.jobs.insert(
             job_id.clone(),
             Job {

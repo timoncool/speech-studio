@@ -13,12 +13,21 @@ pub(super) fn present<'de, D: serde::Deserializer<'de>>(input: D)
     pkg::Catalogue::deserialize(input).map(Some)
 }
 
+#[derive(Clone)]
 pub(crate) struct Snapshot {
     loaded: Arc<Loaded>,
     digest: [u8; 32],
 }
 
 impl Snapshot {
+    #[cfg(test)]
+    pub(crate) fn fixture(doc: pkg::Catalogue) -> Self {
+        let mut loaded = super::parse(super::tests::TEST_JSON.as_bytes()).unwrap();
+        let json = serde_json::to_vec(&doc).unwrap();
+        loaded.packages = Some(doc);
+        Self::from_loaded(Arc::new(Loaded { catalogue: loaded, json, signature: Vec::new(), source: "downloaded" }))
+    }
+
     pub(crate) fn current() -> Self {
         Self::from_loaded(current())
     }
@@ -115,6 +124,55 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
 }
 
 impl Selection {
+    pub(crate) fn staged_transfer(&self, data: &Path, models: &Path, key: &str) -> Result<TransferPlan> {
+        ensure!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()), "invalid_generation");
+        let manifest = speech_setup::manifest();
+        let mut ids = Vec::new();
+        let mut components = Vec::new();
+        static STAGED: Mutex<BTreeMap<(String, String), Component>> = Mutex::new(BTreeMap::new());
+        let mut staged = STAGED.lock().expect("package staging pins");
+        for (choice, build) in self.choices.iter().zip(&self.builds) {
+            let [role] = build.roles.as_slice() else { anyhow::bail!("missing_consumer") };
+            let file = self.files.iter().find(|f| f.file_id == role.file_id)
+                .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
+            let id = super::families::direct_consumer(&choice.unit_id).map(|p| p.0).unwrap_or(&choice.unit_id);
+            ensure!(!manifest.iter().any(|c| c.id == id && (c.external_url.is_some() || c.delivery != Delivery::Download)),
+                "external_component");
+            let destination = |path: &str| format!("models/.speech-incoming/{key}/{}", file.root.destination(path));
+            let dest = destination(&file.path);
+            let entry = staged.entry((dest.clone(), file.url.clone())).or_insert_with(|| {
+                let extract = match file.extract {
+                    pkg::Extract::None => Extract::None,
+                    pkg::Extract::Flat => Extract::Flat,
+                    pkg::Extract::Tree => Extract::Tree,
+                    pkg::Extract::Pick => Extract::Pick,
+                    pkg::Extract::Libs => Extract::Libs,
+                };
+                let pin = super::FileSpec { dest_rel: super::leak(&dest), url: super::leak(&file.url),
+                    sha256: super::leak(&file.sha256), size: file.bytes, extract };
+                let markers = if extract == Extract::None {
+                    vec![super::Marker { rel: pin.dest_rel, expect: pin.size }]
+                } else {
+                    file.contents.iter().map(|m| super::Marker {
+                        rel: super::leak(&destination(&file.member_path(m))), expect: m.bytes,
+                    }).collect()
+                };
+                Component {
+                    id: super::leak(id), name: id.into(), purpose: choice.version.clone(),
+                    requirement: speech_setup::Requirement::Optional, delivery: Delivery::Download,
+                    external_url: None, size: file.bytes, files: Box::leak(Box::new([pin])),
+                    markers: Box::leak(markers.into_boxed_slice()),
+                }
+            });
+            ids.push(id.to_string());
+            components.push(entry.clone());
+        }
+        drop(staged);
+        let plan = TransferPlan::full(data, models, components, &ids).map_err(|e| anyhow::anyhow!("{}", e.code))?;
+        ensure!(plan.pins().len() == self.files.len() && plan.bytes() == self.bytes, "incomplete_transfer");
+        Ok(plan)
+    }
+
     pub(crate) fn digest(&self) -> [u8; 32] { self.digest }
     pub(crate) fn choices(&self) -> &[Choice] { &self.choices }
     pub(crate) fn files(&self) -> &[pkg::FileEntry] { &self.files }

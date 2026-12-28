@@ -146,6 +146,7 @@ pub(super) struct Dispatch {
 }
 
 pub struct MutationGuard {
+    _removal: Option<crate::app::component_sessions::Removal>,
     inner: Arc<Inner>,
     scope: Arc<Option<Vec<String>>>,
     _writer: Option<tokio::sync::OwnedRwLockReadGuard<()>>,
@@ -195,9 +196,10 @@ impl Downloads {
             return Err(busy());
         }
         let scope = Arc::new(ids.map(<[String]>::to_vec));
+        let removal = ids.map(|ids| crate::model_storage::sessions(&self.inner.repo_root).removal(ids)).transpose()?;
         mutations.push(scope.clone());
         // A whole-root move acquires the exclusive storage permit itself.
-        Ok(MutationGuard { inner: self.inner.clone(), scope, _writer: ids.map(|_| writer) })
+        Ok(MutationGuard { inner: self.inner.clone(), scope, _writer: ids.map(|_| writer), _removal: removal })
     }
 
     pub fn control(&self, id: &str, attempt: u64, action: &str) -> Result<DownloadJob, DlError> {
@@ -211,7 +213,8 @@ impl Downloads {
                 ("resume", DownloadStatus::Paused | DownloadStatus::Interrupted) | ("retry", DownloadStatus::Failed)) {
                 return Err(busy());
             }
-            return self.enqueue(job.ids, job.requirement, job.resume_target, Some((id, attempt)), |run| {
+            let generation = job.resume_target.clone().filter(|s| s.starts_with("generation:"));
+            return self.enqueue(job.ids, job.requirement, job.resume_target, Some((id, attempt)), generation, |run| {
                 std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
             });
         }
@@ -302,12 +305,18 @@ impl Downloads {
         requirement: Option<String>,
         confirmed: Option<String>,
         requested: Option<(&str, u64)>,
+        generation: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
         let _turn = self.inner.starting.enter();
         self.readable()?;
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
-        let prepared = self.prepare(&ids, requirement.as_ref())?;
+        let prepared = if let Some(token) = generation {
+            let plan = crate::app::component_sessions::Plan::resume(&self.inner.repo_root, &token)?;
+            Prepared::generation(&self.inner.repo_root, &self.inner.models_root, plan.transfer()?, token)
+        } else {
+            self.prepare(&ids, requirement.as_ref())?
+        };
         let ids = prepared.transfer.ids().to_vec();
         if lock(&self.inner.mutations).iter().any(|scope| overlaps(scope.as_deref(), &ids)) {
             return Err(busy());
@@ -322,7 +331,8 @@ impl Downloads {
         }
         let target = transfer_target(&self.inner.repo_root, &self.inner.models_root, &prepared)?;
         let state = lock(&self.inner.state).clone();
-        let same = |j: &DownloadJob| j.requirement == requirement && (requirement.is_some() || j.ids == ids);
+        let same = |j: &DownloadJob| j.requirement == requirement && (requirement.is_some() || j.ids == ids)
+            && j.resume_target.as_ref().filter(|s| s.starts_with("generation:")) == prepared.generation.as_ref();
         let previous = match requested {
             Some((id, attempt)) => Some(state.latest(id, attempt)?),
             None => state.queue.items.iter().rev().find(|j| same(j))

@@ -289,7 +289,13 @@ impl Downloads {
         confirmed: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
-        self.enqueue(ids, requirement, confirmed, None, spawn)
+        self.enqueue(ids, requirement, confirmed, None, None, spawn)
+    }
+
+    pub(super) fn enqueue_generation(&self, plan: &super::component_sessions::Plan) -> Result<DownloadJob, DlError> {
+        self.enqueue(Vec::new(), None, None, None, Some(plan.token()?), |run| {
+            std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
+        })
     }
 
     fn run(&self, job: &DownloadJob, prepared: &Prepared, pause: Arc<AtomicU8>, reserved: bool) -> Result<Value, DlError> {
@@ -297,7 +303,13 @@ impl Downloads {
         let on_progress = |ev: Value| self.progress(&job.id, job.attempt, &ev);
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let current = self.prepare(&job.ids, job.requirement.as_ref())?;
+            let generation = prepared.generation.as_ref().map(|token|
+                super::component_sessions::Plan::resume(&self.inner.repo_root, token)).transpose()?;
+            let current = if let Some(plan) = &generation {
+                Prepared::generation(&self.inner.repo_root, &self.inner.models_root, plan.transfer()?, plan.token()?)
+            } else {
+                self.prepare(&job.ids, job.requirement.as_ref())?
+            };
             let target = transfer_target(&self.inner.repo_root, &self.inner.models_root, &current)?;
             if job.transfer_target.as_deref() != Some(target.as_str()) {
                 return Err(DlError::new("requirement_changed", "Download target changed"));
@@ -313,7 +325,14 @@ impl Downloads {
             if stop() {
                 return Err(DlError::new(setup::CANCELLED, t!("setup-paused")));
             }
-            prepared.run_with(&stop, &on_progress, || seal(&pause))
+            if let Some(plan) = generation {
+                setup::fetch_plan(&prepared.transfer, &stop, &on_progress, || Ok((None, ())),
+                    || seal(&pause), |_| ())?;
+                plan.complete()?;
+                Ok(Value::Null)
+            } else {
+                prepared.run_with(&stop, &on_progress, || seal(&pause))
+            }
         }))
         .unwrap_or_else(|_| {
             Err(setup::DlError::new("panic", t!("downloads-panicked", error = "setup".to_string())))

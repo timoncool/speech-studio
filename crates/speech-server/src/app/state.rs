@@ -19,6 +19,7 @@ pub struct AppState {
     pub web_root: Option<PathBuf>,
     pub opts: Arc<EngineOpts>,
     pub jobs: JobQueue,
+    pub(crate) sessions: Arc<super::component_sessions::Sessions>,
     pub(crate) acting: Arc<super::acting_settings::Settings>,
     pub(crate) book_operations: BookOperations,
     /// Путь к модели диаризации (Nemotron 3 Diarization .onnx). Env SPEECH_STUDIO_SORTFORMER, иначе
@@ -87,6 +88,7 @@ impl AppState {
             .map(PathBuf::from)
             .unwrap_or_else(|_| repo_root.join("voices"));
         let downloads = Downloads::open(&repo_root);
+        let sessions = crate::model_storage::sessions(&repo_root);
         let fetches = Fetches::open(&repo_root, &workspace);
         AppState {
             acting: Arc::new(super::acting_settings::Settings::open(&workspace)),
@@ -94,7 +96,8 @@ impl AppState {
             workspace,
             web_root,
             opts: Arc::new(EngineOpts::default()),
-            jobs: JobQueue::with_completion_observer(hub::job_ended),
+            jobs: JobQueue::with_completion_observer(hub::job_ended).with_sessions(sessions.clone()),
+            sessions,
             book_operations: BookOperations::default(),
             sortformer_onnx,
             llama_bin,
