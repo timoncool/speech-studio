@@ -108,7 +108,7 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
   onPlayMedia: (file: string, cut: [number, number]) => void;
   onClose: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [saved, setSaved] = useState(() => savedSources(pid, refresh, tracks));
   const [layout, setLayout] = useState<{ saved: typeof saved; rows: TimelineBlock[] } | null>(null);
   const rows = layout?.saved.pid === pid ? layout.rows : null;
@@ -376,6 +376,19 @@ export default function ProjectTimeline({ pid, speakers, tintOf, textOf, refresh
       {reviewOpen && <DirectorReviewPanel key={pid} pid={pid} refresh={refresh} textOf={textOf}
         onJump={onJump} onClose={() => setReviewOpen(false)} markers={markers} pps={pps} />}
       {peakError && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{peakError}</p>}
+      {refresh !== undefined && Object.is(saved.refresh, refresh) && saved.pid === pid && layout?.saved === saved && rows?.some(r => !r.voiced && r.forecast) && (
+        <div className="flex flex-wrap gap-2" aria-label={t("idea03.title")} role="group">
+          {rows.filter(r => !r.voiced && r.forecast).map(r => {
+            const forecast = r.forecast!;
+            const number = (value: number) => new Intl.NumberFormat(i18n.resolvedLanguage, { maximumFractionDigits: 2 }).format(value);
+            return <button key={r.block} onClick={() => onJump(r.block)} className="max-w-full rounded border border-[var(--color-border)] px-2 py-1 text-left text-[11px] hover:border-[var(--color-accent)] focus-visible:outline focus-visible:outline-[var(--color-accent)]">
+              <span className="block break-words">{textOf(r.block)}</span>
+              <span className="block">{t("idea03.forecast", { seconds: number(forecast.seconds), source: t(forecast.source === "voice" ? "idea03.voice" : "idea03.table"), samples: number(forecast.samples) })}</span>
+              <span className="block">{forecast.available === undefined ? t("idea03.unknownWindow") : t("idea03.window", { seconds: number(forecast.available) })}{forecast.overflow === true ? ` · ${t("idea03.overflow")}` : ""}{forecast.spread === undefined ? "" : ` · ${t("idea03.spread", { seconds: number(forecast.spread) })}`}</span>
+            </button>;
+          })}
+        </div>
+      )}
       {rows && (
         <div className="flex">
           <div className={`shrink-0 ${editing ? "w-36" : "w-24"}`} style={{ paddingTop: RULER + (reviewOpen ? 20 : 0) }}>

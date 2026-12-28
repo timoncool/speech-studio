@@ -181,6 +181,7 @@ export type LintIssue = { block: string; level: "error" | "warn"; kind: string; 
 export const voiceOf = (p: SpeechProject, b: Block) => p.settings.one_voice ? p.settings.voice || null :
   b.voice || (b.lang && b.lang !== p.settings.lang ? p.settings.lang_voices?.[b.lang] : null) || p.cast[b.speaker] || p.settings.voice || null;
 export type TimelineBlock = { block: string; speaker: string; start: number; end: number; voiced: boolean; overlap: { with: string; secs: number } | null; cut_previous: boolean;
+  forecast?: { source: "voice" | "table"; seconds: number; samples: number; spread?: number; available?: number; overflow?: boolean };
   /** The block before it in the export, its take file, the take's whole length, the part kept and the clip's montage. */
   prev: string | null; take: string | null; take_secs: number | null; cut: [number, number] | null; mix: Mix };
 export type ExportProblem = { block: string; state: BlockState | "missing" | "modified" | "duration" };
