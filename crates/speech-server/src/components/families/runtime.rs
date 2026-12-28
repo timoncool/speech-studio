@@ -2,6 +2,8 @@ use super::*;
 use crate::engines::models::SEP_WEIGHTS;
 
 mod release_ort;
+#[cfg(test)]
+mod release_cuda13;
 
 #[cfg(test)]
 mod tests;
