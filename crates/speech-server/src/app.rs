@@ -12,6 +12,7 @@ mod endpoints;
 mod events;
 mod google_speech;
 mod guard;
+pub(crate) use guard::local_origin;
 mod hub;
 mod journal;
 mod listening;

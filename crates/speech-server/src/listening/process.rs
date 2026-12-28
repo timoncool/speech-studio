@@ -1,10 +1,10 @@
-use super::{storage, ListenPaths};
+use super::{jobs::region, storage, ListenPaths};
 use crate::app::{joined, refuse, PROJECT_CHANGED};
 use crate::audio::media;
 use crate::{jobs, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path as AxPath, State};
-use axum::http::{header, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
@@ -109,10 +109,135 @@ impl Request {
     }
 }
 
-pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<String>, body: Bytes) -> Response {
+pub(super) fn author_window(headers: &HeaderMap) -> bool {
+    if crate::app::agent::by_agent(headers) {
+        return false;
+    }
+    let single = |key: &str| {
+        let mut values = headers.get_all(key).into_iter();
+        let value = values.next()?.to_str().ok()?;
+        values.next().is_none().then_some(value)
+    };
+    let Some(window) = single("x-speech-window") else { return false };
+    let Some((scheme, host)) = single("origin").and_then(|value| value.split_once("://")) else { return false };
+    matches!(scheme, "http" | "https" | "tauri")
+        && host.parse::<axum::http::uri::Authority>().is_ok_and(|authority| {
+            !host.contains('@') && (host == authority.host() || authority.port_u16().is_some())
+                && (scheme != "tauri" || authority.host() == "localhost")
+        })
+        && crate::app::local_origin(headers)
+        && crate::speech::book_operations::full_uuid(window).is_some_and(|id| !id.is_nil())
+        && crate::app::current_actor() == format!("window:{window}")
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+enum RegionRequest {
+    RegionPreview { rev: u64, start: f64, end: f64, regions: Vec<region::Region> },
+    RegionKeep { rev: u64, preview_id: String },
+}
+
+fn region_lease(root: &Path, pid: &str, id: &str, rev: u64, operation: &str) -> Result<preview::PreviewLease, String> {
+    let lease = preview::resolve(root, pid, id, rev)?;
+    if lease.info.operation != operation || lease.tracks.len() != 1 {
+        return Err("wrong preview or owner".into());
+    }
+    Ok(lease)
+}
+
+impl RegionRequest {
+    fn prepare(self, paths: ListenPaths, pid: String, actor: String) -> Result<jobs::JobFn, String> {
+        // The lease retains this private tag, not a client-supplied owner or a second preview registry.
+        let operation = format!("region_preview:{actor}");
+        match self {
+            Self::RegionPreview { rev, start, end, mut regions } => {
+                region::validate(rev, start, end, &mut regions)?;
+                let source = preview::Source::capture(&paths.workspace, &pid, rev, end)?;
+                let (project, current) = storage::snapshot(&paths.workspace, &pid)?;
+                if current != rev {
+                    return Err(PROJECT_CHANGED.into());
+                }
+                region::check_boundaries(&project, &regions)?;
+                Ok(Box::new(move |progress| {
+                    jobs::check_cancelled()?;
+                    let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let input = source.copy_into(work.path())?;
+                    let output = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let mut info = preview::PreviewInfo {
+                        operation, project_id: pid, rev, start, end, rate: 0, frames: 0, expires_at_ms: 0,
+                    };
+                    let warnings = region::render(&input, &output.path().join("0.wav"), &project, &mut info, &mut regions,
+                        |samples, rate| region::denoise(&paths.models_root, samples, rate, &progress))?;
+                    let mut result = preview::publish(source, info, output, 1)?;
+                    result["regions"] = json!(regions);
+                    result["warnings"] = json!(warnings);
+                    Ok(result)
+                }))
+            }
+            Self::RegionKeep { rev, preview_id } => {
+                if rev > MAX_REV || !preview::valid_id(&preview_id) {
+                    return Err("invalid revision or preview id".into());
+                }
+                let root = paths.workspace;
+                let lease = region_lease(&root, &pid, &preview_id, rev, &operation)?;
+                Ok(Box::new(move |_| {
+                    jobs::check_cancelled()?;
+                    let source = preview::Source::capture(&root, &pid, rev, lease.info.end)?;
+                    let work = tempfile::tempdir().map_err(|e| e.to_string())?;
+                    let input = source.copy_into(work.path())?;
+                    let track = preview::audio(&root, &pid, &preview_id, 0)?;
+                    let (project, current) = storage::snapshot(&root, &pid)?;
+                    if current != rev {
+                        return Err(PROJECT_CHANGED.into());
+                    }
+                    region::keep(&root, project, &input, &track, &lease.info, || {
+                        if preview::Source::capture(&root, &pid, rev, lease.info.end)? != source {
+                            return Err(PROJECT_CHANGED.into());
+                        }
+                        region_lease(&root, &pid, &preview_id, rev, &operation)?;
+                        Ok(())
+                    })
+                }))
+            }
+        }
+    }
+}
+
+pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<String>, headers: HeaderMap, body: Bytes) -> Response {
     let bad = |e: String| refuse(StatusCode::BAD_REQUEST, "bad_request", e);
     if !body.trim_ascii_start().starts_with(b"{") {
         return bad("expected a preview object".into());
+    }
+    #[derive(serde::Deserialize)]
+    struct Action { operation: String }
+    let action: Action = match serde_json::from_slice(&body) {
+        Ok(action) => action,
+        Err(e) => return bad(e.to_string()),
+    };
+    if matches!(action.operation.as_str(), "region_preview" | "region_keep") {
+        if action.operation == "region_keep" && !author_window(&headers) {
+            return refuse(StatusCode::FORBIDDEN, "window_only", "window");
+        }
+        let request: RegionRequest = match serde_json::from_slice(&body) {
+            Ok(request) => request,
+            Err(e) => return bad(e.to_string()),
+        };
+        let paths = super::api::paths(&state);
+        let actor = if crate::app::agent::by_agent(&headers) { "agent".into() } else { crate::app::current_actor() };
+        let owner = pid.clone();
+        let job = match joined(tokio::task::spawn_blocking(move || request.prepare(paths, owner, actor)).await) {
+            Ok(Ok(job)) => job,
+            Ok(Err(e)) if e == PROJECT_CHANGED => return refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
+            Ok(Err(e)) if e == preview::EXPIRED => return refuse(StatusCode::GONE, preview::EXPIRED, e),
+            Ok(Err(e)) if e == "wrong preview or owner" => return refuse(StatusCode::FORBIDDEN, "window_only", e),
+            Ok(Err(e)) => return bad(e),
+            Err(response) => return response,
+        };
+        let meta = jobs::JobMeta::new(jobs::JobKind::Separate, Some(&pid));
+        return match state.jobs.enqueue(meta, job).await {
+            Ok(job_id) => Json(json!({"job_id":job_id})).into_response(),
+            Err(error) => crate::app::enqueue_error(error),
+        };
     }
     let request: Request = match serde_json::from_slice(&body) {
         Ok(request) => request,

@@ -17,6 +17,7 @@ use crate::app::Localize;
 
 pub(super) mod cue_boundaries;
 pub(super) mod range_asr;
+pub(super) mod region;
 
 #[derive(Clone)]
 pub struct ListenPaths {
