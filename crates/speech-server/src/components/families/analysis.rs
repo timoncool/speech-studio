@@ -1,6 +1,8 @@
 use super::*;
 
 #[cfg(test)]
+mod release_llama;
+#[cfg(test)]
 mod tests;
 
 pub(super) const LANGID: &str = "models/langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf";
