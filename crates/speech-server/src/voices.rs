@@ -4,6 +4,7 @@ pub(crate) mod checked_zip;
 pub(crate) mod fx;
 mod jobs;
 mod library;
+mod namespace;
 mod profiles;
 #[path = "voices/record.rs"]
 mod recorder;

@@ -240,6 +240,7 @@ fn shares_parent_slot(dir: &Path, name: &str) -> bool {
 }
 
 fn source_revision(dir: &Path, name: &str) -> Result<String, String> {
+    super::namespace::access(dir, name)?;
     reference_words(dir, name)?;
     let revision = lib::voice_revision(dir, name)?;
     lib::read_card(dir, name)?;
@@ -537,8 +538,8 @@ fn stage_clip(
 }
 
 fn check_empty_slot(dir: &Path, name: &str) -> Result<(), String> {
-    let (occupied, _) = lib::occupied_names(dir)?;
-    if lib::available_name(name, &occupied) != name || shares_parent_slot(dir, name) {
+    super::namespace::vacant(dir, name)?;
+    if shares_parent_slot(dir, name) {
         return Err(lib::CHANGED.into());
     }
     Ok(())
@@ -584,6 +585,8 @@ pub(super) fn publish_staged(
     check: impl Fn() -> Result<(), String>,
 ) -> Result<Value, String> {
     use std::fs;
+    let _writers = super::namespace::writers(dir, [name])?;
+    super::namespace::ownership(dir, name)?;
     let live = lib::Snapshot::capture(dir, name, Some(expected))?;
     let mut previous = bundle_names(&live.audio)?;
     let extensions: &[&str] = match change {
@@ -652,6 +655,7 @@ fn save_candidate(
     render: impl FnOnce(&Path) -> Result<(Vec<Word>, f64, bool), String>,
 ) -> Result<Value, String> {
     let target = choice.keep_as.unwrap_or(name);
+    super::namespace::access(dir, target)?;
     if lib::check_name(target)? != target || (choice.keep_as.is_some()
         && (name.to_lowercase() == target.to_lowercase() || lib::audio_path(dir, target).is_some()))
     {
@@ -663,6 +667,7 @@ fn save_candidate(
 
     // A sibling recording can claim a sidecar without changing either digest.
     // Revalidate ownership and revisions under the same locks as publication.
+    let _writers = choice.keep_as.map(|target| super::namespace::writers(dir, [name, target])).transpose()?;
     let _namespace = choice.keep_as.map(|_| lib::namespace_access(dir)).transpose()?;
     let _moves = reference_edit_access(dir)?;
     let _source = lib::lock(dir, name)?;
@@ -682,6 +687,7 @@ fn save_candidate(
         card.source = "file".into();
         card.source_revision = None;
         lib::check_variant(dir, target, &card)?;
+        super::namespace::ownership(dir, name)?;
         check_empty_slot(dir, target)?;
     }
     stage_clip(stage, target, &mut card, candidate, &words, duration)?;

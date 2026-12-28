@@ -31,6 +31,11 @@ fn missing(name: &str) -> Response {
     refuse(StatusCode::NOT_FOUND, "voice_missing", t!("voice-missing", name = name.to_string()))
 }
 
+fn require_audio(dir: &Path, name: &str) -> Result<(), Response> {
+    lib::published(dir, name).map_err(bad)?;
+    lib::audio_path(dir, name).map(|_| ()).ok_or_else(|| missing(name))
+}
+
 fn joined<T>(r: Result<T, tokio::task::JoinError>) -> Result<T, Response> {
     r.map_err(|e| refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))
 }
@@ -67,10 +72,7 @@ fn list_payload(dir: &Path, brief: bool) -> Value {
                 "card": { "kind": voice.card.kind, "lang": voice.card.lang, "gender": voice.card.gender },
             }));
         } else {
-            let snapshot = lib::read_lock(dir, &voice.name).and_then(|_guard| {
-                let _visible = lib::published(dir, &voice.name)?;
-                lib::versioned(dir, &voice.name)
-            });
+            let snapshot = lib::listed_version(dir, &voice.name);
             match snapshot {
                 Ok(value) => items.push(value),
                 Err(error) => broken.push((voice.name, error)),
@@ -161,6 +163,7 @@ fn reject_link(path: &Path) -> Result<(), Response> {
 }
 
 fn sample_source(dir: &Path, name: &str, original: bool) -> Result<(std::fs::File, PathBuf), Response> {
+    lib::published(dir, name).map_err(bad)?;
     let locate = || -> Result<Option<PathBuf>, Response> {
         if original {
             reject_link(&dir.join(".originals"))?;
@@ -340,8 +343,8 @@ pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Re
     if let Err(e) = voice_transfer::validate_text(&lang, &text) {
         return bad(e);
     }
-    if lib::audio_path(&st.voices_dir, &source).is_none() {
-        return missing(&source);
+    if let Err(response) = require_audio(&st.voices_dir, &source) {
+        return response;
     }
     if let Err(e) = crate::engines::qwen_tts::build(&st.models_root) {
         return bad(e);
@@ -406,6 +409,11 @@ pub async fn photo(
 }
 
 async fn photo_response(dir: &Path, name: &str, req: axum::http::Request<axum::body::Body>) -> Response {
+    if !name.is_empty() {
+        if let Err(error) = lib::published(dir, name) {
+            return bad(error);
+        }
+    }
     if name.is_empty() || lib::photo_path(dir, name).is_none() {
         return refuse(StatusCode::NOT_FOUND, "no_photo", name);
     }
@@ -473,6 +481,9 @@ fn edit_voice(dir: &Path, body: &Value, edit: Edit, publish: impl FnOnce(Value) 
         Some(Value::String(s)) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
         _ => return bad("expected_revision must be a 64-digit hexadecimal string"),
     };
+    if let Err(error) = lib::published(dir, &name) {
+        return bad(error);
+    }
     if expected.is_none() && lib::audio_path(dir, &name).is_none() {
         return bad(t!("voice-missing", name = name));
     }
@@ -528,8 +539,8 @@ struct CardRequest {
 async fn enqueue_voice(
     p: VoicePaths, queue: &jobs::JobQueue, kind: jobs::JobKind, name: String, then_transcribe: bool, card: Option<CardRequest>,
 ) -> Response {
-    if lib::audio_path(&p.voices_dir, &name).is_none() {
-        return missing(&name);
+    if let Err(response) = require_audio(&p.voices_dir, &name) {
+        return response;
     }
     let dir = p.voices_dir.clone();
     let n = name.clone();
@@ -642,8 +653,8 @@ async fn card_options(
         Ok(n) => n,
         Err(e) => return bad(e),
     };
-    if lib::audio_path(&p.voices_dir, &name).is_none() {
-        return missing(&name);
+    if let Err(response) = require_audio(&p.voices_dir, &name) {
+        return response;
     }
     let result = tokio::task::spawn_blocking(move || {
         let (audio, card) = options_snapshot(&p.voices_dir, &name)?;
@@ -689,8 +700,8 @@ pub async fn clean(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
 pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
     let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
-    if lib::audio_path(&p.voices_dir, &name).is_none() {
-        return missing(&name);
+    if let Err(response) = require_audio(&p.voices_dir, &name) {
+        return response;
     }
     let limit = body.get("db").and_then(Value::as_f64).filter(|d| *d > 0.0).map(|d| d.min(100.0) as f32);
     let expected = match lib::voice_revision(&p.voices_dir, &name) { Ok(v) => v, Err(e) => return bad(e) };
@@ -713,8 +724,8 @@ pub async fn denoise(State(st): State<AppState>, Json(body): Json<Value>) -> Res
 pub async fn level(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let dir = st.voices_dir.clone();
     let name = match exact_name(&body, "name") { Ok(n) => n, Err(e) => return bad(e) };
-    if lib::audio_path(&dir, &name).is_none() {
-        return missing(&name);
+    if let Err(response) = require_audio(&dir, &name) {
+        return response;
     }
     let measure = body.get("measure").and_then(Value::as_bool).unwrap_or(false);
     let n = name.clone();
@@ -750,6 +761,8 @@ pub async fn rename(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     let app = st.clone();
     match joined(tokio::task::spawn_blocking(move || {
         let _namespace = lib::namespace_access(&dir)?;
+        lib::published(&dir, &from)?;
+        lib::published(&dir, &to)?;
         crate::app::rename_voice(&app, &from, &to).map(|_| listing(&dir))
     }).await) {
         Ok(Ok(v)) => {
@@ -795,6 +808,7 @@ pub async fn delete(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
     match joined(tokio::task::spawn_blocking(move || -> Result<Value, String> {
         let _namespace = lib::namespace_access(&dir)?;
         for name in &names {
+            lib::published(&dir, name)?;
             lib::audio_path(&dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
         }
         lib::delete_many(&dir, names.iter().map(String::as_str))?;
@@ -937,8 +951,9 @@ pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
         let mut zip = zip::ZipWriter::new(&mut buf);
         let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut write_bundle = |name: &String| -> Result<(), String> {
-            let audio = lib::audio_path(dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
             let _visible = lib::published(dir, name)?;
+            super::namespace::ownership(dir, name)?;
+            let audio = lib::audio_path(dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
             if !audio.is_file() {
                 return Err(lib::CHANGED.into());
             }
@@ -1127,7 +1142,7 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
                 }
             }
         }
-        let existing = audio_stems.contains(&name);
+        let existing = audio_stems.contains(&name) && !super::namespace::pending(dir, &name)?;
         let same_revision = if existing {
             let before = lib::voice_revision_readonly(dir, &name)?;
             if lib::matches_reference(dir, &name, audio, size, bundle.transcript, &card)? {
@@ -1147,14 +1162,15 @@ pub(crate) fn prepare_voice_archive<R: Read + Seek>(
             reused.insert(name.clone(), revision);
             same.push(stem.clone());
             name
-        } else if portable_keys(&name).iter().any(|key| occupied.contains(key)) || lib::audio_path(dir, &name).is_some() {
-            reserved.extend(portable_keys(&name));
-            lib::available_name(&name, &reserved)
+        } else if super::namespace::keys(&name).any(|key| occupied.contains(&key))
+            || super::namespace::pending(dir, &name)? || lib::audio_path(dir, &name).is_some() {
+            reserved.extend(super::namespace::keys(&name));
+            super::namespace::allocate(dir, &name, &reserved)?
         } else {
             name
         };
         lib::check_reuse(dir, &target, &ambiguous)?;
-        reserved.extend(portable_keys(&target));
+        reserved.extend(super::namespace::keys(&target));
         targets.insert(stem, target);
     }
     same.sort();
@@ -1218,15 +1234,14 @@ pub(crate) fn commit_voice_archive<T>(
     dir: &Path, prepared: PreparedVoiceArchive,
     finish: impl FnOnce(Vec<(String, String)>, Vec<String>) -> Result<T, String>,
 ) -> Result<T, String> {
-    use super::checked_zip::portable_keys;
-
+    let _reused = super::namespace::writers(dir, prepared.reused.keys().map(String::as_str))?;
     let _batch = lib::lock(dir, lib::ARCHIVE_LOCK)?;
     lib::recover_publication(dir)?;
     let (occupied, audio_stems) = lib::occupied_names(dir)?;
     let ambiguous = super::checked_zip::ambiguous_slots(audio_stems.iter().map(String::as_str));
     let mut reserved = std::collections::BTreeSet::new();
     for (_, target) in &prepared.added {
-        let keys = portable_keys(target);
+        let keys: Vec<_> = super::namespace::keys(target).collect();
         if keys.iter().any(|key| occupied.contains(key) || reserved.contains(key))
             || lib::audio_path(dir, target).is_some() {
             return Err(lib::CHANGED.into());
@@ -1334,6 +1349,36 @@ mod tests {
     use axum::http::Request;
     use crate::audio::wavio;
     use ref_selection::tests::{convert_wav, cut_wav, fixture, selected};
+
+    #[test]
+    fn pending_parent_blocks_sample_export_and_selection_until_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().canonicalize().unwrap();
+        std::fs::create_dir(dir.join(".work")).unwrap();
+        std::fs::write(dir.join("Shared.wav"), b"shared").unwrap();
+        std::fs::write(dir.join("Soft.wav"), b"variant").unwrap();
+        std::fs::write(dir.join("Soft.json"), br#"{"variant_of":"Anna","variant":"soft"}"#).unwrap();
+        let marker = dir.join(".work/Anna.pending");
+        std::fs::write(&marker, [1]).unwrap();
+        for copied in [false, true] {
+            if copied {
+                std::fs::write(dir.join("Anna.wav"), b"recording").unwrap();
+            }
+            for name in ["Anna", "Soft"] {
+                assert_eq!(sample_source(&dir, name, false).unwrap_err().status(), StatusCode::CONFLICT);
+                assert_eq!(export_zip(&dir, &[name.into()]).unwrap_err(), lib::CHANGED);
+                assert_eq!(lib::delete(&dir, name).unwrap_err(), lib::CHANGED);
+            }
+            assert_eq!(lib::free_name(&dir, "Anna"), "Anna 2");
+            assert_eq!(lib::default_voice(&dir, "auto", false).as_deref(), Some("Shared"));
+            assert!(sample_source(&dir, "Shared", false).is_ok());
+            assert_eq!(listing(&dir)["voices"].as_array().unwrap().len(), 1);
+        }
+        std::fs::write(marker, []).unwrap();
+        assert_eq!(lib::list(&dir).0.len(), 3);
+        assert!(sample_source(&dir, "Anna", false).is_ok());
+        export_zip(&dir, &["Soft".into()]).unwrap();
+    }
 
     async fn response_json(response: Response) -> Value {
         assert_eq!(response.status(), StatusCode::OK);
@@ -3707,8 +3752,8 @@ async fn submit_selection(
         Err(e) => return bad(e),
     };
     let p = st.paths.clone();
-    if lib::audio_path(&p.voices_dir, &name).is_none() {
-        return missing(&name);
+    if let Err(response) = require_audio(&p.voices_dir, &name) {
+        return response;
     }
     let prepared = tokio::task::spawn_blocking(move || {
         let versions = ref_selection::Versions::capture(&p.voices_dir, &name, &source)?;

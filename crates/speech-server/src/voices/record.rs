@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use super::library;
+use super::{library, namespace};
 
 struct RecState {
     stop_tx: Sender<()>,
@@ -185,6 +185,20 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
     }
     let path_buf = path.to_path_buf();
     let thread_path = path_buf.clone();
+    let reservation = if !test && private.is_none() {
+        let dir = path.parent().ok_or(library::CHANGED)?;
+        let name = path.file_stem().and_then(|s| s.to_str()).ok_or(library::CHANGED)?;
+        let writers = namespace::writers(dir, [name])?;
+        let bundle = library::lock(dir, name)?;
+        namespace::vacant(dir, name)?;
+        Some((writers, bundle))
+    } else {
+        None
+    };
+    let open_wav = move |path: &Path, spec| {
+        let file = if test { std::fs::File::create(path) } else { std::fs::File::create_new(path) }?;
+        hound::WavWriter::new(std::io::BufWriter::new(file), spec)
+    };
     let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
     let (done, finalized) = std::sync::mpsc::channel();
     let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<(), String>>();
@@ -195,7 +209,7 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
         let (samples, sr) = crate::audio::wavio::read_mono_f32(std::path::Path::new(&file))?;
         tracing::warn!("the microphone is the file {file} (SPEECH_STUDIO_MIC_FILE)");
         let spec = hound::WavSpec { channels: 1, sample_rate: sr, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let mut writer = hound::WavWriter::create(&thread_path, spec).map_err(|e| t!("record-create-wav", error = e.to_string()))?;
+        let mut writer = open_wav(&thread_path, spec).map_err(|e| t!("record-create-wav", error = e.to_string()))?;
         rate_cell().store(sr, Ordering::Relaxed);
         std::thread::spawn(move || {
             let step = (sr / 10).max(1) as usize;
@@ -213,7 +227,9 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
                 }
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
-            let _ = done.send(writer.finalize().map_err(|e| e.to_string()));
+            let result = writer.finalize().map_err(|e| e.to_string());
+            drop(reservation);
+            let _ = done.send(result);
         });
         *guard = Some(RecState { stop_tx, finalized, private, path: path_buf, test, since: std::time::Instant::now() });
         return Ok(());
@@ -245,7 +261,7 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
         let sr = supported.sample_rate();
         let config: cpal::StreamConfig = supported.into();
         let spec = hound::WavSpec { channels: 1, sample_rate: sr, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
-        let writer = match hound::WavWriter::create(&thread_path, spec) {
+        let writer = match open_wav(&thread_path, spec) {
             Ok(w) => Arc::new(Mutex::new(Some(w))),
             Err(e) => { let _ = ready_tx.send(Err(t!("record-create-wav", error = e.to_string()))); return; }
         };
@@ -317,6 +333,7 @@ fn begin(path: &Path, device: Option<String>, test: bool, private: Option<Arc<Mu
         let result = writer.lock().ok().and_then(|mut g| g.take())
             .ok_or_else(|| "writer unavailable".to_owned())
             .and_then(|w| w.finalize().map_err(|e| e.to_string()));
+        drop(reservation);
         let _ = done.send(result);
     });
 
@@ -863,6 +880,9 @@ fn fetch_voice_at(
     if library::check_name(name)? != name || name.contains("..") {
         return Err(t!("voices-bad-name"));
     }
+    library::published(dir, name)?;
+    let current = || library::audio_path(dir, name).map(|_| library::voice_revision(dir, name)).transpose();
+    let expected = current()?;
     let (catalog, revision) = fetch_catalog(client, api, required)?;
     let entry = catalog["voices"]
         .as_array()
@@ -881,8 +901,10 @@ fn fetch_voice_at(
 
     let work = dir.join(library::WORK);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    // Use the volume's own case rules. Removing the lock file could let another writer lock a different inode.
-    let lock_path = work.join(format!("{name}.lock"));
+    // Only the resumable parts need exclusion during network I/O.
+    let parts = work.join("downloads");
+    std::fs::create_dir_all(&parts).map_err(|e| format!("{}: {e}", parts.display()))?;
+    let lock_path = parts.join(format!("{name}.lock"));
     let lock = std::fs::File::options().create(true).truncate(false).read(true).write(true).open(&lock_path)
         .map_err(|e| format!("{}: {e}", lock_path.display()))?;
     lock.try_lock().map_err(|e| format!("{}: {e}", lock_path.display()))?;
@@ -918,6 +940,10 @@ fn fetch_voice_at(
         files.push(json);
     }
     files.push(audio);
+    let _bundle = library::lock(dir, name)?;
+    if current()? != expected {
+        return Err(library::CHANGED.into());
+    }
     library::publish_download(dir, name, stage, &files, |from, to| std::fs::rename(from, to))
 }
 
@@ -925,7 +951,20 @@ fn fetch_voice_at(
 /// пары). Прогресс -> cb. Пак, который уже лежит у другой программы timoncool (Dub Studio), берётся у неё без закачки.
 pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
-    if let Some(app) = take_pack_from_neighbor(dir) {
+    let stage = tempfile::tempdir_in(dir.join(library::WORK)).map_err(|e| e.to_string())?;
+    let mut missing = Vec::new();
+    for (name, size, digest) in pack_files() {
+        let path = dir.join(name);
+        match path.symlink_metadata() {
+            Ok(meta) if meta.is_file() && meta.len() == size
+                && crate::setup::sha256_file(&path, &|| false).map_err(|e| e.to_string())?.as_deref() == Some(digest) => {}
+            Ok(_) => return Err(library::CHANGED.into()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(name),
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    if let Some(app) = take_pack_from_neighbor(stage.path(), &missing)? {
+        library::publish_pack(dir, stage, &missing)?;
         let count = pack_files().count();
         let msg = if app.is_empty() { t!("voices-pack-done", count = count) } else { t!("voices-pack-taken", count = count, app = crate::setup::program_name(&app).to_string()) };
         cb(serde_json::json!({ "stage": "voicepack", "msg": msg, "pct": 100 }));
@@ -957,12 +996,17 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
             .and_then(|s| s.to_str())
             .map(|s| s.to_string());
         let Some(name) = name else { continue };
-        let out = dir.join(&name);
-        let mut o = std::fs::File::create(&out).map_err(|e| t!("voices-create-file", name = name.clone(), error = e.to_string()))?;
+        if !missing.contains(&name.as_str()) { continue; }
+        let out = stage.path().join(&name);
+        let mut o = std::fs::File::create_new(&out).map_err(|e| t!("voices-create-file", name = name.clone(), error = e.to_string()))?;
         std::io::copy(&mut file, &mut o).map_err(|e| t!("voices-unpack-file", name = name.clone(), error = e.to_string()))?;
         count += 1;
     }
     drop(zip);
+    if count != missing.len() {
+        return Err("incomplete voice pack".into());
+    }
+    library::publish_pack(dir, stage, &missing)?;
     if let Err(e) = std::fs::remove_file(&zip_path) {
         tracing::warn!("{}: the pack archive was not removed after unpacking: {e}", zip_path.display());
     }
@@ -982,30 +1026,24 @@ fn pack_files() -> impl Iterator<Item = (&'static str, u64, &'static str)> {
 /// The whole pack linked from the `voices` folder of another program that has every file of it (only the pack's own
 /// files, each by its SHA-256: the rest of that folder is the person's voices and is not touched); the program's id,
 /// empty when the pack is here already, or None when no program has all of it (a file already here and whole is kept).
-fn take_pack_from_neighbor(dir: &std::path::Path) -> Option<String> {
-    let whole = |p: &std::path::Path, size: u64, sha256: &str| p.metadata().is_ok_and(|m| m.len() == size) && matches!(crate::setup::sha256_file(p, &|| false), Ok(Some(h)) if h == sha256);
-    let missing: Vec<_> = pack_files().filter(|(name, size, sha256)| !whole(&dir.join(name), *size, sha256)).collect();
+fn take_pack_from_neighbor(stage: &Path, missing: &[&str]) -> Result<Option<String>, String> {
     if missing.is_empty() {
-        return Some(String::new());
+        return Ok(Some(String::new()));
     }
+    let files: Vec<_> = pack_files().filter(|(name, _, _)| missing.contains(name)).collect();
     for neighbor in studio_hub_client::neighbors::current() {
         let theirs = neighbor.data_dir.join("voices");
-        if !missing.iter().all(|(name, size, _)| theirs.join(name).metadata().is_ok_and(|m| m.len() == *size)) {
+        if !files.iter().all(|(name, size, _)| theirs.join(name).metadata().is_ok_and(|m| m.len() == *size)) {
             continue;
         }
-        let taken = missing.iter().all(|(name, _, sha256)| {
-            let placed = studio_hub_client::neighbors::take_file(&theirs.join(name), &dir.join(name), true, |p| whole(p, p.metadata().map_or(0, |m| m.len()), sha256));
-            if let Err(e) = &placed {
-                tracing::warn!("{name} from {} ({}): {e}", neighbor.app, theirs.display());
-            }
-            placed.is_ok()
-        });
-        if taken {
-            tracing::info!("[OK] the voice pack taken from {} instead of downloading", neighbor.app);
-            return Some(neighbor.app);
+        for (name, _, sha256) in &files {
+            studio_hub_client::neighbors::take_file(&theirs.join(name), &stage.join(name), true, |p| {
+                matches!(crate::setup::sha256_file(p, &|| false), Ok(Some(h)) if h == *sha256)
+            }).map_err(|e| format!("{name} from {}: {e}", neighbor.app))?;
         }
+        return Ok(Some(neighbor.app));
     }
-    None
+    Ok(None)
 }
 
 #[cfg(test)]

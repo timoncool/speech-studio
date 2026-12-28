@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::platform::fs::write_atomic;
 use crate::voices::ref_pick::Word;
+use super::namespace;
 
 mod transaction;
 use transaction::{Change, Transaction, regular};
@@ -45,8 +46,25 @@ fn try_shared(guard: std::fs::File, work: &Path) -> Result<std::fs::File, String
 }
 
 pub(super) fn read_lock(dir: &Path, name: &str) -> Result<std::fs::File, String> {
+    if name != BUNDLE_MOVES {
+        namespace::access(dir, name)?;
+    }
     let path = dir.join(WORK).join(format!("{name}.lock"));
     try_shared(lock_file(dir, name)?, &path)
+}
+
+pub(super) fn listed_version(dir: &Path, name: &str) -> Result<Value, String> {
+    let path = dir.join(WORK).join(format!("{name}.lock"));
+    let guard = match std::fs::File::open(&path) {
+        Ok(file) => Some(try_shared(file, &path)?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let snapshot = read_published(dir, name, || versioned(dir, name))?;
+    if guard.is_none() && path.try_exists().map_err(|e| e.to_string())? {
+        return Err(CHANGED.into());
+    }
+    Ok(snapshot)
 }
 
 fn lock_file(dir: &Path, name: &str) -> Result<std::fs::File, String> {
@@ -92,11 +110,20 @@ impl Transaction {
     fn commit_edit(self, name: &str, change: Change) -> Result<Value, String> {
         let work = self.next.ancestors().nth(2).filter(|p| p.ends_with(WORK)).ok_or(CHANGED)?;
         let dir = work.parent().ok_or(CHANGED)?.to_owned();
-        let _namespace = (change == Change::Import).then(|| shared_namespace(work)).transpose()?;
+        let creating = change == Change::Import;
+        let card = creating.then(|| stored_card(&self.next, name)).transpose()?;
+        let parent = card.as_ref().map(|c| c.variant_of.as_str()).filter(|parent| !parent.is_empty());
+        let _writers = namespace::writers(&dir, std::iter::once(name).chain(parent))?;
+        let _namespace = creating.then(|| shared_namespace(work)).transpose()?;
         let _moves = edit_access(&dir)?;
         self.commit_checked(change, |from, to| std::fs::rename(from, to), || {
             check_pending(&dir, name)?;
-            Ok(())
+            if let Some(card) = &card {
+                check_variant(&dir, name, card)?;
+                namespace::vacant(&dir, name)
+            } else {
+                namespace::ownership(&dir, name)
+            }
         })
     }
 }
@@ -267,6 +294,18 @@ pub(super) fn recover_publication(dir: &Path) -> Result<(), String> {
 }
 
 fn check_pending(dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
+    namespace::access(dir, name)?;
+    let visible = marker(dir, name)?;
+    if dir.join(WORK).try_exists().map_err(|e| e.to_string())? {
+        if let Some(parent) = variant_parent(dir, name)? {
+            namespace::access(dir, &parent)?;
+            marker(dir, &parent)?;
+        }
+    }
+    Ok(visible)
+}
+
+fn marker(dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
     let path = dir.join(WORK).join(format!("{name}.pending"));
     let marker = match std::fs::File::open(&path) {
         Ok(file) => {
@@ -401,14 +440,17 @@ fn with_ext(dir: &Path, name: &str, exts: &[&str]) -> Option<(PathBuf, String)> 
 }
 
 pub fn audio_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    namespace::access(dir, name).ok()?;
     with_ext(dir, name, &AUDIO_EXTS).map(|(p, _)| p)
 }
 
 pub fn photo_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    namespace::access(dir, name).ok()?;
     with_ext(dir, name, &PHOTO_EXTS).map(|(p, _)| p)
 }
 
 pub fn original_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    namespace::access(dir, name).ok()?;
     with_ext(&dir.join(ORIGINALS), name, &AUDIO_EXTS).map(|(p, _)| p)
 }
 
@@ -447,16 +489,38 @@ pub fn guess_card(name: &str) -> VoiceCard {
 }
 
 pub fn read_card(dir: &Path, name: &str) -> Result<VoiceCard, String> {
+    namespace::access(dir, name)?;
+    stored_card(dir, name)
+}
+
+pub(super) fn variant_parent(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    Ok(card_or_timings(dir, name)?.map(|card| card.variant_of).filter(|parent| !parent.is_empty()))
+}
+
+fn stored_card(dir: &Path, name: &str) -> Result<VoiceCard, String> {
+    card_or_timings(dir, name)?.ok_or_else(|| format!("{name}: ambiguous voice sidecar"))
+}
+
+fn card_or_timings(dir: &Path, name: &str) -> Result<Option<VoiceCard>, String> {
     let p = dir.join(format!("{name}.json"));
     match std::fs::read_to_string(&p) {
-        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(guess_card(name)),
+        // A.words.json can be A's timing array or the card of a voice named A.words.
+        // Keep both stems visible to slot checks even when they share this path.
+        Ok(text) if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("words"))
+            && text.trim_start().starts_with('[') => {
+            serde_json::from_str::<Vec<Word>>(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+            Ok(None)
+        }
+        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: {e}", p.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(guess_card(name))),
         Err(e) => Err(format!("{}: {e}", p.display())),
     }
 }
 
 pub fn write_card(dir: &Path, name: &str, card: &VoiceCard) -> Result<(), String> {
+    let _writers = namespace::direct(dir, [name, &card.variant_of].into_iter().filter(|n| !n.is_empty()))?;
     let _namespace = mutation_guards(dir, &[])?;
+    namespace::ownership(dir, name)?;
     let _visible = check_pending(dir, name)?;
     let _parent = (!card.variant_of.is_empty()).then(|| check_pending(dir, &card.variant_of)).transpose()?;
     let _moves = (!_namespace.is_empty()).then(|| read_lock(dir, BUNDLE_MOVES)).transpose()?;
@@ -579,6 +643,7 @@ fn transcript_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
 }
 
 pub fn read_transcript(dir: &Path, name: &str) -> Option<String> {
+    namespace::access(dir, name).ok()?;
     transcript_paths(dir, name).find_map(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
 }
 
@@ -595,6 +660,7 @@ pub(super) fn voice_revision(dir: &Path, name: &str) -> Result<String, String> {
 }
 
 pub(super) fn voice_revision_readonly(dir: &Path, name: &str) -> Result<String, String> {
+    namespace::access(dir, name)?;
     Ok(transaction::revisions(dir, name)?.0)
 }
 
@@ -628,6 +694,35 @@ fn download_receipt(dir: &Path, name: &str, files: &[String]) -> Result<Vec<u8>,
     serde_json::to_vec(&hashes).map_err(|e| e.to_string())
 }
 
+pub(super) fn publish_pack(dir: &Path, stage: tempfile::TempDir, files: &[&str]) -> Result<(), String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut moves = Vec::new();
+    for &file in files {
+        let (stem, ext) = file.rsplit_once('.').ok_or(CHANGED)?;
+        let owner = if ext == "txt" {
+            stem.rsplit_once('.').filter(|(_, suffix)| AUDIO_EXTS.contains(&suffix.to_ascii_lowercase().as_str()))
+                .map_or(stem, |(base, _)| base)
+        } else {
+            stem
+        };
+        names.insert(owner);
+        moves.push((stage.path().join(file), dir.join(file)));
+    }
+    let _writers = namespace::writers(dir, names.iter().copied())?;
+    let _moves = read_lock(dir, BUNDLE_MOVES)?;
+    let _locks = names.iter().map(|name| lock(dir, name)).collect::<Result<Vec<_>, _>>()?;
+    let (occupied, _) = occupied_names(dir)?;
+    for name in names {
+        check_pending(dir, name)?;
+        if namespace::keys(name).any(|key| occupied.contains(&key)) {
+            return Err(CHANGED.into());
+        }
+    }
+    moves.sort_by_key(|(_, path)| path.extension().and_then(|s| s.to_str())
+        .is_some_and(|ext| AUDIO_EXTS.contains(&ext.to_ascii_lowercase().as_str())));
+    transaction::publish(stage, moves, |from, to| std::fs::rename(from, to), || Ok(()))
+}
+
 pub(super) fn publish_download(
     dir: &Path,
     name: &str,
@@ -635,11 +730,16 @@ pub(super) fn publish_download(
     incoming: &[String],
     mut move_file: impl FnMut(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), String> {
+    let _writers = namespace::writers(dir, [name])?;
     let _namespace = namespace_access(dir)?;
     let _moves = read_lock(dir, BUNDLE_MOVES)?;
     let _visible = check_pending(dir, name)?;
+    namespace::ownership(dir, name)?;
     transaction::check_slots(dir, name)?;
     let conflict = || format!("refusing to replace a local voice or its edits: {name}");
+    if audio_path(dir, name).is_none() {
+        namespace::vacant(dir, name).map_err(|e| if e == CHANGED { conflict() } else { e })?;
+    }
     // A doubled transcript could also be the direct transcript of another voice.
     for path in transcript_paths(dir, name).skip(1) {
         if regular(&path)? {
@@ -734,15 +834,19 @@ pub(super) fn patch_card(dir: &Path, name: &str, expected: &str, patch: &Value) 
     let tx = Transaction::new(dir, name, expected)?;
     let mut card = read_card(dir, name)?;
     apply_patch(&mut card, patch)?;
+    let _writers = namespace::writers(dir, [name, &card.variant_of].into_iter().filter(|n| !n.is_empty()))?;
     let _parent = (!card.variant_of.is_empty() && card.variant_of != name)
         .then(|| read_lock(dir, &card.variant_of)).transpose()?;
     write_card(&tx.next, name, &card)?;
     tx.commit_checked(Change::Card, |from, to| std::fs::rename(from, to), || {
+        namespace::ownership(dir, name)?;
         check_variant(dir, name, &card)
     })
 }
 
 pub fn write_transcript(dir: &Path, name: &str, text: &str) -> Result<(), String> {
+    let _writers = namespace::direct(dir, [name])?;
+    namespace::ownership(dir, name)?;
     let _namespace = mutation_guards(dir, &[])?;
     let _visible = check_pending(dir, name)?;
     let p = dir.join(format!("{name}.txt"));
@@ -812,12 +916,18 @@ pub fn list(dir: &Path) -> (Vec<Voice>, Vec<(String, String)>) {
 
 fn list_visible(dir: &Path) -> (Vec<Voice>, Vec<(String, String)>) {
     let mut names = std::collections::BTreeMap::new();
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return (Vec::new(), vec![(dir.display().to_string(), e.to_string())]),
+        Ok(rd) => for entry in rd {
+            let e = match entry {
+                Ok(entry) => entry,
+                Err(e) => return (Vec::new(), vec![(dir.display().to_string(), e.to_string())]),
+            };
             let p = e.path();
             let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
             if p.is_file() && AUDIO_EXTS.contains(&ext.as_str()) {
-                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()).filter(|s| !s.starts_with('.')) {
                     names.insert(stem.to_string(), p);
                 }
             }
@@ -880,6 +990,7 @@ pub fn rename(dir: &Path, from: &str, to: &str) -> Result<(), String> {
         return Err("the new name is empty".into());
     }
     if from == to {
+        published(dir, from)?;
         return Ok(());
     }
     change_names(dir, [from].into_iter().collect(), Some(to))
@@ -894,6 +1005,7 @@ pub fn check_variant(dir: &Path, name: &str, card: &VoiceCard) -> Result<(), Str
         return Err("a voice cannot be a variant of itself".into());
     }
     let _visible = published(dir, &card.variant_of)?;
+    namespace::ownership(dir, &card.variant_of)?;
     audio_path(dir, &card.variant_of).ok_or_else(|| format!("no voice named {}", card.variant_of))?;
     if !read_card(dir, &card.variant_of)?.variant_of.is_empty() {
         return Err(format!("{} is itself a variant: name the voice it belongs to", card.variant_of));
@@ -917,7 +1029,13 @@ pub(super) fn delete_many<'a>(dir: &Path, names: impl IntoIterator<Item = &'a st
 }
 
 fn change_names(dir: &Path, names: std::collections::BTreeSet<&str>, rename_to: Option<&str>) -> Result<(), String> {
-    let targets = names.iter().copied().chain(rename_to).collect::<Vec<_>>();
+    let mut targets = names.iter().copied().chain(rename_to).collect::<Vec<_>>();
+    targets.sort_unstable();
+    let _writers = if rename_to.is_some() {
+        namespace::writers(dir, targets.iter().copied())?
+    } else {
+        namespace::direct(dir, targets.iter().copied())?
+    };
     let _guards = mutation_guards(dir, &targets)?;
     let _moves = (!_guards.is_empty()).then(|| lock(dir, BUNDLE_MOVES)).transpose()?;
     if let Some(to) = rename_to {
@@ -925,11 +1043,13 @@ fn change_names(dir: &Path, names: std::collections::BTreeSet<&str>, rename_to: 
         if audio_path(dir, to).is_some() {
             return Err(format!("a voice named {to} already exists"));
         }
+        namespace::vacant(dir, to)?;
     }
     let mut files = Vec::new();
     let mut seen = std::collections::BTreeSet::new();
     for &name in &names {
         let _visible = published(dir, name)?;
+        namespace::ownership(dir, name)?;
         audio_path(dir, name).ok_or_else(|| format!("no voice named {name}"))?;
         // Preserve sidecars' audio-first order: an open WAV may deny deletion.
         files.extend(sidecars(dir, name)?.into_iter().filter(|(path, _)| seen.insert(path.clone())));
@@ -951,6 +1071,7 @@ fn change_names(dir: &Path, names: std::collections::BTreeSet<&str>, rename_to: 
         moves.push((path, target));
     }
     let mut dependent_guards = Vec::new();
+    let mut dependent_writers = Vec::new();
     let (_, survivors) = occupied_names(dir)?;
     for name in survivors.iter().filter(|n| !names.contains(n.as_str())) {
         let live = dir.join(format!("{name}.json"));
@@ -964,7 +1085,10 @@ fn change_names(dir: &Path, names: std::collections::BTreeSet<&str>, rename_to: 
         if !names.contains(card.variant_of.as_str()) {
             continue;
         }
+        dependent_writers.extend(namespace::direct(dir, [name.as_str()])?);
         dependent_guards.extend(mutation_guards(dir, &[name])?);
+        check_pending(dir, name)?;
+        namespace::ownership(dir, name)?;
         if !regular(&live)? || seen.contains(&live) || read_card(dir, name)? != card {
             return Err(CHANGED.into());
         }
@@ -985,6 +1109,8 @@ fn change_names(dir: &Path, names: std::collections::BTreeSet<&str>, rename_to: 
 }
 
 pub fn set_photo(dir: &Path, name: &str, bytes: &[u8], ext: &str) -> Result<(), String> {
+    let _writers = namespace::writers(dir, [name])?;
+    namespace::ownership(dir, name)?;
     let _moves = read_lock(dir, BUNDLE_MOVES)?;
     let _visible = published(dir, name)?;
     let ext = ext.to_ascii_lowercase();
@@ -1004,20 +1130,18 @@ pub fn set_photo(dir: &Path, name: &str, bytes: &[u8], ext: &str) -> Result<(), 
 
 /// Имя, свободное в папке: `base`, затем `base 2`, `base 3`…
 pub fn free_name(dir: &Path, base: &str) -> String {
-    let occupied = match occupied_names(dir) {
-        Ok((names, _)) => names,
+    match occupied_names(dir).and_then(|(names, _)| namespace::allocate(dir, base, &names)) {
+        Ok(name) => name,
         Err(error) => {
             eprintln!("voice library: {error}");
-            return String::new();
+            String::new()
         }
-    };
-    available_name(base, &occupied)
+    }
 }
 
 pub(super) fn available_name(base: &str, occupied: &std::collections::BTreeSet<String>) -> String {
-    let base = if base.is_empty() { "Voice" } else { base };
-    std::iter::once(base.to_string()).chain((2..).map(|i| format!("{base} {i}")))
-        .find(|n| super::checked_zip::portable_keys(n).iter().all(|key| !occupied.contains(key))).expect("an unused name")
+    namespace::candidates(base)
+        .find(|n| namespace::keys(n).all(|key| !occupied.contains(&key))).expect("an unused name")
 }
 
 fn committed_project_readonly(journal: &Path) -> Result<bool, String> {
@@ -1054,6 +1178,9 @@ fn scan_occupied_names(
             let entry = entry.map_err(|e| e.to_string())?;
             let filename = entry.file_name();
             let file = filename.to_string_lossy();
+            if file.starts_with('.') {
+                continue;
+            }
             let Some((name, ext)) = file.rsplit_once('.') else { continue };
             let ext = ext.to_ascii_lowercase();
             if folder == work {
@@ -1064,22 +1191,26 @@ fn scan_occupied_names(
                         } else {
                             committed_project_readonly(&work.join(JOURNAL))?
                         }))) {
-                    names.extend(super::checked_zip::portable_keys(name));
+                    names.extend(namespace::keys(name));
                     audio_stems.remove(name);
                 }
                 continue;
             }
-            if folder == dir && AUDIO_EXTS.contains(&ext.as_str()) && filename.to_str().is_some() {
+            if folder == dir && AUDIO_EXTS.contains(&ext.as_str()) && filename.to_str().is_some()
+                && entry.file_type().map_err(|e| e.to_string())?.is_file() {
                 audio_stems.insert(name.to_owned());
             }
             if AUDIO_EXTS.contains(&ext.as_str()) || PHOTO_EXTS.contains(&ext.as_str()) || matches!(ext.as_str(), "txt" | "lab" | "json") {
-                names.extend(super::checked_zip::portable_keys(name));
-                if let Some((parent, suffix)) = name.rsplit_once('.') {
-                    if AUDIO_EXTS.contains(&suffix.to_ascii_lowercase().as_str()) || suffix.eq_ignore_ascii_case("words") {
-                        names.extend(super::checked_zip::portable_keys(parent));
-                    }
-                }
+                names.extend(namespace::keys(name));
             }
+        }
+    }
+    for stem in &audio_stems {
+        if namespace::pending(dir, stem)? {
+            continue;
+        }
+        if let Some(parent) = variant_parent(dir, stem)? {
+            names.extend(namespace::keys(&parent));
         }
     }
     Ok((names, audio_stems))
@@ -1097,6 +1228,7 @@ pub(super) fn check_reuse(dir: &Path, name: &str, ambiguous: &std::collections::
     if super::checked_zip::portable_keys(name).iter().any(|key| ambiguous.contains(key)) {
         return Err(format!("{name}: ambiguous voice sidecar"));
     }
+    namespace::ownership(dir, name)?;
     transaction::check_slots(dir, name)
 }
 
@@ -1145,7 +1277,7 @@ pub fn import_audio(dir: &Path, base: &str, src: &Path, card: VoiceCard) -> Resu
 }
 
 pub(super) fn import_reference(dir: &Path, base: &str, src: &Path, card: VoiceCard, text: &str) -> Result<Value, String> {
-    let name = free_name(dir, base);
+    let name = namespace::allocate(dir, base, &occupied_names(dir)?.0)?;
     let tx = Transaction::new(dir, &name, "")?;
     normalize_reference(src, &tx.next.join(format!("{name}.wav")))?;
     write_card(&tx.next, &name, &card)?;
@@ -1184,6 +1316,13 @@ pub(super) fn commit_with_markers<T>(
 ) -> Result<T, String> {
     if imports.is_empty() {
         return finish(std::collections::BTreeMap::new());
+    }
+    let _writers = namespace::writers(dir, imports.iter().map(|item| item.name.as_str()))?;
+    let (occupied, _) = occupied_names(dir)?;
+    for item in &imports {
+        if namespace::keys(&item.name).any(|key| occupied.contains(&key)) {
+            return Err(CHANGED.into());
+        }
     }
     publication_file(dir)?;
     let work = dir.join(WORK);
@@ -1444,11 +1583,14 @@ impl Snapshot {
 }
 
 pub fn read_words(dir: &Path, name: &str) -> Option<Vec<crate::voices::ref_pick::Word>> {
+    namespace::access(dir, name).ok()?;
     let file = std::fs::File::open(dir.join(format!("{name}.words.json"))).ok()?;
     serde_json::from_reader(std::io::BufReader::new(file)).ok()
 }
 
 pub fn write_words(dir: &Path, name: &str, words: &[crate::voices::ref_pick::Word]) -> Result<(), String> {
+    let _writers = namespace::direct(dir, [name])?;
+    namespace::ownership(dir, name)?;
     let _namespace = mutation_guards(dir, &[])?;
     let _visible = check_pending(dir, name)?;
     let text = serde_json::to_string(words).map_err(|e| e.to_string())?;
@@ -1541,6 +1683,7 @@ impl Reference {
         write_card(next, target, &card)?;
         write_transcript(next, target, &text)?;
         write_words(next, target, &words)?;
+        let _writers = namespace::writers(dir, [name, target])?;
         let _namespace = variant.is_some().then(|| namespace_access(dir)).transpose()?;
         let _moves = edit_access(dir)?;
         let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
@@ -1548,12 +1691,15 @@ impl Reference {
             let _source = lock(dir, name)?;
             tx.commit_checked(Change::Import, rename, || {
                 check_pending(dir, target)?;
+                namespace::vacant(dir, target)?;
+                namespace::ownership(dir, name)?;
                 self.verify(dir, name)?;
                 check_variant(dir, target, &card).map_err(|_| t!("voice-ref-invalid"))
             })
         } else {
             self.tx.commit_checked(Change::Trim, rename, || {
                 check_pending(dir, name)?;
+                namespace::ownership(dir, name)?;
                 if let Some(original) = &self.original {
                     if voice_revision(&dir.join(ORIGINALS), name)? != *original {
                         return Err(CHANGED.into());
@@ -1620,6 +1766,29 @@ pub(super) fn restore(dir: &Path, name: &str) -> Result<Value, String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn download_cannot_claim_an_alias_between_selection_and_publication() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        assert_eq!(free_name(dir, "Anna"), "Anna");
+        let download = || {
+            let stage = tempfile::tempdir_in(dir).unwrap();
+            std::fs::write(stage.path().join("Anna.wav"), b"audio").unwrap();
+            let _bundle = lock(dir, "Anna")?;
+            publish_download(dir, "Anna", stage, &["Anna.wav".into()], |a, b| std::fs::rename(a, b))
+        };
+        std::fs::write(dir.join("ANNA.lab"), b"mine").unwrap();
+        assert!(download().is_err());
+        assert_eq!(std::fs::read(dir.join("ANNA.lab")).unwrap(), b"mine");
+        assert!(!dir.join("Anna.wav").exists());
+        std::fs::remove_file(dir.join("ANNA.lab")).unwrap();
+        let moving = namespace::writers(dir, ["Anna", "Other"]).unwrap();
+        assert_eq!(download().unwrap_err(), CHANGED);
+        drop(moving);
+        download().unwrap();
+        assert_eq!(std::fs::read(dir.join("Anna.wav")).unwrap(), b"audio");
+    }
 
     fn voice(dir: &Path, name: &str, ext: &str) {
         std::fs::write(dir.join(format!("{name}.{ext}")), b"RIFF").unwrap();
