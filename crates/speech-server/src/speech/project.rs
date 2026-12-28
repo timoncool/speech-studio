@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::engines::tts_host::Params;
+use crate::performance::types;
 
 pub(crate) use crate::platform::ids::new_id;
 pub(crate) use crate::platform::time::unix_seconds as now;
@@ -25,6 +26,9 @@ const KEY_VERSION: &str = "speech-key-v2";
 mod approval_tests;
 #[cfg(test)]
 mod boundary_tests;
+mod performance_document;
+#[cfg(test)]
+mod performance_document_tests;
 /// Длиннее этого блок режется по предложениям: длинный текст Higgs читает хуже и дольше ждать ошибку.
 pub const BLOCK_CHARS: usize = 400;
 
@@ -94,7 +98,11 @@ pub struct Take {
     pub pending_recording: Option<String>,
     /// Текст блока, по которому озвучен дубль: к нему можно вернуться вместе с дублем.
     pub text: String,
-    /// None means the requests were not recorded; an event alone can have an empty transcript.
+    /// A pre-history snapshot may still omit this text after it has been frozen.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub text_inferred: bool,
+    /// None permits transcript reconstruction from recorded text. An event or
+    /// a legacy recording without transcript evidence has no words to supply.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spoken_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -219,14 +227,56 @@ pub struct WordNote {
     pub marker: String,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
-#[serde(default)]
-pub struct Block {
-    pub id: String,
-    pub speaker: String,
-    pub voice: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub own_ref: Option<OwnRef>,
+// A projected block omits own_ref, whereas the editor sends null to clear it.
+// Keep the distinction only until reconciliation, without buffering every take as JSON.
+macro_rules! block_fields {
+    ($( $(#[$attr:meta])* pub $field:ident: $ty:ty, )*) => {
+        #[derive(Serialize, Clone, Debug, Default)]
+        pub struct Block {
+            pub id: String,
+            pub speaker: String,
+            pub voice: Option<String>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub own_ref: Option<OwnRef>,
+            #[serde(skip)]
+            pub(crate) own_ref_cleared: bool,
+            $( $(#[$attr])* pub $field: $ty, )*
+        }
+
+        // Field presence is a PUT instruction, not chapter metadata.
+        impl PartialEq for Block {
+            fn eq(&self, other: &Self) -> bool {
+                self.id == other.id && self.speaker == other.speaker
+                    && self.voice == other.voice && self.own_ref == other.own_ref
+                    $( && self.$field == other.$field )*
+            }
+        }
+
+        impl<'de> Deserialize<'de> for Block {
+            fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize, Default)]
+                #[serde(default)]
+                struct Input {
+                    id: String,
+                    speaker: String,
+                    voice: Option<String>,
+                    #[serde(deserialize_with = "types::present")]
+                    own_ref: Option<Option<OwnRef>>,
+                    $( $field: $ty, )*
+                }
+                let Input { id, speaker, voice, own_ref, $( $field, )* } = Input::deserialize(input)?;
+                Ok(Self {
+                    id, speaker, voice,
+                    own_ref_cleared: matches!(own_ref, Some(None)),
+                    own_ref: own_ref.flatten(),
+                    $( $field, )*
+                })
+            }
+        }
+    };
+}
+
+block_fields! {
     pub text: String,
     pub direction: String,
     pub pause_ms: Option<i64>,
@@ -385,7 +435,7 @@ impl Default for Settings {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct SpeechProject {
     pub kind: String,
@@ -419,6 +469,72 @@ pub struct SpeechProject {
     pub tracks: Vec<Track>,
     #[serde(default, skip_serializing_if = "super::director_annotations::Director::is_empty")]
     pub director: super::director_annotations::Director,
+    #[serde(
+        default,
+        deserialize_with = "performance_document::deserialize_performance",
+        skip_serializing_if = "types::omit_performance"
+    )]
+    pub performance: Option<types::Performance>,
+    /// Exact UTF-8 for original and selected readings, keyed by TextRevision.id@rev.
+    #[serde(default, deserialize_with = "performance_document::deserialize_revisions", skip_serializing_if = "BTreeMap::is_empty")]
+    pub reading_revisions: BTreeMap<String, String>,
+    /// Runtime context for subsequent validation, not part of the document.
+    #[serde(skip)]
+    pub(crate) attached_root: Option<std::path::PathBuf>,
+    #[serde(skip)]
+    pub(crate) queued_performance: Option<QueuedPerformance>,
+    #[serde(skip)]
+    pub(crate) editor_update: bool,
+    #[serde(skip)]
+    pub(crate) voice_rename: Option<(String, String)>,
+    #[serde(skip)]
+    pub(crate) suspended_languages: Vec<types::BlockBinding>,
+    // Editor round trips carry only IDs, never the hidden recipes. The locked
+    // document is the sole source of language data when a rule disappears.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) suspended_language_blocks: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct QueuedPerformance {
+    pub(super) prior: [u8; 32],
+    replayed: Option<[u8; 32]>,
+    predecessors: std::collections::VecDeque<([u8; 32], std::sync::Arc<BookInputs>)>,
+}
+
+impl QueuedPerformance {
+    fn new(prior: [u8; 32]) -> Self {
+        Self { prior, replayed: None, predecessors: Default::default() }
+    }
+
+    pub(super) fn record(&mut self, previous: Option<Self>, inputs: BookInputs, after: [u8; 32]) {
+        if let Some(previous) = previous {
+            self.predecessors = previous.predecessors;
+        }
+        // Replay is a short autosave window, not a permanent undo log.
+        self.predecessors.retain(|(id, _)| *id != after && *id != self.prior);
+        // A long burst can keep submitting the very first editor snapshot.
+        if let Some(index) = self.predecessors.iter().position(|(id, _)| Some(*id) == self.replayed) {
+            let active = self.predecessors.remove(index).expect("matched replay");
+            self.predecessors.push_front(active);
+        }
+        self.predecessors.push_front((self.prior, std::sync::Arc::new(inputs)));
+        self.predecessors.truncate(4);
+    }
+}
+
+impl PartialEq for SpeechProject {
+    fn eq(&self, other: &Self) -> bool {
+        self.kind == other.kind && self.version == other.version
+            && self.name == other.name && self.created == other.created
+            && self.settings == other.settings && self.cast == other.cast
+            && self.cast_engines == other.cast_engines && self.cast_params == other.cast_params
+            && self.characters == other.characters && self.cast_fx == other.cast_fx
+            && self.chapters == other.chapters && self.dictionary == other.dictionary
+            && self.book == other.book && self.key == other.key && self.tracks == other.tracks
+            && self.director == other.director
+            && self.performance == other.performance && self.reading_revisions == other.reading_revisions
+    }
 }
 
 /// A track of the book or play: its clips on the export's time scale, its gain over theirs, muted or not.
@@ -476,7 +592,7 @@ pub struct BookMeta {
 
 impl Default for SpeechProject {
     fn default() -> Self {
-        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default() }
+        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), attached_root: None, queued_performance: None, editor_update: false, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
     }
 }
 
@@ -518,6 +634,175 @@ pub struct ValidationRules<'a> {
 }
 
 impl SpeechProject {
+    pub(super) fn remove_private_performance(&mut self) {
+        self.suspended_language_blocks.clear();
+        self.suspended_languages.clear();
+        self.performance = None;
+        self.reading_revisions.clear();
+    }
+
+    pub(super) fn replace_text_chapters(&mut self, chapters: Vec<Chapter>) {
+        self.chapters = chapters;
+        self.reconcile_rebuilt_chapters();
+    }
+
+    /// Only for an intentional rebuild: retained blocks keep their IDs and recordings.
+    pub(super) fn reconcile_rebuilt_chapters(&mut self) {
+        self.reconcile_chapters(true);
+    }
+
+    fn reconcile_chapters(&mut self, rebuilding: bool) {
+        use std::collections::HashSet;
+        let Some(mut doc) = self.performance.take() else { return };
+        let blocks: HashMap<_, _> = self.chapters.iter().flat_map(|chapter| {
+            chapter.blocks.iter().enumerate().map(move |(i, b)| (b.id.as_str(), (&chapter.id, i, b)))
+        }).collect();
+        if let Some(roles) = &mut doc.characters {
+            let speakers: HashSet<_> = self.blocks().map(|b| &b.speaker).collect();
+            roles.retain(|role| speakers.contains(&role.speaker)
+                || self.characters.contains_key(&role.speaker) || self.cast.contains_key(&role.speaker));
+        }
+        let roles: HashMap<_, _> = doc.characters.iter().flatten().map(|r| (&r.id, &r.speaker)).collect();
+        if let Some(scenes) = &mut doc.scenes {
+            let chapters: HashMap<_, _> = self.chapters.iter().map(|c| (&c.id, &c.blocks)).collect();
+            let mut occupied = HashSet::<&String>::new();
+            scenes.retain(|scene| {
+                let index = |id: &str| blocks.get(id).filter(|v| v.0 == &scene.chapter).map(|v| v.1);
+                let (Some(first), Some(last)) = (index(&scene.first_block), index(&scene.last_block)) else {
+                    return false;
+                };
+                let inside = |id: &String| index(id).is_some_and(|i| (first..=last).contains(&i));
+                let speakers: HashSet<_> = scene.participants.iter().filter_map(|id| roles.get(id).copied()).collect();
+                let Some(lines) = chapters.get(&scene.chapter).and_then(|lines| lines.get(first..=last)) else {
+                    return false;
+                };
+                if lines.is_empty() || lines[0].hidden || lines[lines.len() - 1].hidden
+                    || scene.participants.iter().chain(&scene.addressees).any(|id| !roles.contains_key(id))
+                    || lines.iter().any(|line| occupied.contains(&line.id) || (!line.hidden && !speakers.contains(&line.speaker)))
+                    || scene.changes.iter().any(|c| !inside(&c.block_id) || blocks[c.block_id.as_str()].2.hidden
+                        || roles.get(&c.character_id).copied() != Some(&blocks[c.block_id.as_str()].2.speaker))
+                    || scene.check_transitions(index).is_err()
+                    || scene.transition_details.iter().flatten().any(|t| {
+                        t.until_block.as_ref().is_some_and(|id| !inside(id) || blocks[id.as_str()].2.hidden)
+                    })
+                {
+                    return false;
+                }
+                occupied.extend(lines.iter().map(|line| &line.id));
+                true
+            });
+            if scenes.is_empty() { doc.scenes = None; }
+        }
+        let scenes: HashMap<_, _> = doc.scenes.iter().flatten().map(|s| {
+            (&s.id, (&s.chapter, blocks[s.first_block.as_str()].1..=blocks[s.last_block.as_str()].1))
+        }).collect();
+        if let Some(bindings) = &mut doc.bindings {
+            bindings.retain(|b| blocks.contains_key(b.block_id.as_str()));
+            if bindings.is_empty() { doc.bindings = None; }
+        }
+        if let Some(plans) = &mut doc.plans {
+            let profiles: HashMap<_, _> = doc.characters.iter().flatten().map(|r| (&r.id, r)).collect();
+            let bindings: HashMap<_, _> = doc.bindings.iter().flatten().map(|b| (&b.block_id, b)).collect();
+            let mut states = performance_document::SceneStates::new();
+            if plans.iter().any(|p| p.snapshot.transition.mode == types::LinkMode::Live) {
+                let chapters: HashMap<_, _> = self.chapters.iter().map(|c| (&c.id, &c.blocks)).collect();
+                for scene in doc.scenes.iter().flatten() {
+                    let first = blocks[scene.first_block.as_str()].1;
+                    let last = blocks[scene.last_block.as_str()].1;
+                    let lines = &chapters[&scene.chapter][first..=last];
+                    let changes = scene.changes.iter().map(|c| (&c.block_id, c)).collect();
+                    performance_document::collect_scene_states(&mut states, scene, lines, &profiles, &changes);
+                }
+            }
+            let history: HashMap<_, _> = doc.takes.iter().flatten()
+                .map(|t| ((&t.block_id, t.take), &t.plan_id)).collect();
+            let retained: HashSet<_> = history.values().copied().collect();
+            let continuations = std::cell::OnceCell::new();
+            let limit = self.continuation_limit();
+            let mut dependants: HashMap<_, Vec<usize>> = HashMap::new();
+            let mut dropped = HashSet::new();
+            let mut pending = Vec::new();
+            for (i, plan) in plans.iter().enumerate() {
+                let snap = &plan.snapshot;
+                let historical = retained.contains(&plan.id);
+                // An ordinary edit may invalidate a current recipe, not a recording.
+                // Keep its foreign keys so validation rejects an unrepresentable edit.
+                if historical && !rebuilding {
+                    continue;
+                }
+                let bypasses_continuation = !historical && plan.voice_kind == types::VoiceKind::Clone
+                    && snap.transition.source == types::Source::Library
+                    && blocks.get(snap.block_id.as_str()).is_some_and(|(_, _, b)| {
+                        self.effective_predecessor(b, plan, &continuations, limit).is_some()
+                    });
+                let keep = !bypasses_continuation && blocks.contains_key(snap.block_id.as_str()) && snap.transition.previous.as_ref().is_none_or(|prev| {
+                    let Some(&previous) = blocks.get(prev.block.as_str()) else { return false };
+                    roles.get(&prev.character_id).is_some_and(|speaker| historical || *speaker == &previous.2.speaker)
+                        && prev.scene_id.as_ref().is_none_or(|id| scenes.get(id).is_some_and(|(chapter, range)| {
+                            historical || (*chapter == previous.0 && range.contains(&previous.1))
+                        }))
+                        && previous.2.takes.iter().any(|t| t.n == prev.take)
+                        && (historical || snap.transition.mode != types::LinkMode::Live
+                            || performance_document::compatible_live_scene(
+                                snap, prev, profiles[&prev.character_id], &states, &bindings,
+                                previous.2, &self.settings.lang,
+                            ))
+                        && (historical || self.current_predecessor(
+                            plan, blocks[snap.block_id.as_str()], previous, &continuations, limit,
+                        ).is_ok())
+                });
+                if !keep {
+                    pending.push(i);
+                } else if snap.transition.mode == types::LinkMode::Live {
+                    if let Some(id) = snap.transition.previous.as_ref().and_then(|p| history.get(&(&p.block, p.take))) {
+                        dependants.entry(*id).or_default().push(i);
+                    }
+                }
+            }
+            // Removing one recorded plan can also invalidate a chain of live dependants.
+            while let Some(i) = pending.pop() {
+                let id = &plans[i].id;
+                if dropped.insert(id.clone()) {
+                    if let Some(children) = dependants.remove(id) {
+                        pending.extend(children);
+                    }
+                }
+            }
+            plans.retain(|p| !dropped.contains(&p.id));
+            if plans.is_empty() { doc.plans = None; }
+        }
+        if let Some(takes) = &mut doc.takes {
+            let ids: HashSet<_> = doc.plans.iter().flatten().map(|p| &p.id).collect();
+            takes.retain(|t| ids.contains(&t.plan_id));
+            if takes.is_empty() { doc.takes = None; }
+        }
+        let key = |r: &types::TextRevision| format!("{}@{}", r.id, r.rev);
+        let mut used: HashSet<_> = doc.bindings.iter().flatten().filter_map(|b| b.reading.as_ref())
+            .chain(doc.plans.iter().flatten().map(|p| &p.snapshot.reading))
+            .flat_map(|reading| [key(&reading.original), key(&reading.selected)]).collect();
+        if let Some(samples) = &mut doc.samples {
+            samples.retain(|sample| match &sample.reading {
+                None => sample.purpose == types::Purpose::Style,
+                Some(r) => {
+                    let revision = key(r);
+                    if used.contains(&revision) {
+                        return true;
+                    }
+                    if blocks.get(r.id.as_str()).is_some_and(|(_, _, b)| {
+                        self.reading_revisions.get(&revision) == Some(&b.text) && types::digest(&b.text) == r.digest
+                    }) {
+                        used.insert(revision);
+                        true
+                    } else {
+                        false
+                    }
+                }
+            });
+        }
+        self.reading_revisions.retain(|id, _| used.contains(id));
+        self.performance = (!doc.is_empty()).then_some(doc);
+    }
+
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.chapters.iter().flat_map(|c| c.blocks.iter())
     }
@@ -546,6 +831,9 @@ impl SpeechProject {
                 swap(v);
             }
             b.takes.iter_mut().for_each(|t| swap(&mut t.voice));
+        }
+        if changed {
+            self.voice_rename = Some((from.to_owned(), to.to_owned()));
         }
         changed
     }
@@ -595,6 +883,11 @@ impl SpeechProject {
 
     /// Ид блоков и глав уникальны, у каждого блока есть ид, пустые главы допустимы, ссылки на дубли верны.
     pub fn validate(&self, rules: &ValidationRules) -> Result<(), String> {
+        self.validate_book(rules)?;
+        self.validate_performance()
+    }
+
+    pub(super) fn validate_book(&self, rules: &ValidationRules) -> Result<(), String> {
         if self.kind != KIND {
             return Err(format!("this is a {} project, not a speech one", self.kind));
         }
@@ -1331,11 +1624,15 @@ pub(super) fn indexed_key(
     prep: &str,
     source: Option<(&Block, &Take)>,
 ) -> String {
-    use crate::engines::supertonic;
+    let parameters = synthesis_parameters(project, b, ref_limit);
+    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, source)
+}
 
+fn synthesis_parameters(project: &SpeechProject, b: &Block, ref_limit: f64) -> String {
+    use crate::engines::supertonic;
     let own = project.engine_of(b);
     let p = project.params_of(b);
-    let parameters = if crate::engines::is_cloud(own) {
+    if crate::engines::is_cloud(own) {
         String::new()
     } else {
         let seed = match p.seed_mode.as_str() {
@@ -1347,8 +1644,7 @@ pub(super) fn indexed_key(
         } else {
             format!("{}|{}|{}|{}|{seed}|{ref_limit}", p.temperature, p.top_k, p.top_p, p.max_tokens)
         }
-    };
-    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, source)
+    }
 }
 
 pub(super) fn indexed_key_v1(
@@ -1360,6 +1656,11 @@ pub(super) fn indexed_key_v1(
     prep: &str,
     source: Option<(&Block, &Take)>,
 ) -> String {
+    // Only a 20-character candidate can match a stored v1 key. Inferred text
+    // preserves history but is not evidence of what the engine actually read.
+    if active_take(b).is_some_and(|take| take.text_inferred) {
+        return String::new();
+    }
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
     let parameters = format!("{:.3}|{}|{:.3}|{seed}|{ref_limit:.1}", p.temperature, p.top_k, p.top_p);
@@ -1413,23 +1714,138 @@ fn hash_key(
     h.finalize().to_hex()[..20].to_string()
 }
 
+// An import compares its before and pending selections again on verification and rollback.
+pub(super) fn freeze_selected_sources(project: &mut SpeechProject) {
+    if let Some(doc) = project.performance.as_ref().filter(|doc| !doc.is_empty()) {
+        let referenced = referenced_takes(doc);
+        for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+            let selection = [block.active, block.pinned, approved_number(block)];
+            for take in &mut block.takes {
+                if !referenced.contains(&(block.id.as_str(), take.n)) {
+                    continue;
+                }
+                if take.text.is_empty() && !block.text.is_empty()
+                    && (block.pinned.is_some() || !take.file.is_empty()) && selection.contains(&Some(take.n))
+                {
+                    take.text.clone_from(&block.text);
+                    take.text_inferred = true;
+                }
+                // take_transcript otherwise treats the inferred book text as recorded speech.
+                if take.text_inferred && take.spoken_text.is_none() {
+                    take.spoken_text = Some(String::new());
+                }
+            }
+        }
+    }
+}
+
+pub(super) fn referenced_takes(doc: &types::Performance)
+    -> std::collections::HashSet<(&str, u32)>
+{
+    let history = doc.takes.iter().flatten().map(|entry| (entry.block_id.as_str(), entry.take));
+    let previous = doc.plans.iter().flatten().filter_map(|plan| {
+        plan.snapshot.transition.previous.as_ref().map(|p| (p.block.as_str(), p.take))
+    });
+    let selections = doc.plans.iter().flatten().flat_map(|plan| {
+        let snapshot = &plan.snapshot;
+        let selected = &snapshot.selected;
+        [selected.active, selected.approved, selected.pinned].into_iter().flatten()
+            .map(move |n| (snapshot.block_id.as_str(), n))
+    });
+    history.chain(previous).chain(selections).collect()
+}
+
 /// A take whose kept edges moved is checked anew: the verdict left on it was about another part of its sound. The
 /// active block's failure goes with that verdict: trimming a repaired tail away would otherwise leave the block failed
 /// with a take no check can be asked for, so a person could not have it checked again.
 pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
     // Whole-document PUTs cannot replace decisions verified against a server-side montage.
     project.director.clone_from(&was.director);
+    project.editor_update = true;
+    project.attached_root.clone_from(&was.attached_root);
+    // A projected GET omits both private fields. Only an explicit section can replace them.
+    if project.performance.is_none() && project.reading_revisions.is_empty()
+        && !types::omit_performance(&was.performance)
+    {
+        project.performance.clone_from(&was.performance);
+        project.reading_revisions.clone_from(&was.reading_revisions);
+    } else if let Some(replay) = &was.queued_performance {
+        // A queued snapshot can refer to a recent acknowledged generation. Compare it
+        // with that generation's layout and inputs, never a mixture of generations.
+        let source = super::storage::performance_digest(project)
+            .ok().and_then(|digest| replay.predecessors.iter()
+                .find(|(id, _)| *id == digest));
+        if let Some((digest, inputs)) = source {
+            if let Ok(prior) = super::storage::performance_digest(was) {
+                project.reconcile_book_edit(inputs, prior);
+                if project.settings.continuation != inputs.continuation || project.blocks().any(|b| {
+                    inputs.sources.get(&b.id).is_some_and(|source| source.active != b.active)
+                }) {
+                    project.reconcile_chapters(false);
+                }
+                let mut next = QueuedPerformance::new(prior);
+                next.replayed = Some(*digest);
+                project.queued_performance = Some(next);
+            }
+        }
+    }
     let previous: HashMap<_, _> = was.blocks().map(|b| (b.id.as_str(), b)).collect();
-    let cuts: std::collections::BTreeMap<(&str, u32), Option<[f64; 2]>> =
-        was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t.cut))).collect();
+    let recordings: HashMap<_, _> =
+        was.blocks().flat_map(|b| b.takes.iter().map(move |t| ((b.id.as_str(), t.n), t))).collect();
+    let referenced = project.performance.as_ref().map(referenced_takes);
     for chapter in &mut project.chapters {
         for block in &mut chapter.blocks {
-            reconcile_approval(block, previous.get(block.id.as_str()).copied());
+            let old = previous.get(block.id.as_str()).copied();
+            if block.own_ref.is_none() && !block.own_ref_cleared {
+                block.own_ref = old.and_then(|b| b.own_ref.clone());
+            }
+            // The editor keeps the PUT response for redo; retain the explicit clear until then.
+            block.own_ref_cleared &= block.own_ref.is_none();
+            // Agent reads retain only the number, duration and source of a private recording.
+            // Restore before comparing cuts or approvals, never over an actual replacement.
+            for take in &mut block.takes {
+                if !matches!(take.source.as_str(), "own" | "recording" | "private" | "managed") {
+                    continue;
+                }
+                let Some(&prior) = recordings.get(&(block.id.as_str(), take.n)) else { continue };
+                let public = Take {
+                    n: prior.n, duration: prior.duration, source: prior.source.clone(),
+                    native_speed: native_speed_one(), ..Default::default()
+                };
+                if *take == public {
+                    take.clone_from(prior);
+                } else if take.source == prior.source && take.file == prior.file
+                    && take.created == prior.created && take.bytes == prior.bytes
+                    && take.duration == prior.duration
+                {
+                    // Only the recognition job can complete an import, not a PUT or redo.
+                    if prior.pending_recording.is_some() {
+                        take.key.clone_from(&prior.key);
+                    }
+                    take.pending_recording.clone_from(&prior.pending_recording);
+                    take.qc.clone_from(&prior.qc);
+                }
+            }
+            reconcile_approval(block, old);
             let id = block.id.clone();
             let active = block.active;
             let mut active_moved = false;
             for take in &mut block.takes {
-                if cuts.get(&(id.as_str(), take.n)).copied().flatten() != take.cut {
+                let key = (id.as_str(), take.n);
+                let prior = recordings.get(&key);
+                // PUT captures its response before storage validates the thin disk copy.
+                if referenced.as_ref().is_some_and(|refs| refs.contains(&key)) {
+                    if let (Some(previous), Some(recorded)) = (old, prior) {
+                        if recorded.text_inferred || recorded.text.is_empty() {
+                            let source = if recorded.text.is_empty() { &previous.text } else { &recorded.text };
+                            if take.text.is_empty() && (recorded.text_inferred || previous.text != block.text) {
+                                take.text.clone_from(source);
+                            }
+                            take.text_inferred = !take.text.is_empty();
+                        }
+                    }
+                }
+                if prior.and_then(|t| t.cut) != take.cut {
                     take.qc = None;
                     if active == Some(take.n) {
                         active_moved = true;
@@ -1440,6 +1856,151 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
                 block.error = None;
             }
         }
+    }
+    if project.performance.is_some() && project.performance == was.performance
+        && project.reading_revisions == was.reading_revisions
+    {
+        if let Ok(prior) = super::storage::performance_digest(was) {
+            project.reconcile_book_edit(&BookInputs::capture(was), prior);
+        }
+    }
+    project.reconcile_selection(was.selection_inputs());
+    freeze_selected_sources(project);
+}
+
+#[derive(Debug)]
+pub(super) struct BookInputs {
+    continuation: bool,
+    lang: String,
+    layout: Vec<(String, String, String, bool)>,
+    sources: HashMap<String, BlockInputs>,
+}
+
+#[derive(Debug)]
+struct BlockInputs {
+    direction: blake3::Hash,
+    parameters: String,
+    active: Option<u32>,
+    text: blake3::Hash,
+    lang: String,
+    reference: Option<(blake3::Hash, blake3::Hash, bool)>,
+    voice: Option<String>,
+    engine: String,
+}
+
+impl BookInputs {
+    fn reference(b: &Block) -> Option<(blake3::Hash, blake3::Hash, bool)> {
+        b.own_ref.as_ref().map(|r| (
+            blake3::hash(r.file.as_bytes()), blake3::hash(r.text.as_bytes()), r.whole,
+        ))
+    }
+
+    pub(super) fn preserves_ids(&self, project: &SpeechProject) -> bool {
+        let surviving: std::collections::HashSet<_> = project.blocks().map(|b| &b.id).collect();
+        self.sources.keys().all(|id| surviving.contains(id))
+    }
+
+    pub(super) fn capture(book: &SpeechProject) -> Self {
+        Self {
+            continuation: book.settings.continuation,
+            lang: book.settings.lang.clone(),
+            layout: book.chapters.iter().flat_map(|c| c.blocks.iter().map(move |b| {
+                (c.id.clone(), b.id.clone(), b.speaker.clone(), b.hidden)
+            })).collect(),
+            sources: book.blocks().map(|b| {
+                (b.id.clone(), BlockInputs {
+                    direction: blake3::hash(b.direction.trim().as_bytes()),
+                    parameters: synthesis_parameters(book, b, 0.0),
+                    active: b.active,
+                    text: blake3::hash(b.text.as_bytes()),
+                    lang: b.lang.clone(),
+                    reference: Self::reference(b),
+                    voice: book.voice_of(b),
+                    engine: book.engine_of(b).to_owned(),
+                })
+            }).collect(),
+        }
+    }
+}
+
+impl SpeechProject {
+    // Called only for unchanged V1 input. Never repair an explicitly submitted invalid document.
+    pub(super) fn reconcile_book_edit(&mut self, before: &BookInputs, prior: [u8; 32]) {
+        let structural = self.chapters.iter().flat_map(|c| c.blocks.iter().map(move |b| {
+            (&c.id, &b.id, &b.speaker, b.hidden)
+        })).ne(before.layout.iter().map(|(c, b, s, h)| (c, b, s, *h)));
+        let mut changed_text = std::collections::HashSet::new();
+        let mut references = std::collections::HashSet::new();
+        let mut casting = std::collections::HashSet::new();
+        let mut synthesis = std::collections::HashSet::new();
+        let mut languages = std::collections::HashSet::new();
+        for b in self.blocks() {
+            if let Some(source) = before.sources.get(&b.id) {
+                if source.direction != blake3::hash(b.direction.trim().as_bytes())
+                    || source.parameters != synthesis_parameters(self, b, 0.0)
+                {
+                    synthesis.insert(b.id.clone());
+                }
+                if source.lang != b.lang {
+                    languages.insert(b.id.clone());
+                }
+                if source.text != blake3::hash(b.text.as_bytes()) {
+                    changed_text.insert(b.id.clone());
+                }
+                if source.reference != BookInputs::reference(b) {
+                    references.insert(b.id.clone());
+                }
+                if source.voice != self.voice_of(b) || source.engine != self.engine_of(b) {
+                    casting.insert(b.id.clone());
+                }
+            }
+        }
+        let language_changed = self.settings.lang != before.lang;
+        if !structural && changed_text.is_empty() && references.is_empty() && casting.is_empty()
+            && synthesis.is_empty() && languages.is_empty() && !language_changed {
+            return;
+        }
+        let Some(doc) = &mut self.performance else { return };
+        let role_languages: HashMap<_, _> = doc.characters.iter().flatten()
+            .filter_map(|role| Some((&role.speaker, role.speech_lang.as_deref()?))).collect();
+        let speakers: HashMap<_, _> = self.chapters.iter().flat_map(|c| &c.blocks)
+            .map(|b| (&b.id, b)).collect();
+        let inherited = |id: &String, language: &types::LanguagePlan| {
+            let Some(line) = speakers.get(id) else { return true };
+            let role = role_languages.get(&line.speaker).copied();
+            language.check_block_language(&self.settings.lang, role, &line.lang).is_err()
+        };
+        for binding in doc.bindings.iter_mut().flatten() {
+            if changed_text.contains(&binding.block_id) {
+                binding.reading = None;
+                binding.language_plan = None;
+                binding.focus = None;
+                binding.pauses = None;
+                if binding.sample.as_ref().is_some_and(|s| s.purpose == types::Purpose::Line) {
+                    binding.sample = None;
+                }
+            } else if binding.language_plan.as_ref().is_some_and(|lang| inherited(&binding.block_id, lang)) {
+                binding.language_plan = None;
+            }
+        }
+        let retained: std::collections::HashSet<_> = doc.takes.iter().flatten().map(|t| &t.plan_id).collect();
+        if let Some(plans) = &mut doc.plans {
+            plans.retain(|p| {
+                let snap = &p.snapshot;
+                let changed_reference = references.contains(&snap.block_id) && p.voice_kind == types::VoiceKind::Clone
+                    && matches!(snap.transition.source, types::Source::Library | types::Source::OwnRef | types::Source::Continuation);
+                let changed_cast = casting.contains(&snap.block_id)
+                    || (snap.transition.mode == types::LinkMode::Live && snap.transition.previous.as_ref()
+                        .is_some_and(|prev| casting.contains(&prev.block)));
+                let changed_language = languages.contains(&snap.block_id)
+                    || snap.transition.previous.as_ref().is_some_and(|prev| languages.contains(&prev.block));
+                retained.contains(&p.id) || (!synthesis.contains(&snap.block_id)
+                    && !changed_language && !changed_text.contains(&snap.block_id)
+                    && !changed_cast && !changed_reference && !inherited(&snap.block_id, &snap.language_plan))
+            });
+        }
+        self.queued_performance = Some(QueuedPerformance::new(prior));
+        self.reconcile_chapters(false);
     }
 }
 
@@ -1464,6 +2025,9 @@ pub(super) fn infer_approvals(project: &mut SpeechProject) {
             }
         }
     }
+    // QC decodes the disk snapshot independently and enters through this
+    // same legacy normalization step before comparing the selected takes.
+    freeze_selected_sources(project);
 }
 
 fn reconcile_approval(block: &mut Block, previous: Option<&Block>) {
@@ -1483,6 +2047,10 @@ fn reconcile_approval(block: &mut Block, previous: Option<&Block>) {
         return;
     };
     let prior = approved_number(old);
+    // Leave a conflicting inference intact for the locked snapshot check.
+    if block.approved_take_inferred && block.approved_take != prior {
+        return;
+    }
     if old.review == "approved" && prior.is_none() && (old.approved_take.is_some() || old.approved_take_inferred) {
         block.review.clear();
         block.approved_take = None;
@@ -1504,7 +2072,8 @@ fn reconcile_approval(block: &mut Block, previous: Option<&Block>) {
     if let Some(n) = prior {
         let before = old.takes.iter().find(|t| t.n == n).expect("approved take");
         if block.takes.iter().any(|t| t.n == n && t.file == before.file && t.cut == before.cut
-            && t.source == before.source && t.created == before.created && t.bytes == before.bytes)
+            && t.source == before.source && t.created == before.created && t.bytes == before.bytes
+            && t.duration == before.duration)
         {
             block.approved_take = Some(n);
             block.approved_take_inferred = old.approved_take_inferred || old.approved_take.is_none();
@@ -1676,6 +2245,14 @@ fn forecast_with_next(project: &SpeechProject, b: &Block, next_start: impl FnOnc
 
 pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> Value {
     let mut v = serde_json::to_value(project).unwrap_or(Value::Null);
+    // Keep null in the editor snapshot, not in project.json. Agent projection removes this field.
+    for (chapter_index, chapter) in project.chapters.iter().enumerate() {
+        for (block_index, block) in chapter.blocks.iter().enumerate() {
+            if block.own_ref_cleared && block.own_ref.is_none() {
+                v["chapters"][chapter_index]["blocks"][block_index]["own_ref"] = Value::Null;
+            }
+        }
+    }
     let starts = project.settings.timeline.then(|| next_starts(project));
     let st: serde_json::Map<String, Value> = project
         .blocks()

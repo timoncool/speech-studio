@@ -1,15 +1,17 @@
 //! Speech project persistence; keeps the existing writer and revision ordering.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::project::{SpeechProject, KIND};
+use crate::performance::types::{BlockBinding, Performance, TextRevision};
 use crate::platform::fs::write_atomic;
 use crate::platform::workspace::{is_pid, project_file as path};
 use crate::text::pron_dict::Entry;
+#[cfg(test)]
 use serde_json::Value;
 
 /// Словарь проекта лежит отдельным файлом: он бывает в сотню тысяч записей, а проект.json читается на каждый показ,
@@ -159,11 +161,25 @@ fn finish(dir: &Path) -> Result<(), String> {
 type Previous = Option<(Vec<u8>, fs::Metadata)>;
 
 #[derive(Default)]
-pub(super) struct Recovery(Vec<(PathBuf, Previous)>);
+pub(super) struct Recovery {
+    pending: bool,
+    defer_cleanup: bool,
+    files: Vec<(PathBuf, Previous)>,
+    document_error: std::cell::OnceCell<String>,
+}
 
 impl Recovery {
     pub(super) fn get(&self, path: &Path) -> Option<&Previous> {
-        self.0.iter().find(|(file, _)| file == path).map(|(_, previous)| previous)
+        self.files.iter().find(|(file, _)| file == path).map(|(_, previous)| previous)
+    }
+
+    fn read<T>(self, operation: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
+        let result = operation(&self)?;
+        // A card may recover from a missing dictionary, but never from an invalid document.
+        match self.document_error.into_inner() {
+            Some(error) => Err(error),
+            None => Ok(result),
+        }
     }
 }
 
@@ -171,10 +187,63 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
     let pending = Pending::read(dir)?;
     let document = dir.join(PROJECT_FILE);
     let dictionary = dictionary_file(dir);
-    let project_hash = read_optional(&document)?.as_deref().map(digest);
+    let live = read_optional(&document)?;
+    let project_hash = live.as_deref().map(digest);
     let dictionary_hash = read_optional(&dictionary)?.as_deref().map(digest);
+    if project_hash != pending.old_project && project_hash.is_some_and(|hash| hash != pending.new_project) {
+        return Err(format!("{}: unrecognized snapshot", document.display()));
+    }
+    let mut recovery = Recovery { pending: true, ..Default::default() };
+    // Cleanup removes even unused sidecars, including after a complete publication.
+    for (suffix, expected) in [("json.bak", pending.old_dictionary), ("json.tmp", Some(pending.new_dictionary))] {
+        let path = dictionary.with_extension(suffix);
+        if read_optional(&path)?.is_some_and(|bytes| Some(digest(&bytes)) != expected) {
+            return Err(format!("{}: unrecognized snapshot", path.display()));
+        }
+    }
+    // A legacy logical snapshot does not prove that the other publication is legacy.
+    let mut checked = std::collections::HashSet::new();
+    for (participant, old) in [
+        (live, project_hash == pending.old_project && (project_hash != Some(pending.new_project)
+            || dictionary_hash == pending.old_dictionary)),
+        (read_optional(&document.with_extension("json.bak"))?, true),
+        (read_optional(&document.with_extension("json.tmp"))?, false),
+    ] {
+        let Some(bytes) = participant else { continue };
+        let hash = digest(&bytes);
+        let (expected, rules, suffix) = if old {
+            (pending.old_project, pending.old_dictionary, "json.bak")
+        } else {
+            (Some(pending.new_project), Some(pending.new_dictionary), "json.tmp")
+        };
+        if expected != Some(hash) {
+            return Err(format!("{}: unrecognized snapshot", document.with_extension(suffix).display()));
+        }
+        if !checked.insert((hash, old)) { continue; }
+        let mut book = serde_json::from_slice::<SpeechProject>(&bytes)
+            .map_err(|error| format!("invalid recovery document: {error}"))?;
+        if !book.reading_revisions.is_empty() && book.performance.as_ref().is_none_or(Performance::is_empty) {
+            return Err("reading_revisions without performance".into());
+        }
+        recovery.defer_cleanup |= book.performance.is_some();
+        if book.performance.as_ref().is_some_and(|doc| !doc.is_empty()) {
+            if book.dictionary.is_empty() {
+                if let Some(required) = rules {
+                    let file = if Some(required) == dictionary_hash {
+                        dictionary.clone()
+                    } else {
+                        dictionary.with_extension(suffix)
+                    };
+                    let data = read_optional(&file)?.filter(|data| digest(data) == required)
+                        .ok_or_else(|| format!("{}: missing or invalid recovery dictionary", file.display()))?;
+                    book.dictionary = serde_json::from_slice(&data).map_err(|e| format!("{}: {e}", file.display()))?;
+                }
+            }
+            validate_loaded_document(dir, &mut book)?;
+        }
+    }
     if project_hash == Some(pending.new_project) && dictionary_hash == Some(pending.new_dictionary) {
-        return Ok(Recovery::default());
+        return Ok(recovery);
     }
 
     // Prove the entire old snapshot before changing either half. Keep both backups until
@@ -186,6 +255,9 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
     ] {
         if actual == old {
             continue;
+        }
+        if actual.is_some_and(|hash| hash != new) {
+            return Err(format!("{}: unrecognized snapshot", file.display()));
         }
         let bytes = if let Some(expected) = old {
             let backup = file.with_extension("json.bak");
@@ -201,24 +273,42 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
                 return Err(invalid());
             }
             Some((data, handle.metadata().map_err(failed)?))
-        } else if actual == Some(new) {
-            None
         } else {
-            return Err(format!("{}: unrecognized snapshot", file.display()));
+            None
         };
         restore.push((file, bytes));
     }
-    Ok(Recovery(restore))
+    recovery.files = restore;
+    Ok(recovery)
 }
 
 fn recover(dir: &Path) -> Result<(), String> {
-    for (file, previous) in recovery_plan(dir)?.0 {
+    apply_recovery(dir, &recovery_plan(dir)?)
+}
+
+fn apply_recovery(dir: &Path, plan: &Recovery) -> Result<(), String> {
+    restore_participants(dir, plan)?;
+    finish(dir)
+}
+
+fn restore_participants(dir: &Path, plan: &Recovery) -> Result<(), String> {
+    for (file, previous) in &plan.files {
+        // The staged project still needs the new dictionary if recovery stops
+        // after restoring the old dictionary but before clearing the marker.
+        if file == &dictionary_file(dir) && present(&dir.join("project.json.tmp"))? {
+            let staged = file.with_extension("json.tmp");
+            if !present(&staged)? {
+                if let Some(bytes) = read_optional(file)? {
+                    write_atomic(&staged, &bytes)?;
+                }
+            }
+        }
         match previous {
-            Some((bytes, _)) => write_atomic(&file, &bytes)?,
-            None => remove_file(&file)?,
+            Some((bytes, _)) => write_atomic(file, bytes)?,
+            None => remove_file(file)?,
         }
     }
-    finish(dir)
+    Ok(())
 }
 
 fn writer_key(workspace: &Path, pid: &str) -> Result<PathBuf, String> {
@@ -273,49 +363,101 @@ pub(super) fn with_snapshot_lock<T>(
     let dir = workspace.join(pid);
     if present(&dir.join(PENDING)).map_err(|error| format!("{}: {error}", dir.display()))? {
         crate::app::project_revision_at(&dir)?;
-        if allow_recovery {
-            recover(&dir)?;
-        } else {
-            let plan = recovery_plan(&dir).map_err(|error| format!("{}: {error}", dir.join(PENDING).display()))?;
-            return operation(&plan);
+        let plan = recovery_plan(&dir).map_err(|error| format!("{}: {error}", dir.join(PENDING).display()))?;
+        if !allow_recovery {
+            return plan.read(operation);
         }
+        // Validate the logical pair before publishing either half or removing its backups.
+        let document = dir.join(PROJECT_FILE);
+        let exists = match plan.get(&document) {
+            Some(previous) => previous.is_some(),
+            None => present(&document)?,
+        };
+        if exists {
+            load_snapshot(workspace, pid, &plan)?;
+        }
+        apply_recovery(&dir, &plan)?;
     }
-    operation(&Recovery::default())
+    Recovery::default().read(operation)
 }
 
 pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
-    with_project_lock(workspace, pid, || load_locked(workspace, pid))
+    with_snapshot_lock(workspace, pid, false, |snapshot| {
+        let dir = workspace.join(pid);
+        crate::app::project_revision_at(&dir)?;
+        let result = load_snapshot(workspace, pid, snapshot);
+        // Legacy dictionary transactions require eager cleanup, including a first
+        // interrupted creation with no previous project. A V1 read is a view only.
+        if !snapshot.defer_cleanup && present(&dir.join(PENDING))? {
+            let document = dir.join(PROJECT_FILE);
+            let absent = match snapshot.get(&document) {
+                Some(previous) => previous.is_none(),
+                None => !present(&document)?,
+            };
+            if absent || result.as_ref().is_ok_and(|book| book.performance.is_none() && book.reading_revisions.is_empty()) {
+                recover(&dir)?;
+            }
+        }
+        result
+    })
 }
 
-fn load_locked(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
-    crate::app::project_revision_at(&workspace.join(pid))?;
+fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) -> Result<SpeechProject, String> {
     let p = path(workspace, pid);
-    let text = std::fs::read_to_string(&p).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            t!("project-missing", pid = pid.to_string())
-        } else {
-            format!("{}: {e}", p.display())
+    let live;
+    let text = match snapshot.get(&p) {
+        Some(Some((bytes, _))) => std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", p.display()))?,
+        Some(None) => return Err(t!("project-missing", pid = pid.to_string())),
+        None => {
+            live = std::fs::read_to_string(&p).map_err(|e| {
+                if e.kind() == std::io::ErrorKind::NotFound {
+                    t!("project-missing", pid = pid.to_string())
+                } else {
+                    format!("{}: {e}", p.display())
+                }
+            })?;
+            live.as_str()
         }
-    })?;
-    let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", p.display()))?;
-    if v.get("kind").and_then(Value::as_str) != Some(KIND) {
+    };
+    #[derive(serde::Deserialize)]
+    struct Header {
+        kind: Option<String>,
+    }
+    if !text.trim_start().starts_with('{') {
+        return Err(format!("project {pid} must be a JSON object"));
+    }
+    let header: Header = serde_json::from_str(text).map_err(|e| format!("{}: {e}", p.display()))?;
+    if header.kind.as_deref() != Some(KIND) {
         return Err(format!("project {pid} is not a speech project"));
     }
-    let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| format!("{}: {e}", p.display()))?;
-    attach_dictionary(workspace, pid, &mut project)?;
+    let mut project: SpeechProject = serde_json::from_str(text).map_err(|e| format!("{}: {e}", p.display()))?;
+    attach_verified_dictionary(&workspace.join(pid), &mut project, snapshot)?;
     Ok(project)
 }
 
-/// Дописать словарь проекта из отдельного файла в уже разобранный проект. Непустой словарь внутри проекта.json —
-/// запись старой версии, которая ещё не знает отдельного файла: ему и верим, а отдельный файл появится при первом
-/// сохранении. Иначе словарь берётся из отдельного файла.
-pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProject) -> Result<(), String> {
+fn complete_directory(workspace: &Path, pid: &str) -> Result<PathBuf, String> {
     if !is_pid(pid) {
         return Err(format!("bad project id {pid}"));
     }
     let dir = workspace.join(pid);
     if present(&dir.join(PENDING))? {
         return Err(format!("{}: incomplete project snapshot", dir.join(PENDING).display()));
+    }
+    Ok(dir)
+}
+
+/// Дописать словарь проекта из отдельного файла в уже разобранный проект. Непустой словарь внутри проекта.json —
+/// запись старой версии, которая ещё не знает отдельного файла: ему и верим, а отдельный файл появится при первом
+/// сохранении. Иначе словарь берётся из отдельного файла.
+pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProject) -> Result<(), String> {
+    let dir = complete_directory(workspace, pid)?;
+    // Snapshot and restore callers pass a project decoded via Value, which loses duplicate keys.
+    // Recheck the locked document before attaching any external data, without re-entering load.
+    let file = path(workspace, pid);
+    let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let strict: SpeechProject = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    if strict.performance != project.performance || strict.reading_revisions != project.reading_revisions {
+        return Err(format!("{}: performance snapshot changed", file.display()));
     }
     attach_verified_dictionary(&dir, project, &Recovery::default())
 }
@@ -326,23 +468,367 @@ pub(super) fn attach_verified_dictionary(dir: &Path, project: &mut SpeechProject
             project.dictionary = entries;
         }
     }
+    validate_loaded_document(dir, project).inspect_err(|error| {
+        snapshot.document_error.get_or_init(|| error.clone());
+    })
+}
+
+fn validate_loaded_document(dir: &Path, project: &mut SpeechProject) -> Result<(), String> {
     super::project::infer_approvals(project);
+    for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+        block.own_ref_cleared = false;
+    }
+    let validation = if project.performance.is_some() {
+        project.attached_root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
+        dir.file_name().and_then(|id| id.to_str()).ok_or_else(|| "missing project id".to_string())
+            .and_then(|pid| project.validate_performance_pid(pid))
+    } else {
+        Ok(())
+    };
+    validation.and_then(|()| project.refresh_loaded_plans())
+}
+
+fn validate_snapshot(dir: &Path, project: &SpeechProject) -> Result<(), String> {
+    if project.performance.is_none() {
+        return project.validate_performance();
+    }
+    let root = dir.parent().and_then(Path::parent).ok_or("missing workspace root")?;
+    project.validate_performance_in(Some(root), Some(&crate::app::models_root(root)))
+}
+
+// A take number can be reused. A trim changes playback, not the underlying recording.
+struct Recording {
+    unchecked_fragment: bool,
+    file: String,
+    approved: bool,
+    approval_inferred: bool,
+    cut: Option<[f64; 2]>,
+    pending: Option<Box<super::project::Take>>,
+    requires_verification: bool,
+    source: String,
+    created: u64,
+    bytes: u64,
+    duration: f64,
+    text: Arc<str>,
+    legacy_text: bool,
+    spoken_text: Option<String>,
+    spoken_lang: Option<String>,
+    selected: Option<crate::performance::types::TextRevision>,
+}
+
+type Recordings = HashMap<String, HashMap<u32, Recording>>;
+
+impl Recording {
+    fn audio_identity(&self) -> Result<Digest, String> {
+        let bytes = serde_json::to_vec(&(
+            &self.file, &self.source, self.created, self.bytes, self.duration,
+        )).map_err(|error| error.to_string())?;
+        Ok(digest(&bytes))
+    }
+}
+
+fn recorded_readings(doc: &crate::performance::types::Performance)
+    -> HashMap<(&str, u32), &crate::performance::types::TextRevision>
+{
+    let plans: HashMap<_, _> = doc.plans.iter().flatten()
+        .map(|plan| (&plan.id, &plan.snapshot.reading.selected)).collect();
+    doc.takes.iter().flatten().filter_map(|entry| {
+        let selected = *plans.get(&entry.plan_id)?;
+        Some(((entry.block_id.as_str(), entry.take), selected))
+    }).collect()
+}
+
+// Even a book without V1 can acquire its first reference to an existing recording.
+fn recordings_before_edit(project: &SpeechProject) -> Recordings {
+    let readings = project.performance.as_ref().map(recorded_readings);
+    let referenced = project.performance.as_ref().map(super::project::referenced_takes);
+    let mut recordings = HashMap::new();
+    for block in project.blocks().filter(|b| !b.takes.is_empty()) {
+        let approved = super::project::approved_number(block);
+        let mut original = None;
+        let mut takes = HashMap::new();
+        for take in &block.takes {
+            let text = if take.text.is_empty() {
+                Arc::clone(original.get_or_insert_with(|| Arc::<str>::from(block.text.as_str())))
+            } else {
+                Arc::from(take.text.as_str())
+            };
+            takes.insert(take.n, Recording {
+                // Trimming clears QC, but cannot make an already referenced
+                // recording a provisional repair again.
+                unchecked_fragment: take.source == "fragment" && take.qc.is_none()
+                    && block.active != Some(take.n)
+                    && !referenced.as_ref().is_some_and(|refs| refs.contains(&(block.id.as_str(), take.n))),
+                file: take.file.clone(), source: take.source.clone(),
+                approved: approved == Some(take.n), cut: take.cut,
+                approval_inferred: block.approved_take_inferred,
+                pending: (take.source == "own" && take.pending_recording.is_some() && !take.file.is_empty())
+                    .then(|| Box::new(take.clone())),
+                requires_verification: take.source == "own" && (take.pending_recording.is_some()
+                    || take.qc.as_ref().is_some_and(|check| !check.ok())),
+                created: take.created, bytes: take.bytes, duration: take.duration, text,
+                legacy_text: take.text.is_empty() || take.text_inferred,
+                spoken_text: take.spoken_text.clone(), spoken_lang: take.spoken_lang.clone(),
+                selected: readings.as_ref().and_then(|map| map.get(&(block.id.as_str(), take.n))).copied().cloned(),
+            });
+        }
+        recordings.insert(block.id.clone(), takes);
+    }
+    recordings
+}
+
+#[derive(PartialEq)]
+enum WriteOrigin {
+    Snapshot,
+    Internal,
+}
+
+fn check_recordings(project: &mut SpeechProject, prior: &Recordings, origin: WriteOrigin) -> Result<(), String> {
+    // An imported file cannot become a replacement just by editing its metadata.
+    // Mandatory recognition also applies to recordings without a V1 reference.
+    let protected: std::collections::HashSet<_> = prior.values().flat_map(|takes| takes.values())
+        .filter(|recording| recording.requires_verification && !recording.file.is_empty())
+        .map(|recording| recording.file.to_lowercase()).collect();
+    for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+        let previous = prior.get(&block.id);
+        // A legacy snapshot can omit the decision while changing the active take.
+        // Restore the locked decision before checking its recording identity.
+        if origin == WriteOrigin::Snapshot && block.review == "approved" {
+            if let Some((&number, old)) = previous.and_then(|takes| takes.iter().find(|(_, take)| take.approved)) {
+                if block.approved_take.is_none() && !block.approved_take_inferred {
+                    block.approved_take = Some(number);
+                    block.approved_take_inferred = old.approval_inferred;
+                } else if block.approved_take_inferred && block.approved_take != Some(number) {
+                    return Err(format!("block {}: inconsistent inferred approval", block.id));
+                }
+            } else if previous.is_some() && block.approved_take_inferred {
+                return Err(format!("block {}: inconsistent inferred approval", block.id));
+            }
+        }
+        let approved = super::project::approved_number(block);
+        for take in &mut block.takes {
+            let old = previous.and_then(|takes| takes.get(&take.n));
+            // Changing the slot must not detach the file from its recognition job.
+            if !protected.is_empty() && protected.contains(&take.file.to_lowercase())
+                && old.is_none_or(|stored| !stored.file.eq_ignore_ascii_case(&take.file))
+            {
+                return Err(format!("block {} take {}: renumbered unverified recording", block.id, take.n));
+            }
+            let Some(old) = old else { continue };
+            // Approval belongs to the audio heard, not to its slot. A replacement
+            // may reuse either the number alone or both the number and filename.
+            let changed_audio = old.file != take.file || old.source != take.source
+                || old.created != take.created || old.bytes != take.bytes || old.duration != take.duration;
+            let producer_reuse = origin == WriteOrigin::Internal && old.source == "own" && take.source != "own"
+                && old.file == take.file && !take.file.is_empty();
+            if approved == Some(take.n) && (producer_reuse || (old.approved && (changed_audio || old.cut != take.cut))) {
+                if origin == WriteOrigin::Snapshot {
+                    return Err(format!("block {} take {}: approval refers to a replaced recording", block.id, take.n));
+                }
+                block.review.clear();
+                block.approved_take = None;
+                block.approved_take_inferred = false;
+            }
+            // A producer can reuse an import's slot and filename for new audio.
+            // This exemption never applies to historical references checked below.
+            if producer_reuse {
+                take.pending_recording = None;
+                take.qc = None;
+                continue;
+            }
+            if old.source == "own" && !old.file.is_empty() && old.file.eq_ignore_ascii_case(&take.file)
+                && changed_audio
+            {
+                return Err(format!("block {} take {}: inconsistent metadata for stored recording", block.id, take.n));
+            }
+            if let Some(pending) = old.pending.as_deref().filter(|p| p.file == take.file) {
+                // Recognition and rollback both compare the original cut.
+                let mut expected = pending.clone();
+                if origin == WriteOrigin::Internal {
+                    if let Some((from, to)) = &project.voice_rename {
+                        if expected.voice == *from {
+                            expected.voice.clone_from(to);
+                        }
+                        // The queued recognition and its rollback still identify
+                        // this audio by the key captured before the library rename.
+                        take.key.clone_from(&expected.key);
+                    }
+                }
+                if origin == WriteOrigin::Internal && take.pending_recording.is_none() {
+                    expected.pending_recording = None;
+                    expected.qc.clone_from(&take.qc);
+                }
+                if *take != expected {
+                    return Err(format!("block {} take {}: pending recording identity changed", block.id, take.n));
+                }
+            }
+        }
+    }
+    let Some(doc) = &project.performance else { return Ok(()) };
+    let referenced = super::project::referenced_takes(doc);
+    let readings = recorded_readings(doc);
+    let files: std::collections::HashSet<_> = prior.values().flat_map(|takes| takes.values())
+        .filter(|recording| !recording.file.is_empty())
+        .map(|recording| recording.file.to_lowercase()).collect();
+    for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+        let old = prior.get(&block.id);
+        for take in &mut block.takes {
+            if !referenced.contains(&(block.id.as_str(), take.n)) {
+                continue;
+            }
+            let Some(recording) = old.and_then(|takes| takes.get(&take.n)) else {
+                if take.source == "fragment" && take.qc.is_none() && block.active != Some(take.n) {
+                    return Err("performance cannot reference a pending recording".into());
+                }
+                if files.contains(&take.file.to_lowercase()) {
+                    return Err("performance history refers to a renumbered recording".into());
+                }
+                continue;
+            };
+            if recording.unchecked_fragment && (origin == WriteOrigin::Snapshot || take.qc.is_none()) {
+                return Err("performance cannot reference a pending recording".into());
+            }
+            if let (Some(selected), Some(&next)) =
+                (&recording.selected, readings.get(&(block.id.as_str(), take.n)))
+            {
+                if selected != next {
+                    return Err("historical selected reading changed".into());
+                }
+            }
+            // An older snapshot may omit the explicit empty transcript that prevents
+            // reconstruction from an inferred original. Never replace recorded words.
+            if recording.legacy_text && recording.spoken_text.as_deref() == Some("")
+                && take.spoken_text.is_none()
+            {
+                take.spoken_text = Some(String::new());
+            }
+            let empty_inference = recording.legacy_text && recording.spoken_text.is_none()
+                && take.text_inferred && take.spoken_text.as_deref() == Some("");
+            if recording.file != take.file || recording.source != take.source
+                || recording.created != take.created || recording.bytes != take.bytes
+                || recording.duration != take.duration
+                || (!empty_inference && recording.spoken_text != take.spoken_text)
+                || recording.spoken_lang != take.spoken_lang
+                || (!recording.legacy_text && (take.text.is_empty() || take.text_inferred))
+                || (!take.text.is_empty() && recording.text.as_ref() != take.text)
+            {
+                return Err("performance history refers to a replaced recording".into());
+            }
+            // Freeze the verified legacy source before the block stops carrying it.
+            if take.text.is_empty() && recording.text.as_ref() != block.text {
+                if recording.text.is_empty() {
+                    return Err("no recorded text for the previous reading".into());
+                }
+                take.text = recording.text.to_string();
+            }
+            take.text_inferred = recording.legacy_text && !take.text.is_empty();
+        }
+    }
     Ok(())
+}
+
+// A global rule may have disappeared since the submitted view was loaded.
+// Only restore a hidden choice that still exists on disk.
+fn retained_languages(stored: &SpeechProject, submitted: &SpeechProject) -> Vec<BlockBinding> {
+    let mut suspended = stored.suspended_languages.clone();
+    if !submitted.suspended_language_blocks.is_empty() {
+        let current: HashMap<_, _> = stored.performance.iter()
+            .flat_map(|doc| doc.bindings.iter().flatten())
+            .map(|binding| (&binding.block_id, binding)).collect();
+        for id in &submitted.suspended_language_blocks {
+            if let Some(&binding) = current.get(id) {
+                if binding.language_plan.is_some() {
+                    suspended.push(binding.clone());
+                }
+            }
+        }
+    }
+    suspended
 }
 
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
 pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
-    with_project_lock(workspace, pid, || save_locked(workspace, pid, project))
+    with_snapshot_lock(workspace, pid, false, |snapshot| {
+        // Unlike try_edit, direct saves can arrive with a stale in-memory copy.
+        let document = path(workspace, pid);
+        let exists = match snapshot.get(&document) {
+            Some(previous) => previous.is_some(),
+            None => present(&document)?,
+        };
+        let (recordings, selections, suspended) = if exists {
+            crate::app::project_revision_at(&workspace.join(pid))?;
+            let stored = load_snapshot(workspace, pid, snapshot)?;
+            // Recognition publishes its verdict through a locked edit. A whole
+            // snapshot can neither confirm an import nor undo a later verdict.
+            let imports: HashMap<_, _> = stored.blocks().flat_map(|block| {
+                block.takes.iter().filter(|take| take.source == "own")
+                    .map(move |take| ((block.id.as_str(), take.n), take))
+            }).collect();
+            for block in project.blocks() {
+                for take in &block.takes {
+                    let Some(&old) = imports.get(&(block.id.as_str(), take.n)) else { continue };
+                    if !old.file.eq_ignore_ascii_case(&take.file) { continue; }
+                    let cleared_by_trim = old.cut != take.cut && take.qc.is_none();
+                    if old.pending_recording != take.pending_recording || (old.qc != take.qc && !cleared_by_trim) {
+                        return Err(format!("block {} take {}: recording verdict changed outside verification", block.id, take.n));
+                    }
+                }
+            }
+            (recordings_before_edit(&stored), stored.selection_inputs(), retained_languages(&stored, project))
+        } else {
+            (HashMap::new(), None, Vec::new())
+        };
+        project.validate_provisional_transitions(selections.as_ref())?;
+        save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended)
+    })
 }
 
-fn save_locked(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
-    super::validation::validate(project)?;
-    let dir = workspace.join(pid);
-    // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
+fn save_locked(
+    workspace: &Path, pid: &str, project: &SpeechProject,
+    previous: &Recordings, snapshot: &Recovery, origin: WriteOrigin,
+    suspended: Vec<BlockBinding>,
+) -> Result<(), String> {
+    project.validate_performance_pid(pid)?;
     let mut thin = project.clone();
+    thin.suspended_language_blocks.clear();
+    check_recordings(&mut thin, previous, origin)?;
+    super::project::freeze_selected_sources(&mut thin);
+    super::validation::validate_book(&thin)?;
+    let dir = workspace.join(pid);
+    validate_snapshot(&dir, &thin)?;
+    if !suspended.is_empty() {
+        // A global dictionary conflict affects the active view, not the
+        // author's stored segment choices. Never replace a new reading or plan.
+        let roles: HashMap<_, _> = thin.performance.iter().flat_map(|d| d.characters.iter().flatten())
+            .filter_map(|r| Some((&r.speaker, r.speech_lang.as_deref()?))).collect();
+        let lines: HashMap<_, _> = thin.blocks().map(|b| (&b.id, b)).collect();
+        let mut original = HashMap::new();
+        for old in suspended {
+            let Some(line) = lines.get(&old.block_id) else { continue };
+            let Some(language) = old.language_plan else { continue };
+            let role = roles.get(&line.speaker).copied();
+            if language.check_block_language(&thin.settings.lang, role, &line.lang).is_ok() {
+                original.insert(old.block_id, (old.reading, language));
+            }
+        }
+        for binding in thin.performance.iter_mut().flat_map(|d| d.bindings.iter_mut().flatten()) {
+            if let Some((reading, language)) = original.remove(&binding.block_id) {
+                if binding.language_plan.is_none() && binding.reading == reading {
+                    binding.language_plan = Some(language);
+                }
+            }
+        }
+        thin.attached_root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
+        thin.clone().refresh_loaded_plans()?;
+    }
+    // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
     thin.dictionary = Vec::new();
     let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
+        // Neither a rejected document nor a revision conflict may publish recovery.
+        if snapshot.pending {
+            apply_recovery(&dir, snapshot)?;
+        }
         let project_tmp = dir.join("project.json.tmp");
         let document = dir.join(PROJECT_FILE);
         let publish_project = || fs::rename(&project_tmp, &document).map_err(|e| format!("{}: {e}", document.display()));
@@ -376,18 +862,397 @@ pub fn edit<R>(workspace: &Path, pid: &str, change: impl FnOnce(&mut SpeechProje
     try_edit(workspace, pid, |project| Ok(change(project)))
 }
 
+pub(super) fn performance_digest(project: &SpeechProject) -> Result<Digest, String> {
+    let section = project.performance.as_ref().filter(|doc| !doc.is_empty());
+    let bytes = serde_json::to_vec(&(section, &project.reading_revisions))
+        .map_err(|error| error.to_string())?;
+    Ok(digest(&bytes))
+}
+
+// Recognition commits or removes a provisional recording in a separate edit.
+// Separate deltas allow recognition jobs to finish in either order.
+#[derive(Clone, Eq, PartialEq, Hash)]
+enum Candidate {
+    Import(String),
+    Fragment { file: String, key: String, source: u32 },
+}
+type RecordingId = (String, u32, Candidate);
+#[derive(Clone, Default)]
+struct RecordingUndos {
+    pending: HashMap<RecordingId, Arc<RecordingUndo>>,
+    deferred: Vec<DeferredPlans>,
+}
+
+#[derive(Clone)]
+struct DeferredPlans {
+    source: Arc<RecordingUndo>,
+    plans: HashSet<String>,
+    waiting: HashSet<RecordingId>,
+}
+
+struct RecordingUndo {
+    text: String,
+    reference: Option<super::project::OwnRef>,
+    voice: Option<String>,
+    engine: String,
+    displaced: Performance,
+    dependency_inputs: HashMap<(String, Option<u32>), Digest>,
+    sample_inputs: HashMap<String, Digest>,
+    pending_binding: Option<BlockBinding>,
+    revisions: std::collections::BTreeMap<String, String>,
+}
+
+impl RecordingUndo {
+    fn dependencies(plan: &crate::performance::types::PerformancePlan)
+        -> impl Iterator<Item = (&String, Option<u32>)>
+    {
+        std::iter::once((&plan.snapshot.block_id, None)).chain(
+            plan.snapshot.transition.previous.iter().map(|prev| (&prev.block, Some(prev.take)))
+        )
+    }
+
+    fn recipe_inputs(book: &SpeechProject, id: &str, recorded: Option<u32>) -> Result<Option<Digest>, String> {
+        let Some(line) = book.blocks().find(|b| b.id == id) else { return Ok(None) };
+        // A predecessor supplies the recorded audio, not its editable binding
+        // or the draft selected by another recognition job. Final validation
+        // separately checks that this take is still the effective predecessor.
+        if let Some(number) = recorded {
+            let Some(take) = line.takes.iter().find(|t| t.n == number) else { return Ok(None) };
+            let bytes = serde_json::to_vec(&(
+                &line.speaker, &line.lang, book.voice_of(line), book.engine_of(line),
+                &take.file, &take.source, take.cut, take.created, take.bytes, take.duration,
+            )).map_err(|e| e.to_string())?;
+            return Ok(Some(digest(&bytes)));
+        }
+        let binding = book.performance.iter().flat_map(|d| d.bindings.iter().flatten())
+            .find(|b| b.block_id == id).cloned().map(|mut binding| {
+                binding.intensity = None;
+                binding
+            });
+        let selected = line.takes.iter().find(|t| Some(t.n) == line.active)
+            .map(|t| (t.n, &t.file, t.cut, t.created, t.bytes, t.duration));
+        let bytes = serde_json::to_vec(&(
+            &line.text, &line.speaker, line.direction.trim(), &line.lang, book.params_of(line),
+            &line.own_ref, book.voice_of(line), book.engine_of(line), binding, selected,
+        )).map_err(|e| e.to_string())?;
+        Ok(Some(digest(&bytes)))
+    }
+
+    fn capture(before: &SpeechProject, after: &SpeechProject, block: &str) -> Result<Option<Self>, String> {
+        let Some(line) = before.blocks().find(|b| b.id == block) else { return Ok(None) };
+        let Some(mut displaced) = before.performance.clone() else { return Ok(None) };
+        let current = after.performance.as_ref();
+        let pending_binding = current.and_then(|d| d.bindings.as_ref())
+            .and_then(|bindings| bindings.iter().find(|b| b.block_id == block)).cloned();
+        displaced.characters = None;
+        displaced.scenes = None;
+        displaced.styles = None;
+        displaced.takes = None;
+        if let Some(bindings) = &mut displaced.bindings {
+            bindings.retain(|b| b.block_id == block && pending_binding.as_ref() != Some(b));
+        }
+        // Speaking a previously silent line can displace a later continuation
+        // even when the imported line never had a binding of its own.
+        let mut dependency_inputs = HashMap::new();
+        if let Some(plans) = &mut displaced.plans {
+            let surviving: std::collections::HashSet<_> = current.into_iter()
+                .flat_map(|d| d.plans.iter().flatten()).map(|p| &p.id).collect();
+            plans.retain(|p| !surviving.contains(&p.id));
+            for (id, recorded) in plans.iter().flat_map(Self::dependencies) {
+                let key = (id.clone(), recorded);
+                if let std::collections::hash_map::Entry::Vacant(entry) = dependency_inputs.entry(key) {
+                    if let Some(inputs) = Self::recipe_inputs(before, id, recorded)? {
+                        entry.insert(inputs);
+                    }
+                }
+            }
+        }
+        let key = |r: &TextRevision| format!("{}@{}", r.id, r.rev);
+        let mut keys: std::collections::HashSet<_> = displaced.bindings.iter().flatten()
+            .filter_map(|b| b.reading.as_ref())
+            .chain(displaced.plans.iter().flatten().map(|p| &p.snapshot.reading))
+            .flat_map(|r| [key(&r.original), key(&r.selected)]).collect();
+        // Historical takes can keep a sample alive after its binding or recipe is displaced.
+        let dependencies: std::collections::HashSet<_> = displaced.plans.iter().flatten()
+            .flat_map(|p| [p.sample.as_ref().map(|s| &s.id), p.snapshot.transition.style_source.as_ref()])
+            .flatten()
+            .chain(displaced.bindings.iter().flatten().filter_map(|b| b.sample.as_ref().map(|s| &s.id)))
+            .collect();
+        let mut sample_inputs = HashMap::new();
+        if let Some(samples) = &mut displaced.samples {
+            for sample in samples.iter().filter(|s| dependencies.contains(&s.id)) {
+                let bytes = serde_json::to_vec(sample).map_err(|e| e.to_string())?;
+                sample_inputs.insert(sample.id.clone(), digest(&bytes));
+            }
+            samples.retain(|s| s.reading.as_ref().is_some_and(|r| {
+                (r.id == block || keys.contains(&key(r))) && !current.into_iter()
+                    .flat_map(|d| d.samples.iter().flatten()).any(|t| t.id == s.id)
+            }));
+            keys.extend(samples.iter().filter_map(|s| s.reading.as_ref().map(key)));
+        }
+        if displaced.is_empty() { return Ok(None); }
+        let revisions = before.reading_revisions.iter().filter(|(id, _)| keys.contains(*id))
+            .map(|(id, text)| (id.clone(), text.clone())).collect();
+        Ok(Some(Self {
+            text: line.text.clone(), reference: line.own_ref.clone(),
+            voice: before.voice_of(line), engine: before.engine_of(line).to_owned(),
+            displaced, dependency_inputs, sample_inputs, pending_binding, revisions,
+        }))
+    }
+
+    fn matching_samples(&self, samples: &[crate::performance::types::PerformanceSample]) -> HashSet<String> {
+        // References carry only an ID and purpose, not a revision.
+        samples.iter().filter(|s| self.sample_inputs.get(&s.id).is_some_and(|expected| {
+            serde_json::to_vec(s).is_ok_and(|bytes| digest(&bytes) == *expected)
+        })).map(|s| s.id.clone()).collect()
+    }
+
+    fn restore(self: &Arc<Self>, project: &mut SpeechProject, id: &RecordingId,
+        deferred: &mut Vec<DeferredPlans>, remaining: &HashSet<RecordingId>,
+        suspended: &mut Vec<BlockBinding>) {
+        let Some(line) = project.blocks().find(|b| b.id == id.0) else { return };
+        if line.text != self.text { return; }
+        let retained = line.takes.iter().find(|t| t.n == id.1);
+        match &id.2 {
+            Candidate::Import(_) if retained.is_some() => return,
+            // A checked but lower-ranked fragment remains available for comparison.
+            Candidate::Fragment { file, key, source } if line.active != Some(*source)
+                || retained.is_some_and(|t| t.source != "fragment" || &t.file != file || &t.key != key) => return,
+            _ => {}
+        }
+        let same_recipe_inputs = line.own_ref == self.reference
+            && project.voice_of(line) == self.voice && project.engine_of(line) == self.engine;
+        let speaker = line.speaker.clone();
+        let block_lang = line.lang.clone();
+        if project.performance.is_none() {
+            if !same_recipe_inputs || self.pending_binding.is_some() || !project.reading_revisions.is_empty() {
+                return;
+            }
+            let mut empty = self.displaced.clone();
+            empty.plans = None;
+            empty.samples = None;
+            project.performance = Some(empty);
+        }
+        let Some(doc) = project.performance.as_mut() else { return };
+        let role_lang = doc.characters.iter().flatten().find(|role| role.speaker == speaker)
+            .and_then(|role| role.speech_lang.as_deref());
+        let language_matches = |language: &crate::performance::types::LanguagePlan| {
+            language.check_block_language(&project.settings.lang, role_lang, &block_lang).is_ok()
+        };
+        let restore_binding = if let Some(old) = self.displaced.bindings.iter().flatten().next() {
+            let Some(binding) = doc.bindings.iter_mut().flatten().find(|b| b.block_id == id.0) else { return };
+            let Some(pending) = &self.pending_binding else { return };
+            if binding.reading != pending.reading { return; }
+            Some((binding, old, pending))
+        } else {
+            None
+        };
+        for sample in self.displaced.samples.iter().flatten() {
+            let samples = doc.samples.get_or_insert_with(Vec::new);
+            if !samples.iter().any(|s| s.id == sample.id) {
+                samples.push(sample.clone());
+            }
+        }
+        let matching = self.matching_samples(doc.samples.as_deref().unwrap_or_default());
+        let mut restored_language = false;
+        if let Some((binding, old, pending)) = restore_binding {
+            binding.reading.clone_from(&old.reading);
+            if binding.focus == pending.focus { binding.focus.clone_from(&old.focus); }
+            if binding.pauses == pending.pauses { binding.pauses.clone_from(&old.pauses); }
+            if binding.sample == pending.sample
+                && old.sample.as_ref().is_none_or(|s| matching.contains(&s.id))
+            {
+                binding.sample.clone_from(&old.sample);
+            }
+            if binding.language_plan == pending.language_plan && old.language_plan.as_ref().is_none_or(language_matches) {
+                restored_language = binding.language_plan.is_none() && old.language_plan.is_some();
+                binding.language_plan.clone_from(&old.language_plan);
+            }
+        }
+        for (key, text) in &self.revisions {
+            let matches = |r: &TextRevision| format!("{}@{}", r.id, r.rev) == *key;
+            let used = doc.bindings.iter().flatten().filter_map(|b| b.reading.as_ref())
+                .chain(doc.plans.iter().flatten().map(|p| &p.snapshot.reading))
+                .any(|r| matches(&r.original) || matches(&r.selected))
+                || doc.samples.iter().flatten().filter_map(|s| s.reading.as_ref()).any(matches);
+            if used {
+                project.reading_revisions.entry(key.clone()).or_insert_with(|| text.clone());
+            }
+        }
+        // The dictionary can change while recognition owns the line. Restore
+        // the reading independently of now-invalid pronunciation boundaries.
+        if restored_language && project.validate_performance().is_err() {
+            let mut candidate = project.clone();
+            let global_only = candidate.refresh_loaded_plans().is_ok()
+                && candidate.suspended_languages.iter().any(|b| b.block_id == id.0);
+            if global_only || project.local_language_conflict(&id.0) {
+                let binding = project.performance.iter_mut().flat_map(|d| d.bindings.iter_mut().flatten())
+                    .find(|b| b.block_id == id.0).expect("restored binding");
+                if global_only {
+                    suspended.push(binding.clone());
+                }
+                binding.language_plan = None;
+            }
+        }
+        if same_recipe_inputs && self.displaced.plans.iter().flatten().next().is_some() {
+            deferred.push(DeferredPlans {
+                source: Arc::clone(self),
+                plans: self.displaced.plans.iter().flatten().map(|p| p.id.clone()).collect(),
+                waiting: remaining.clone(),
+            });
+        }
+    }
+
+    fn restore_plans(&self, project: &mut SpeechProject, candidates: &mut HashSet<String>) {
+        if let Some(doc) = &project.performance {
+            let matching = self.matching_samples(doc.samples.as_deref().unwrap_or_default());
+            // Only displaced, unrecorded recipes are candidates. Check each against
+            // the final book, including predecessor selection and continuation limits.
+            let unchanged: std::collections::HashSet<_> = self.dependency_inputs.iter()
+                .filter_map(|((block, recorded), expected)| {
+                    Self::recipe_inputs(project, block, *recorded).is_ok_and(|actual| actual == Some(*expected))
+                        .then_some((block, *recorded))
+                }).collect();
+            for plan in self.displaced.plans.iter().flatten() {
+                if !candidates.contains(&plan.id)
+                    || Self::dependencies(plan).any(|dependency| !unchanged.contains(&dependency))
+                {
+                    continue;
+                }
+                if plan.sample.as_ref().is_some_and(|s| !matching.contains(&s.id))
+                    || plan.snapshot.transition.style_source.as_ref().is_some_and(|id| !matching.contains(id))
+                {
+                    continue;
+                }
+                let doc = project.performance.as_mut().unwrap();
+                if doc.plans.iter().flatten().any(|p| p.id == plan.id) {
+                    candidates.remove(&plan.id);
+                    continue;
+                }
+                let had_plans = doc.plans.is_some();
+                doc.plans.get_or_insert_with(Vec::new).push(plan.clone());
+                let reading = &plan.snapshot.reading;
+                let mut added = Vec::new();
+                for revision in [&reading.original, &reading.selected] {
+                    let key = format!("{}@{}", revision.id, revision.rev);
+                    if !project.reading_revisions.contains_key(&key) {
+                        if let Some(text) = self.revisions.get(&key) {
+                            project.reading_revisions.insert(key.clone(), text.clone());
+                            added.push(key);
+                        }
+                    }
+                }
+                if project.validate_performance().is_err() {
+                    let doc = project.performance.as_mut().unwrap();
+                    doc.plans.as_mut().unwrap().pop();
+                    if !had_plans { doc.plans = None; }
+                    for key in added {
+                        project.reading_revisions.remove(&key);
+                    }
+                } else {
+                    candidates.remove(&plan.id);
+                }
+            }
+        }
+        if project.performance.as_ref().is_some_and(Performance::is_empty) {
+            project.performance = None;
+        }
+    }
+}
+
+fn pending_recordings(project: &SpeechProject) -> std::collections::HashSet<RecordingId> {
+    project.blocks().flat_map(|block| block.takes.iter().filter_map(move |take| {
+        if take.file.is_empty() { return None; }
+        let candidate = match take.source.as_str() {
+            "own" => Candidate::Import(take.pending_recording.clone()?),
+            "fragment" if block.active != Some(take.n) && take.text == block.text => {
+                Candidate::Fragment { file: take.file.clone(), key: take.key.clone(), source: block.active? }
+            }
+            _ => return None,
+        };
+        Some((block.id.clone(), take.n, candidate))
+    })).collect()
+}
+
 pub(crate) fn try_edit<R>(
     workspace: &Path,
     pid: &str,
     change: impl FnOnce(&mut SpeechProject) -> Result<R, String>,
 ) -> Result<R, String> {
-    with_project_lock(workspace, pid, || {
-        let mut project = load_locked(workspace, pid)?;
+    with_snapshot_lock(workspace, pid, false, |snapshot| {
+        // Keep only fingerprints, never private sample or reading content. A replay
+        // is recognized only while the same project still has the committed result.
+        type Replay = (PathBuf, (super::project::QueuedPerformance, Digest));
+        static QUEUED: LazyLock<Mutex<std::collections::VecDeque<Replay>>> =
+            LazyLock::new(Default::default);
+        static RECORDING_UNDO: LazyLock<Mutex<HashMap<PathBuf, RecordingUndos>>> =
+            LazyLock::new(Default::default);
+        type ApprovalUndo = (u32, Digest, Option<[f64; 2]>);
+        static APPROVAL_UNDO: LazyLock<Mutex<HashMap<PathBuf, HashMap<String, ApprovalUndo>>>> =
+            LazyLock::new(Default::default);
+        crate::app::project_revision_at(&workspace.join(pid))?;
+        let mut project = load_snapshot(workspace, pid, snapshot)?;
+        let mut suspended = std::mem::take(&mut project.suspended_languages);
+        project.suspended_language_blocks.clear();
+        let key = writer_key(workspace, pid)?;
+        let mut undo = RECORDING_UNDO.lock().unwrap_or_else(|e| e.into_inner())
+            .get(&key).cloned().unwrap_or_default();
+        let pending = pending_recordings(&project);
+        let queued = QUEUED.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .find_map(|(path, entry)| (path == &key).then(|| entry.clone()));
+        let selections = project.selection_inputs();
+        let original = if project.performance.is_some() || queued.is_some()
+            || !undo.pending.is_empty() || !undo.deferred.is_empty() {
+            Some(performance_digest(&project)?)
+        } else {
+            None
+        };
+        project.queued_performance = queued.filter(|(_, after)| Some(*after) == original).map(|(prior, _)| prior);
+        let replay = project.queued_performance.clone();
+        let inputs = original.map(|_| super::project::BookInputs::capture(&project));
+        let mut recordings = recordings_before_edit(&project);
         let approvals: HashMap<_, _> = project.blocks()
             .filter(|b| b.review == "approved")
             .map(|b| (b.id.clone(), b.approved_take))
             .collect();
         let out = change(&mut project)?;
+        project.validate_provisional_transitions(selections.as_ref())?;
+        let remaining = pending_recordings(&project);
+        let unchanged_document = original.is_some() && Some(performance_digest(&project)?) == original;
+        let mut implicit_edit = false;
+        if let (Some(inputs), Some(prior)) = (inputs.as_ref(), original) {
+            // Only an explicit replacement operation can authorize dropping block history.
+            if inputs.preserves_ids(&project) && unchanged_document {
+                implicit_edit = true;
+                project.reconcile_book_edit(inputs, prior);
+            }
+        }
+        project.reconcile_selection(selections);
+        if unchanged_document && !pending.is_subset(&remaining) {
+            // Restore each binding once. A second provisional line can still
+            // obstruct a continuation after its original owner rolls back.
+            for id in pending.difference(&remaining) {
+                if let Some(old) = undo.pending.get(id) {
+                    old.restore(&mut project, id, &mut undo.deferred, &remaining, &mut suspended);
+                }
+            }
+            undo.deferred.retain_mut(|batch| {
+                batch.source.restore_plans(&mut project, &mut batch.plans);
+                batch.waiting.retain(|id| remaining.contains(id));
+                !batch.waiting.is_empty() && !batch.plans.is_empty()
+            });
+        } else if !unchanged_document && !undo.deferred.is_empty() {
+            // An unrelated author edit is not a decision about the missing
+            // recipe. Never overwrite a replacement or an explicit removal.
+            undo.deferred.retain_mut(|batch| {
+                let Some(doc) = project.performance.as_ref().filter(|d| !d.is_empty()) else { return false };
+                for plan in doc.plans.iter().flatten() {
+                    batch.plans.remove(&plan.id);
+                }
+                batch.waiting.retain(|id| remaining.contains(id));
+                !batch.waiting.is_empty() && !batch.plans.is_empty()
+            });
+        }
         for block in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
             let Some(&number) = approvals.get(&block.id) else { continue };
             if matches!(block.review.as_str(), "" | "fix") && block.approved_take == number {
@@ -399,15 +1264,398 @@ pub(crate) fn try_edit<R>(
                 block.review.clear();
             }
         }
-        save_locked(workspace, pid, &project)?;
+        let after = original.map(|_| performance_digest(&project)).transpose()?;
+        undo.pending.retain(|id, _| pending.contains(id) && remaining.contains(id));
+        if implicit_edit && original != after && !remaining.is_subset(&pending) {
+                let prior = load_snapshot(workspace, pid, snapshot)?;
+            for id in remaining.difference(&pending) {
+                if prior.blocks().any(|b| b.id == id.0 && b.takes.iter().any(|t| t.n == id.1)) {
+                    continue;
+                }
+                if matches!(&id.2, Candidate::Fragment { .. }) && project.editor_update {
+                    continue;
+                }
+                if let Some(delta) = RecordingUndo::capture(&prior, &project, &id.0)? {
+                    undo.pending.insert(id.clone(), Arc::new(delta));
+                }
+            }
+        }
+        let origin = if project.editor_update { WriteOrigin::Snapshot } else { WriteOrigin::Internal };
+        // Undo of a legacy review may carry the inferred flag. Only the exact
+        // decision displaced by clearing or replacing approval can return.
+        let mut corrections = APPROVAL_UNDO.lock().unwrap_or_else(|e| e.into_inner())
+            .get(&key).cloned().unwrap_or_default();
+        corrections.retain(|id, _| recordings.contains_key(id));
+        for block in project.blocks() {
+            let Some(previous) = recordings.get_mut(&block.id) else { continue };
+            let displaced = corrections.remove(&block.id);
+            let explicit = project.editor_update && block.review == "approved"
+                && !block.approved_take_inferred && block.approved_take.is_some();
+            if matches!(block.review.as_str(), "" | "fix") || explicit {
+                if let Some((&number, old)) = previous.iter().find(|(_, t)| t.approved && t.approval_inferred) {
+                    corrections.insert(block.id.clone(), (number, old.audio_identity()?, old.cut));
+                } else if let Some((number, identity, cut)) = displaced {
+                    if let Some(old) = previous.get(&number) {
+                        if old.audio_identity()? == identity {
+                            corrections.insert(block.id.clone(), (number, identity, cut));
+                        }
+                    }
+                }
+            } else if project.editor_update && block.review == "approved" && block.approved_take_inferred
+                && !previous.values().any(|t| t.approved && t.approval_inferred)
+            {
+                if let Some((number, identity, cut)) = displaced {
+                    if let Some(old) = previous.get(&number) {
+                        if old.audio_identity()? == identity && block.approved_take == Some(number)
+                            && block.takes.iter().any(|take| take.n == number && take.cut == cut)
+                        {
+                            for take in previous.values_mut() {
+                                take.approved = false;
+                            }
+                            let old = previous.get_mut(&number).expect("verified approval target");
+                            old.cut = cut;
+                            old.approved = true;
+                            old.approval_inferred = true;
+                        }
+                    }
+                }
+            }
+        }
+        let suspended = if project.suspended_language_blocks.is_empty() {
+            suspended
+        } else {
+            retained_languages(&load_snapshot(workspace, pid, snapshot)?, &project)
+        };
+        save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended)?;
+        {
+            let mut cache = APPROVAL_UNDO.lock().unwrap_or_else(|e| e.into_inner());
+            if corrections.is_empty() {
+                cache.remove(&key);
+            } else {
+                cache.insert(key.clone(), corrections);
+            }
+        }
+        if !pending.is_empty() || !remaining.is_empty() {
+            let mut cache = RECORDING_UNDO.lock().unwrap_or_else(|e| e.into_inner());
+            if undo.pending.is_empty() && undo.deferred.is_empty() {
+                cache.remove(&key);
+            } else {
+                cache.insert(key.clone(), undo);
+            }
+        }
+        if let (Some(prior), Some(after)) = (original, after) {
+            if prior != after {
+                let mut cache = QUEUED.lock().unwrap_or_else(|e| e.into_inner());
+                cache.retain(|(path, _)| path != &key);
+                if let (Some(mut next), Some(inputs)) = (
+                    project.queued_performance.filter(|entry| entry.prior == prior), inputs,
+                ) {
+                    next.record(replay, inputs, after);
+                    cache.push_front((key, (next, after)));
+                    cache.truncate(32);
+                }
+            }
+        }
         Ok(out)
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::speech::project as sp;
+
+    #[test]
+    fn incompatible_pending_snapshot_is_not_published_or_cleaned() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let dir = ws.join("book");
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(PROJECT_FILE);
+        let backup = file.with_extension("json.bak");
+        let invalid = br#"{"kind":"speech","performance":{"schema":2}}"#;
+        let valid = br#"{"kind":"speech"}"#;
+        for published in [false, true] {
+            let live: &[u8] = if published { invalid } else { valid };
+            fs::write(&file, live).unwrap();
+            fs::write(&backup, invalid).unwrap();
+            fs::write(dictionary_file(&dir), b"[]").unwrap();
+            Pending {
+                old_project: Some(digest(invalid)), old_dictionary: Some(digest(b"[]")),
+                new_project: digest(live),
+                new_dictionary: if published { digest(b"[]") } else { digest(b"other") },
+            }.record(&dir).unwrap();
+            let marker = fs::read(dir.join(PENDING)).unwrap();
+            assert!(load(ws, "book").is_err());
+            assert_eq!(fs::read(&file).unwrap(), live);
+            assert_eq!(fs::read(&backup).unwrap(), invalid.as_slice());
+            assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+        }
+    }
+
+    #[test]
+    fn recovery_rejects_orphan_revisions_on_either_side_without_publication() {
+        let orphan: &[u8] = br#"{"kind":"speech","reading_revisions":{"b17@1":"private"}}"#;
+        assert_recovery_preserves_participants(orphan, "reading_revisions without performance");
+    }
+
+    #[test]
+    fn recovery_rejects_incompatible_participants_even_when_not_selected() {
+        assert_recovery_preserves_participants(
+            br#"{"kind":"speech","performance":{"schema":2}}"#, "invalid performance V1 schema",
+        );
+        assert_recovery_preserves_participants(
+            br#"{"kind":"speech","performance":{"schema":2,"schema":1}}"#, "duplicate performance field",
+        );
+    }
+
+    pub(in crate::speech) fn assert_recovery_preserves_participants(invalid: &[u8], reason: &str) {
+        let legacy: &[u8] = br#"{"kind":"speech"}"#;
+        for (old, new) in [(legacy, invalid), (invalid, legacy)] {
+            for (staged, dictionary_published) in [(true, false), (true, true), (false, false), (false, true)] {
+                let root = tempfile::tempdir().unwrap();
+                let dir = root.path().join("book");
+                fs::create_dir(&dir).unwrap();
+                let file = dir.join(PROJECT_FILE);
+                let rules = dictionary_file(&dir);
+                let mut files = vec![
+                    (file.clone(), if staged { old } else { new }),
+                    (file.with_extension("json.bak"), old),
+                    (rules.clone(), if dictionary_published { b"[ ]".as_slice() } else { b"[]".as_slice() }),
+                    (rules.with_extension("json.bak"), b"[]".as_slice()),
+                ];
+                if staged {
+                    files.push((file.with_extension("json.tmp"), new));
+                }
+                if !dictionary_published {
+                    files.push((rules.with_extension("json.tmp"), b"[ ]".as_slice()));
+                }
+                for (path, bytes) in &files {
+                    fs::write(path, bytes).unwrap();
+                }
+                Pending {
+                    old_project: Some(digest(old)), new_project: digest(new),
+                    old_dictionary: Some(digest(b"[]")), new_dictionary: digest(b"[ ]"),
+                }.record(&dir).unwrap();
+                let marker = fs::read(dir.join(PENDING)).unwrap();
+                assert!(load(root.path(), "book").unwrap_err().contains(reason));
+                assert!(with_project_lock(root.path(), "book", || Ok(())).is_err());
+                for (path, bytes) in files {
+                    assert_eq!(fs::read(path).unwrap(), bytes);
+                }
+                assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+            }
+        }
+    }
+
+    pub(in crate::speech) fn assert_rejected_writes_preserve_pair(invalid: &SpeechProject, reason: &str) {
+        let old: &[u8] = br#"{"kind":"speech","name":"old","performance":{"schema":1}}"#;
+        let new: &[u8] = br#"{"kind":"speech","name":"new","performance":{"schema":1}}"#;
+        let original: &[u8] = b"[]";
+        let updated: &[u8] = b"[ ]";
+        for project_first in [false, true] {
+            for direct in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let ws = root.path();
+                let dir = ws.join("book");
+                fs::create_dir(&dir).unwrap();
+                let document = dir.join(PROJECT_FILE);
+                let rules = dictionary_file(&dir);
+                let files = [
+                    (document.clone(), if project_first { new } else { old }),
+                    (rules.clone(), if project_first { original } else { updated }),
+                    (document.with_extension("json.bak"), old),
+                    (rules.with_extension("json.bak"), original),
+                    if project_first { (rules.with_extension("json.tmp"), updated) }
+                    else { (document.with_extension("json.tmp"), new) },
+                ];
+                for (path, bytes) in &files {
+                    fs::write(path, bytes).unwrap();
+                }
+                Pending {
+                    old_project: Some(digest(old)), new_project: digest(new),
+                    old_dictionary: Some(digest(original)), new_dictionary: digest(updated),
+                }.record(&dir).unwrap();
+                let marker = fs::read(dir.join(PENDING)).unwrap();
+                let revision = crate::app::project_revision_at(&dir).unwrap();
+                let write = |candidate: &SpeechProject| {
+                    if direct {
+                        save(ws, "book", candidate)
+                    } else {
+                        edit(ws, "book", |book| {
+                            assert_eq!(book.name, "old");
+                            book.clone_from(candidate);
+                        })
+                    }
+                };
+                assert!(write(invalid).unwrap_err().contains(reason));
+                assert_eq!(crate::app::project_revision_at(&dir).unwrap(), revision);
+                assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+                for (path, bytes) in &files {
+                    assert_eq!(fs::read(path).unwrap().as_slice(), *bytes);
+                }
+                let mut accepted: SpeechProject = serde_json::from_slice(old).unwrap();
+                accepted.name = "accepted".into();
+                write(&accepted).unwrap();
+                assert_eq!(load(ws, "book").unwrap().name, "accepted");
+                assert_eq!(crate::app::project_revision_at(&dir).unwrap(), revision + 1);
+                assert!(!dir.join(PENDING).exists());
+                assert!(files[2..].iter().all(|(path, _)| !path.exists()));
+            }
+        }
+    }
+
+    #[test]
+    fn interrupted_dictionary_rollback_keeps_both_snapshots_available() {
+        check_interrupted_rollback(br#"{"kind":"speech","name":"new"}"#, b"[ ]");
+    }
+
+    pub(in crate::speech) fn check_interrupted_rollback(new: &[u8], updated: &[u8]) {
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        let dir = workspace.join("book");
+        fs::create_dir_all(&dir).unwrap();
+        let old = br#"{"kind":"speech","name":"old"}"#;
+        for original in [None, Some(b"[]".as_slice())] {
+            fs::write(dir.join(PROJECT_FILE), old).unwrap();
+            fs::write(dir.join("project.json.tmp"), new).unwrap();
+            let rules = dictionary_file(&dir);
+            fs::write(&rules, updated).unwrap();
+            if let Some(bytes) = original {
+                fs::write(rules.with_extension("json.bak"), bytes).unwrap();
+            }
+            Pending {
+                old_project: Some(digest(old)), new_project: digest(new),
+                old_dictionary: original.map(digest), new_dictionary: digest(updated),
+            }.record(&dir).unwrap();
+            restore_participants(&dir, &recovery_plan(&dir).unwrap()).unwrap();
+            let staged = rules.with_extension("json.tmp");
+            assert_eq!(fs::read(&staged).unwrap(), updated);
+            fs::write(&staged, b"corrupt").unwrap();
+            let participants = || {
+                [PROJECT_FILE, DICTIONARY_FILE, "project.json.tmp", "dictionary.json.tmp",
+                    "project.json.bak", "dictionary.json.bak", PENDING]
+                    .map(|name| read_optional(&dir.join(name)).unwrap())
+            };
+            let before = participants();
+            assert!(load(&workspace, "book").unwrap_err().contains("unrecognized snapshot"));
+            assert_eq!(participants(), before);
+            fs::write(&staged, updated).unwrap();
+            for _ in 0..2 {
+                assert_eq!(load(&workspace, "book").unwrap().name, "old");
+            }
+            if present(&dir.join(PENDING)).unwrap() {
+                recover(&dir).unwrap();
+            }
+            assert_eq!(read_optional(&rules).unwrap().as_deref(), original);
+            assert_eq!(fs::read(dir.join(PROJECT_FILE)).unwrap(), old.as_slice());
+        }
+    }
+
+    #[test]
+    fn recovery_preserves_unrecognized_sidecars_before_and_after_publication() {
+        let old: &[u8] = br#"{"kind":"speech","name":"old"}"#;
+        let new: &[u8] = br#"{"kind":"speech","name":"new"}"#;
+        let original: &[u8] = b"[]";
+        let updated: &[u8] = b"[ ]";
+        for (name, foreign) in [
+            (PROJECT_FILE, br#"{"kind":"speech"}"#.as_slice()),
+            (PROJECT_FILE, br#"{"kind":"speech","performance":{"schema":1}}"#.as_slice()),
+            (PROJECT_FILE, br#"{"kind":"speech","performance":{"schema":1,"bindings":[{"blockId":"b"}]}}"#.as_slice()),
+            ("dictionary.json", b"[  ]".as_slice()),
+        ] {
+            for suffix in ["json.bak", "json.tmp"] {
+                for published in [false, true] {
+                    let root = tempfile::tempdir().unwrap();
+                    let dir = root.path().join("book");
+                    fs::create_dir(&dir).unwrap();
+                    let document = dir.join(PROJECT_FILE);
+                    let rules = dictionary_file(&dir);
+                    let mut files = [
+                        (document.clone(), if published { new } else { old }),
+                        (rules.clone(), if published { updated } else { original }),
+                        (document.with_extension("json.bak"), old),
+                        (document.with_extension("json.tmp"), new),
+                        (rules.with_extension("json.bak"), original),
+                        (rules.with_extension("json.tmp"), updated),
+                    ];
+                    let target = dir.join(name).with_extension(suffix);
+                    for (path, bytes) in &mut files {
+                        if *path == target { *bytes = foreign; }
+                        fs::write(&*path, *bytes).unwrap();
+                    }
+                    Pending {
+                        old_project: Some(digest(old)), new_project: digest(new),
+                        old_dictionary: Some(digest(original)), new_dictionary: digest(updated),
+                    }.record(&dir).unwrap();
+                    let marker = fs::read(dir.join(PENDING)).unwrap();
+                    assert!(load(root.path(), "book").unwrap_err().contains("unrecognized snapshot"));
+                    assert!(with_project_lock(root.path(), "book", || Ok(())).is_err());
+                    for (path, bytes) in files {
+                        assert_eq!(fs::read(path).unwrap(), bytes);
+                    }
+                    assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recovery_only_replaces_recognized_publication_states() {
+        let old: &[u8] = br#"{"kind":"speech","name":"Before","performance":{"schema":1,"bindings":[]}}"#;
+        let new: &[u8] = br#"{"kind":"speech","name":"After","performance":{"schema":1,"bindings":[]}}"#;
+        let foreign: &[u8] = br#"{"kind":"speech","performance":{"schema":2}}"#;
+        let original: &[u8] = b"[]";
+        let updated: &[u8] = b"[ ]";
+        for (live, rules, expected) in [
+            (old, original, Some("Before")),
+            (old, updated, Some("Before")),
+            (new, original, Some("Before")),
+            (new, updated, Some("After")),
+            (foreign, updated, None),
+            (new, b"[  ]".as_slice(), None),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let dir = root.path().join("book");
+            fs::create_dir(&dir).unwrap();
+            let file = dir.join(PROJECT_FILE);
+            let dictionary = dictionary_file(&dir);
+            let backup = file.with_extension("json.bak");
+            let prior_rules = dictionary.with_extension("json.bak");
+            fs::write(&file, live).unwrap();
+            fs::write(&dictionary, rules).unwrap();
+            fs::write(&backup, old).unwrap();
+            fs::write(&prior_rules, original).unwrap();
+            Pending {
+                old_project: Some(digest(old)), old_dictionary: Some(digest(original)),
+                new_project: digest(new), new_dictionary: digest(updated),
+            }.record(&dir).unwrap();
+            let marker = fs::read(dir.join(PENDING)).unwrap();
+            let result = load(root.path(), "book");
+            assert_eq!(fs::read(&file).unwrap(), live);
+            assert_eq!(fs::read(&dictionary).unwrap(), rules);
+            assert_eq!(fs::read(&backup).unwrap(), old);
+            assert_eq!(fs::read(&prior_rules).unwrap(), original);
+            assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+            if let Some(name) = expected {
+                assert_eq!(result.unwrap().name, name);
+                with_project_lock(root.path(), "book", || Ok(())).unwrap();
+                assert_eq!(fs::read(&file).unwrap(), if name == "After" { new } else { old });
+                assert_eq!(fs::read(&dictionary).unwrap(), if name == "After" { updated } else { original });
+                assert!(!dir.join(PENDING).exists());
+                assert!(!backup.exists());
+                assert!(!prior_rules.exists());
+            } else {
+                assert!(result.unwrap_err().contains("unrecognized snapshot"));
+                assert!(with_project_lock(root.path(), "book", || Ok(())).is_err());
+                assert_eq!(fs::read(&file).unwrap(), live);
+                assert_eq!(fs::read(&dictionary).unwrap(), rules);
+                assert_eq!(fs::read(&backup).unwrap(), old);
+                assert_eq!(fs::read(&prior_rules).unwrap(), original);
+                assert_eq!(fs::read(dir.join(PENDING)).unwrap(), marker);
+            }
+        }
+    }
 
     #[tokio::test]
     async fn interrupted_pair_card() {
