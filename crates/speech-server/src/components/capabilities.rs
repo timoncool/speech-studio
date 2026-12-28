@@ -1,0 +1,371 @@
+use super::packages;
+use crate::engines::{self, acpp, models, tcpp_asr};
+use acpp_server::{asset::Build, Mode, ModelEntry, ServerConfig, SERVERS};
+use serde_json::{json, Value};
+use speech_engines::qwen;
+use std::{io::Read, path::Path, sync::Arc, time::Duration};
+
+#[cfg(test)]
+mod tests;
+
+// Source specifications (audio.cpp 26fecbb9, transcribe.cpp 490110a7), not installation records.
+const AUDIO: &[&str] = &[
+    "ace_music", "ace_step", "apollo", "ast_audioset", "audio8_asr", "audio8_tts", "audio_flamingo",
+    "audiosr", "auk", "beat_this", "breeze_tts", "bs_roformer", "builtin_audio_utils", "canary_asr",
+    "ced", "chatterbox", "chatterbox_turbo", "chotu_tts", "citrinet_asr", "cohere_asr", "cohere_asr2",
+    "confucius4_r2t2", "confucius4_tts", "controlfoley", "cosyvoice3", "crisperwhisper", "dbs",
+    "deformer", "dettato", "dialogue_sidon2", "ditto", "dots_tts", "dramabox", "echo_tts", "edda_asr",
+    "f5_tts", "firered_audio", "firered_vad", "fireredtts3", "fish_atd", "fish_audio", "fish_drama3",
+    "fish_realtime", "fluid_speech", "foundation_1", "fun_asr_nano", "gigaam_asr", "gigaam_vad",
+    "gigaedge_tts", "glm_tts", "gradium_phonon", "granite5asr", "granite_speech5", "haas_asr", "haru",
+    "heartmula", "higgs_audio_stt", "higgs_audio_tts", "htdemucs", "htdemucs_6stems", "hviske_asr",
+    "hviske_asr_v6", "index_echo", "index_tts2", "inflect_v2", "irodori_tts", "irodori_tts_v5",
+    "kale_tts", "kitten_tts", "kitten_tts2", "kokoro_tts", "kroko_asr", "kugelaudio", "latentsync",
+    "lfm2_audio", "lfm3_audio", "lfm_d1_omni", "libra_tts", "liveavatar", "longcat_audiodit2", "m5_tts",
+    "magenta_realtime_2", "magenta_realtime_3", "magpie_tts", "maya1", "meanvc2", "mel_band_roformer",
+    "micro_wake_word", "midashenglm_gen", "ming3_audio", "ming3_tts", "minimax_h3", "minimax_music3",
+    "miocodec", "miotts", "mira_tts", "mms_forced_aligner", "moonshine_asr", "moss_soundeffect",
+    "moss_transcribe_diarize", "moss_tts_local", "moss_tts_nano", "moss_tts_v15", "moss_ttsd",
+    "moss_voicegen", "mossformer2", "mulacover", "muscriptor", "nemo_conformer_ctc", "nemotron_3_diar",
+    "nemotron_asr", "nemotron_transcribe", "neutts", "neutts_mini", "niagara_asr", "omnivoice",
+    "open_wake_word", "outetts", "overtone", "owsm", "owsm_ctc", "parakeet_tdt", "personaplex",
+    "phonon2_asr", "piper_tts", "plapre", "pocket_tts", "pocket_tts_small", "pulsevad", "qwen3_asr",
+    "qwen3_forced_aligner", "qwen3_tts", "qwen_audio_jev", "realtime_reuse", "redimnet", "reuse",
+    "reverb", "rosvot", "rvc", "sam_audio", "samsone", "sanotts", "seed_vc", "sense_asr", "sheetsage2",
+    "sherpa_kws", "sidon", "smart_turn", "soprano_tts", "sopro_tts", "sortformer_diar",
+    "sortformer_diar_v2", "soulx_flashhead", "soulx_singer", "stable_audio", "supertonic", "talkinghead",
+    "tf_gridnet", "tiny_voca", "tone_color_vc", "underdog_bark3", "universr", "vevo2", "vibeasr",
+    "vibevoice", "vibevoice_asr", "vibevoice_asr_streaming", "vieneu_v3_turbo", "voice_isolator",
+    "voxcpm1", "voxcpm2", "voxmel_tts", "voxtral_realtime", "voxtral_tts", "voxtream3", "wespeaker",
+    "whistle_asr", "xtts_v2", "yingmusic_singer_plus", "yue2", "zipvoice", "zonos2", "zonos3",
+    "zonos3_small",
+];
+
+const TRANSCRIBE: &[&str] = &[
+    "Nemotron-3-Diarization", "breeze-asr-25", "canary-180m-flash", "canary-1b", "canary-1b-flash",
+    "canary-1b-v2", "canary-qwen-2.5b", "cohere-transcribe-03-2026", "cohere-transcribe-2.0",
+    "cohere-transcribe-2.0-nano", "cohere-transcribe-arabic-07-2026",
+    "diar_streaming_sortformer_4spk-v2.1", "fun-asr-mlt-nano-2512", "fun-asr-nano-2512",
+    "gigaam-multilingual-v2-e2e-rnnt", "gigaam-v3-ctc", "gigaam-v3-e2e-ctc", "gigaam-v3-e2e-rnnt",
+    "gigaam-v3-rnnt", "gigaam-v4-e2e-rnnt", "granite-4.0-1b-speech", "granite-speech-4.1-2b",
+    "granite-speech-4.1-2b-nar", "granite-speech-4.1-2b-plus", "granite-speech-5.0-470m-turboctc",
+    "granite-speech-5.0-470m-turboctc-nc", "lang-id-voxlingua107-ecapa", "medasr", "moonshine-base",
+    "moonshine-base-ar", "moonshine-base-ja", "moonshine-base-ko", "moonshine-base-uk",
+    "moonshine-base-vi", "moonshine-base-zh", "moonshine-streaming-medium", "moonshine-streaming-small",
+    "moonshine-streaming-tiny", "moonshine-tiny", "moonshine-tiny-ar", "moonshine-tiny-ja",
+    "moonshine-tiny-ko", "moonshine-tiny-uk", "moonshine-tiny-vi", "moonshine-tiny-zh",
+    "moss-transcribe-diarize", "multitalker-parakeet-streaming-0.6b-v1",
+    "nemotron-3.5-asr-streaming-0.6b", "nemotron-labs-unified-asr-0.6b",
+    "nemotron-speech-streaming-en-0.6b", "orukeet", "parakeet-ctc-0.6b", "parakeet-ctc-1.1b",
+    "parakeet-primeline", "parakeet-rnnt-0.6b", "parakeet-rnnt-1.1b", "parakeet-tdt-0.6b-v2",
+    "parakeet-tdt-0.6b-v3", "parakeet-tdt-1.1b", "parakeet-tdt_ctc-1.1b", "parakeet-tdt_ctc-110m",
+    "parakeet-ultra", "parakeet-unified-en-0.6b", "phonon-2", "qwen3-asr-0.6b", "qwen3-asr-1.7b", "sava",
+    "sensevoice-small", "silero-vad-v6.2", "smart-turn-v3.2", "voxtral-mini-3b-2507",
+    "voxtral-mini-4b-realtime-2602", "voxtral-small-24b-2507", "whisper-base", "whisper-base.en",
+    "whisper-large", "whisper-large-v2", "whisper-large-v3", "whisper-large-v3-turbo", "whisper-medium",
+    "whisper-medium.en", "whisper-small", "whisper-small.en", "whisper-tiny", "whisper-tiny.en",
+];
+
+const LIMIT: usize = 512 * 1024;
+type Check<T> = Result<T, &'static str>;
+
+struct Observation {
+    config: ServerConfig,
+    health: Value,
+    models: Value,
+}
+
+async fn read_json(client: &reqwest::Client, port: u16, endpoint: &str) -> Check<Value> {
+    let mut response = client.get(format!("http://127.0.0.1:{port}/{endpoint}"))
+        .send().await.map_err(|_| "probe_failed")?;
+    match response.status().as_u16() {
+        200 => {}
+        429 | 503 => return Err("busy"),
+        _ => return Err("probe_failed"),
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| "probe_failed")? {
+        if chunk.len() > LIMIT - bytes.len() {
+            return Err("probe_failed");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "unknown_schema")
+}
+
+fn local_port(config: &ServerConfig) -> Check<u16> {
+    let file = std::fs::File::open(config.config_path()).map_err(|_| "probe_failed")?;
+    let mut bytes = Vec::new();
+    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(|_| "probe_failed")?;
+    if bytes.len() > LIMIT {
+        return Err("probe_failed");
+    }
+    let data: Value = serde_json::from_slice(&bytes).map_err(|_| "unknown_schema")?;
+    if data["host"] != "127.0.0.1" || data["backend"] != acpp::backend_key(config.backend)
+        || data["device"] != config.device || data["models"] != json!(config.models)
+    {
+        return Err("generation_changed");
+    }
+    data["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).ok_or("probe_failed")
+}
+
+fn observe(root: &Path, build: Build) -> Check<Observation> {
+    let backend = build.backend();
+    let _guard = acpp::try_one_at_a_time(acpp::backend_key(backend)).ok_or("busy")?;
+    let server = SERVERS.running(backend).filter(|s| s.alive()).ok_or("not_running")?;
+    let config = server.config();
+    if config.exe != acpp::exe(root, build) || config.data_dir != root.join("logs").join(build.folder())
+        || config.device != 0
+    {
+        return Err("generation_changed");
+    }
+    let port = local_port(config)?;
+    let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+        .retry(reqwest::retry::never()).build().map_err(|_| "probe_failed")?;
+    let (health, models) = tokio::runtime::Handle::current().block_on(async {
+        tokio::time::timeout(Duration::from_millis(180), async {
+            let health = read_json(&client, port, "health").await?;
+            let models = read_json(&client, port, "v1/models?include_spec=true&include_params=true").await?;
+            Ok::<_, &'static str>((health, models))
+        }).await.map_err(|_| "timeout")?
+    })?;
+    if !server.alive() || !SERVERS.running(backend).is_some_and(|s| Arc::ptr_eq(&server, &s))
+        || local_port(config)? != port
+    {
+        return Err("generation_changed");
+    }
+    Ok(Observation { config: config.clone(), health, models })
+}
+
+fn check_package(snapshot: &packages::Snapshot, build: Build) -> Check<()> {
+    let Some(units) = snapshot.units() else { return Ok(()) };
+    let component = acpp::component(build);
+    let variant = super::Builds { audio: build, llama: build, qwen: None }.key(component);
+    let mut found = units.iter().filter(|u| u.unit_id == component || Some(u.unit_id.as_str()) == variant);
+    let Some(unit) = found.next() else { return Ok(()) };
+    if found.next().is_some() {
+        return Err("probe_failed");
+    }
+    snapshot.resolve(build, std::slice::from_ref(&unit.unit_id), &Default::default(), Default::default())
+        .map(|_| ()).map_err(|error| match error.downcast_ref::<speech_setup::package_catalogue::Error>().map(|e| e.code) {
+            Some("unsupported_abi" | "dependency_abi") => "incompatible_abi",
+            Some("unsupported_protocol") => "unknown_schema",
+            _ => "probe_failed",
+        })
+}
+
+fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<String>, Vec<String>)> {
+    let health = &observation.health;
+    let models = &observation.models;
+    // No versioned wire format is pinned. Only the legacy data/id/params contract is known.
+    if health.get("schema").is_some() || models.get("schema").is_some() {
+        return Err("unknown_schema");
+    }
+    if health["backend"].as_str().ok_or("unknown_schema")? != acpp::backend_key(observation.config.backend) {
+        return Err("backend_conflict");
+    }
+    if health.get("status").is_some_and(|status| status != "ok") {
+        return Err("probe_failed");
+    }
+    let data = models["data"].as_array().ok_or("unknown_schema")?;
+    let mut matching = data.iter().filter(|m| m["id"].as_str() == Some(entry.id.as_str()));
+    let model = matching.next().ok_or("model_missing")?;
+    if matching.next().is_some() || model.get("schema").is_some() {
+        return Err("unknown_schema");
+    }
+    if model.get("backend").is_some_and(|b| b != &health["backend"]) {
+        return Err("backend_conflict");
+    }
+    if model.get("mode").is_some_and(|mode| mode != &json!(entry.mode))
+        || model.get("task").is_some_and(|task| task != entry.task.as_str())
+        || model.get("family").is_some_and(|family| family != entry.family.as_str())
+    {
+        return Err("unsupported_mode");
+    }
+    let mut session = Vec::<String>::new();
+    let mut request = Vec::new();
+    for param in model["params"].as_array().ok_or("unknown_schema")? {
+        let name = param["name"].as_str().filter(|s| !s.is_empty()).ok_or("unknown_schema")?;
+        let group = match (entry.family.as_str(), name) {
+            ("audio8_tts", "incremental_streaming") | ("qwen3_tts", "qwen3_tts.perf_mode"
+                | "qwen3_tts.voice_prompt_cache_slots" | "qwen3_tts.lora_scale")
+            | ("gigaam_asr", "gigaam_asr.future_context_ms") | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
+            ("audio8_tts", "stream_chunk_frames" | "seed") | ("qwen3_tts", "text_conditioning_mode")
+            | ("crisperwhisper", "transcription_mode" | "return_timestamps")
+            | ("gigaam_asr", "return_timestamps") => &mut request,
+            _ => continue,
+        };
+        if !group.iter().any(|s| s == name) {
+            group.push(name.to_owned());
+        }
+    }
+    Ok((session, request))
+}
+
+fn inspect(row: &mut Value, entry: &ModelEntry, build: Build, observation: Check<&Observation>) -> Check<()> {
+    let observation = observation?;
+    if observation.config.backend != build.backend() {
+        return Err("backend_conflict");
+    }
+    let mut matching = observation.config.models.iter().filter(|m| m.id == entry.id);
+    let registered = matching.next().ok_or("model_missing")?;
+    if matching.next().is_some() || registered.path != entry.path || registered.family != entry.family
+        || registered.load_options != entry.load_options || registered.session_options != entry.session_options
+    {
+        return Err("generation_changed");
+    }
+    if registered.mode != entry.mode || registered.task != entry.task {
+        return Err("unsupported_mode");
+    }
+    let (session, request) = parameters(entry, observation)?;
+    row["running"] = true.into();
+    row["backend"] = json!(acpp::backend_key(build.backend()));
+    row["session_params"] = json!(session);
+    row["request_params"] = json!(request);
+    if entry.mode == Mode::Streaming && entry.id == acpp::AUDIO8
+        && !request.iter().any(|s| s == "stream_chunk_frames")
+    {
+        return Err("unsupported_mode");
+    }
+    if entry.mode == Mode::Streaming && entry.family == "gigaam_asr"
+        && !session.iter().any(|s| s == "gigaam_asr.future_context_ms")
+    {
+        return Err("unsupported_mode");
+    }
+    Ok(())
+}
+
+fn route(engine: &str, family: &str, model: &str, task: &str, mode: Mode, selected: bool) -> Value {
+    json!({
+        "engine": engine, "family": family, "model": model, "task": task, "mode": mode,
+        "backend": null, "available": false, "installed": false, "selected": selected,
+        "running": false, "release_id": null, "protocol": null, "abi": null,
+        "session_params": [], "request_params": [], "usable": false, "reason": null,
+    })
+}
+
+fn response(routes: Vec<Value>) -> Value {
+    json!({
+        "schema": 1,
+        "inventory": { "audio_cpp_families": AUDIO, "transcribe_cpp_variants": TRANSCRIBE },
+        "routes": routes,
+    })
+}
+
+fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
+    use acpp::*;
+    use models::AsrChoice;
+    use Mode::{Offline, Streaming};
+
+    let selected = match models::resolve_asr_choice(root, library, selection) {
+        AsrChoice::CrisperWhisper { .. } => CRISPERWHISPER,
+        AsrChoice::Server { model, .. } | AsrChoice::Ggml { model, .. } => model.id,
+    };
+    let local_asr = !models::openrouter_asr_on(library);
+    let mut routes = Vec::new();
+    if let Some(model) = tcpp_asr::model("parakeet-ultra") {
+        let mut row = route("transcribe.cpp", model.id, model.id, "asr", Offline, local_asr && selected == model.id);
+        let installed = tcpp_asr::installed(library, models::tcpp_build(library), model);
+        row["installed"] = installed.into();
+        row["available"] = installed.into();
+        row["reason"] = json!(if installed { "abi_unknown" } else { "artifact_missing" });
+        routes.push(row);
+    }
+
+    let mut specs = vec![
+        (CRISPERWHISPER, "crisperwhisper", "asr", Offline),
+        (DIAR, "nemotron_3_diar", "diar", Offline),
+        (HIGGS, "higgs_audio_tts", "clon", Streaming),
+        (SUPERTONIC, "supertonic", "tts", Streaming),
+        (AUDIO8, "audio8_tts", "tts", Streaming),
+        (VOXCPM2, "voxcpm2", "tts", Offline),
+        (SMART_TURN, "smart_turn", "turn", Offline),
+        (qwen::ENGINE, "qwen3_tts", "tts", Streaming),
+        (qwen::ENGINE_STRESS, "qwen3_tts", "tts", Streaming),
+    ];
+    for id in SERVER_ASR {
+        let family = match id {
+            PARAKEET => "parakeet_tdt",
+            NEMOTRON => "nemotron_asr",
+            GIGAAM | GIGAAM_MULTILINGUAL => "gigaam_asr",
+            _ => continue,
+        };
+        specs.push((id, family, "asr", Offline));
+        if let Some(live) = live_id(id) {
+            specs.push((live, family, "asr", Streaming));
+        }
+    }
+    let diar = diar_onnx(library);
+    let higgs = higgs_gguf(library);
+    let mut entries = server_models(library, higgs.is_file().then_some(higgs.as_path()),
+        diar.is_file().then_some(diar.as_path()));
+    let quant = models::qwen_quant(library);
+    for stress in [false, true] {
+        entries.extend(qwen::server_model(library, &quant, stress));
+    }
+    let engines = engines::all();
+    let snapshot = packages::Snapshot::current();
+    let resolve = |stage| {
+        let build = build_for(models::server_choice(library, stage)).map_err(|_| "backend_unavailable")?;
+        check_package(&snapshot, build)?;
+        Ok::<_, &'static str>(build)
+    };
+    let asr = resolve("asr_backend");
+    let diarization = resolve("diar_backend");
+    let speech = resolve("tts_backend");
+    let mut observations = Vec::<(Build, Check<Observation>)>::new();
+    for (id, family, task, mode) in specs {
+        let mut row = route("audio.cpp", family, id, task, mode, local_asr && id == selected);
+        if let Some(engine) = engines.iter().find(|e| e.id == id) {
+            row["needs_voice"] = json!(engine.needs_voice);
+        }
+        let result = (|| -> Check<()> {
+            let build = match task {
+                "asr" => asr,
+                "diar" => diarization,
+                _ => speech,
+            }?;
+            let entry = entries.iter().find(|m| m.id == id).ok_or("artifact_missing")?;
+            if entry.family != family || entry.task != task || entry.mode != mode {
+                return Err("unsupported_mode");
+            }
+            if !exe(root, build).is_file() || (std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none()
+                && !missing_libraries(root, build).is_empty())
+            {
+                return Err("artifact_missing");
+            }
+            row["installed"] = true.into();
+            row["available"] = true.into();
+            let observation = match observations.iter().position(|(key, _)| *key == build) {
+                Some(index) => &observations[index].1,
+                None => {
+                    observations.push((build, observe(root, build)));
+                    &observations.last().unwrap().1
+                }
+            };
+            inspect(&mut row, entry, build, observation.as_ref().map_err(|reason| *reason))
+        })();
+        row["usable"] = result.is_ok().into();
+        if matches!(result, Err("unsupported_mode" | "backend_conflict")) {
+            row["available"] = false.into();
+        }
+        row["reason"] = json!(result.err());
+        routes.push(row);
+    }
+    response(routes)
+}
+
+pub(crate) async fn snapshot(state: &crate::AppState, selection: Value) -> Value {
+    let root = state.repo_root.clone();
+    let library = state.models_root.clone();
+    // Dub's registry lock can be held through startup of an unrelated backend.
+    let work = tokio::task::spawn_blocking(move || collect(&root, &library, &selection));
+    let reason = match tokio::time::timeout(Duration::from_millis(650), work).await {
+        Ok(Ok(value)) => return value,
+        Ok(Err(_)) => "probe_failed",
+        Err(_) => "timeout",
+    };
+    let mut result = response(Vec::new());
+    result["reason"] = reason.into();
+    result
+}

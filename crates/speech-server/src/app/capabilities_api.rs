@@ -38,7 +38,9 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         models::LlmBackend::OpenRouter => models::openrouter_model(&st.models_root, "llm"),
         models::LlmBackend::Agent => String::new(),
     };
+    let engine_capabilities = crate::components::capabilities::snapshot(&st, sel.clone()).await;
     Json(json!({
+        "engine_capabilities": engine_capabilities,
         "device": o.device,
         "tts_quant": o.tts_quant,
         "asr_model": o.asr_model,
@@ -86,4 +88,32 @@ pub(super) async fn set_hf_mirror_source(State(st): State<AppState>, Json(body):
 /// GET /hw/snapshot — снимок GPU/VRAM/темп/мощность + RAM для монитора ресурсов.
 pub(super) async fn hw_snapshot() -> Json<hw::HardwareSnapshot> {
     Json(tokio::task::spawn_blocking(hw::snapshot).await.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn capabilities_keeps_cloud_selection_and_adds_local_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(root.path());
+        state.models_root = root.path().join("isolated");
+        std::fs::create_dir_all(&state.models_root).unwrap();
+        std::fs::write(state.models_root.join("active.json"), json!({
+            "tts_provider":"google", "google_tts_model":"private-choice", "asr_engine":"parakeet",
+            "asr":"ultra-int8", "tts_backend":"cpu", "asr_backend":"cpu"
+        }).to_string()).unwrap();
+        let Json(response) = capabilities(State(state)).await;
+        assert_eq!(response["models"]["tts"], "private-choice");
+        assert_eq!(response["tts_provider"], "google");
+        assert_eq!(response["selection"]["asr"], "ultra-int8");
+        assert_eq!(response["modes"], json!(["speech","listening"]));
+        let caps = &response["engine_capabilities"];
+        assert_eq!(caps["schema"], 1);
+        assert!(!caps.to_string().contains("private-choice"));
+        let routes = caps["routes"].as_array().unwrap();
+        assert!(routes.iter().any(|r| r["model"] == "parakeet-ultra" && r["selected"] == true));
+        assert!(!routes.iter().any(|r| r["task"] == "tts" && r["selected"] == true));
+    }
 }

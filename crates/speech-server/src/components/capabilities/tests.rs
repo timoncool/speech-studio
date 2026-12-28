@@ -1,0 +1,112 @@
+use super::*;
+
+#[test]
+fn inventory_matches_the_source_snapshot_not_the_host() {
+    let root = tempfile::tempdir().unwrap();
+    let caps = collect(root.path(), root.path(), &json!({}));
+    for (key, count) in [("audio_cpp_families", 184), ("transcribe_cpp_variants", 85)] {
+        let ids = caps["inventory"][key].as_array().unwrap();
+        assert_eq!(ids.len(), count);
+        assert_eq!(ids.iter().map(|id| id.as_str().unwrap()).collect::<std::collections::BTreeSet<_>>().len(), count);
+    }
+    assert!(AUDIO.contains(&"qwen_audio_jev"));
+    assert!(TRANSCRIBE.contains(&"Nemotron-3-Diarization"));
+    let routes = caps["routes"].as_array().unwrap();
+    assert!(!caps["routes"].to_string().contains("qwen_audio_jev"));
+    assert_eq!(routes.iter().filter(|r| r["model"] == "parakeet-ultra").count(), 1);
+    for row in routes {
+        assert!(!row["usable"].as_bool().unwrap());
+        assert_eq!(row["reason"], "artifact_missing");
+        for key in ["backend", "abi", "protocol", "release_id"] {
+            assert!(row.get(key).unwrap().is_null());
+        }
+        if row["engine"] == "audio.cpp" {
+            assert!(AUDIO.contains(&row["family"].as_str().unwrap()));
+        } else {
+            assert_eq!(row["model"], "parakeet-ultra");
+        }
+    }
+    assert!(routes.iter().any(|r| r["model"] == "audio8" && r["needs_voice"] == true));
+}
+
+fn observed(entry: &ModelEntry, params: Value) -> Observation {
+    Observation {
+        config: ServerConfig {
+            exe: "private.exe".into(), data_dir: "private".into(), backend: Build::Cpu.backend(),
+            device: 0, threads: 1, log: false, models: vec![entry.clone()],
+        },
+        health: json!({"backend":"cpu","status":"ok"}),
+        models: json!({"data":[{"id":entry.id,"params":params}]}),
+    }
+}
+
+fn reported(entry: &ModelEntry, observation: Check<&Observation>) -> Value {
+    let mut row = route("audio.cpp", &entry.family, &entry.id, &entry.task, entry.mode, false);
+    let result = inspect(&mut row, entry, Build::Cpu, observation);
+    row["usable"] = result.is_ok().into();
+    row["reason"] = json!(result.err());
+    response(vec![row])["routes"][0].take()
+}
+
+#[test]
+fn registered_audio8_only_exposes_allowed_names_by_scope() {
+    let entry = ModelEntry::audio8_tts(acpp::AUDIO8, Path::new("private"));
+    let mut current = observed(&entry, json!([
+        {"name":"incremental_streaming"}, {"name":"stream_chunk_frames"},
+        {"name":"private"}, {"name":"text_conditioning_mode"}
+    ]));
+    let row = reported(&entry, Ok(&current));
+    assert_eq!(row["session_params"], json!(["incremental_streaming"]));
+    assert_eq!(row["request_params"], json!(["stream_chunk_frames"]));
+    assert_eq!(row["usable"], true);
+    assert!(!row.to_string().contains("private"));
+    current.config.models[0].default_request_options.insert("seed".into(), json!(3));
+    assert_eq!(reported(&entry, Ok(&current)), row);
+    current.config.models[0].session_options.insert("incremental_streaming".into(), json!(true));
+    assert_eq!(reported(&entry, Ok(&current))["reason"], "generation_changed");
+}
+
+#[test]
+fn qwen_request_does_not_become_a_session_setting() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = qwen::dir(root.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(qwen::CODEC), []).unwrap();
+    std::fs::write(qwen::talker(root.path(), "Q8_0", true).unwrap(), []).unwrap();
+    let entry = qwen::server_model(root.path(), "Q8_0", false).unwrap();
+    let current = observed(&entry, json!([
+        {"name":"text_conditioning_mode"}, {"name":"qwen3_tts.perf_mode"}, {"name":"qwen3_tts.lora"}
+    ]));
+    let row = reported(&entry, Ok(&current));
+    assert_eq!(row["session_params"], json!(["qwen3_tts.perf_mode"]));
+    assert_eq!(row["request_params"], json!(["text_conditioning_mode"]));
+}
+
+#[test]
+fn old_or_partial_server_is_not_live_proof() {
+    let entry = ModelEntry::gigaam_asr_live(acpp::live_id(acpp::GIGAAM).unwrap(), Path::new("private"), None, 320);
+    let mut current = observed(&entry, json!([]));
+    assert_eq!(reported(&entry, Ok(&current))["reason"], "unsupported_mode");
+    current.health["backend"] = json!("metal");
+    assert_eq!(reported(&entry, Ok(&current))["reason"], "backend_conflict");
+    current.health = json!({});
+    assert_eq!(reported(&entry, Ok(&current))["reason"], "unknown_schema");
+    current.health = json!({"backend":"cpu"});
+    for (body, reason) in [
+        (json!({"data":[]}), "model_missing"),
+        (json!({"data":[{"id":entry.id}]}), "unknown_schema"),
+        (json!({"schema":99,"data":[{"id":entry.id,"params":[]}]}), "unknown_schema"),
+        (json!({"data":[{"id":entry.id,"params":[{}]}]}), "unknown_schema"),
+    ] {
+        current.models = body;
+        let row = reported(&entry, Ok(&current));
+        assert_eq!(row["reason"], reason);
+        assert_eq!(row["usable"], false);
+    }
+    for reason in ["busy", "timeout", "not_running", "probe_failed", "incompatible_abi"] {
+        let row = reported(&entry, Err(reason));
+        assert_eq!(row["reason"], reason);
+        assert_eq!(row["running"], false);
+        assert_eq!(row["usable"], false);
+    }
+}
