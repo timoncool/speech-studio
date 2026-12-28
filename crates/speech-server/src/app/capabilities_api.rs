@@ -115,6 +115,19 @@ mod tests {
         let routes = caps["routes"].as_array().unwrap();
         let ids: std::collections::HashSet<_> = routes.iter().map(|r| r["route_id"].as_str().unwrap()).collect();
         assert_eq!(ids.len(), routes.len());
+        for row in routes {
+            assert!(row["targets"].is_array());
+            for key in ["runningTargetId", "pendingTargetId", "restartRequired"] {
+                assert_eq!(row.get(key), Some(&Value::Null));
+            }
+            for target in row["targets"].as_array().unwrap() {
+                assert_ne!(target["state"], "ready");
+                assert!(target["reason"].is_string());
+                assert!(target["targetId"].as_str().unwrap().starts_with("t1-"));
+                assert!(target.get("ordinal").is_none() && target.get("name").is_none());
+            }
+        }
+        assert!(routes.iter().any(|r| r["engine"] == "audio.cpp" && r["targets"][0].is_object()));
         assert!(routes.iter().all(|r| r["selectable"] == false && r["selection_reason"].is_string()));
         assert!(!caps.to_string().contains("isolated"));
         assert!(routes.iter().any(|r| r["model"] == "parakeet-ultra" && r["selected"] == true));

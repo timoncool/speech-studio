@@ -1,0 +1,210 @@
+use super::{acpp, Build, Check};
+use crate::engines::hw::{self, Availability, HostPackage, LocalInventory};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use speech_setup::build;
+use std::hash::{Hash, Hasher};
+
+#[cfg(test)]
+mod tests;
+
+struct Identity(Sha256);
+
+impl Hasher for Identity {
+    fn write(&mut self, bytes: &[u8]) {
+        self.0.update(bytes);
+    }
+
+    fn finish(&self) -> u64 {
+        let digest = self.0.clone().finalize();
+        u64::from_be_bytes(digest[..8].try_into().expect("SHA-256 prefix"))
+    }
+}
+
+fn target_id(kind: &str, key: impl Hash) -> String {
+    let mut digest = Identity(Sha256::new_with_prefix(b"speech-local-device-v1"));
+    kind.hash(&mut digest);
+    key.hash(&mut digest);
+    format!("t1-{:x}", digest.0.finalize())
+}
+
+struct Card {
+    id: String,
+    slot: u32,
+    build: Build,
+    free: Option<u64>,
+}
+
+pub(super) struct Devices {
+    host: HostPackage,
+    default_cuda: Option<Build>,
+    cards: Vec<Card>,
+    cuda_error: &'static str,
+    vulkan_error: &'static str,
+}
+
+impl Devices {
+    pub(super) fn from_inventory(inventory: &LocalInventory) -> Self {
+        let mut devices = Self {
+            host: inventory.host,
+            cards: Vec::new(),
+            default_cuda: None,
+            cuda_error: "device_missing",
+            vulkan_error: "device_missing",
+        };
+        match &inventory.cuda {
+            Availability::Available(cuda) if cuda.complete => {
+                for card in &cuda.cards {
+                    devices.add_cuda(card.id.as_ref(), card.ordinal, card.compute, cuda.cuda_driver, card.free_bytes);
+                }
+            }
+            Availability::Unknown(_) | Availability::Available(_) => devices.cuda_error = "device_unknown",
+            Availability::Unsupported => devices.cuda_error = "unsupported_platform",
+            Availability::NoDevices => {}
+        }
+        match &inventory.vulkan {
+            Availability::Available(cards) => {
+                for card in cards {
+                    devices.cards.push(Card {
+                        id: target_id("vulkan", &card.id), slot: card.visible_index,
+                        build: Build::Vulkan, free: None,
+                    });
+                }
+            }
+            Availability::Unknown(_) => devices.vulkan_error = "device_unknown",
+            Availability::Unsupported => devices.vulkan_error = "unsupported_platform",
+            Availability::NoDevices => {}
+        }
+        devices
+    }
+
+    fn add_cuda(&mut self, key: Option<impl Hash>, slot: u32, compute: Option<(u32, u32)>,
+        driver: Option<u32>, free: Option<u64>)
+    {
+        let Some((compute, driver)) = compute.zip(driver) else {
+            self.cuda_error = "device_unknown";
+            return;
+        };
+        let Some(build) = build::build_for_card(compute, driver) else {
+            self.cuda_error = "backend_unavailable";
+            return;
+        };
+        if slot == 0 {
+            self.default_cuda = Some(build);
+        }
+        let Some(key) = key else {
+            self.cuda_error = "identity_unknown";
+            return;
+        };
+        self.cards.push(Card { id: target_id("cuda", key), slot, build, free });
+    }
+
+    pub(super) fn build(&self, choice: &str) -> Check<Build> {
+        if self.host == HostPackage::MetalAndCpu {
+            return Ok(Build::Metal);
+        }
+        build::choose(choice, self.default_cuda, || {
+            hw::display_adapter().is_some_and(|name| !name.to_ascii_lowercase().contains("nvidia"))
+        }).map_err(|_| "backend_unavailable")
+    }
+
+    pub(super) fn publish(&self, row: &mut Value, build: Check<Build>, package: Check<bool>,
+        external: bool, digest: [u8; 32])
+    {
+        let Ok(build) = build else {
+            unverified(row, self.cuda_error);
+            return;
+        };
+        let backend = acpp::backend_key(build.backend());
+        if row["planned_backend"] != backend {
+            unverified(row, "backend_conflict");
+            return;
+        }
+        let mut reason = match package {
+            _ if external => Some("external_server"),
+            Err(error) => Some(error),
+            Ok(false) => Some("package_unknown"),
+            Ok(true) if row["installed"] != true && row["reason"].is_null() => Some("artifact_missing"),
+            Ok(true) => row["reason"].as_str().filter(|s| *s != "not_running"),
+        };
+        let mut targets = Vec::new();
+        let mut planned = None;
+        let mut requested = row["requestedTargetId"].as_str().map(str::to_owned);
+        let auto = row["requested_backend"] == "auto";
+        if build == Build::Metal {
+            reason = reason.or(Some("mixed_execution"));
+        } else if build == Build::Cpu && self.host == HostPackage::Cpu {
+            let id = target_id("cpu", ());
+            targets.push(target(&id, "cpu", backend, "cpu", reason, None));
+            if !auto && requested.is_none() {
+                requested = Some(id.clone());
+            }
+            if reason.is_none() {
+                planned = Some(id);
+            }
+        } else {
+            // The current audio.cpp launcher always passes visible slot zero.
+            let mut found = false;
+            for card in self.cards.iter().filter(|card| acpp::backend_key(card.build.backend()) == backend) {
+                let refusal = if card.slot != 0 {
+                    Some("device_selection_unsupported")
+                } else if card.build != build {
+                    Some("backend_conflict")
+                } else {
+                    found = true;
+                    if reason.is_none() {
+                        planned = Some(card.id.clone());
+                    }
+                    reason
+                };
+                let mut value = target(&card.id, backend, backend, "fixed", refusal, card.free);
+                value["build"] = crate::engines::models::build_name(card.build).into();
+                targets.push(value);
+            }
+            if !found {
+                reason = Some(if build == Build::Vulkan { self.vulkan_error } else { self.cuda_error });
+            }
+        }
+        let policy = target_id("auto", ());
+        if auto && requested.is_none() {
+            requested = Some(policy.clone());
+        }
+        let policy_reason = if auto || build == Build::Metal { reason } else { Some("backend_not_automatic") };
+        targets.push(target(&policy, "auto", backend, "policy", policy_reason, None));
+        if let Some(id) = &requested {
+            if id != &policy && planned.as_ref() != Some(id) {
+                planned = None;
+                if !targets.iter().any(|t| t["targetId"] == *id) {
+                    targets.push(target(id, "unknown", backend, "unavailable", Some("device_missing"), None));
+                }
+            }
+        }
+        let revision = Sha256::new_with_prefix(digest)
+            .chain_update(row["route_id"].to_string())
+            .chain_update(json!([requested, planned, targets]).to_string()).finalize();
+        row["targets"] = targets.into();
+        row["requestedTargetId"] = json!(requested);
+        row["plannedTargetId"] = json!(planned);
+        row["revision"] = format!("{revision:x}").into();
+    }
+}
+
+fn target(id: &str, kind: &str, backend: &str, capability: &str, reason: Option<&str>, free: Option<u64>) -> Value {
+    let state = match reason {
+        None => "ready",
+        Some("artifact_missing") => "missing",
+        Some("mixed_execution") => "mixed",
+        Some("device_unknown" | "identity_unknown" | "package_unknown" | "abi_unknown" | "probe_required"
+            | "external_server" | "probe_failed" | "unknown_schema") => "unknown",
+        Some(_) => "blocked",
+    };
+    json!({
+        "targetId": id, "kind": kind, "backend": backend, "capability": capability,
+        "state": state, "reason": reason, "requiredBytes": null, "availableBytes": free,
+    })
+}
+
+pub(super) fn unverified(row: &mut Value, reason: &str) {
+    row["targets"] = json!([]);
+    row["targetReason"] = reason.into();
+}

@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use speech_engines::qwen;
 use std::{io::Read, path::Path, sync::Arc, time::Duration};
 
+mod targets;
+
 #[cfg(test)]
 mod tests;
 
@@ -109,7 +111,7 @@ fn local_port(config: &ServerConfig) -> Check<u16> {
     data["port"].as_u64().and_then(|p| u16::try_from(p).ok()).filter(|p| *p != 0).ok_or("probe_failed")
 }
 
-fn observe(root: &Path, build: Build) -> Check<Observation> {
+fn observe(root: &Path, build: Build, allow_live_probe: bool) -> Check<Observation> {
     let backend = build.backend();
     let _guard = acpp::try_one_at_a_time(acpp::backend_key(backend)).ok_or("busy")?;
     let server = SERVERS.running(backend).filter(|s| s.alive()).ok_or("not_running")?;
@@ -120,6 +122,9 @@ fn observe(root: &Path, build: Build) -> Check<Observation> {
         return Err("generation_changed");
     }
     let port = local_port(config)?;
+    if !allow_live_probe {
+        return Err("probe_required");
+    }
     let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never()).build().map_err(|_| "probe_failed")?;
     let (health, models) = tokio::runtime::Handle::current().block_on(async {
@@ -137,17 +142,17 @@ fn observe(root: &Path, build: Build) -> Check<Observation> {
     Ok(Observation { config: config.clone(), health, models })
 }
 
-fn check_package(snapshot: &packages::Snapshot, build: Build) -> Check<()> {
-    let Some(units) = snapshot.units() else { return Ok(()) };
-    let component = acpp::component(build);
+fn check_package(snapshot: &packages::Snapshot, build: Build, automatic: Build) -> Check<bool> {
+    let Some(units) = snapshot.units() else { return Ok(false) };
+    let component = speech_setup::build::component_for(build, automatic);
     let variant = super::Builds { audio: build, llama: build, qwen: None }.key(component);
     let mut found = units.iter().filter(|u| u.unit_id == component || Some(u.unit_id.as_str()) == variant);
-    let Some(unit) = found.next() else { return Ok(()) };
+    let Some(unit) = found.next() else { return Ok(false) };
     if found.next().is_some() {
         return Err("probe_failed");
     }
     snapshot.resolve(build, std::slice::from_ref(&unit.unit_id), &Default::default(), Default::default())
-        .map(|_| ()).map_err(|error| match error.downcast_ref::<speech_setup::package_catalogue::Error>().map(|e| e.code) {
+        .map(|_| true).map_err(|error| match error.downcast_ref::<speech_setup::package_catalogue::Error>().map(|e| e.code) {
             Some("unsupported_abi" | "dependency_abi") => "incompatible_abi",
             Some("unsupported_protocol") => "unknown_schema",
             _ => "probe_failed",
@@ -243,6 +248,8 @@ fn route(engine: &str, family: &str, model: &str, task: &str, mode: Mode, select
         "running": false, "release_id": null, "protocol": null, "abi": null, "generation": null,
         "requested_backend": null, "planned_backend": null, "requested_device": null, "actual_device": null,
         "session_params": [], "request_params": [], "usable": false, "reason": null,
+        "requestedTargetId": null, "plannedTargetId": null, "runningTargetId": null,
+        "pendingTargetId": null, "restartRequired": null, "revision": null,
     })
 }
 
@@ -255,28 +262,9 @@ fn response(mut routes: Vec<Value>) -> Value {
     })
 }
 
-fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
+fn audio_specs() -> Vec<(&'static str, &'static str, &'static str, Mode)> {
     use acpp::*;
-    use models::AsrChoice;
     use Mode::{Offline, Streaming};
-
-    let selected = match models::resolve_asr_choice(root, library, selection) {
-        AsrChoice::CrisperWhisper { .. } => CRISPERWHISPER,
-        AsrChoice::Server { model, .. } | AsrChoice::Ggml { model, .. } => model.id,
-    };
-    let local_asr = !models::openrouter_asr_on(library);
-    let mut routes = Vec::new();
-    if let Some(model) = tcpp_asr::model("parakeet-ultra") {
-        let mut row = route("transcribe.cpp", model.id, model.id, "asr", Offline, local_asr && selected == model.id);
-        let build = models::tcpp_build(library);
-        row["planned_backend"] = json!(build.dir());
-        let installed = tcpp_asr::installed(library, build, model);
-        row["installed"] = installed.into();
-        row["available"] = installed.into();
-        row["reason"] = json!(if installed { "abi_unknown" } else { "artifact_missing" });
-        routes.push(row);
-    }
-
     let mut specs = vec![
         (CRISPERWHISPER, "crisperwhisper", "asr", Offline),
         (DIAR, "nemotron_3_diar", "diar", Offline),
@@ -300,6 +288,30 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
             specs.push((live, family, "asr", Streaming));
         }
     }
+    specs
+}
+
+fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
+    use acpp::*;
+    use models::AsrChoice;
+
+    let selected = match models::resolve_asr_choice(root, library, selection) {
+        AsrChoice::CrisperWhisper { .. } => CRISPERWHISPER,
+        AsrChoice::Server { model, .. } | AsrChoice::Ggml { model, .. } => model.id,
+    };
+    let local_asr = !models::openrouter_asr_on(library);
+    let mut routes = Vec::new();
+    if let Some(model) = tcpp_asr::model("parakeet-ultra") {
+        let mut row = route("transcribe.cpp", model.id, model.id, "asr", Mode::Offline, local_asr && selected == model.id);
+        let build = models::tcpp_build(library);
+        row["planned_backend"] = json!(build.dir());
+        let installed = tcpp_asr::installed(library, build, model);
+        row["installed"] = installed.into();
+        row["available"] = installed.into();
+        row["reason"] = json!(if installed { "abi_unknown" } else { "artifact_missing" });
+        targets::unverified(&mut row, "abi_unknown");
+        routes.push(row);
+    }
     let diar = diar_onnx(library);
     let higgs = higgs_gguf(library);
     let mut entries = server_models(library, higgs.is_file().then_some(higgs.as_path()),
@@ -310,26 +322,30 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
     }
     let engines = engines::all();
     let snapshot = packages::Snapshot::current();
+    let inventory = engines::hw::local_inventory();
+    let devices = targets::Devices::from_inventory(&inventory);
+    let automatic = devices.build("auto").expect("auto always names a build");
     let resolve = |stage| {
         let choice = models::server_choice(library, stage);
-        let build = build_for(choice).map_err(|_| "backend_unavailable");
-        (choice, build, build.and_then(|build| check_package(&snapshot, build)))
+        let build = devices.build(choice);
+        (choice, build, build.and_then(|build| check_package(&snapshot, build, automatic)))
     };
     let asr = resolve("asr_backend");
     let diarization = resolve("diar_backend");
     let speech = resolve("tts_backend");
     let mut observations = Vec::<(Build, Check<Observation>)>::new();
-    for (id, family, task, mode) in specs {
+    let stage = |task: &str| match task {
+        "asr" => asr,
+        "diar" => diarization,
+        _ => speech,
+    };
+    for (id, family, task, mode) in audio_specs() {
         let mut row = route("audio.cpp", family, id, task, mode, local_asr && id == selected);
         if let Some(engine) = engines.iter().find(|e| e.id == id) {
             row["needs_voice"] = json!(engine.needs_voice);
         }
+        let (choice, build, package) = stage(task);
         let result = (|| -> Check<()> {
-            let (choice, build, package) = match task {
-                "asr" => asr,
-                "diar" => diarization,
-                _ => speech,
-            };
             row["requested_backend"] = json!(choice);
             let build = build?;
             row["planned_backend"] = json!(backend_key(build.backend()));
@@ -348,7 +364,7 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
             let observation = match observations.iter().position(|(key, _)| *key == build) {
                 Some(index) => &observations[index].1,
                 None => {
-                    observations.push((build, observe(root, build)));
+                    observations.push((build, observe(root, build, false)));
                     &observations.last().unwrap().1
                 }
             };
@@ -361,7 +377,21 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
         row["reason"] = json!(result.err());
         routes.push(row);
     }
-    response(routes)
+    let mut result = response(routes);
+    let rows = result["routes"].as_array_mut().expect("route array");
+    let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
+    for row in rows.iter_mut().filter(|row| row["engine"] == "audio.cpp") {
+        let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
+        devices.publish(row, build, package, external, snapshot.digest());
+    }
+    if snapshot.digest() != packages::Snapshot::current().digest()
+        || !Arc::ptr_eq(&inventory, &engines::hw::local_inventory())
+    {
+        let mut stale = response(Vec::new());
+        stale["reason"] = "generation_changed".into();
+        return stale;
+    }
+    result
 }
 
 pub(crate) async fn snapshot(state: &crate::AppState, selection: Value) -> Value {
