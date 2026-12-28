@@ -73,6 +73,7 @@ pub(crate) mod ref_pick;
 mod ref_selection;
 mod reference;
 mod snapshot;
+pub(crate) mod zip_plan;
 mod transfer;
 pub(crate) mod voxcpm_train;
 pub(crate) mod voxcpm_adapter;
