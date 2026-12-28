@@ -547,12 +547,15 @@ pub fn quality(p: &SpeechPaths, project: &SpeechProject) -> Value {
             return json!({
                 "dictionary_error": error, "total": total, "ready": 0, "checked": 0, "passed": 0, "failed": 0,
                 "unchecked": [], "light": "none", "green": LIGHT_GREEN, "amber": LIGHT_AMBER, "worst": [],
+                "reference_hints": [], "reference_errors": [],
             });
         }
     };
     let (mut total, mut ready, mut passed) = (0usize, 0usize, 0usize);
     let mut failed: Vec<(usize, f64, Value)> = Vec::new();
     let mut unchecked: Vec<String> = Vec::new();
+    let mut reference_hints = Vec::new();
+    let mut reference_errors = Vec::new();
     for ch in &project.chapters {
         for b in ch.blocks.iter().filter(|b| !silent.contains(&b.id)) {
             let key = &keys[&b.id];
@@ -563,6 +566,10 @@ pub fn quality(p: &SpeechPaths, project: &SpeechProject) -> Value {
             total += 1;
             let Some(take) = voiced(b, state, key) else { continue };
             ready += 1;
+            match reference_bleed::hints(p, b, take) {
+                Ok(hints) => reference_hints.extend(hints),
+                Err(error) => reference_errors.push(json!({ "block": b.id, "detail": error })),
+            }
             // the person's ear outranks the check: a take they approved passes whatever it found
             if sp::active_approved(b) {
                 passed += 1;
@@ -594,6 +601,7 @@ pub fn quality(p: &SpeechPaths, project: &SpeechProject) -> Value {
     json!({
         "total": total, "ready": ready, "checked": checked, "passed": passed, "failed": failed.len(),
         "unchecked": unchecked, "light": light, "green": LIGHT_GREEN, "amber": LIGHT_AMBER,
+        "reference_hints": reference_hints, "reference_errors": reference_errors,
         "worst": failed.into_iter().map(|f| f.2).collect::<Vec<_>>(),
     })
 }

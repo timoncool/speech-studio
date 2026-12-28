@@ -208,6 +208,28 @@ pub(crate) fn audio_revision(path: &std::path::Path) -> Result<String, String> {
     library::audio_revision(path)
 }
 
+pub(crate) fn words_for_recording(
+    dir: &std::path::Path, name: &str, revision: &str,
+) -> Result<Option<Vec<ref_pick::Word>>, String> {
+    let Some(audio) = lookup_audio(dir, name)? else { return Ok(None) };
+    let pin = RenderInput::open(&audio)?;
+    if audio_revision(&audio)? != revision {
+        return Ok(None);
+    }
+    let words_path = dir.join(format!("{name}.words.json"));
+    if !words_path.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let words_pin = RenderInput::open(&words_path)?;
+    let words = library::read_words(dir, name).ok_or_else(|| format!("{}: invalid word timings", words_path.display()))?;
+    words_pin.verify(&words_path)?;
+    pin.verify(&audio)?;
+    if audio_revision(&audio)? != revision {
+        return Ok(None);
+    }
+    Ok(Some(words))
+}
+
 pub(crate) fn hold_read_only(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::File::options();
     options.read(true);
@@ -988,6 +1010,9 @@ pub(crate) mod matching {
 
 #[cfg(test)]
 pub(crate) use library::{get, read_words};
+
+#[cfg(test)]
+pub(crate) use api::sample_response;
 
 #[cfg(test)]
 pub(crate) fn auto_transcript(dir: &std::path::Path, name: &str, text: &str) -> Result<(), String> {

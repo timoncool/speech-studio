@@ -108,6 +108,7 @@ struct SampleQuery {
     original: Option<String>,
     rev: Option<String>,
     profile: Option<String>,
+    expected_revision: Option<String>,
 }
 
 enum Sample {
@@ -115,7 +116,7 @@ enum Sample {
     Profile { path: PathBuf, _work: tempfile::TempDir },
 }
 
-async fn sample_response(
+pub(crate) async fn sample_response(
     dir: &Path, req: axum::http::Request<axum::body::Body>,
     slice: impl FnOnce(&Path, &Path, f64, f64, u32) -> Result<(), String> + Send + 'static,
 ) -> Response {
@@ -206,12 +207,36 @@ fn prepare_sample(
         _ => return Err(bad("invalid audio revision")),
     };
     let original = query.original.as_deref() == Some("1");
+    let required = match query.expected_revision.as_deref() {
+        None => None,
+        Some(s) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => Some(s.to_ascii_lowercase()),
+        _ => return Err(bad("invalid audio revision")),
+    };
     let dir = match dir.canonicalize() {
         Ok(dir) => dir,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing(&name)),
         Err(e) => return Err(bad(e.to_string())),
     };
-    let (guard, path) = sample_source(&dir, &name, original)?;
+    let (guard, path) = sample_source(&dir, &name, original).map_err(|response| {
+        if required.is_some() && response.status() == StatusCode::NOT_FOUND {
+            refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED)
+        } else {
+            response
+        }
+    })?;
+    if let Some(required) = required.as_ref().filter(|_| query.profile.as_deref() != Some("1")) {
+        let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
+        let source = work.path().join("source").with_extension(path.extension().expect("audio extension"));
+        let input = super::RenderInput::open(&path).map_err(bad)?;
+        let mut file = input.file().try_clone().map_err(|e| bad(e.to_string()))?;
+        let mut snapshot = std::fs::File::create(&source).map_err(|e| bad(e.to_string()))?;
+        std::io::copy(&mut file, &mut snapshot).map_err(|e| bad(e.to_string()))?;
+        input.verify(&path).map_err(bad)?;
+        if &lib::audio_revision(&source).map_err(bad)? != required {
+            return Err(refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED));
+        }
+        return Ok(Sample::Profile { path: source, _work: work });
+    }
     if query.profile.as_deref() != Some("1") {
         if let Some(expected) = expected {
             if lib::audio_revision(&path).map_err(bad)? != expected {
@@ -226,6 +251,9 @@ fn prepare_sample(
     let length = std::fs::copy(&path, &source).map_err(|e| bad(e.to_string()))?;
     drop(guard);
     let revision = lib::audio_revision(&source).map_err(bad)?;
+    if required.as_ref().is_some_and(|value| value != &revision) {
+        return Err(refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED));
+    }
     if expected.is_some_and(|value| value != revision) {
         return Err(bad(lib::CHANGED));
     }
@@ -1915,7 +1943,7 @@ mod tests {
             }, |_| unreachable!())
         };
         let pending = prepare_sample(dir, SampleQuery {
-            name: "A".into(), rev: Some(rev.clone()), original: None, profile: None,
+            name: "A".into(), rev: Some(rev.clone()), original: None, profile: None, expected_revision: None,
         }, |_, _, _, _, _| unreachable!()).unwrap();
         assert_eq!(replace().unwrap_err(), lib::CHANGED);
         drop(pending);
