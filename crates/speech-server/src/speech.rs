@@ -11,6 +11,7 @@ mod creation;
 mod director;
 mod director_annotations;
 mod director_api;
+mod director_baseline;
 mod director_review;
 mod review_montage {
     include!("speech/review_montage.rs");
@@ -72,6 +73,7 @@ pub(crate) mod http {
     pub(crate) mod director {
         pub(crate) use super::super::director_annotations::{annotations, save_annotation, delete_annotation, decision};
         pub(crate) use super::super::director_api::{cast, enrich, extend, podcast};
+        pub(crate) use super::super::director_baseline::{baselines, create_baseline, replace_baseline, compare_baseline};
         pub(crate) use super::super::director_review::{review, previews, preview_audio};
     }
 }

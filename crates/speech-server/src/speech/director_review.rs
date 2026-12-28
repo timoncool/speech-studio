@@ -66,7 +66,7 @@ fn cache(p: &SpeechPaths, pid: &str) -> Result<ProjectCache, Response> {
     Ok(PROJECTS.lock().map_err(failed)?.entry(dir).or_default().clone())
 }
 
-fn current(p: &SpeechPaths, pid: &str, snapshot: &str) -> Result<Inputs, Response> {
+pub(super) fn current(p: &SpeechPaths, pid: &str, snapshot: &str) -> Result<Inputs, Response> {
     let input = Inputs::read(p, pid).map_err(failed)?;
     if input.snapshot != snapshot { return Err(stale()); }
     Ok(input)
@@ -93,12 +93,12 @@ impl Review {
     }
 }
 
-struct Pace {
-    seconds: f64,
-    active: f64,
-    wpm: Option<f64>,
-    net: Option<f64>,
-    reason: Option<String>,
+pub(super) struct Pace {
+    pub seconds: f64,
+    pub active: f64,
+    pub wpm: Option<f64>,
+    pub net: Option<f64>,
+    pub reason: Option<String>,
 }
 
 impl Pace {
@@ -284,6 +284,21 @@ fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64, book:
         "blocks":blocks,"joins":joins,"signals":signals})
 }
 
+pub(super) fn measured_rows(p: &SpeechPaths, pid: &str, input: &Inputs) -> Result<(Vec<Row>, Vec<Pace>), Response> {
+    let mut rows = review_montage::build(p, pid, input).map_err(failed)?;
+    let mut pace = Vec::with_capacity(rows.len());
+    for (row, block) in rows.iter_mut().zip(input.project.blocks()) {
+        let take = block.takes.iter().find(|t| Some(t.n) == block.active);
+        if take.is_some_and(|t| t.pending_recording.is_some()) {
+            row.take = None;
+            row.approved = false;
+            row.lang = input.project.lang_of(block).to_owned();
+        }
+        pace.push(Pace::measure(row, take, input.project.settings.tidy_pauses).map_err(failed)?);
+    }
+    Ok((rows, pace))
+}
+
 fn analyze(p: &SpeechPaths, pid: &str, body: Review, expected: Option<(&str, &str)>) -> Result<Value, Response> {
     let project = cache(p, pid)?;
     let mut slot = project.lock().map_err(failed)?;
@@ -293,17 +308,7 @@ fn analyze(p: &SpeechPaths, pid: &str, body: Review, expected: Option<(&str, &st
     if expected.is_some_and(|(snapshot, _)| snapshot != input.snapshot) { return Err(stale()); }
     let mut selected = body.select(&input)?;
     if slot.as_ref().is_none_or(|c| c.snapshot != input.snapshot) {
-        let mut rows = review_montage::build(p, pid, &input).map_err(failed)?;
-        let mut pace = Vec::with_capacity(rows.len());
-        for (row, block) in rows.iter_mut().zip(input.project.blocks()) {
-            let take = block.takes.iter().find(|t| Some(t.n) == block.active);
-            if take.is_some_and(|t| t.pending_recording.is_some()) {
-                row.take = None;
-                row.approved = false;
-                row.lang = input.project.lang_of(block).to_owned();
-            }
-            pace.push(Pace::measure(row, take, input.project.settings.tidy_pauses).map_err(failed)?);
-        }
+        let (rows, pace) = measured_rows(p, pid, &input)?;
         let audio = JoinAudio::new(&rows);
         current(p, pid, &input.snapshot)?;
         *slot = Some(Cache { snapshot: input.snapshot, rows, pace, audio, files: HashMap::new() });
