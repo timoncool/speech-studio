@@ -261,6 +261,11 @@ pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64
 static AGENT_PACKAGES: std::sync::Mutex<BTreeSet<[u8; 32]>> = std::sync::Mutex::new(BTreeSet::new());
 
 pub(super) fn agent_package(file: &mut std::fs::File) -> std::io::Result<bool> {
+    let key = package_digest(file)?;
+    Ok(AGENT_PACKAGES.lock().map_err(|_| std::io::Error::other("package registry unavailable"))?.contains(&key))
+}
+
+fn package_digest(file: &mut std::fs::File) -> std::io::Result<[u8; 32]> {
     let mut digest = Sha256::new();
     let mut buffer = [0; 16384];
     loop {
@@ -270,8 +275,7 @@ pub(super) fn agent_package(file: &mut std::fs::File) -> std::io::Result<bool> {
         }
         digest.update(&buffer[..read]);
     }
-    let key: [u8; 32] = digest.finalize().into();
-    Ok(AGENT_PACKAGES.lock().map_err(|_| std::io::Error::other("package registry unavailable"))?.contains(&key))
+    Ok(digest.finalize().into())
 }
 
 pub(super) fn pack_for_agent(p: &SpeechPaths, pid: &str) -> Result<(String, u64), String> {
@@ -324,7 +328,6 @@ fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_aud
     let voices = portable::library_names(p, &project)?;
     if !voices.is_empty() {
         let nested = crate::voices::http::export_zip(&p.voices_dir, &voices)?;
-        CheckedZip::package(std::io::Cursor::new(&nested))?.voice_entries()?;
         files.push(("voices.zip".into(), nested));
     }
     for (path, local) in media::resources(&project, with_audio, VERSION)? {
@@ -351,37 +354,59 @@ fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_aud
         || manifest.voices.iter().any(|name| name.encode_utf16().count() > 255) {
         return Err(t!("speechproj-not-a-package"));
     }
-    let mut buf = std::io::Cursor::new(Vec::new());
+    let mut metadata = Vec::new();
+    serde_json::to_writer_pretty(Document::new(&mut metadata, true), &manifest).map_err(|e| e.to_string())?;
+    let dir = p.workspace.join(pid).join("exports");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
     {
-        let mut zip = zip::ZipWriter::new(&mut buf);
+        let mut zip = zip::ZipWriter::new(tmp.as_file_mut());
         let deflate = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let stored = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file("manifest.json", deflate).map_err(|e| e.to_string())?;
-        serde_json::to_writer_pretty(Document::new(&mut zip, true), &manifest).map_err(|e| e.to_string())?;
+        zip.write_all(&metadata).map_err(|e| e.to_string())?;
         for (path, bytes) in &files {
             let opts = if path.starts_with("audio/") || path.ends_with(".zip") { stored } else { deflate };
-            zip.start_file(path.as_str(), opts).map_err(|e| e.to_string())?;
+            zip.start_file(path.as_str(), opts.large_file(bytes.len() >= u32::MAX as usize)).map_err(|e| e.to_string())?;
+            #[cfg(test)]
+            crate::voices::checked_zip::failpoint("project-export-write")?;
             zip.write_all(bytes).map_err(|e| e.to_string())?;
         }
         zip.finish().map_err(|e| e.to_string())?;
     }
-    let bytes = buf.into_inner();
-    CheckedZip::package(std::io::Cursor::new(&bytes))?;
-    let dir = p.workspace.join(pid).join("exports");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    drop(files);
+    let length = tmp.stream_position().map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    let mut check = tmp.reopen().map_err(|e| e.to_string())?;
+    if check.metadata().map_err(|e| e.to_string())?.len() != length {
+        return Err(t!("speechproj-not-a-package"));
+    }
+    {
+        let root = crate::voices::checked_zip::private_stage(None)?;
+        let clean = SpeechPaths {
+            workspace: root.path().join("workspace"),
+            voices_dir: root.path().join("voices"),
+            ..p.clone()
+        };
+        stage::prepare_import(&clean, &mut check)?;
+    }
     if agent {
         let name = format!("agent-{}.speechproj", sp::new_id());
-        let mut tmp = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
-        tmp.write_all(&bytes).map_err(|e| e.to_string())?;
-        let key = Sha256::digest(&bytes).into();
+        check.rewind().map_err(|e| e.to_string())?;
+        let key = package_digest(&mut check).map_err(|e| e.to_string())?;
+        if check.stream_position().map_err(|e| e.to_string())? != length {
+            return Err(t!("speechproj-not-a-package"));
+        }
+        drop(check);
         let mut approved = AGENT_PACKAGES.lock().map_err(|_| "package registry unavailable")?;
         tmp.persist_noclobber(dir.join(&name)).map_err(|e| e.to_string())?;
         approved.insert(key);
-        return Ok((name, bytes.len() as u64));
+        return Ok((name, length));
     }
+    drop(check);
     let name = format!("{}.speechproj", crate::speech::jobs::file_stem(&project.name, None));
-    std::fs::write(dir.join(&name), &bytes).map_err(|e| format!("{name}: {e}"))?;
-    Ok((name, bytes.len() as u64))
+    tmp.persist(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+    Ok((name, length))
 }
 
 /// Разобрать `.speechproj` в новый проект; ответ — его id и голоса, добавленные в библиотеку.
@@ -417,7 +442,8 @@ mod tests {
         }
         for name in ["closed-parent", "closed-variant"] {
             std::fs::write(p.voices_dir.join(format!("{name}.wav")), b"closed-audio").unwrap();
-            std::fs::write(p.voices_dir.join(format!("{name}.words.json")), b"closed-words").unwrap();
+            std::fs::write(p.voices_dir.join(format!("{name}.words.json")),
+                br#"[{"word":"closed-words","start":0,"end":1}]"#).unwrap();
         }
         crate::voices::write_card(&p.voices_dir, "closed-variant", &crate::voices::VoiceCard {
             variant_of:"closed-parent".into(), variant:"closed-style".into(), ..Default::default()

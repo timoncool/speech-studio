@@ -812,6 +812,62 @@ fn streaming_media_errors_after_nested_voices_publish_nothing() {
 }
 
 #[test]
+fn checked_exports_keep_variant_links_and_dictionary_and_survive_failed_replacement() {
+    use std::fs;
+    use crate::voices;
+
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    fs::create_dir(&p.voices_dir).unwrap();
+    let files: &[(&str, &[u8])] = &[
+        ("Base.wav", b"parent"), ("Soft.wav", b"child"), ("Soft.txt", b"one"),
+        ("Soft.words.json", br#"[{"word":"one","start":0,"end":1}]"#),
+        ("Soft.json", br#"{"variant_of":"Base","variant":"soft"}"#),
+    ];
+    for &(file, bytes) in files {
+        fs::write(p.voices_dir.join(file), bytes).unwrap();
+    }
+    let mut project = sp::from_text("Book", "Hello.", "Reader");
+    project.settings.voice = Some("Soft".into());
+    project.settings.lang_voices.insert("en".into(), "Base".into());
+    project.dictionary.push(crate::text::pron_dict::Entry {
+        id: "word".into(), find: "Hello".into(), say: "Hi".into(), ..Default::default()
+    });
+    crate::speech::save(&p.workspace, "book", &project).unwrap();
+    let exports = p.workspace.join("book/exports");
+    let (name, size) = pack(&p, "book", false).unwrap();
+    let path = exports.join(&name);
+    let previous = fs::read(&path).unwrap();
+    assert_eq!(size, previous.len() as u64);
+    let dest = paths(&root.path().join("clean"));
+    for count in [2, 0] {
+        let (id, added) = unpack(&dest, &previous).unwrap();
+        assert_eq!(added.len(), count);
+        assert_eq!(crate::speech::load(&dest.workspace, &id).unwrap(), project);
+        assert_eq!(voices::get(&dest.voices_dir, "Soft").unwrap().card.variant_of, "Base");
+        for &(file, bytes) in files {
+            assert_eq!(fs::read(dest.voices_dir.join(file)).unwrap(), bytes);
+        }
+    }
+    fs::write(exports.join("keep"), b"foreign").unwrap();
+    for point in ["voice-export-write", "project-export-write"] {
+        voices::checked_zip::inject_failure(point);
+        assert!(pack(&p, "book", false).unwrap_err().contains(point));
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert_eq!(fs::read_dir(&exports).unwrap().count(), 2);
+    }
+    for file in ["Soft.mp3", "Soft.words.wav", "Base.words.json"] {
+        let bad = p.voices_dir.join(file);
+        fs::write(&bad, b"broken").unwrap();
+        assert!(pack(&p, "book", false).is_err(), "{file}");
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        fs::remove_file(bad).unwrap();
+    }
+    assert_eq!(pack(&p, "book", false).unwrap().0, name);
+    assert_eq!(fs::read(exports.join("keep")).unwrap(), b"foreign");
+}
+
+#[test]
 fn bad_resources_never_reach_the_voice_library_or_workspace() {
     let root = tempfile::tempdir().unwrap();
     let p = paths(root.path());
@@ -820,7 +876,13 @@ fn bad_resources_never_reach_the_voice_library_or_workspace() {
     crate::audio::wavio::write_mono_f32(&voice, &[0.1; 2400], 24_000).unwrap();
     let voices = crate::voices::http::export_zip(&p.voices_dir, &["Anna".into()]).unwrap();
     std::fs::write(p.voices_dir.join("Anna.words.json"), b"[{}").unwrap();
-    let malformed = crate::voices::http::export_zip(&p.voices_dir, &["Anna".into()]).unwrap();
+    assert!(crate::voices::http::export_zip(&p.voices_dir, &["Anna".into()]).is_err());
+    let mut invalid = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for file in ["Anna.wav", "Anna.words.json"] {
+        invalid.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+        invalid.write_all(&std::fs::read(p.voices_dir.join(file)).unwrap()).unwrap();
+    }
+    let malformed = invalid.finish().unwrap().into_inner();
     std::fs::remove_file(p.voices_dir.join("Anna.words.json")).unwrap();
     crate::audio::wavio::write_mono_f32(&voice, &[0.5; 2400], 24_000).unwrap();
     let original = std::fs::read(&voice).unwrap();

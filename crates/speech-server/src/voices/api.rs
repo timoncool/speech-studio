@@ -927,77 +927,71 @@ fn validate_timings(reader: impl Read) -> Result<(), String> {
         .and_then(|_| json.end()).map_err(|e| e.to_string())
 }
 
-// Exporting loose files must not initialize the library. Every archive writer
-// creates the persistent lock directory before touching a live name. If that
-// transition races an unlocked read, discard the private ZIP rather than
-// returning a bundle that might span two owners of the name.
-fn with_export_bundle<T>(dir: &Path, name: &str, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
-    if lib::check_name(name)? != name {
-        return Err(t!("voices-bad-name"));
-    }
+// A first writer can initialize a loose library while the plan is being built.
+fn with_export_read<T>(dir: &Path, read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
     let initialized = || dir.join(lib::WORK).try_exists().map_err(|e| e.to_string());
-    let guard = initialized()?.then(|| lib::read_lock(dir, name)).transpose()?;
+    let loose = !initialized()?;
     let result = read();
-    if guard.is_none() && initialized()? {
+    if loose && initialized()? {
         return Err(lib::CHANGED.into());
     }
     result
 }
 
-/// Архив выбранных голосов со всеми их файлами (звук, транскрипт, карточка, фото).
-pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
-    let mut buf = std::io::Cursor::new(Vec::new());
-    {
-        let mut zip = zip::ZipWriter::new(&mut buf);
-        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-        let mut write_bundle = |name: &String| -> Result<(), String> {
-            let _visible = lib::published(dir, name)?;
-            super::namespace::ownership(dir, name)?;
-            let audio = lib::audio_path(dir, name).ok_or_else(|| t!("voice-missing", name = name.clone()))?;
-            if !audio.is_file() {
+fn write_voice_zip(
+    dir: &Path, names: &[String], output: &mut (impl Read + Write + Seek),
+) -> Result<u64, String> {
+    with_export_read(dir, || {
+        for name in names {
+            if lib::check_name(name)? != *name {
+                return Err(t!("voices-bad-name"));
+            }
+            lib::published(dir, name)?;
+        }
+        let plan = super::zip_plan::Plan::build(dir, names)?;
+        let mut zip = zip::ZipWriter::new(&mut *output);
+        let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut entries = Vec::new();
+        plan.read(|path, size, reader| {
+            zip.start_file(path, options.large_file(size >= u32::MAX as u64)).map_err(|e| format!("{path}: {e}"))?;
+            #[cfg(test)]
+            if entries.len() == 1 {
+                super::checked_zip::failpoint("voice-export-write")?;
+            }
+            let copied = std::io::copy(reader, &mut zip).map_err(|e| format!("{path}: {e}"))?;
+            if copied != size {
                 return Err(lib::CHANGED.into());
             }
-            let exts: Vec<&str> = lib::AUDIO_EXTS.iter().chain(lib::PHOTO_EXTS.iter()).chain(["txt", "json", "words.json"].iter()).copied().collect();
-            for ext in exts {
-                let p = dir.join(format!("{name}.{ext}"));
-                if !p.is_file() {
-                    if ext == "txt" {
-                        if let Some(text) = lib::read_transcript(dir, name) {
-                            super::checked_zip::check_sidecar(&format!("{name}.txt"), text.len() as u64, false)?;
-                            zip.start_file(format!("{name}.txt"), opts).map_err(|e| e.to_string())?;
-                            zip.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
-                        }
-                    }
-                    continue;
-                }
-                let entry = format!("{name}.{ext}");
-                let mut input = std::fs::File::open(&p).map_err(|e| format!("{}: {e}", p.display()))?;
-                zip.start_file(entry.as_str(), opts).map_err(|e| e.to_string())?;
-                if matches!(ext, "json" | "txt" | "words.json") {
-                    let size = input.metadata().map_err(|e| e.to_string())?.len();
-                    super::checked_zip::check_sidecar(&entry, size, false)?;
-                    let mut bytes = Vec::new();
-                    input.take(size + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-                    if bytes.len() as u64 != size {
-                        return Err(lib::CHANGED.into());
-                    }
-                    super::checked_zip::check_sidecar(&entry, size, bytes.iter().all(u8::is_ascii_whitespace))?;
-                    if ext == "words.json" && bytes.len() > MAX_WORD_BYTES {
-                        validate_timings(bytes.as_slice()).map_err(|e| format!("{entry}: {e}"))?;
-                    }
-                    zip.write_all(&bytes).map_err(|e| e.to_string())?;
-                } else {
-                    std::io::copy(&mut input, &mut zip).map_err(|e| format!("{entry}: {e}"))?;
-                }
-            }
+            entries.push((path.to_owned(), size));
             Ok(())
-        };
-        for name in names {
-            with_export_bundle(dir, name, || write_bundle(name))?;
+        })?;
+        let finished = zip.finish().map_err(|e| e.to_string())?;
+        finished.flush().map_err(|e| e.to_string())?;
+        let length = finished.stream_position().map_err(|e| e.to_string())?;
+        if finished.seek(std::io::SeekFrom::End(0)).map_err(|e| e.to_string())? != length {
+            return Err(lib::CHANGED.into());
         }
-        zip.finish().map_err(|e| e.to_string())?;
-    }
-    Ok(buf.into_inner())
+        let mut archive = super::checked_zip::CheckedZip::new(finished)?;
+        let owners: std::collections::BTreeSet<_> = archive.voice_entries()?.into_iter()
+            .map(|(_, stem, _)| stem).collect();
+        if archive.names().len() != entries.len() || owners.len() != plan.names().count()
+            || plan.names().any(|name| !owners.contains(name)) {
+            return Err(lib::CHANGED.into());
+        }
+        for (path, size) in entries {
+            if archive.copy_voice(&path, std::io::sink())? != size {
+                return Err(format!("{path}: invalid ZIP entry size"));
+            }
+        }
+        Ok(length)
+    })
+}
+
+/// Архив выбранных голосов со всеми их файлами и родителями вариантов.
+pub fn export_zip(dir: &Path, names: &[String]) -> Result<Vec<u8>, String> {
+    let mut output = std::io::Cursor::new(Vec::new());
+    write_voice_zip(dir, names, &mut output)?;
+    Ok(output.into_inner())
 }
 
 /// Голоса из архива экспорта: имя, занятое в библиотеке, получает номер; повторный импорт того же голоса
@@ -1341,21 +1335,35 @@ fn with_voice_revisions<T>(
     finish()
 }
 
+fn export_zip_to(dir: &Path, names: &[String], path: &Path) -> Result<u64, String> {
+    let parent = path.parent().ok_or("invalid export path")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
+    let length = write_voice_zip(dir, names, tmp.as_file_mut())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(path).map_err(|e| e.to_string())?;
+    Ok(length)
+}
+
 /// POST /voices/export {names, path?} — ZIP выбранных голосов: ответом или файлом по пути (для агента).
 pub async fn export(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    let names: Vec<String> = body.get("names").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(lib::sanitize).collect()).unwrap_or_default();
+    let Some(names) = body.get("names").and_then(Value::as_array)
+        .and_then(|items| items.iter().map(|v| v.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>())
+    else { return bad(t!("voices-bad-name")) };
     if names.is_empty() {
         return bad("no voices chosen");
     }
     let target = body.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).map(std::path::PathBuf::from);
     let dir = st.voices_dir.clone();
-    let made = joined(tokio::task::spawn_blocking(move || export_zip(&dir, &names)).await);
-    if let (Some(target), Ok(Ok(bytes))) = (target, &made) {
-        return match std::fs::write(&target, bytes) {
-            Ok(()) => Json(json!({ "path": target.to_string_lossy(), "bytes": bytes.len() })).into_response(),
-            Err(e) => bad(format!("{}: {e}", target.display())),
+    if let Some(target) = target {
+        let path = target.clone();
+        let made = tokio::task::spawn_blocking(move || export_zip_to(&dir, &names, &path)).await;
+        return match joined(made) {
+            Ok(Ok(length)) => Json(json!({ "path": target.to_string_lossy(), "bytes": length })).into_response(),
+            Ok(Err(e)) => bad(format!("{}: {e}", target.display())),
+            Err(r) => r,
         };
     }
+    let made = joined(tokio::task::spawn_blocking(move || export_zip(&dir, &names)).await);
     match made {
         Ok(Ok(bytes)) => (
             [
@@ -2643,7 +2651,13 @@ mod tests {
         lib::write_card(src.path(), "V", &lib::VoiceCard {
             variant_of: "P".into(), variant: "soft".into(), ..Default::default()
         }).unwrap();
-        let zip = export_zip(src.path(), &["V".into()]).unwrap();
+        // Legacy archives could refer to a parent supplied only by the destination.
+        let mut legacy = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        for file in ["V.wav", "V.json"] {
+            legacy.start_file(file, zip::write::SimpleFileOptions::default()).unwrap();
+            legacy.write_all(&std::fs::read(src.path().join(file)).unwrap()).unwrap();
+        }
+        let zip = legacy.finish().unwrap().into_inner();
         let plan = prepare_voice_archive(dir, std::io::Cursor::new(&zip)).unwrap();
         std::fs::remove_file(dir.join("P.wav")).unwrap();
         let result: Result<(), String> = commit_voice_archive(dir, plan, |_, _| panic!("orphan published"));
@@ -2822,7 +2836,7 @@ mod tests {
         std::fs::write(dir.join("A.wav"), b"original").unwrap();
         export_zip(dir, &["A".into()]).unwrap();
         assert!(!dir.join(lib::WORK).exists());
-        let result = with_export_bundle(dir, "A", || {
+        let result = with_export_read(dir, || {
             let audio = std::fs::read(dir.join("A.wav")).unwrap();
             let _route = lib::namespace_access(dir)?;
             lib::delete(dir, "A")?;
@@ -3782,6 +3796,43 @@ mod tests {
         assert!(lib::import_files(dir, "A", &files).is_err());
         assert!(lib::audio_path(dir, "A").is_none());
         assert_eq!(lib::read_transcript(dir, "A").as_deref(), Some("other"));
+    }
+
+    #[test]
+    fn variant_export_is_self_contained_and_failed_writes_keep_the_previous_zip() {
+        use std::fs;
+        let src = tempfile::tempdir().unwrap();
+        let dst = tempfile::tempdir().unwrap();
+        let exports = tempfile::tempdir().unwrap();
+        let target = exports.path().join("voices.zip");
+        let files: &[(&str, &[u8])] = &[
+            ("Base.wav", b"parent"), ("Soft.wav", b"child"), ("Soft.txt", b"one"),
+            ("Soft.words.json", br#"[{"word":"one","start":0,"end":1}]"#),
+            ("Soft.json", br#"{"variant_of":"Base","variant":"soft"}"#),
+        ];
+        for &(name, bytes) in files {
+            fs::write(src.path().join(name), bytes).unwrap();
+        }
+        let names = ["Soft".to_owned()];
+        let size = export_zip_to(src.path(), &names, &target).unwrap();
+        let bytes = fs::read(&target).unwrap();
+        assert_eq!(size, bytes.len() as u64);
+        assert_eq!(import_zip(dst.path(), &bytes).unwrap().0, ["Base", "Soft"]);
+        assert_eq!(lib::get(dst.path(), "Soft").unwrap().card.variant_of, "Base");
+        for &(name, data) in files {
+            assert_eq!(fs::read(dst.path().join(name)).unwrap(), data);
+        }
+        assert_eq!(import_zip(dst.path(), &export_zip(src.path(), &names).unwrap()).unwrap().1, ["Base", "Soft"]);
+        crate::voices::checked_zip::inject_failure("voice-export-write");
+        assert!(export_zip_to(src.path(), &names, &target).unwrap_err().contains("voice-export-write"));
+        assert!(export_zip_to(src.path(), &["Soft".into(), "SOFT".into()], &target).is_err());
+        assert!(export_zip_to(src.path(), &[], &target).is_err());
+        fs::write(src.path().join("Soft.mp3"), b"extra").unwrap();
+        assert!(export_zip_to(src.path(), &names, &target).is_err());
+        assert_eq!(fs::read(&target).unwrap(), bytes);
+        assert_eq!(fs::read_dir(exports.path()).unwrap().count(), 1);
+        fs::remove_file(src.path().join("Soft.mp3")).unwrap();
+        export_zip_to(src.path(), &names, &target).unwrap();
     }
 
     #[test]
