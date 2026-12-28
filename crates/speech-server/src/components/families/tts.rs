@@ -1,5 +1,7 @@
 use super::*;
 
+mod release_drama;
+
 #[cfg(test)]
 mod tests;
 
@@ -71,6 +73,7 @@ pub(super) const CUDA: &str = if cfg!(windows) {
 };
 
 pub(super) fn register(registry: &mut Registry, build: Build) {
+    release_drama::register(registry);
     for &(owner, protocol, abi, variant, roles) in MODELS {
         registry.owners.push(Some(owner));
         registry.host.adapters.push(Adapter {

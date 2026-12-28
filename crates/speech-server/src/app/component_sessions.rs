@@ -220,6 +220,14 @@ impl Sessions {
         ensure!(snapshot.digest() == request.digest, "digest_changed");
         let id = &request.unit_id;
         let (receipt, selection) = Receipt::resolve(&snapshot, id, &request.release_id, &request.variant)?;
+        if receipt.units.contains_key("drama-engine") {
+            let gpu = speech_sys::hw::gpu_report();
+            ensure!(matches!(gpu.compute.as_deref(),
+                Some("7.5" | "8.0" | "8.6" | "8.9" | "9.0" | "10.0" | "12.0")), "drama_device");
+            if let Some(reason) = crate::engines::models::drama_unavailable(&self.models) {
+                anyhow::bail!("{reason}");
+            }
+        }
         let revision = self.access(|live| {
             if request.action == Action::Rollback {
                 ensure!(live.index.previous.get(id) == Some(&receipt.key), "rollback_unavailable");
@@ -339,9 +347,23 @@ impl Plan {
         Ok(plan)
     }
 
+    fn reusable(&self) -> Result<Map<String, PathBuf>> {
+        if self.receipt.unit != "drama3" {
+            return Ok(Map::new());
+        }
+        let selected = self.owner.access(|live| Ok(live.index.selected.get("drama3").cloned()))?;
+        self.selection.drama_sources(&self.owner.root, &self.owner.models, selected.as_deref())
+    }
+
     pub(super) fn transfer(&self) -> Result<speech_setup::TransferPlan, DlError> {
         let root = &self.owner.root;
-        self.selection.staged_transfer(root, &self.owner.models, &self.receipt.key)
+        self.reusable().and_then(|sources| {
+            if sources.is_empty() {
+                self.selection.staged_transfer(root, &self.owner.models, &self.receipt.key)
+            } else {
+                self.selection.staged_missing(root, &self.owner.models, &self.receipt.key, &sources)
+            }
+        })
             .map_err(|_| DlError::new("invalid_installation", "Unsupported generation transfer"))
     }
 
@@ -377,6 +399,16 @@ impl Plan {
         if !installed || action == Action::Repair {
             ensure!(matches!(action, Action::Install | Action::Update | Action::Repair), "not_installed");
             let _permit = self.owner.permit()?;
+            if self.receipt.unit == "drama3" {
+                let sources = self.reusable()?;
+                if sources.len() != self.receipt.files.len() {
+                    ensure!(!self.intent.request.offline, "offline_missing");
+                    return downloads.enqueue_generation(self).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
+                }
+                self.install_sources("", None, &sources)?;
+                self.owner.apply(&self.receipt, Some(&self.intent), false)?;
+                return Ok(None);
+            }
             let mut available = true;
             for file in &self.receipt.files {
                 let source = speech_setup::MoveWriter::generation_source(&self.owner.root, &self.owner.models, &file.path)?;
@@ -408,6 +440,11 @@ impl Plan {
     }
 
     fn install(&self, prefix: &str, import_root: Option<&Path>) -> Result<()> {
+        let sources = if import_root.is_none() { self.reusable()? } else { Map::new() };
+        self.install_sources(prefix, import_root, &sources)
+    }
+
+    fn install_sources(&self, prefix: &str, import_root: Option<&Path>, sources: &Map<String, PathBuf>) -> Result<()> {
         let sessions = &self.owner;
         let _permit = sessions.permit()?;
         let receipt = &self.receipt;
@@ -421,6 +458,8 @@ impl Plan {
         let copies = receipt.files.iter().map(|file| {
             let source = if import_root.is_some() {
                 PathBuf::from(&file.path)
+            } else if let Some(path) = sources.get(&file.path) {
+                path.clone()
             } else {
                 speech_setup::MoveWriter::generation_source(&sessions.root, &sessions.models, &format!("{prefix}{}", file.path))?
             };

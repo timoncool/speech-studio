@@ -102,80 +102,102 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
     ensure!(variants.keys().all(|id| ids.contains(id)), "unknown_unit");
     let mut registry = Registry::new(backend, doc.units());
     registry.host.variants = variants;
+    registry.require_drama_runtime(ids)?;
     let plan = doc.resolve_scoped(&registry.host, ids, releases, |i, unit| registry.accepts(i, unit))?;
-    let choices = plan.units.iter().map(|unit| Choice {
-        unit_id: unit.unit_id.into(),
-        kind: unit.kind,
-        family: unit.family.into(),
-        protocol: unit.protocol.into(),
-        abi: unit.abi.into(),
-        order: unit.order,
-        release_id: unit.release_id.into(),
-        version: unit.version.into(),
-        variant: unit.build.variant.clone(),
-        pinned: unit.pinned,
-        skipped: unit.skipped.iter().map(|s| (s.release_id.into(), s.cause.clone())).collect(),
-    }).collect();
-    Ok(Selection {
-        digest, choices, bytes: plan.bytes,
-        files: plan.files.into_iter().cloned().collect(),
-        builds: plan.units.into_iter().map(|unit| unit.build).collect(),
-    })
+    registry.check_drama(&plan)?;
+    Ok(Selection::from_plan(plan, digest))
 }
 
 impl Selection {
+    pub(in crate::components) fn from_plan(plan: pkg::Plan<'_>, digest: [u8; 32]) -> Self {
+        let choices = plan.units.iter().map(|unit| Choice {
+            unit_id: unit.unit_id.into(),
+            kind: unit.kind,
+            family: unit.family.into(),
+            protocol: unit.protocol.into(),
+            abi: unit.abi.into(),
+            order: unit.order,
+            release_id: unit.release_id.into(),
+            version: unit.version.into(),
+            variant: unit.build.variant.clone(),
+            pinned: unit.pinned,
+            skipped: unit.skipped.iter().map(|s| (s.release_id.into(), s.cause.clone())).collect(),
+        }).collect();
+        Selection {
+            digest, choices, bytes: plan.bytes,
+            files: plan.files.into_iter().cloned().collect(),
+            builds: plan.units.into_iter().map(|unit| unit.build).collect(),
+        }
+    }
     pub(crate) fn incoming(data: &Path, models: &Path, key: &str) -> String {
         let base = if models == data.join("models") { "models" } else { "models/runtime" };
         format!("{base}/.speech-incoming/{key}/")
     }
 
     pub(crate) fn staged_transfer(&self, data: &Path, models: &Path, key: &str) -> Result<TransferPlan> {
+        self.staged_missing(data, models, key, &Default::default())
+    }
+
+    pub(crate) fn staged_missing(&self, data: &Path, models: &Path, key: &str,
+        reused: &BTreeMap<String, std::path::PathBuf>) -> Result<TransferPlan>
+    {
         ensure!(key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()), "invalid_generation");
         let manifest = speech_setup::manifest();
         let mut ids = Vec::new();
         let mut components = Vec::new();
         static STAGED: Mutex<BTreeMap<(String, String), Component>> = Mutex::new(BTreeMap::new());
         let mut staged = STAGED.lock().expect("package staging pins");
+        let mut count = 0;
+        let mut bytes = 0;
         for (choice, build) in self.choices.iter().zip(&self.builds) {
-            let [role] = build.roles.as_slice() else { anyhow::bail!("missing_consumer") };
-            let file = self.files.iter().find(|f| f.file_id == role.file_id)
-                .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
-            let id = super::families::direct_consumer(&choice.unit_id).map(|p| p.0).unwrap_or(&choice.unit_id);
-            ensure!(!manifest.iter().any(|c| c.id == id && (c.external_url.is_some() || c.delivery != Delivery::Download)),
+            let owner = super::families::direct_consumer(&choice.unit_id).map(|p| p.0).unwrap_or(&choice.unit_id);
+            ensure!(!manifest.iter().any(|c| c.id == owner && (c.external_url.is_some() || c.delivery != Delivery::Download)),
                 "external_component");
             let incoming = Self::incoming(data, models, key);
-            let destination = |path: &str| format!("{incoming}{}", file.root.destination(path));
-            let dest = destination(&file.path);
-            let entry = staged.entry((dest.clone(), file.url.clone())).or_insert_with(|| {
-                let extract = match file.extract {
-                    pkg::Extract::None => Extract::None,
-                    pkg::Extract::Flat => Extract::Flat,
-                    pkg::Extract::Tree => Extract::Tree,
-                    pkg::Extract::Pick => Extract::Pick,
-                    pkg::Extract::Libs => Extract::Libs,
-                };
-                let pin = super::FileSpec { dest_rel: super::leak(&dest), url: super::leak(&file.url),
-                    sha256: super::leak(&file.sha256), size: file.bytes, extract };
-                let markers = if extract == Extract::None {
-                    vec![super::Marker { rel: pin.dest_rel, expect: pin.size }]
-                } else {
-                    file.contents.iter().map(|m| super::Marker {
-                        rel: super::leak(&destination(&file.member_path(m))), expect: m.bytes,
-                    }).collect()
-                };
-                Component {
-                    id: super::leak(id), name: id.into(), purpose: choice.version.clone(),
-                    requirement: speech_setup::Requirement::Optional, delivery: Delivery::Download,
-                    external_url: None, size: file.bytes, files: Box::leak(Box::new([pin])),
-                    markers: Box::leak(markers.into_boxed_slice()),
+            for role in &build.roles {
+                let file = self.files.iter().find(|f| f.file_id == role.file_id)
+                    .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
+                if reused.contains_key(&file.root.destination(&file.path)) {
+                    continue;
                 }
-            });
-            ids.push(id.to_string());
-            components.push(entry.clone());
+                ensure!(build.roles.len() == 1 || choice.unit_id == "drama3", "missing_consumer");
+                count += 1;
+                bytes += file.bytes;
+                let id: &str = if build.roles.len() == 1 { owner } else { &file.file_id };
+                let destination = |path: &str| format!("{incoming}{}", file.root.destination(path));
+                let dest = destination(&file.path);
+                let entry = staged.entry((dest.clone(), file.url.clone())).or_insert_with(|| {
+                    let extract = match file.extract {
+                        pkg::Extract::None => Extract::None,
+                        pkg::Extract::Flat => Extract::Flat,
+                        pkg::Extract::Tree => Extract::Tree,
+                        pkg::Extract::Pick => Extract::Pick,
+                        pkg::Extract::Libs => Extract::Libs,
+                    };
+                    let pin = super::FileSpec { dest_rel: super::leak(&dest), url: super::leak(&file.url),
+                        sha256: super::leak(&file.sha256), size: file.bytes, extract };
+                    let markers = if extract == Extract::None {
+                        vec![super::Marker { rel: pin.dest_rel, expect: pin.size }]
+                    } else {
+                        file.contents.iter().map(|m| super::Marker {
+                            rel: super::leak(&destination(&file.member_path(m))), expect: m.bytes,
+                        }).collect()
+                    };
+                    Component {
+                        id: super::leak(id), name: id.into(), purpose: choice.version.clone(),
+                        requirement: speech_setup::Requirement::Optional, delivery: Delivery::Download,
+                        external_url: None, size: file.bytes, files: Box::leak(Box::new([pin])),
+                        markers: Box::leak(markers.into_boxed_slice()),
+                    }
+                });
+                ids.push(id.to_string());
+                components.push(entry.clone());
+            }
         }
         drop(staged);
         let plan = TransferPlan::full(data, models, components, &ids).map_err(|e| anyhow::anyhow!("{}", e.code))?;
-        ensure!(plan.pins().len() == self.files.len() && plan.bytes() == self.bytes, "incomplete_transfer");
+        ensure!(count + reused.len() == self.files.len() && plan.pins().len() == count && plan.bytes() == bytes,
+            "incomplete_transfer");
         Ok(plan)
     }
 

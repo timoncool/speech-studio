@@ -28,6 +28,9 @@ fn address(value: &str) -> bool {
 
 // Use a portable subset so the collision key is identical on every host.
 fn path(value: &str) -> bool {
+    if value == "models/drama3/.gitattributes" {
+        return true;
+    }
     value.split('/').all(|segment| {
         if segment.is_empty() || segment.len() > 255 || segment.starts_with(['.', ' '])
             || segment.ends_with(['.', ' '])
@@ -219,6 +222,12 @@ pub(super) fn validate(doc: &mut Document) -> Result<(), Error> {
     let mut files = BTreeMap::new();
     let mut pins = BTreeMap::new();
     for file in &mut doc.files {
+        // The source importer only accepts visible transport names. Canonicalize before collision checks.
+        if file.file_id == "drama3-gitattributes" && file.role == "gitattributes"
+            && file.root == Root::Models && file.extract == Extract::None && file.path == "drama3/gitattributes"
+        {
+            file.path = "drama3/.gitattributes".into();
+        }
         file.contents.sort_by(|a, b| a.path.cmp(&b.path));
         check_file(file, &mut destinations)?;
         if files.insert(file.file_id.as_str(), &*file).is_some() {
