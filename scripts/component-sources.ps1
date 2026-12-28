@@ -340,7 +340,7 @@ function Read-Inventory($Document) {
             delivery=(Get-PublicTag $entry.delivery); members=@($members.Values); reasons=@($errors)
         })
     }
-    return @{ rows=$rows; adjacent=$adjacent; counts=$counts }
+    return @{ rows=$rows; adjacent=$adjacent; counts=$counts; reserved=$known }
 }
 
 function Get-Members($Members, $Errors) {
@@ -365,7 +365,8 @@ function Get-Members($Members, $Errors) {
     return ,@($index.Values)
 }
 
-function Read-SourceFile($File, $Proof, $Places, $Pins) {
+function Read-SourceFile($File, $Proof, $Pins) {
+    $places = @{}
     Assert-Fields $File 'file_id role root path url extract' 'bytes sha256 mirrors marker contents'
     Assert-Id $File.file_id
     Assert-Id $File.role
@@ -431,7 +432,8 @@ function Read-SourceFile($File, $Proof, $Places, $Pins) {
         mirrors=@($mirrors); bytes=$File.bytes; sha256=$File.sha256; extract=$File.extract
         contents=$contents; marker=$File.marker
     }
-    return @{ data=$data; path=$path; targets=$targets; errors=$errors; used=$false }
+    return @{ data=$data; path=$path; targets=$targets; errors=$errors; platforms=(New-ReasonSet)
+        destinations=@(foreach ($key in $places.Keys) { if ($places[$key] -eq 'file') { $key } }) }
 }
 
 function Get-UniqueIds($Values) {
@@ -483,12 +485,29 @@ function Get-Requirements($Build, $Kind) {
 }
 
 function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
-    if ($Provider -cne "$($Unit.family).json" -or $Build.roles.Count -ne 1) { return $false }
+    if ($Provider -cne "$($Unit.family).json") { return $false }
     $contract = "$($Unit.kind):$($Unit.family):$($Release.protocol):$($Release.abi):$($Build.variant)"
     $layout = "$($File.role):$($File.root):$($File.path):$($File.extract)"
     $members = @(foreach ($member in $File.contents) { "$($member.role):$($member.path)" }) -join ','
     $hostKey = "$($Build.os):$($Build.arch):$($Build.backend)"
+    if ($contract -ceq 'tool:tools:ffmpeg:cli:pair' -and $hostKey -ceq 'macos:aarch64:cpu') {
+        return $Unit.unit_id -ceq 'ffmpeg' -and $Build.roles.Count -eq 2 -and
+            'video' -cin $Build.roles.role -and 'probe' -cin $Build.roles.role -and
+            (($layout -ceq 'video:tools:ffmpeg/_ffmpeg.zip:pick' -and $members -ceq 'ffmpeg:ffmpeg') -or
+             ($layout -ceq 'probe:tools:ffmpeg/_ffprobe.zip:pick' -and $members -ceq 'ffprobe:ffprobe'))
+    }
+    if ($Build.roles.Count -ne 1) { return $false }
     switch -CaseSensitive ($contract) {
+        'tool:tools:deno:cli:cpu' {
+            return $Unit.unit_id -ceq 'deno' -and $layout -ceq 'archive:tools:yt-dlp/_deno.zip:flat' -and
+                (($hostKey -ceq 'windows:x86_64:cpu' -and $members -ceq 'deno:deno.exe') -or
+                 ($hostKey -cin 'linux:x86_64:cpu','macos:aarch64:cpu' -and $members -ceq 'deno:deno'))
+        }
+        'tool:tools:yt-dlp:cli:cpu' {
+            return $Unit.unit_id -ceq 'ytdlp' -and
+                (($hostKey -ceq 'windows:x86_64:cpu' -and $layout -ceq 'executable:tools:yt-dlp/yt-dlp.exe:none') -or
+                 ($hostKey -cin 'linux:x86_64:cpu','macos:aarch64:cpu' -and $layout -ceq 'executable:tools:yt-dlp/yt-dlp:none'))
+        }
         'runtime:runtime:onnxruntime:1.31.1:cpu' {
             if ($Unit.unit_id -cne 'onnxruntime') { return $false }
             switch -CaseSensitive ($hostKey) {
@@ -522,7 +541,8 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
                 $layout -ceq 'voices:voice:voices.json:none' -and !$Build.needs.Count
         }
         'model:analysis:parakeet-tdt-v3:gguf:q8_0' {
-            return $Unit.unit_id -cnotin 'langid','parakeet','qwen3-tts-cuda','qwen3-tts-cuda12','qwen3-tts-cuda13',
+            return $Unit.unit_id -cnotin 'deno','ytdlp','dpdfnet','silero-vad','smart-turn','voice-gate','wespeaker',
+                'sortformer','wake-word','langid','parakeet','qwen3-tts-cuda','qwen3-tts-cuda12','qwen3-tts-cuda13',
                 'official-voices','ffmpeg','onnxruntime','higgs-engine','audiocpp-cpu','audiocpp-vulkan',
                 'audiocpp-metal','audiocpp-cuda12','audiocpp-cuda13' -and
                 $hostKey -ceq 'any:any:any' -and
@@ -598,19 +618,22 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                     }
                 }
                 if ($Extension -or $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
-                    $Provider -ceq 'voices.json' -or $Unit.family -ceq 'voices' -or
-                    $Unit.unit_id -cin 'ffmpeg','onnxruntime','official-voices' -or
+                    $Provider -cin 'voices.json','tools.json' -or $Unit.family -cin 'voices','tools' -or
+                    $Unit.unit_id -cin 'ffmpeg','onnxruntime','official-voices','deno','ytdlp' -or
                     $file.path -match '^models/voices(/|$)') {
                     if ($file.provider -cne $Provider -or !(Test-HostLayout $Unit $release $build $pin $Provider)) {
                         [void]$errors.Add('layout_denied')
+                    } elseif ($pin.extract -ceq 'pick' -and $build.os -ceq 'macos') {
+                        # 04B validates the pair per archive, not per build.
+                        [void]$errors.Add('split_pick_unsupported')
                     }
+                    if ($Unit.family -ceq 'tools' -and !$pin.marker) { [void]$errors.Add('missing_marker') }
                 }
                 if ($Extension) {
-                    $errors.UnionWith($file.errors)
                     if (!$pin.marker) { [void]$errors.Add('missing_marker') }
                     $file.extension = $true
                 }
-                $file.used = $true
+                [void]$file.platforms.Add($build.os)
                 $roles.Add($role.role,[ordered]@{role=$role.role; file_id=$role.file_id})
             }
             if (!$roles.Count) { throw 'empty_roles' }
@@ -672,7 +695,6 @@ function Read-Sources([string]$Directory) {
         files=(New-Index); units=(New-Index); releases=(New-Index); bindings=(New-Index); providers=(New-Index)
     }
     $pendingUnits = [Collections.Generic.List[object]]::new()
-    $places = @{}
     $pins = @{}
     $aliases = @{}
     foreach ($name in $sourceNames) {
@@ -696,7 +718,7 @@ function Read-Sources([string]$Directory) {
         }
         foreach ($file in $source.files) {
             Assert-Id $file.file_id
-            $node = Read-SourceFile $file $proofs[$file.file_id] $places $pins
+            $node = Read-SourceFile $file $proofs[$file.file_id] $pins
             $node.provider = $name
             $catalogue.files.Add($file.file_id,$node)
             [void]$proofs.Remove($file.file_id)
@@ -719,6 +741,31 @@ function Read-Sources([string]$Directory) {
         }
     }
     foreach ($item in $pendingUnits) { Read-Unit $item.unit $catalogue $item.provider $item.extension }
+    $owners = @{}
+    $places = @{}
+    foreach ($file in $catalogue.files.Values) {
+        foreach ($path in $file.destinations) {
+            if (!$owners.ContainsKey($path)) {
+                Add-Destination $places $path
+                $owners[$path] = @()
+            }
+            foreach ($other in $owners[$path]) {
+                if (!$file.platforms.Count -or !$other.platforms.Count -or $file.platforms.Contains('any') -or
+                    $other.platforms.Contains('any') -or $file.platforms.Overlaps($other.platforms)) {
+                    throw 'destination_conflict'
+                }
+                # The parser still reserves destinations globally, even for disjoint hosts.
+                [void]$other.errors.Add('cross_platform_destination_conflict')
+                [void]$file.errors.Add('cross_platform_destination_conflict')
+            }
+            $owners[$path] += $file
+        }
+    }
+    foreach ($release in $catalogue.releases.Values) {
+        foreach ($role in $release.data.builds.roles) {
+            $release.errors.UnionWith($catalogue.files[$role.file_id].errors)
+        }
+    }
     return $catalogue
 }
 
@@ -745,10 +792,9 @@ function Connect-Bindings($Catalogue) {
         $link.file = $file
         $link.release = $release
         $release.rows["$($binding.platform):$($binding.id)"] = $true
-        foreach ($reason in $file.errors) { [void]$release.errors.Add($reason) }
     }
     foreach ($file in $Catalogue.files.Values) {
-        if (!$file.used) { [void]$file.errors.Add('missing_consumer') }
+        if (!$file.platforms.Count) { [void]$file.errors.Add('missing_consumer') }
     }
     foreach ($release in $Catalogue.releases.Values) {
         if ($release.extension) { continue }
@@ -817,7 +863,9 @@ function Get-SourceFindings($File) {
 
 function Compare-Inventory($Audit, $Catalogue, $Digest) {
     foreach ($release in $Catalogue.releases.Values) {
-        if ($release.unit.unit_id -cin $Audit.adjacent.Values.id) { throw 'non_filespec_unit' }
+        if ($release.unit.unit_id -cin $Audit.reserved -or $release.unit.unit_id -cin $Audit.adjacent.Values.id) {
+            throw 'non_filespec_unit'
+        }
         if (!$release.extension) { continue }
         foreach ($row in $Audit.rows.Values) {
             if ($row.data.id -ceq $release.unit.unit_id) { throw 'extension_overlaps_inventory' }

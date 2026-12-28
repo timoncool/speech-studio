@@ -122,6 +122,10 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
    Windows-коллизий, включая файл вместо каталога. Разные сборки с одинаковым
    путём не могут писать разные файлы: используйте один file_id для идентичного
    артефакта. Запрещено автоматически подставлять pin из другой сборки.
+   Парсер 04B резервирует цели глобально. Для разных file_id с одной целью
+   на непересекающихся ОС обе связи остаются в coverage с причиной
+   `cross_platform_destination_conflict`, но не в черновике. На общей ОС,
+   в том числе для двух поколений, это ошибка `destination_conflict`.
 2. `proofs` в том же файле — **независимая** ведомость фактического артефакта
    от поставщика, не копия аудита. На каждый file_id нужны точный публичный
    HTTPS URL без credentials, query и fragment, ненулевой целый bytes и полный
@@ -147,6 +151,16 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
      `video/` и `probe/`. В `ffmpeg/_ffmpeg.zip` на Windows оба имени с
      `.exe`, в `ffmpeg/_ffmpeg.tar.xz` на Linux оба без расширения.
      Устанавливаются рядом с архивом по basename.
+     На macOS arm64 адаптер задаёт две роли одной сборки: video —
+     `ffmpeg/_ffmpeg.zip` с членом ffmpeg и probe — `ffmpeg/_ffprobe.zip`
+     с членом ffprobe. Даже при полном подтверждении это пока
+     `split_pick_unsupported`: парсер требует оба имени в каждом Pick.
+     Объединять архивы в фиктивный pin или менять способ извлечения нельзя.
+   * `tools.json`: deno (deno/cli, cpu) — роль archive, Flat
+     `yt-dlp/_deno.zip`, единственный член с ролью deno и путём `deno.exe`
+     на Windows или `deno` на Linux и macOS. Для ytdlp (yt-dlp/cli, cpu)
+     роль executable, none, путь `yt-dlp/yt-dlp.exe` или `yt-dlp/yt-dlp`
+     соответственно. В обоих случаях root tools и обязателен marker.
 3. `bindings`: по одной записи на исходную связь. Обязательны все восемь
    полей примера. Фактический путь равен dest_rel: runtime отображается в
    models/runtime, voice в models/voices, training в models/training,

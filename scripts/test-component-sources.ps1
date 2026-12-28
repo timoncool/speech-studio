@@ -562,6 +562,72 @@ try {
         Write-Fixture $source $providers[$mutation.family]
     }
     Write-Output 'Tree, Pick, official voices, new ASR: shared draft and strict negative checks OK'
+    $toolsFile = Join-Path $sourceDir 'tools.json'
+    $declarations = $providers.tools
+    $deno = New-FixtureUnit 'deno' 'tool' 'windows' 'x86_64' 'cpu' 'deno-win' 'archive'
+    $deno.family = 'tools'
+    $release = $deno.releases[0]
+    $release.protocol = 'deno'
+    $release.abi = 'cli'
+    $release.builds[0].variant = 'cpu'
+    $declarations.units += $deno
+    $row = Add-FixtureRow 'deno' 'windows' 'tool' 'x86_64' 'cpu'
+    Add-FixtureFile $row 'deno' 'deno-win' 'archive' 'tools/yt-dlp/_deno.zip' '5' 'Flat' @(
+        @{path='deno.exe';role='deno';bytes=8;sha256='d'*64}
+    )
+    $declarations.bindings[-1].variant = 'cpu'
+    $matrix.counts.rows++
+    $matrix.counts.bindings++
+    $matrix.counts.total_markers++
+    $matrix.counts.platforms.windows.rows++
+    $matrix.counts.platforms.windows.files++
+    Write-Fixture $inventoryFile $matrix
+    Write-Fixture $toolsFile $declarations
+    Invoke-Importer -CheckStrict
+    $bad = Get-Fixture $toolsFile
+    $bad.files[-1].contents[0].path = $bad.proofs[-1].contents[0].path = 'bin/deno.exe'
+    Write-Fixture $toolsFile $bad
+    Assert-Blocked 'layout_denied' 'deno@windows'
+    $release.builds += @{variant='cpu';os='linux';arch='x86_64';backend='cpu';roles=@(@{role='archive';file_id='deno-linux'})}
+    $row = Add-FixtureRow 'deno' 'linux' 'tool' 'x86_64' 'cpu'
+    Add-FixtureFile $row 'deno' 'deno-linux' 'archive' 'tools/yt-dlp/_deno.zip' '6' 'Flat' @(
+        @{path='deno';role='deno';bytes=8;sha256='e'*64}
+    )
+    $declarations.bindings[-1].variant = 'cpu'
+    $matrix.counts.rows++
+    $matrix.counts.bindings++
+    $matrix.counts.total_markers++
+    $matrix.counts.platforms.linux = @{rows=1;files=1}
+    Write-Fixture $inventoryFile $matrix
+    Write-Fixture $toolsFile $declarations
+    Assert-Blocked 'cross_platform_destination_conflict' 'deno@linux'
+    $coverage = Get-Fixture $coverageFile
+    Assert-Condition ($coverage.confirmed -eq 2 -and $coverage.blocked -eq 2 -and
+        $coverage.bindings.Count -eq 4) 'cross-platform conflict lost unrelated bindings'
+
+    $row = Add-FixtureRow 'ffmpeg' 'macos' 'tool' 'aarch64' 'cpu'
+    $build = @{variant='pair';os='macos';arch='aarch64';backend='cpu';roles=@()}
+    $declarations.units[0].releases[0].builds += $build
+    foreach ($name in 'ffmpeg','ffprobe') {
+        $role = if ($name -ceq 'ffmpeg') { 'video' } else { 'probe' }
+        $digit = if ($name -ceq 'ffmpeg') { '7' } else { '8' }
+        Add-FixtureFile $row 'ffmpeg' "mac-$name" $role "tools/ffmpeg/_$name.zip" $digit 'Pick' @(
+            @{path=$name;role=$name;bytes=9;sha256='f'*64}
+        )
+        $declarations.bindings[-1].variant = 'pair'
+        $build.roles += @{role=$role;file_id="mac-$name"}
+    }
+    $matrix.counts.rows++
+    $matrix.counts.bindings += 2
+    $matrix.counts.total_markers += 2
+    $matrix.counts.platforms.macos = @{rows=1;files=2}
+    Write-Fixture $inventoryFile $matrix
+    Write-Fixture $toolsFile $declarations
+    Assert-Blocked 'split_pick_unsupported' 'ffmpeg@macos'
+    $coverage = Get-Fixture $coverageFile
+    Assert-Condition ($coverage.confirmed -eq 1 -and $coverage.blocked -eq 5 -and
+        $coverage.extensions.Count -eq 2 -and $coverage.accounted -eq 15) 'split Pick coverage'
+    Write-Output 'Deno layout, cross-platform conflicts and macOS split Pick: coverage and strict refusal OK'
 } finally {
     $resolved = [IO.Path]::GetFullPath($sandbox)
     if ([IO.Path]::GetDirectoryName($resolved) -cne $PSScriptRoot) {

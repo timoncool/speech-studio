@@ -105,6 +105,11 @@ fn source_roundtrip_uses_production_registry() {
     let doc: Value = serde_json::from_slice(bytes).unwrap();
     for (pointer, value) in [
         ("/packages/files/0/contents/1/path", json!("bin/ffprobe.EXE")),
+        ("/packages/files/0/contents/1/role", json!("ffmpeg")),
+        ("/packages/files/0/contents/1/bytes", json!(0)),
+        ("/packages/files/0/contents/1/sha256", json!("")),
+        ("/packages/files/0/marker", json!("bin/ffmpeg.exe")),
+        ("/packages/files/3/contents/0/path", json!("../onnxruntime.dll")),
         ("/packages/files/3/marker", json!("onnxruntime.dll")),
         ("/packages/files/3/contents/0/sha256", json!("")),
         ("/packages/files/0/contents", json!([doc["packages"]["files"][0]["contents"][0]])),
@@ -117,6 +122,35 @@ fn source_roundtrip_uses_production_registry() {
     let mut bad = doc;
     bad["packages"]["units"][1]["releases"][0]["release_id"] = json!("v2");
     assert!(choose(&snapshot(&bad), "new-asr").is_err());
+}
+
+#[test]
+fn source_roundtrip_generations_require_distinct_destinations() {
+    let bytes = include_bytes!("../../../tests/fixtures/components/source-roundtrip.json");
+    let mut doc: Value = serde_json::from_slice(bytes).unwrap();
+    let packages = &mut doc["packages"];
+    let releases = packages["units"][1]["releases"].as_array_mut().unwrap();
+    let mut next = releases[0].clone();
+    next["release_id"] = json!("v2");
+    next["version"] = json!("2.0");
+    next["order"] = json!(2);
+    next["builds"][0]["roles"][0]["file_id"] = json!("new-asr-v2");
+    releases.push(next);
+    let files = packages["files"].as_array_mut().unwrap();
+    let mut pin = files[1].clone();
+    pin["file_id"] = json!("new-asr-v2");
+    pin["sha256"] = json!("5".repeat(64));
+    files.push(pin);
+    assert_eq!(pkg::parse(&serde_json::to_vec(&doc["packages"]).unwrap()).unwrap_err().code,
+        "destination_conflict");
+    let pin = doc["packages"]["files"].as_array_mut().unwrap().last_mut().unwrap();
+    pin["path"] = json!("asr/new-asr/v2/model.gguf");
+    pin["marker"] = pin["path"].clone();
+    let snap = snapshot(&doc);
+    assert_eq!(choose(&snap, "new-asr").unwrap().files()[0].path, "asr/new-asr/v2/model.gguf");
+    let old = snap.resolve(Build::Cpu, &["new-asr".into()],
+        &[("new-asr".into(), "v1".into())].into(), BTreeMap::new()).unwrap();
+    assert_eq!(old.files()[0].path, "asr/new-asr/v1/model.gguf");
 }
 
 #[test]
