@@ -278,8 +278,41 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_export",
-            description: "Build the project's audio into one file (format wav, flac, mp3, ogg, m4a or m4b with chapters) with subtitles beside it (srt, vtt, ass and lrc) and optionally its sample_rate, bits and kbps, or with per_block one file per block: a job, follow it with studio_wait; its result names the files in the project's exports folder, among them player: an HTML page that plays the file beside it with the text, lighting the line and the word being read (a click on a line plays from it), and recipe: a JSON of how it was made (each block's take, engine, voice, seed and sampling, and the project's settings). It refuses while project_export_check lists problems; allow_duration lets only takes that do not fit their cue through, and allow_unvoiced exports the done part, leaving out and counting (result skipped) the blocks with no take.",
-            schema: || object(json!({ "pid": pid(), "format": { "type": "string", "enum": ["wav", "flac", "mp3", "ogg", "m4a", "m4b"] }, "per_block": { "type": "boolean" }, "chapter": { "type": "string" }, "part_minutes": { "type": "integer", "minimum": 1 }, "per_chapter": { "type": "boolean", "description": "a file per chapter, levelled as one book so the chapters keep their levels against each other" }, "stems": { "type": "boolean", "description": "also a ZIP (result stems) with a FLAC track per speaker, as long as the file, only that speaker's lines in their places with the file's gain, so the tracks add up to the file - for mixing" }, "allow_duration": { "type": "boolean" }, "allow_unvoiced": { "type": "boolean" }, "sample_rate": { "type": "integer", "enum": [16000, 22050, 24000, 32000, 44100, 48000], "description": "Hz; mp3 takes 32000, 44100 or 48000" }, "bits": { "type": "integer", "enum": [16, 24, 32], "description": "wav 16, 24 or 32 (float); flac 16 or 24" }, "kbps": { "type": "integer", "minimum": 64, "maximum": 320, "description": "mp3, ogg, m4a and m4b" } }), &["pid", "format"]),
+            description: "Build the project's audio into one file (format wav, flac, mp3, ogg, m4a or m4b with chapters) with subtitles beside it (srt, vtt, ass and lrc) and optionally its sample_rate, bits and kbps, or with per_block one file per block. With format epub build one synchronized EPUB 3 book (or the selected chapter id from project_get, never a title or ordinal): a job, follow it with studio_wait, then project_export_file with result.file only after success. The EPUB result is exactly file, manifest, duration and sync (word, phrase or mixed); the book is rebuilt from the actual montage and text-highlighting precision is reported honestly. EPUB is not an audio codec and refuses per_block, per_chapter, stems, allow_unvoiced, part_minutes and manual sample_rate, bits or kbps. Audio exports name the files in the project's exports folder, among them player: an HTML page that plays the file beside it with the text, lighting the line and the word being read (a click on a line plays from it), and recipe: a JSON of how it was made (each block's take, engine, voice, seed and sampling, and the project's settings). It refuses while project_export_check lists problems; allow_duration lets only takes that do not fit their cue through, and allow_unvoiced exports the done part, leaving out and counting (result skipped) the blocks with no take.",
+            schema: || {
+                let mut schema = object(json!({
+                    "pid": pid(),
+                    "format": { "type": "string", "enum": ["wav", "flac", "mp3", "ogg", "m4a", "m4b", "epub"], "description": "audio codec, or epub for a synchronized EPUB 3 book (not an audio codec)" },
+                    "per_block": { "type": "boolean", "description": "audio only; refused for epub" },
+                    "chapter": { "type": "string", "description": "optional chapter id from project_get, never a title or an ordinal; for format epub it exports only that chapter" },
+                    "part_minutes": { "type": "integer", "minimum": 1, "description": "audio only; refused for epub" },
+                    "per_chapter": { "type": "boolean", "description": "audio only, one file per chapter levelled as one book; refused for epub" },
+                    "stems": { "type": "boolean", "description": "audio only, also a ZIP (result stems) with a FLAC track per speaker; refused for epub" },
+                    "allow_duration": { "type": "boolean", "description": "explicit permission for takes that do not fit their cue; also accepted for epub" },
+                    "allow_unvoiced": { "type": "boolean", "description": "audio only; refused for epub" },
+                    "sample_rate": { "type": "integer", "enum": [16000, 22050, 24000, 32000, 44100, 48000], "description": "audio only; Hz; mp3 takes 32000, 44100 or 48000; refused for epub" },
+                    "bits": { "type": "integer", "enum": [16, 24, 32], "description": "audio only; wav 16, 24 or 32 (float), flac 16 or 24; refused for epub" },
+                    "kbps": { "type": "integer", "minimum": 64, "maximum": 320, "description": "audio only; mp3, ogg, m4a and m4b; refused for epub" }
+                }), &["pid", "format"]);
+                schema["allOf"] = json!([{
+                    "if": { "required": ["format"], "properties": { "format": { "const": "epub" } } },
+                    "then": {
+                        "properties": {
+                            "per_block": { "const": false },
+                            "per_chapter": { "const": false },
+                            "stems": { "const": false },
+                            "allow_unvoiced": { "const": false }
+                        },
+                        "not": { "anyOf": [
+                            { "required": ["part_minutes"] },
+                            { "required": ["sample_rate"] },
+                            { "required": ["bits"] },
+                            { "required": ["kbps"] }
+                        ] }
+                    }
+                }]);
+                schema
+            },
             call: |args| post(project_path(args, "/export")?, body_without(args, &["pid"])),
         },
         Tool {

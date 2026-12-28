@@ -717,3 +717,122 @@ fn a_journal_line_names_what_the_agent_named() {
     assert_eq!(journal_target(&json!({ "pid": "abc" })), "abc");
     assert_eq!(journal_target(&json!({})), "");
 }
+
+async fn invoke_export_route(api: &Router, name: &str, args: &Value) -> Result<Value, String> {
+    let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+    let call = (tool.call)(args)?;
+    let mut journaled = false;
+    let result = route_answer(api.clone(), call, name, args, |answer| {
+        assert!(answer.is_some());
+        journaled = true;
+    }).await;
+    assert_eq!(journaled, result.is_ok(), "{name}");
+    let Answer::Json(value) = result? else { panic!("{name} must return JSON") };
+    Ok(value)
+}
+
+#[tokio::test]
+async fn project_export_epub_returns_a_job_and_project_export_file_serves_the_ready_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(root.path());
+    let workspace = state.workspace.clone();
+    let pid = "epubmcp";
+    let original = crate::speech::from_text("Book & <", "Hello world.", "Narrator");
+    let chapter = original.chapters[0].id.clone();
+    crate::speech::save(&workspace, pid, &original).unwrap();
+    let takes = workspace.join(pid).join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let project_file = workspace.join(pid).join("project.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&project_file).unwrap()).unwrap();
+    document["settings"]["loudness"] = json!("off");
+    document["settings"]["tidy_pauses"] = json!(false);
+    document["settings"]["level_pieces"] = json!(false);
+    document["settings"]["breaths"] = json!(false);
+    let samples: Vec<f32> = (0..24_000).map(|i| 0.15 * (i as f32 * 0.08).sin()).collect();
+    for block in document["chapters"].as_array_mut().unwrap().iter_mut().flat_map(|c| c["blocks"].as_array_mut().unwrap()) {
+        let id = block["id"].as_str().unwrap();
+        let text = block["text"].as_str().unwrap().to_string();
+        let file = format!("{id}.wav");
+        crate::audio::wavio::write_mono_f32(&takes.join(&file), &samples, 24_000).unwrap();
+        block["active"] = json!(1);
+        block["review"] = json!("approved");
+        block["approved_take"] = json!(1);
+        block["takes"] = json!([{
+            "n": 1, "file": file, "duration": 1.0, "text": text,
+            "bytes": std::fs::metadata(takes.join(&file)).unwrap().len(),
+        }]);
+    }
+    std::fs::write(&project_file, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    let api = crate::build_router(state.clone());
+    let export_tool = tools().iter().find(|t| t.name == "project_export").unwrap();
+    let schema = (export_tool.schema)();
+    assert_eq!(schema["properties"]["format"]["enum"], json!(["wav", "flac", "mp3", "ogg", "m4a", "m4b", "epub"]));
+    assert!(schema["properties"]["chapter"]["description"].as_str().unwrap().contains("project_get"));
+    assert_eq!(schema["allOf"][0]["if"]["properties"]["format"]["const"], "epub");
+    assert_eq!(schema["allOf"][0]["then"]["properties"]["per_block"]["const"], false);
+    assert_eq!(schema["allOf"][0]["then"]["not"]["anyOf"][0]["required"], json!(["part_minutes"]));
+    let valid = json!({ "pid": pid, "format": "epub", "chapter": chapter });
+    let call = (export_tool.call)(&valid).unwrap();
+    assert_eq!(call.method, Method::POST);
+    assert_eq!(call.path, format!("/projects/{pid}/export"));
+    let Payload::Json(body) = call.payload else { panic!("expected export JSON") };
+    assert_eq!(body, json!({ "format": "epub", "chapter": chapter }));
+    let started = invoke_export_route(&api, "project_export", &valid).await.unwrap();
+    let job_id = started["job_id"].as_str().expect("job id");
+    let done = state.jobs.wait(job_id, 10).await.unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    let result = &done["result"];
+    assert_eq!(result.as_object().unwrap().len(), 4, "{result}");
+    assert_eq!(result["file"].as_str().unwrap().ends_with(".epub"), true);
+    assert_eq!(result["manifest"].as_str().unwrap().ends_with(".sha256"), true);
+    assert!(result["duration"].as_f64().unwrap() > 0.0);
+    assert!(!result["file"].as_str().unwrap().chars().any(|c| c == '/' || c == '\\'));
+    assert!(!result["manifest"].as_str().unwrap().chars().any(|c| c == '/' || c == '\\'));
+    let file = result["file"].as_str().unwrap().to_string();
+    let call = (tools().iter().find(|t| t.name == "project_export_file").unwrap().call)(
+        &json!({ "pid": pid, "file": file }),
+    ).unwrap();
+    assert_eq!(call.method, Method::GET);
+    let response = respond_with(api.clone(), call).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(response.headers()[axum::http::header::CONTENT_TYPE], "application/octet-stream");
+    let reply = reply_of(response).await.unwrap();
+    let saved = std::fs::read(workspace.join(pid).join("exports").join(&file)).unwrap();
+    assert_eq!(&reply.bytes[..], saved.as_slice());
+
+    let mp3_args = json!({ "pid": pid, "format": "mp3" });
+    let mp3_call = (export_tool.call)(&mp3_args).unwrap();
+    assert_eq!(mp3_call.method, Method::POST);
+    assert_eq!(mp3_call.path, format!("/projects/{pid}/export"));
+    let Payload::Json(mp3_body) = mp3_call.payload else { panic!("expected export JSON") };
+    assert_eq!(mp3_body, json!({ "format": "mp3" }));
+    let started = invoke_export_route(&api, "project_export", &mp3_args).await.unwrap();
+    let done = state.jobs.wait(started["job_id"].as_str().unwrap(), 10).await.unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["result"]["file"].as_str().unwrap().ends_with(".mp3"));
+
+    let unknown = invoke_export_route(&api, "project_export", &json!({ "pid": pid, "format": "not-a-format" })).await.unwrap_err();
+    assert!(unknown.contains("bad_format"), "{unknown}");
+    for conflict in [
+        json!({ "format": "epub", "per_block": true }),
+        json!({ "format": "epub", "per_chapter": true }),
+        json!({ "format": "epub", "stems": true }),
+        json!({ "format": "epub", "allow_unvoiced": true }),
+        json!({ "format": "epub", "part_minutes": 60 }),
+        json!({ "format": "epub", "sample_rate": 48_000 }),
+        json!({ "format": "epub", "bits": 16 }),
+        json!({ "format": "epub", "kbps": 192 }),
+        json!({ "format": "epub", "chapter": "" }),
+        json!({ "format": "epub", "chapter": 1 }),
+        json!({ "format": "epub", "chapter": "unknown-chapter" }),
+        json!({ "format": "epub", "per_block": "yes" }),
+        json!({ "format": "epub", "allow_duration": 1 }),
+        json!({ "format": "epub", "part_minutes": "60" }),
+        json!({ "format": "epub", "sample_rate": "48000" }),
+    ] {
+        let mut args = conflict;
+        args["pid"] = json!(pid);
+        let error = invoke_export_route(&api, "project_export", &args).await.unwrap_err();
+        assert!(error.contains("bad_request"), "{args}: {error}");
+    }
+}

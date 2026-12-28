@@ -189,9 +189,12 @@ export type ExportPart = {
   subtitles?: string; subtitle_files?: string[]; table?: string | null; player?: string | null;
   recipe?: string | null; timings?: string; chapters?: string | null;
 };
-export type ExportResult = (ExportPart & {
+export type EpubSync = "word" | "phrase" | "mixed";
+export type ExportBookResult = { file: string; manifest: string; duration: number; sync: EpubSync };
+export type ExportAudioResult = (ExportPart & {
   parts?: ExportPart[] | null; stems?: string | null; stems_float?: string | null; manifest?: string; skipped?: number;
 }) | { files: string[]; recipe?: string; parts?: ExportPart[]; duration?: number; acx?: AcxReport | null; skipped?: number };
+export type ExportResult = ExportAudioResult | ExportBookResult;
 
 /** How the voicing sounds by the check of the active takes; `light` by the share of checked takes that passed. */
 /** A side of a blind comparison: an engine, a voice (null — the block's) and the take it made. */
@@ -245,7 +248,12 @@ export const speechApi = {
   /** Recognition checks the ready takes now: `ids`, or every one whose words were not checked. */
   check: (pid: string, ids?: string[]) => postCoded<{ job_id: string }>(`/projects/${pid}/check`, ids ? { ids } : {}),
   timeline: (pid: string) => getCoded<{ blocks: TimelineBlock[] }>(`/projects/${pid}/timeline`),
-  export: (pid: string, format: ExportFormat, chapter?: string, perBlock = false, partMinutes = 0, allowDuration = false, quality: ExportQuality = {}, perChapter = false, stems = false, allowUnvoiced = false) => postCoded<{ job_id: string }>(`/projects/${pid}/export`, { format, chapter, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality }),
+  export: (pid: string, format: ExportFormat | "epub", chapter?: string, perBlock = false, partMinutes = 0, allowDuration = false, quality: ExportQuality = {}, perChapter = false, stems = false, allowUnvoiced = false) => {
+    const body = format === "epub"
+      ? { format, ...(chapter !== undefined ? { chapter } : {}), ...(allowDuration ? { allow_duration: true } : {}) }
+      : { format, chapter, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality };
+    return postCoded<{ job_id: string }>(`/projects/${pid}/export`, body);
+  },
   exportsToFolder: (pid: string, files: string[], folder?: string) => postCoded<{ folder: string | null; copied?: number }>(`/projects/${pid}/exports-to-folder`, folder ? { files, folder } : { files }),
   fromSubtitles: (file: File, name?: string) => {
     const form = new FormData();

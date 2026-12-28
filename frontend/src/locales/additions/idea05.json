@@ -1,0 +1,110 @@
+{
+  "en": {
+    "speech": {
+      "epubModeGroup": "Export type",
+      "epubAudioMode": "Audio file",
+      "epubBookMode": "Synchronized EPUB 3",
+      "epubModeHint": "EPUB is one offline book with chapter text, audio and word or phrase highlighting. It uses only the whole book or one chapter and ignores batch, split, stem and audio quality settings.",
+      "epubNeedsVoiced": "The EPUB needs every visible block voiced. Repair or voice the missing blocks, or switch back to an audio file to skip them.",
+      "epubDone": "EPUB book: {{file}}",
+      "epubDuration": "Audio length: {{time}}",
+      "epubSync": "Highlight precision: {{sync}}",
+      "epubSync_word": "word",
+      "epubSync_phrase": "phrase",
+      "epubSync_mixed": "mixed (word and phrase)",
+      "epubPhraseLimit": "Some blocks are highlighted by phrase because their word timings were not verified against the heard words; the book remains synchronized at phrase precision.",
+      "epubManifest": "SHA-256 file {{file}}",
+      "epubInvalidResult": "The server returned an invalid EPUB result."
+    }
+  },
+  "ru": {
+    "speech": {
+      "epubModeGroup": "Тип экспорта",
+      "epubAudioMode": "Аудиофайл",
+      "epubBookMode": "Синхронизированная книга EPUB 3",
+      "epubModeHint": "EPUB — одна офлайн-книга с текстом глав, звуком и подсветкой слов или фраз. Доступны только вся книга или одна глава; пакетный экспорт, разбиение, дорожки и параметры качества звука отключены.",
+      "epubNeedsVoiced": "Для EPUB должны быть озвучены все видимые блоки. Исправьте или озвучьте недостающие блоки либо вернитесь к аудиофайлу, чтобы их пропустить.",
+      "epubDone": "Книга EPUB: {{file}}",
+      "epubDuration": "Длительность звука: {{time}}",
+      "epubSync": "Точность подсветки: {{sync}}",
+      "epubSync_word": "слово",
+      "epubSync_phrase": "фраза",
+      "epubSync_mixed": "смешанная (слово и фраза)",
+      "epubPhraseLimit": "Часть блоков подсвечивается по фразе: привязка слов не подтверждена услышанным текстом. Книга при этом остаётся синхронной с точностью до фразы.",
+      "epubManifest": "Файл SHA-256 {{file}}",
+      "epubInvalidResult": "Сервер вернул некорректный результат EPUB."
+    }
+  },
+  "zh": {
+    "speech": {
+      "epubModeGroup": "导出类型",
+      "epubAudioMode": "音频文件",
+      "epubBookMode": "同步 EPUB 3 图书",
+      "epubModeHint": "EPUB 是一本离线图书，包含章节文本、音频以及单词或短语高亮。只能导出整本书或单个章节；批量、拆分、分轨和音频质量设置会被禁用。",
+      "epubNeedsVoiced": "EPUB 需要所有可见文本块都已配音。请修复或补录缺失的文本块，或切回音频文件以跳过它们。",
+      "epubDone": "EPUB 图书：{{file}}",
+      "epubDuration": "音频时长：{{time}}",
+      "epubSync": "高亮精度：{{sync}}",
+      "epubSync_word": "单词",
+      "epubSync_phrase": "短语",
+      "epubSync_mixed": "混合（单词和短语）",
+      "epubPhraseLimit": "部分文本块只能按短语高亮，因为其单词时间未与听到的词语核对一致；图书仍保持短语级同步。",
+      "epubManifest": "SHA-256 文件 {{file}}",
+      "epubInvalidResult": "服务器返回了无效的 EPUB 结果。"
+    }
+  },
+  "es": {
+    "speech": {
+      "epubModeGroup": "Tipo de exportación",
+      "epubAudioMode": "Archivo de audio",
+      "epubBookMode": "Libro EPUB 3 sincronizado",
+      "epubModeHint": "El EPUB es un solo libro sin conexión con el texto de los capítulos, el audio y el resaltado por palabra o frase. Solo se puede exportar el libro completo o un capítulo; las opciones de lote, división, pistas y calidad de audio quedan desactivadas.",
+      "epubNeedsVoiced": "El EPUB necesita todos los bloques visibles locutados. Repara o locuta los bloques que faltan, o vuelve al archivo de audio para omitirlos.",
+      "epubDone": "Libro EPUB: {{file}}",
+      "epubDuration": "Duración del audio: {{time}}",
+      "epubSync": "Precisión del resaltado: {{sync}}",
+      "epubSync_word": "palabra",
+      "epubSync_phrase": "frase",
+      "epubSync_mixed": "mixta (palabra y frase)",
+      "epubPhraseLimit": "Algunos bloques se resaltan por frase porque sus tiempos por palabra no se pudieron verificar con el texto escuchado; el libro mantiene la sincronía a nivel de frase.",
+      "epubManifest": "Archivo SHA-256 {{file}}",
+      "epubInvalidResult": "El servidor devolvió un resultado EPUB no válido."
+    }
+  },
+  "pt": {
+    "speech": {
+      "epubModeGroup": "Tipo de exportação",
+      "epubAudioMode": "Arquivo de áudio",
+      "epubBookMode": "Livro EPUB 3 sincronizado",
+      "epubModeHint": "O EPUB é um único livro offline com o texto dos capítulos, áudio e destaque por palavra ou frase. Só é possível exportar o livro inteiro ou um capítulo; lote, divisão, faixas e qualidade de áudio ficam desativados.",
+      "epubNeedsVoiced": "O EPUB precisa de todos os blocos visíveis dublados. Corrija ou duble os blocos ausentes, ou volte ao arquivo de áudio para ignorá-los.",
+      "epubDone": "Livro EPUB: {{file}}",
+      "epubDuration": "Duração do áudio: {{time}}",
+      "epubSync": "Precisão do destaque: {{sync}}",
+      "epubSync_word": "palavra",
+      "epubSync_phrase": "frase",
+      "epubSync_mixed": "mista (palavra e frase)",
+      "epubPhraseLimit": "Alguns blocos são destacados por frase porque seus tempos por palavra não foram confirmados com o texto ouvido; o livro continua sincronizado no nível de frase.",
+      "epubManifest": "Arquivo SHA-256 {{file}}",
+      "epubInvalidResult": "O servidor retornou um resultado EPUB inválido."
+    }
+  },
+  "fr": {
+    "speech": {
+      "epubModeGroup": "Type d’exportation",
+      "epubAudioMode": "Fichier audio",
+      "epubBookMode": "Livre EPUB 3 synchronisé",
+      "epubModeHint": "L’EPUB est un seul livre hors ligne avec le texte des chapitres, l’audio et le surlignage par mot ou par phrase. Seuls le livre entier ou un chapitre sont disponibles ; le lot, le découpage, les pistes et la qualité audio sont désactivés.",
+      "epubNeedsVoiced": "L’EPUB exige que tous les blocs visibles soient enregistrés. Corrigez ou enregistrez les blocs manquants, ou revenez au fichier audio pour les ignorer.",
+      "epubDone": "Livre EPUB : {{file}}",
+      "epubDuration": "Durée audio : {{time}}",
+      "epubSync": "Précision du surlignage : {{sync}}",
+      "epubSync_word": "mot",
+      "epubSync_phrase": "phrase",
+      "epubSync_mixed": "mixte (mot et phrase)",
+      "epubPhraseLimit": "Certains blocs sont surlignés par phrase, car la synchronisation mot par mot n’a pas été confirmée par le texte entendu ; le livre reste synchronisé au niveau de la phrase.",
+      "epubManifest": "Fichier SHA-256 {{file}}",
+      "epubInvalidResult": "Le serveur a renvoyé un résultat EPUB invalide."
+    }
+  }
+}

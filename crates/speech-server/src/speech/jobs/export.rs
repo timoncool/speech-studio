@@ -161,6 +161,17 @@ fn export_subfolder(request: &ExportRequest) -> Result<Vec<String>, String> {
 
 pub fn validate_export_request(project: &SpeechProject, opts: &ExportOpts, request: &ExportRequest) -> Result<(), String> {
     validate_export_selection(project, opts.chapter.as_deref(), request.scope.as_ref())?;
+    if opts.format == "epub" {
+        if request.scope.is_some() {
+            return Err("EPUB does not accept scope".into());
+        }
+        if request.template.is_some() {
+            return Err("EPUB does not accept template".into());
+        }
+        if request.subfolder.is_some() {
+            return Err("EPUB does not accept subfolder".into());
+        }
+    }
     if let Some(template) = request.template.as_deref().filter(|template| template.trim().is_empty()) {
         return Err(format!("export template must not be empty: {template:?}"));
     }
@@ -338,28 +349,40 @@ fn decode_export(src: &Path, work: &Path, rate: Option<u32>) -> Result<(Vec<f32>
     read_verification_segments(dir.path()).map_err(|e| format!("{}: {e}", src.display()))
 }
 
-fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value), codec: &ExportCodec) -> Result<Value, String> {
-    export_with_request_codec(p, pid, opts, &ExportRequest::default(), progress, codec)
+struct Cue {
+    at: usize,
+    end: usize,
+    chapter: usize,
+    speaker: String,
+    text: String,
+    recipe: Value,
+    words: Vec<(String, f64, f64)>,
+    word_indices: Vec<usize>,
+    trimmed_words: bool,
+    had_words: bool,
+    clipped: bool,
+    positions: Vec<Vec<usize>>,
 }
 
-fn export_with_request_codec(
-    p: &SpeechPaths, pid: &str, opts: &ExportOpts, request: &ExportRequest,
-    progress: &dyn Fn(Value), codec: &ExportCodec,
-) -> Result<Value, String> {
+/// The one montage both ordinary exports and EPUB read: the selected blocks are rendered through `Placer` and
+/// `render_samples`, with interruptions, breaths, tracks and the final trailing pause applied before loudness.
+fn build_mix<'a>(
+    p: &SpeechPaths, pid: &str, project: &'a SpeechProject, blocks: &[&'a Block], whole: bool, opts: &ExportOpts, work: &Path,
+    progress: &dyn Fn(Value),
+    stems: &mut std::collections::BTreeMap<String, Vec<f32>>,
+    decode: fn(&Path, &Path, Option<u32>) -> Result<(Vec<f32>, u32), String>,
+    mix_tracks: fn(&Path, &str, &SpeechProject, u32, &mut Vec<f32>, &Path, Option<&mut std::collections::BTreeMap<String, Vec<f32>>>) -> Result<(), String>,
+) -> Result<(Vec<f32>, Vec<Cue>), String> {
     let export_language = crate::i18n::language();
-    if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
-        return Err(t!("media-bad-format", format = opts.format.clone()));
-    }
-    let mut project = crate::speech::load(&p.workspace, pid)?;
-    validate_export_request(&project, opts, request)?;
-    let subfolder = export_subfolder(request)?;
-    let dir = p.workspace.join(pid);
-    let exports_root = dir.join("exports");
-    validate_export_destination(&exports_root, &subfolder)?;
-    let work = tempfile::Builder::new().prefix("export-").tempdir_in(&dir).map_err(|e| e.to_string())?;
-    let (blocks, skipped, whole) = plan_export_with(p, pid, &project, opts, request, Some(work.path()))?;
     let chapter_of: std::collections::HashMap<&str, usize> = project.chapters.iter().enumerate()
         .flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
+    let mut mix: Vec<f32> = Vec::new();
+    let mut placer = Placer::new(project, SR);
+    let mut prev_audio: Option<(usize, Vec<f32>)> = None;
+    let mut cues: Vec<Cue> = Vec::with_capacity(blocks.len());
+    let mut prev_end: Option<usize> = None;
+    let mut prev_speaker = String::new();
+    let mut prev_block: Option<&str> = None;
     let previous_source: std::collections::HashMap<&str, Option<&str>> = {
         let mut previous = None;
         let mut map = std::collections::HashMap::new();
@@ -369,43 +392,11 @@ fn export_with_request_codec(
         }
         map
     };
-    let first = chapter_of[blocks[0].id.as_str()];
-    let same_chapter = blocks.iter().all(|b| chapter_of[b.id.as_str()] == first);
-    let selected = (opts.chapter.is_some() || (!whole && same_chapter)
-        || (skipped > 0 && project.chapters.len() > 1 && same_chapter)).then_some(first);
-    if opts.per_block {
-        let mut result = export_clips_with_request(
-            p, pid, &project, &blocks, selected, &export_language, opts, request, &subfolder,
-            work.path(), progress, codec,
-        )?;
-        result["skipped"] = json!(skipped);
-        return Ok(result);
-    }
-    let mut mix: Vec<f32> = Vec::new();
-    let mut placer = Placer::new(&project, SR);
-    let mut prev_audio: Option<(usize, Vec<f32>)> = None;
-    struct Cue {
-        at: usize,
-        end: usize,
-        chapter: usize,
-        speaker: String,
-        text: String,
-        recipe: Value,
-        words: Vec<(String, f64, f64)>,
-        had_words: bool,
-        clipped: bool,
-        positions: Vec<Vec<usize>>,
-    }
-    let mut cues: Vec<Cue> = Vec::with_capacity(blocks.len());
-    let mut prev_end: Option<usize> = None;
-    let mut stems: std::collections::BTreeMap<String, Vec<f32>> = std::collections::BTreeMap::new();
-    let mut prev_speaker = String::new();
-    let mut prev_block: Option<&str> = None;
     for (i, b) in blocks.iter().enumerate() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 90 / blocks.len()) as i64 }));
         crate::jobs::check_cancelled()?;
         let take = selected_take(b)?;
-        let (samples, _) = (codec.decode)(&snapshot_path(work.path(), b, take), work.path(), Some(SR))?;
+        let (samples, _) = decode(&snapshot_path(work, b, take), work, Some(SR))?;
         let Rendered { take, at, samples, words, trimmed_words, word_indices } = render_samples(&mut placer, b, take, samples)?;
         let consecutive = whole || previous_source.get(b.id.as_str()).copied().flatten() == prev_block;
         if let Some((prev_at, prev)) = prev_audio.as_ref()
@@ -425,7 +416,7 @@ fn export_with_request_codec(
         let text = crate::speech::text::visible(&b.text);
         let positions = if !words.is_empty() && (take.cut.is_some() || opts.per_chapter
             || opts.part_minutes.is_some() || blocks.get(i + 1).is_some_and(|next| next.cut_previous)) {
-            player_positions(&text, take, &recorded_language(&project, b, take), trimmed_words, &word_indices)?
+            player_positions(&text, take, &recorded_language(project, b, take), trimmed_words, &word_indices)?
         } else {
             Vec::new()
         };
@@ -433,7 +424,7 @@ fn export_with_request_codec(
         cues.push(Cue {
             at, end: at + samples.len(), chapter: chapter_of[b.id.as_str()],
             speaker: b.speaker.clone(), text, positions,
-            recipe: recipe_block(b, take), had_words, words, clipped: had_words && take.cut.is_some(),
+            recipe: recipe_block(b, take), had_words, words, word_indices, trimmed_words, clipped: had_words && take.cut.is_some(),
         });
         if mix.len() < at + samples.len() {
             mix.resize(at + samples.len(), 0.0);
@@ -479,6 +470,63 @@ fn export_with_request_codec(
         prev_audio = Some((at, samples));
         prev_block = Some(b.id.as_str());
     }
+    if !project.tracks.is_empty() && whole {
+        let mut with_tracks = project.clone();
+        let position = |seconds| sample_center(export_sample(seconds));
+        for clip in with_tracks.tracks.iter_mut().flat_map(|track| &mut track.clips) {
+            clip.start = position(clip.start);
+            clip.cut = Some(clip.kept().map(position));
+        }
+        crate::i18n::with_message_language("tracks-stem", &export_language, || {
+            mix_tracks(&p.workspace, pid, &with_tracks, SR, &mut mix, work, opts.stems.then_some(stems))
+        })?;
+    }
+    Ok((mix, cues))
+}
+
+fn export_with(p: &SpeechPaths, pid: &str, opts: &ExportOpts, progress: &dyn Fn(Value), codec: &ExportCodec) -> Result<Value, String> {
+    export_with_request_codec(p, pid, opts, &ExportRequest::default(), progress, codec)
+}
+
+fn export_with_request_codec(
+    p: &SpeechPaths, pid: &str, opts: &ExportOpts, request: &ExportRequest,
+    progress: &dyn Fn(Value), codec: &ExportCodec,
+) -> Result<Value, String> {
+    let export_language = crate::i18n::language();
+    if opts.format == "epub" {
+        let project = crate::speech::load(&p.workspace, pid)?;
+        validate_export_request(&project, opts, request)?;
+        return epub_overlay::export(p, pid, opts, progress);
+    }
+    if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
+        return Err(t!("media-bad-format", format = opts.format.clone()));
+    }
+    let project = crate::speech::load(&p.workspace, pid)?;
+    validate_export_request(&project, opts, request)?;
+    let subfolder = export_subfolder(request)?;
+    let dir = p.workspace.join(pid);
+    let exports_root = dir.join("exports");
+    validate_export_destination(&exports_root, &subfolder)?;
+    let work = tempfile::Builder::new().prefix("export-").tempdir_in(&dir).map_err(|e| e.to_string())?;
+    let (blocks, skipped, whole) = plan_export_with(p, pid, &project, opts, request, Some(work.path()))?;
+    let chapter_of: std::collections::HashMap<&str, usize> = project.chapters.iter().enumerate()
+        .flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
+    let first = chapter_of[blocks[0].id.as_str()];
+    let same_chapter = blocks.iter().all(|b| chapter_of[b.id.as_str()] == first);
+    let selected = (opts.chapter.is_some() || (!whole && same_chapter)
+        || (skipped > 0 && project.chapters.len() > 1 && same_chapter)).then_some(first);
+    if opts.per_block {
+        let mut result = export_clips_with_request(
+            p, pid, &project, &blocks, selected, &export_language, opts, request, &subfolder,
+            work.path(), progress, codec,
+        )?;
+        result["skipped"] = json!(skipped);
+        return Ok(result);
+    }
+    let mut stems: std::collections::BTreeMap<String, Vec<f32>> = std::collections::BTreeMap::new();
+    let (mut mix, cues) = build_mix(
+        p, pid, &project, &blocks, whole, opts, work.path(), progress, &mut stems, codec.decode, codec.mix_tracks,
+    )?;
     // Interruptions and multipart global marks follow project order. All file-local records
     // follow playback order, with project order breaking ties within a chapter.
     let mut chronological: Vec<_> = cues.iter().collect();
@@ -499,16 +547,6 @@ fn export_with_request_codec(
         }
         seen.insert(cue.chapter);
         chapter_starts.push((cue.chapter, cue.at));
-    }
-    if !project.tracks.is_empty() && whole {
-        let position = |seconds| sample_center(export_sample(seconds));
-        for clip in project.tracks.iter_mut().flat_map(|track| &mut track.clips) {
-            clip.start = position(clip.start);
-            clip.cut = Some(clip.kept().map(position));
-        }
-        crate::i18n::with_message_language("tracks-stem", &export_language, || {
-            (codec.mix_tracks)(&p.workspace, pid, &project, SR, &mut mix, work.path(), opts.stems.then_some(&mut stems))
-        })?;
     }
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-loudness"), "pct": 92 }));
     let acx = project.settings.loudness == "acx";
