@@ -755,6 +755,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn profile_edits_refresh_the_same_url_without_caching_the_default() {
+        if !isolated_test("mcp::tests::profile_edits_refresh_the_same_url_without_caching_the_default") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::build_router(crate::AppState::new(root.path()));
+        let ok = StatusCode::OK;
+        let initial = editor(&api, None, ok).await;
+        let first = replacement(&initial["revision"]);
+        let saved = editor(&api, Some(first.to_string()), ok).await;
+        let path = "/mcp?profile=desk-1";
+        let uri = "studio://skill/desk-1";
+        let before = profile_rpc(&api, path, "resources/read", json!({"uri":uri}), false, ok).await;
+        assert_eq!(before["result"]["contents"][0]["text"], first["custom"][0]["instructions"]);
+
+        let update = json!({"revision":saved["revision"], "default":"full", "custom":[
+            {"id":"desk-1", "base":"full", "tools":["say_state"], "instructions":"Обновлено"}
+        ]});
+        let changed = editor(&api, Some(update.to_string()), ok).await;
+        assert_ne!(changed["revision"], saved["revision"]);
+        let (explicit, implicit) = tokio::join!(
+            profile_rpc(&api, path, "server/discover", json!({}), true, ok),
+            profile_rpc(&api, "/mcp", "server/discover", json!({}), false, ok),
+        );
+        let skill = profile_rpc(&api, path, "resources/read", json!({"uri":uri}), true, ok).await;
+        let listed = profile_rpc(&api, path, "tools/list", json!({}), true, ok).await;
+        for reply in [&before, &explicit, &implicit, &skill, &listed] {
+            assert!(reply["result"].get("cacheScope").is_none() && reply["result"].get("ttlMs").is_none());
+        }
+        assert_eq!(implicit["result"]["instructions"], initial["profiles"][0]["instructions"]);
+        assert_eq!(explicit["result"]["instructions"], "Обновлено");
+        assert_eq!(skill["result"]["contents"][0]["text"], "Обновлено");
+        assert_eq!(listed["result"]["tools"].as_array().unwrap().len(), 1);
+        assert_eq!(listed["result"]["tools"][0]["name"], "say_state");
+        let denied = profile_rpc(&api, path, "tools/call", json!({"name":"studio_guide"}), true, ok).await;
+        assert_eq!(denied["error"]["code"], -32602);
+    }
+
+    #[tokio::test]
     async fn profile_editor_guards_and_competing_writers() {
         if !isolated_test("mcp::tests::profile_editor_guards_and_competing_writers") {
             return;
@@ -767,6 +806,21 @@ mod tests {
         let initial = editor(&api, None, ok).await;
         let saved = editor(&api, Some(replacement(&initial["revision"]).to_string()), ok).await;
         let original = std::fs::read(&file).unwrap();
+        let local = Request::get("/mcp/profiles")
+            .header(header::HOST, "localhost").header(header::ORIGIN, "tauri://localhost")
+            .header("x-speech-window", "first").body(Body::empty()).unwrap();
+        let response = api.clone().oneshot(local).await.unwrap();
+        assert_eq!(response.status(), ok);
+        let bytes = to_bytes(response.into_body(), TRANSPORT_LIMIT).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), saved);
+
+        let journal = Request::get("/journal").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+        let response = api.clone().oneshot(journal).await.unwrap();
+        assert_eq!(response.status(), ok);
+        let bytes = to_bytes(response.into_body(), TRANSPORT_LIMIT).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(!text.contains("Прочти") && !text.contains("desk-1") && !text.contains("mcp-profiles.json"));
+
         let update = |id: &str| json!({"revision":saved["revision"], "default":id, "custom":[]}).to_string();
         for method in ["GET", "PUT"] {
             for (window, agent, origin, host) in [
@@ -774,6 +828,10 @@ mod tests {
                 (Some(" "), false, Some("http://localhost:5173"), "127.0.0.1"),
                 (Some("win"), true, None, "127.0.0.1"),
                 (Some("win"), false, Some("https://foreign.invalid"), "127.0.0.1"),
+                (Some("win"), false, Some("tauri://foreign.invalid"), "127.0.0.1"),
+                (Some("win"), false, Some("https://localhost:80@foreign.invalid"), "127.0.0.1"),
+                (Some("win"), false, Some("://localhost"), "127.0.0.1"),
+                (Some("win, second"), false, None, "127.0.0.1"),
                 (Some("win"), false, None, "foreign.invalid"),
             ] {
                 let mut req = Request::builder().method(method).uri("/mcp/profiles")
@@ -792,6 +850,17 @@ mod tests {
                 let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
                 let text = std::str::from_utf8(&bytes).unwrap();
                 assert!(!text.contains("Прочти") && !text.contains("desk-1"));
+                assert_eq!(std::fs::read(&file).unwrap(), original);
+            }
+            for (key, extra) in [("x-speech-window", "second"), ("origin", "https://foreign.invalid"), ("host", "foreign.invalid")] {
+                let req = Request::builder().method(method).uri("/mcp/profiles")
+                    .header(header::HOST, "localhost").header(header::ORIGIN, "tauri://localhost")
+                    .header(header::CONTENT_TYPE, "application/json").header("x-speech-window", "first")
+                    .header(key, extra).body(Body::from(update("live"))).unwrap();
+                let response = api.clone().oneshot(req).await.unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN, "{method} {key}");
+                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+                assert!(!std::str::from_utf8(&bytes).unwrap().contains("Прочти"));
                 assert_eq!(std::fs::read(&file).unwrap(), original);
             }
         }
@@ -852,6 +921,10 @@ mod tests {
             ("/custom/0/tools", json!(["studio_status","studio_status"])),
             ("/custom/0/tools", json!(["unknown"])), ("/custom/0/tools", json!(["studio_batch"])),
             ("/custom/0/instructions", json!(" \n")), ("/custom/0/instructions", json!("C:\\private.txt")),
+            ("/custom/0/instructions", json!(r#"Read "C:\Private Folder\notes.md" first"#)),
+            ("/custom/0/instructions", json!("Read /private/notes.txt first")),
+            ("/custom/0/instructions", json!(r"Read \\host\private\notes.txt first")),
+            ("/custom/0/instructions", json!("Read file:///private/notes.txt first")),
             ("/custom/0/instructions", json!("../file")), ("/custom/0/instructions", json!("pwsh -File x")),
             ("/custom/0/instructions", json!("Run {{private}}")), ("/custom/0/instructions", json!("read %USER%")),
         ] {
@@ -900,6 +973,11 @@ mod tests {
         assert_eq!(recovered["profiles"], initial["profiles"]);
         assert_eq!(recovered["default"], "full");
         assert_eq!(editor(&api, None, ok).await, recovered);
+
+        let mut copy = replacement(&recovered["revision"]);
+        copy["custom"][0]["instructions"] = initial["profiles"][0]["instructions"].clone();
+        let saved = editor(&api, Some(copy.to_string()), ok).await;
+        assert_eq!(saved["profiles"][6]["instructions"], initial["profiles"][0]["instructions"]);
     }
 
     #[tokio::test]

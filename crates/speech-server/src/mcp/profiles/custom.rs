@@ -94,7 +94,10 @@ impl Document {
     fn validate(&self) -> Result<(), Failure> {
         static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[a-z][a-z0-9-]*$").unwrap());
         static PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(
-            r"(?i)^(?:[a-z]:[\\/]|[.~]{0,2}[\\/]|file:|\S+[\\/]\S+$|\S+\.(?:txt|md|json|cmd|bat|ps1|sh)$)"
+            r"(?i)^(?:[.~]{0,2}[\\/]|file:|\S+[\\/]\S+$|\S+\.(?:txt|md|json|cmd|bat|ps1|sh)$)"
+        ).unwrap());
+        static ABSOLUTE_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(
+            r#"(?i)(?:^|[\s"'(=])(?:[a-z]:[\\/]|file:[\\/]|\\\\|/\S)"#
         ).unwrap());
         static COMMAND: LazyLock<Regex> = LazyLock::new(|| Regex::new(
             r"(?i)\$\{|\$\(|\{\{|%\w+%|^(?:cmd(?:\.exe)?\s+/c|(?:powershell|pwsh|bash|sh|npx|node|python)(?:\.exe)?)\s"
@@ -116,7 +119,7 @@ impl Document {
                 return Err(Failure::Invalid("tools"));
             }
             let text = profile.instructions.trim();
-            if text.is_empty() || PATH.is_match(text) || COMMAND.is_match(text) {
+            if text.is_empty() || PATH.is_match(text) || ABSOLUTE_PATH.is_match(text) || COMMAND.is_match(text) {
                 return Err(Failure::Invalid("instructions"));
             }
         }

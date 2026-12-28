@@ -41,22 +41,13 @@ async fn book_window(mut request: axum::extract::Request, next: axum::middleware
     if !cancel && !private_start {
         return next.run(request).await;
     }
-    let single = |key: &str| {
-        let mut values = headers.get_all(key).into_iter();
-        let value = values.next()?.to_str().ok()?;
-        values.next().is_none().then_some(value)
-    };
+    let single = |key: &str| single_header(headers, key);
     let host = if headers.contains_key(header::HOST) {
         single("host")
     } else {
         request.uri().authority().map(|authority| authority.as_str())
     };
-    let authority = |value: &str| {
-        value.parse::<axum::http::uri::Authority>().is_ok_and(|name| {
-            !name.host().is_empty() && !value.contains('@') && (value == name.host() || name.port_u16().is_some())
-        })
-    };
-    let Some(host) = host.filter(|name| authority(name)) else {
+    let Some(host) = host.filter(|name| valid_authority(name)) else {
         return BookWindow::forbidden();
     };
     // Reject before origin_guard can log the private cancellation path.
@@ -68,7 +59,7 @@ async fn book_window(mut request: axum::extract::Request, next: axum::middleware
     let serialized_origin = single("origin").and_then(|value| value.split_once("://")).is_some_and(|(scheme, name)| {
         scheme.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
             && scheme.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'-' | b'.'))
-            && authority(name)
+            && valid_authority(name)
     });
     if !serialized_origin || !guard::local_origin(&local) || !guard::local_origin(headers) {
         return BookWindow::forbidden();
@@ -204,15 +195,32 @@ async fn put_project(
     speech_api::put(state, path, body).await
 }
 
+fn single_header<'a>(headers: &'a axum::http::HeaderMap, key: &str) -> Option<&'a str> {
+    let mut values = headers.get_all(key).into_iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+fn valid_authority(value: &str) -> bool {
+    value.parse::<axum::http::uri::Authority>().is_ok_and(|name| {
+        !name.host().is_empty() && !value.contains('@') && (value == name.host() || name.port_u16().is_some())
+    })
+}
+
 async fn profiles_window(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::http::{header, HeaderValue, StatusCode};
     use axum::response::IntoResponse;
 
     let headers = request.headers();
-    let window = headers.get("x-speech-window").and_then(|value| value.to_str().ok());
-    if tools::by_agent(headers) || !guard::local_origin(headers) || headers.get_all(header::ORIGIN).iter().count() > 1
-        || window.is_none_or(|id| id.trim().is_empty())
-    {
+    let window = single_header(headers, "x-speech-window");
+    let host = !headers.contains_key(header::HOST) || single_header(headers, "host").is_some_and(valid_authority);
+    let local = !headers.contains_key(header::ORIGIN)
+        || match single_header(headers, "origin").and_then(|value| value.split_once("://")) {
+            Some(("tauri", "localhost")) => true,
+            Some(("http" | "https", host)) => valid_authority(host) && guard::local_origin(headers),
+            _ => false,
+        };
+    if tools::by_agent(headers) || !host || !local || window.is_none_or(|id| id.trim().is_empty() || id.contains(',')) {
         return (StatusCode::FORBIDDEN, axum::Json(serde_json::json!({
             "error": "profiles_window_only", "detail": "window"
         }))).into_response();
