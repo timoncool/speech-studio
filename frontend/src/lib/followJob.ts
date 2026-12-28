@@ -7,6 +7,7 @@ type Options = {
   signal?: AbortSignal; snapshot?: JobSnapshot; pid?: string; agentLabel?: string;
   discoveryVersion?: number; recoverStream?: boolean;
   isCurrent?: () => boolean;
+  onProgress?: (event: JobEvent) => void;
   onConnection?: (problem: JobStreamError | null) => void;
   retryBridge?: (shared: boolean) => { resume: () => void; cancel: () => void } | undefined;
 };
@@ -125,6 +126,7 @@ export async function followJob(jobId: string, kind: JobKind | undefined, option
     // display, but only the leader publishes subsequent events shared by the group.
     let joining = true;
     const ordered = (e: JobEvent, ticket?: number, displayOnly?: boolean) => {
+      if (e.type === "progress" && !signal?.aborted && !group.finished) options.onProgress?.(e);
       if (!joining && group.followers.values().next().value !== member) return;
       // Replaying the checkpoint on subscribe is not evidence that the service recovered.
       if (!joining && useStore.getState().bridgeOutages?.has(jobId)) useStore.getState().markBridgeOutage(jobId, null);

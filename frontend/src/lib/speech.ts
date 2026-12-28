@@ -196,6 +196,9 @@ export type ExportAudioResult = (ExportPart & {
   parts?: ExportPart[] | null; stems?: string | null; stems_float?: string | null; manifest?: string; skipped?: number;
 }) | { files: string[]; recipe?: string; parts?: ExportPart[]; duration?: number; acx?: AcxReport | null; skipped?: number };
 export type ExportResult = ExportAudioResult | ExportBookResult;
+export type ExportScope = { kind: "project" } | { kind: "blocks"; ids: string[] } | { kind: "range"; first: string; last: string };
+export type ExportRetry = { export_id: string; part_index: number };
+export type ExportProgress = ExportRetry & { part_total: number; part: ExportPart };
 
 /** How the voicing sounds by the check of the active takes; `light` by the share of checked takes that passed. */
 /** A side of a blind comparison: an engine, a voice (null — the block's) and the take it made. */
@@ -240,8 +243,9 @@ export const speechApi = {
   history: (pid?: string) => getCoded<{ takes: HistoryTake[] }>(pid ? `/history?pid=${pid}` : "/history"),
   lint: (pid: string) => getCoded<{ issues: LintIssue[] }>(`/projects/${pid}/lint`),
   autoCast: (pid: string) => getCoded<{ picks: { speaker: string; voice: string | null }[] }>(`/projects/${pid}/auto-cast`),
-  exportCheck: (pid: string, chapter?: string) => getCoded<{ problems: ExportProblem[] }>(
-    `/projects/${pid}/export-check${chapter === undefined ? "" : `?chapter=${encodeURIComponent(chapter)}`}`,
+  exportCheck: (pid: string, target?: string | ExportScope) => getCoded<{ problems: ExportProblem[] }>(
+    `/projects/${pid}/export-check${target === undefined ? "" : typeof target === "string"
+      ? `?chapter=${encodeURIComponent(target)}` : `?scope=${encodeURIComponent(JSON.stringify(target))}`}`,
   ),
   /** Mends the block's failed take where it went wrong, or voices the block again whole. */
   fix: (pid: string, bid: string) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fix`, {}),
@@ -251,10 +255,14 @@ export const speechApi = {
   /** Recognition checks the ready takes now: `ids`, or every one whose words were not checked. */
   check: (pid: string, ids?: string[]) => postCoded<{ job_id: string }>(`/projects/${pid}/check`, ids ? { ids } : {}),
   timeline: (pid: string) => getCoded<{ blocks: TimelineBlock[] }>(`/projects/${pid}/timeline`),
-  export: (pid: string, format: ExportFormat | "epub", chapter?: string, perBlock = false, partMinutes = 0, allowDuration = false, quality: ExportQuality = {}, perChapter = false, stems = false, allowUnvoiced = false) => {
+  export: (pid: string, format: ExportFormat | "epub", target?: string | ExportScope, perBlock = false, partMinutes = 0, allowDuration = false, quality: ExportQuality = {}, perChapter = false, stems = false, allowUnvoiced = false,
+    options: { template?: string; subfolder?: string; retry?: ExportRetry } = {}) => {
+    const chapter = typeof target === "string" ? target : undefined;
+    const scope = typeof target === "object" ? target : undefined;
+    if (format === "epub" && (scope || options.retry || options.template || options.subfolder)) throw new ApiError("bad_request", "epub");
     const body = format === "epub"
       ? { format, ...(chapter !== undefined ? { chapter } : {}), ...(allowDuration ? { allow_duration: true } : {}) }
-      : { format, chapter, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality };
+      : { format, chapter, scope, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality, ...options };
     return postCoded<{ job_id: string }>(`/projects/${pid}/export`, body);
   },
   exportsToFolder: (pid: string, files: string[], folder?: string) => postCoded<{ folder: string | null; copied?: number }>(`/projects/${pid}/exports-to-folder`, folder ? { files, folder } : { files }),
