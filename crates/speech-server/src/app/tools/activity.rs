@@ -225,6 +225,18 @@ mod tests {
     use axum::body::to_bytes;
 
     #[test]
+    fn service_metadata_cannot_supply_a_target_or_a_download_description() {
+        let event = json!({"status":"running","sessionParameters":{"token":"hidden-token"},
+            "name":"hidden-name","title":"hidden-title","phase":"hidden-phase","error":"hidden-error",
+            "progress":{"label":"hidden-label"},"result":{"path":"hidden-path"}});
+        assert_eq!(journal_target(&event), "");
+        for summary in [compact_job(&event), fetch_row(&event)] {
+            assert_eq!(summary["status"], "running");
+            assert!(!summary.to_string().contains("hidden-"));
+        }
+    }
+
+    #[test]
     fn private_labels_never_become_short_targets_or_job_descriptions() {
         let label = json!({"label":"closed-label".repeat(20),"session_key":"closed-key"}).to_string();
         assert!(!journal_target(&json!({"name":label})).contains("closed-"));

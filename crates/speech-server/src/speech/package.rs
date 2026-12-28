@@ -332,15 +332,16 @@ fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_aud
     }
     portable::validate_references(&project)?;
     super::validate(&project)?;
-    if agent && (!voices_of(&project).is_empty() || !media::resources(&project, with_audio, VERSION)?.is_empty()) {
+    let resources = media::resources(&project, with_audio, VERSION)?;
+    let voices = portable::library_names(p, &project)?;
+    if agent && (with_audio || !voices.is_empty() || !voices_of(&project).is_empty() || !resources.is_empty()) {
         return Err("unverified resources in agent package".into());
     }
-    let voices = portable::library_names(p, &project)?;
     if !voices.is_empty() {
         let nested = crate::voices::http::export_zip(&p.voices_dir, &voices)?;
         files.push(("voices.zip".into(), nested));
     }
-    for (path, local) in media::resources(&project, with_audio, VERSION)? {
+    for (path, local) in resources {
         files.push((path, media::read(&p.workspace.join(pid), &local)?));
     }
     let mut json = Vec::new();
@@ -440,6 +441,26 @@ mod tests {
             voices_dir: root.join("voices"),
             models_root: root.join("models"),
         }
+    }
+
+    #[test]
+    fn agent_dictionary_keeps_the_rule_without_the_authors_note() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut book = sp::from_text("Book", "Public prose.", "Reader");
+        book.dictionary.push(crate::text::pron_dict::Entry {
+            id: "rule".into(), find: "Public".into(), say: "public".into(),
+            note: "hidden-comment".into(), ..Default::default()
+        });
+        crate::speech::save(&p.workspace, "rules", &book).unwrap();
+        let (name, _) = pack_for_agent(&p, "rules").unwrap();
+        let bytes = std::fs::read(p.workspace.join("rules/exports").join(name)).unwrap();
+        let (pid, _) = unpack(&p, &bytes).unwrap();
+        let restored = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert_eq!(restored.dictionary[0].find, "Public");
+        assert_eq!(restored.dictionary[0].say, "public");
+        assert!(restored.dictionary[0].note.is_empty());
+        assert_eq!(crate::speech::load(&p.workspace, "rules").unwrap().dictionary[0].note, "hidden-comment");
     }
 
     #[test]

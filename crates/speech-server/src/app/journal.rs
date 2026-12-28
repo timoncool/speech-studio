@@ -31,6 +31,9 @@ pub struct Line {
     pub kind: String,
     pub target: String,
     pub text: String,
+    // Older writers also tagged messages with event/type or a session envelope.
+    #[serde(flatten, skip_serializing)]
+    pub(crate) context: serde_json::Map<String, serde_json::Value>,
 }
 
 impl Line {
@@ -285,6 +288,22 @@ pub async fn remove(UrlPath(id): UrlPath<u64>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_service_tags_are_checked_before_unknown_fields_are_discarded() {
+        let rows = [
+            json!({"id":1,"source":"studio","event":"recording","text":"hidden-message"}),
+            json!({"id":2,"source":"agent","sessionParameters":{"token":"hidden-key"},"target":"hidden-target"}),
+            json!({"id":3,"source":"studio","text":"Book saved"}),
+        ];
+        let data = rows.map(|row| row.to_string()).join("\n");
+        let (lines, replacement) = parse_rows(data.as_bytes());
+        assert!(replacement.is_none());
+        let report = encode_lines(&lines).unwrap();
+        assert!(!report.contains("hidden-"));
+        assert!(report.contains("Book saved"));
+        assert_eq!(lines.len(), 3);
+    }
 
     #[test]
     fn diagnostics_and_new_lines_share_the_private_event_boundary() {

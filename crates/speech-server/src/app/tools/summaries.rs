@@ -204,6 +204,12 @@ impl crate::speech::SpeechProject {
         let mut copy: Self = serde_json::from_value(value).map_err(|e| e.to_string())?;
         copy.key.clear();
         copy.cast.clear();
+        copy.cast_params.clear();
+        copy.director = Default::default();
+        copy.settings.params = Default::default();
+        for entry in &mut copy.dictionary {
+            entry.note.clear();
+        }
         copy.settings.voice = None;
         copy.settings.lang_voices.clear();
         copy.settings.cloud_voice.clear();
@@ -216,6 +222,7 @@ impl crate::speech::SpeechProject {
         }
         for block in copy.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
             block.voice = None;
+            block.params = None;
             block.direction.clear();
         }
         Ok(copy)
@@ -252,6 +259,7 @@ impl crate::app::journal::Line {
             "source": self.source, "tone": self.tone, "verb": self.verb,
             "kind": self.kind, "target": self.target, "text": self.text
         });
+        row.as_object_mut().unwrap().append(&mut self.context);
         project(&mut row, Scope::Result, 0);
         for (key, field) in [
             ("source", &mut self.source), ("tone", &mut self.tone), ("verb", &mut self.verb),
@@ -317,9 +325,10 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                 return changed;
             }
             let tag = |key: &str| fields.get(key).and_then(Value::as_str);
-            let private = ["kind", "type", "event", "stage", "changed", "verb"].iter().filter_map(|key| tag(key)).any(|kind| {
+            let private = ["kind", "type", "event", "stage", "changed", "verb", "topic"].iter().filter_map(|key| tag(key)).any(|kind| {
                 let kind = field_name(kind);
-                private_field(&kind) || matches!(kind.as_str(), "recording" | "referenceaudio" | "private" | "managed")
+                private_field(&kind) || matches!(kind.as_str(), "recording" | "referenceaudio" | "private" | "managed"
+                    | "recordingstatus" | "sessionstatus" | "privatestatus" | "ipastatus" | "ownfragment")
             });
             let recording = matches!(tag("source"), Some("own" | "own-fragment" | "recording" | "private" | "managed"));
             let speech = tag("kind") != Some("listening")
@@ -327,6 +336,8 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
             let block = scope == Scope::Block || speech && fields.contains_key("speaker") && fields.contains_key("text");
             let sensitive = fields.keys().any(|key| private_field(&field_name(key)));
             let service = fields.contains_key("stage") || fields.contains_key("progress") || fields.contains_key("status");
+            let untrusted = service && !speech && (sensitive || ["kind", "type", "event", "stage", "status"]
+                .iter().any(|key| fields.get(*key).is_some_and(|v| v.is_object() || v.is_array())));
             if let Some(key) = fields.remove("or_key") {
                 let set = key.as_str().is_some_and(|key| !key.trim().is_empty());
                 fields.insert("or_key_set".into(), set.into());
@@ -335,10 +346,21 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
             fields.retain(|key, child| {
                 let name = field_name(key);
                 let field = name.as_str();
-                if private || recording {
-                    let public = matches!(field, "id" | "pid" | "projectid" | "block" | "blockid" | "takeid" | "n"
-                        | "status" | "state" | "rev" | "studiorev" | "duration" | "active") || recording && field == "source";
-                    if !public || child.is_array() || child.is_object() {
+                if private || recording || untrusted {
+                    let public = match field {
+                        "status" | "state" => matches!(child.as_str(), Some("ready" | "running" | "queued" | "pending"
+                            | "done" | "error" | "failed" | "cancelled" | "abandoned" | "interrupted" | "idle")),
+                        "rev" | "studiorev" | "n" => child.is_u64(),
+                        "duration" => child.is_number(),
+                        "active" => child.is_boolean() || child.is_u64(),
+                        "source" => recording,
+                        "pid" | "projectid" => child.as_str().is_some_and(crate::platform::workspace::is_pid),
+                        "id" | "block" | "blockid" | "takeid" => child.is_u64() || child.as_str().is_some_and(|id| {
+                            !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+                        }),
+                        _ => false,
+                    };
+                    if !public {
                         changed = true;
                         return false;
                     }
@@ -349,7 +371,10 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     || service && matches!(field, "audio" | "wav" | "pcm" | "proof" | "token" | "words" | "plan" | "recording")
                     || sensitive && matches!(field, "label" | "stage" | "target" | "error" | "progress" | "path"
                         | "msg" | "detail" | "message" | "audio" | "pcm" | "wav" | "token" | "proof" | "hint")
-                    || sensitive && !block && !speech && field == "text"
+                    || sensitive && !block && !speech && matches!(field, "text" | "name" | "newname" | "title" | "voice"
+                        | "note" | "notes" | "file" | "mapping" | "params" | "prompt" | "data")
+                    || service && matches!(field, "note" | "notes" | "mapping" | "hint" | "prompt")
+                    || service && field == "error" && child.is_array()
                     || block && field == "note"
                     || matches!(field, "recording" | "recordings") && (child.is_object() || child.is_array())
                     || speech && matches!(field, "plan" | "plans" | "reference" | "recording" | "recordings"
@@ -520,6 +545,7 @@ pub(super) async fn status_summary() -> Value {
 /// A download by link runs beside the job queue like the models download: it is shown and waited for as work of
 /// kind download, and its result names the project it made.
 pub(super) fn fetch_row(fetch: &Value) -> Value {
+    let fetch = redact(fetch.clone());
     let status = match fetch["status"].as_str() {
         Some("downloading") => "running",
         Some("completed") => "done",

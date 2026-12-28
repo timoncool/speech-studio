@@ -163,11 +163,12 @@ pub(super) async fn watch(args: &Value) -> Value {
         match tokio::time::timeout_at(until, receiver.recv()).await {
             Err(_) | Ok(Err(RecvError::Closed)) => break,
             Ok(Ok(text)) => match serde_json::from_str::<Value>(&text) {
-                Ok(mut event) => {
+                Ok(event) => {
+                    let mut event = redact(event);
                     if let Some(fields) = event.as_object_mut() {
                         fields.remove("args");
                     }
-                    told.push(redact(event));
+                    told.push(event);
                 }
                 Err(_) => told.push(json!({"error":"invalid event"})),
             },
@@ -206,7 +207,7 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
     let id = format!("w{}", bridge().sequence.fetch_add(1, Ordering::Relaxed));
     let (sender, receiver) = tokio::sync::oneshot::channel();
     pending().insert(id.clone(), (window, sender));
-    if !events::publish(json!({ "id": id, "window": window, "command": command, "args": args })) {
+    if !events::publish(json!({ "id": id, "window": window, "command": command, "args": redact(args) })) {
         pending().remove(&id);
         return Err(NO_WINDOW.into());
     }
@@ -583,6 +584,30 @@ mod tests {
                 return message;
             }
         }
+    }
+
+    #[tokio::test]
+    async fn window_commands_keep_routing_but_not_session_credentials_on_the_bus() {
+        let _turn = TURN.lock().await;
+        let mut page = events::subscribe();
+        let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
+        open_windows().push(window);
+        let _listening = Listening(window);
+        let args = json!({"ref":"e12","grantToken":"hidden-grant","sessionParameters":{"key":"hidden-key"}});
+        let asked = tokio::spawn(ask_window("session_probe", args, 5));
+        loop {
+            let event = next(&mut page).await;
+            if event["command"] != "session_probe" {
+                continue;
+            }
+            assert_eq!(event["window"], window);
+            assert_eq!(event["args"], json!({"ref":"e12"}));
+            let result = json!({"status":"ready","stage":{"text":"hidden-stage"},"error":"hidden-error"});
+            let answer = WindowAnswer { id: event["id"].as_str().unwrap().into(), result, error: None };
+            assert_eq!(window_result(Json(answer)).await, StatusCode::NO_CONTENT);
+            break;
+        }
+        assert_eq!(asked.await.unwrap().unwrap(), json!({"status":"ready"}));
     }
 
     #[tokio::test]

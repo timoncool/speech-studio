@@ -442,6 +442,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_audio_extension_does_not_authorize_a_private_export() {
+        if !isolated_test("mcp::tests::an_audio_extension_does_not_authorize_a_private_export") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let book = crate::speech::from_text("Book", "Public.", "Reader");
+        crate::speech::save(&state.workspace, "wire", &book).unwrap();
+        let exports = state.workspace.join("wire/exports");
+        std::fs::create_dir_all(&exports).unwrap();
+        let app = crate::build_router(state);
+        let local = Request::post("/projects/wire/package").header(header::HOST, "127.0.0.1")
+            .header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap();
+        let response = app.oneshot(local).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        let mut disguised = b"RIFFhidden-prefix".to_vec();
+        disguised.extend(std::fs::read(exports.join(body["file"].as_str().unwrap())).unwrap());
+        std::fs::write(exports.join("render.wav"), disguised).unwrap();
+        let reply = request("tools/call", json!({"name":"project_export_file",
+            "arguments":{"pid":"wire","file":"render.wav"}})).await;
+        assert_eq!(reply["result"]["isError"], true);
+        assert!(reply.to_string().contains("private_export"));
+        assert!(!reply.to_string().contains("hidden-prefix"));
+    }
+
+    #[tokio::test]
     async fn agent_package_and_export_reads_share_one_boundary() {
         if !isolated_test("mcp::tests::agent_package_and_export_reads_share_one_boundary") {
             return;

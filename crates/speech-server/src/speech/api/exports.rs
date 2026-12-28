@@ -257,9 +257,33 @@ async fn check_export(st: &AppState, pid: &str, file: &str, headers: &HeaderMap)
                 speech_jobs::epub_overlay::verify_manifest_pair(&workspace, &pid, &mut file).map_err(std::io::Error::other)?;
                 true
             } else if crate::audio::media::EXPORT_FORMATS.contains(&ext.as_str()) {
-                let mut signature = [0; 2];
-                file.read_exact(&mut signature)?;
-                &signature != b"PK"
+                use std::io::{Seek, SeekFrom};
+                // ZIP readers allow a prefix, including a valid audio header. The
+                // end record precedes a comment of at most 65535 bytes.
+                let length = file.metadata()?.len();
+                let mut tail = vec![0; length.min(22 + u16::MAX as u64) as usize];
+                file.seek(SeekFrom::End(-(tail.len() as i64)))?;
+                file.read_exact(&mut tail)?;
+                if tail.windows(22).enumerate().any(|(offset, record)| {
+                    record.starts_with(b"PK\x05\x06")
+                        && offset + 22 + u16::from_le_bytes([record[20], record[21]]) as usize == tail.len()
+                }) {
+                    return Err(std::io::Error::other("archive in audio export"));
+                }
+                file.rewind()?;
+                let mut signature = [0; 8];
+                file.read_exact(&mut signature[..4])?;
+                match ext.as_str() {
+                    "wav" => matches!(&signature[..4], b"RIFF" | b"RF64"),
+                    "flac" => &signature[..4] == b"fLaC",
+                    "ogg" => &signature[..4] == b"OggS",
+                    "mp3" => signature.starts_with(b"ID3") || signature[0] == 0xff && signature[1] & 0xe0 == 0xe0,
+                    "m4a" | "m4b" => {
+                        file.read_exact(&mut signature[4..])?;
+                        &signature[4..] == b"ftyp"
+                    }
+                    _ => false,
+                }
             } else {
                 false
             };
