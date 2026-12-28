@@ -449,6 +449,14 @@ pub(super) fn tools() -> &'static [Tool] {
             // ---------------------------------------------------------------- glossary
             // ---------------------------------------------------------------- voices
             Tool {
+                name: "voices_exact_copies",
+                description: "Compare complete current local recordings by exact library names. Returns groups and metadata difference flags, checked count and skipped names. No speaker identification or changes.",
+                schema: || object(json!({
+                    "names": {"type":"array", "items":{"type":"string"}, "minItems":1, "uniqueItems":true}
+                }), &["names"]),
+                call: |args| post("/voices/exact-copies".into(), json!({"names": args.get("names")})),
+            },
+            Tool {
                 name: "voices_list",
                 description: "The voices of the studio's library: each with its card (gender, age, lang, tags, source, consent, favorite, kind, cleaned, transcript_auto), the transcript of its reference and whether it has a photo and a kept original. broken lists a voice whose card file is damaged, with the reason. brief true answers only {\"voices\":[{\"name\",\"card\":{\"kind\",\"lang\",\"gender\"}}],\"broken\"}: the transcripts make the full answer large.",
                 schema: || object(json!({ "brief": { "type": "boolean" } }), &[]),
@@ -759,6 +767,7 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // reads whose names the rules above miss
     const READ_NAMES: &[&str] = &[
+        "voices_exact_copies",
         "studio_wait",
         "proxy_test",
         "openrouter_verify",

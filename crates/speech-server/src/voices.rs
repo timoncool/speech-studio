@@ -1,4 +1,5 @@
 mod api;
+mod exact_copies;
 #[path = "speech/package/checked_zip.rs"]
 pub(crate) mod checked_zip;
 pub(crate) mod fx;
@@ -990,6 +991,7 @@ pub(crate) fn import_audio(
 }
 
 pub(crate) mod http {
+    pub(crate) use super::exact_copies::exact_copies;
     pub(crate) use super::api::{
         asr_options, clean, commit_voice_archive, delete, denoise, design, design_keep, design_sample, enqueue, export, export_zip, import,
         import_zip_with, prepare_voice_archive, PreparedVoiceArchive,

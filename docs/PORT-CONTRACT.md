@@ -80,6 +80,23 @@ Both filename templates (`export_name` and `clip_name`) accept a width from 1 to
 
 `GET /jobs/{job_id}/events` streams progress and the terminal result. Separate-file progress includes the output `folder` and a `saved` count. `POST /jobs/{job_id}/cancel` requests cancellation. Files that have already been saved remain in the output directory.
 
+# Exact voice copies
+
+`POST /voices/exact-copies` takes JSON `{"names":["A","B"],"expected_audio":["…","…"]}`.
+Use a nonempty ordered list of unique literal local library names, not display labels or paths.
+The window supplies the optional parallel array of full `audio_revision` values from /voices.
+Bad input or unequal array lengths return 400; stale revisions or changed snapshots (including
+variant parents) return 409 `voice_source_changed`. MCP `voices_exact_copies` forwards only names.
+
+200 example: `{"groups":[{"names":["A","B"],"different":["consent"]}],"checked":2,"skipped":[]}`.
+Groups of two or more and their members follow selection order. Comparison covers current
+recordings only: native sample format, rate, ordered channels and all decoded frames.
+Flags: transcript, source (including revision), consent, license, variant (parent or label).
+Checked includes singletons; every other input occurs once in skipped as {name,reason}:
+unavailable (including hidden), unsupported, invalid_audio or read_failed.
+No audio, transcripts, paths or fingerprints returned. Read only: neither identity evidence
+nor permission to merge, delete or transfer rights.
+
 # Voice library transfer
 
 `POST /voices/transfer` accepts `{source, lang, text}` and returns `{job_id}` for a `voice_transfer` job using the installed Qwen3-TTS Base model. The source is an existing library voice, and the target language is one of `zh`, `en`, `ja`, `ko`, `de`, `fr`, `es`, `pt`, `it`, or `ru`. Provide up to 240 characters in the target language.

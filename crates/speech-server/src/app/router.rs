@@ -311,6 +311,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/record/test/stop", post(record_test_stop))
         .route("/record/test/audio", get(record_test_audio))
         .route("/voices", get(voice_api::list))
+        .route("/voices/exact-copies", post(voice_api::exact_copies))
         .route("/voices/download-pack", post(voices_download_pack))
         .route("/voices/catalog", get(voices_catalog))
         .route("/voice-gate", get(voice_gate_get).post(voice_gate_set))

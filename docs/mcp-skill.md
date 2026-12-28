@@ -49,6 +49,14 @@ connected and the address to paste.
   `local_server_key_delete`. fal and Runware: `cloud_catalog`, `cloud_catalog_refresh`, `cloud_model_form` (the settings
   a model takes), `cloud_estimate` (its price before a run, nothing paid), `cloud_set_key`, `cloud_delete_key`,
   `cloud_spend` (what was paid, the daily limit).
+- **Exact copies**: `voices_exact_copies` takes only `{"names":["A","B"]}` (one or more unique
+  exact local names, never paths). It compares all current PCM frames, format, rate and ordered
+  channels. Returns selection-ordered groups of at least two {names,different} with flags
+  transcript, source, consent, license or variant (parent/label), checked including singletons,
+  and skipped {name,reason}: unavailable, unsupported, invalid_audio or read_failed.
+  Invalid selection: 400; changed snapshot: 409 voice_source_changed. Only REST accepts
+  expected_audio revisions. No audio, text, paths or fingerprints returned; no speaker
+  identification, rights transfer, merge or deletion.
 - **Voices**: `voices_list` (`brief` for names, kind, language and gender only), `voices_catalog` (the cloud voice
   library), `voice_download`, `voices_download_pack` (the starter pack), `voice_import`, `voices_import_zip`,
   `voices_export`, `voice_rename`, `voice_delete`, `voice_card_set`, `voice_photo_set`. Use `voice_asr_options` for
