@@ -23,6 +23,7 @@ import VoiceRecorder from "./VoiceRecorder";
 import VoiceCatalog from "./VoiceCatalog";
 import VoiceDesigner from "./VoiceDesigner";
 import VoiceTransfer from "./VoiceTransfer";
+import type { TransferDrafts } from "./transferDraft";
 import Hint, { Tip } from "../Hint";
 
 const AUDIO_ACCEPT = "audio/*,.wav,.mp3,.flac,.m4a,.ogg";
@@ -45,6 +46,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [catalog, setCatalog] = useState(false);
   const [designing, setDesigning] = useState(false);
   const [transferName, setTransfer] = useState<string | null>(null);
+  const [transferDrafts] = useState<TransferDrafts>(() => new Map());
   const transfer = listing?.voices.find(voice => voice.name === transferName);
   if (transferName !== null && !transfer) setTransfer(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -317,7 +319,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
       {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}
       {designing && <VoiceDesigner onClose={() => setDesigning(false)} onKept={(name) => { setDesigning(false); reload(); setEditing(name); }} />}
-      {transfer && <VoiceTransfer source={transfer} onClose={() => setTransfer(null)} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
+      {transfer && <VoiceTransfer drafts={transferDrafts} source={transfer} onClose={() => setTransfer(null)} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
     </div>
   );
 }

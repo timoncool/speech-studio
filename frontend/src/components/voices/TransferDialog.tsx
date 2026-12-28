@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import type { ClipDraft } from "./transferDraft";
 import { useTranslation } from "react-i18next";
 import type { TransferReference, VoiceEntry } from "../../lib/api";
 import { comparisonClip } from "../../lib/voiceTransfer";
@@ -9,30 +10,29 @@ type Props = {
   lang: string;
   field: string;
   secondary: string;
-  onReady: (audio: Blob) => void;
+  fragment: ClipDraft;
+  onChange: (value: ClipDraft, audio?: Blob) => void;
+  onReady: () => void;
 };
 
-export default function TransferDialog({ source, lang, field, secondary, onReady }: Props) {
+export default function TransferDialog({ source, lang, field, secondary, fragment, onChange, onReady }: Props) {
   const { t } = useTranslation();
-  const [kind, setKind] = useState<TransferReference["source"]>("current");
-  const [start, setStart] = useState("0");
-  const [end, setEnd] = useState("");
-  const [draft, setDraft] = useState<string>();
-  const [clip, setClip] = useState<{ reference: TransferReference; audio: Blob }>();
+  const { kind, start, end, draft, reference } = fragment;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), []);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
 
-  function invalidate() {
+  function edit(change: Partial<ClipDraft>) {
     pending.current?.abort();
+    pending.current = null;
     setLoading(false);
-    setClip(undefined);
     setError("");
-    setDraft(undefined);
+    onChange({ kind, start, end, ...change });
   }
 
   async function prepare() {
+    if (pending.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setLoading(true);
@@ -43,12 +43,14 @@ export default function TransferDialog({ source, lang, field, secondary, onReady
         span: { start: Number(start), end: Number(end) },
       }, controller.signal);
       if (controller.signal.aborted) return;
-      setClip(result);
-      setDraft(result.reference.draft ?? "");
+      onChange({ kind, start, end, reference: result.reference, draft: result.reference.draft ?? "" }, result.audio);
     } catch (e) {
       if (!controller.signal.aborted) setError(errorText(e));
     } finally {
-      if (!controller.signal.aborted) setLoading(false);
+      if (!controller.signal.aborted) {
+        pending.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -58,31 +60,31 @@ export default function TransferDialog({ source, lang, field, secondary, onReady
     <section className="space-y-2 text-[12px]">
       <p>{t("clipCompare.scope")}</p>
       <select aria-label={t("clipCompare.source")} className={field} value={kind}
-        onChange={e => { invalidate(); setKind(e.target.value as TransferReference["source"]); }}>
+        onChange={e => edit({ kind: e.target.value as TransferReference["source"] })}>
         <option value="current">{t("clipCompare.current")}</option>
         {source.original && <option value="original">{t("clipCompare.original")}</option>}
       </select>
       <div className="flex gap-2">
         <label>{t("clipCompare.start")}
-          <input type="number" min={0} className={field} value={start} onChange={e => { invalidate(); setStart(e.target.value); }} />
+          <input type="number" min={0} className={field} value={start} onChange={e => edit({ start: e.target.value })} />
         </label>
         <label>{t("clipCompare.end")}
-          <input type="number" min={1} className={field} value={end} onChange={e => { invalidate(); setEnd(e.target.value); }} />
+          <input type="number" min={1} className={field} value={end} onChange={e => edit({ end: e.target.value })} />
         </label>
       </div>
       <label className="block">{t("clipCompare.draft")}
-        <textarea className={field} value={draft ?? ""} onChange={e => { invalidate(); setDraft(e.target.value); }} />
+        <textarea className={field} value={draft ?? ""} onChange={e => edit({ draft: e.target.value })} />
       </label>
       <button type="button" className={secondary} disabled={!valid || loading} onClick={() => void prepare()}>
         {t(loading ? "voices.transferWorking" : "clipCompare.prepare")}
       </button>
       {error && <p role="alert">{error}</p>}
-      {clip && <>
+      {reference && <>
         <p>{t("clipCompare.modes")}</p>
-        {clip.reference.modes.map(({ engine, mode }) =>
+        {reference.modes.map(({ engine, mode }) =>
           <div key={engine + mode}>{engine} · {t(mode === "timbre" ? "clipCompare.timbre" : "clipCompare.refText")}</div>)}
-        {!clip.reference.modes.length && <p>{t("clipCompare.none")}</p>}
-        <button type="button" disabled={loading} className={secondary} onClick={() => onReady(clip.audio)}>
+        {!reference.modes.length && <p>{t("clipCompare.none")}</p>}
+        <button type="button" disabled={loading} className={secondary} onClick={onReady}>
           {t("clipCompare.use")}
         </button>
       </>}
