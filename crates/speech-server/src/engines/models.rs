@@ -323,6 +323,9 @@ pub fn build_name(build: acpp_server::asset::Build) -> &'static str {
 /// build, Vulkan or the processor's.
 pub fn sep_cli(repo_root: &Path, mroot: &Path) -> Result<PathBuf, String> {
     let build = crate::engines::acpp::build_for(server_choice(mroot, "sep_backend"))?;
+    if crate::jobs::current_components().is_some() {
+        selected_sep(mroot, &load_selection(mroot)).map_err(|error| format!("BS-Roformer: {error:#}"))?;
+    }
     Ok(dub_sep::engine_cli_of(repo_root, build_name(build)))
 }
 
@@ -752,26 +755,49 @@ pub fn drama_unavailable(mroot: &Path) -> Option<String> {
     None
 }
 
-/// Roformer сепарация: models/bsroformer/voc_fv6-{Q8_0,Q5_0,Q4_0}.gguf (все в одном каталоге).
+pub(crate) const SEP_WEIGHTS: [(&str, &str, &str); 3] = [
+    ("Q8_0", "roformer", "bsroformer/voc_fv6-Q8_0.gguf"),
+    ("Q5_0", "roformer-q5", "bsroformer/voc_fv6-Q5_0.gguf"),
+    ("Q4_0", "roformer-q4", "bsroformer/voc_fv6-Q4_0.gguf"),
+];
+
 /// Env SPEECH_STUDIO_BSROFORMER_MODEL имеет приоритет.
 pub fn resolve_sep(mroot: &Path, sel: &Value) -> PathBuf {
-    if let Ok(env) = std::env::var("SPEECH_STUDIO_BSROFORMER_MODEL") {
-        return PathBuf::from(env);
+    selected_sep(mroot, sel).unwrap_or_else(|error| {
+        tracing::error!("BS-Roformer: {error:#}");
+        PathBuf::new()
+    })
+}
+
+fn selected_sep(mroot: &Path, sel: &Value) -> anyhow::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("SPEECH_STUDIO_BSROFORMER_MODEL") {
+        return Ok(path.into());
     }
-    let f = |q: &str| mroot.join("bsroformer").join(format!("voc_fv6-{q}.gguf"));
-    if let Some(q) = pick(sel, "sep") {
-        let p = f(q);
-        if p.is_file() {
-            return p;
+    let snapshot = crate::jobs::current_components();
+    sep_weights(mroot, sel, |unit, path| {
+        let Some(snapshot) = &snapshot else { return Ok(None) };
+        match snapshot.acquire(unit) {
+            Ok(lease) => lease.lookup(&format!("models/{path}")).map(Some),
+            Err(error) if error.to_string() == "not_selected" => Ok(None),
+            Err(error) => Err(error),
         }
-    }
-    for q in ["Q8_0", "Q5_0", "Q4_0"] {
-        let p = f(q);
-        if p.is_file() {
-            return p;
+    })
+}
+
+pub(crate) fn sep_weights(
+    mroot: &Path, sel: &Value,
+    mut managed: impl FnMut(&str, &str) -> anyhow::Result<Option<PathBuf>>,
+) -> anyhow::Result<PathBuf> {
+    let mut weights = SEP_WEIGHTS;
+    weights.sort_by_key(|(quant, _, _)| Some(*quant) != pick(sel, "sep"));
+    for (_, unit, path) in weights {
+        if let Some(verified) = managed(unit, path)? {
+            return Ok(verified);
         }
+        let legacy = mroot.join(path);
+        if legacy.is_file() { return Ok(legacy); }
     }
-    f("Q8_0")
+    Ok(mroot.join(SEP_WEIGHTS[0].2))
 }
 
 /// Gemma MT + vision: папки mt-q8_0/mt-q6_k/mt-q5_0 + mt (q4_0-дефолт). Возврат (модель, mmproj).

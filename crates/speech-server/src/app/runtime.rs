@@ -25,7 +25,27 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
         |root, models| {
             crate::setup::recover_installation(root, models)?;
             crate::components::load_downloaded(root);
-            crate::model_storage::sessions(root).drain(true).map_err(std::io::Error::other)
+            let sessions = crate::model_storage::sessions(root);
+            sessions.drain(true).map_err(std::io::Error::other)?;
+            if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+                let snapshot = sessions.pin().map_err(std::io::Error::other)?;
+                match snapshot.acquire("onnxruntime") {
+                    Ok(lease) => {
+                        let cpu = dub_core::runtime::ort_candidates(&root.join("models"))
+                            .pop().ok_or_else(|| std::io::Error::other("unsupported ORT platform"))?;
+                        let relative = cpu.strip_prefix(root).map_err(std::io::Error::other)?
+                            .to_str().context("invalid ORT path").map_err(std::io::Error::other)?
+                            .replace('\\', "/");
+                        let path = lease.lookup(&relative).map_err(std::io::Error::other)?;
+                        // ORT loads lazily and cannot be unloaded between jobs.
+                        lease.confirm(lease.generation(), false).map_err(std::io::Error::other)?;
+                        std::env::set_var("ORT_DYLIB_PATH", path);
+                    }
+                    Err(error) if error.to_string() == "not_selected" => {}
+                    Err(error) => return Err(std::io::Error::other(error)),
+                }
+            }
+            Ok(())
         },
         apply_gpu_choice,
         augment_path_for_tools,

@@ -1,0 +1,215 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "file_id": "roformer-fv6",
+      "url": "https://huggingface.co/chenmozhijin/BSRoformer-GGUF/resolve/df802a6773d25ba6ef785ff619daa3e510503168/GaboxR67/MelBandRoformers/melbandroformers/vocals/voc_fv6-Q8_0.gguf",
+      "bytes": 251707744,
+      "sha256": "2cd84c9f24513749b0cb1a6ab3e3be5c5e2f7d0e8533e50512c1f394d2828a73",
+      "marker": "bsroformer/voc_fv6-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "bsroformer/voc_fv6-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "roformer-q4-fv6",
+      "url": "https://huggingface.co/chenmozhijin/BSRoformer-GGUF/resolve/df802a6773d25ba6ef785ff619daa3e510503168/GaboxR67/MelBandRoformers/melbandroformers/vocals/voc_fv6-Q4_0.gguf",
+      "bytes": 139168096,
+      "sha256": "11441e362f9815f4f06b1f4dea8c4b33cafae8083aefb7b9e10e43fe9c2841a1",
+      "marker": "bsroformer/voc_fv6-Q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "bsroformer/voc_fv6-Q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "roformer-q5-fv6",
+      "url": "https://huggingface.co/chenmozhijin/BSRoformer-GGUF/resolve/df802a6773d25ba6ef785ff619daa3e510503168/GaboxR67/MelBandRoformers/melbandroformers/vocals/voc_fv6-Q5_0.gguf",
+      "bytes": 167303008,
+      "sha256": "85e465d209684c5269f595a2982ab21dce18d192a591b9f3309386bb57e6a86b",
+      "marker": "bsroformer/voc_fv6-Q5_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "bsroformer/voc_fv6-Q5_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "roformer-fv6",
+      "url": "https://huggingface.co/chenmozhijin/BSRoformer-GGUF/resolve/df802a6773d25ba6ef785ff619daa3e510503168/GaboxR67/MelBandRoformers/melbandroformers/vocals/voc_fv6-Q8_0.gguf",
+      "bytes": 251707744,
+      "sha256": "2cd84c9f24513749b0cb1a6ab3e3be5c5e2f7d0e8533e50512c1f394d2828a73",
+      "marker": "bsroformer/voc_fv6-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "roformer-q4-fv6",
+      "url": "https://huggingface.co/chenmozhijin/BSRoformer-GGUF/resolve/df802a6773d25ba6ef785ff619daa3e510503168/GaboxR67/MelBandRoformers/melbandroformers/vocals/voc_fv6-Q4_0.gguf",
+      "bytes": 139168096,
+      "sha256": "11441e362f9815f4f06b1f4dea8c4b33cafae8083aefb7b9e10e43fe9c2841a1",
+      "marker": "bsroformer/voc_fv6-Q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "roformer-q5-fv6",
+      "url": "https://huggingface.co/chenmozhijin/BSRoformer-GGUF/resolve/df802a6773d25ba6ef785ff619daa3e510503168/GaboxR67/MelBandRoformers/melbandroformers/vocals/voc_fv6-Q5_0.gguf",
+      "bytes": 167303008,
+      "sha256": "85e465d209684c5269f595a2982ab21dce18d192a591b9f3309386bb57e6a86b",
+      "marker": "bsroformer/voc_fv6-Q5_0.gguf",
+      "contents": []
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "roformer",
+      "kind": "model",
+      "family": "runtime",
+      "label": {
+        "en": "Vocal separation · Mel-Band Roformer voc_fv6 Q8_0",
+        "ru": "Выделение вокала · Mel-Band Roformer voc_fv6 Q8_0",
+        "zh": "人声分离 · Mel-Band Roformer voc_fv6 Q8_0",
+        "es": "Separación de voces · Mel-Band Roformer voc_fv6 Q8_0",
+        "fr": "Séparation des voix · Mel-Band Roformer voc_fv6 Q8_0",
+        "pt": "Separação de vozes · Mel-Band Roformer voc_fv6 Q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
+          "version": "voc_fv6 Q8_0",
+          "order": 1,
+          "protocol": "bsroformer",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "roformer-fv6"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "roformer-q4",
+      "kind": "model",
+      "family": "runtime",
+      "label": {
+        "en": "Vocal separation · Mel-Band Roformer voc_fv6 Q4_0",
+        "ru": "Выделение вокала · Mel-Band Roformer voc_fv6 Q4_0",
+        "zh": "人声分离 · Mel-Band Roformer voc_fv6 Q4_0",
+        "es": "Separación de voces · Mel-Band Roformer voc_fv6 Q4_0",
+        "fr": "Séparation des voix · Mel-Band Roformer voc_fv6 Q4_0",
+        "pt": "Separação de vozes · Mel-Band Roformer voc_fv6 Q4_0"
+      },
+      "releases": [
+        {
+          "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
+          "version": "voc_fv6 Q4_0",
+          "order": 1,
+          "protocol": "bsroformer",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "roformer-q4-fv6"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "roformer-q5",
+      "kind": "model",
+      "family": "runtime",
+      "label": {
+        "en": "Vocal separation · Mel-Band Roformer voc_fv6 Q5_0",
+        "ru": "Выделение вокала · Mel-Band Roformer voc_fv6 Q5_0",
+        "zh": "人声分离 · Mel-Band Roformer voc_fv6 Q5_0",
+        "es": "Separación de voces · Mel-Band Roformer voc_fv6 Q5_0",
+        "fr": "Séparation des voix · Mel-Band Roformer voc_fv6 Q5_0",
+        "pt": "Separação de vozes · Mel-Band Roformer voc_fv6 Q5_0"
+      },
+      "releases": [
+        {
+          "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
+          "version": "voc_fv6 Q5_0",
+          "order": 1,
+          "protocol": "bsroformer",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q5_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "roformer-q5-fv6"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "roformer",
+      "dest_rel": "models/bsroformer/voc_fv6-Q8_0.gguf",
+      "alias": "roformer",
+      "unit_id": "roformer",
+      "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
+      "variant": "q8_0",
+      "file_id": "roformer-fv6"
+    },
+    {
+      "platform": "all",
+      "id": "roformer-q4",
+      "dest_rel": "models/bsroformer/voc_fv6-Q4_0.gguf",
+      "alias": "roformer-q4",
+      "unit_id": "roformer-q4",
+      "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
+      "variant": "q4_0",
+      "file_id": "roformer-q4-fv6"
+    },
+    {
+      "platform": "all",
+      "id": "roformer-q5",
+      "dest_rel": "models/bsroformer/voc_fv6-Q5_0.gguf",
+      "alias": "roformer-q5",
+      "unit_id": "roformer-q5",
+      "release_id": "df802a6773d25ba6ef785ff619daa3e510503168",
+      "variant": "q5_0",
+      "file_id": "roformer-q5-fv6"
+    }
+  ]
+}
