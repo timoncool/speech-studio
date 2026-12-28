@@ -241,6 +241,10 @@ fn existing_cache_key_and_contents_are_reused_without_decoding_the_source() {
         ],
         modified
     );
+    fs::write(&source, b"edited-source").unwrap();
+    fs::File::options().write(true).open(&source).unwrap().set_modified(stamp).unwrap();
+    assert!(prepare_reference(dir.path(), NAME, 3.0, 42).is_err());
+    assert_eq!([fs::read(&wav).unwrap(), fs::read(&txt).unwrap()], before);
 }
 
 #[test]

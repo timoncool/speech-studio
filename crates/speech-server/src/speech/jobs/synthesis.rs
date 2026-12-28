@@ -798,45 +798,66 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     let voice_of = project.voice_of(&b).unwrap_or_default();
     let engine = project.engine_of(&b);
     let preset = render_preset(&project, &b);
-    let snapshot = JobSnapshot::capture(p, &project, &b, &mut VoxInputs::default())?;
+    let mut inputs = VoxInputs::default();
+    let snapshot = JobSnapshot::capture(p, &project, &b, &mut inputs)?;
+    let lang = project.lang_of(&b);
+    let limit = reference_limit_for(p, engine);
+    let generation = if engine == VOXCPM {
+        inputs.generations.get(&voice_of).cloned()
+    } else if !voice_of.is_empty() && preset.is_none()
+        && crate::engines::get(engine).is_some_and(|manifest| manifest.clone != "none")
+    {
+        let paths = crate::voices::VoicePaths {
+            repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone(),
+        };
+        // Automatic transcription and alignment can themselves change the cache inputs.
+        let _access = crate::voices::RenderVoice::ensure_inputs(&paths, &voice_of, lang, limit)?;
+        let voice = crate::voices::VoiceGeneration::read(&p.voices_dir, &voice_of)?
+            .ok_or_else(|| t!("voice-missing", name = voice_of.clone()))?;
+        Some(std::rc::Rc::new(voice))
+    } else {
+        None
+    };
+    let reference = generation.as_ref().map(|voice| (voice.signature(), limit.to_bits()));
     let version = match &snapshot {
         Some(selected) => selected.tag(),
         None => higgs_quant(p),
     };
     let verify = |tag: &str| {
-        if engine == VOXCPM {
-            let fresh = crate::speech::load(&p.workspace, pid)?;
-            if fresh.engine_of(&b) != engine || fresh.voice_of(&b) != project.voice_of(&b)
-                || fresh.params_of(&b) != project.params_of(&b) || fresh.lang_of(&b) != project.lang_of(&b)
-            {
-                return Err(t!("render-model-changed"));
-            }
+        let fresh = crate::speech::load(&p.workspace, pid)?;
+        if fresh.engine_of(&b) != engine || fresh.voice_of(&b) != project.voice_of(&b)
+            || fresh.params_of(&b) != project.params_of(&b) || fresh.lang_of(&b) != lang
+            || (generation.is_some() && reference_limit_for(p, engine) != limit)
+        {
+            return Err(t!("render-model-changed"));
+        }
+        if let Some(voice) = &generation {
+            voice.verify(&p.voices_dir)?;
         }
         match &snapshot {
             Some(selected) => selected.verify(engine, preset.clone(), tag),
             None => Ok(()),
         }
     };
-    let params = serde_json::to_string(project.params_of(&b)).map_err(|e| e.to_string())?;
     let mut out = json!({});
     for (name, entries) in [("before", Vec::new()), ("after", vec![rule])] {
         let stress = sp::stress_applies(&project, &b, &b.text);
         let read = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), Some(voice_of.as_str()).filter(|v| !v.is_empty()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?.text;
-        let mut made_of = format!("{read}|{voice_of}|{engine}|{version}|{params}");
-        if let Some(JobSnapshot::Vox { voice: Some((_, _, signature)), .. }) = &snapshot {
-            made_of.push_str(&format!("|{signature}|{}|{}", project.lang_of(&b), ref_limit(&p.models_root)));
-        }
-        let file = format!("{}.flac", &blake3::hash(made_of.as_bytes()).to_hex()[..20]);
+        let made_of = serde_json::to_vec(&(
+            &read, &voice_of, engine, &version, project.params_of(&b), lang, &reference,
+        )).map_err(|e| e.to_string())?;
+        let file = format!("{}.flac", &blake3::hash(&made_of).to_hex()[..20]);
         let path = dir.join(&file);
         verify(&version)?;
         if !path.try_exists().map_err(|e| format!("{}: {e}", path.display()))? {
             progress(json!({ "type": "progress", "stage": "speech_synth", "msg": if name == "before" { t!("dict-try-before") } else { t!("dict-try-after") } }));
-            let (samples, _, take) = synth_local(p, pid, &project, &b, 1, &entries, Some(&read), snapshot.as_ref())?;
+            let (samples, _, take) = synth_local_bound(p, pid, &project, &b, 1, &entries, Some(&read), snapshot.as_ref(), generation.as_deref())?;
             verify(&take.engine)?;
             std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
             let staged = tempfile::Builder::new().suffix(".flac").tempfile_in(&dir)
                 .map_err(|e| e.to_string())?.into_temp_path();
             write_flac(&samples, &staged)?;
+            let _publication = generation.as_ref().map(|voice| voice.publication(&p.voices_dir)).transpose()?;
             verify(&take.engine)?;
             if let Err(e) = staged.persist_noclobber(&path) {
                 if e.error.kind() != std::io::ErrorKind::AlreadyExists || !path.is_file() {
@@ -892,6 +913,72 @@ mod preview_snapshot_tests {
             assert_eq!(snapshot.tag(), tag);
             Ok((vec![sample; 4800], Value::Null, Take { engine: snapshot.tag(), ..Default::default() }))
         })));
+    }
+
+    #[test]
+    fn voice_cache_tracks_recording_language_and_annotation() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid) = fixture(root.path());
+        let mut project = crate::speech::load(&p.workspace, &pid).unwrap();
+        project.settings.voice = Some("Anna".into());
+        project.settings.one_voice = true;
+        project.settings.lang = "en".into();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        let wav = p.voices_dir.join("Anna.wav");
+        let record = |sample| crate::audio::wavio::write_mono_f32(&wav, &vec![sample; 16000], 16000).unwrap();
+        record(0.1);
+        crate::voices::write_transcript(&p.voices_dir, "Anna", "Sample.").unwrap();
+        let original = fs::metadata(&wav).unwrap();
+        let replace = |sample| {
+            record(sample);
+            fs::File::options().write(true).open(&wav).unwrap()
+                .set_modified(original.modified().unwrap()).unwrap();
+            assert_eq!(fs::metadata(&wav).unwrap().len(), original.len());
+        };
+        let compare = |sample| preview(&p, &pid, &|_| render("higgs:q8_0", sample)).unwrap();
+        let cached = || preview(&p, &pid, &|_| panic!("unexpected synthesis"));
+        let changed = |a: &Value, b: &Value| {
+            for side in ["before", "after"] {
+                assert_ne!(a[side]["file"], b[side]["file"]);
+            }
+        };
+        let first = compare(0.1);
+        assert_eq!(cached().unwrap(), first);
+        replace(0.2);
+        let second = compare(0.2);
+        changed(&first, &second);
+        assert_eq!(cached().unwrap(), second);
+        project.settings.lang = "fr".into();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let french = compare(0.3);
+        changed(&second, &french);
+        crate::voices::write_transcript(&p.voices_dir, "Anna", "Bonjour.").unwrap();
+        let transcript = compare(0.4);
+        changed(&french, &transcript);
+        crate::voices::write_words(&p.voices_dir, "Anna", &[crate::voices::ref_pick::Word {
+            word: "Bonjour.".into(), start: 0.1, end: 0.9,
+        }]).unwrap();
+        let timed = compare(0.5);
+        changed(&transcript, &timed);
+        assert_eq!(cached().unwrap(), timed);
+
+        replace(0.6);
+        let calls = Cell::new(0);
+        let result = preview(&p, &pid, &|_| {
+            calls.set(calls.get() + 1);
+            if calls.get() == 2 {
+                replace(0.7);
+            }
+            render("higgs:q8_0", 0.6);
+        });
+        assert!(result.is_err());
+        assert_eq!(calls.get(), 2);
+        assert_eq!(fs::read_dir(p.workspace.join(&pid).join("tries")).unwrap().count(), 11);
+        replace(0.2);
+        assert_eq!(cached().unwrap(), timed);
+        fs::remove_file(wav).unwrap();
+        assert!(cached().is_err());
     }
 
     #[test]
