@@ -1,6 +1,6 @@
 # Локальная сверка состава Speech Studio
 
-Из корня репозитория, PowerShell 7.2+; `input` и `review` — отдельные локальные папки.
+Из корня репозитория, Windows PowerShell 5.1 или PowerShell 7.2+; `input` и `review` — отдельные локальные папки.
 SHA-256 берут из отдельно полученной контрольной суммы **исходных байтов**, не
 из повторной сериализации JSON. Например, если в файле суммы только 64 цифры hex:
 
@@ -61,7 +61,7 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
 
 Обычный режим исключает неподтверждённые строки и выпуски целиком, распространяет
 блокировку на обязательных потребителей и оставляет отчёт. Без деклараций
-`components` пуст, `packages` отсутствует. Для Flat и Libs без декларации
+`components` пуст, `packages` отсутствует. Для Flat, Libs, Tree и Pick без декларации
 отдельно указаны `missing_source` и `missing_contents`: одного пина архива
 недостаточно без ведомости его членов. Строгий режим при любом блокере
 завершается с ошибкой до записи. Неверный digest, структура, счётчики, опасные
@@ -70,7 +70,7 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
 ## Декларации поставщиков
 
 Читаются только `audio.json`, `tts.json`, `runtime.json`, `analysis.json`,
-`tools.json`, `training.json` непосредственно из SourcesDirectory (по умолчанию
+`tools.json`, `voices.json` непосредственно из SourcesDirectory (по умолчанию
 эта папка). Один объект на файл, без дополнительных полей и повторных ключей.
 Пример формы с условными пинами, не для установки:
 
@@ -133,9 +133,24 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
    Устанавливается basename рядом с архивом. Marker указывает установленный
    файл относительно root, а не имя в архиве. Все исходные markers.rel должны
    быть покрыты; expect > 0 совпадает с размером, 0 означает только присутствие.
-   Tree и Pick остаются в аудите, не подменяются flat.
+   Для всех архивов роли уникальны, рядом с архивом резервируется также
+   `<path>.json`. В Tree и Pick marker обязателен. Состав в files и proofs
+   должен точно совпадать с локальным адаптером, включая регистр:
+   * `runtime.json`: onnxruntime, ABI 1.31.1, вариант cpu, роль runtime,
+     root runtime. Tree сохраняет весь путь library, например из `_ort.zip`
+     на Windows x86_64 — `onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll`.
+     На Linux x86_64 и macOS arm64 используется `_ort.tgz` и точный путь
+     соответствующей библиотеки из адаптера. Другой состав требует нового
+     локального правила, а не удаления членов из доказательства.
+   * `tools.json`: ffmpeg, ABI cli, вариант pair, роль archive, root tools.
+     Pick выбирает только роли ffmpeg и ffprobe из `bin/` либо соответственно
+     `video/` и `probe/`. В `ffmpeg/_ffmpeg.zip` на Windows оба имени с
+     `.exe`, в `ffmpeg/_ffmpeg.tar.xz` на Linux оба без расширения.
+     Устанавливаются рядом с архивом по basename.
 3. `bindings`: по одной записи на исходную связь. Обязательны все восемь
-   полей примера. `root/path` равен dest_rel. Платформа, variant и file_id
+   полей примера. Фактический путь равен dest_rel: runtime отображается в
+   models/runtime, voice в models/voices, training в models/training,
+   models и tools остаются одноимёнными. Платформа, variant и file_id
    однозначно называют сборку выпуска, роль совпадает с files; каждая роль
    имеет связь. Для mixed возможны разные units в одной строке.
    `all` соответствует any/any/any, только для model, data, adapter, recipe;
@@ -171,6 +186,33 @@ pwsh -NoProfile -File scripts/test-component-sources.ps1
    пакет сама. `runtime_ids` — упорядоченные имена поиска компонента, в том
    числе его собственный id. Они сохраняются без сортировки и не создают
    ни зависимостей, ни разрешения подставить пин другой сборки.
+
+### Новый unit без legacy-связи
+
+В `analysis.json` добавьте на верхнем уровне `"extensions":["new-asr"]`,
+а в `units` — запись с шестью label, kind model, family analysis и, например,
+таким выпуском:
+
+```json
+{"release_id":"v1","version":"1.0","order":1,"protocol":"parakeet-tdt-v3","abi":"gguf",
+ "builds":[{"variant":"q8_0","os":"any","arch":"any","backend":"any",
+ "roles":[{"role":"weights","file_id":"new-asr-v1"}],"needs":[]}]}
+```
+
+В том же источнике нужны files и независимый proofs для new-asr-v1:
+root models, extract none, path и marker `asr/new-asr/v1/model.gguf`, URL,
+bytes и SHA-256. Следующий выпуск использует свой release_id, order, version,
+file_id и путь. Обязательные зависимости указывают явно через needs.
+Не добавляйте bindings или alias для расширения. В coverage.extensions
+каждый выпуск связан со сборками и SHA-256 декларации; исходные counts и
+legacy-группы не меняются. Ошибки расширений входят в issues и блокируют Strict.
+
+В `voices.json` допустимы только данные official-voices (data/voices,
+voices.json/v1, вариант official, any/any/any, роль voices, root voice,
+path и marker voices.json, none, без зависимостей). Это не пользовательские
+голоса. Смежные legacy-записи non_filespec, включая trainers и user-data,
+учитываются отдельно, не становятся пакетами и не требуют фиктивных bindings.
+Общий неподписанный пример результата — `crates/speech-server/tests/fixtures/components/source-roundtrip.json`.
 
 Тест проверяет и присутствующие декларации на структуру, доказательства и
 внутренние ссылки. Полная сверка с оригиналом требует отдельного запуска с

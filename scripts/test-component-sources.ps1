@@ -1,8 +1,8 @@
-#requires -Version 7.2
+﻿#requires -Version 5.1
 $ErrorActionPreference = 'Stop'
 $importer = Join-Path $PSScriptRoot 'component-sources.ps1'
 $publishedSources = Join-Path (Split-Path -Parent $PSScriptRoot) 'distribution/components-src'
-$sandbox = Join-Path ([IO.Path]::GetTempPath()) ([IO.Path]::GetRandomFileName())
+$sandbox = Join-Path $PSScriptRoot ([IO.Path]::GetRandomFileName())
 $inputDir = Join-Path $sandbox 'input'
 $sourceDir = Join-Path $sandbox 'sources'
 $resultDir = Join-Path $sandbox 'result'
@@ -18,8 +18,18 @@ function Write-Fixture($Path, $Value) {
     [IO.File]::WriteAllText($Path,(ConvertTo-Json -InputObject $Value -Depth 40 -Compress))
 }
 
+function Convert-FixtureValue($Value) {
+    if ($Value -is [array]) { return ,@(foreach ($part in $Value) { Convert-FixtureValue $part }) }
+    if ($Value -is [pscustomobject]) {
+        $map = [ordered]@{}
+        foreach ($field in $Value.PSObject.Properties) { $map[$field.Name] = Convert-FixtureValue $field.Value }
+        return $map
+    }
+    return $Value
+}
+
 function Get-Fixture($Path) {
-    return ConvertFrom-Json -AsHashtable -InputObject ([IO.File]::ReadAllText($Path))
+    return Convert-FixtureValue (ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($Path)))
 }
 
 function Get-FixtureDigest($Path) {
@@ -103,8 +113,10 @@ function Add-FixtureFile($Row, $UnitId, $FileId, $Role, $Path, $Digit, $Extract=
     $url = "https://example.org/$FileId"
     $hash = $Digit * 64
     $parts = $Path.Split('/',2)
+    if ($Path.StartsWith('models/runtime/')) { $parts = $Path.Substring(7).Split('/',2) }
     $marker = $Path
     if ($Members.Count) { $marker = $Path.Substring(0,$Path.LastIndexOf('/')+1) + $Members[0].path.Split('/')[-1] }
+    if ($Extract -ceq 'Tree') { $marker = $Path.Substring(0,$Path.LastIndexOf('/')+1) + $Members[0].path }
     $Row.files += @{
         line=15; url=$url; dest_rel=$Path; size=20; sha256=$hash; extract=$Extract
         version='1'; unit=$UnitId; effective_schema1=$null; match='absent'
@@ -113,7 +125,7 @@ function Add-FixtureFile($Row, $UnitId, $FileId, $Role, $Path, $Digit, $Extract=
     $Row.files_bytes += 20
     $pin = @{
         file_id=$FileId; url=$url; bytes=20; sha256=$hash
-        marker=$marker.Split('/',2)[1]; contents=$Members
+        marker=$marker.Substring($Path.Length-$parts[1].Length); contents=$Members
     }
     if ($FileId -cnotin $declarations.files.file_id) {
         $declarations.proofs += $pin
@@ -167,7 +179,7 @@ $engine.releases[0].builds[0].requirements=@{features=@('avx2'); min_driver=@(12
 $declarations.units += $engine
 $declarations.units += New-FixtureUnit 'helper' 'tool' 'windows' 'x86_64' 'cuda12' 'helper' 'tool'
 $row = Add-FixtureRow 'rt' 'windows' 'runtime' 'x86_64' 'cuda12'
-Add-FixtureFile $row 'rt' 'rt' 'libs' 'runtime/demo/rt.zip' '6' 'Libs' @(@{
+Add-FixtureFile $row 'rt' 'rt' 'libs' 'models/runtime/demo/rt.zip' '6' 'Libs' @(@{
     path='lib/rt.dll'; role='runtime'; bytes=10; sha256=('c'*64)
 })
 $declarations.units += New-FixtureUnit 'rt' 'runtime' 'windows' 'x86_64' 'cuda12' 'rt' 'libs'
@@ -221,7 +233,7 @@ try {
     }
     Assert-Condition (!$auditDraft.Contains('packages') -and !$auditDraft.components.Count) 'audit-only path installed'
     foreach ($entry in $auditCoverage.bindings) {
-        $archive = $entry.key -cin 'windows:higgs-engine/tools/demo/app.zip','windows:rt/runtime/demo/rt.zip'
+        $archive = $entry.key -cin 'windows:higgs-engine/tools/demo/app.zip','windows:rt/models/runtime/demo/rt.zip'
         Assert-Condition (('missing_contents' -cin $entry.reasons) -eq $archive -and
             'missing_source' -cin $entry.reasons) 'missing TOC must be distinct from missing source'
     }
@@ -370,7 +382,7 @@ try {
         $bad = Get-Fixture $inventoryFile
         $bad.rows[-1].files[0].extract=$mode
         Write-Fixture $inventoryFile $bad
-        Assert-Blocked 'unsupported_extract' 'deno@macos'
+        Assert-Blocked 'extract_mismatch' 'deno@macos'
     }
     $bad = Get-Fixture $inventoryFile
     $bad.rows[-1].files[0].extract='None'
@@ -464,9 +476,95 @@ try {
     Write-Output 'Strict macOS llama-cpu -> llama-metal@macos OK; wrong platform, backend, slot, lookup and alias rejected'
     Assert-Condition ([IO.File]::ReadAllText($unrelated) -ceq 'preserve') 'unrelated file modified'
     Write-Output 'Negative checks OK: digest, schema, aliases, pins, members, markers, dependencies, strict refusal and replacement'
+    $matrix.rows = @()
+    $matrix.counts = @{
+        rows=2; bindings=2; common_rows=0; total_markers=2
+        platforms=@{windows=@{rows=2;files=2}; linux=@{rows=0;files=0}; macos=@{rows=0;files=0}}
+    }
+    Write-Fixture $sourceFile @{format=1; files=@(); proofs=@(); units=@(); bindings=@()}
+    [IO.File]::WriteAllText((Join-Path $sourceDir 'training.json'),'not JSON')
+    $providers = @{}
+    foreach ($spec in @(
+        @('ffmpeg','tool','tools','ffmpeg','cli','pair','archive','tools/ffmpeg/_ffmpeg.zip','1','Pick',@(
+            @{path='bin/ffmpeg.exe';role='ffmpeg';bytes=9;sha256='a'*64}
+            @{path='bin/ffprobe.exe';role='ffprobe';bytes=9;sha256='b'*64}
+        )),
+        @('onnxruntime','runtime','runtime','onnxruntime','1.31.1','cpu','runtime','models/runtime/_ort.zip','4','Tree',@(
+            @{path='onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll';role='library';bytes=9;sha256='c'*64}
+        )),
+        @('new-asr','model','analysis','parakeet-tdt-v3','gguf','q8_0','weights','models/asr/new-asr/v1/model.gguf','2','None',@()),
+        @('official-voices','data','voices','voices.json','v1','official','voices','voice/voices.json','3','None',@())
+    )) {
+        $id,$kind,$family,$protocol,$abi,$variant,$role,$path,$digit,$mode,$members = $spec
+        $declarations = @{format=1; files=@(); proofs=@(); units=@(); bindings=@()}
+        if ($mode -ceq 'None') {
+            $unit = New-FixtureUnit $id $kind 'any' 'any' 'any' $id $role
+            $declarations.extensions = @($id)
+            $pin = @{file_id=$id;url="https://example.org/$id";bytes=20;sha256=$digit*64;marker=$path.Split('/',2)[1]}
+            $declarations.proofs += $pin
+            $declarations.files += $pin + @{role=$role;root=$path.Split('/')[0];path=$pin.marker;extract='none'}
+        } else {
+            $unit = New-FixtureUnit $id $kind 'windows' 'x86_64' 'cpu' $id $role
+            $row = Add-FixtureRow $id 'windows' $kind 'x86_64' 'cpu'
+            Add-FixtureFile $row $id $id $role $path $digit $mode $members
+            $declarations.bindings[0].variant = $variant
+        }
+        $unit.family = $family
+        $unit.releases[0].protocol = $protocol
+        $unit.releases[0].abi = $abi
+        $unit.releases[0].builds[0].variant = $variant
+        $declarations.units += $unit
+        $providers[$family] = $declarations
+        Write-Fixture (Join-Path $sourceDir "$family.json") $declarations
+    }
+    Write-Fixture $inventoryFile $matrix
+    Invoke-Importer -CheckStrict -CheckProviders
+    $reference = Join-Path $PSScriptRoot '../crates/speech-server/tests/fixtures/components/source-roundtrip.json'
+    $expected = (ConvertTo-Json -InputObject (Get-Fixture $reference) -Depth 40).Replace("`r`n","`n") + "`n"
+    Assert-Condition ([IO.File]::ReadAllText($locked).Equals($expected)) 'source roundtrip drift'
+    $coverage = Get-Fixture $coverageFile
+    Assert-Condition ($coverage.confirmed -eq 2 -and $coverage.counts.bindings -eq 2 -and
+        $coverage.accounted -eq 15 -and $coverage.extensions.Count -eq 2 -and
+        $coverage.artifacts -eq 4 -and $coverage.extensions.status -cnotcontains 'blocked') 'extension accounting'
+    foreach ($mutation in @(
+        @{family='tools';change={ $bad.files[0].contents=$bad.proofs[0].contents=@($bad.files[0].contents[0]) };cause='layout_denied'}
+        @{family='tools';change={ $bad.files[0].contents[1].path=$bad.proofs[0].contents[1].path='bin/ffprobe.EXE' };cause='layout_denied'}
+        @{family='tools';change={ $bad.files[0].contents[1].role='ffmpeg' };cause='bad_roles'}
+        @{family='tools';change={ $bad.files[0].contents[1].path='other/ffmpeg.exe' };reject='destination_conflict'}
+        @{family='runtime';change={ $bad.files[0].marker='onnxruntime.dll' };cause='bad_marker'}
+        @{family='runtime';change={ $bad.proofs[0].contents[0].Remove('sha256') };cause='bad_member_sha256'}
+        @{family='runtime';change={ $bad.units[0].releases[0].abi='1.31.2' };cause='layout_denied'}
+        @{family='runtime';change={ $bad.files[0].contents[0].path='../lib.dll' };reject='bad_path'}
+        @{family='voices';change={ $bad.files[0].path='user/voices.json' };cause='layout_denied'}
+        @{family='analysis';change={ $bad.proofs=@() };cause='missing_proof'}
+        @{family='analysis';change={ $bad.units[0].releases[0].builds[0].needs=@(@{unit_id='missing';release_id='v1';abi='v1'}) };cause='missing_dependency'}
+        @{family='analysis';change={
+            $bad.files += $bad.files[0] + @{}
+            $bad.files[1].file_id='second'
+            $bad.units[0].releases += @{release_id='v2';version='2';order=2;protocol='parakeet-tdt-v3';abi='gguf'
+                builds=@(@{variant='q8_0';os='any';arch='any';backend='any';roles=@(@{role='weights';file_id='second'})})}
+        };reject='destination_conflict'}
+    )) {
+        $source = Join-Path $sourceDir "$($mutation.family).json"
+        $bad = Get-Fixture $source
+        & $mutation.change
+        Write-Fixture $source $bad
+        $before = @(Get-ResultHashes)
+        if ($mutation.reject) { Assert-Rejected { Invoke-Importer -CheckStrict } $mutation.reject }
+        else { Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers' }
+        Assert-Condition ((@(Get-ResultHashes) -join ',') -ceq ($before -join ',')) 'strict changed result'
+        if ($mutation.cause) {
+            Invoke-Importer
+            $coverage = Get-Fixture $coverageFile
+            Assert-Condition ($mutation.cause -cin ($coverage.issues.Values | ForEach-Object { $_ })) "missing $($mutation.cause)"
+            Assert-Condition ($bad.files[0].file_id -cnotin (Get-Fixture $locked).packages.files.file_id) 'blocked file leaked'
+        }
+        Write-Fixture $source $providers[$mutation.family]
+    }
+    Write-Output 'Tree, Pick, official voices, new ASR: shared draft and strict negative checks OK'
 } finally {
     $resolved = [IO.Path]::GetFullPath($sandbox)
-    if ([IO.Path]::GetDirectoryName($resolved) -cne [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath([IO.Path]::GetTempPath()))) {
+    if ([IO.Path]::GetDirectoryName($resolved) -cne $PSScriptRoot) {
         throw 'unsafe test cleanup'
     }
     Remove-Item -LiteralPath $resolved -Recurse -Force

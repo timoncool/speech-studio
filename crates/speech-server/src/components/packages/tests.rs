@@ -62,6 +62,42 @@ async fn invalid_packages_never_publish_or_replace_a_signed_snapshot() {
 }
 
 #[test]
+fn source_roundtrip_uses_production_registry() {
+    let bytes = include_bytes!("../../../tests/fixtures/components/source-roundtrip.json");
+    let snap = Snapshot::from_loaded(Arc::new(Loaded {
+        catalogue: parse(bytes).unwrap(), json: bytes.to_vec(), signature: Vec::new(), source: "downloaded",
+    }));
+    assert_eq!(snap.units().unwrap().len(), 4);
+    assert_eq!(choose(&snap, "new-asr").unwrap().files()[0].path, "asr/new-asr/v1/model.gguf");
+    assert_eq!(choose(&snap, "official-voices").unwrap().files()[0].path, "voices.json");
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    for (id, paths) in [
+        ("ffmpeg", vec!["ffmpeg/ffmpeg.exe", "ffmpeg/ffprobe.exe"]),
+        ("onnxruntime", vec!["onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll"]),
+    ] {
+        let plan = choose(&snap, id).unwrap();
+        let file = &plan.files()[0];
+        assert_eq!(file.marker_bytes(), Some(9));
+        assert_eq!(file.contents.iter().map(|m| file.member_path(m)).collect::<Vec<_>>(), paths);
+    }
+    let doc: Value = serde_json::from_slice(bytes).unwrap();
+    for (pointer, value) in [
+        ("/packages/files/0/contents/1/path", json!("bin/ffprobe.EXE")),
+        ("/packages/files/3/marker", json!("onnxruntime.dll")),
+        ("/packages/files/3/contents/0/sha256", json!("")),
+        ("/packages/files/0/contents", json!([doc["packages"]["files"][0]["contents"][0]])),
+        ("/packages/format", json!(2)),
+    ] {
+        let mut bad = doc.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(parse(&serde_json::to_vec(&bad).unwrap()).is_err(), "{pointer}");
+    }
+    let mut bad = doc;
+    bad["packages"]["units"][1]["releases"][0]["release_id"] = json!("v2");
+    assert!(choose(&snapshot(&bad), "new-asr").is_err());
+}
+
+#[test]
 fn transfer_owns_the_original_pin_and_the_production_marker() {
     let mut doc = document();
     let first = snapshot(&doc);

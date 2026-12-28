@@ -1,4 +1,4 @@
-#requires -Version 7.2
+#requires -Version 5.1
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$InventoryPath,
@@ -10,13 +10,16 @@ param(
     [switch]$Strict
 )
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Runtime.Serialization
 $platforms = 'windows','linux','macos'
-$sourceNames = 'analysis.json','audio.json','runtime.json','tools.json','training.json','tts.json'
+$sourceNames = 'analysis.json','audio.json','runtime.json','tools.json','tts.json','voices.json'
+$roots = @{models='models'; tools='tools'; runtime='models/runtime'; voice='models/voices'; training='models/training'}
 
 function Get-LocalPath([string]$Path) {
     if ($Path -match '^[\\/]{2}|(^|[\\/])\.\.([\\/]|$)|[^\\/]\.[\\/]| [\\/]|[ .]\z|~[0-9]' -or
         ($Path -replace '^[a-zA-Z]:[\\/]', '') -match ':') { throw 'unsafe_local_path' }
-    $full = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path, $PWD.ProviderPath))
+    $full = [IO.DirectoryInfo]::new([IO.Path]::Combine($PWD.ProviderPath, $Path)).FullName
+    if ($full.Length -gt [IO.Path]::GetPathRoot($full).Length) { $full = $full.TrimEnd([char[]]'\/') }
     if ($full -match '^[\\/]{2}' -or [IO.DriveInfo]::new([IO.Path]::GetPathRoot($full)).DriveType -eq 'Network') {
         throw 'nonlocal_path'
     }
@@ -31,7 +34,7 @@ function Get-LocalPath([string]$Path) {
 
 function Test-InDirectory([string]$Child, [string]$Parent) {
     $prefix = $Parent
-    if (![IO.Path]::EndsInDirectorySeparator($prefix)) { $prefix += [IO.Path]::DirectorySeparatorChar }
+    if (!$prefix.EndsWith([string][IO.Path]::DirectorySeparatorChar)) { $prefix += [IO.Path]::DirectorySeparatorChar }
     return $Child.Equals($Parent, [StringComparison]::OrdinalIgnoreCase) -or
         $Child.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)
 }
@@ -95,7 +98,9 @@ function Write-Results([string]$Directory, $Documents) {
 }
 
 function Get-Digest([byte[]]$Bytes) {
-    return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Bytes)).ToLowerInvariant()
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try { return [BitConverter]::ToString($algorithm.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant() }
+    finally { $algorithm.Dispose() }
 }
 
 function New-Index {
@@ -106,25 +111,26 @@ function New-ReasonSet {
     return ,([Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal))
 }
 
-function Convert-JsonElement([Text.Json.JsonElement]$Element) {
-    switch ($Element.ValueKind) {
+function Convert-JsonElement([Xml.XmlElement]$Element) {
+    switch ($Element.GetAttribute('type')) {
         Object {
+            if ($Element.HasAttribute('__type')) { throw 'unknown_field' }
             $map = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
-            foreach ($field in $Element.EnumerateObject()) {
-                if ($map.Contains($field.Name)) { throw 'duplicate_json_field' }
-                $map.Add($field.Name, (Convert-JsonElement $field.Value))
+            foreach ($field in $Element.psbase.ChildNodes) {
+                $name = if ($field.HasAttribute('item')) { $field.GetAttribute('item') } else { $field.psbase.LocalName }
+                if ($map.Contains($name)) { throw 'duplicate_json_field' }
+                $map.Add($name, (Convert-JsonElement $field))
             }
             return $map
         }
-        Array { return ,@(foreach ($part in $Element.EnumerateArray()) { Convert-JsonElement $part }) }
+        Array { return ,@(foreach ($part in $Element.psbase.ChildNodes) { Convert-JsonElement $part }) }
         Number {
             [uint64]$number = 0
-            if ($Element.TryGetUInt64([ref]$number)) { return $number }
-            return $Element.GetDouble()
+            if ($Element.InnerText -cmatch '^[0-9]+$' -and [uint64]::TryParse($Element.InnerText,[ref]$number)) { return $number }
+            return [double]::Parse($Element.InnerText,[Globalization.CultureInfo]::InvariantCulture)
         }
-        String { return $Element.GetString() }
-        True { return $true }
-        False { return $false }
+        String { return $Element.InnerText }
+        Boolean { return [bool]::Parse($Element.InnerText) }
         Null { return $null }
     }
 }
@@ -137,8 +143,15 @@ function Read-Document([string]$Path, [string]$Digest) {
 
 function Convert-Document([byte[]]$Bytes) {
     try {
-        $doc = [Text.Json.JsonDocument]::Parse([ReadOnlyMemory[byte]]::new($bytes))
-        try { return Convert-JsonElement $doc.RootElement } finally { $doc.Dispose() }
+        $quota = [Xml.XmlDictionaryReaderQuotas]::new()
+        $quota.MaxDepth = 64
+        $reader = [Runtime.Serialization.Json.JsonReaderWriterFactory]::CreateJsonReader($Bytes,$quota)
+        try {
+            $doc = [Xml.XmlDocument]::new()
+            $doc.PreserveWhitespace = $true
+            $doc.Load($reader)
+            return Convert-JsonElement $doc.DocumentElement
+        } finally { $reader.Close() }
     } catch { throw 'invalid_json_or_duplicate_field' }
 }
 
@@ -185,8 +198,9 @@ function Assert-Relative($Value, [switch]$InventoryFile, [switch]$VoiceMember) {
     }
 }
 
-function Add-Destination($Index, $Path, [switch]$InventoryFile) {
+function Add-Destination($Index, $Path, [switch]$InventoryFile, [switch]$Installed) {
     Assert-Relative $Path -InventoryFile:$InventoryFile
+    if ($Installed -and $Path -match '^models/active\.json(/|$)|\.(part(\.done)?|json\.tmp)(/|$)') { throw 'bad_path' }
     $key = $Path.ToLowerInvariant()
     for ($pos = $key.IndexOf('/'); $pos -ge 0; $pos = $key.IndexOf('/', $pos+1)) {
         $parent = $key.Substring(0,$pos)
@@ -331,12 +345,14 @@ function Read-Inventory($Document) {
 
 function Get-Members($Members, $Errors) {
     $index = New-Index
+    $roles = New-ReasonSet
     $paths = @{}
     $total = 0d
     foreach ($member in $Members) {
         Assert-Fields $member 'path role' 'bytes sha256'
         Assert-Relative $member.path
         Assert-Id $member.role
+        if (!$roles.Add($member.role)) { [void]$Errors.Add('bad_roles') }
         Add-Destination $paths $member.path
         if ($member.bytes -isnot [uint64] -or !$member.bytes) { [void]$Errors.Add('bad_member_bytes') }
         else { $total += [decimal]$member.bytes }
@@ -354,7 +370,7 @@ function Read-SourceFile($File, $Proof, $Places, $Pins) {
     Assert-Id $File.file_id
     Assert-Id $File.role
     if ($File.root -isnot [string] -or $File.root -cnotin 'models','tools','runtime','voice','training' -or
-        $File.extract -isnot [string] -or $File.extract -cnotin 'none','flat','libs') { throw 'unsupported_layout' }
+        $File.extract -isnot [string] -or $File.extract -cnotin 'none','flat','libs','tree','pick') { throw 'unsupported_layout' }
     Assert-Relative $File.path
     if (!(Test-Address $File.url)) { throw 'bad_url' }
     $mirrors = New-ReasonSet
@@ -370,22 +386,26 @@ function Read-SourceFile($File, $Proof, $Places, $Pins) {
     if ($File.Contains('contents')) { Assert-Arrays $File 'contents' }
     $contents = Get-Members $File.contents $errors
     $targets = New-Index
-    $path = "$($File.root)/$($File.path)"
-    Add-Destination $Places $path
+    $root = $roots[$File.root]
+    $path = "$root/$($File.path)"
+    Add-Destination $Places $path -Installed
     if ($File.extract -ceq 'none') {
         if ($contents.Count) { throw 'direct_contents' }
         $targets.Add($path, $File.bytes)
     } else {
         if (!$contents.Count) { [void]$errors.Add('missing_contents') }
+        Add-Destination $Places "$path.json" -Installed
+        if ($File.extract -cin 'tree','pick' -and !$File.marker) { [void]$errors.Add('missing_marker') }
         foreach ($member in $contents) {
-            $target = $path.Substring(0,$path.LastIndexOf('/')+1) + $member.path.Split('/')[-1]
-            Add-Destination $Places $target
+            $name = if ($File.extract -ceq 'tree') { $member.path } else { $member.path.Split('/')[-1] }
+            $target = $path.Substring(0,$path.LastIndexOf('/')+1) + $name
+            Add-Destination $Places $target -Installed
             $targets.Add($target, $member.bytes)
         }
     }
     if ($null -ne $File.marker) {
         Assert-Relative $File.marker
-        if (!$targets.ContainsKey("$($File.root)/$($File.marker)")) { [void]$errors.Add('bad_marker') }
+        if (!$targets.ContainsKey("$root/$($File.marker)")) { [void]$errors.Add('bad_marker') }
     }
     $layout = ConvertTo-Json -InputObject $contents -Compress -Depth 8
     if (!$Proof) { [void]$errors.Add('missing_proof') }
@@ -411,7 +431,7 @@ function Read-SourceFile($File, $Proof, $Places, $Pins) {
         mirrors=@($mirrors); bytes=$File.bytes; sha256=$File.sha256; extract=$File.extract
         contents=$contents; marker=$File.marker
     }
-    return @{ data=$data; targets=$targets; errors=$errors; used=$false }
+    return @{ data=$data; path=$path; targets=$targets; errors=$errors; used=$false }
 }
 
 function Get-UniqueIds($Values) {
@@ -462,7 +482,57 @@ function Get-Requirements($Build, $Kind) {
     return $result
 }
 
-function Read-Unit($Unit, $Catalogue) {
+function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
+    if ($Provider -cne "$($Unit.family).json" -or $Build.roles.Count -ne 1) { return $false }
+    $contract = "$($Unit.kind):$($Unit.family):$($Release.protocol):$($Release.abi):$($Build.variant)"
+    $layout = "$($File.role):$($File.root):$($File.path):$($File.extract)"
+    $members = @(foreach ($member in $File.contents) { "$($member.role):$($member.path)" }) -join ','
+    $hostKey = "$($Build.os):$($Build.arch):$($Build.backend)"
+    switch -CaseSensitive ($contract) {
+        'runtime:runtime:onnxruntime:1.31.1:cpu' {
+            if ($Unit.unit_id -cne 'onnxruntime') { return $false }
+            switch -CaseSensitive ($hostKey) {
+                'windows:x86_64:cpu' {
+                    return $layout -ceq 'runtime:runtime:_ort.zip:tree' -and
+                        $members -ceq 'library:onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll'
+                }
+                'linux:x86_64:cpu' {
+                    return $layout -ceq 'runtime:runtime:_ort.tgz:tree' -and
+                        $members -ceq 'library:onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1'
+                }
+                'macos:aarch64:cpu' {
+                    return $layout -ceq 'runtime:runtime:_ort.tgz:tree' -and
+                        $members -ceq 'library:onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib'
+                }
+            }
+        }
+        'tool:tools:ffmpeg:cli:pair' {
+            if ($Unit.unit_id -cne 'ffmpeg') { return $false }
+            if ($hostKey -ceq 'windows:x86_64:cpu') {
+                return $layout -ceq 'archive:tools:ffmpeg/_ffmpeg.zip:pick' -and $members -cin
+                    'ffmpeg:bin/ffmpeg.exe,ffprobe:bin/ffprobe.exe','ffprobe:probe/ffprobe.exe,ffmpeg:video/ffmpeg.exe'
+            }
+            if ($hostKey -ceq 'linux:x86_64:cpu') {
+                return $layout -ceq 'archive:tools:ffmpeg/_ffmpeg.tar.xz:pick' -and $members -cin
+                    'ffmpeg:bin/ffmpeg,ffprobe:bin/ffprobe','ffprobe:probe/ffprobe,ffmpeg:video/ffmpeg'
+            }
+        }
+        'data:voices:voices.json:v1:official' {
+            return $Unit.unit_id -ceq 'official-voices' -and $hostKey -ceq 'any:any:any' -and
+                $layout -ceq 'voices:voice:voices.json:none' -and !$Build.needs.Count
+        }
+        'model:analysis:parakeet-tdt-v3:gguf:q8_0' {
+            return $Unit.unit_id -cnotin 'langid','parakeet','qwen3-tts-cuda','qwen3-tts-cuda12','qwen3-tts-cuda13',
+                'official-voices','ffmpeg','onnxruntime','higgs-engine','audiocpp-cpu','audiocpp-vulkan',
+                'audiocpp-metal','audiocpp-cuda12','audiocpp-cuda13' -and
+                $hostKey -ceq 'any:any:any' -and
+                $layout -ceq "weights:models:asr/$($Unit.unit_id)/$($Release.release_id)/model.gguf:none"
+        }
+    }
+    return $false
+}
+
+function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
     Assert-Fields $Unit 'unit_id kind family label releases'
     Assert-Id $Unit.unit_id
     Assert-Id $Unit.family
@@ -517,6 +587,29 @@ function Read-Unit($Unit, $Catalogue) {
                 if (!$Catalogue.files.ContainsKey($role.file_id)) { throw 'unknown_file' }
                 $file = $Catalogue.files[$role.file_id]
                 if ($file.data.role -cne $role.role) { throw 'role_mismatch' }
+                $pin = $file.data
+                if ($pin.extract -ceq 'libs') {
+                    foreach ($member in $pin.contents) {
+                        if ($member.path -match '(^|/)stubs(/|$)' -or
+                            !(($build.os -ceq 'windows' -and $member.path -match '\.dll$') -or
+                              ($build.os -cin 'linux','macos' -and $member.path.Split('/')[-1] -match '\.so(\.|$)'))) {
+                            [void]$errors.Add('bad_library')
+                        }
+                    }
+                }
+                if ($Extension -or $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
+                    $Provider -ceq 'voices.json' -or $Unit.family -ceq 'voices' -or
+                    $Unit.unit_id -cin 'ffmpeg','onnxruntime','official-voices' -or
+                    $file.path -match '^models/voices(/|$)') {
+                    if ($file.provider -cne $Provider -or !(Test-HostLayout $Unit $release $build $pin $Provider)) {
+                        [void]$errors.Add('layout_denied')
+                    }
+                }
+                if ($Extension) {
+                    $errors.UnionWith($file.errors)
+                    if (!$pin.marker) { [void]$errors.Add('missing_marker') }
+                    $file.extension = $true
+                }
                 $file.used = $true
                 $roles.Add($role.role,[ordered]@{role=$role.role; file_id=$role.file_id})
             }
@@ -545,6 +638,7 @@ function Read-Unit($Unit, $Catalogue) {
         }
         $Catalogue.releases.Add($key,@{
             key=$key; unit=$unitData; data=$data; builds=$builds; errors=$errors; consumers=@{}; rows=@{}
+            extension=$Extension; provider=$Provider
         })
     }
 }
@@ -587,7 +681,12 @@ function Read-Sources([string]$Directory) {
         $bytes = [IO.File]::ReadAllBytes($path)
         $catalogue.providers.Add($name,(Get-Digest $bytes))
         $source = Convert-Document $bytes
-        Assert-Fields $source 'format files units proofs bindings'
+        Assert-Fields $source 'format files units proofs bindings' 'extensions'
+        if ($source.Contains('extensions')) { Assert-Arrays $source 'extensions' }
+        $extensions = Get-UniqueIds $source.extensions
+        foreach ($id in $extensions) {
+            if ($id -cnotin $source.units.unit_id) { throw 'unknown_extension' }
+        }
         Assert-Arrays $source 'files units proofs bindings'
         if ($source.format -isnot [uint64] -or $source.format -ne 1) { throw 'bad_source_format' }
         $proofs = New-Index
@@ -598,6 +697,7 @@ function Read-Sources([string]$Directory) {
         foreach ($file in $source.files) {
             Assert-Id $file.file_id
             $node = Read-SourceFile $file $proofs[$file.file_id] $places $pins
+            $node.provider = $name
             $catalogue.files.Add($file.file_id,$node)
             [void]$proofs.Remove($file.file_id)
         }
@@ -614,9 +714,11 @@ function Read-Sources([string]$Directory) {
             $aliases[$binding.alias] = $rowKey
             $catalogue.bindings.Add("$rowKey/$($binding.dest_rel)",@{ data=$binding; provider=$name })
         }
-        foreach ($unit in $source.units) { $pendingUnits.Add($unit) }
+        foreach ($unit in $source.units) {
+            $pendingUnits.Add(@{unit=$unit; provider=$name; extension=($unit.unit_id -cin $extensions)})
+        }
     }
-    foreach ($unit in $pendingUnits) { Read-Unit $unit $catalogue }
+    foreach ($item in $pendingUnits) { Read-Unit $item.unit $catalogue $item.provider $item.extension }
     return $catalogue
 }
 
@@ -626,7 +728,8 @@ function Connect-Bindings($Catalogue) {
         $release = $Catalogue.releases["$($binding.unit_id):$($binding.release_id)"]
         $file = $Catalogue.files[$binding.file_id]
         if (!$release -or !$file) { throw 'unknown_consumer' }
-        if ("$($file.data.root)/$($file.data.path)" -cne $binding.dest_rel) { throw 'binding_path_mismatch' }
+        if ($release.extension -or $file.extension -or $file.data.root -ceq 'voice') { throw 'extension_binding' }
+        if ($file.path -cne $binding.dest_rel) { throw 'binding_path_mismatch' }
         $os = if ($binding.platform -ceq 'all') { 'any' } else { $binding.platform }
         foreach ($target in $release.builds.Keys) {
             $build = $release.builds[$target]
@@ -648,6 +751,7 @@ function Connect-Bindings($Catalogue) {
         if (!$file.used) { [void]$file.errors.Add('missing_consumer') }
     }
     foreach ($release in $Catalogue.releases.Values) {
+        if ($release.extension) { continue }
         foreach ($target in $release.builds.Keys) {
             foreach ($role in $release.builds[$target].roles) {
                 if (!$release.consumers.ContainsKey("$target/$($role.file_id)")) {
@@ -686,7 +790,7 @@ function Test-DependencyGraph($Catalogue) {
                     if ($dependency.data.withdrawn) { [void]$root.errors.Add('dependency_withdrawn'); continue }
                     $matchesHost = @(
                         foreach ($candidate in $dependency.data.builds) {
-                            if ($candidate.os -ceq 'any' -or $build.os -ceq 'any' -or
+                            if ($candidate.os -ceq 'any' -or ($build.os -ceq 'any' -and !$root.extension) -or
                                 ($candidate.os -ceq $build.os -and $candidate.arch -ceq $build.arch -and
                                  $candidate.backend -ceq $build.backend)) { $candidate }
                         }
@@ -694,6 +798,8 @@ function Test-DependencyGraph($Catalogue) {
                     if (!$matchesHost.Count) { [void]$root.errors.Add('dependency_platform'); continue }
                     if ($matchesHost.Count -eq 1) {
                         $stack.Push(@{release=$dependency; build=$matchesHost[0]})
+                    } elseif ($root.extension) {
+                        [void]$root.errors.Add('ambiguous_dependency')
                     }
                 }
             }
@@ -710,6 +816,24 @@ function Get-SourceFindings($File) {
 }
 
 function Compare-Inventory($Audit, $Catalogue, $Digest) {
+    foreach ($release in $Catalogue.releases.Values) {
+        if ($release.unit.unit_id -cin $Audit.adjacent.Values.id) { throw 'non_filespec_unit' }
+        if (!$release.extension) { continue }
+        foreach ($row in $Audit.rows.Values) {
+            if ($row.data.id -ceq $release.unit.unit_id) { throw 'extension_overlaps_inventory' }
+            foreach ($role in $release.data.builds.roles) {
+                $file = $Catalogue.files[$role.file_id]
+                if ($file.path -in $row.data.files.dest_rel -or $file.path -in $row.data.markers.rel) {
+                    throw 'extension_overlaps_inventory'
+                }
+                foreach ($target in $file.targets.Keys) {
+                    if ($target -in $row.data.files.dest_rel -or $target -in $row.data.markers.rel) {
+                        throw 'extension_overlaps_inventory'
+                    }
+                }
+            }
+        }
+    }
     foreach ($key in $Catalogue.bindings.Keys) {
         $binding = $Catalogue.bindings[$key].data
         $row = $Audit.rows["$($binding.platform):$($binding.id)"]
@@ -732,10 +856,9 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             $errors = New-ReasonSet
             $row.links.Add($path,@{ source=$link; findings=$findings; errors=$errors })
             if ($path.Split('/')[-1].Equals('.gitattributes')) { [void]$errors.Add('unsupported_path') }
-            if ($original.extract -cin 'Tree','Pick') { [void]$errors.Add('unsupported_extract') }
             if (!$link) {
                 [void]$errors.Add('missing_source')
-                if ($original.extract -cin 'Flat','Libs') { [void]$errors.Add('missing_contents') }
+                if ($original.extract -cne 'None') { [void]$errors.Add('missing_contents') }
                 foreach ($reason in $findings) { [void]$errors.Add($reason) }
                 continue
             }
@@ -776,7 +899,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
                 if ($row.markers.ContainsKey($target)) { $hasMarker = $true }
             }
             if ($hasMarker -and $null -eq $file.marker) { [void]$errors.Add('missing_marker') }
-            if ($null -ne $file.marker -and !$row.markers.ContainsKey("$($file.root)/$($file.marker)")) {
+            if ($null -ne $file.marker -and !$row.markers.ContainsKey("$($roots[$file.root])/$($file.marker)")) {
                 [void]$errors.Add('undeclared_marker')
             }
         }
@@ -850,7 +973,15 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
     }
     $coverage = [ordered]@{
         provenance=$provenance; counts=$Audit.counts; confirmed=0; blocked=0
-        accounted=0; artifacts=$approved.Count; bindings=@(); non_filespec=@(); issues=$issues
+        accounted=0; artifacts=$approved.Count; bindings=@(); non_filespec=@(); extensions=@(); issues=$issues
+    }
+    foreach ($release in $Catalogue.releases.Values) {
+        if (!$release.extension) { continue }
+        $coverage.extensions += [ordered]@{
+            key=$release.key; source=$release.provider; source_sha256=$Catalogue.providers[$release.provider]
+            status=$(if ($release.errors.Count) { 'blocked' } else { 'confirmed' })
+            reasons=@($release.errors); builds=$release.data.builds
+        }
     }
     foreach ($key in $Audit.rows.Keys) {
         $row = $Audit.rows[$key]
@@ -905,7 +1036,7 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
         $status = 'accounted'
         if ($entry.reasons.Count) { $status = 'blocked'; $coverage.blocked++ }
         else { $coverage.accounted++ }
-        $coverage.non_filespec += [ordered]@{key=$entry.key; status=$status; reasons=$entry.reasons}
+        $coverage.non_filespec += [ordered]@{key=$entry.key; status=$status; standalone=$false; reasons=$entry.reasons}
     }
     $coverage.counts.non_filespec = $Audit.adjacent.Count
     if ($coverage.bindings.Count -ne $Audit.counts.bindings -or
