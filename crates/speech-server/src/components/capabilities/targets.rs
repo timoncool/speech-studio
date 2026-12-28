@@ -25,7 +25,9 @@ fn target_id(kind: &str, key: impl Hash) -> String {
     let mut digest = Identity(Sha256::new_with_prefix(b"speech-local-device-v1"));
     kind.hash(&mut digest);
     key.hash(&mut digest);
-    format!("t1-{:x}", digest.0.finalize())
+    let sum = digest.0.finalize();
+    let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    format!("t1-{hex}")
 }
 
 struct Card {
@@ -185,7 +187,8 @@ impl Devices {
         row["targets"] = targets.into();
         row["requestedTargetId"] = json!(requested);
         row["plannedTargetId"] = json!(planned);
-        row["revision"] = format!("{revision:x}").into();
+        let revision_hex: String = revision.iter().map(|b| format!("{b:02x}")).collect();
+        row["revision"] = revision_hex.into();
     }
 }
 
