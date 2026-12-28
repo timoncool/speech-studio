@@ -149,6 +149,7 @@ export type BookPreview = {
   /** The names the text shows, the most frequent first. */
   names: { name: string; count: number }[];
 };
+export type BookRemoval = { id: string; kind: "note" | "link"; offset: number; order: number; text: string; before: string; after: string };
 export const newBookRequest = () => ({ id: crypto.randomUUID(), controller: new AbortController() });
 export type BookRequest = ReturnType<typeof newBookRequest>;
 export type HistoryTake = {
@@ -305,7 +306,7 @@ export const speechApi = {
     }).finally(() => signal.removeEventListener("abort", abort)).then(coded<BookPreview>);
   },
   bookChapter: (id: string, index: number, signal?: AbortSignal) =>
-    apiFetch(`${BASE}/books/${id}/chapters/${index}`, { signal }).then(coded<{ title: string; text: string }>),
+    apiFetch(`${BASE}/books/${id}/chapters/${index}`, { signal }).then(coded<{ title: string; text: string; removals?: BookRemoval[] }>),
   fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean; block_chars?: number }, request = newBookRequest()) =>
     apiFetch(`${BASE}/projects/from-book`, {
       method: "POST", signal: request.controller.signal,

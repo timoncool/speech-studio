@@ -1,13 +1,15 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { BookOpen, ChevronDown, Loader2, X } from "lucide-react";
-import { speechApi, type BookPreview, type RebuildStats } from "../../lib/speech";
+import { speechApi, type BookPreview, type BookRemoval, type RebuildStats } from "../../lib/speech";
 import { ApiError } from "../../lib/api";
 import { useBookOperation } from "../../lib/bookOperation";
 import { blockOptions, readBlockLimit, saveBlockLimit, type FileBlockLimit } from "../../lib/fileBlockLimit";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import VoicePicker from "./VoicePicker";
+import BookRemovals from "./BookRemovals";
+import { renderRemovals } from "../../lib/bookRemovals";
 import { Tip } from "../Hint";
 
 
@@ -70,6 +72,7 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
     picked: Object.fromEntries(preview.chapters.map((c) => [c.index, !c.skip])),
     titles: Object.fromEntries(preview.chapters.map((c) => [c.index, c.title])),
     texts: {} as Record<number, string>,
+    removals: {} as Record<number, { clean: string; items: BookRemoval[]; selected: string[] }>,
     name: preview.title,
     voice: null as string | null,
     names: new Set(preview.names.map((n) => n.name)),
@@ -78,9 +81,10 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
     limit: readBlockLimit("book"),
   }));
   const options = blockOptions(draft.limit);
-  const { picked, titles, texts, name, voice, names, namesToDict, dialogue } = draft;
+  const { picked, titles, texts, removals, name, voice, names, namesToDict, dialogue } = draft;
   const change = (patch: Partial<typeof draft>) => setDraft((previous) => ({ ...previous, ...patch }));
   const [open, setOpen] = useState<number | null>(null);
+  const [details, setDetails] = useState<number | null>(null);
   const [count, setCount] = useState<{ draft: typeof draft; stats: RebuildStats } | null>(null);
   const counted = count?.draft === draft ? count.stats : null;
   const [created, setCreated] = useState(false);
@@ -90,16 +94,26 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
   const expanded = open !== null && (reading || texts[open] !== undefined) ? open : null;
   const chosen = preview.chapters.filter((c) => picked[c.index]);
   const total = chosen.reduce((s, c) => s + c.est_secs, 0);
+  const restored = chosen.flatMap((c) => removals[c.index]?.items.filter((item) => removals[c.index].selected.includes(item.id)) || []);
+  const load = async (index: number) => {
+    if (texts[index] !== undefined) return;
+    const chapter = await run("chapter", async ({ controller }) => {
+      const answer = await speechApi.bookChapter(preview.id, index, controller.signal);
+      if (typeof answer.text !== "string" || (answer.removals !== undefined && !Array.isArray(answer.removals))) throw new ApiError("invalid_response", "removals");
+      const items = answer.removals === undefined ? [] : answer.removals;
+      renderRemovals(answer.text, items, []);
+      return { clean: answer.text, items, selected: [] as string[] };
+    });
+    if (chapter) setDraft((previous) => previous.texts[index] !== undefined ? previous : {
+      ...previous, texts: { ...previous.texts, [index]: chapter.clean },
+      removals: { ...previous.removals, [index]: chapter },
+    });
+  };
   const edit = async (index: number) => {
     if (reading) void cancel();
     if (expanded === index) { setOpen(null); return; }
     setOpen(index);
-    if (texts[index] === undefined) {
-      const chapter = await run("chapter", ({ controller }) => speechApi.bookChapter(preview.id, index, controller.signal));
-      if (chapter) setDraft((previous) => previous.texts[index] !== undefined ? previous : {
-        ...previous, texts: { ...previous.texts, [index]: chapter.text },
-      });
-    }
+    await load(index);
   };
   const create = async (apply: boolean) => {
     if (!options || busy || created || !chosen.length || (into && apply && !counted)) return;
@@ -131,7 +145,7 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
           <BookOpen size={16} className="text-[var(--color-accent)]" />
           <h2 id="book-title" className="font-semibold">{t("book.title")}</h2>
           <span className="text-[12px] text-[var(--color-muted)] truncate">{[preview.author, preview.lang.toUpperCase()].filter(Boolean).join(" · ")}</span>
-          {(preview.removed.notes > 0 || preview.removed.links > 0) && <span className="text-[11px] text-[var(--color-muted)]">{t("book.removed", { notes: preview.removed.notes, links: preview.removed.links })}</span>}
+          {(preview.removed.notes > 0 || preview.removed.links > 0) && <span className="text-[11px] text-[var(--color-muted)]">{t("book.removed", { notes: preview.removed.notes - restored.filter((item) => item.kind === "note").length, links: preview.removed.links - restored.filter((item) => item.kind === "link").length })}</span>}
           <button onClick={close} disabled={busy && !reading} {...named(t("a11y.close"))} className="ml-auto text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
         <fieldset disabled={locked} className="contents">
@@ -151,6 +165,17 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
                 <span className="w-24 text-right text-[11px] tabnum text-[var(--color-muted)]">{duration(c.est_secs)}</span>
                 <button disabled={busy && !reading} onClick={() => void edit(c.index)} aria-expanded={expanded === c.index} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("book.editText"))}><ChevronDown size={13} className={expanded === c.index ? "rotate-180" : ""} /></button>
               </div>
+              {(preview.removed.notes > 0 || preview.removed.links > 0) && <button type="button" disabled={busy} aria-expanded={details === c.index} className="mx-2 mb-1 text-[12px] underline disabled:opacity-50" onClick={() => {
+                if (details === c.index) { setDetails(null); return; }
+                setDetails(c.index);
+                void load(c.index);
+              }}>{t("idea04.details")}</button>}
+              {details === c.index && removals[c.index] && <BookRemovals removals={removals[c.index].items} selected={removals[c.index].selected}
+                blocked={texts[c.index] !== renderRemovals(removals[c.index].clean, removals[c.index].items, removals[c.index].selected)}
+                onChange={(selected) => {
+                  const chapter = removals[c.index];
+                  change({ removals: { ...removals, [c.index]: { ...chapter, selected } }, texts: { ...texts, [c.index]: renderRemovals(chapter.clean, chapter.items, selected) } });
+                }} />}
               {expanded === c.index ? (
                 texts[c.index] === undefined ? <Loader2 size={13} className="m-2 animate-spin text-[var(--color-muted)]" /> : (
                   <textarea value={texts[c.index]} onChange={(e) => change({ texts: { ...texts, [c.index]: e.target.value } })} rows={10} aria-label={t("book.chapterText")}
