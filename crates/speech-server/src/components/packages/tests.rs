@@ -101,6 +101,43 @@ fn transfer_owns_the_original_pin_and_the_production_marker() {
 }
 
 #[test]
+fn projection_respects_foreign_files_directories_and_external_components() {
+    let snap = snapshot(&document());
+    let base = langid();
+    let plan = choose(&snap, "langid").unwrap();
+    let root = tempfile::tempdir().unwrap();
+    use speech_setup::Marker;
+    const CONFLICTS: &[[Marker; 1]] = &[
+        [Marker { rel: "models/LANGID-voxlingua107", expect: 0 }],
+        [Marker {
+            rel: "models/langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf/child",
+            expect: 0,
+        }],
+    ];
+    for markers in CONFLICTS {
+        let mut foreign = base.clone();
+        foreign.id = "foreign";
+        foreign.files = &[];
+        foreign.markers = markers;
+        let manifest = vec![base.clone(), foreign];
+        let projected = apply_to_manifest(&snap.loaded, BUILDS, manifest.clone());
+        assert_eq!(projected.len(), 1);
+        assert_eq!(projected[0].id, "foreign");
+        let error = plan.transfer(root.path(), root.path(), manifest).err().unwrap();
+        assert_eq!(error.to_string(), "destination_conflict");
+    }
+    let mut external = base;
+    external.delivery = Delivery::External;
+    external.external_url = Some("https://example.org/external");
+    external.files = &[];
+    let projected = apply_to_manifest(&snap.loaded, BUILDS, vec![external]);
+    assert_eq!(projected[0].external_url, Some("https://example.org/external"));
+    assert!(projected[0].files.is_empty());
+    let error = plan.transfer(root.path(), root.path(), projected).err().unwrap();
+    assert_eq!(error.to_string(), "external_component");
+}
+
+#[test]
 fn incompatible_package_is_not_a_v1_override() {
     for value in ["other", "voices"] {
         let mut doc = document();

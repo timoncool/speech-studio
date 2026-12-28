@@ -512,9 +512,10 @@ fn transform(loaded: &Loaded, digest: [u8; 32], builds: Builds, mut manifest: Ve
         .map(|doc| (doc, packages::destinations(&manifest)));
     manifest.retain_mut(|component| {
         if let Some((doc, owners)) = &packages {
-            if component.delivery == speech_setup::Delivery::Download
-                && doc.units().iter().any(|unit| unit.unit_id == component.id)
-            {
+            if component.delivery != speech_setup::Delivery::Download || component.external_url.is_some() {
+                return true;
+            }
+            if doc.units().iter().any(|unit| unit.unit_id == component.id) {
                 let backend = match component.id {
                     "qwen3-tts-cuda" => builds.qwen,
                     "llama" => Some(builds.llama),

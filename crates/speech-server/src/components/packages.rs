@@ -137,9 +137,16 @@ impl Selection {
         let file = self.files.iter().find(|f| f.file_id == role.file_id)
             .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
         ensure!(file.root.destination(&file.path) == dest_rel, "layout_denied");
-        if let Some(owner) = owners.get(&dest_rel.to_ascii_lowercase()) {
+        let destination = dest_rel.to_ascii_lowercase();
+        if let Some(owner) = owners.get(&destination) {
             ensure!(*owner == id, "destination_conflict");
         }
+        for (end, _) in destination.match_indices('/') {
+            ensure!(!owners.contains_key(&destination[..end]), "destination_conflict");
+        }
+        let prefix = format!("{destination}/");
+        ensure!(!owners.range(prefix.clone()..).next().is_some_and(|(path, _)| path.starts_with(&prefix)),
+            "destination_conflict");
         // TransferPlan currently checks the archive pin, not the complete signed member list.
         ensure!(file.extract == pkg::Extract::None, "member_consumer_required");
 
@@ -177,7 +184,13 @@ impl Selection {
         }
         let transfer = TransferPlan::full(data, models, manifest, &ids)
             .map_err(|error| anyhow::anyhow!("{}", error.code))?;
-        ensure!(transfer.pins().len() == self.files.len() && transfer.bytes() == self.bytes, "incomplete_transfer");
+        ensure!(transfer.pins().len() == self.files.len() && self.files.iter().all(|file| {
+            let destination = file.root.destination(&file.path);
+            transfer.pins().iter().any(|pin| {
+                pin.dest_rel == destination && pin.url == file.url && pin.size == file.bytes
+                    && pin.sha256 == file.sha256 && pin.extract == Extract::None
+            })
+        }), "incomplete_transfer");
         Ok(transfer)
     }
 }

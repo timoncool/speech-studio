@@ -280,7 +280,8 @@ fn strict_schema_ids_pins_roles_and_checked_totals() {
 #[test]
 fn windows_aliases_traversal_and_untrusted_destinations() {
     for path in ["/m/a", "m/../a", "m/./a", "m//a", "C:/a", "m/a:stream", r"\\server\a",
-        r"m\a", "m/CON.txt", "aux/a", "COM1.bin", "m/a.", "m/a ", "m/NUL .txt", "m/A~1"] {
+        r"m\a", "m/CON.txt", "aux/a", "COM1.bin", "m/a.", "m/a ", "m/NUL .txt", "m/A~1",
+        "active.json", "ACTIVE.JSON/child", "active.json.tmp/child"] {
         let mut doc = document();
         doc["files"][0]["path"] = json!(path);
         invalid(&doc, "bad_path");

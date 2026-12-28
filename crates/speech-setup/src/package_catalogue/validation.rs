@@ -51,7 +51,7 @@ impl Destinations {
     fn install(&mut self, root: Root, path: &str) -> Result<(), Error> {
         let destination = root.destination(path);
         let lower = destination.to_ascii_lowercase();
-        if matches!(lower.as_str(), "models/active.json" | "models/active.json.tmp")
+        if lower == "models/active.json" || lower.starts_with("models/active.json/")
             || lower.split('/').any(|s| s.ends_with(".part") || s.ends_with(".part.done") || s.ends_with(".json.tmp"))
         {
             return Err(Error::new("bad_path"));
