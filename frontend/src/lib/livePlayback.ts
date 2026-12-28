@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo } from "react";
 import { onTalkPrefs, talkPrefs, type TalkPrefs } from "./talkPrefs";
 import { BASE } from "./api";
+import { acquireArchive } from "./talk";
 
 const KEY = "speech-live-playback";
 
@@ -79,6 +80,7 @@ export function raise(samples: Float32Array, db: number): void {
 }
 
 type Take = {
+  lease?: ReturnType<typeof acquireArchive>;
   project: string;
   block: string;
   attempt?: number;
@@ -109,6 +111,26 @@ export class LivePlayer {
   private sink = "";
   private playing: Piece[] = [];
   private takes = new Map<string, Take>();
+  private active = new Set<Take>();
+
+  private playbackError(error: unknown): void {
+    console.error("[ERROR] live playback:", error);
+    if (this.pid === null) window.dispatchEvent(new CustomEvent("speech:aloud-error", { detail: error }));
+  }
+
+  private finish(take: Take): void {
+    if (!take.ended || this.playing.some((piece) => piece.take === take) || !this.active.delete(take)) return;
+    void take.lease?.then((release) => release?.()).catch((error: unknown) => this.playbackError(error));
+  }
+
+  private cancel(matches: (take: Take) => boolean): void {
+    this.drop((piece) => matches(piece.take));
+    for (const take of this.active) {
+      if (!matches(take)) continue;
+      take.ended = true;
+      this.finish(take);
+    }
+  }
   private readonly pid: string | null;
   private readonly makeContext: () => AudioContext;
 
@@ -202,7 +224,7 @@ export class LivePlayer {
       for (const take of this.takes.values()) {
         if (take.project === ev.project) take.ended = true;
       }
-      this.drop((piece) => piece.take.project === ev.project);
+      this.cancel((take) => take.project === ev.project);
       return;
     }
     const key = JSON.stringify([ev.project, ev.block]);
@@ -224,24 +246,50 @@ export class LivePlayer {
     }
 
     if (ev.kind === "rewind" && take && !take.ended) {
-      this.rewind(take, ev.from);
-      take.attempt = ev.attempt;
+      try {
+        this.rewind(take, ev.from);
+        take.attempt = ev.attempt;
+      } catch (error) {
+        take.ended = true;
+        this.cancel((other) => other === take);
+        this.playbackError(error);
+      }
       return;
     }
     if (!take || ev.attempt !== take.attempt || ev.kind === "restart" || (take.ended && ev.kind === "start")) {
-      if (take && !take.ended) this.drop((piece) => piece.take === take);
+      if (take && (!take.ended || ev.kind === "restart")) this.cancel((other) => other === take);
       take = {
         project: ev.project, block: ev.block, attempt: ev.attempt, ended: false,
         next: ev.kind === "rewind" ? ev.from : 0, heard: 0,
       };
       this.takes.set(key, take);
+      // A mid-stream join identifies its generation by attempt; a bare chunk has no session boundary.
+      if (ev.aloud && ev.kind !== "end" && (ev.kind === "start" || ev.kind === "restart" || ev.attempt !== undefined)) {
+        this.active.add(take);
+        take.lease = acquireArchive(ev.project, "player", true, (error) => this.playbackError(error))
+          .catch((error: unknown) => {
+            this.playbackError(error);
+            return null;
+          });
+      }
     }
     if (take.ended) return;
     if (ev.kind === "end") {
       take.ended = true;
+      this.finish(take);
       return;
     }
     if (ev.kind !== "chunk") return;
+    try {
+      this.enqueue(take, ev);
+    } catch (error) {
+      take.ended = true;
+      this.cancel((other) => other === take);
+      this.playbackError(error);
+    }
+  }
+
+  private enqueue(take: Take, ev: Extract<LiveEvent, { kind: "chunk" }>): void {
     const from = ev.from ?? take.next;
     const samples = samplesOf(ev.data);
     const skip = Math.max(0, take.next - from);
@@ -256,7 +304,11 @@ export class LivePlayer {
       this.out.connect(this.gain).connect(this.ctx.destination);
       if (this.sink) void this.applyOutput().catch((e: unknown) => console.error("[ERROR] aloud speaker:", e));
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume();
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch((error: unknown) => {
+      take.ended = true;
+      this.cancel((other) => other === take);
+      this.playbackError(error);
+    });
     const at = Math.max(this.ctx.currentTime + 0.05, this.playing.at(-1)?.until ?? 0);
     this.playing.push(this.schedule(take, from + skip, samples.subarray(skip), ev.sr, at));
     take.next = from + samples.length;
@@ -274,6 +326,7 @@ export class LivePlayer {
       if (!this.playing.includes(piece)) return;
       take.heard = Math.max(take.heard, from + samples.length);
       this.playing = this.playing.filter((other) => other !== piece);
+      this.finish(take);
     };
     node.start(at);
     return piece;
@@ -309,11 +362,11 @@ export class LivePlayer {
       take.ended = true;
       take.interrupted = true;
     }
-    this.drop(() => true);
+    this.cancel(() => true);
   }
 
   stop(): void {
-    this.drop(() => true);
+    this.cancel(() => true);
     this.takes.clear();
   }
 

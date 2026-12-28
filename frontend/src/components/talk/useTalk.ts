@@ -43,6 +43,8 @@ export function useTalk({ fed }: { fed: boolean }) {
     // Reserve an agent's place at start, even if the person speaks again before its text arrives.
     const timeline: (Turn | null)[] = [];
     const publish = () => setTurns(timeline.filter((turn) => turn !== null));
+    const playbackError = (event: Event) => setError(errorText((event as CustomEvent<unknown>).detail));
+    window.addEventListener("speech:aloud-error", playbackError);
 
     const id = window.setInterval(() => {
       talkApi.heard().then((h) => {
@@ -110,6 +112,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
     return () => {
       disposed = true;
+      window.removeEventListener("speech:aloud-error", playbackError);
       unsubscribe();
       window.clearInterval(id);
     };

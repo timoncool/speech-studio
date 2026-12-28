@@ -1,6 +1,8 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { AppWindow, Copy, History } from "lucide-react";
+import { AppWindow, Archive, Copy, History, X } from "lucide-react";
+import { useEscapeLayer } from "../../lib/escape";
+import TalkArchive from "./TalkArchive";
 import { named } from "../../lib/a11y";
 import { setTalkPrefs, useTalkPrefs } from "../../lib/talkPrefs";
 import Hint, { Tip } from "../Hint";
@@ -21,7 +23,13 @@ function openTalkWidget() {
  * as it writes it, the state of both, and the conversation as text. */
 export default function TalkPage() {
   const { t } = useTranslation();
-  const [history, setHistory] = useState(true);
+  const [panel, setPanel] = useState<"current" | "archive" | null>(null);
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const close = () => {
+    setPanel(null);
+    opener.current?.focus();
+  };
+  useEscapeLayer(close, panel !== null, false);
   const prefs = useTalkPrefs();
   const look: TalkStyle = TALK_STYLES.includes(prefs.style as TalkStyle) ? (prefs.style as TalkStyle) : "aura";
   const talk = useTalk({ fed: false });
@@ -84,15 +92,26 @@ export default function TalkPage() {
           <Tip text={t("talk.widgetHint")}>
             <button onClick={openTalkWidget} className={side} {...named(t("talk.widget"))}><AppWindow size={16} /></button>
           </Tip>
-          <Tip text={t("talk.historyHint")}>
-            <button onClick={() => setHistory((v) => !v)} aria-pressed={history} className={side} {...named(t("talk.history"))}><History size={16} /></button>
-          </Tip>
+          {(["current", "archive"] as const).map((tab) => (
+            <Tip key={tab} text={t(`talkArchive.${tab}`)}>
+              <button onClick={(event) => {
+                opener.current = event.currentTarget;
+                setPanel(panel === tab ? null : tab);
+              }} aria-pressed={panel === tab} className={side} {...named(t(`talkArchive.${tab}`))}>
+                {tab === "current" ? <History size={16} /> : <Archive size={16} />}
+              </button>
+            </Tip>
+          ))}
         </TalkControls>
       </section>
 
-      {history && (
-        <aside aria-label={t("talk.history")} className="hidden lg:flex w-80 shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)]/60">
-          <h2 className="px-4 py-3 text-[12px] font-semibold text-[var(--color-muted)] border-b border-[var(--color-border)]">{t("talk.history")}</h2>
+      {panel && (
+        <aside key={panel} aria-label={t(`talkArchive.${panel}`)} className="fixed inset-0 z-40 lg:static lg:w-96 flex min-h-0 shrink-0 flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] wrap-anywhere">
+          <div className="flex items-center justify-between px-4 border-b border-[var(--color-border)]">
+            <h2 className="font-semibold">{t(`talkArchive.${panel}`)}</h2>
+            <button autoFocus onClick={close} className="p-3" {...named(t("a11y.close"))}><X size={18} /></button>
+          </div>
+          {panel === "archive" ? <TalkArchive /> : <>
           <ol className="flex-1 overflow-y-auto p-3 space-y-2 text-[13px]">
             {turns.length === 0 && <li className="text-[var(--color-muted)]">{t("talk.empty")}</li>}
             {turns.map((x, i) => (
@@ -103,6 +122,7 @@ export default function TalkPage() {
             ))}
           </ol>
           <p className="px-4 py-2 text-[11px] text-[var(--color-muted)] border-t border-[var(--color-border)]">{t("talk.heardCount", { n: heard.length })}</p>
+          </>}
         </aside>
       )}
     </main>
