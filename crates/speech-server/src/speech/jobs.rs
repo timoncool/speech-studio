@@ -65,6 +65,7 @@ pub(super) mod preparation {
 }
 
 mod take_origin;
+mod export_sources;
 mod reference_bleed;
 mod pace_forecast;
 

@@ -114,13 +114,15 @@ fn gain_envelope(before: &[f32], after: &[f32]) -> Vec<f32> {
         .collect()
 }
 
+const INTERRUPTION_FADE: usize = SR as usize * 30 / 1000;
+
 /// Перебивание обрывает предыдущую реплику: её звук после `cut` уходит из склейки за 30 мс; перебивание, что начато
 /// раньше самой реплики, её не трогает.
 pub(super) fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize) {
     if cut <= prev_at {
         return;
     }
-    let fade = (SR as usize * 30 / 1000).max(1);
+    let fade = INTERRUPTION_FADE;
     for (k, s) in prev.iter().enumerate().skip(cut.saturating_sub(prev_at)) {
         let into = prev_at + k - cut;
         let keep = if into < fade { 1.0 - into as f32 / fade as f32 } else { 0.0 };
@@ -377,6 +379,7 @@ impl ExportSelectionError {
 #[derive(Debug)]
 struct SelectedExport<'a> {
     blocks: Vec<&'a Block>,
+    kept: std::collections::HashSet<&'a str>,
     problems: Vec<Value>,
     whole: bool,
 }
@@ -390,12 +393,21 @@ pub(super) fn export_check_problems(
 pub(super) fn export_check_problems_scoped(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, chapter: Option<&str>, scope: Option<&ExportScope>,
 ) -> Result<Vec<Value>, String> {
+    export_check_sources(p, pid, project, chapter, scope).map(|(problems, _)| problems)
+}
+
+pub(super) fn export_check_sources(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, chapter: Option<&str>, scope: Option<&ExportScope>,
+) -> Result<(Vec<Value>, Vec<Value>), String> {
     // Only the whole-book check accepts a problem without a block identity.
     let whole = chapter.is_none() && scope.is_none_or(|scope| scope.is_whole());
     match select_export(p, pid, project, chapter, scope, None) {
-        Ok(selected) => Ok(selected.problems),
+        Ok(selected) => {
+            let sources = export_sources::preview(&selected)?;
+            Ok((selected.problems, sources))
+        }
         Err(ExportSelectionError::Dictionary(detail)) if whole => {
-            Ok(vec![json!({ "state": "dictionary_error", "detail": detail })])
+            Ok((vec![json!({ "state": "dictionary_error", "detail": detail })], Vec::new()))
         }
         Err(error) => Err(error.detail()),
     }
@@ -484,12 +496,16 @@ fn select_export<'a>(
     }
     let selected: std::collections::HashSet<&str> = blocks.iter().map(|b| b.id.as_str()).collect();
     let keys = selected_keys(p, project, &selected).map_err(ExportSelectionError::Dictionary)?;
+    let mut kept = std::collections::HashSet::new();
     let mut problems = Vec::new();
     for b in &blocks {
         let state = match sp::status_for(project, b, &keys[&b.id]) {
             "skipped" => continue,
             "ready" => {
                 let take = selected_take(b)?;
+                if sp::active_approved(b) && take.key != keys[&b.id] {
+                    kept.insert(b.id.as_str());
+                }
                 let src = takes_dir(p, pid).join(&take.file);
                 if snapshot.is_some() {
                     crate::jobs::check_cancelled()?;
@@ -529,7 +545,7 @@ fn select_export<'a>(
         };
         problems.push(json!({ "block": b.id, "state": state }));
     }
-    Ok(SelectedExport { blocks, problems, whole })
+    Ok(SelectedExport { blocks, problems, whole, kept })
 }
 
 /// Share of checked takes that passed for each colour of the project's light: green from the first, amber from the second.

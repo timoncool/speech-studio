@@ -171,11 +171,11 @@ pub async fn export_check(
         let project = crate::speech::load(&p.workspace, &pid).map_err(|e| (StatusCode::NOT_FOUND, "no_project", e))?;
         speech_jobs::validate_export_request(&project, &opts, &request)
             .map_err(|e| (StatusCode::BAD_REQUEST, "bad_request", e))?;
-        speech_jobs::export_check_problems_scoped(&p, &pid, &project, opts.chapter.as_deref(), request.scope.as_ref())
+        speech_jobs::export_check_sources(&p, &pid, &project, opts.chapter.as_deref(), request.scope.as_ref())
             .map_err(|e| (StatusCode::BAD_REQUEST, "bad_request", e))
     }).await);
     match res {
-        Ok(Ok(problems)) => Json(json!({ "problems": problems })).into_response(),
+        Ok(Ok((problems, sources))) => Json(json!({ "problems": problems, "sources": sources })).into_response(),
         Ok(Err((code, kind, e))) => refuse(code, kind, e),
         Err(r) => r,
     }
@@ -247,7 +247,8 @@ mod tests {
             let response = check(&uri).await;
             assert_eq!(response.status(), StatusCode::OK);
             let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"problems":expected}));
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"problems":expected,
+                "sources":[{"state":"unknown","kept":false,"count":1}]}));
         }
         for uri in ["/export-check?chapter=", "/export-check?chapter=unknown"] {
             assert_eq!(check(uri).await.status(), StatusCode::BAD_REQUEST);
@@ -281,6 +282,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sources_follow_the_approved_take_not_the_new_cast_or_imported_claim() {
+        let root = tempfile::tempdir().unwrap();
+        let p = test_paths(root.path());
+        let pid = sp::new_id();
+        let mut project = sp::from_marked_text("Book", "# Same\nOutside.\n# Same\nPrivateText.\n\nLegacy.", "N");
+        let chapter = &mut project.chapters[1];
+        let id = chapter.id.clone();
+        let dir = speech_jobs::takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        for (i, block) in chapter.blocks.iter_mut().enumerate() {
+            let file = format!("PrivatePath{i}.wav");
+            std::fs::write(dir.join(&file), b"audio").unwrap();
+            block.speaker = "NewRole".into();
+            block.active = Some(1);
+            block.approved_take = Some(1);
+            block.review = "approved".into();
+            block.takes.push(sp::Take {
+                n: 1, key: "old".into(), file, duration: 1.0, voice: "PrivateName".into(),
+                engine: "PrivateEngine".into(), source: "synth".into(),
+                origin: (i == 0).then(|| sp::TakeOrigin::Rendered {
+                    engine: "drama3".into(), model: "drama3".into(), app_version: "1.0.0".into(),
+                    weights: sp::WeightOrigin::Unknown, manifest_revisions: vec![],
+                    voice: sp::VoiceOrigin::OwnRef { audio_revision: "e".repeat(64) },
+                    language: None, direction_digest: None, engine_speed: None,
+                    rates: vec![1.0], rate_chars: vec![], fit_stretch: 1.0,
+                }),
+                ..Default::default()
+            });
+            block.takes.push(sp::Take {
+                n: 2, file: format!("unused{i}.wav"), origin: Some(sp::TakeOrigin::Partial), ..Default::default()
+            });
+        }
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let query = Query(ExportQuery { chapter: Some(id), ..Default::default() });
+        let response = export_check(State(p), AxPath(pid), query).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({
+            "problems": [], "sources": [
+                {"state":"partial","kept":true,"count":1,"engine":"drama3","model":"drama3",
+                    "app_version":"1.0.0","voice_kind":"own_ref","reference_id":"ref-1"},
+                {"state":"unknown","kept":true,"count":1}
+            ]
+        }));
+    }
+
+    #[tokio::test]
     async fn scope_query_selects_blocks_and_ranges_with_book_order_qc() {
         let root = tempfile::tempdir().unwrap();
         let p = test_paths(root.path());
@@ -311,7 +359,7 @@ mod tests {
             let response = check(&format!("/export-check?scope={}", encoded(&scope))).await;
             assert_eq!(response.status(), StatusCode::OK, "{scope}");
             let body = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
-            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"problems": expected}), "{scope}");
+            assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"problems": expected, "sources":[]}), "{scope}");
         }
         let project_scope = encoded(&json!({"kind": "project"}));
         let response = check(&format!("/export-check?scope={project_scope}")).await;
