@@ -15,17 +15,39 @@ pub static PHONEMES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[\[([^\[\]
 pub static ANGLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<[^<>\n]{1,48}>").expect("angle"));
 pub static STRESS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+([АаЕеЁёИиОоУуЫыЭэЮюЯяAaEeIiOoUuYy])").expect("stress"));
 
-fn visible_projection<'a>(text: &'a str, mut offsets: Option<&mut Vec<usize>>) -> Cow<'a, str> {
+pub(crate) fn adapter_input<'a>(
+    text: &'a str,
+    offsets: Option<&mut Vec<usize>>,
+    ignored: &mut crate::adapter::Ignored,
+    acute: bool,
+) -> Cow<'a, str> {
+    visible_projection(text, offsets, Some(ignored), acute)
+}
+
+fn visible_projection<'a>(
+    text: &'a str,
+    mut offsets: Option<&mut Vec<usize>>,
+    mut ignored: Option<&mut crate::adapter::Ignored>,
+    acute: bool,
+) -> Cow<'a, str> {
     let mut projected = Cow::Borrowed(text);
-    for (pattern, replacement) in [
-        (&*PAUSE, " "),
-        (&*ACCENT, "$1"),
-        (&*ACCENT_MARK, ""),
-        (&*PHONEMES, "$1"),
-        (&*STRESS, "$1"),
-        (&*ANGLE, " "),
+    for (pattern, replacement, layer) in [
+        (&*PAUSE, " ", "pause"),
+        (&*ACCENT, "$1", "accent"),
+        (&*ACCENT_MARK, "", "accent"),
+        (&*PHONEMES, "$1", "phonemes"),
+        (&*STRESS, if acute { "$1\u{E002}" } else { "$1" }, "stress"),
+        (&*ANGLE, " ", "angle"),
     ] {
+        if ignored.is_some() && replacement == " " {
+            continue;
+        }
         let Cow::Owned(next) = pattern.replace_all(&projected, replacement) else { continue };
+        if let Some(flags) = ignored.as_deref_mut() {
+            flags.accent |= layer == "accent";
+            flags.phonemes |= layer == "phonemes";
+            flags.stress |= layer == "stress" && !acute;
+        }
         // Removing one layer can expose another (e.g. +**а**). Map each layer against its own input.
         if let Some(offsets) = offsets.as_deref_mut() {
             let mut kept = Vec::with_capacity(offsets.len());
@@ -34,10 +56,13 @@ fn visible_projection<'a>(text: &'a str, mut offsets: Option<&mut Vec<usize>>) -
                 let whole = captures.get(0).expect("whole match");
                 let start = scalar + projected[byte..whole.start()].chars().count();
                 kept.extend_from_slice(&offsets[scalar..start]);
-                if replacement == "$1" {
+                if replacement.starts_with("$1") {
                     let inner = captures.get(1).expect("visible content");
                     let first = start + projected[whole.start()..inner.start()].chars().count();
                     kept.extend_from_slice(&offsets[first..first + inner.as_str().chars().count()]);
+                    if acute && layer == "stress" {
+                        kept.push(offsets[first]);
+                    }
                 } else if replacement == " " {
                     kept.push(offsets[start]);
                 }
@@ -54,7 +79,7 @@ fn visible_projection<'a>(text: &'a str, mut offsets: Option<&mut Vec<usize>>) -
 
 /// Видимый текст без разметки синтеза: для субтитров, глав и поиска.
 pub fn visible(text: &str) -> String {
-    visible_projection(text, None).split_whitespace().collect::<Vec<_>>().join(" ")
+    visible_projection(text, None, None, false).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// The chars `visible` keeps of `text`, each with the char index it has in the source, and a space where a markup span
@@ -62,7 +87,7 @@ pub fn visible(text: &str) -> String {
 /// the chars of the block the person selected.
 pub fn visible_chars(text: &str) -> Vec<(char, usize)> {
     let mut offsets: Vec<usize> = (0..text.chars().count()).collect();
-    let projected = visible_projection(text, Some(&mut offsets));
+    let projected = visible_projection(text, Some(&mut offsets), None, false);
     projected.chars().zip(offsets).collect()
 }
 
@@ -107,17 +132,24 @@ fn context_pause(word: &str) -> u32 {
 
 /// Куски блока: фразы и паузы между ними; пустые фразы выпадают, соседние паузы складываются.
 pub fn pieces(text: &str) -> Vec<Piece> {
+    pieces_observed(text, |_| {})
+}
+
+pub(crate) fn pieces_observed(text: &str, mut observe: impl FnMut(std::ops::Range<usize>)) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
-    let push_say = |out: &mut Vec<Piece>, s: &str| {
-        let s = s.trim();
+    let mut push_say = |out: &mut Vec<Piece>, range: std::ops::Range<usize>| {
+        let raw = &text[range.clone()];
+        let s = raw.trim();
         if !s.is_empty() {
+            let start = range.start + raw.len() - raw.trim_start().len();
+            observe(start..start + s.len());
             out.push(Piece::Say(s.to_string()));
         }
     };
     let mut last = 0;
     for c in PAUSE.captures_iter(text) {
         let m = c.get(0).expect("whole match");
-        push_say(&mut out, &text[last..m.start()]);
+        push_say(&mut out, last..m.start());
         last = m.end();
         if let Some(r) = c.get(5) {
             let rate = r
@@ -149,7 +181,7 @@ pub fn pieces(text: &str) -> Vec<Piece> {
             _ => out.push(Piece::Pause(ms)),
         }
     }
-    push_say(&mut out, &text[last..]);
+    push_say(&mut out, last..text.len());
     out
 }
 

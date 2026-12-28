@@ -55,8 +55,24 @@ pub fn prepare(
     }
     let manual_stress = draft.manual_stress;
     let mut prepared = draft.finish(adapter(o.engine));
-    prepared.ignored.stress = manual_stress && !catalog::get(o.engine).is_some_and(|e| e.reads.stress);
+    prepared.ignored.stress = ignored_stress(o.engine, manual_stress);
     Ok(prepared)
+}
+
+fn ignored_stress(engine: &str, manual: bool) -> bool {
+    manual && !catalog::get(engine).is_some_and(|e| e.reads.stress)
+}
+
+pub fn prepare_mapped(
+    text: &str,
+    o: &Opts,
+    compiled: &speech_text::pron_dict::Compiled,
+    format: speech_text::adapter::Adapter,
+    annotate: impl FnOnce(&str) -> Result<speech_text::stress::Stressed, String>,
+) -> Result<speech_text::prep::projection::Trace, String> {
+    let mut trace = speech_text::prep::projection::prepare(text, &o.rules(), compiled, format, o.stress, annotate)?;
+    trace.prepared.ignored.stress = ignored_stress(o.engine, trace.manual_stress);
+    Ok(trace)
 }
 
 #[cfg(test)]

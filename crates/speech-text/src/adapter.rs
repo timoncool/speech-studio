@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde::Serialize;
 
-use crate::markup::{ACCENT, ACCENT_MARK, ANGLE, HIGGS_TAG, PHONEMES, STRESS};
+use crate::markup::{ANGLE, HIGGS_TAG};
 
 #[derive(Clone, Copy)]
 pub enum Adapter {
@@ -15,6 +15,24 @@ pub enum Adapter {
 }
 
 impl Adapter {
+    pub(crate) fn apply_observed(
+        self,
+        say: &str,
+        lang: &str,
+        offsets: &mut Vec<usize>,
+        removed: &mut Vec<std::ops::Range<usize>>,
+    ) -> (String, Ignored, String) {
+        let acute = matches!(self, Self::Plain { acute: true, .. });
+        let mut ignored = Ignored::default();
+        let stripped = crate::markup::adapter_input(say, Some(offsets), &mut ignored, acute);
+        let (out, ignored) = match self {
+            Self::Higgs => higgs_input(&stripped, lang, ignored),
+            Self::Drama => drama_input(&stripped, lang, ignored, |range| removed.push(range)),
+            Self::Plain { own, .. } => plain_input(&stripped, lang, own, ignored),
+        };
+        (out, ignored, stripped.into_owned())
+    }
+
     pub fn apply(self, say: &str, lang: &str) -> (String, Ignored) {
         match self {
             Self::Higgs => for_higgs(say, lang),
@@ -118,7 +136,7 @@ pub struct Ignored {
 }
 
 /// Точечный тег Drama 3: событие в квадратных скобках по месту — `[laughs]`, `[sighs]`.
-static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{L} '-]{0,38})\]").expect("drama tag"));
+pub(crate) static DRAMA_TAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\[([\p{L}][\p{L} '-]{0,38})\]").expect("drama tag"));
 /// Тег Drama 3 на отрезок: `<whisper>…</whisper>` задаёт подачу только обёрнутых слов.
 static DRAMA_SCOPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?[a-z][a-z -]{0,30}>").expect("drama scope"));
 static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| {
@@ -129,7 +147,7 @@ static DRAMA_REMARK: LazyLock<Regex> = LazyLock::new(|| {
     )).expect("drama remark")
 });
 
-fn without_drama_remarks(say: &str, remarks: &mut Vec<String>) -> String {
+fn without_drama_remarks(say: &str, remarks: &mut Vec<String>, mut removed: impl FnMut(std::ops::Range<usize>)) -> String {
     let mut out = String::with_capacity(say.len());
     let mut last = 0;
     let mut start = 0;
@@ -154,6 +172,7 @@ fn without_drama_remarks(say: &str, remarks: &mut Vec<String>) -> String {
             out.push_str(&say[last..start]);
             last = at + ch.len();
             remarks.push(say[start..last].to_string());
+            removed(start..last);
             // Перевод строки нужен правилу спикера, привязанному к началу строки.
             let tail = say[last..].trim_start_matches([' ', '\t']);
             if tail.starts_with([',', '.', ';', ':', '!', '?', '，', '。', '！', '？', '；', '：', '、', '…']) {
@@ -219,23 +238,12 @@ pub fn in_scopes(phrase: &str, text: &str, from: usize) -> String {
 /// Фраза для Drama 3: ударения, фонемы и теги Higgs снимаются (что снято — в `Ignored`), точечные теги остаются.
 pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
     let mut ignored = Ignored::default();
-    let t = ACCENT.replace_all(say, |c: &regex::Captures| {
-        ignored.accent = true;
-        c[1].to_string()
-    });
-    let t = ACCENT_MARK.replace_all(&t, |_: &regex::Captures| {
-        ignored.accent = true;
-        String::new()
-    });
-    let t = PHONEMES.replace_all(&t, |c: &regex::Captures| {
-        ignored.phonemes = true;
-        c[1].to_string()
-    });
-    let t = STRESS.replace_all(&t, |c: &regex::Captures| {
-        ignored.stress = true;
-        c[1].to_string()
-    });
-    let t = without_drama_remarks(&t, &mut ignored.remarks);
+    let t = crate::markup::adapter_input(say, None, &mut ignored, false);
+    drama_input(&t, lang, ignored, |_| {})
+}
+
+fn drama_input(t: &str, lang: &str, mut ignored: Ignored, removed: impl FnMut(std::ops::Range<usize>)) -> (String, Ignored) {
+    let t = without_drama_remarks(t, &mut ignored.remarks, removed);
     let mut tags: Vec<String> = Vec::new();
     let t = DRAMA_SCOPE.replace_all(&t, |c: &regex::Captures| {
         tags.push(c[0].to_string());
@@ -260,24 +268,13 @@ pub fn for_drama(say: &str, lang: &str) -> (String, Ignored) {
 /// Фраза для Higgs: разметка, которую он не понимает, снимается; что снято — в `Ignored`.
 pub fn for_higgs(say: &str, lang: &str) -> (String, Ignored) {
     let mut ignored = Ignored::default();
-    let t = ACCENT.replace_all(say, |c: &regex::Captures| {
-        ignored.accent = true;
-        c[1].to_string()
-    });
-    let t = ACCENT_MARK.replace_all(&t, |_: &regex::Captures| {
-        ignored.accent = true;
-        String::new()
-    });
-    let t = PHONEMES.replace_all(&t, |c: &regex::Captures| {
-        ignored.phonemes = true;
-        c[1].to_string()
-    });
-    let t = STRESS.replace_all(&t, |c: &regex::Captures| {
-        ignored.stress = true;
-        c[1].to_string()
-    });
+    let t = crate::markup::adapter_input(say, None, &mut ignored, false);
+    higgs_input(&t, lang, ignored)
+}
+
+fn higgs_input(t: &str, lang: &str, mut ignored: Ignored) -> (String, Ignored) {
     let mut tags: Vec<String> = Vec::new();
-    let t = ANGLE.replace_all(&t, |c: &regex::Captures| {
+    let t = ANGLE.replace_all(t, |c: &regex::Captures| {
         let whole = &c[0];
         match HIGGS_TAG.captures(whole) {
             Some(h) if higgs_tag_known(&h[1], &h[2]) => {
@@ -303,28 +300,13 @@ pub fn for_higgs(say: &str, lang: &str) -> (String, Ignored) {
 /// знаком U+0301 после неё — так его читают Supertonic 3 и Qwen3-TTS с адаптером ударений; без него ударение снимается.
 pub fn for_plain(say: &str, lang: &str, acute: bool, own: &[&str]) -> (String, Ignored) {
     let mut ignored = Ignored::default();
-    let t = ACCENT.replace_all(say, |c: &regex::Captures| {
-        ignored.accent = true;
-        c[1].to_string()
-    });
-    let t = ACCENT_MARK.replace_all(&t, |_: &regex::Captures| {
-        ignored.accent = true;
-        String::new()
-    });
-    let t = PHONEMES.replace_all(&t, |c: &regex::Captures| {
-        ignored.phonemes = true;
-        c[1].to_string()
-    });
-    let t = STRESS.replace_all(&t, |c: &regex::Captures| {
-        if acute {
-            format!("{}\u{E002}", &c[1])
-        } else {
-            ignored.stress = true;
-            c[1].to_string()
-        }
-    });
+    let t = crate::markup::adapter_input(say, None, &mut ignored, acute);
+    plain_input(&t, lang, own, ignored)
+}
+
+fn plain_input(t: &str, lang: &str, own: &[&str], mut ignored: Ignored) -> (String, Ignored) {
     let mut tags: Vec<String> = Vec::new();
-    let t = ANGLE.replace_all(&t, |c: &regex::Captures| {
+    let t = ANGLE.replace_all(t, |c: &regex::Captures| {
         let whole = &c[0];
         if own.iter().any(|o| whole[1..whole.len() - 1].trim() == *o) {
             tags.push(whole.to_string());

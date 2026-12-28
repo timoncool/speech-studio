@@ -8,6 +8,9 @@ use crate::markup::{self, Piece};
 use crate::pron_dict::{self, Entry, Scope};
 use crate::stress::Stressed;
 
+pub mod projection;
+use projection::Origins;
+
 #[derive(Serialize, Clone, Debug, PartialEq)]
 pub struct Step {
     /// `ssml`, `dictionary`, `normalizer`, `stress`, `engine`.
@@ -67,6 +70,10 @@ pub fn prepare(text: &str, o: &Opts) -> Draft {
 }
 
 pub fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) -> Draft {
+    prepare_inner(text, o, compiled, None)
+}
+
+fn prepare_inner(text: &str, o: &Opts, compiled: &pron_dict::Compiled, mut origins: Option<&mut Origins>) -> Draft {
     let lang = block_lang(text, o.lang);
     let mut p = Prepared::default();
     let scope = Scope {
@@ -74,7 +81,11 @@ pub fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) ->
         voice: o.voice,
         engine: o.engine,
     };
-    let (text, ssml) = crate::ssml::to_markup(text);
+    let source = text;
+    let (text, ssml) = crate::ssml::to_markup(source);
+    if let Some(map) = origins.as_deref_mut() {
+        map.ssml(source, &text, &ssml);
+    }
     let manual_stress = markup::has_stress(&text);
     p.steps.extend(ssml.into_iter().map(|h| Step {
         layer: "ssml",
@@ -82,7 +93,12 @@ pub fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) ->
         from: h.from,
         to: h.to,
     }));
-    let applied = pron_dict::apply_compiled(&text, compiled, &scope, false);
+    let applied = match origins.as_deref_mut() {
+        Some(map) => pron_dict::apply_observed(&text, compiled, &scope, false, Some(&mut |edits, id| {
+            map.replace(edits, &format!("dictionary:{id}"));
+        })),
+        None => pron_dict::apply_compiled(&text, compiled, &scope, false),
+    };
     p.steps.extend(applied.hits.iter().map(|h| Step {
         layer: "dictionary",
         rule: h.id.clone(),
@@ -95,6 +111,9 @@ pub fn prepare_compiled(text: &str, o: &Opts, compiled: &pron_dict::Compiled) ->
     let russian = lang == "ru";
     if russian && o.normalize {
         let n = crate::normalize_ru::normalize_with(&t, o.normalize_off);
+        if let Some(map) = origins {
+            map.normalize(&t, &n.text, &n.changes);
+        }
         p.steps.extend(n.changes.into_iter().map(|c| Step {
             layer: "normalizer",
             rule: c.rule.to_string(),
@@ -129,12 +148,25 @@ impl Draft {
         self.prepared.text = s.text;
     }
 
-    pub fn finish(mut self, adapter: Adapter) -> Prepared {
+    pub fn finish(self, adapter: Adapter) -> Prepared {
+        self.finish_inner(adapter, None)
+    }
+
+    fn finish_inner(mut self, adapter: Adapter, mut projection: Option<&mut Origins>) -> Prepared {
         let p = &mut self.prepared;
         let mut engine = Vec::new();
-        for piece in markup::pieces(&p.text) {
+        let mut ranges = std::collections::VecDeque::new();
+        let pieces = markup::pieces_observed(&p.text, |range| {
+            if projection.is_some() {
+                ranges.push_back(range);
+            }
+        });
+        for piece in pieces {
             if let Piece::Say(say) = piece {
-                let (out, ig) = adapter.apply(&say, &self.lang);
+                let (out, ig) = match projection.as_deref_mut() {
+                    Some(map) => map.say(adapter, &say, &self.lang, ranges.pop_front().expect("spoken piece")),
+                    None => adapter.apply(&say, &self.lang),
+                };
                 p.ignored.accent |= ig.accent;
                 p.ignored.phonemes |= ig.phonemes;
                 p.ignored.unknown_tags.extend(ig.unknown_tags);
@@ -211,6 +243,72 @@ mod tests {
             normalize: true,
             normalize_off: &[],
         }
+    }
+
+    #[test]
+    fn repeated_matches_keep_capture_positions_and_atomic_numbers() {
+        let entries = [
+            Entry { id: "last".into(), kind: "regex".into(), find: "кот(?=!)".into(), say: "тигр".into(), ..Default::default() },
+            Entry { id: "first".into(), find: "кот".into(), say: "лев".into(), ..Default::default() },
+        ];
+        let source = "\u{1f600}кот  \r\nкот! [pause 42] ещё 42.";
+        let rules = opts(&entries);
+        let trace = projection::prepare(source, &rules, &pron_dict::compiled(&entries), Adapter::Higgs, false, |_| panic!()).unwrap();
+        assert_eq!(trace.sn.input, source);
+        assert_eq!(trace.sn.output, "\u{1f600}лев  \r\nтигр! [pause 42] ещё сорок два.");
+        assert_eq!(trace.nu.input, trace.nu.output);
+        assert_eq!(trace.nu.output, trace.ue.input);
+        assert_eq!(trace.ue.output, "\u{1f600}лев тигр! ещё сорок два.");
+        assert_eq!(trace.prepared, prepare(source, &rules).finish(Adapter::Higgs));
+        let replacements: Vec<_> = trace.sn.spans.iter().filter(|s| s.rule.as_ref() != "copy").collect();
+        assert_eq!(replacements[0].src, 1..4);
+        assert_eq!(replacements[1].src, 8..11);
+        assert_eq!(replacements[1].rule.as_ref(), "dictionary:last");
+        let end = source.chars().count() - 1;
+        assert_eq!(replacements[2].src, end - 2..end);
+        assert_eq!(replacements[2].dst.len(), "сорок два".chars().count());
+    }
+
+    #[test]
+    fn traced_ssml_and_drama_keep_only_spoken_pieces() {
+        for (source, expected) in [
+            ("(тихо)", ""),
+            ("тихо (тихо) тихо. [pause 20] (тихо) [rate:2] 中文!", "тихо тихо. 中文!"),
+            ("<speak><p><b>Да</b>.\r\n<break time='1s'/><sub alias='нет'>Да</sub>.</p></speak>", "Да. нет."),
+            ("<speak><prosody rate='slow'>猫</prosody> <say-as interpret-as='characters'>AB</say-as></speak>", "猫 A B"),
+        ] {
+            let mut rules = opts(&[]);
+            rules.normalize = false;
+            let adapter = if source.contains("<b>") { Adapter::Higgs } else { Adapter::Drama };
+            let trace = projection::prepare(source, &rules, &pron_dict::compiled(&[]), adapter, false, |_| panic!()).unwrap();
+            assert_eq!(trace.ue.output.as_bytes(), expected.as_bytes());
+            assert_eq!(trace.prepared, prepare(source, &rules).finish(adapter));
+            assert_eq!(trace.sn.input, source);
+            assert_eq!(trace.sn.output, trace.nu.input);
+            assert_eq!(trace.nu.output, trace.ue.input);
+        }
+    }
+
+    #[test]
+    fn stress_is_observed_once_and_must_preserve_the_reading() {
+        let mut rules = opts(&[]);
+        rules.lang = "ru";
+        let plain = Adapter::Plain { acute: true, own: &[] };
+        let trace = projection::prepare("замок", &rules, &pron_dict::compiled(&[]), plain, true, |input| {
+            assert_eq!(input, "замок");
+            Ok(Stressed { text: "з+амок".into(), words: Vec::new() })
+        }).unwrap();
+        assert_eq!(trace.nu.output, "з+амок");
+        assert_eq!(trace.nu.spans[1].owner, Some(1..2));
+        assert_eq!(trace.ue.output, "за\u{301}мок");
+        assert!(trace.ue.spans.iter().any(|s| s.owner == Some(2..3)));
+        assert!(projection::prepare("замок", &rules, &pron_dict::compiled(&[]), plain, true, |_| {
+            Ok(Stressed { text: "другое".into(), words: Vec::new() })
+        }).is_err());
+        let tag = projection::prepare("<а>замок", &rules, &pron_dict::compiled(&[]), plain, true, |_| {
+            Ok(Stressed { text: "<+а>замок".into(), words: Vec::new() })
+        }).unwrap();
+        assert!(tag.nu.spans.iter().all(|span| span.owner.is_none()));
     }
 
     #[test]

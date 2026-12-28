@@ -10,6 +10,8 @@ use super::project as sp;
 use crate::engines::stress as stress_engine;
 use crate::text::{prep, pron_dict, stress};
 
+pub(super) mod reading_map;
+
 #[cfg(test)]
 mod compatibility_tests;
 #[cfg(test)]

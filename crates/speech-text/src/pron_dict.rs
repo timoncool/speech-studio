@@ -374,6 +374,16 @@ pub fn apply(text: &str, entries: &[Entry], scope: &Scope, phonemes_ok: bool) ->
 }
 
 pub fn apply_compiled(text: &str, compiled: &Compiled, scope: &Scope, phonemes_ok: bool) -> Applied {
+    apply_observed(text, compiled, scope, phonemes_ok, None)
+}
+
+pub(crate) fn apply_observed(
+    text: &str,
+    compiled: &Compiled,
+    scope: &Scope,
+    phonemes_ok: bool,
+    mut observe: Option<&mut dyn FnMut(&[(std::ops::Range<usize>, usize)], &str)>,
+) -> Applied {
     let mut segs = segments(text);
     let mut res = Applied::default();
     // Кандидаты ищутся по каждому свободному куску отдельно: замена может убрать разделитель, и тогда соседние куски
@@ -417,7 +427,11 @@ pub fn apply_compiled(text: &str, compiled: &Compiled, scope: &Scope, phonemes_o
             }
         };
         let mut next: Vec<(String, bool)> = Vec::new();
+        let mut edits = Vec::new();
+        let mut offset = 0;
         for (seg, free) in &segs {
+            let base = offset;
+            offset += seg.len();
             if !*free {
                 next.push((seg.clone(), false));
                 continue;
@@ -441,6 +455,9 @@ pub fn apply_compiled(text: &str, compiled: &Compiled, scope: &Scope, phonemes_o
                 if m.start() > last {
                     next.push((seg[last..m.start()].to_string(), true));
                 }
+                if observe.is_some() {
+                    edits.push((base + m.start()..base + m.end(), to.len()));
+                }
                 res.hits.push(Hit { id: e.id.clone(), from: m.as_str().to_string(), to: to.clone() });
                 next.push((to, false));
                 last = m.end();
@@ -454,6 +471,9 @@ pub fn apply_compiled(text: &str, compiled: &Compiled, scope: &Scope, phonemes_o
         let changed = next != segs;
         segs = next;
         if changed {
+            if let Some(observer) = observe.as_deref_mut() {
+                observer(&edits, &e.id);
+            }
             candidates = candidates_of(&segs);
             cursor = 0;
         }
