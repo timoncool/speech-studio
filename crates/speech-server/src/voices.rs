@@ -147,8 +147,12 @@ impl AsRef<std::path::Path> for VoiceAudio {
 }
 
 pub(crate) fn audio_path(dir: &std::path::Path, name: &str) -> Option<VoiceAudio> {
-    match lookup_audio(dir, name) {
-        Ok(audio) => audio,
+    lookup_result(lookup_audio(dir, name))
+}
+
+fn lookup_result<T>(result: Result<Option<T>, String>) -> Option<T> {
+    match result {
+        Ok(value) => value,
         Err(error) => {
             LOOKUP_FAILURE.with_borrow_mut(|scope| {
                 if let Some(failure) = scope {
@@ -191,13 +195,19 @@ pub(crate) fn lookup_audio(dir: &std::path::Path, name: &str) -> Result<Option<V
 }
 
 pub(crate) fn read_transcript(dir: &std::path::Path, name: &str) -> Option<String> {
+    lookup_result(lookup_transcript(dir, name))
+}
+
+fn lookup_transcript(dir: &std::path::Path, name: &str) -> Result<Option<String>, String> {
     if pinned_reference(dir, name) {
-        return library::read_transcript(dir, name);
+        return snapshot::transcript(dir, name);
     }
-    let _visible = library::published(dir, name).ok()?;
-    library::read_transcript(dir, name).filter(|_| {
-        _visible.is_some() || matches!(library::published(dir, name), Ok(None))
-    })
+    let visible = library::published(dir, name)?;
+    let text = snapshot::transcript(dir, name)?;
+    if visible.is_none() && library::published(dir, name)?.is_some() {
+        return Err(library::CHANGED.into());
+    }
+    Ok(text)
 }
 pub(crate) fn prepare_reference(
     voices: &std::path::Path, name: &str, limit: f64, take: u32,
@@ -741,7 +751,7 @@ impl RenderVoice {
     ) -> Result<Self, String> {
         let dir = &paths.voices_dir;
         let mut live = library::read_lock(dir, name)?;
-        if read_transcript(dir, name).is_none() {
+        if lookup_transcript(dir, name)?.is_none() {
             drop(live);
             transcribe_in(paths, name, lang, &|_| {})?;
             live = library::read_lock(dir, name)?;
@@ -749,7 +759,7 @@ impl RenderVoice {
         // Timing generation takes its own revision and commits under an exclusive lock.
         // A short recording legitimately has no alignment to publish.
         let needs_words = || -> Result<bool, String> {
-            if library::read_words(dir, name).is_some() {
+            if snapshot::words(dir, name)?.is_some() {
                 return Ok(false);
             }
             let audio = library::audio_path(dir, name).ok_or(library::CHANGED)?;
@@ -765,7 +775,7 @@ impl RenderVoice {
                 return Err(library::CHANGED.into());
             }
         }
-        if read_transcript(dir, name).is_none() {
+        if lookup_transcript(dir, name)?.is_none() {
             return Err(library::CHANGED.into());
         }
         Self::capture_locked(dir, name, Some((limit, n)), prepare, live)

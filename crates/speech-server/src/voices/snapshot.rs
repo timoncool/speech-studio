@@ -76,9 +76,6 @@ impl Pin {
     }
 
     fn matches(&self) -> Result<bool, String> {
-        if !self.path.try_exists().map_err(|e| e.to_string())? {
-            return Ok(false);
-        }
         if !Self::open(&self.path)?.is_some_and(|now| now.id == self.id) {
             return Ok(false);
         }
@@ -87,6 +84,14 @@ impl Pin {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    fn guard(&self) -> Result<RenderInput, String> {
+        let input = RenderInput::open(&self.path)?;
+        if identity(input.file()).map_err(|e| e.to_string())? != self.id {
+            return Err(CHANGED.into());
+        }
+        Ok(input)
     }
 
     #[cfg(windows)]
@@ -98,7 +103,8 @@ impl Pin {
         private.rewind().map_err(|e| e.to_string())?;
         let mut hash = blake3::Hasher::new();
         hash.update_reader(&private).map_err(|e| e.to_string())?;
-        if hash.finalize().to_hex().as_str() != library::audio_revision(&self.path)? {
+        self.file.rewind().map_err(|e| e.to_string())?;
+        if hash.finalize().to_hex().as_str() != library::recording_digest(&self.file, &self.path)? {
             return Err(CHANGED.into());
         }
         private.rewind().map_err(|e| e.to_string())?;
@@ -109,11 +115,27 @@ impl Pin {
     fn bytes(&self) -> Result<Vec<u8>, String> {
         let mut bytes = Vec::new();
         (&self.file).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", self.path.display()))?;
-        if blake3::hash(&bytes).to_hex().as_str() != library::audio_revision(&self.path)? {
+        (&self.file).rewind().map_err(|e| e.to_string())?;
+        if blake3::hash(&bytes).to_hex().as_str() != library::recording_digest(&self.file, &self.path)?
+            || !self.matches()?
+        {
             return Err(CHANGED.into());
         }
         Ok(bytes)
     }
+
+    fn words(&self) -> Result<Vec<Word>, String> {
+        serde_json::from_slice(&self.bytes()?).map_err(|e| format!("{}: {e}", self.path.display()))
+    }
+}
+
+pub(super) fn words(dir: &Path, name: &str) -> Result<Option<Vec<Word>>, String> {
+    namespace::access(dir, name)?;
+    Pin::open(&dir.join(format!("{name}.words.json")))?.map(|pin| pin.words()).transpose()
+}
+
+pub(super) fn sidecar_bytes(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    Pin::open(path)?.map(|pin| pin.bytes()).transpose()
 }
 
 struct Sidecars {
@@ -123,6 +145,10 @@ struct Sidecars {
 }
 
 impl Sidecars {
+    fn pins(&self) -> impl Iterator<Item = &Pin> {
+        self.texts.iter().chain(&self.card).chain(&self.words)
+    }
+
     fn open(dir: &Path, name: &str) -> Result<Self, String> {
         let mut texts = Vec::new();
         for path in library::transcript_files(dir, name)? {
@@ -140,11 +166,14 @@ impl Sidecars {
             Some(pin) => serde_json::from_slice(&pin.bytes()?).map_err(|e| format!("{}: {e}", pin.path.display()))?,
             None => library::guess_card(name),
         };
-        let transcript = self.texts.first().map(|pin| {
+        Ok((card, self.transcript()?))
+    }
+
+    fn transcript(&self) -> Result<Option<String>, String> {
+        self.texts.first().map(|pin| {
             String::from_utf8(pin.bytes()?).map(|s| s.trim().to_owned())
                 .map_err(|e| format!("{}: {e}", pin.path.display()))
-        }).transpose()?;
-        Ok((card, transcript))
+        }).transpose()
     }
 
     fn matches(&self, dir: &Path, name: &str) -> Result<bool, String> {
@@ -168,13 +197,25 @@ impl Sidecars {
     }
 }
 
+pub(super) fn transcript(dir: &Path, name: &str) -> Result<Option<String>, String> {
+    namespace::access(dir, name)?;
+    let sidecars = Sidecars::open(dir, name)?;
+    let text = sidecars.transcript()?;
+    if !sidecars.matches(dir, name)? {
+        return Err(CHANGED.into());
+    }
+    Ok(text.filter(|s| !s.is_empty()))
+}
+
 pub(super) fn summary(dir: &Path, name: &str, audio: &Path) -> Result<(u64, VoiceCard, Option<String>), String> {
     namespace::access(dir, name)?;
     let audio = Pin::open(audio)?.ok_or(CHANGED)?;
     let size = audio.file.metadata().map_err(|e| e.to_string())?.len();
     let sidecars = Sidecars::open(dir, name)?;
     let (card, text) = sidecars.read(name)?;
-    if !audio.matches()? || !sidecars.matches(dir, name)? {
+    if !audio.matches()? || !sidecars.matches(dir, name)?
+        || library::audio_path(dir, name).as_ref() != Some(&audio.path)
+    {
         return Err(CHANGED.into());
     }
     Ok((size, card, text.filter(|s| !s.is_empty())))
@@ -196,12 +237,8 @@ impl Bundle {
         let path = library::audio_path(dir, name).ok_or(CHANGED)?;
         let audio = Pin::open(&path)?.ok_or(CHANGED)?;
         let sidecars = Sidecars::open(dir, name)?;
-        for pin in std::iter::once(&audio).chain(&sidecars.texts).chain(&sidecars.card).chain(&sidecars.words) {
-            let guard = RenderInput::open(&pin.path)?;
-            if identity(guard.file()).map_err(|e| e.to_string())? != pin.id {
-                return Err(CHANGED.into());
-            }
-            guards.push((pin.path.clone(), guard));
+        for pin in std::iter::once(&audio).chain(sidecars.pins()) {
+            guards.push((pin.path.clone(), pin.guard()?));
         }
         #[cfg(windows)]
         let sidecars = {
@@ -212,12 +249,8 @@ impl Bundle {
             sidecars
         };
         let (card, transcript) = sidecars.read(name)?;
-        let words = sidecars.words.as_ref().map(|pin| {
-            serde_json::from_slice(&pin.bytes()?).map_err(|e| format!("{}: {e}", pin.path.display()))
-        }).transpose()?;
-        let mut hash = blake3::Hasher::new();
-        hash.update_reader(&audio.file).map_err(|e| e.to_string())?;
-        let audio_revision = hash.finalize().to_hex().to_string();
+        let words = sidecars.words.as_ref().map(Pin::words).transpose()?;
+        let audio_revision = library::recording_digest(&audio.file, &audio.path)?;
         let (revision, live_audio) = library::bundle_revisions(dir, name)?;
         if audio_revision != live_audio {
             return Err(CHANGED.into());
@@ -225,11 +258,17 @@ impl Bundle {
         Ok(Self { name: name.into(), revision, audio_revision, card, transcript, words, audio, sidecars })
     }
 
-    fn matches(&self, dir: &Path) -> Result<bool, String> {
-        Ok(self.audio.path.parent() == Some(dir) && self.audio.matches()?
-            && self.sidecars.matches(dir, &self.name)?
-            && library::installed_revision(dir, &self.name)? == self.revision
-            && self.sidecars.matches(dir, &self.name)? && self.audio.matches()?)
+    fn matches_entries(&self, dir: &Path) -> Result<bool, String> {
+        if self.audio.path.parent() != Some(dir) || !self.audio.matches()? {
+            return Ok(false);
+        }
+        for ext in library::AUDIO_EXTS {
+            let path = dir.join(format!("{}.{ext}", self.name));
+            if path != self.audio.path && path.try_exists().map_err(|e| format!("{}: {e}", path.display()))? {
+                return Ok(false);
+            }
+        }
+        self.sidecars.matches(dir, &self.name)
     }
 }
 
@@ -270,7 +309,7 @@ impl VoiceSnapshot {
         io::copy(&mut source, &mut output).map_err(|e| e.to_string())?;
         drop(output);
         let input = RenderInput::open(&path)?;
-        if library::audio_revision(&path)? != self.audio_revision {
+        if library::recording_digest(input.file(), &path)? != self.audio_revision {
             return Err(CHANGED.into());
         }
         input.verify(&path)?;
@@ -339,16 +378,15 @@ pub(super) fn capture_in(dir: &Path, name: &str, source: &str) -> Result<VoiceSn
     }
     let child = child.ok_or(CHANGED)?;
     let (selected, current) = if source == "original" {
-        (Bundle::open(&dir.join(".originals"), name, &mut guards)?, Some(child))
+        let mut original = Bundle::open(&dir.join(".originals"), name, &mut guards)?;
+        original.card = library::original_card(original.card, child.card.clone());
+        (original, Some(child))
     } else {
         (child, None)
     };
     let snapshot = VoiceSnapshot { source, parent, selected, current, marked };
-    if !same_snapshot_in(dir, &snapshot)? {
+    if !verify_bundles(dir, &snapshot, guards)? {
         return Err(CHANGED.into());
-    }
-    for (path, guard) in &guards {
-        guard.verify(path)?;
     }
     Ok(snapshot)
 }
@@ -358,24 +396,58 @@ pub(super) fn same_snapshot(p: &VoicePaths, expected: &VoiceSnapshot) -> Result<
 }
 
 pub(super) fn same_snapshot_in(dir: &Path, expected: &VoiceSnapshot) -> Result<bool, String> {
-    let check = || -> Result<bool, String> {
-        check_folders(dir)?;
-        let parent = expected.parent.as_ref().map_or("", |p| p.name.as_str());
-        if namespace::snapshot_names(dir, &expected.name, parent)? != expected.marked {
-            return Ok(false);
-        }
-        if let Some(parent) = &expected.parent {
-            if !parent.matches(dir)? {
-                return Ok(false);
-            }
-        }
-        if let Some(current) = &expected.current {
-            return Ok(current.matches(dir)? && expected.matches(&dir.join(".originals"))?);
-        }
-        expected.matches(dir)
-    };
-    match check() {
+    match verify_bundles(dir, expected, Vec::new()) {
         Err(error) if error == CHANGED => Ok(false),
         result => result,
     }
+}
+
+fn verify_bundles(
+    dir: &Path, expected: &VoiceSnapshot, mut guards: Vec<(PathBuf, RenderInput)>,
+) -> Result<bool, String> {
+    check_folders(dir)?;
+    let parent = expected.parent.as_ref().map_or("", |p| p.name.as_str());
+    let originals = dir.join(".originals");
+    let current = expected.current.as_ref().unwrap_or(&expected.selected);
+    let mut bundles = Vec::new();
+    for (name, _) in &expected.marked {
+        let bundle = if name == &current.name { current } else { expected.parent.as_ref().ok_or(CHANGED)? };
+        bundles.push((dir, bundle));
+    }
+    if expected.current.is_some() {
+        bundles.push((originals.as_path(), &expected.selected));
+    }
+    // All members must stay stable across the whole comparison, including
+    // the interval spent hashing a different (possibly very long) recording.
+    let already_guarded = !guards.is_empty();
+    if !already_guarded && namespace::snapshot_names(dir, &expected.name, parent)? != expected.marked {
+        return Ok(false);
+    }
+    for &(folder, bundle) in &bundles {
+        if !bundle.matches_entries(folder)? {
+            return Ok(false);
+        }
+        if !already_guarded {
+            for pin in std::iter::once(&bundle.audio).chain(bundle.sidecars.pins()) {
+                guards.push((pin.path.clone(), pin.guard()?));
+            }
+        }
+    }
+    for &(folder, bundle) in &bundles {
+        if library::installed_revision(folder, &bundle.name)? != bundle.revision {
+            return Ok(false);
+        }
+    }
+    if namespace::snapshot_names(dir, &expected.name, parent)? != expected.marked {
+        return Ok(false);
+    }
+    for (folder, bundle) in bundles {
+        if !bundle.matches_entries(folder)? {
+            return Ok(false);
+        }
+    }
+    for (path, guard) in guards {
+        guard.verify(&path)?;
+    }
+    Ok(true)
 }

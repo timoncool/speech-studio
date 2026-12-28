@@ -3,6 +3,60 @@ use crate::voices::{snapshot::{capture, capture_in, same_snapshot, same_snapshot
 use std::fs;
 
 #[test]
+fn original_keeps_processing_state_but_follows_the_current_parent_after_rename() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    let originals = dir.join(ORIGINALS);
+    fs::create_dir(&originals).unwrap();
+    fs::write(dir.join("Parent.wav"), b"parent").unwrap();
+    fs::write(dir.join("Child.wav"), b"clean").unwrap();
+    fs::write(originals.join("Child.flac"), b"raw").unwrap();
+    fs::write(originals.join("Child.lab"), "raw text").unwrap();
+    fs::write(originals.join("Child.json"), br#"{"variant_of":"Historical"}"#).unwrap();
+    write_card(dir, "Child", &VoiceCard {
+        cleaned: true, source: "live".into(), variant_of: "Parent".into(), ..Default::default()
+    }).unwrap();
+    let before = capture_in(dir, "Child", "original").unwrap();
+    assert_eq!(before.card.variant_of, "Parent");
+    assert_eq!(before.card.source, "live");
+    assert!(!before.card.cleaned);
+    std::thread::scope(|scope| {
+        scope.spawn(|| rename(dir, "Parent", "Renamed")).join().unwrap().unwrap();
+    });
+    assert!(!same_snapshot_in(dir, &before).unwrap());
+    let after = capture_in(dir, "Child", "original").unwrap();
+    assert_eq!(after.card.variant_of, "Renamed");
+    assert_eq!(after.parent.as_ref().unwrap().name, "Renamed");
+    assert_eq!(after.transcript.as_deref(), Some("raw text"));
+    assert_eq!(fs::read(&after.freeze_audio().unwrap().path).unwrap(), b"raw");
+}
+
+#[test]
+fn ambiguous_audio_invalidates_a_snapshot_without_redirecting_the_decoder() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("A.flac"), b"first").unwrap();
+    let before = capture_in(dir, "A", "current").unwrap();
+    fs::write(dir.join("A.wav"), b"other").unwrap();
+    assert!(!same_snapshot_in(dir, &before).unwrap());
+    assert_eq!(fs::read(&before.freeze_audio().unwrap().path).unwrap(), b"first");
+    assert!(capture_in(dir, "A", "current").is_err());
+}
+
+#[test]
+fn invalid_preferred_text_does_not_fall_through_to_another_transcript() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    fs::write(dir.join("A.wav"), b"voice").unwrap();
+    fs::write(dir.join("A.lab"), "old").unwrap();
+    fs::write(dir.join("A.txt"), [0xff]).unwrap();
+    assert!(read_transcript(dir, "A").is_none());
+    assert!(crate::voices::checked_voice_reads(|| Ok(crate::voices::read_transcript(dir, "A"))).is_err());
+    assert!(get(dir, "A").is_err());
+    assert!(capture_in(dir, "A", "current").is_err());
+}
+
+#[test]
 fn identical_size_and_time_do_not_authorize_new_bytes() {
     let root = tempfile::tempdir().unwrap();
     let dir = root.path();

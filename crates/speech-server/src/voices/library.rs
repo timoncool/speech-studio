@@ -505,17 +505,16 @@ fn stored_card(dir: &Path, name: &str) -> Result<VoiceCard, String> {
 
 fn card_or_timings(dir: &Path, name: &str) -> Result<Option<VoiceCard>, String> {
     let p = dir.join(format!("{name}.json"));
-    match std::fs::read_to_string(&p) {
+    match super::snapshot::sidecar_bytes(&p)? {
         // A.words.json can be A's timing array or the card of a voice named A.words.
         // Keep both stems visible to slot checks even when they share this path.
-        Ok(text) if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("words"))
-            && text.trim_start().starts_with('[') => {
-            serde_json::from_str::<Vec<Word>>(&text).map_err(|e| format!("{}: {e}", p.display()))?;
+        Some(bytes) if name.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("words"))
+            && bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'[') => {
+            serde_json::from_slice::<Vec<Word>>(&bytes).map_err(|e| format!("{}: {e}", p.display()))?;
             Ok(None)
         }
-        Ok(text) => serde_json::from_str(&text).map(Some).map_err(|e| format!("{}: {e}", p.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Some(guess_card(name))),
-        Err(e) => Err(format!("{}: {e}", p.display())),
+        Some(bytes) => serde_json::from_slice(&bytes).map(Some).map_err(|e| format!("{}: {e}", p.display())),
+        None => Ok(Some(guess_card(name))),
     }
 }
 
@@ -645,12 +644,18 @@ pub(super) fn transcript_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, S
 }
 
 pub fn read_transcript(dir: &Path, name: &str) -> Option<String> {
-    namespace::access(dir, name).ok()?;
-    transcript_paths(dir, name).find_map(|p| std::fs::read_to_string(p).ok()).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    super::snapshot::transcript(dir, name).unwrap_or_else(|error| {
+        tracing::warn!("voice transcript lookup failed: {error}");
+        None
+    })
 }
 
 pub(super) fn audio_revision(path: &Path) -> Result<String, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    recording_digest(&file, path)
+}
+
+pub(super) fn recording_digest(file: &std::fs::File, path: &Path) -> Result<String, String> {
     let mut hash = blake3::Hasher::new();
     hash.update_reader(file).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(hash.finalize().to_hex().to_string())
@@ -1608,9 +1613,10 @@ impl Snapshot {
 }
 
 pub fn read_words(dir: &Path, name: &str) -> Option<Vec<crate::voices::ref_pick::Word>> {
-    namespace::access(dir, name).ok()?;
-    let file = std::fs::File::open(dir.join(format!("{name}.words.json"))).ok()?;
-    serde_json::from_reader(std::io::BufReader::new(file)).ok()
+    super::snapshot::words(dir, name).unwrap_or_else(|error| {
+        tracing::warn!("voice word lookup failed: {error}");
+        None
+    })
 }
 
 pub fn write_words(dir: &Path, name: &str, words: &[crate::voices::ref_pick::Word]) -> Result<(), String> {
@@ -1630,6 +1636,11 @@ pub(super) struct Reference {
     pub(super) audio: PathBuf,
     pub(super) revision: String,
     pub(super) words: Vec<Word>,
+}
+
+// Restore the recording's processing state, not a historical parent or attribution.
+pub(super) fn original_card(original: VoiceCard, current: VoiceCard) -> VoiceCard {
+    VoiceCard { cleaned: original.cleaned, ..current }
 }
 
 impl Reference {
@@ -1664,7 +1675,7 @@ impl Reference {
         let words = read_words(&frozen, name).ok_or(CHANGED)?;
         let mut card = read_card(&frozen, name)?;
         if original.is_some() {
-            card = VoiceCard { cleaned: card.cleaned, ..read_card(dir, name)? };
+            card = original_card(card, read_card(dir, name)?);
         }
         Ok(Some(Self { tx, current, original, card, audio, revision, words }))
     }
