@@ -44,7 +44,9 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [recording, setRecording] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [designing, setDesigning] = useState(false);
-  const [transfer, setTransfer] = useState<VoiceEntry | null>(null);
+  const [transferName, setTransfer] = useState<string | null>(null);
+  const transfer = listing?.voices.find(voice => voice.name === transferName);
+  if (transferName !== null && !transfer) setTransfer(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [cleanBlocked, setCleanBlocked] = useState<File[] | null>(null);
@@ -287,7 +289,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                   <span className={`text-[11px] truncate flex-1 min-w-20 ${v.transcript?.trim() ? "text-[var(--color-muted)]" : "text-[var(--color-warn)]"}`} title={v.transcript ?? ""}>
                     {v.transcript?.trim() ? <><Check size={11} className="inline mr-0.5 -mt-0.5" />{t("voices.transcriptReady")}</> : t("voices.transcriptNone")}
                   </span>
-                  <button type="button" onClick={() => { stopPreview(); setTransfer(v); }} {...named(t("voices.transfer"))}
+                  <button type="button" onClick={() => { stopPreview(); setSource(""); setTransfer(v.name); }} {...named(t("voices.transfer"))}
                     className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-accent)]"><Languages size={14} /></button>
                   <button onClick={() => api.voiceSetCard(v.name, { favorite: !v.card.favorite }).then((r) => patch(r.voice), (e: unknown) => setError(errorText(e)))}
                     aria-pressed={v.card.favorite} {...named(t("voices.favorite"))}

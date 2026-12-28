@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
@@ -22,7 +22,14 @@ function suggestedName(voice: string, lang: TransferLanguage) {
   return `${base} ${lang.toUpperCase()}`;
 }
 
-export default function VoiceTransfer({ source, onClose, onKept }: { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void }) {
+type Props = { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void };
+
+export default function VoiceTransfer(props: Props) {
+  const { name, revision, audio_revision } = props.source;
+  return <TransferSession key={JSON.stringify([name, revision, audio_revision])} {...props} />;
+}
+
+function TransferSession({ source, onClose, onKept }: Props) {
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
   const display = new Intl.DisplayNames([i18n.resolvedLanguage ?? i18n.language], { type: "language" });
@@ -30,6 +37,17 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
   const [text, setText] = useState(samples[lang]);
   const [name, setName] = useState(() => suggestedName(label, lang));
   const [preview, setPreview] = useState<string | null>(null);
+  const [audio, setAudio] = useState("");
+  const [linked, setLinked] = useState(false);
+  const [variant, setVariant] = useState("");
+  const parent = source.card.variant_of || source.name;
+  const session = useRef<AbortController | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    session.current = controller;
+    return () => controller.abort();
+  }, []);
+  useEffect(() => () => { if (audio) URL.revokeObjectURL(audio); }, [audio]);
   const [busy, setBusy] = useState<"generate" | "save" | null>(null);
   const [jobId, setJobId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
@@ -47,6 +65,8 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
   };
 
   const generate = async () => {
+    const controller = session.current;
+    if (!controller || controller.signal.aborted || busy) return;
     setBusy("generate");
     setStatus("");
     setError(null);
@@ -55,6 +75,7 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
     const jobLabel = t("jobs.kind.voice_transfer");
     try {
       const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
+      if (controller.signal.aborted) return;
       setJobId(job_id);
       useStore.getState().setProgress(kind, "", null);
       const result = (await api.watchJob(job_id, (event) => {
@@ -62,11 +83,17 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
           useStore.getState().setProgress(event.stage || kind, event.msg || "", event.pct ?? null);
           if (event.msg) setStatus(event.msg);
         }
-      })) as { id: string };
+      }, controller.signal)) as { id: string };
+      if (controller.signal.aborted) return;
+      if (!result || typeof result.id !== "string" || !result.id.trim()) throw new ApiError("invalid_response", "id");
+      const blob = await api.voiceTransferAudio(result.id, "sample", controller.signal);
+      if (controller.signal.aborted) return;
+      setAudio(URL.createObjectURL(blob));
       useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null);
       playSfx("success");
       setPreview(result.id);
     } catch (e) {
+      if (controller.signal.aborted) return;
       if (e instanceof JobCancelledError) {
         const cancelled = t("jobs.cancelledKind", { kind: jobLabel });
         useStore.getState().setProgress("done", cancelled, null);
@@ -97,12 +124,13 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
   };
 
   const save = async () => {
-    if (!preview) return;
+    if (!preview || busy || !name.trim() || (linked && !variant.trim())) return;
     setBusy("save");
     setError(null);
     try {
-      const { voice } = await api.voiceTransferKeep(preview, name.trim());
-      onKept(voice.name);
+      const link = linked ? { variant_of: parent, variant: variant.trim() } : undefined;
+      const { voice } = await api.voiceTransferKeep(preview, name.trim(), link);
+      if (session.current && !session.current.signal.aborted) onKept(voice.name);
     } catch (e) {
       setError({ detail: errorText(e) });
     } finally {
@@ -137,13 +165,21 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
         </div>
         {preview && (
           <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
-            <audio key={preview} controls preload="metadata" src={api.voiceTransferSampleUrl(preview)} aria-label={t("voices.transferPreview")}
-              onError={() => setError({ detail: t("voices.transferPlaybackError") })} className="block w-full" />
+            <audio key={preview} controls preload="metadata" src={audio} aria-label={t("voices.transferPreview")}
+              onError={() => { setPreview(null); setError({ detail: t("voices.transferPlaybackError") }); }} className="block w-full" />
             <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
               <span>{t("voices.designName")}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} disabled={!!busy} className={field} />
             </label>
-            <button type="button" onClick={() => void save()} disabled={!!busy || !name.trim()} className={primary}>
+            <label className="flex items-center gap-2 text-[12px]">
+              <input type="checkbox" checked={linked} disabled={!!busy} onChange={e => setLinked(e.target.checked)} />
+              {t("voices.variantOf")} {parent}
+            </label>
+            {linked && <label className="block space-y-1 text-[12px]">
+              <span>{t("voices.variantName")}</span>
+              <input className={field} value={variant} disabled={!!busy} maxLength={32} onChange={e => setVariant(e.target.value)} />
+            </label>}
+            <button type="button" onClick={() => void save()} disabled={!!busy || !name.trim() || (linked && !variant.trim())} className={primary}>
               {busy === "save" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{t("voices.designKeep")}
             </button>
           </div>

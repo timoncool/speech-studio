@@ -448,6 +448,13 @@ export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
 export type RefCandidate = { start: number; end: number; duration: number; max_pause: number; snr_db: number; clipping: number; text: string; score: number; issues: RefIssue[] };
 export type ReferenceModel = { id: string; label: string };
 export type ReferenceReceipt = ReferenceModel & { language: string };
+export type TransferReferenceRequest = {
+  name: string; source: "current" | "original"; span: { start: number; end: number }; lang: string; draft?: string;
+};
+export type TransferReference = Omit<TransferReferenceRequest, "draft"> & {
+  reference_id: string; rate: number; draft: string | null; max_samples: number; expires_in_s: number;
+  modes: { engine: string; mode: "timbre" | "ref_text"; max_samples: number }[];
+};
 export type ReferenceOptions = { language: string | null; models: ReferenceModel[]; preferred: string | null };
 export type ReferencePieces = {
   name: string; max_len: number; duration: number; candidates: RefCandidate[];
@@ -1144,7 +1151,17 @@ export const api = {
   voiceDesignKeep: (body: { id: string; k: number; name: string; description: string; sample: string; lang: string }) => postCoded<{ voice: VoiceEntry }>("/voices/design/keep", body),
   voiceTransfer: (source: string, lang: string, text: string) => postCoded<{ job_id: string }>("/voices/transfer", { source, lang, text }),
   voiceTransferSampleUrl: (id: string) => `${BASE}/voices/transfer/sample?id=${encodeURIComponent(id)}`,
-  voiceTransferKeep: (id: string, name: string) => postCoded<{ voice: VoiceEntry }>("/voices/transfer/keep", { id, name }),
+  voiceTransferReference: (body: TransferReferenceRequest) => postCoded<TransferReference>("/voices/transfer/reference", body),
+  voiceTransferAudio: async (id: string, kind: "reference" | "sample", signal: AbortSignal): Promise<Blob> => {
+    const url = kind === "reference"
+      ? `${BASE}/voices/transfer/reference?reference_id=${encodeURIComponent(id)}`
+      : api.voiceTransferSampleUrl(id);
+    const response = await apiFetch(url, { signal, cache: "no-store" });
+    if (!response.ok) return coded<never>(response);
+    return response.blob();
+  },
+  voiceTransferKeep: (id: string, name: string, link?: { variant_of: string; variant: string }) =>
+    postCoded<{ voice: VoiceEntry }>("/voices/transfer/keep", { id, name, ...link }),
   voiceRestore: (name: string) => postCoded<{ voice: VoiceEntry }>("/voices/restore", { name }),
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),
