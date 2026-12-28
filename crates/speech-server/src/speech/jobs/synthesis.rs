@@ -52,16 +52,44 @@ fn synth_block_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &B
 }
 
 fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32, entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>) -> Result<(Vec<f32>, Value, Take), String> {
-    let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, project.engine_of(b), render_preset(project, b))?;
-    synth_local(p, pid, project, b, n, entries, spoken, snapshot.as_ref())
+    let snapshot = JobSnapshot::capture(p, project, b, &mut VoxInputs::default())?;
+    let result = synth_local(p, pid, project, b, n, entries, spoken, snapshot.as_ref())?;
+    if let Some(selected @ JobSnapshot::Vox { .. }) = &snapshot {
+        selected.verify(project.engine_of(b), None, &result.2.engine)?;
+    }
+    Ok(result)
+}
+
+enum LocalEngine {
+    Host(tts_host::Tts),
+    #[cfg(test)]
+    VoxTest(voxcpm_tests::Reply),
+}
+
+impl LocalEngine {
+    fn vox(p: &SpeechPaths, source: &VoxSource) -> Result<Self, String> {
+        #[cfg(test)]
+        if let Some(reply) = voxcpm_tests::DISPATCH.take() {
+            return Ok(Self::VoxTest(reply(&source.key)));
+        }
+        tts_host::voxcpm(&p.repo_root, &p.models_root, &source.key).map(Self::Host)
+    }
+
+    fn synth(&self, req: &tts_host::Request, operation: tts_host::Operation) -> Result<tts_host::Synth, String> {
+        match self {
+            Self::Host(engine) => tts_host::synth_for(engine, req, operation),
+            #[cfg(test)]
+            Self::VoxTest(reply) => reply(req),
+        }
+    }
 }
 
 fn synth_local(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
-    entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&tts_host::RenderSnapshot>,
+    entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&JobSnapshot>,
 ) -> Result<(Vec<f32>, Value, Take), String> {
     #[cfg(test)]
-    if let Some(selected) = snapshot {
+    if let Some(JobSnapshot::Host(selected)) = snapshot {
         if let Some(render) = render_snapshot_tests::RENDER.take() {
             return render(selected, n);
         }
@@ -91,8 +119,16 @@ fn synth_local(
     let clones = preset.is_none();
     let continues = manifest.as_ref().is_some_and(|m| m.continuation);
     let own_ref = b.own_ref.as_ref().filter(|r| clones && !r.file.is_empty());
+    if let (Some(JobSnapshot::Vox { reference, .. }), Some(r)) = (snapshot, own_ref) {
+        let path = p.workspace.join(pid).join("refs").join(&r.file);
+        if !path.is_file() {
+            return Err(t!("speech-own-ref-missing", file = r.file.clone()));
+        }
+        let digest = vox_digest(&path)?;
+        reference.set((path, digest)).map_err(|_| t!("render-model-changed"))?;
+    }
     let continued = sp::continuation_source(project, b).filter(|(_, t)| own_ref.is_none() && clones && continues && t.duration > 0.5 && t.duration <= limit + 0.5);
-    if let (None, None, Some(v)) = (own_ref, &continued, voice.as_deref().filter(|_| clones)) {
+    if let (None, None, Some(v)) = (own_ref, &continued, voice.as_deref().filter(|_| clones && own != VOXCPM)) {
         let vp = crate::voices::VoicePaths { repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone() };
         // a reference without its text is heard here, as «Recognise the reference text» would do
         if crate::voices::read_transcript(&p.voices_dir, v).is_none_or(|t| t.trim().is_empty()) {
@@ -114,14 +150,23 @@ fn synth_local(
         });
     }
     crate::jobs::check_cancelled()?;
-    let engine = if let Some(selected) = snapshot {
-        selected.bind(&p.repo_root, own, preset.as_deref())?
+    let engine = if let Some(JobSnapshot::Vox { source, voice, reference: captured }) = snapshot {
+        let (wav, _) = reference.as_ref().ok_or_else(|| t!("render-voxcpm-needs-voice"))?;
+        if let Some((dir, name, expected)) = voice {
+            let current = (wav.clone(), vox_digest(wav)?);
+            if captured.get_or_init(|| current.clone()) != &current || vox_voice(dir, name)? != *expected {
+                return Err(t!("render-model-changed"));
+            }
+        }
+        LocalEngine::vox(p, source)?
+    } else if let Some(JobSnapshot::Host(selected)) = snapshot {
+        LocalEngine::Host(selected.bind(&p.repo_root, own, preset.as_deref())?)
     } else if drama {
-        tts_host::drama(&p.models_root)?
+        LocalEngine::Host(tts_host::drama(&p.models_root)?)
     } else if own == crate::engines::supertonic::ENGINE {
-        tts_host::supertonic(&p.repo_root, &p.models_root)?
+        LocalEngine::Host(tts_host::supertonic(&p.repo_root, &p.models_root)?)
     } else if own == crate::engines::audio8::ENGINE {
-        tts_host::audio8(&p.repo_root, &p.models_root)?
+        LocalEngine::Host(tts_host::audio8(&p.repo_root, &p.models_root)?)
     } else {
         return Err(t!("render-model-changed"));
     };
@@ -204,7 +249,8 @@ fn synth_local(
                         };
                         phrase_number += 1;
                         let operation = tts_host::Operation::Block { phrase: phrase_number, joined: joined || joins_next };
-                        let s = tts_host::synth_for(&engine, &req, operation)?;
+                        let s = engine.synth(&req, operation)?;
+                        crate::jobs::check_cancelled()?;
                         words.push(req.text);
                         if (k == 0 && j == 0) || seed == 0 {
                             seed = s.seed;
@@ -289,7 +335,13 @@ fn synth_local(
         top_p: params.top_p,
         max_tokens: params.max_tokens,
         voice: b.own_ref.as_ref().filter(|r| clones && !r.file.is_empty()).map(|r| format!("ref:{}", r.file)).or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default(),
-        engine: if snapshot.is_some() { engine.checked_tag(preset.as_deref())? } else { engine_tag(p, project, own) },
+        engine: match (snapshot, &engine) {
+            (Some(selected @ JobSnapshot::Vox { .. }), _) => selected.tag(),
+            (Some(JobSnapshot::Host(_)), LocalEngine::Host(host)) => host.checked_tag(preset.as_deref())?,
+            (None, _) => engine_tag(p, project, own),
+            #[cfg(test)]
+            _ => unreachable!("mock bound outside VoxCPM2"),
+        },
         fit_stretch: fitted.stretch,
         fit_lead: fitted.lead,
         fit_over: fitted.over,
@@ -500,12 +552,20 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     let voice_of = project.voice_of(&b).unwrap_or_default();
     let engine = project.engine_of(&b);
     let preset = render_preset(&project, &b);
-    let snapshot = tts_host::RenderSnapshot::capture(&p.models_root, engine, preset.clone())?;
+    let snapshot = JobSnapshot::capture(p, &project, &b, &mut VoxInputs::default())?;
     let version = match &snapshot {
         Some(selected) => selected.tag(),
         None => higgs_quant(p),
     };
     let verify = |tag: &str| {
+        if engine == VOXCPM {
+            let fresh = crate::speech::load(&p.workspace, pid)?;
+            if fresh.engine_of(&b) != engine || fresh.voice_of(&b) != project.voice_of(&b)
+                || fresh.params_of(&b) != project.params_of(&b) || fresh.lang_of(&b) != project.lang_of(&b)
+            {
+                return Err(t!("render-model-changed"));
+            }
+        }
         match &snapshot {
             Some(selected) => selected.verify(engine, preset.clone(), tag),
             None => Ok(()),
@@ -516,7 +576,10 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     for (name, entries) in [("before", Vec::new()), ("after", vec![rule])] {
         let stress = sp::stress_applies(&project, &b, &b.text);
         let read = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), Some(voice_of.as_str()).filter(|v| !v.is_empty()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?.text;
-        let made_of = format!("{read}|{voice_of}|{engine}|{version}|{params}");
+        let mut made_of = format!("{read}|{voice_of}|{engine}|{version}|{params}");
+        if let Some(JobSnapshot::Vox { voice: Some((_, _, signature)), .. }) = &snapshot {
+            made_of.push_str(&format!("|{signature}|{}|{}", project.lang_of(&b), ref_limit(&p.models_root)));
+        }
         let file = format!("{}.flac", &blake3::hash(made_of.as_bytes()).to_hex()[..20]);
         let path = dir.join(&file);
         verify(&version)?;

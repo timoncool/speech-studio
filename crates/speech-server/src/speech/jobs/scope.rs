@@ -158,10 +158,12 @@ fn needs_synthesis(project: &SpeechProject, b: &Block, key: &str, scope: &Scope)
 fn planned_blocks<'a>(p: &SpeechPaths, project: &'a SpeechProject, ids: &[String], scope: &Scope) -> Result<Vec<(usize, &'a Block)>, String> {
     let mut blocks = synthesis_candidates(p, project, ids, scope)?;
     // A preceding take can change the continuation key before this block's turn.
-    if !scope.force && blocks.iter().any(|(_, b)| b.active.is_some() && (!project.settings.continuation || crate::engines::is_cloud(project.engine_of(b)))) {
+    let follows_previous = |b: &Block| project.settings.continuation
+        && project.engine_of(b) != VOXCPM && !crate::engines::is_cloud(project.engine_of(b));
+    if !scope.force && blocks.iter().any(|(_, b)| b.active.is_some() && !follows_previous(b)) {
         let selected = blocks.iter().map(|(_, b)| b.id.as_str()).collect();
         let keys = selected_keys(p, project, &selected)?;
-        blocks.retain(|(_, b)| (project.settings.continuation && !crate::engines::is_cloud(project.engine_of(b)))
+        blocks.retain(|(_, b)| follows_previous(b)
             || needs_synthesis(project, b, &keys[&b.id], scope));
     }
     Ok(blocks)
@@ -234,7 +236,19 @@ pub(crate) fn no_voice(p: &SpeechPaths, project: &SpeechProject, wanted: &[Strin
 }
 
 fn missing_voice(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Option<String> {
+    for &(_, b) in blocks {
+        if project.engine_of(b) == VOXCPM && b.own_ref.as_ref().is_none_or(|r| r.file.is_empty()) {
+            if let Some(name) = project.voice_of(b) {
+                match crate::voices::lookup_audio(&p.voices_dir, &name) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return Some(t!("voice-missing", name = name)),
+                    Err(error) => return Some(error),
+                }
+            }
+        }
+    }
     let silent: Vec<String> = blocks.iter()
+        .filter(|(_, b)| project.engine_of(b) != VOXCPM || b.own_ref.as_ref().is_none_or(|r| r.file.is_empty()))
         .filter(|(_, b)| project.voice_of(b).is_none())
         .filter(|(_, b)| crate::engines::get(project.engine_of(b)).is_some_and(|e| e.needs_voice))
         .map(|(n, b)| format!("{} «{}»", n + 1, sp::visible_snippet(&b.text)))
@@ -291,7 +305,12 @@ fn engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize,
         if let Some(why) = window.iter().find(|e| e.id == id).and_then(|e| e.unavailable.clone()) {
             return Some(("model_missing", why));
         }
-        if ["higgs", crate::engines::supertonic::ENGINE, crate::engines::audio8::ENGINE].contains(&id) {
+        if id == VOXCPM {
+            if let Err(error) = voxcpm_source(&p.models_root) {
+                return Some(("model_missing", error));
+            }
+        }
+        if ["higgs", crate::engines::supertonic::ENGINE, crate::engines::audio8::ENGINE, VOXCPM].contains(&id) {
             if let Err(e) = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "tts_backend")) {
                 return Some(("no_device", e));
             }
@@ -323,6 +342,8 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         if let Some((_, error)) = engines_not_ready(p, &project, &blocks) {
             return Err(error);
         }
+    } else if used.contains(&VOXCPM) {
+        voxcpm_source(&p.models_root)?;
     }
     // one error naming every block that cannot be voiced, before any model loads
     if let Some(e) = missing_voice(p, &project, &blocks) {
@@ -331,6 +352,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let library = crate::voices::list(&p.voices_dir).0;
     let unknown: Vec<String> = blocks.iter()
         .filter_map(|&(n, b)| {
+            if project.engine_of(b) == VOXCPM { return None; }
             let engine = crate::engines::get(project.engine_of(b))?;
             let voice = project.voice_of(b)?;
             let missing = engine.clone != "none" && !engine.presets.iter().any(|x| x.id == voice) && !library.iter().any(|x| x.name == voice);
@@ -347,6 +369,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     // a library voice without its reference text is heard once here, before the takes' keys are made of that text
     let mut heard: Vec<String> = Vec::new();
     for &(_, b) in blocks.iter().filter(|(_, b)| b.own_ref.as_ref().is_none_or(|r| r.file.is_empty())) {
+        if project.engine_of(b) == VOXCPM { continue; }
         let Some(voice) = project.voice_of(b) else { continue };
         let clones = crate::engines::get(project.engine_of(b)).is_some_and(|e| e.clone != "none" && !e.presets.iter().any(|x| x.id == voice));
         let untold = crate::voices::read_transcript(&p.voices_dir, &voice).is_none_or(|t| t.trim().is_empty());
@@ -361,7 +384,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let higgs = used.contains(&"higgs") && crate::engines::acpp::higgs_gguf(&p.models_root).is_file();
     let supertonic = used.contains(&crate::engines::supertonic::ENGINE) && crate::engines::supertonic::installed(&p.models_root);
     let audio8 = used.contains(&crate::engines::audio8::ENGINE) && crate::engines::audio8::installed(&p.models_root);
-    if higgs || supertonic || audio8 {
+    if higgs || supertonic || audio8 || used.contains(&VOXCPM) {
         let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "tts_backend"))?;
         builds.push(crate::engines::acpp::component(build));
         builds.extend(crate::engines::acpp::runtime_component(build));
@@ -372,11 +395,11 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     if !builds.is_empty() {
         crate::app::ensure_components(&p.repo_root, &builds, &|ev| progress(ev))?;
     }
-    if blocks.iter().any(|(_, b)| sp::stress_applies(&project, b, &b.text)) {
+    if blocks.iter().any(|(_, b)| project.engine_of(b) != VOXCPM && sp::stress_applies(&project, b, &b.text)) {
         crate::app::ensure_components(&p.repo_root, &[crate::engines::stress::COMPONENT, "onnxruntime"], &|ev| progress(ev))?;
     }
     let planned: BTreeMap<_, _> = blocks.iter().map(|(_, b)| (b.id.as_str(), *b)).collect();
-    let initial_keys = if project.settings.continuation && !used.iter().any(|id| crate::engines::is_cloud(id)) {
+    let initial_keys = if project.settings.continuation && !used.contains(&VOXCPM) && !used.iter().any(|id| crate::engines::is_cloud(id)) {
         BTreeMap::new()
     } else {
         job_keys(p, &project, &planned.keys().copied().collect(), KeyIdentity::into_render)?
@@ -405,7 +428,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         };
         let identity = block_identity(p, &current, b)?;
         if !unchanged_series(b, before) || current.engine_of(b) != project.engine_of(before)
-            || ((!project.settings.continuation || crate::engines::is_cloud(current.engine_of(b)))
+            || ((!project.settings.continuation || current.engine_of(b) == VOXCPM || crate::engines::is_cloud(current.engine_of(b)))
                 && identity.render.as_str() != initial_keys[id].as_str())
             || !needs_synthesis(&current, b, identity.selected(), scope)
         {

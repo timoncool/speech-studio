@@ -32,6 +32,100 @@ type SharedPreparation = std::sync::Arc<(String, PreparedKey)>;
 type BlockKeys = std::collections::HashMap<String, SharedPreparation>;
 type IndexedPreparations = std::collections::HashMap<String, (u64, SharedPreparation)>;
 
+fn vox_tag(source: &VoxSource) -> String {
+    format!("{VOXCPM}:{}", source.key)
+}
+
+fn vox_digest(path: &Path) -> Result<blake3::Hash, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hash = blake3::Hasher::new();
+    hash.update_reader(file).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(hash.finalize())
+}
+
+fn vox_voice(dir: &Path, name: &str) -> Result<String, String> {
+    let audio = crate::voices::lookup_audio(dir, name)?.ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
+    let transcript = crate::voices::read_transcript(dir, name).unwrap_or_default();
+    Ok(format!("{name}|{}|{}", vox_digest(&audio)?, blake3::hash(transcript.as_bytes())))
+}
+
+#[derive(Default)]
+struct VoxInputs {
+    source: std::cell::OnceCell<Result<VoxSource, String>>,
+    voices: BTreeMap<String, Result<String, String>>,
+}
+
+impl VoxInputs {
+    fn source(&self, p: &SpeechPaths) -> Result<&VoxSource, String> {
+        self.source.get_or_init(|| {
+            voxcpm_source(&p.models_root).inspect_err(|error| tracing::warn!("VoxCPM2: {error}"))
+        }).as_ref().map_err(Clone::clone)
+    }
+
+    fn voice(&mut self, p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<Option<(String, String)>, String> {
+        if b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty()) {
+            return Ok(None);
+        }
+        let name = project.voice_of(b).ok_or_else(|| t!("render-voxcpm-needs-voice"))?;
+        let signature = self.voices.entry(name.clone()).or_insert_with(|| vox_voice(&p.voices_dir, &name)).clone()?;
+        Ok(Some((name, signature)))
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum JobSnapshot {
+    Host(tts_host::RenderSnapshot),
+    Vox {
+        source: VoxSource,
+        voice: Option<(PathBuf, String, String)>,
+        reference: std::cell::OnceCell<(PathBuf, blake3::Hash)>,
+    },
+}
+
+impl JobSnapshot {
+    fn capture(p: &SpeechPaths, project: &SpeechProject, b: &Block, inputs: &mut VoxInputs) -> Result<Option<Self>, String> {
+        let own = project.engine_of(b);
+        if own != VOXCPM {
+            return tts_host::RenderSnapshot::capture(&p.models_root, own, render_preset(project, b))
+                .map(|selected| selected.map(Self::Host));
+        }
+        let source = inputs.source(p)?.clone();
+        let voice = inputs.voice(p, project, b)?.map(|(name, signature)| (p.voices_dir.clone(), name, signature));
+        Ok(Some(Self::Vox { source, voice, reference: Default::default() }))
+    }
+
+    fn tag(&self) -> String {
+        match self {
+            Self::Host(host) => host.tag(),
+            Self::Vox { source, .. } => vox_tag(source),
+        }
+    }
+
+    fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
+        match self {
+            Self::Host(host) => host.verify(id, preset, tag),
+            Self::Vox { source, voice, reference } => {
+                crate::jobs::check_cancelled()?;
+                if id != VOXCPM || preset.is_some() || tag != self.tag() {
+                    return Err(t!("render-model-changed"));
+                }
+                source.verify()?;
+                if let Some((dir, name, expected)) = voice {
+                    if vox_voice(dir, name)? != *expected {
+                        return Err(t!("render-model-changed"));
+                    }
+                }
+                if let Some((path, digest)) = reference.get() {
+                    if vox_digest(path)? != *digest {
+                        return Err(t!("render-model-changed"));
+                    }
+                }
+                crate::jobs::check_cancelled()
+            }
+        }
+    }
+}
+
 struct KeyBatch<'a> {
     generation: u64,
     normalization: String,
@@ -46,6 +140,7 @@ struct KeyBatch<'a> {
     limit: f64,
     tags: BTreeMap<(String, Option<String>), preparation::VoiceTag>,
     engines: BTreeMap<String, String>,
+    vox: VoxInputs,
     providers: BTreeMap<String, Result<CloudVoice, String>>,
 }
 
@@ -82,6 +177,7 @@ impl<'a> KeyBatch<'a> {
             limit: ref_limit(&paths.models_root),
             tags: BTreeMap::new(),
             engines: BTreeMap::new(),
+            vox: Default::default(),
             providers: BTreeMap::new(),
         })
     }
@@ -113,10 +209,23 @@ impl<'a> KeyBatch<'a> {
         } else {
             project.voice_of(b)
         };
+        let vox_signature = if own == VOXCPM {
+            let Ok(source) = self.vox.source(p) else {
+                return (KeyIdentity { render: invalid_key(b), legacy: None }, false);
+            };
+            self.engines.entry(own.into()).or_insert_with(|| vox_tag(source));
+            match self.vox.voice(p, project, b) {
+                Ok(voice) => voice.map(|(_, signature)| signature),
+                Err(error) => {
+                    tracing::warn!("VoxCPM2: {error}");
+                    return (KeyIdentity { render: invalid_key(b), legacy: None }, false);
+                }
+            }
+        } else { None };
         let engine = self.engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own));
         let tag = self.tags.entry((own.to_string(), voice.clone())).or_insert_with(|| match preset_of(own, voice.as_deref()) {
             Some(preset) => preparation::VoiceTag::preset(preset),
-            None if cloud => preparation::VoiceTag::read(&p.voices_dir, None),
+            None if cloud || own == VOXCPM => preparation::VoiceTag::read(&p.voices_dir, None),
             None => preparation::VoiceTag::read(&p.voices_dir, voice.as_deref()),
         });
         let stress = sp::stress_applies(project, b, &b.text);
@@ -136,7 +245,7 @@ impl<'a> KeyBatch<'a> {
         } else {
             None
         };
-        let source = if cloud { None } else { self.sources.get(b.id.as_str()).copied() };
+        let source = if cloud || own == VOXCPM { None } else { self.sources.get(b.id.as_str()).copied() };
         let mut without_ref;
         let b = if cloud && b.own_ref.is_some() {
             without_ref = b.clone();
@@ -145,7 +254,8 @@ impl<'a> KeyBatch<'a> {
         } else {
             b
         };
-        let indexed = |prep: &str| sp::indexed_key(project, b, &tag.current, engine, self.limit, prep, source);
+        let voice_signature = vox_signature.as_ref().unwrap_or(&tag.current);
+        let indexed = |prep: &str| sp::indexed_key(project, b, voice_signature, engine, self.limit, prep, source);
         let adapter = adapter_revision(own);
         let caching = cache.is_some();
         let dictionary = self.compiled.content_key();
@@ -217,6 +327,7 @@ impl<'a> KeyBatch<'a> {
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let identity = |prepared: &PreparedKey| {
             let render_only = || KeyIdentity { render: prepared.current.clone(), legacy: None };
+            if own == VOXCPM { return render_only() }
             let Some(take) = active else { return render_only() };
             if take.key == prepared.current || take.key.len() != 20 { return render_only() }
             let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
@@ -379,7 +490,12 @@ pub(crate) fn keys_checked(p: &SpeechPaths, project: &SpeechProject) -> Result<B
 }
 
 pub(crate) fn block_identity(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<KeyIdentity, String> {
-    Ok(KeyBatch::new(p, project)?.identity(b, None))
+    let mut batch = KeyBatch::new(p, project)?;
+    if project.engine_of(b) == VOXCPM {
+        batch.vox.source(p)?;
+        batch.vox.voice(p, project, b)?;
+    }
+    Ok(batch.identity(b, None))
 }
 
 fn block_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<String, String> {
@@ -398,18 +514,23 @@ pub(crate) fn prepare_attempt(
     p: &SpeechPaths,
     project: &SpeechProject,
     b: &Block,
-) -> Result<(KeyIdentity, Result<Option<tts_host::RenderSnapshot>, String>), String> {
-    Ok(KeyBatch::new(p, project)?.attempt_identity(b))
+) -> Result<(KeyIdentity, Result<Option<JobSnapshot>, String>), String> {
+    let mut batch = KeyBatch::new(p, project)?;
+    let attempt = batch.attempt_identity(b);
+    if project.engine_of(b) == VOXCPM {
+        attempt.1.as_ref().map_err(Clone::clone)?;
+    }
+    Ok(attempt)
 }
 
-fn attempt_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<(String, Result<Option<tts_host::RenderSnapshot>, String>), String> {
+fn attempt_key(p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<(String, Result<Option<JobSnapshot>, String>), String> {
     prepare_attempt(p, project, b).map(|(identity, snapshot)| (identity.into_selected(), snapshot))
 }
 
 impl KeyBatch<'_> {
-    fn attempt_identity(&mut self, b: &Block) -> (KeyIdentity, Result<Option<tts_host::RenderSnapshot>, String>) {
+    fn attempt_identity(&mut self, b: &Block) -> (KeyIdentity, Result<Option<JobSnapshot>, String>) {
         let own = self.project.engine_of(b);
-        let snapshot = tts_host::RenderSnapshot::capture(&self.paths.models_root, own, render_preset(self.project, b));
+        let snapshot = JobSnapshot::capture(self.paths, self.project, b, &mut self.vox);
         // A ready or approved block can still be skipped when the weights are offline.
         if let Ok(Some(selected)) = &snapshot {
             self.engines.insert(own.into(), selected.tag());
@@ -417,7 +538,7 @@ impl KeyBatch<'_> {
         (self.identity(b, None), snapshot)
     }
 
-    fn attempt_key(&mut self, b: &Block) -> (String, Result<Option<tts_host::RenderSnapshot>, String>) {
+    fn attempt_key(&mut self, b: &Block) -> (String, Result<Option<JobSnapshot>, String>) {
         let (identity, snapshot) = self.attempt_identity(b);
         (identity.into_selected(), snapshot)
     }
@@ -481,8 +602,8 @@ pub(crate) fn key_for_text(p: &SpeechPaths, project: &SpeechProject, b: &Block, 
     let mut probe = b.clone();
     probe.text = text.to_string();
     probe.active = None;
-    block_key(p, project, &probe).unwrap_or_else(|_| {
-        eprintln!("speech: synthesis key unavailable: dictionary read or validation failed");
+    block_key(p, project, &probe).unwrap_or_else(|error| {
+        eprintln!("speech: synthesis key unavailable: {error}");
         invalid_key(b)
     })
 }
@@ -2361,6 +2482,11 @@ pub(crate) fn engine_tag(p: &SpeechPaths, project: &SpeechProject, engine: &str)
         format!("{}:int8", crate::engines::supertonic::ENGINE)
     } else if engine == crate::engines::audio8::ENGINE {
         format!("{}:q8_0", crate::engines::audio8::ENGINE)
+    } else if engine == VOXCPM {
+        match voxcpm_source(&p.models_root) {
+            Ok(source) => vox_tag(&source),
+            Err(error) => format!("!{engine}: {error}"),
+        }
     } else if crate::engines::qwen_tts::is_engine(&engine) {
         format!("{}:{}", engine, crate::engines::models::qwen_quant(&p.models_root))
     } else {

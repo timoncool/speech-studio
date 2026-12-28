@@ -14,6 +14,8 @@ use crate::speech::{project as sp, text as stx};
 use crate::speech::project::{Block, SpeechProject, Take};
 use crate::speech::text::Piece;
 use crate::engines::tts_host;
+use crate::engines::models::{voxcpm_source, VoxSource};
+use speech_engines::voxcpm::ENGINE as VOXCPM;
 use super::preparation::{self, opts as prep_opts};
 
 pub const SR: u32 = 24_000;
@@ -48,6 +50,17 @@ pub fn warm(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> R
 }
 
 fn load(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> Result<(), String> {
+    if engine == VOXCPM {
+        let source = voxcpm_source(&p.models_root)?;
+        let reference = voice.map(|name| vox_voice(&p.voices_dir, name)).transpose()?;
+        crate::jobs::check_cancelled()?;
+        LocalEngine::vox(p, &source)?;
+        source.verify()?;
+        if reference != voice.map(|name| vox_voice(&p.voices_dir, name)).transpose()? {
+            return Err(t!("render-model-changed"));
+        }
+        return crate::jobs::check_cancelled();
+    }
     let clones = voice.is_some_and(|v| crate::voices::audio_path(&p.voices_dir, v).is_some());
     if engine == crate::engines::models::DRAMA_TTS {
         tts_host::drama(&p.models_root)?;
@@ -96,3 +109,5 @@ include!("jobs/export.rs");
 #[cfg(test)]
 include!("jobs/export_tail.rs");
 include!("jobs/tests.rs");
+#[cfg(test)]
+mod voxcpm_tests;
