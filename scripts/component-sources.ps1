@@ -627,7 +627,7 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                         # 04B validates the pair per archive, not per build.
                         [void]$errors.Add('split_pick_unsupported')
                     }
-                    if ($Unit.family -ceq 'tools' -and !$pin.marker) { [void]$errors.Add('missing_marker') }
+                    if ($Unit.family -cin 'tools','voices' -and !$pin.marker) { [void]$errors.Add('missing_marker') }
                 }
                 if ($Extension) {
                     if (!$pin.marker) { [void]$errors.Add('missing_marker') }

@@ -265,6 +265,9 @@ pub(super) fn validate(doc: &mut Document) -> Result<(), Error> {
             let mut neutral = BTreeMap::new();
             for build in &mut release.builds {
                 check_build(build, unit.kind, &files)?;
+                if unit.unit_id == "official-voices" && (build.os != "any" || !build.needs.is_empty()) {
+                    return Err(Error::new("layout_denied"));
+                }
                 let any = build.os == "any";
                 if !targets.insert((&build.variant, &build.os, &build.arch, &build.backend))
                     || neutral.insert(&build.variant, any).is_some_and(|other| other != any)

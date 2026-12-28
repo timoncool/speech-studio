@@ -536,6 +536,8 @@ try {
         @{family='runtime';change={ $bad.units[0].releases[0].abi='1.31.2' };cause='layout_denied'}
         @{family='runtime';change={ $bad.files[0].contents[0].path='../lib.dll' };reject='bad_path'}
         @{family='voices';change={ $bad.files[0].path='user/voices.json' };cause='layout_denied'}
+        @{family='voices';change={ $bad.files[0].marker=$bad.proofs[0].marker=$null };cause='missing_marker'}
+        @{family='voices';change={ $bad.units[0].releases[0].abi='v2' };cause='layout_denied'}
         @{family='analysis';change={ $bad.proofs=@() };cause='missing_proof'}
         @{family='analysis';change={ $bad.units[0].releases[0].builds[0].needs=@(@{unit_id='missing';release_id='v1';abi='v1'}) };cause='missing_dependency'}
         @{family='analysis';change={

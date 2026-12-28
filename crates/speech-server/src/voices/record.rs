@@ -530,6 +530,9 @@ fn sample_peak<R: std::io::Read>(reader: &mut hound::WavReader<R>) -> Result<f32
     })
 }
 
+pub(crate) const OFFICIAL_UNIT: &str = "official-voices";
+pub(crate) const OFFICIAL_FILE: &str = "voices.json";
+
 // Пак голосов VibeVoice (HF) закреплён коммитом: размер и SHA-256 (lfs.oid) — этой ревизии.
 const VOICE_PACK_URL: &str = "https://huggingface.co/datasets/nerualdreming/VibeVoice/resolve/5c884b3cbdc932c39a5167951c4072120e1a0310/voice-pack.zip";
 const VOICE_PACK_SIZE: u64 = 104_685_334;
@@ -917,6 +920,7 @@ fn checked_part(
     // a dropped connection is taken up again where it stopped, a few times; the part stays for the next try too
     let mut tries = 0;
     loop {
+        crate::jobs::check_cancelled()?;
         tries += 1;
         let on_disk = match std::fs::symlink_metadata(&part) {
             Ok(m) if m.is_file() => m.len(),
@@ -949,6 +953,7 @@ fn checked_part(
             let mut got = if resumed { have } else { 0 };
             let mut buf = [0u8; 1 << 16];
             loop {
+                crate::jobs::check_cancelled()?;
                 let n = resp.read(&mut buf).map_err(|e| format!("{url}: {e}"))?;
                 if n == 0 {
                     break;
@@ -965,6 +970,7 @@ fn checked_part(
             f.flush().map_err(|e| format!("{}: {e}", part.display()))?;
             Ok(got)
         })();
+        crate::jobs::check_cancelled()?;
         match got {
             Ok(got) if got == size => break,
             Ok(got) if got > size => return Err(t!("voices-too-large", url = url.to_string(), size = size)),
@@ -1023,6 +1029,11 @@ fn fetch_voice_at(
     let expected = current()?;
     let verify_owner = library::pin_download(dir, name, true)?;
     let (catalog, revision) = fetch_catalog(client, api, required)?;
+    if expected.is_some() && !catalog["fallback_reason"].is_null()
+        && library::read_card(dir, name)?.source_revision.as_deref() != Some(revision.as_str())
+    {
+        return Err("revision_unavailable".into());
+    }
     let entry = catalog["voices"]
         .as_array()
         .into_iter()
@@ -1051,8 +1062,27 @@ fn fetch_voice_at(
     let audio = format!("{name}.{ext}");
     let mut files = Vec::new();
     let download = |remote: &str, local: &str, bytes: u64, hash: Option<&str>| {
+        let path = dir.join(local);
+        if let Some(digest) = hash {
+            if path.try_exists().map_err(|e| e.to_string())? {
+                let meta = path.symlink_metadata().map_err(|e| e.to_string())?;
+                if !meta.is_file() || crate::model_storage::linked(&meta) {
+                    return Err(library::CHANGED.into());
+                }
+                if meta.len() == bytes {
+                    let copy = stage.path().join(format!("{local}.reuse"));
+                    std::fs::copy(&path, &copy).map_err(|e| e.to_string())?;
+                    let got = crate::setup::sha256_file(&copy, &|| false).map_err(|e| e.to_string())?
+                        .ok_or("SHA-256 cancelled")?;
+                    if got.eq_ignore_ascii_case(digest) {
+                        return Ok(copy);
+                    }
+                    std::fs::remove_file(copy).map_err(|e| e.to_string())?;
+                }
+            }
+        }
         let url = file_url(api, remote, &revision);
-        checked_part(client, &url, &dir.join(local), bytes, hash, &|_| {})
+        checked_part(client, &url, &path, bytes, hash, &|_| {})
     };
     let audio_part = download(file, &audio, size, entry["sha256"].as_str())?;
     if let Some(bytes) = txt_size {
@@ -1086,6 +1116,7 @@ fn fetch_voice_at(
     }
     verify_owner()?;
     verify_media()?;
+    crate::jobs::check_cancelled()?;
     library::publish_download(dir, name, stage, &files, library::move_install)
 }
 
@@ -1096,14 +1127,43 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
 }
 
 fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
+    if let Some(snapshot) = crate::jobs::current_components() {
+        match snapshot.acquire(OFFICIAL_UNIT) {
+            Ok(lease) => {
+                // The JSON data contract does not authorize projecting a ZIP into the library.
+                let path = speech_setup::package_catalogue::Root::Voice.destination(OFFICIAL_FILE);
+                lease.lookup(&path).map_err(|e| e.to_string())?;
+                return Err(format!("archive_unverified: {OFFICIAL_UNIT} {}", lease.generation()));
+            }
+            Err(e) if e.to_string() == "not_selected" => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let manifest = pack_files()?;
+    publish_official_pack(dir, cb, &manifest, |stage, missing| {
+        if let Some(app) = take_pack_from_neighbor(stage, &manifest, missing)? {
+            return Ok(Some(app));
+        }
+        unpack_download(stage, missing, cb)?;
+        Ok(None)
+    })
+}
+
+pub(crate) fn publish_official_pack(
+    dir: &Path,
+    cb: &dyn Fn(serde_json::Value),
+    manifest: &[(&str, u64, &str)],
+    supply: impl FnOnce(&Path, &[&str]) -> Result<Option<String>, String>,
+) -> Result<serde_json::Value, String> {
+    crate::jobs::check_cancelled()?;
     std::fs::create_dir_all(dir).map_err(|e| t!("common-create-dir", path = dir.display().to_string(), error = e.to_string()))?;
     let work = dir.join(library::WORK);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
     let stage = tempfile::tempdir_in(&work).map_err(|e| e.to_string())?;
-    let manifest: Vec<_> = pack_files().collect();
     let mut missing = Vec::new();
     let mut reused = std::collections::BTreeMap::new();
-    for &(name, size, digest) in &manifest {
+    for &(name, size, digest) in manifest {
+        crate::jobs::check_cancelled()?;
         let path = dir.join(name);
         match path.symlink_metadata() {
             Ok(meta) if meta.is_file() && meta.len() == size => {
@@ -1118,23 +1178,39 @@ fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json
             Err(e) => return Err(format!("{}: {e}", path.display())),
         }
     }
-    if let Some(app) = take_pack_from_neighbor(stage.path(), &manifest, &missing)? {
-        library::publish_pack(dir, stage, &manifest, &reused)?;
+    // A matching single file is not proof that we own the other half of the pair.
+    let (occupied, _) = library::occupied_names_readonly(dir)?;
+    for file in &missing {
+        let (stem, _) = file.rsplit_once('.').ok_or(library::CHANGED)?;
+        if namespace::keys(stem).any(|key| occupied.contains(&key)) {
+            return Err(library::CHANGED.into());
+        }
+    }
+    let source = if missing.is_empty() { Some(String::new()) } else { supply(stage.path(), &missing)? };
+    crate::jobs::check_cancelled()?;
+    library::publish_pack(dir, stage, manifest, &reused)?;
+    if let Some(app) = source {
         let count = manifest.len();
         let msg = if app.is_empty() { t!("voices-pack-done", count = count) } else { t!("voices-pack-taken", count = count, app = crate::setup::program_name(&app).to_string()) };
         cb(serde_json::json!({ "stage": "voicepack", "msg": msg, "pct": 100 }));
         return Ok(serde_json::json!({ "extracted": count, "taken_from": (!app.is_empty()).then_some(app) }));
     }
+    let count = missing.len();
+    cb(serde_json::json!({ "stage": "voicepack", "msg": t!("voices-pack-done", count = count), "pct": 100 }));
+    Ok(serde_json::json!({ "extracted": count }))
+}
+
+fn unpack_download(stage: &Path, missing: &[&str], cb: &dyn Fn(serde_json::Value)) -> Result<(), String> {
     cb(serde_json::json!({ "stage": "voicepack", "msg": t!("voices-pack-downloading"), "pct": 0 }));
     let client = dub_llm::net::builder()
         .timeout(None)
         .build()
         .map_err(|e| format!("http: {e}"))?;
-    let zip_path = dir.join("_voice-pack.zip");
+    let zip_path = stage.join("_voice-pack.zip");
     let last = std::sync::Mutex::new(0u64);
     fetch_checked(&client, &crate::setup::mirror_url(VOICE_PACK_URL), &zip_path, VOICE_PACK_SIZE, Some(VOICE_PACK_SHA256), &|got| {
         let mut last = last.lock().unwrap_or_else(|e| e.into_inner());
-        if got - *last >= 1 << 20 || got == VOICE_PACK_SIZE {
+        if got.saturating_sub(*last) >= 1 << 20 || got == VOICE_PACK_SIZE {
             *last = got;
             cb(serde_json::json!({ "stage": "voicepack", "msg": t!("voices-pack-downloading"), "pct": (got as f64 / VOICE_PACK_SIZE as f64 * 90.0) }));
         }
@@ -1144,6 +1220,7 @@ fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json
     let mut zip = zip::ZipArchive::new(zf).map_err(|e| format!("zip: {e}"))?;
     let mut count = 0;
     for i in 0..zip.len() {
+        crate::jobs::check_cancelled()?;
         let mut file = zip.by_index(i).map_err(|e| format!("zip[{i}]: {e}"))?;
         if file.is_dir() { continue; }
         let name = std::path::Path::new(file.name().map_err(|e| format!("zip[{i}]: {e}"))?.as_ref())
@@ -1152,7 +1229,7 @@ fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json
             .map(|s| s.to_string());
         let Some(name) = name else { continue };
         if !missing.contains(&name.as_str()) { continue; }
-        let out = stage.path().join(&name);
+        let out = stage.join(&name);
         let mut o = std::fs::File::create_new(&out).map_err(|e| t!("voices-create-file", name = name.clone(), error = e.to_string()))?;
         std::io::copy(&mut file, &mut o).map_err(|e| t!("voices-unpack-file", name = name.clone(), error = e.to_string()))?;
         count += 1;
@@ -1161,30 +1238,36 @@ fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json
     if count != missing.len() {
         return Err("incomplete voice pack".into());
     }
-    library::publish_pack(dir, stage, &manifest, &reused)?;
-    if let Err(e) = std::fs::remove_file(&zip_path) {
-        tracing::warn!("{}: the pack archive was not removed after unpacking: {e}", zip_path.display());
-    }
-    cb(serde_json::json!({ "stage": "voicepack", "msg": t!("voices-pack-done", count = count), "pct": 100 }));
-    Ok(serde_json::json!({ "extracted": count }))
+    Ok(())
 }
 
 
 /// The files of the pack's archive: name, size and SHA-256 of each.
-fn pack_files() -> impl Iterator<Item = (&'static str, u64, &'static str)> {
-    include_str!("voice_pack.tsv").lines().filter_map(|l| {
-        let mut f = l.split('\t');
-        Some((f.next()?, f.next()?.parse().ok()?, f.next()?))
-    })
+pub(crate) fn pack_files() -> Result<Vec<(&'static str, u64, &'static str)>, String> {
+    let mut files = Vec::new();
+    let mut names = std::collections::BTreeSet::new();
+    for row in include_str!("voice_pack.tsv").lines() {
+        let mut fields = row.split('\t');
+        let name = fields.next().ok_or("invalid voice pack name")?;
+        let size = fields.next().and_then(|s| s.parse::<u64>().ok()).filter(|n| *n > 0)
+            .ok_or("invalid voice pack size")?;
+        let digest = fields.next().filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or("invalid voice pack digest")?;
+        if fields.next().is_some() || library::check_name(name)? != name || !names.insert(name.to_uppercase()) {
+            return Err("invalid voice pack manifest".into());
+        }
+        files.push((name, size, digest));
+    }
+    if files.len() != 100 {
+        return Err("incomplete voice pack manifest".into());
+    }
+    Ok(files)
 }
 
 /// The whole pack linked from the `voices` folder of another program that has every file of it (only the pack's own
 /// files, each by its SHA-256: the rest of that folder is the person's voices and is not touched); the program's id,
-/// empty when the pack is here already, or None when no program has all of it (a file already here and whole is kept).
+/// or None when no program has all the missing files.
 fn take_pack_from_neighbor(stage: &Path, manifest: &[(&str, u64, &str)], missing: &[&str]) -> Result<Option<String>, String> {
-    if missing.is_empty() {
-        return Ok(Some(String::new()));
-    }
     let files: Vec<_> = manifest.iter().copied().filter(|(name, _, _)| missing.contains(name)).collect();
     for neighbor in studio_hub_client::neighbors::current() {
         let theirs = neighbor.data_dir.join("voices");
@@ -1784,7 +1867,7 @@ mod tests {
 
     #[test]
     fn the_pack_lists_every_file_of_its_archive_with_size_and_hash() {
-        let files: Vec<_> = pack_files().collect();
+        let files = pack_files().unwrap();
         assert_eq!(files.len(), 100);
         assert!(files.iter().all(|(name, size, sha)| !name.is_empty() && *size > 0 && sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit())));
         let names: std::collections::HashSet<_> = files.iter().map(|f| f.0).collect();
