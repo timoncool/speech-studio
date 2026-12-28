@@ -34,6 +34,11 @@ impl Embedder {
                 .map_err(|e| format!("CUDA for {}: {e}", onnx.display()))?;
         }
         let session = builder.commit_from_file(onnx).map_err(|e| format!("commit_from_file {}: {e}", onnx.display()))?;
+        if session.inputs().len() != 1 || !session.inputs()[0].dtype().tensor_shape()
+            .is_some_and(|shape| shape.len() == 2 && matches!(shape[0], 1 | -1) && shape[1] == -1)
+        {
+            return Err("voice gate: expected waveform [1, samples]".into());
+        }
         Ok(Self { session })
     }
 
@@ -153,6 +158,8 @@ pub fn save_config(models_root: &Path, cfg: &Config) -> Result<(), String> {
 /// The owner's voice print as it is kept: taken from the speech of the enrolment recording only, and how much of it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Print {
+    #[serde(default)]
+    model: Option<String>,
     print: Vec<f32>,
     speech_secs: f64,
 }
@@ -165,12 +172,31 @@ enum Enrolment {
     Ready(Vec<f32>),
 }
 
+const ORIGINAL: &str = "waveform-16k-192:23db044710b8a30b1208ac4f6ed9a909398232a99c53e66313720b295051d014";
+
+fn source(models_root: &Path) -> Result<(PathBuf, String, Option<crate::app::component_sessions::JobSnapshot>), String> {
+    let snapshot = crate::jobs::current_components();
+    let path = crate::engines::models::analysis_path(models_root, snapshot.as_ref(),
+        "voice-gate", "voice-gate/redimnet2_b3_lm.onnx").map_err(|e| format!("voice gate: {e:#}"))?;
+    let digest = speech_setup::sha256_file(&path, &|| false)
+        .map_err(|e| format!("{}: {e}", path.display()))?.ok_or("voice gate: cancelled")?;
+    Ok((path, format!("waveform-16k-192:{digest}"), snapshot))
+}
+
 fn enrolment(models_root: &Path) -> Enrolment {
     let Ok(body) = std::fs::read(gate_dir(models_root).join("owner.json")) else {
         return Enrolment::None;
     };
     if let Ok(p) = serde_json::from_slice::<Print>(&body) {
         if p.print.len() == EMB_DIM {
+            match source(models_root) {
+                Ok((_, key, _)) if p.model.as_deref().unwrap_or(ORIGINAL) == key => {}
+                Ok(_) => return Enrolment::Stale,
+                Err(e) => {
+                    tracing::warn!("{e}");
+                    return Enrolment::Stale;
+                }
+            }
             return Enrolment::Ready(p.print);
         }
     }
@@ -208,14 +234,17 @@ pub fn forget_owner(models_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The embedder is loaded once and kept for the process.
-fn with_embedder<T>(models_root: &Path, gpu: bool, f: impl FnOnce(&mut Embedder) -> Result<T, String>) -> Result<T, String> {
-    static CACHE: Mutex<Option<Embedder>> = Mutex::new(None);
-    let mut slot = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_none() {
-        *slot = Some(Embedder::load(&model_path(models_root), gpu)?);
+fn with_embedder<T>(models_root: &Path, gpu: bool, f: impl FnOnce(&mut Embedder, &str) -> Result<T, String>) -> Result<T, String> {
+    let (path, key, _snapshot) = source(models_root)?;
+    if path != model_path(models_root) {
+        return f(&mut Embedder::load(&path, gpu)?, &key);
     }
-    f(slot.as_mut().expect("just loaded"))
+    static CACHE: Mutex<Option<(String, bool, Embedder)>> = Mutex::new(None);
+    let mut slot = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.as_ref().is_none_or(|(old, device, _)| old != &key || *device != gpu) {
+        *slot = Some((key.clone(), gpu, Embedder::load(&path, gpu)?));
+    }
+    f(&mut slot.as_mut().expect("just loaded").2, &key)
 }
 
 /// Enrol the owner from 16 kHz mono samples in [-1, 1]: keep the voice print of their speech, the silence and noise
@@ -228,11 +257,13 @@ pub fn enroll(models_root: &Path, gpu: bool, samples: &[f32]) -> Result<f64, Str
     if speech_secs < 1.0 {
         return Err(t!("voice-gate-too-short"));
     }
-    let print = with_embedder(models_root, gpu, |e| e.embed(&speech))?;
+    let print = with_embedder(models_root, gpu, |e, key| Ok(Print {
+        print: e.embed(&speech)?, speech_secs, model: Some(key.to_owned()),
+    }))?;
     let dir = gate_dir(models_root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("owner.json");
-    std::fs::write(&path, serde_json::to_vec(&Print { print, speech_secs }).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, serde_json::to_vec(&print).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(speech_secs)
 }
 
@@ -252,7 +283,7 @@ pub fn score(models_root: &Path, gpu: bool, samples: &[f32]) -> Result<Option<f3
     let Some(owner) = owner_print(models_root) else {
         return Ok(None);
     };
-    let print = with_embedder(models_root, gpu, |e| e.embed(samples))?;
+    let print = with_embedder(models_root, gpu, |e, _| e.embed(samples))?;
     Ok(Some(cosine(&owner, &print)))
 }
 
@@ -580,7 +611,9 @@ mod tests {
         std::fs::write(gate.join("owner.json"), serde_json::to_vec(&vec![0.1f32; EMB_DIM]).unwrap()).unwrap();
         assert!(stale(dir.path()));
         assert!(!enrolled(dir.path()), "the gate does not use it");
-        std::fs::write(gate.join("owner.json"), serde_json::to_vec(&Print { print: vec![0.1; EMB_DIM], speech_secs: 5.9 }).unwrap()).unwrap();
+        std::fs::write(model_path(dir.path()), b"fixture").unwrap();
+        let model = Some(source(dir.path()).unwrap().1);
+        std::fs::write(gate.join("owner.json"), serde_json::to_vec(&Print { model, print: vec![0.1; EMB_DIM], speech_secs: 5.9 }).unwrap()).unwrap();
         assert!(enrolled(dir.path()) && !stale(dir.path()));
         let x: Vec<f32> = (0..32_000).map(|i| i as f32).collect();
         let speech = speech_of(&x, &[(0.5, 1.0), (1.5, 1.75)]);

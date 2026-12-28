@@ -1,0 +1,1101 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "file_id": "dpdfnet-weights",
+      "url": "https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx",
+      "bytes": 10493337,
+      "sha256": "7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b",
+      "marker": "dpdfnet/dpdfnet2_48khz_hr.onnx",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "dpdfnet/dpdfnet2_48khz_hr.onnx",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "silero-vad-weights",
+      "url": "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+      "bytes": 1241056,
+      "sha256": "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+      "marker": "silero-vad/silero-vad-v6.2-F32.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "silero-vad/silero-vad-v6.2-F32.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "smart-turn-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/73ce4162f6cce370dd533c6782b772135c1b2a8e/Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf",
+      "bytes": 32014304,
+      "sha256": "dbd3fde8c39271b201c950d43f027318a3ec650292e40cecc37a29f82abc1e88",
+      "marker": "smart-turn/smart-turn-v3.2-f32.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "smart-turn/smart-turn-v3.2-f32.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "voice-gate-weights",
+      "url": "https://huggingface.co/diarizeapp/redimnet2-b3-onnx/resolve/96144a5d37ba2900e5ba61e726d7cdd7f0c087a8/redimnet2_b3_lm.onnx",
+      "bytes": 19369751,
+      "sha256": "23db044710b8a30b1208ac4f6ed9a909398232a99c53e66313720b295051d014",
+      "marker": "voice-gate/redimnet2_b3_lm.onnx",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "voice-gate/redimnet2_b3_lm.onnx",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "wespeaker-weights",
+      "url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
+      "bytes": 26530309,
+      "sha256": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+      "marker": "faces/wespeaker/voxceleb_resnet34_LM.onnx",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "faces/wespeaker/voxceleb_resnet34_LM.onnx",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "sortformer-license",
+      "url": "https://huggingface.co/altunenes/parakeet-rs/resolve/4d2a8bc71f5c896ec40faa59732e6716295edaf2/nemotron-3-diarization/LICENSE",
+      "bytes": 2660,
+      "sha256": "14cf93aed5ee7c72516170ecb65fb6d7e54ef19217d328c8b00b78eaf61c8b36",
+      "marker": null,
+      "contents": [],
+      "role": "license",
+      "root": "models",
+      "path": "nemotron-diar/LICENSE",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "sortformer-weights",
+      "url": "https://huggingface.co/altunenes/parakeet-rs/resolve/4d2a8bc71f5c896ec40faa59732e6716295edaf2/nemotron-3-diarization/nemotron3_diar_v3.onnx",
+      "bytes": 400506656,
+      "sha256": "915e4fa23b0192ed9fadeb1cdd26847df986d50c92012d177be28d0343bbe03a",
+      "marker": "nemotron-diar/nemotron3_diar_v3.onnx",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "nemotron-diar/nemotron3_diar_v3.onnx",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "wake-word-weights",
+      "url": "https://huggingface.co/allan-valin/wav2vec2phoneme-onnx/resolve/73370fc1a1a47d64886f83e949f96c9ef1619bd4/model.int8.onnx",
+      "bytes": 356545831,
+      "sha256": "91503f9430e1a1123e7cb98bbe665ef2ae741143986083937545e7c0f9132cf5",
+      "marker": "wake-word/model.int8.onnx",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "wake-word/model.int8.onnx",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "wake-word-vocab",
+      "url": "https://huggingface.co/allan-valin/wav2vec2phoneme-onnx/resolve/73370fc1a1a47d64886f83e949f96c9ef1619bd4/vocab.json",
+      "bytes": 4660,
+      "sha256": "bd312de06296e7e3fae4aa2f473b76a14def34d955f419ea4a2441b7bfebc117",
+      "marker": null,
+      "contents": [],
+      "role": "vocab",
+      "root": "models",
+      "path": "wake-word/vocab.json",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-weights",
+      "url": "https://huggingface.co/google/gemma-4-12b-it-qat-q4_0-gguf/resolve/2b318d6ebebf093f50ca4376e858325f10703358/gemma-4-12b-it-qat-q4_0.gguf",
+      "bytes": 6975877728,
+      "sha256": "faff1a63667fac17ac5e777f47114688fcefea96e220e211aaa8d62c2c4561f1",
+      "marker": "mt/gemma-4-12b-it-qat-q4_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "mt/gemma-4-12b-it-qat-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-mmproj-mmproj",
+      "url": "https://huggingface.co/google/gemma-4-12b-it-qat-q4_0-gguf/resolve/2b318d6ebebf093f50ca4376e858325f10703358/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+      "bytes": 175115264,
+      "sha256": "e70b0e5cd80323d5d588b4ed06780356b7b1ba03995a4b8164c6ae9db0ff5989",
+      "marker": "mt/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+      "contents": [],
+      "role": "mmproj",
+      "root": "models",
+      "path": "mt/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-q5_0-weights",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/gemma-4-12b-it-Q5_K_M.gguf",
+      "bytes": 8413574560,
+      "sha256": "1bc633ec98817858bec10f73fa026481c9662449aae4b80a05dfb28ef784c278",
+      "marker": "mt-q5_0/gemma-4-12b-it-Q5_K_M.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "mt-q5_0/gemma-4-12b-it-Q5_K_M.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-q5_0-mmproj-mmproj",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+      "marker": "mt-q5_0/mmproj-F16.gguf",
+      "contents": [],
+      "role": "mmproj",
+      "root": "models",
+      "path": "mt-q5_0/mmproj-F16.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-q6_k-weights",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/gemma-4-12b-it-Q6_K.gguf",
+      "bytes": 9786021280,
+      "sha256": "e1602ddc224c159584eb4c7d6a6c8d682fc6afb2efb8f76c10bfd63ba71436a2",
+      "marker": "mt-q6_k/gemma-4-12b-it-Q6_K.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "mt-q6_k/gemma-4-12b-it-Q6_K.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-q6_k-mmproj-mmproj",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+      "marker": "mt-q6_k/mmproj-F16.gguf",
+      "contents": [],
+      "role": "mmproj",
+      "root": "models",
+      "path": "mt-q6_k/mmproj-F16.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-q8_0-weights",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/gemma-4-12b-it-Q8_0.gguf",
+      "bytes": 12669646240,
+      "sha256": "74d2d4f0b5b08ca8589d1a5f50e689c0984469f3cedbdc7d67458c6e9e35496a",
+      "marker": "mt-q8_0/gemma-4-12b-it-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "mt-q8_0/gemma-4-12b-it-Q8_0.gguf",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "gemma-q8_0-mmproj-mmproj",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+      "marker": "mt-q8_0/mmproj-F16.gguf",
+      "contents": [],
+      "role": "mmproj",
+      "root": "models",
+      "path": "mt-q8_0/mmproj-F16.gguf",
+      "mirrors": [],
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "dpdfnet-weights",
+      "url": "https://huggingface.co/Ceva-IP/DPDFNet/resolve/dd6818d00f50c836fed43a6243ebe49116de5964/onnx/dpdfnet2_48khz_hr.onnx",
+      "bytes": 10493337,
+      "sha256": "7f0575a5cec0ba4ffd8f8bd657e06d007e4ccdd955d76faab922b9d3291dc14b",
+      "marker": "dpdfnet/dpdfnet2_48khz_hr.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "silero-vad-weights",
+      "url": "https://huggingface.co/handy-computer/silero-vad-v6.2-gguf/resolve/a9b2d61c20ae4ddf3644edb34969e8185a485448/silero-vad-v6.2-F32.gguf",
+      "bytes": 1241056,
+      "sha256": "0d871a800c420fdd5d1b17a3aea4296d1c39608f0ff4a9295eb76457eb1c88e6",
+      "marker": "silero-vad/silero-vad-v6.2-F32.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "smart-turn-weights",
+      "url": "https://huggingface.co/audio-cpp/audio.cpp-gguf/resolve/73ce4162f6cce370dd533c6782b772135c1b2a8e/Smart-Turn-v3-GGUF/smart-turn-v3.2-f32.gguf",
+      "bytes": 32014304,
+      "sha256": "dbd3fde8c39271b201c950d43f027318a3ec650292e40cecc37a29f82abc1e88",
+      "marker": "smart-turn/smart-turn-v3.2-f32.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "voice-gate-weights",
+      "url": "https://huggingface.co/diarizeapp/redimnet2-b3-onnx/resolve/96144a5d37ba2900e5ba61e726d7cdd7f0c087a8/redimnet2_b3_lm.onnx",
+      "bytes": 19369751,
+      "sha256": "23db044710b8a30b1208ac4f6ed9a909398232a99c53e66313720b295051d014",
+      "marker": "voice-gate/redimnet2_b3_lm.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "wespeaker-weights",
+      "url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/voxceleb_resnet34_LM.onnx",
+      "bytes": 26530309,
+      "sha256": "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068",
+      "marker": "faces/wespeaker/voxceleb_resnet34_LM.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "sortformer-license",
+      "url": "https://huggingface.co/altunenes/parakeet-rs/resolve/4d2a8bc71f5c896ec40faa59732e6716295edaf2/nemotron-3-diarization/LICENSE",
+      "bytes": 2660,
+      "sha256": "14cf93aed5ee7c72516170ecb65fb6d7e54ef19217d328c8b00b78eaf61c8b36",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "sortformer-weights",
+      "url": "https://huggingface.co/altunenes/parakeet-rs/resolve/4d2a8bc71f5c896ec40faa59732e6716295edaf2/nemotron-3-diarization/nemotron3_diar_v3.onnx",
+      "bytes": 400506656,
+      "sha256": "915e4fa23b0192ed9fadeb1cdd26847df986d50c92012d177be28d0343bbe03a",
+      "marker": "nemotron-diar/nemotron3_diar_v3.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "wake-word-weights",
+      "url": "https://huggingface.co/allan-valin/wav2vec2phoneme-onnx/resolve/73370fc1a1a47d64886f83e949f96c9ef1619bd4/model.int8.onnx",
+      "bytes": 356545831,
+      "sha256": "91503f9430e1a1123e7cb98bbe665ef2ae741143986083937545e7c0f9132cf5",
+      "marker": "wake-word/model.int8.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "wake-word-vocab",
+      "url": "https://huggingface.co/allan-valin/wav2vec2phoneme-onnx/resolve/73370fc1a1a47d64886f83e949f96c9ef1619bd4/vocab.json",
+      "bytes": 4660,
+      "sha256": "bd312de06296e7e3fae4aa2f473b76a14def34d955f419ea4a2441b7bfebc117",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "gemma-weights",
+      "url": "https://huggingface.co/google/gemma-4-12b-it-qat-q4_0-gguf/resolve/2b318d6ebebf093f50ca4376e858325f10703358/gemma-4-12b-it-qat-q4_0.gguf",
+      "bytes": 6975877728,
+      "sha256": "faff1a63667fac17ac5e777f47114688fcefea96e220e211aaa8d62c2c4561f1",
+      "marker": "mt/gemma-4-12b-it-qat-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-mmproj-mmproj",
+      "url": "https://huggingface.co/google/gemma-4-12b-it-qat-q4_0-gguf/resolve/2b318d6ebebf093f50ca4376e858325f10703358/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+      "bytes": 175115264,
+      "sha256": "e70b0e5cd80323d5d588b4ed06780356b7b1ba03995a4b8164c6ae9db0ff5989",
+      "marker": "mt/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-q5_0-weights",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/gemma-4-12b-it-Q5_K_M.gguf",
+      "bytes": 8413574560,
+      "sha256": "1bc633ec98817858bec10f73fa026481c9662449aae4b80a05dfb28ef784c278",
+      "marker": "mt-q5_0/gemma-4-12b-it-Q5_K_M.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-q5_0-mmproj-mmproj",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+      "marker": "mt-q5_0/mmproj-F16.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-q6_k-weights",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/gemma-4-12b-it-Q6_K.gguf",
+      "bytes": 9786021280,
+      "sha256": "e1602ddc224c159584eb4c7d6a6c8d682fc6afb2efb8f76c10bfd63ba71436a2",
+      "marker": "mt-q6_k/gemma-4-12b-it-Q6_K.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-q6_k-mmproj-mmproj",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+      "marker": "mt-q6_k/mmproj-F16.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-q8_0-weights",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/gemma-4-12b-it-Q8_0.gguf",
+      "bytes": 12669646240,
+      "sha256": "74d2d4f0b5b08ca8589d1a5f50e689c0984469f3cedbdc7d67458c6e9e35496a",
+      "marker": "mt-q8_0/gemma-4-12b-it-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "gemma-q8_0-mmproj-mmproj",
+      "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/d997c805aafe035a8024f961c6e1afd6b30d79a5/mmproj-F16.gguf",
+      "bytes": 175115840,
+      "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+      "marker": "mt-q8_0/mmproj-F16.gguf",
+      "contents": []
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "dpdfnet",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Noise removal",
+        "ru": "Шумоподавление",
+        "zh": "降噪",
+        "es": "Reducción de ruido",
+        "fr": "Réduction du bruit",
+        "pt": "Redução de ruído"
+      },
+      "releases": [
+        {
+          "release_id": "dd6818d00f50c836fed43a6243ebe49116de5964",
+          "version": "dd6818d00f50",
+          "order": 1,
+          "protocol": "dpdfnet2",
+          "abi": "onnx-48khz",
+          "builds": [
+            {
+              "variant": "hr",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "dpdfnet-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "silero-vad",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Speech detection",
+        "ru": "Обнаружение речи",
+        "zh": "语音检测",
+        "es": "Detección de voz",
+        "fr": "Détection de parole",
+        "pt": "Detecção de fala"
+      },
+      "releases": [
+        {
+          "release_id": "a9b2d61c20ae4ddf3644edb34969e8185a485448",
+          "version": "a9b2d61c20ae",
+          "order": 1,
+          "protocol": "silero-v6.2",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "f32",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "silero-vad-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "smart-turn",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "End of turn",
+        "ru": "Конец реплики",
+        "zh": "轮次结束",
+        "es": "Fin de turno",
+        "fr": "Fin de tour",
+        "pt": "Fim do turno"
+      },
+      "releases": [
+        {
+          "release_id": "73ce4162f6cce370dd533c6782b772135c1b2a8e",
+          "version": "73ce4162f6cc",
+          "order": 1,
+          "protocol": "smart-turn-v3.2",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "f32",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "smart-turn-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "voice-gate",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Owner identification",
+        "ru": "Определение владельца",
+        "zh": "机主识别",
+        "es": "Identificación del propietario",
+        "fr": "Identification du propriétaire",
+        "pt": "Identificação do proprietário"
+      },
+      "releases": [
+        {
+          "release_id": "96144a5d37ba2900e5ba61e726d7cdd7f0c087a8",
+          "version": "96144a5d37ba",
+          "order": 1,
+          "protocol": "redimnet2-b3",
+          "abi": "waveform-16k-192",
+          "builds": [
+            {
+              "variant": "lm",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "voice-gate-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "wespeaker",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Voice similarity",
+        "ru": "Сходство голосов",
+        "zh": "声音相似度",
+        "es": "Similitud de voces",
+        "fr": "Similarité vocale",
+        "pt": "Semelhança de vozes"
+      },
+      "releases": [
+        {
+          "release_id": "f0c48c298fd835726c27956a5d617bad7115627e",
+          "version": "f0c48c298fd8",
+          "order": 1,
+          "protocol": "wespeaker-resnet34",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "lm",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "wespeaker-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "sortformer",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Speaker separation",
+        "ru": "Разметка говорящих",
+        "zh": "说话人分离",
+        "es": "Diarización",
+        "fr": "Segmentation en locuteurs",
+        "pt": "Diarização"
+      },
+      "releases": [
+        {
+          "release_id": "4d2a8bc71f5c896ec40faa59732e6716295edaf2",
+          "version": "4d2a8bc71f5c",
+          "order": 1,
+          "protocol": "nemotron-diar-v3",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "streaming",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "license",
+                  "file_id": "sortformer-license"
+                },
+                {
+                  "role": "weights",
+                  "file_id": "sortformer-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "wake-word",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Wake phrase",
+        "ru": "Фраза активации",
+        "zh": "唤醒词",
+        "es": "Frase de activación",
+        "fr": "Phrase d’activation",
+        "pt": "Frase de ativação"
+      },
+      "releases": [
+        {
+          "release_id": "73370fc1a1a47d64886f83e949f96c9ef1619bd4",
+          "version": "73370fc1a1a4",
+          "order": 1,
+          "protocol": "wav2vec2phoneme",
+          "abi": "onnx-vocab",
+          "builds": [
+            {
+              "variant": "int8",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "wake-word-weights"
+                },
+                {
+                  "role": "vocab",
+                  "file_id": "wake-word-vocab"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Model Gemma 4 12B q4_0",
+        "ru": "Модель Gemma 4 12B q4_0",
+        "zh": "模型 Gemma 4 12B q4_0",
+        "es": "Modelo Gemma 4 12B q4_0",
+        "fr": "Modèle Gemma 4 12B q4_0",
+        "pt": "Modelo Gemma 4 12B q4_0"
+      },
+      "releases": [
+        {
+          "release_id": "2b318d6ebebf093f50ca4376e858325f10703358",
+          "version": "2b318d6ebebf",
+          "order": 1,
+          "protocol": "gemma4-12b",
+          "abi": "gguf-2b318d6ebebf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "gemma-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-mmproj",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Projector Gemma 4 12B q4_0",
+        "ru": "Проектор Gemma 4 12B q4_0",
+        "zh": "投影器 Gemma 4 12B q4_0",
+        "es": "Proyector Gemma 4 12B q4_0",
+        "fr": "Projecteur Gemma 4 12B q4_0",
+        "pt": "Projetor Gemma 4 12B q4_0"
+      },
+      "releases": [
+        {
+          "release_id": "2b318d6ebebf093f50ca4376e858325f10703358",
+          "version": "2b318d6ebebf",
+          "order": 1,
+          "protocol": "gemma4-12b-mmproj",
+          "abi": "gguf-2b318d6ebebf",
+          "builds": [
+            {
+              "variant": "q4_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "mmproj",
+                  "file_id": "gemma-mmproj-mmproj"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-q5_0",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Model Gemma 4 12B q5_0",
+        "ru": "Модель Gemma 4 12B q5_0",
+        "zh": "模型 Gemma 4 12B q5_0",
+        "es": "Modelo Gemma 4 12B q5_0",
+        "fr": "Modèle Gemma 4 12B q5_0",
+        "pt": "Modelo Gemma 4 12B q5_0"
+      },
+      "releases": [
+        {
+          "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+          "version": "d997c805aafe",
+          "order": 1,
+          "protocol": "gemma4-12b",
+          "abi": "gguf-d997c805aafe",
+          "builds": [
+            {
+              "variant": "q5_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "gemma-q5_0-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-q5_0-mmproj",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Projector Gemma 4 12B q5_0",
+        "ru": "Проектор Gemma 4 12B q5_0",
+        "zh": "投影器 Gemma 4 12B q5_0",
+        "es": "Proyector Gemma 4 12B q5_0",
+        "fr": "Projecteur Gemma 4 12B q5_0",
+        "pt": "Projetor Gemma 4 12B q5_0"
+      },
+      "releases": [
+        {
+          "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+          "version": "d997c805aafe",
+          "order": 1,
+          "protocol": "gemma4-12b-mmproj",
+          "abi": "gguf-d997c805aafe",
+          "builds": [
+            {
+              "variant": "q5_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "mmproj",
+                  "file_id": "gemma-q5_0-mmproj-mmproj"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-q6_k",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Model Gemma 4 12B q6_k",
+        "ru": "Модель Gemma 4 12B q6_k",
+        "zh": "模型 Gemma 4 12B q6_k",
+        "es": "Modelo Gemma 4 12B q6_k",
+        "fr": "Modèle Gemma 4 12B q6_k",
+        "pt": "Modelo Gemma 4 12B q6_k"
+      },
+      "releases": [
+        {
+          "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+          "version": "d997c805aafe",
+          "order": 1,
+          "protocol": "gemma4-12b",
+          "abi": "gguf-d997c805aafe",
+          "builds": [
+            {
+              "variant": "q6_k",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "gemma-q6_k-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-q6_k-mmproj",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Projector Gemma 4 12B q6_k",
+        "ru": "Проектор Gemma 4 12B q6_k",
+        "zh": "投影器 Gemma 4 12B q6_k",
+        "es": "Proyector Gemma 4 12B q6_k",
+        "fr": "Projecteur Gemma 4 12B q6_k",
+        "pt": "Projetor Gemma 4 12B q6_k"
+      },
+      "releases": [
+        {
+          "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+          "version": "d997c805aafe",
+          "order": 1,
+          "protocol": "gemma4-12b-mmproj",
+          "abi": "gguf-d997c805aafe",
+          "builds": [
+            {
+              "variant": "q6_k",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "mmproj",
+                  "file_id": "gemma-q6_k-mmproj-mmproj"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-q8_0",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Model Gemma 4 12B q8_0",
+        "ru": "Модель Gemma 4 12B q8_0",
+        "zh": "模型 Gemma 4 12B q8_0",
+        "es": "Modelo Gemma 4 12B q8_0",
+        "fr": "Modèle Gemma 4 12B q8_0",
+        "pt": "Modelo Gemma 4 12B q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+          "version": "d997c805aafe",
+          "order": 1,
+          "protocol": "gemma4-12b",
+          "abi": "gguf-d997c805aafe",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "gemma-q8_0-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "gemma-q8_0-mmproj",
+      "kind": "model",
+      "family": "analysis",
+      "label": {
+        "en": "Projector Gemma 4 12B q8_0",
+        "ru": "Проектор Gemma 4 12B q8_0",
+        "zh": "投影器 Gemma 4 12B q8_0",
+        "es": "Proyector Gemma 4 12B q8_0",
+        "fr": "Projecteur Gemma 4 12B q8_0",
+        "pt": "Projetor Gemma 4 12B q8_0"
+      },
+      "releases": [
+        {
+          "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+          "version": "d997c805aafe",
+          "order": 1,
+          "protocol": "gemma4-12b-mmproj",
+          "abi": "gguf-d997c805aafe",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "mmproj",
+                  "file_id": "gemma-q8_0-mmproj-mmproj"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "dpdfnet",
+      "dest_rel": "models/dpdfnet/dpdfnet2_48khz_hr.onnx",
+      "alias": "dpdfnet",
+      "unit_id": "dpdfnet",
+      "release_id": "dd6818d00f50c836fed43a6243ebe49116de5964",
+      "variant": "hr",
+      "file_id": "dpdfnet-weights"
+    },
+    {
+      "platform": "all",
+      "id": "silero-vad",
+      "dest_rel": "models/silero-vad/silero-vad-v6.2-F32.gguf",
+      "alias": "silero-vad",
+      "unit_id": "silero-vad",
+      "release_id": "a9b2d61c20ae4ddf3644edb34969e8185a485448",
+      "variant": "f32",
+      "file_id": "silero-vad-weights"
+    },
+    {
+      "platform": "all",
+      "id": "smart-turn",
+      "dest_rel": "models/smart-turn/smart-turn-v3.2-f32.gguf",
+      "alias": "smart-turn",
+      "unit_id": "smart-turn",
+      "release_id": "73ce4162f6cce370dd533c6782b772135c1b2a8e",
+      "variant": "f32",
+      "file_id": "smart-turn-weights"
+    },
+    {
+      "platform": "all",
+      "id": "voice-gate",
+      "dest_rel": "models/voice-gate/redimnet2_b3_lm.onnx",
+      "alias": "voice-gate",
+      "unit_id": "voice-gate",
+      "release_id": "96144a5d37ba2900e5ba61e726d7cdd7f0c087a8",
+      "variant": "lm",
+      "file_id": "voice-gate-weights"
+    },
+    {
+      "platform": "all",
+      "id": "wespeaker",
+      "dest_rel": "models/faces/wespeaker/voxceleb_resnet34_LM.onnx",
+      "alias": "wespeaker",
+      "unit_id": "wespeaker",
+      "release_id": "f0c48c298fd835726c27956a5d617bad7115627e",
+      "variant": "lm",
+      "file_id": "wespeaker-weights"
+    },
+    {
+      "platform": "all",
+      "id": "sortformer",
+      "dest_rel": "models/nemotron-diar/LICENSE",
+      "alias": "sortformer",
+      "unit_id": "sortformer",
+      "release_id": "4d2a8bc71f5c896ec40faa59732e6716295edaf2",
+      "variant": "streaming",
+      "file_id": "sortformer-license"
+    },
+    {
+      "platform": "all",
+      "id": "sortformer",
+      "dest_rel": "models/nemotron-diar/nemotron3_diar_v3.onnx",
+      "alias": "sortformer",
+      "unit_id": "sortformer",
+      "release_id": "4d2a8bc71f5c896ec40faa59732e6716295edaf2",
+      "variant": "streaming",
+      "file_id": "sortformer-weights"
+    },
+    {
+      "platform": "all",
+      "id": "wake-word",
+      "dest_rel": "models/wake-word/model.int8.onnx",
+      "alias": "wake-word",
+      "unit_id": "wake-word",
+      "release_id": "73370fc1a1a47d64886f83e949f96c9ef1619bd4",
+      "variant": "int8",
+      "file_id": "wake-word-weights"
+    },
+    {
+      "platform": "all",
+      "id": "wake-word",
+      "dest_rel": "models/wake-word/vocab.json",
+      "alias": "wake-word",
+      "unit_id": "wake-word",
+      "release_id": "73370fc1a1a47d64886f83e949f96c9ef1619bd4",
+      "variant": "int8",
+      "file_id": "wake-word-vocab"
+    },
+    {
+      "platform": "all",
+      "id": "gemma",
+      "dest_rel": "models/mt/gemma-4-12b-it-qat-q4_0.gguf",
+      "alias": "gemma",
+      "unit_id": "gemma",
+      "release_id": "2b318d6ebebf093f50ca4376e858325f10703358",
+      "variant": "q4_0",
+      "file_id": "gemma-weights"
+    },
+    {
+      "platform": "all",
+      "id": "gemma",
+      "dest_rel": "models/mt/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+      "alias": "gemma",
+      "unit_id": "gemma-mmproj",
+      "release_id": "2b318d6ebebf093f50ca4376e858325f10703358",
+      "variant": "q4_0",
+      "file_id": "gemma-mmproj-mmproj"
+    },
+    {
+      "platform": "all",
+      "id": "gemma-q5_0",
+      "dest_rel": "models/mt-q5_0/gemma-4-12b-it-Q5_K_M.gguf",
+      "alias": "gemma-q5_0",
+      "unit_id": "gemma-q5_0",
+      "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+      "variant": "q5_0",
+      "file_id": "gemma-q5_0-weights"
+    },
+    {
+      "platform": "all",
+      "id": "gemma-q5_0",
+      "dest_rel": "models/mt-q5_0/mmproj-F16.gguf",
+      "alias": "gemma-q5_0",
+      "unit_id": "gemma-q5_0-mmproj",
+      "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+      "variant": "q5_0",
+      "file_id": "gemma-q5_0-mmproj-mmproj"
+    },
+    {
+      "platform": "all",
+      "id": "gemma-q6_k",
+      "dest_rel": "models/mt-q6_k/gemma-4-12b-it-Q6_K.gguf",
+      "alias": "gemma-q6_k",
+      "unit_id": "gemma-q6_k",
+      "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+      "variant": "q6_k",
+      "file_id": "gemma-q6_k-weights"
+    },
+    {
+      "platform": "all",
+      "id": "gemma-q6_k",
+      "dest_rel": "models/mt-q6_k/mmproj-F16.gguf",
+      "alias": "gemma-q6_k",
+      "unit_id": "gemma-q6_k-mmproj",
+      "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+      "variant": "q6_k",
+      "file_id": "gemma-q6_k-mmproj-mmproj"
+    },
+    {
+      "platform": "all",
+      "id": "gemma-q8_0",
+      "dest_rel": "models/mt-q8_0/gemma-4-12b-it-Q8_0.gguf",
+      "alias": "gemma-q8_0",
+      "unit_id": "gemma-q8_0",
+      "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+      "variant": "q8_0",
+      "file_id": "gemma-q8_0-weights"
+    },
+    {
+      "platform": "all",
+      "id": "gemma-q8_0",
+      "dest_rel": "models/mt-q8_0/mmproj-F16.gguf",
+      "alias": "gemma-q8_0",
+      "unit_id": "gemma-q8_0-mmproj",
+      "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+      "variant": "q8_0",
+      "file_id": "gemma-q8_0-mmproj-mmproj"
+    }
+  ]
+}

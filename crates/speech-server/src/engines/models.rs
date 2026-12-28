@@ -246,6 +246,7 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
         "higgs_model" => value == "none" || custom_higgs::local(value),
         "tts" => matches!(value, "q8_0" | "q6_k" | "q4_k_m"),
+        "mt" => GEMMA.iter().any(|model| model.quant == value),
         "llm_provider" | "vision_provider" => LlmBackend::parse(value).is_some(),
         "tts_provider" => matches!(value, "local" | "openrouter" | "google"),
         "google_tts_mode" => matches!(value, "standard" | "batch" | "auto"),
@@ -800,50 +801,81 @@ pub(crate) fn sep_weights(
     Ok(mroot.join(SEP_WEIGHTS[0].2))
 }
 
-/// Gemma MT + vision: папки mt-q8_0/mt-q6_k/mt-q5_0 + mt (q4_0-дефолт). Возврат (модель, mmproj).
-/// Каталог годится, только если есть И модель, И mmproj (полускачанный игнорируется). Имя файла не
-/// важно — берём любой .gguf (mmproj по подстроке). Env-root уже учтён в mroot.
+pub(crate) struct Gemma {
+    pub unit: &'static str,
+    pub projector: &'static str,
+    pub quant: &'static str,
+    pub abi: &'static str,
+    pub weights: &'static str,
+    pub mmproj: &'static str,
+}
+
+pub(crate) const GEMMA: &[Gemma] = &[
+    Gemma {
+        unit: "gemma", projector: "gemma-mmproj", quant: "q4_0", abi: "gguf-2b318d6ebebf",
+        weights: "mt/gemma-4-12b-it-qat-q4_0.gguf",
+        mmproj: "mt/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+    },
+    Gemma {
+        unit: "gemma-q5_0", projector: "gemma-q5_0-mmproj", quant: "q5_0", abi: "gguf-d997c805aafe",
+        weights: "mt-q5_0/gemma-4-12b-it-Q5_K_M.gguf",
+        mmproj: "mt-q5_0/mmproj-F16.gguf",
+    },
+    Gemma {
+        unit: "gemma-q6_k", projector: "gemma-q6_k-mmproj", quant: "q6_k", abi: "gguf-d997c805aafe",
+        weights: "mt-q6_k/gemma-4-12b-it-Q6_K.gguf",
+        mmproj: "mt-q6_k/mmproj-F16.gguf",
+    },
+    Gemma {
+        unit: "gemma-q8_0", projector: "gemma-q8_0-mmproj", quant: "q8_0", abi: "gguf-d997c805aafe",
+        weights: "mt-q8_0/gemma-4-12b-it-Q8_0.gguf",
+        mmproj: "mt-q8_0/mmproj-F16.gguf",
+    },
+];
+
+use crate::app::component_sessions::JobSnapshot;
+
+pub(crate) fn analysis_path(root: &Path, snapshot: Option<&JobSnapshot>, unit: &str, path: &str)
+    -> anyhow::Result<PathBuf>
+{
+    if let Some(snapshot) = snapshot {
+        match snapshot.acquire(unit) {
+            Ok(lease) => return lease.lookup(&format!("models/{path}")),
+            Err(error) if error.to_string() == "not_selected" => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(root.join(path))
+}
+
+pub(crate) fn gemma_paths(root: &Path, sel: &Value, snapshot: Option<&JobSnapshot>, vision: bool)
+    -> anyhow::Result<(PathBuf, PathBuf)>
+{
+    let selected = sel.get("mt");
+    for model in GEMMA.iter().rev() {
+        if selected.is_some_and(|q| q != model.quant) {
+            continue;
+        }
+        let weights = analysis_path(root, snapshot, model.unit, model.weights)?;
+        if selected.is_none() && model.quant != "q4_0" && !weights.is_file() {
+            continue;
+        }
+        let projector = if vision {
+            analysis_path(root, snapshot, model.projector, model.mmproj)?
+        } else {
+            root.join(model.mmproj)
+        };
+        return Ok((weights, projector));
+    }
+    anyhow::bail!("invalid Gemma quantization in active.json")
+}
+
 pub fn resolve_mt(mroot: &Path, sel: &Value) -> (PathBuf, PathBuf) {
-    let dir_for = |q: &str| {
-        if q == "q4_0" { mroot.join("mt") } else { mroot.join(format!("mt-{q}")) }
-    };
-    let find = |dir: &Path, want_mmproj: bool| -> Option<PathBuf> {
-        let mut hit: Option<PathBuf> = None;
-        for e in std::fs::read_dir(dir).ok()?.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("gguf") {
-                continue;
-            }
-            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-            if name.contains("mmproj") == want_mmproj
-                && hit.as_ref().map(|h| p < *h).unwrap_or(true)
-            {
-                hit = Some(p);
-            }
-        }
-        hit
-    };
-    let try_dir = |q: &str| {
-        let d = dir_for(q);
-        match (find(&d, false), find(&d, true)) {
-            (Some(m), Some(mm)) => Some((m, mm)),
-            _ => None,
-        }
-    };
-    if let Some(q) = pick(sel, "mt") {
-        if let Some(r) = try_dir(q) {
-            return r;
-        }
-    }
-    for q in ["q8_0", "q6_k", "q5_0", "q4_0"] {
-        if let Some(r) = try_dir(q) {
-            return r;
-        }
-    }
-    (
-        mroot.join("mt").join("gemma-4-12b-it-qat-q4_0.gguf"),
-        mroot.join("mt").join("mmproj-gemma-4-12b-it-qat-q4_0.gguf"),
-    )
+    gemma_paths(mroot, sel, crate::jobs::current_components().as_ref(), false)
+        .unwrap_or_else(|error| {
+            tracing::error!("Gemma: {error:#}");
+            (PathBuf::new(), PathBuf::new())
+        })
 }
 
 #[cfg(test)]
