@@ -4,9 +4,11 @@ import { useTranslation } from "react-i18next";
 import { Flag, Play, Square, X } from "lucide-react";
 import { named } from "../../lib/a11y";
 import { ApiError } from "../../lib/api";
+import { validateReviewReport, type ReviewDecisionSignal } from "../../lib/directorAnnotations";
 import { useEscapeLayer, LAYER_OPENED } from "../../lib/escape";
 import { previews, review, type DirectorReport } from "../../lib/directorReview";
 import { speechApi, type SpeechProject } from "../../lib/speech";
+import DirectorReviewAnnotations from "./DirectorReviewAnnotations";
 
 type Props = {
   pid: string; refresh: unknown; textOf: (id: string) => string; onJump: (id: string) => void;
@@ -14,6 +16,11 @@ type Props = {
 };
 type Issue = "invalidThreshold" | "invalidSelection" | "requestFailed" | "playbackFailed" | "staleReport";
 const button = "rounded border border-[var(--color-border)] px-2 py-1 hover:text-[var(--color-accent)] disabled:opacity-50";
+
+function speechProjectOf(value: unknown): SpeechProject | null {
+  return value && typeof value === "object" && "kind" in value && value.kind === "speech" && "chapters" in value
+    ? value as SpeechProject : null;
+}
 
 export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onClose, markers, pps }: Props) {
   const { t, i18n } = useTranslation();
@@ -24,6 +31,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   const [threshold, setThreshold] = useState("20");
   const [project, setProject] = useState<SpeechProject | null>(null);
   const [report, setReport] = useState<DirectorReport | null>(null);
+  const [reviewSignals, setReviewSignals] = useState<ReviewDecisionSignal[]>([]);
   const [urls, setUrls] = useState(new Map<string, string | null>());
   const [issue, setIssue] = useState<Issue | null>(null);
   const [busy, setBusy] = useState(false);
@@ -49,6 +57,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     generation.current++;
     stop();
     setReport(null);
+    setReviewSignals([]);
     setUrls(new Map());
     setIssue(null);
     setBusy(false);
@@ -65,15 +74,17 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
 
   const [source, setSource] = useState(refresh);
   if (!Object.is(source, refresh)) {
+    const previous = speechProjectOf(source) || project;
+    const incoming = speechProjectOf(refresh);
     setSource(refresh);
-    setProject(null);
+    setProject(incoming || (refresh === undefined ? previous : null));
     setReport(null);
+    setReviewSignals([]);
     setUrls(new Map());
     setBusy(false);
     setIssue("staleReport");
   }
-  const saved = refresh && typeof refresh === "object" && "kind" in refresh && refresh.kind === "speech" && "chapters" in refresh
-    ? refresh as SpeechProject : project;
+  const saved = speechProjectOf(refresh) || project;
 
   function failed(error: unknown) {
     stop();
@@ -113,7 +124,9 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     try {
       const result = await review(pid, scope === "chapter" ? { chapter } : scope === "ids" ? { ids } : {}, percent);
       if (current !== generation.current) return;
+      const checked = validateReviewReport(result);
       setReport(result);
+      setReviewSignals(checked.signals);
       setBusy(false);
     } catch (error) {
       if (current === generation.current) failed(error);
@@ -206,6 +219,8 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
         ))}
       </div>}
       {issue && <p role="alert" className="text-[var(--color-warn)]">{t(`directorReviewUi.${issue}`)}</p>}
+      {saved && <DirectorReviewAnnotations pid={pid} project={saved} textOf={label}
+        snapshot={report ? report.snapshot : null} revision={report ? report.revision : null} signals={reviewSignals} />}
       {report && <>
         <div className="flex items-center gap-2">
           {t("directorReviewUi.coverage", { checked: number.format(report.coverage.measured), total: number.format(report.coverage.selected) })}
