@@ -515,6 +515,15 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
+    match tool.name {
+        "listen_process" => return vec![json!({
+            "pid":"recording1","operation":"isolate_speech","model":"roformer","rev":0,"start":0.0,"end":1.5
+        })],
+        "listen_process_audio" => return vec![json!({
+            "pid":"recording1","preview_id":"1e897d021304455bbf88d469da903fd7","index":0
+        })],
+        _ => {}
+    }
     let schema = (tool.schema)();
     let properties = schema["properties"].as_object().cloned().unwrap_or_default();
     let sample = |name: &str, property: &Value| -> Value {

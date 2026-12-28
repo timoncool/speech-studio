@@ -628,6 +628,7 @@ pub(super) fn tools() -> &'static [Tool] {
             },
         ];
         all.extend(speech_tools::tools());
+        all.extend(listen_process::tools());
         all.extend(director::tools());
         all.extend(atomic::tools());
         all.extend(window::tools());
@@ -720,6 +721,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "openai_api_log",
         "openai_api_models",
         "listen_audio",
+        "listen_process_audio",
         "project_queue",
         "history_list",
         "speech_live_watch",

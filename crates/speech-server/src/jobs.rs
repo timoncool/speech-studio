@@ -329,6 +329,7 @@ pub struct JobCtl {
 
 #[derive(Default)]
 struct Publication {
+    preview_committed: bool,
     last: Option<Value>,
     stage: String,
     finished: bool,
@@ -363,12 +364,30 @@ impl JobCtl {
     }
 
     /// Взвести отмену и убить дочерние процессы джобы.
-    fn request_cancel(&self) {
+    fn request_cancel(&self) -> Result<(), CancelError> {
+        let publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        if publication.preview_committed {
+            return Err(CancelError::Finished);
+        }
         self.cancel.store(true, Ordering::SeqCst);
+        drop(publication);
         let pids: Vec<u32> = self.children.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().collect();
         for pid in pids {
             kill_pid(pid);
         }
+        Ok(())
+    }
+
+    // The queue normally honours a successful return even after cancellation.
+    // Linearize the preview's visibility with the last cancellable instant.
+    pub(crate) fn commit_preview(&self, publish: impl FnOnce()) -> Result<(), String> {
+        let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        if self.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        publish();
+        publication.preview_committed = true;
+        Ok(())
     }
 
     /// Событие, которое становится «последним» (его первым получит поздний подписчик).
@@ -1065,7 +1084,7 @@ impl JobQueue {
                 }
             }
             JobStatus::Running => {
-                j.ctl.request_cancel();
+                j.ctl.request_cancel()?;
                 return Ok(json!({ "id": job_id, "status": "cancelling" }));
             }
             _ => return Err(CancelError::Finished),

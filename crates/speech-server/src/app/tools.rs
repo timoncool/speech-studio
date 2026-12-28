@@ -16,6 +16,7 @@ mod activity;
 pub(crate) mod assistant;
 mod atomic;
 mod catalog;
+mod listen_process;
 pub(crate) mod guides;
 mod routing;
 mod speech_tools;
@@ -465,13 +466,15 @@ async fn route_answer(
     }
     let read_tool = match name {
         "project_get" | "project_update" => Some("project_get"),
+        "listen_get" => Some("listen_get"),
         "dictionary_get" | "dictionary_set" => Some("dictionary_get"),
         "project_dictionary_get" | "project_dictionary_set" => Some("project_dictionary_get"),
         _ => None,
     };
     let value = if let Some(read) = read_tool {
         let writing = name != read;
-        speech_tools::snapshot(response, read, writing).await.map_err(|error| {
+        let snapshot_kind = if read == "listen_get" { "project_get" } else { read };
+        speech_tools::snapshot(response, snapshot_kind, writing).await.map_err(|error| {
             if writing {
                 format!("{name}: {error}. The write may have succeeded; read again with {read} before making further changes.")
             } else {

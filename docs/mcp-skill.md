@@ -266,6 +266,18 @@ connected and the address to paste.
   `whisper`, `openrouter`, `fal`), `prompt` (a hint Whisper takes, with the corrections' spellings), `denoise` and
   `denoise_db` (DPDFNet before recognition), `vad` (Silero VAD cuts a long recording for Parakeet and Nemotron at
   pauses: `threshold`, `hysteresis`, `min_speech_ms`, `min_silence_ms`, `pad_ms`).
+- **Listening selection preview**: read `listen_get` first. Pass its `_studio_rev` (HTTP `x-project-rev`, integer
+  0…9007199254740991) as `rev`. Call `listen_process` with exactly
+  `{"pid":"recording1","operation":"isolate_speech","model":"roformer","rev":1,"start":0.5,"end":2}`.
+  HTTP: POST `/listen/{pid}/process` with the same JSON minus `pid`. Only the current built-in speech separator
+  is supported. Both ends of the half-open source interval in seconds are rounded to the nearest source frame;
+  the selection must be nonempty and inside the recording. No project edit, copy, destination or keep operation.
+  Follow `{job_id}` with `job_get` (GET `/jobs/{job_id}`); cancel with `job_cancel` (POST `/jobs/{job_id}/cancel`).
+  On done, `result` is `{preview_id,project_id,rev,start,end,rate,tracks:[{index,frames}],expires_at_ms}`.
+  Use `listen_process_audio` with `pid`, `preview_id` and numeric `index` (0 for speech) for a WAV file,
+  or GET `/listen/{pid}/process/{preview_id}/{index}` for WAV bytes. Preview IDs are private to this studio session
+  and project, valid for 24 hours from publication (Unix milliseconds). A changed source or revision invalidates
+  the preview (409 `project_changed`); on 410 `expired` request a new preview. Never pass a source path.
 - **Projects**: `listen_create_from_file` (`listen_upload` uploads a copy),
   `listen_watch_start` / `listen_watch_status` / `listen_watch_stop` (a folder of recordings recognised in the background into files, once or watching it for new ones, going on after a restart), `listen_record_live` (what is heard, phrase by phrase, while the person records from the microphone in the window; the phrases become the recording's first transcript), `listen_record_stop` (ends that recording), `listen_audio` (its sound as a file), `listen_get`, `listen_update` (rename speakers, edit or hide lines, mark
   words `cut`, recognition settings, corrections), `listen_transcribe`, `listen_cut` (a new recording without the
