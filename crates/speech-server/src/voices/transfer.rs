@@ -9,6 +9,8 @@ use serde_json::{json, Value};
 use super::{library as lib, prepare_reference};
 use crate::engines::{qwen_tts, tts_host};
 
+pub(super) mod snapshot;
+
 const MAX_CHARS: usize = 240;
 const PREVIEW_ID_LEN: usize = 20;
 const PREVIEW_LIFETIME: Duration = Duration::from_secs(24 * 60 * 60);
