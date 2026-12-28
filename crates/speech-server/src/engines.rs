@@ -61,6 +61,7 @@ mod qwen_runtime;
 mod supertonic_runtime;
 pub(crate) mod stress;
 pub(crate) mod tcpp_asr;
+pub(crate) mod tinyasr;
 pub(crate) mod tts_host;
 
 #[derive(Clone, Debug)]
