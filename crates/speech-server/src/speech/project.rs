@@ -14,6 +14,9 @@ use serde_json::{json, Value};
 use crate::engines::tts_host::Params;
 use crate::performance::types;
 
+#[cfg(test)]
+pub(super) mod model_profile_tests;
+
 pub(crate) use crate::platform::ids::new_id;
 pub(crate) use crate::platform::time::unix_seconds as now;
 pub(crate) use crate::platform::workspace::is_pid;
@@ -1473,7 +1476,7 @@ impl SpeechProject {
         if self.kind != KIND {
             return Err(format!("this is a {} project, not a speech one", self.kind));
         }
-        self.settings.params.checked()?;
+        self.settings.params.checked_for(Some(&self.settings.engine))?;
         self.director.validate()?;
         let mut seen_tracks = std::collections::HashSet::new();
         for track in &self.tracks {
@@ -1497,7 +1500,8 @@ impl SpeechProject {
         super::naming::name_keys(&self.settings.export_name, &super::naming::EXPORT_NAME_KEYS)?;
         super::naming::name_keys(&self.settings.clip_name, &super::naming::CLIP_NAME_KEYS)?;
         for (speaker, params) in &self.cast_params {
-            params.checked().map_err(|e| format!("speaker {speaker}: {e}"))?;
+            let engine = self.cast_engines.get(speaker).filter(|s| !s.is_empty()).unwrap_or(&self.settings.engine);
+            params.checked_for(Some(engine)).map_err(|e| format!("speaker {speaker}: {e}"))?;
         }
         if let Some((who, fx)) = self.cast_fx.iter().find(|(_, f)| !crate::voices::fx::KINDS.contains(&f.as_str())) {
             return Err(format!("speaker {who}: voice effect {fx} is not one of {:?}", crate::voices::fx::KINDS));
@@ -1560,7 +1564,10 @@ impl SpeechProject {
                     return Err(format!("block {} lang {:?} is not a language code such as en", b.id, b.lang));
                 }
                 if let Some(params) = &b.params {
-                    params.checked().map_err(|e| format!("block {}: {e}", b.id))?;
+                    params.checked_for(Some(self.block_engine(b))).map_err(|e| format!("block {}: {e}", b.id))?;
+                }
+                if let Some(profile) = &self.params_of(b).model_profile {
+                    profile.checked(Some(self.engine_of(b)))?;
                 }
                 if !matches!(b.review.as_str(), "" | "approved" | "fix") {
                     return Err(format!("block {} review {:?} is not approved, fix or none", b.id, b.review));
@@ -2206,7 +2213,8 @@ pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
 pub fn synth_key(project: &SpeechProject, b: &Block, voice_tag: &str, engine: &str, ref_limit: f64, prep: &str) -> String {
     let source = if b.own_ref.is_some() { None } else { continuation_for(project, b, SpeechProject::editor_voice) };
     let parameters = key_parameters(project, b, project.editor_engine(b), ref_limit);
-    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, reference_key(b, source).as_deref())
+    let reference = reference_key(project, b, source, ref_limit);
+    hash_key(project, b, KEY_VERSION, voice_tag, engine, &parameters, prep, reference.as_deref())
 }
 
 // A NUL cannot occur in a library file name. The evidence after it is
@@ -2236,7 +2244,7 @@ fn key_parameters(project: &SpeechProject, b: &Block, own: &str, ref_limit: f64)
     use crate::engines::supertonic;
 
     let p = project.params_of(b);
-    if crate::engines::is_cloud(own) {
+    let parameters = if crate::engines::is_cloud(own) {
         String::new()
     } else {
         let seed = match p.seed_mode.as_str() {
@@ -2248,12 +2256,26 @@ fn key_parameters(project: &SpeechProject, b: &Block, own: &str, ref_limit: f64)
         } else {
             format!("{}|{}|{}|{}|{seed}|{ref_limit}", p.temperature, p.top_k, p.top_p, p.max_tokens)
         }
-    }
+    };
+    let Some(profile) = &p.model_profile else { return parameters };
+    let model = match profile.model_key(own) {
+        Ok(key) => key,
+        Err(reason) => return format!("!model-profile:{reason}"),
+    };
+    let request = serde_json::to_string(&profile.request).expect("typed profile fields");
+    format!("{parameters}|profile:{model}|{request}")
 }
 
-fn reference_key(b: &Block, source: Option<(&Block, &Take)>) -> Option<String> {
-    if let Some(r) = &b.own_ref {
+fn reference_key(project: &SpeechProject, b: &Block, source: Option<(&Block, &Take)>, ref_limit: f64) -> Option<String> {
+    let profile = project.params_of(b).model_profile.is_some();
+    if let Some(r) = b.own_ref.as_ref().filter(|r| !profile || !r.file.is_empty()) {
         Some(format!("own-ref:{}:{}:{}", r.file, r.text.trim(), r.whole))
+    } else if profile {
+        source.filter(|(_, take)| take.duration > 0.5 && take.duration <= ref_limit + 0.5
+            && crate::engines::get(project.engine_of(b)).is_some_and(|m| m.continuation))
+            .map(|(src, take)| format!("continue:{}", json!([
+                src.id, take.file, take.key, take.spoken_text.as_ref().unwrap_or(&take.text)
+            ])))
     } else {
         source.map(|(src, take)| format!("continue:{}:{}", src.id, take.file))
     }
@@ -2271,10 +2293,14 @@ pub(super) fn indexed_key(
     let own = project.engine_of(b);
     let parameters = key_parameters(project, b, own, ref_limit);
     let displaced = comparison_replaces_reference(project, b);
-    let reference = if displaced { None } else { reference_key(b, source) };
+    let profile = project.params_of(b).model_profile.is_some();
+    let reference = if displaced { None } else { reference_key(project, b, source, ref_limit) };
     let key = |tag: &str| hash_key(project, b, KEY_VERSION, tag, engine, &parameters, prep, reference.as_deref());
     let name = project.voice_of(b);
     let (label, evidence) = voice_evidence(voice_tag, own, name.as_deref().unwrap_or_default());
+    if profile {
+        return key(voice_tag);
+    }
     let Some(name) = name else { return key(label) };
     let Some(suffix) = label.strip_prefix(name.as_str()).and_then(|rest| rest.strip_prefix('|')) else {
         return key(label);
@@ -2333,13 +2359,13 @@ pub(super) fn indexed_key_v1(
 ) -> String {
     // Only a 20-character candidate can match a stored v1 key. Inferred text
     // preserves history but is not evidence of what the engine actually read.
-    if active_take(b).is_some_and(|take| take.text_inferred) {
+    if project.params_of(b).model_profile.is_some() || active_take(b).is_some_and(|take| take.text_inferred) {
         return String::new();
     }
     let p = project.params_of(b);
     let seed = if p.seed_mode == "fixed" { p.seed.to_string() } else { "random".into() };
     let parameters = format!("{:.3}|{}|{:.3}|{seed}|{ref_limit:.1}", p.temperature, p.top_k, p.top_p);
-    let reference = if comparison_replaces_reference(project, b) { None } else { reference_key(b, source) };
+    let reference = if comparison_replaces_reference(project, b) { None } else { reference_key(project, b, source, ref_limit) };
     hash_key(project, b, "speech-key-v1", voice_tag, engine, &parameters, prep, reference.as_deref())
 }
 

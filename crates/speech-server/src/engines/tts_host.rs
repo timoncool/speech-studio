@@ -423,7 +423,7 @@ impl Model {
 #[derive(Clone, Debug)]
 pub(crate) enum HostSnapshot {
     Versioned(VersionedSnapshot),
-    Fixed { root: PathBuf, engine: &'static str, preset: Option<String> },
+    Fixed { root: PathBuf, engine: &'static str, preset: Option<String>, profile: OnceLock<String> },
 }
 
 // Same cache identity as speech::jobs::engine_tag. These local engines
@@ -450,7 +450,14 @@ impl HostSnapshot {
             models::DRAMA_TTS => models::DRAMA_TTS,
             _ => return VersionedSnapshot::capture(root, id, preset).map(|s| s.map(Self::Versioned)),
         };
-        Ok(Some(Self::Fixed { root: root.into(), engine, preset }))
+        Ok(Some(Self::Fixed { root: root.into(), engine, preset, profile: OnceLock::new() }))
+    }
+
+    pub(crate) fn select_profile(&self, selection: &super::profiles::ProfileSelection) -> Result<(), String> {
+        if let Self::Fixed { engine, profile, .. } = self {
+            profile.set(selection.model_key(engine)?).map_err(|_| t!("render-model-changed"))?;
+        }
+        Ok(())
     }
 
     pub(crate) fn tag(&self) -> String {
@@ -476,11 +483,11 @@ impl HostSnapshot {
     pub(crate) fn bind(&self, repo_root: &Path, id: &str, preset: Option<&str>) -> Result<Tts, String> {
         match self {
             Self::Versioned(snapshot) => snapshot.bind(repo_root, id, preset),
-            Self::Fixed { root, .. } => {
+            Self::Fixed { root, profile, .. } => {
                 self.verify(id, preset.map(str::to_owned), &self.tag())?;
                 match id {
                     crate::engines::supertonic::ENGINE => supertonic(repo_root, root),
-                    crate::engines::audio8::ENGINE => audio8(repo_root, root),
+                    crate::engines::audio8::ENGINE => audio8_selected(repo_root, root, profile.get().cloned()),
                     models::DRAMA_TTS => drama(root),
                     _ => Err(t!("render-model-changed")),
                 }
@@ -568,7 +575,7 @@ impl VersionedSnapshot {
 #[derive(Clone, PartialEq)]
 enum HostKey {
     Model(Model),
-    Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity },
+    Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity, profile: Option<String> },
     Other(String),
 }
 
@@ -1022,12 +1029,16 @@ pub(super) fn load_supertonic(repo_root: &Path, models_root: &Path) -> Result<Tt
 
 /// Audio8 TTS на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
+    audio8_selected(repo_root, models_root, None)
+}
+
+fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<String>) -> Result<Tts, String> {
     if !crate::engines::audio8::installed(models_root) {
         return Err(t!("render-audio8-missing"));
     }
     let build = acpp::build_for(models::server_choice(models_root, "tts_backend"))?;
     let key = HostKey::Audio8 {
-        repo: repo_root.into(), root: models_root.into(), build,
+        repo: repo_root.into(), root: models_root.into(), build, profile,
         weights: revision(&crate::engines::audio8::gguf(models_root))?,
     };
     let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_audio8(), || {
@@ -1196,6 +1207,8 @@ pub fn unload() {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Params {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) model_profile: Option<super::profiles::ProfileSelection>,
     pub temperature: f64,
     pub top_k: u32,
     pub top_p: f64,
@@ -1212,6 +1225,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Params {
+            model_profile: None,
             temperature: 1.0,
             top_k: 50,
             top_p: 0.95,
@@ -1226,6 +1240,13 @@ impl Default for Params {
 
 impl Params {
     pub fn checked(&self) -> Result<(), String> {
+        self.checked_for(None)
+    }
+
+    pub(crate) fn checked_for(&self, engine: Option<&str>) -> Result<(), String> {
+        if let Some(profile) = &self.model_profile {
+            profile.checked(engine)?;
+        }
         if !(0.05..=2.0).contains(&self.temperature) {
             return Err(format!("temperature {} is outside 0.05..2.0", self.temperature));
         }

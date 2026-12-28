@@ -241,7 +241,7 @@ fn inspect(row: &mut Value, entry: &ModelEntry, build: Build, observation: Check
     Ok(())
 }
 
-fn route(engine: &str, family: &str, model: &str, task: &str, mode: Mode, selected: bool) -> Value {
+pub(crate) fn route(engine: &str, family: &str, model: &str, task: &str, mode: Mode, selected: bool) -> Value {
     json!({
         "engine": engine, "family": family, "model": model, "task": task, "mode": mode,
         "backend": null, "available": false, "installed": false, "selected": selected,

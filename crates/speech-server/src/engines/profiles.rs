@@ -55,14 +55,17 @@ fn registered(row: &Value) -> bool {
 }
 
 fn schema(row: &Value) -> Value {
-    let mut schema = json!({"session":{}, "request":{}});
     if row["running"] != true || row["usable"] != true || !registered(row)
         || row["backend"] != row["planned_backend"] || row["backend"].is_null()
         || !row["reason"].is_null() || row.get("schema").is_some_and(|s| s != 1)
     {
-        return schema;
+        return json!({"session":{}, "request":{}});
     }
-    let has = |scope: &str, key: &str| row[scope].as_array().is_some_and(|a| a.iter().any(|v| v == key));
+    parameter_rules(row, |scope, key| row[scope].as_array().is_some_and(|a| a.iter().any(|v| v == key)))
+}
+
+fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    let mut schema = json!({"session":{}, "request":{}});
     let streaming = row["mode"] == json!(acpp_server::Mode::Streaming);
     if row["family"] == "audio8_tts" && row["model"] == super::acpp::AUDIO8 && row["task"] == "tts" && streaming {
         if has("session_params", "incremental_streaming") {
@@ -85,6 +88,62 @@ fn schema(row: &Value) -> Value {
         }
     }
     schema
+}
+
+impl ProfileSelection {
+    // A saved project must remain readable offline. Only resolve() can admit a live instance.
+    pub(crate) fn checked(&self, engine: Option<&str>) -> Result<&'static Value, &'static str> {
+        use acpp_server::Backend;
+        use crate::components::capabilities;
+        static ROUTES: std::sync::LazyLock<BTreeMap<String, Value>> = std::sync::LazyLock::new(|| {
+            let mut routes = BTreeMap::new();
+            for (model, family, task, mode) in capabilities::audio_specs() {
+                if !matches!(task, "tts" | "clon") || model == super::qwen_tts::ENGINE_STRESS {
+                    continue;
+                }
+                for backend in [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan] {
+                    let mut row = capabilities::route("audio.cpp", family, model, task, mode, false);
+                    row["planned_backend"] = super::acpp::backend_key(backend).into();
+                    row["profile_params"] = parameter_rules(&row, |_, _| true);
+                    routes.insert(route_id(&row), row);
+                }
+            }
+            routes
+        });
+        let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;
+        if engine.is_some_and(|id| row["model"] != id) {
+            return Err("route_changed");
+        }
+        if self.resource.is_some() {
+            return Err("resource_unverified");
+        }
+        if let Some(id) = &self.target_id {
+            let digest = id.strip_prefix("t1-").ok_or("target_missing")?;
+            if digest.len() != 64 || !digest.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+                return Err("target_missing");
+            }
+        }
+        self.check_fields(&row["profile_params"])?;
+        Ok(row)
+    }
+
+    fn check_fields(&self, rules: &Value) -> Result<(), &'static str> {
+        validate(&self.session, &rules["session"], "unknown_session_parameter")?;
+        validate(&self.request, &rules["request"], "unknown_request_parameter")
+    }
+
+    pub(crate) fn model_key(&self, engine: &str) -> Result<String, &'static str> {
+        let row = self.checked(Some(engine))?;
+        let identity = json!({
+            "route_id": self.route_id, "engine": row["engine"], "model": engine,
+            "family": row["family"], "mode": row["mode"], "task": row["task"],
+            "backend": row["planned_backend"], "targetId": self.target_id,
+            "session": self.session, "release_id": row["release_id"], "protocol": row["protocol"],
+            "abi": row["abi"], "generation": row["generation"], "files": row["files"],
+            "identity_reason": "unconfirmed"
+        });
+        Ok(blake3::hash(identity.to_string().as_bytes()).to_hex().to_string())
+    }
 }
 
 fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(), &'static str> {
@@ -191,8 +250,7 @@ pub(crate) fn resolve<'a>(
         }
     }
     let rules = schema(row);
-    validate(&selection.session, &rules["session"], "unknown_session_parameter")?;
-    validate(&selection.request, &rules["request"], "unknown_request_parameter")?;
+    selection.check_fields(&rules)?;
     Ok(ProfileSnapshot { selection: selection.clone(), binding, actual_device: row["actual_device"].clone() })
 }
 

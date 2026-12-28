@@ -91,9 +91,13 @@ pub(crate) enum JobSnapshot {
 impl JobSnapshot {
     fn capture(p: &SpeechPaths, project: &SpeechProject, b: &Block, inputs: &mut VoxInputs) -> Result<Option<Self>, String> {
         let own = project.engine_of(b);
+        project.params_of(b).checked_for(Some(own))?;
         if own != VOXCPM {
-            return tts_host::RenderSnapshot::capture_for_render(&p.models_root, own, render_preset(project, b))
-                .map(|selected| selected.map(Self::Host));
+            let selected = tts_host::RenderSnapshot::capture_for_render(&p.models_root, own, render_preset(project, b))?;
+            if let Some(profile) = &project.params_of(b).model_profile {
+                selected.as_ref().ok_or_else(|| t!("render-model-changed"))?.select_profile(profile)?;
+            }
+            return Ok(selected.map(Self::Host));
         }
         let source = inputs.source(p)?.clone();
         let voice = inputs.voice(p, project, b)?.map(|(name, signature)| (p.voices_dir.clone(), name, signature));
@@ -239,6 +243,10 @@ impl<'a> KeyBatch<'a> {
     fn identity_with_active(&mut self, b: &Block, active: Option<&Take>, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> (KeyIdentity, bool) {
         let (p, project) = (self.paths, self.project);
         let own = project.engine_of(b);
+        if let Err(reason) = project.params_of(b).checked_for(Some(own)) {
+            tracing::warn!("invalid synthesis parameters: {reason}");
+            return (KeyIdentity { render: invalid_key(b), legacy: None }, false);
+        }
         let cloud = crate::engines::is_cloud(own);
         let voice = if cloud {
             let Ok(provider) = self.providers.entry(own.into()).or_insert_with(|| CloudVoice::resolve(p, project, own)) else {
@@ -293,9 +301,10 @@ impl<'a> KeyBatch<'a> {
         } else {
             None
         };
-        let source = if cloud || own == VOXCPM { None } else { self.sources.get(b.id.as_str()).copied() };
+        let profiled_preset = project.params_of(b).model_profile.is_some() && render_preset(project, b).is_some();
+        let source = if cloud || own == VOXCPM || profiled_preset { None } else { self.sources.get(b.id.as_str()).copied() };
         let mut without_ref;
-        let b = if cloud && b.own_ref.is_some() {
+        let b = if (cloud || profiled_preset) && b.own_ref.is_some() {
             without_ref = b.clone();
             without_ref.own_ref = None;
             &without_ref
@@ -379,7 +388,9 @@ impl<'a> KeyBatch<'a> {
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let identity = |prepared: &PreparedKey| {
             let render_only = || KeyIdentity { render: prepared.current.clone(), legacy: None };
-            if own == VOXCPM || b.match_previous.is_some() { return render_only() }
+            if own == VOXCPM || b.match_previous.is_some() || project.params_of(b).model_profile.is_some() {
+                return render_only();
+            }
             let Some(take) = active else { return render_only() };
             if take.key == prepared.current || take.key.len() != 20 { return render_only() }
             let recorded = take.key_recording.as_ref().or(take.metadata_recording.as_ref()).or_else(|| match &take.origin {
@@ -562,7 +573,11 @@ pub(crate) fn keys_with_higgs(
     if let Some(tag) = higgs.as_ref() {
         batch.engines.insert("higgs".into(), tag.clone());
     }
-    let keys = project.blocks().map(|b| (b.id.clone(), batch.key(b, None))).collect();
+    let mut keys = BTreeMap::new();
+    for b in project.blocks() {
+        project.params_of(b).checked_for(Some(project.engine_of(b)))?;
+        keys.insert(b.id.clone(), batch.key(b, None));
+    }
     *higgs = batch.engines.remove("higgs");
     Ok(keys)
 }
@@ -575,6 +590,7 @@ fn prepared_identity(
     p: &SpeechPaths, project: &SpeechProject, b: &Block, higgs: Option<&tts_host::RenderSnapshot>,
 ) -> Result<KeyIdentity, String> {
     verify_higgs(higgs, project, b)?;
+    project.params_of(b).checked_for(Some(project.engine_of(b)))?;
     let mut batch = KeyBatch::prepared(p, project, higgs)?;
     if project.engine_of(b) == VOXCPM {
         batch.vox.source(p)?;

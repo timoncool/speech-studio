@@ -65,6 +65,8 @@ pub(super) mod preparation {
 }
 
 mod take_origin;
+#[cfg(test)]
+mod model_profile_keys;
 pub(super) mod alignment;
 pub(super) mod director_candidate;
 mod export_sources;
