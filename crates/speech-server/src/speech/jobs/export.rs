@@ -119,6 +119,7 @@ fn chapter_split_error(language: &str, first: usize, second: usize, at: usize) -
     }
 }
 
+#[derive(serde::Serialize)]
 pub struct ExportOpts {
     pub format: String,
     pub chapter: Option<String>,
@@ -145,6 +146,129 @@ pub struct ExportRequest {
     pub scope: Option<ExportScope>,
     pub template: Option<String>,
     pub subfolder: Option<String>,
+    pub retry: Option<ExportRetry>,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExportRetry {
+    pub export_id: String,
+    pub part_index: usize,
+}
+
+struct ExportInputs {
+    id: String,
+    versions: BTreeMap<PathBuf, (TakeAudio, String)>,
+}
+
+struct DecodedTakes {
+    remaining: BTreeMap<String, usize>,
+    decoded: BTreeMap<String, Vec<f32>>,
+}
+
+fn input_digest(path: &Path) -> Result<String, String> {
+    crate::setup::sha256_file(path, &crate::jobs::cancelled)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+        .ok_or_else(|| crate::jobs::CANCELLED.to_string())
+}
+
+impl ExportInputs {
+    fn capture(
+        p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&Block], whole: bool,
+        opts: &ExportOpts, request: &ExportRequest, work: &Path, language: &str,
+    ) -> Result<Self, String> {
+        let mut versions = BTreeMap::new();
+        let mut hash = blake3::Hasher::new();
+        let plan = json!(["speech-export-v1", pid, project, opts, format!("{:?}", request.scope),
+            request.template, request.subfolder, language, blocks.iter().map(|b| &b.id).collect::<Vec<_>>()]);
+        hash.update(&serde_json::to_vec(&plan).map_err(|e| e.to_string())?);
+        for b in blocks {
+            crate::jobs::check_cancelled()?;
+            let take = selected_take(b)?;
+            let path = takes_dir(p, pid).join(&take.file);
+            let snapshot = input_digest(&snapshot_path(work, b, take))?;
+            if let std::collections::btree_map::Entry::Vacant(entry) = versions.entry(path.clone()) {
+                entry.insert((take_audio(&path)?, input_digest(&path)?));
+            }
+            if versions[&path].1 != snapshot {
+                return Err(format!("{}: export source changed during snapshot", path.display()));
+            }
+        }
+        if !opts.per_block {
+            let cover = project.book.as_ref().and_then(|book| book.cover.as_ref()).map(|file| p.workspace.join(pid).join(file));
+            let media = crate::speech::tracks::media_dir(&p.workspace, pid);
+            let tracks = project.tracks.iter().filter(|track| whole && !track.muted)
+                .flat_map(|track| &track.clips).map(|clip| media.join(&clip.file));
+            for path in cover.into_iter().chain(tracks) {
+                if !versions.contains_key(&path) {
+                    versions.insert(path.clone(), (take_audio(&path)?, input_digest(&path)?));
+                }
+            }
+        }
+        for (version, digest) in versions.values() {
+            hash.update(digest.as_bytes());
+            hash.update(format!("{:?}", version.modified).as_bytes());
+        }
+        let id = hash.finalize().to_hex().to_string();
+        if request.retry.as_ref().is_some_and(|retry| retry.export_id != id) {
+            return Err("stale or unrelated export retry".into());
+        }
+        Ok(Self { id, versions })
+    }
+
+    fn check(&self, verify_bytes: bool) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        for (path, (version, digest)) in &self.versions {
+            if take_audio(path)? != *version || (verify_bytes && input_digest(path)? != *digest) {
+                return Err(format!("{}: export source changed", path.display()));
+            }
+        }
+        crate::jobs::check_cancelled()
+    }
+
+    fn ready(&self, progress: &dyn Fn(Value), index: usize, total: usize, part: &Value) -> Result<(), String> {
+        progress(json!({"stage":"speech_export_part", "export_id":self.id,
+            "part_index":index + 1, "part_total":total, "part":part}));
+        self.check(false)
+    }
+}
+
+impl DecodedTakes {
+    fn new(blocks: &[&Block]) -> Result<Self, String> {
+        let mut remaining = BTreeMap::new();
+        for block in blocks {
+            *remaining.entry(selected_take(block)?.file.clone()).or_insert(0) += 1;
+        }
+        Ok(Self { remaining, decoded: BTreeMap::new() })
+    }
+
+    fn samples(
+        &mut self, b: &Block, take: &Take, work: &Path,
+        decode: fn(&Path, &Path, Option<u32>) -> Result<(Vec<f32>, u32), String>,
+    ) -> Result<Vec<f32>, String> {
+        let uses = self.remaining.get_mut(&take.file).ok_or("unplanned export source")?;
+        *uses -= 1;
+        if *uses == 0 {
+            if let Some(samples) = self.decoded.remove(&take.file) {
+                return Ok(samples);
+            }
+        } else if let Some(samples) = self.decoded.get(&take.file) {
+            return Ok(samples.clone());
+        }
+        let (samples, _) = decode(&snapshot_path(work, b, take), work, Some(SR))?;
+        if *uses > 0 {
+            self.decoded.insert(take.file.clone(), samples.clone());
+        }
+        Ok(samples)
+    }
+}
+
+fn export_indices(request: &ExportRequest, total: usize) -> Result<std::ops::Range<usize>, String> {
+    match &request.retry {
+        None => Ok(0..total),
+        Some(retry) if (1..=total).contains(&retry.part_index) => Ok(retry.part_index - 1..retry.part_index),
+        Some(_) => Err("retry.part_index outside export plan".into()),
+    }
 }
 
 fn export_template<'a>(project: &'a SpeechProject, opts: &ExportOpts, request: &'a ExportRequest) -> Option<&'a str> {
@@ -170,6 +294,9 @@ pub fn validate_export_request(project: &SpeechProject, opts: &ExportOpts, reque
         }
         if request.subfolder.is_some() {
             return Err("EPUB does not accept subfolder".into());
+        }
+        if request.retry.is_some() {
+            return Err("EPUB does not accept retry".into());
         }
     }
     if let Some(template) = request.template.as_deref().filter(|template| template.trim().is_empty()) {
@@ -374,6 +501,20 @@ fn build_mix<'a>(
     mix_tracks: fn(&Path, &str, &SpeechProject, u32, &mut Vec<f32>, &Path, Option<&mut std::collections::BTreeMap<String, Vec<f32>>>) -> Result<(), String>,
 ) -> Result<(Vec<f32>, Vec<Cue>), String> {
     let export_language = crate::i18n::language();
+    let mut takes = DecodedTakes::new(blocks)?;
+    // EPUB enters the shared montage without the audio export's snapshot validation.
+    if opts.format == "epub" {
+        let mut snapshots = BTreeMap::new();
+        for block in blocks {
+            let take = selected_take(block)?;
+            if takes.remaining[&take.file] > 1 {
+                let digest = input_digest(&snapshot_path(work, block, take))?;
+                if snapshots.entry(&take.file).or_insert_with(|| digest.clone()) != &digest {
+                    return Err(format!("{}: export source changed during snapshot", take.file));
+                }
+            }
+        }
+    }
     let chapter_of: std::collections::HashMap<&str, usize> = project.chapters.iter().enumerate()
         .flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
     let mut mix: Vec<f32> = Vec::new();
@@ -396,7 +537,7 @@ fn build_mix<'a>(
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 90 / blocks.len()) as i64 }));
         crate::jobs::check_cancelled()?;
         let take = selected_take(b)?;
-        let (samples, _) = decode(&snapshot_path(work, b, take), work, Some(SR))?;
+        let samples = takes.samples(b, take, work, decode)?;
         let Rendered { take, at, samples, words, trimmed_words, word_indices } = render_samples(&mut placer, b, take, samples)?;
         let consecutive = whole || previous_source.get(b.id.as_str()).copied().flatten() == prev_block;
         if let Some((prev_at, prev)) = prev_audio.as_ref()
@@ -509,6 +650,7 @@ fn export_with_request_codec(
     validate_export_destination(&exports_root, &subfolder)?;
     let work = tempfile::Builder::new().prefix("export-").tempdir_in(&dir).map_err(|e| e.to_string())?;
     let (blocks, skipped, whole) = plan_export_with(p, pid, &project, opts, request, Some(work.path()))?;
+    let inputs = ExportInputs::capture(p, pid, &project, &blocks, whole, opts, request, work.path(), &export_language.to_string())?;
     let chapter_of: std::collections::HashMap<&str, usize> = project.chapters.iter().enumerate()
         .flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
     let first = chapter_of[blocks[0].id.as_str()];
@@ -518,14 +660,18 @@ fn export_with_request_codec(
     if opts.per_block {
         let mut result = export_clips_with_request(
             p, pid, &project, &blocks, selected, &export_language, opts, request, &subfolder,
-            work.path(), progress, codec,
+            work.path(), progress, codec, inputs,
         )?;
         result["skipped"] = json!(skipped);
+        crate::jobs::check_cancelled()?;
         return Ok(result);
     }
     let mut stems: std::collections::BTreeMap<String, Vec<f32>> = std::collections::BTreeMap::new();
     let (mut mix, cues) = build_mix(
-        p, pid, &project, &blocks, whole, opts, work.path(), progress, &mut stems, codec.decode, codec.mix_tracks,
+        p, pid, &project, &blocks, whole, opts, work.path(), &|mut event| {
+            event["export_id"] = json!(inputs.id);
+            progress(event);
+        }, &mut stems, codec.decode, codec.mix_tracks,
     )?;
     // Interruptions and multipart global marks follow project order. All file-local records
     // follow playback order, with project order breaking ties within a chapter.
@@ -549,6 +695,7 @@ fn export_with_request_codec(
         chapter_starts.push((cue.chapter, cue.at));
     }
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-loudness"), "pct": 92 }));
+    crate::jobs::check_cancelled()?;
     let acx = project.settings.loudness == "acx";
     let seconds = |n: usize| n as f64 / SR as f64;
     let title_for = |ci: usize| {
@@ -580,6 +727,8 @@ fn export_with_request_codec(
     if bounds.iter().any(|(a, z)| a >= z) {
         return Err(t!("speech-export-empty"));
     }
+    let indices = export_indices(request, bounds.len())?;
+    let selected_bounds = &bounds[indices.clone()];
     let unlevelled = (opts.stems && !acx).then(|| mix.clone());
     let levelled = match loudness(&project.settings.loudness) {
         Some((i, tp, _)) if !acx => Some(crate::audio::loudness::level(&mut mix, SR, i, peak_for(&opts.format, tp), true)?),
@@ -670,7 +819,10 @@ fn export_with_request_codec(
     let mut total = 0.0;
     let mut tag_problems: Vec<String> = Vec::new();
     let mut stem_lengths = Vec::new();
-    for (k, &(from, to)) in bounds.iter().enumerate() {
+    let mut checksums = String::new();
+    let mut built = Vec::new();
+    for k in indices.clone() {
+        let (from, to) = bounds[k];
         crate::jobs::check_cancelled()?;
         let (name, index, suffix) = &names[k];
         let ci = chapter_starts[*index].0;
@@ -753,7 +905,7 @@ fn export_with_request_codec(
             cover: project.book.as_ref().and_then(|b| b.cover.as_ref()).map(|c| dir.join(c)),
             lyrics,
         };
-        progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-encoding", n = (k + 1) as i64, total = bounds.len() as i64), "pct": 94 + (k * 5 / bounds.len()) as i64 }));
+        progress(json!({ "type": "progress", "stage": "speech_export", "export_id": inputs.id, "msg": t!("speech-export-encoding", n = (k + 1) as i64, total = bounds.len() as i64), "pct": 94 + (k * 5 / bounds.len()) as i64 }));
         crate::jobs::check_cancelled()?;
         (codec.encode)(audio, &target, work.path(), opts, acx, &meta)?;
         crate::jobs::check_cancelled()?;
@@ -775,6 +927,7 @@ fn export_with_request_codec(
                 tag_problems.push(format!("{file}: {e:#}"));
             }
         }
+        check_staged_audio(&target)?;
         let (acx_report, duration) = if acx {
             let (report, duration) = verify_acx(codec, &target, work.path(), audio.len(),
                 (bounds.len() == 1).then_some(&mut lufs_after))?;
@@ -849,12 +1002,35 @@ fn export_with_request_codec(
         let player = format!("{name}.player.html");
         let html = part_player(&meta.title, &file, timed_blocks, &clipped)?;
         std::fs::write(exports.join(&player), html).map_err(|e| format!("{player}: {e}"))?;
-        outputs.push(json!({ "file": file, "table": table, "subtitles": subtitles, "subtitle_files": subtitle_files,
+        built.extend([table.clone(), timings.clone(), player.clone(), recipe.clone()]);
+        built.extend(chapter_list.iter().cloned());
+        built.extend(subtitle_files.iter().cloned());
+        built.push(file.clone());
+        let mut output = json!({ "file": file, "table": table, "subtitles": subtitles, "subtitle_files": subtitle_files,
             "timings": timings, "player": player, "recipe": recipe, "chapters": chapter_list,
             "path": destination.join(&file).to_string_lossy(), "duration": duration, "acx": acx_report,
             "marks": part_marks, "part_number": subdivisions.then_some(k + 1),
-            "chapter_number": single_chapter.then_some(ci + 1), "chapter_title": single_chapter.then_some(chapter_title) }));
+            "chapter_number": single_chapter.then_some(ci + 1), "chapter_title": single_chapter.then_some(chapter_title) });
+        encode_output_ids(&mut output, &subfolder)?;
+        // The last batch also commits the shared archive and checksum manifest.
+        if k + 1 < indices.end {
+            checksums.push_str(&sha256_manifest(&exports, &built)?);
+            inputs.check(false)?;
+            crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&exports, &exports_root, &subfolder, &built))?;
+            inputs.ready(progress, k, bounds.len(), &output)?;
+            built.clear();
+        }
+        outputs.push(output);
     }
+    if request.retry.is_some() && opts.stems {
+        let (from, to) = selected_bounds[0];
+        for track in stems.values_mut() {
+            track.truncate(to);
+            track.drain(..from);
+        }
+    }
+    let retry_bounds = [(0, selected_bounds[0].1 - selected_bounds[0].0)];
+    let stem_bounds = if request.retry.is_some() { &retry_bounds[..] } else { selected_bounds };
     let mut stems_float = None;
     let stems_zip = if opts.stems && !stems.is_empty() {
         progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-stems", count = stems.len() as i64), "pct": 99 }));
@@ -862,32 +1038,26 @@ fn export_with_request_codec(
         // for editing, but always deliver the promised, summable FLAC archive.
         if acx && stems.values().any(|track| track.iter().any(|s| s.abs() >= 1.0)) {
             let float_name = format!("{}.wav.zip", reserve_name(&mut reserved, &zip_stem, &["wav.zip"]));
-            write_stem_archive(&exports.join(&float_name), &stems, &bounds, &stem_lengths, codec, true)?;
+            write_stem_archive(&exports.join(&float_name), &stems, stem_bounds, &stem_lengths, codec, true)?;
             fit_cancelling_stems(&mut stems);
             stems_float = Some(float_name);
         }
-        write_stem_archive(&exports.join(&zip_name), &stems, &bounds, &stem_lengths, codec, false)?;
+        write_stem_archive(&exports.join(&zip_name), &stems, stem_bounds, &stem_lengths, codec, false)?;
         Some(zip_name)
     } else {
         None
     };
-    let mut built: Vec<String> = Vec::new();
-    for out in &outputs {
-        for key in ["file", "table", "timings", "player", "recipe", "chapters"] {
-            built.extend(out[key].as_str().map(str::to_string));
-        }
-        built.extend(out["subtitle_files"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string));
-    }
     built.extend(stems_zip.clone());
     built.extend(stems_float.clone());
-    std::fs::write(exports.join(&manifest), sha256_manifest(&exports, &built)?).map_err(|e| format!("{manifest}: {e}"))?;
+    checksums.push_str(&sha256_manifest(&exports, &built)?);
+    std::fs::write(exports.join(&manifest), checksums).map_err(|e| format!("{manifest}: {e}"))?;
     built.push(manifest.clone());
+    let public_manifest = public_export_id(&subfolder, &manifest)?;
+    let public_stems = stems_zip.as_deref().map(|name| public_export_id(&subfolder, name)).transpose()?;
+    let public_stems_float = stems_float.as_deref().map(|name| public_export_id(&subfolder, name)).transpose()?;
+    inputs.check(true)?;
     crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&exports, &exports_root, &subfolder, &built))?;
-    if !subfolder.is_empty() {
-        for output in &mut outputs {
-            encode_output_ids(output, &subfolder)?;
-        }
-    }
+    inputs.ready(progress, indices.end - 1, bounds.len(), &outputs[outputs.len() - 1])?;
     let mut result = outputs[0].clone();
     if outputs.len() > 1 {
         // Only multipart exports need a second, book-wide clock. A start on a
@@ -907,12 +1077,12 @@ fn export_with_request_codec(
         result["chapter_number"] = Value::Null;
         result["chapter_title"] = Value::Null;
         result["parts"] = Value::Array(outputs);
+    } else if bounds.len() > 1 {
+        result["parts"] = Value::Array(outputs);
     } else {
         result["parts"] = Value::Null;
     }
-    let public_manifest = public_export_id(&subfolder, &manifest)?;
-    let public_stems = stems_zip.as_deref().map(|name| public_export_id(&subfolder, name)).transpose()?;
-    let public_stems_float = stems_float.as_deref().map(|name| public_export_id(&subfolder, name)).transpose()?;
+    result["export_id"] = json!(inputs.id);
     result["manifest"] = json!(public_manifest);
     result["stems"] = json!(public_stems);
     result["stems_float"] = json!(public_stems_float);
@@ -921,7 +1091,22 @@ fn export_with_request_codec(
     result["skipped"] = json!(skipped);
     result["lufs_before"] = json!(lufs_before);
     result["lufs"] = json!(lufs_after);
+    crate::jobs::check_cancelled()?;
     Ok(result)
+}
+
+fn check_staged_audio(path: &Path) -> Result<(), String> {
+    let meta = path.symlink_metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() || is_reparse_point(&meta) || meta.len() == 0 {
+        return Err(format!("{}: invalid staged audio", path.display()));
+    }
+    if path.extension().is_some_and(|ext| ext == "wav") && meta.len() <= u32::MAX as u64 {
+        let reader = hound::WavReader::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if reader.duration() == 0 || reader.spec().sample_rate == 0 {
+            return Err(format!("{}: empty staged WAV", path.display()));
+        }
+    }
+    Ok(())
 }
 
 // Remove only the excess cancelling amplitude: subtract the same amount from
@@ -1557,7 +1742,7 @@ fn publish_checked(
             return Err(format!("{}: {}", destination.join(name).display(), std::io::ErrorKind::AlreadyExists));
         }
     }
-    // A batch of clips is a single directory move. Only multi-file builds need rollback pins.
+    // Only multi-file batches need rollback pins.
     #[cfg(unix)]
     let mut slot = (files.len() > 1).then(|| reserve_rollback(destination)).transpose()
         .map_err(|e| format!("{}: {e}", destination.display()))?;
@@ -1644,9 +1829,10 @@ fn export_clips(
     export_language: &crate::i18n::fluent_templates::LanguageIdentifier,
     opts: &ExportOpts, work: &Path, progress: &dyn Fn(Value), codec: &ExportCodec,
 ) -> Result<Value, String> {
+    let inputs = ExportInputs::capture(p, pid, project, blocks, false, opts, &ExportRequest::default(), work, &export_language.to_string())?;
     export_clips_with_request(
         p, pid, project, blocks, source_chapter, export_language, opts,
-        &ExportRequest::default(), &[], work, progress, codec,
+        &ExportRequest::default(), &[], work, progress, codec, inputs,
     )
 }
 
@@ -1654,8 +1840,10 @@ fn export_clips_with_request(
     p: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&Block], source_chapter: Option<usize>,
     export_language: &crate::i18n::fluent_templates::LanguageIdentifier,
     opts: &ExportOpts, request: &ExportRequest, subfolder: &[String], work: &Path,
-    progress: &dyn Fn(Value), codec: &ExportCodec,
+    progress: &dyn Fn(Value), codec: &ExportCodec, inputs: ExportInputs,
 ) -> Result<Value, String> {
+    let indices = export_indices(request, blocks.len())?;
+    let mut takes = DecodedTakes::new(&blocks[indices.clone()])?;
     let exports_root = p.workspace.join(pid).join("exports");
     let destination = export_directory(&exports_root, subfolder);
     validate_export_destination(&exports_root, subfolder)?;
@@ -1723,12 +1911,16 @@ fn export_clips_with_request(
         recipe.push("recipe.json".into());
         crate::speech::naming::export_id(&recipe)?;
     }
+    let mut clip_folder = subfolder.to_vec();
+    clip_folder.push(base.clone());
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    for (i, (b, name)) in blocks.iter().zip(names).enumerate() {
-        progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 100 / blocks.len()) as i64 }));
+    for i in indices.clone() {
+        let b = blocks[i];
+        let name = &names[i];
+        progress(json!({ "type": "progress", "stage": "speech_export", "export_id": inputs.id, "msg": t!("speech-export-block", n = (i + 1) as i64, total = blocks.len() as i64), "pct": (i * 100 / blocks.len()) as i64 }));
         crate::jobs::check_cancelled()?;
         let take = selected_take(b)?;
-        let (samples, _) = (codec.decode)(&snapshot_path(work, b, take), work, Some(SR))?;
+        let samples = takes.samples(b, take, work, codec.decode)?;
         let mut samples = if acx {
             render_samples(&mut placer, b, take, samples)?.samples
         } else {
@@ -1764,6 +1956,7 @@ fn export_clips_with_request(
         let target = folder.join(&name);
         (codec.encode)(&samples, &target, work, opts, acx, &meta)?;
         crate::jobs::check_cancelled()?;
+        check_staged_audio(&target)?;
         let file = if subfolder.is_empty() {
             format!("{base}/{name}")
         } else {
@@ -1773,14 +1966,18 @@ fn export_clips_with_request(
             crate::speech::naming::export_id(&path)?
         };
         let mut how = recipe_block(b, take);
-        if acx {
+        let (report, length) = if acx {
             let (report, length) = verify_acx(codec, &target, work, samples.len(), None)?;
-            duration += length;
-            parts.push(json!({ "file": file, "part_number": i + 1, "duration": length, "acx": report,
-                "chapter": source.map(|(_, c)| &c.id),
-                "chapter_number": source.map(|(index, _)| index + 1), "chapter_title": source.map(|(_, c)| &c.title) }));
             how["start"] = json!(crate::speech::acx::HEAD);
-        }
+            (Some(report), length)
+        } else {
+            (None, samples.len() as f64 / SR as f64)
+        };
+        duration += length;
+        parts.push(json!({ "file": file, "part_number": i + 1, "duration": length, "acx": report,
+            "path": destination.join(&base).join(name).to_string_lossy(),
+            "chapter": source.map(|(_, c)| &c.id),
+            "chapter_number": source.map(|(index, _)| index + 1), "chapter_title": source.map(|(_, c)| &c.title) }));
         if let Some((index, chapter)) = source {
             how["chapter"] = json!(chapter.id);
             how["chapter_number"] = json!(index + 1);
@@ -1789,6 +1986,16 @@ fn export_clips_with_request(
         how["file"] = json!(name);
         made.push(how);
         files.push(file);
+        if i + 1 < indices.end {
+            inputs.check(false)?;
+            if i == indices.start {
+                crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&stage, &exports_root, subfolder, std::slice::from_ref(&base)))?;
+                std::fs::create_dir(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+            } else {
+                crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&folder, &exports_root, &clip_folder, std::slice::from_ref(name)))?;
+            }
+            inputs.ready(progress, i, blocks.len(), &parts[parts.len() - 1])?;
+        }
     }
     let body = json!({
         "made_with": format!("Speech Studio {}", crate::app::service::app_version()),
@@ -1800,7 +2007,15 @@ fn export_clips_with_request(
     });
     let recipe = folder.join("recipe.json");
     std::fs::write(&recipe, serde_json::to_vec_pretty(&body).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", recipe.display()))?;
-    crate::speech::storage::with_project_lock(&p.workspace, pid, || publish_export(&stage, &exports_root, subfolder, std::slice::from_ref(&base)))?;
+    inputs.check(true)?;
+    crate::speech::storage::with_project_lock(&p.workspace, pid, || {
+        if indices.len() == 1 {
+            publish_export(&stage, &exports_root, subfolder, std::slice::from_ref(&base))
+        } else {
+            publish_export(&folder, &exports_root, &clip_folder, &["recipe.json".into(), names[indices.end - 1].clone()])
+        }
+    })?;
+    inputs.ready(progress, indices.end - 1, blocks.len(), &parts[parts.len() - 1])?;
     let public_recipe = if subfolder.is_empty() {
         format!("{base}/recipe.json")
     } else {
@@ -1809,7 +2024,7 @@ fn export_clips_with_request(
         path.push("recipe.json".into());
         crate::speech::naming::export_id(&path)?
     };
-    let mut result = json!({ "files": files, "recipe": public_recipe, "folder": destination.join(&base).to_string_lossy() });
+    let mut result = json!({ "export_id": inputs.id, "files": files, "recipe": public_recipe, "folder": destination.join(&base).to_string_lossy() });
     if acx {
         result["duration"] = json!(duration);
         result["acx"] = if parts.len() == 1 { parts[0]["acx"].clone() } else { Value::Null };
@@ -2482,7 +2697,7 @@ mod export {
     }
 
     #[test]
-    fn snapshot_keeps_take_and_bytes_across_replacement() {
+    fn changed_source_stops_publication_even_with_a_private_snapshot() {
         let root = tempfile::tempdir().unwrap();
         let (p, pid, mut project) = book(root.path(), "# Intro\nPending.\n# Intro\nOriginal.", &[0]);
         let chapter = project.chapters[1].id.clone();
@@ -2495,18 +2710,15 @@ mod export {
         b.takes.push(second);
         b.active = Some(2);
         let opts = ExportOpts { chapter: Some(chapter), ..options() };
-        let output = export_with(&p, &pid, &opts, &|ev| {
+        let error = export_with(&p, &pid, &opts, &|ev| {
             if ev["pct"] == 0 {
                 write_mono_f32(&src, &changed, SR).unwrap();
                 crate::speech::save(&p.workspace, &pid, &project).unwrap();
             }
-        }, &PCM).unwrap();
+        }, &PCM).unwrap_err();
+        assert!(error.contains("source changed"), "{error}");
+        assert!(!p.workspace.join(&pid).join("exports/02 Book - Intro.wav").exists());
         assert_eq!(read_mono_f32(&src).unwrap().0, changed);
-        assert_eq!(read_mono_f32(Path::new(output["path"].as_str().unwrap())).unwrap().0, original);
-        assert_eq!(output["file"], "02 Book - Intro.wav");
-        let recipe: Value = serde_json::from_str(&sidecar(&output, "recipe")).unwrap();
-        assert_eq!(recipe["blocks"][0]["take"], 1);
-        assert_eq!(recipe["export"]["chapter_number"], 2);
         fs::write(takes_dir(&p, &pid).join("second.wav"), b"modified").unwrap();
         for allow_duration in [true, false] {
             for allow_unvoiced in [true, false] {
@@ -3151,6 +3363,9 @@ mod export {
         let root = tempfile::tempdir().unwrap();
         let (p, pid, mut project) = book(root.path(), "# A\nFirst.", &[]);
         project.settings.loudness = "acx".into();
+        let media = crate::speech::tracks::media_dir(&p.workspace, &pid);
+        fs::create_dir_all(&media).unwrap();
+        write_mono_f32(&media.join("pulse.wav"), &[0.0; 12000], SR).unwrap();
         project.tracks.push(sp::Track {
             id: sp::new_id(), name: "Pulse".into(),
             clips: [0.0, 0.5].map(|start| sp::TrackClip {
@@ -4723,6 +4938,218 @@ mod export {
     }
 
     #[test]
+    fn shared_take_decodes_once_and_each_published_part_is_readable_immediately() {
+        thread_local! {
+            static READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+            static WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = book(root.path(), "# A\nFirst.\n# B\nSecond.\n# C\nThird.\n# D\nFourth.", &[]);
+        let shared = project.chapters[0].blocks[0].takes[0].file.clone();
+        for chapter in &mut project.chapters {
+            chapter.blocks[0].takes[0].file.clone_from(&shared);
+        }
+        project.chapters[0].blocks[0].pause_ms = Some(2500);
+        let request = ExportRequest {
+            scope: Some(ExportScope::Blocks(project.blocks().map(|b| b.id.clone()).collect())),
+            ..Default::default()
+        };
+        for per_block in [false, true] {
+            for format in ["wav", "mp3"] {
+                READS.set(0);
+                WRITES.set(0);
+                let acx = format == "mp3";
+                project.settings.loudness = if acx { "acx" } else { "off" }.into();
+                let keys = keys_checked(&p, &project).unwrap();
+                for chapter in &mut project.chapters {
+                    let block = &mut chapter.blocks[0];
+                    block.takes[0].key = keys[&block.id].clone();
+                }
+                crate::speech::save(&p.workspace, &pid, &project).unwrap();
+                let opts = ExportOpts { per_chapter: !per_block, per_block, format: format.into(), ..options() };
+                let codec = ExportCodec {
+                    decode: |path, _, rate| {
+                        if rate.is_some() {
+                            READS.set(READS.get() + 1);
+                        }
+                        read_mono_f32(path)
+                    },
+                    encode: |audio, target, _, opts, acx, _| {
+                        WRITES.set(WRITES.get() + 1);
+                        assert_eq!(acx, opts.format == "mp3");
+                        let mut pcm = audio.to_vec();
+                        if acx && WRITES.get() == 2 {
+                            pcm.iter_mut().for_each(|s| *s *= 0.1);
+                        }
+                        write_mono_f32(target, &pcm, SR)
+                    },
+                    ..PCM
+                };
+                let events = std::cell::RefCell::new(Vec::new());
+                let output = export_with_request_codec(&p, &pid, &opts, &request, &|event| {
+                    if event["stage"] != "speech_export_part" { return; }
+                    let index = events.borrow().len() + 1;
+                    assert_eq!(WRITES.get(), index);
+                    assert_eq!(event["part_index"], index);
+                    assert_eq!(event["part_total"], 4);
+                    let part = &event["part"];
+                    let (audio, rate) = read_mono_f32(Path::new(part["path"].as_str().unwrap())).unwrap();
+                    assert_eq!(part["duration"], audio.len() as f64 / rate as f64);
+                    if acx {
+                        assert_eq!(part["acx"], json!(crate::speech::acx::report(&audio, rate).unwrap()));
+                        assert_eq!(part["acx"]["passed"], index != 2);
+                    } else if !per_block && index == 1 {
+                        assert_eq!(part["duration"], 3.5);
+                        assert!(audio[SR as usize..].iter().all(|&s| s == 0.0));
+                    }
+                    if !per_block {
+                        for key in ["subtitles", "recipe", "table", "timings", "player"] {
+                            assert!(!sidecar(part, key).is_empty());
+                        }
+                    }
+                    events.borrow_mut().push(event);
+                }, &codec).unwrap();
+                assert_eq!(READS.get(), 1);
+                assert_eq!(events.borrow().len(), 4);
+                for (i, event) in events.into_inner().into_iter().enumerate() {
+                    assert_eq!(event["export_id"], output["export_id"]);
+                    if !per_block || acx {
+                        assert_eq!(event["part"], output["parts"][i]);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clip_retry_uses_original_ordinal_without_publishing_the_other_clips() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = book(root.path(), "# A\nFirst.\n\nSecond.\n\nThird.", &[]);
+        let shared = project.chapters[0].blocks[0].takes[0].file.clone();
+        for b in &mut project.chapters[0].blocks {
+            b.takes[0].file.clone_from(&shared);
+        }
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let opts = ExportOpts { per_block: true, ..options() };
+        let mut request = ExportRequest { template: Some("{n} {text}".into()), ..Default::default() };
+        let output = export_with_request_codec(&p, &pid, &opts, &request, &|_| {}, &PCM).unwrap();
+        let folder = Path::new(output["folder"].as_str().unwrap());
+        let original = fs::read(folder.join("002 Second.wav")).unwrap();
+        request.retry = Some(ExportRetry { export_id: output["export_id"].as_str().unwrap().into(), part_index: 2 });
+        let retry = export_with_request_codec(&p, &pid, &opts, &request, &|event| {
+            if event["stage"] == "speech_export_part" {
+                assert_eq!(event["part_index"], 2);
+                assert_eq!(event["part_total"], 3);
+            }
+        }, &PCM).unwrap();
+        assert_eq!(retry["files"], json!(["Book (2)/002 Second.wav"]));
+        let copy = Path::new(retry["folder"].as_str().unwrap());
+        assert_eq!(fs::read_dir(copy).unwrap().count(), 2);
+        assert_eq!(fs::read(copy.join("002 Second.wav")).unwrap(), original);
+        assert_eq!(fs::read(folder.join("002 Second.wav")).unwrap(), original);
+        let recipe: Value = serde_json::from_slice(&fs::read(copy.join("recipe.json")).unwrap()).unwrap();
+        assert_eq!(recipe["blocks"][0]["block"], project.chapters[0].blocks[1].id);
+        let events = std::cell::Cell::new(0);
+        let error = export_with(&p, &pid, &opts, &|event| {
+            if event["stage"] == "speech_export_part" {
+                events.set(events.get() + 1);
+                fs::write(takes_dir(&p, &pid).join(&shared), b"changed").unwrap();
+            }
+        }, &PCM).unwrap_err();
+        assert!(error.contains("source changed"));
+        assert_eq!(events.get(), 1);
+    }
+
+    #[test]
+    fn sidecar_failure_and_scoped_retry_preserve_neighbours_and_reject_changed_inputs() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, project) = book(root.path(), "# A\nOutside.\n# B\nFirst.\n# C\nSecond.\n# D\nThird.", &[0]);
+        let opts = ExportOpts { per_chapter: true, stems: true, ..options() };
+        let mut request = ExportRequest {
+            scope: Some(ExportScope::Blocks(project.blocks().skip(1).map(|b| b.id.clone()).collect())),
+            template: Some("{n} {chapter}".into()), ..Default::default()
+        };
+        let codec = ExportCodec {
+            encode: |audio, target, _, _, _, _| {
+                if target.ends_with("03 C.wav") {
+                    fs::create_dir(target.with_extension("csv")).unwrap();
+                }
+                write_mono_f32(target, audio, SR)
+            },
+            ..PCM
+        };
+        let events = std::cell::RefCell::new(Vec::new());
+        let error = export_with_request_codec(&p, &pid, &opts, &request, &|event| {
+            if event["stage"] == "speech_export_part" { events.borrow_mut().push(event); }
+        }, &codec).unwrap_err();
+        assert!(error.contains("03 C.csv"), "{error}");
+        let events = events.into_inner();
+        assert_eq!(events.len(), 1);
+        let dir = p.workspace.join(&pid).join("exports");
+        let original = fs::read(dir.join("02 B.wav")).unwrap();
+        assert!(!dir.join("03 C.wav").exists());
+        fs::write(dir.join("03 C.srt"), b"other").unwrap();
+        request.retry = Some(ExportRetry { export_id: events[0]["export_id"].as_str().unwrap().into(), part_index: 2 });
+        let retry = export_with_request_codec(&p, &pid, &opts, &request, &|event| {
+            if event["stage"] == "speech_export_part" {
+                assert_eq!(event["part_index"], 2);
+                assert_eq!(event["part_total"], 3);
+            }
+        }, &PCM).unwrap();
+        assert_eq!(retry["parts"].as_array().unwrap().len(), 1);
+        assert_eq!(retry["file"], "03 C (2).wav");
+        assert_eq!(retry["chapter_number"], 3);
+        assert_eq!(retry["export_id"], events[0]["export_id"]);
+        let recipe: Value = serde_json::from_str(&sidecar(&retry, "recipe")).unwrap();
+        assert_eq!(recipe["export"]["part"], 2);
+        assert_eq!(recipe["export"]["parts"], 3);
+        assert!(dir.join(retry["stems"].as_str().unwrap()).is_file());
+        assert_eq!(fs::read(dir.join("02 B.wav")).unwrap(), original);
+        assert!(!dir.join("02 B (2).wav").exists());
+        assert!(!dir.join("04 D.wav").exists());
+        assert_eq!(fs::read(dir.join("03 C.srt")).unwrap(), b"other");
+        let changed = ExportRequest { template: None, ..request.clone() };
+        assert!(export_with_request_codec(&p, &pid, &opts, &changed, &|_| panic!("wrong plan"), &PCM).is_err());
+        let source = takes_dir(&p, &pid).join(&project.chapters[2].blocks[0].takes[0].file);
+        write_mono_f32(&source, &vec![0.1; SR as usize], SR).unwrap();
+        assert!(export_with_request_codec(&p, &pid, &opts, &request, &|_| panic!("stale"), &PCM).is_err());
+    }
+
+    #[tokio::test]
+    async fn cancellation_after_ready_part_is_not_done() {
+        use crate::jobs::{JobKind, JobMeta, JobQueue, CANCELLED};
+        let queue = JobQueue::new();
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, _) = book(root.path(), "# A\nFirst.\n# B\nSecond.", &[]);
+        let dir = p.workspace.join(&pid).join("exports");
+        let (ready, reached) = tokio::sync::oneshot::channel();
+        let (resume, release) = std::sync::mpsc::channel();
+        let job: crate::jobs::JobFn = Box::new(move |progress| {
+            let sender = std::cell::RefCell::new(Some(ready));
+            export_with(&p, &pid, &ExportOpts { per_chapter: true, ..options() }, &|event| {
+                progress(event.clone());
+                if event["stage"] == "speech_export_part" {
+                    sender.take().unwrap().send(event).unwrap();
+                    release.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+                }
+            }, &PCM)
+        });
+        let (id, result) = queue.enqueue_awaitable(JobMeta::new(JobKind::Export, None), job).await.unwrap();
+        let first = reached.await.unwrap();
+        assert_eq!(first["part_index"], 1);
+        assert!(sidecar(&first["part"], "subtitles").contains("First."));
+        let mut live = queue.subscribe(&id).await.unwrap();
+        assert_eq!(live.first.unwrap()["type"], "progress");
+        queue.cancel(&id).await.unwrap();
+        resume.send(()).unwrap();
+        assert_eq!(result.await.unwrap().unwrap_err(), CANCELLED);
+        assert_eq!(live.rx.try_recv().unwrap()["type"], "cancelled");
+        assert!(dir.join("01 Book - A.wav").is_file());
+        assert!(!dir.join("02 Book - B.wav").exists());
+        assert!(!dir.join("Book.sha256").exists());
+    }
+
+    #[test]
     fn later_failure_preserves_previous_files_and_sidecars() {
         let root = tempfile::tempdir().unwrap();
         let (p, pid, mut project) = book(root.path(), "# Intro.part\nFirst.\n# Intro\nSecond.", &[]);
@@ -4743,7 +5170,10 @@ mod export {
             ..PCM
         };
         assert_eq!(export_with(&p, &pid, &opts, &|_| {}, &codec).unwrap_err(), "codec failure");
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert!(dir.join("Intro.part (2).wav").is_file());
+        assert!(dir.join("Intro.part (2).srt").is_file());
+        assert!(!dir.join("Intro.wav").exists());
+        assert!(!dir.join("Book.sha256").exists());
         assert_eq!(fs::read(dir.join("Intro.part.srt")).unwrap(), b"previous");
     }
 
@@ -4906,6 +5336,7 @@ mod export {
             scope: Some(selected_scope.clone()),
             template: None,
             subfolder: None,
+            retry: None,
         };
         let (selected, skipped, _) = plan_export_with(&p, &pid, &project, &options(), &request, None).unwrap();
         assert_eq!((selected.iter().map(|b| b.id.as_str()).collect::<Vec<_>>(), skipped),
@@ -4976,6 +5407,7 @@ mod export {
             scope: Some(ExportScope::Blocks(vec![ids[2].clone(), ids[0].clone()])),
             template: None,
             subfolder: None,
+            retry: None,
         };
         let output = export_with_request_codec(&p, &pid, &options(), &request, &|_| {}, &PCM).unwrap();
         let mix = read_mono_f32(Path::new(output["path"].as_str().unwrap())).unwrap().0;
@@ -5003,6 +5435,7 @@ mod export {
             scope: Some(ExportScope::Blocks(vec![ids[1].clone()])),
             template: Some("{n} {project} {chapter}".into()),
             subfolder: Some("Nested/Set".into()),
+            retry: None,
         };
         let output = export_with_request_codec(&p, &pid, &options(), &request, &|_| {}, &PCM).unwrap();
         let id = output["file"].as_str().unwrap();
@@ -5034,6 +5467,7 @@ mod export {
                 scope: Some(ExportScope::Blocks(vec![ids[0].clone()])),
                 template: template.map(str::to_string),
                 subfolder: subfolder.map(str::to_string),
+                retry: None,
             };
             assert!(validate_export_request(&project, &options(), &bad).is_err(), "{bad:?}");
         }
@@ -5041,6 +5475,7 @@ mod export {
             scope: Some(ExportScope::Blocks(vec![ids[0].clone()])),
             template: None,
             subfolder: Some("nested/Set".into()),
+            retry: None,
         };
         let error = export_with_request_codec(&p, &pid, &options(), &case_collision, &|_| {}, &PCM).unwrap_err();
         assert!(error.contains("case collision"), "{error}");
@@ -5052,6 +5487,7 @@ mod export {
                 scope: Some(ExportScope::Blocks(vec![ids[2].clone(), ids[0].clone()])),
                 template: Some("{n} {block}".into()),
                 subfolder: Some("Clips/Set".into()),
+                retry: None,
             },
             &|_| {}, &PCM,
         ).unwrap();
@@ -5096,6 +5532,7 @@ mod export {
                     scope: Some(ExportScope::Blocks(vec![ids[0].clone()])),
                     template: None,
                     subfolder: Some("Redirected/Set".into()),
+                    retry: None,
                 },
                 &|_| {}, &PCM,
             ).unwrap_err();

@@ -13,6 +13,15 @@ use save_safety::Destination;
 #[cfg(test)]
 mod save_safety_tests;
 
+fn export_retry(body: &Value) -> Result<Option<speech_jobs::ExportRetry>, String> {
+    let Some(value) = body.get("retry") else { return Ok(None) };
+    let retry: speech_jobs::ExportRetry = serde_json::from_value(value.clone()).map_err(|e| format!("retry: {e}"))?;
+    if retry.part_index == 0 || retry.export_id.len() != 64 || !retry.export_id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid retry.export_id or retry.part_index".into());
+    }
+    Ok(Some(retry))
+}
+
 fn optional_text(body: &Value, field: &str) -> Result<Option<String>, String> {
     match body.get(field) {
         None | Some(Value::Null) => Ok(None),
@@ -132,7 +141,6 @@ pub async fn export(State(st): State<AppState>, AxPath(pid): AxPath<String>, Jso
             },
         }
     };
-    let request = ExportRequest { scope, template, subfolder };
     if opts.format != "epub" {
         if !crate::audio::media::EXPORT_FORMATS.contains(&opts.format.as_str()) {
             return refuse(StatusCode::BAD_REQUEST, "bad_format", t!("media-bad-format", format = opts.format.clone()));
@@ -141,6 +149,11 @@ pub async fn export(State(st): State<AppState>, AxPath(pid): AxPath<String>, Jso
             return refuse(StatusCode::BAD_REQUEST, "bad_quality", e);
         }
     }
+    let retry = match export_retry(&body) {
+        Ok(retry) => retry,
+        Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+    };
+    let request = ExportRequest { scope, template, subfolder, retry };
     if let Err(e) = speech_jobs::validate_export_request(&project, &opts, &request) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", e);
     }
@@ -561,6 +574,18 @@ mod tests {
     use std::sync::Arc;
     use tower::ServiceExt;
 
+    #[test]
+    fn retry_accepts_only_a_plan_id_and_positive_index() {
+        let id = "a".repeat(64);
+        assert!(export_retry(&json!({})).unwrap().is_none());
+        let retry = export_retry(&json!({"retry":{"export_id":id,"part_index":2}})).unwrap().unwrap();
+        assert_eq!((retry.export_id, retry.part_index), (id.clone(), 2));
+        for invalid in [json!(null), json!({"export_id":id,"part_index":0}),
+            json!({"export_id":"../other","part_index":1}), json!({"export_id":id,"part_index":2,"path":"x"})] {
+            assert!(export_retry(&json!({"retry":invalid})).is_err());
+        }
+    }
+
     const FILE: &str = "Диктор 2, Intro.part.wav";
 
     struct Studio {
@@ -827,12 +852,15 @@ mod tests {
             json!({"format": "wav", "scope": {"kind": "blocks", "ids": []}}),
             json!({"format": "wav", "scope": {"kind": "blocks", "ids": [block.clone()]}, "chapter": speech.chapters[0].id.clone()}),
             json!({"format": "wav", "scope": "project"}),
+            json!({"format":"wav", "retry":{"export_id":"a".repeat(64),"part_index":0}}),
+            json!({"format":"wav", "retry":{"export_id":"a".repeat(64),"part_index":1,"file":"Book.wav"}}),
             json!({"format": "wav", "scope": {"kind": "blocks", "ids": ["unknown"]}}),
             json!({"format": "wav", "chapter": 42}),
             json!({"format": "wav", "subfolder": "../outside"}),
             json!({"format": "wav", "template": "{speaker}"}),
             json!({"format": "epub", "scope": {"kind": "project"}}),
             json!({"format": "epub", "subfolder": "Nested"}),
+            json!({"format":"epub", "retry":{"export_id":"a".repeat(64),"part_index":1}}),
         ] {
             let (status, reply) = studio.send("POST", "/projects/book1/export", body.clone()).await;
             assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {reply}");

@@ -165,6 +165,7 @@ pub async fn export_check(
         scope,
         template: query.template,
         subfolder: query.subfolder,
+        retry: None,
     };
     let res = joined(tokio::task::spawn_blocking(move || {
         let project = crate::speech::load(&p.workspace, &pid).map_err(|e| (StatusCode::NOT_FOUND, "no_project", e))?;
