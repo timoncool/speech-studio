@@ -63,6 +63,25 @@ fn assert_pair(p: &SpeechPaths, project: ImportState, voice: ImportState) {
 }
 
 #[test]
+fn move_errors_unwind_under_the_original_reservations() {
+    for point in ["move-voice", "move-project", "before-decision"] {
+        let (_a, _b, p) = fixture();
+        interrupt(&p, point);
+        assert_pair(&p, Ordinary, Ordinary);
+        assert!(!p.workspace.join("book").exists());
+        for file in ["Anna.wav", "Anna.txt"] {
+            assert!(!p.voices_dir.join(file).exists());
+        }
+        for root in [&p.workspace, &p.voices_dir] {
+            assert!(entries(&root.join(CLAIMS)).unwrap().is_empty());
+            assert!(!entries(root).unwrap().iter().any(|name| name.starts_with(".speech-import-")));
+        }
+        run(&p, "book", prepare(&p)).unwrap();
+        assert_eq!(crate::app::project_revision_at(&p.workspace.join("book")).unwrap(), 1);
+    }
+}
+
+#[test]
 fn ordinary_reads_are_inert_and_writers_exclude_aliases_across_handles() {
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();

@@ -1,5 +1,6 @@
 use super::*;
 use crate::speech::jobs;
+use crate::speech::archive_import;
 use crate::voices;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -41,6 +42,7 @@ pub(super) struct PreparedImport {
     pub(super) reused: BTreeMap<String, String>,
     pub(super) resources: Vec<PreparedResource>,
     project_stage: tempfile::TempDir,
+    destination: archive_import::Destination,
     project_root: std::path::PathBuf,
     project: SpeechProject,
     voices: Option<voices::http::PreparedVoiceArchive>,
@@ -269,133 +271,28 @@ pub(super) fn prepare_import<R: Read + Seek>(
     media::prepare(&project_root, &resources, &mut archive, &declared)?;
     let resources = stage_resources(resources, &project_root)?;
     write_private_project(project_stage.path(), &pid, &project)?;
+    let destination = archive_import::Destination::capture(p, &project_root, prepared_voices.as_ref())?;
 
     Ok(PreparedImport {
+        destination,
         pid, names, added, same, reused, resources, project_stage, project_root, project, voices: prepared_voices,
         proof, before,
     })
 }
 
-fn remove_if_present(path: &Path) -> Result<(), String> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-fn remove_empty_dir(path: &Path) -> Result<(), String> {
-    match fs::remove_dir(path) {
-        Ok(()) => Ok(()),
-        // Foreign data in the new root is never ours to remove.
-        Err(e) if matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty) => Ok(()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
-    }
-}
-
-fn cleanup_owned_root(root: &Path, resources: &[PreparedResource]) -> Result<(), String> {
-    let mut failed = None;
-    for name in ["project.json", "dictionary.json", ".project.rev", "project.json.tmp", "dictionary.json.tmp"] {
-        if let Err(error) = remove_if_present(&root.join(name)) {
-            failed.get_or_insert(error);
-        }
-    }
-    let mut parents: BTreeSet<std::path::PathBuf> = BTreeSet::new();
-    for resource in resources {
-        let target = root.join(&resource.relative);
-        if let Err(error) = remove_if_present(&target) {
-            failed.get_or_insert(error);
-        }
-        if let Some(parent) = target.parent() {
-            parents.insert(parent.to_owned());
-        }
-    }
-    for parent in parents.into_iter().rev() {
-        if let Err(error) = remove_empty_dir(&parent) {
-            failed.get_or_insert(error);
-        }
-    }
-    if let Err(error) = remove_empty_dir(root) {
-        failed.get_or_insert(error);
-    }
-    failed.map_or(Ok(()), Err)
-}
-
-fn publish_project(
-    p: &SpeechPaths, pid: &str, project_root: &Path, resources: &[PreparedResource],
-    mut project: SpeechProject, proof: &Proof, before: &[Option<(usize, u32)>],
-    added: &[(String, String)],
-) -> Result<Option<fs::File>, String> {
-    let installed: BTreeSet<String> = added.iter().map(|(_, target)| target.clone()).collect();
-    if installed.is_empty() {
-        finish_project_keys(p, &mut project, proof, before)?;
-    } else {
-        voices::with_pinned_references(&p.voices_dir, installed, || {
-            finish_project_keys(p, &mut project, proof, before)
-        })?;
-    }
-    super::super::validate(&project)?;
-    let root = p.workspace.join(pid);
-    fs::create_dir(&root).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::AlreadyExists {
-            format!("{}: project already exists: {e}", root.display())
-        } else {
-            format!("{}: {e}", root.display())
-        }
-    })?;
-    let publish = || -> Result<Option<fs::File>, String> {
-        for resource in resources {
-            let source = project_root.join(&resource.relative);
-            let target = root.join(&resource.relative);
-            let size = fs::metadata(&source).map_err(|e| format!("{}: {e}", source.display()))?.len();
-            if size != resource.size {
-                return Err(format!("{}: staged resource changed", source.display()));
-            }
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
-            }
-            fs::rename(&source, &target).map_err(|e| format!("{}: {e}", target.display()))?;
-        }
-        let gate = (!added.is_empty()).then(|| voices::project_publication(&p.voices_dir)).transpose()?;
-        if gate.is_some() {
-            super::super::validate(&project)?;
-            let mut thin = project.clone();
-            thin.dictionary.clear();
-            let file = tempfile::NamedTempFile::new_in(&p.workspace).map_err(|e| e.to_string())?;
-            serde_json::to_writer_pretty(file.as_file(), &thin).map_err(|e| e.to_string())?;
-            file.as_file().sync_all().map_err(|e| e.to_string())?;
-            super::super::storage::with_project_lock(&p.workspace, pid, || {
-                crate::app::save_with_revision(&root, || {
-                    if !project.dictionary.is_empty() {
-                        let bytes = serde_json::to_vec(&project.dictionary).map_err(|e| e.to_string())?;
-                        crate::platform::fs::write_atomic(&root.join("dictionary.json"), &bytes)?;
-                    }
-                    voices::publish_document(&p.voices_dir, file, &root.join("project.json"))
-                })
-            })?;
-        } else {
-            crate::speech::save(&p.workspace, pid, &project)?;
-        }
-        Ok(gate)
-    };
-    match publish() {
-        Ok(gate) => Ok(gate),
-        Err(error) => {
-            match cleanup_owned_root(&root, resources) {
-                Ok(()) => Err(error),
-                Err(rollback) => Err(format!("{error}; rollback: {rollback}")),
-            }
-        }
-    }
-}
-
-#[allow(dead_code)]
-pub(super) fn publish_coordinated(
+pub(super) fn publish_prepared(
     p: &SpeechPaths, prepared: PreparedImport,
 ) -> Result<(String, Vec<String>), String> {
     let PreparedImport {
-        pid, project_stage, project_root, resources, mut project, voices, proof, before, added, ..
+        pid, project_stage, project_root, resources, mut project, voices, proof, before,
+        names, added, same, reused, destination,
     } = prepared;
+    if project_stage.path().join(&pid) != project_root || match &voices {
+        Some(plan) => plan.names != names || plan.added != added || plan.same != same || plan.reused != reused,
+        None => !names.is_empty() || !added.is_empty() || !same.is_empty() || !reused.is_empty(),
+    } {
+        return Err("inconsistent prepared import".into());
+    }
     for resource in &resources {
         let file = project_root.join(&resource.relative);
         let info = fs::symlink_metadata(&file).map_err(|e| format!("{}: {e}", file.display()))?;
@@ -403,44 +300,11 @@ pub(super) fn publish_coordinated(
             return Err(format!("{}: staged resource changed", file.display()));
         }
     }
-    let names = added.into_iter().map(|(_, name)| name).collect::<Vec<_>>();
-    let stage = project_stage.path().to_owned();
-    super::super::archive_import::coordinate(p, &pid, project_stage, voices, |private| {
+    archive_import::coordinate_prepared(p, &pid, project_stage, voices, Some(destination), |private| {
         finish_project_keys(private, &mut project, &proof, &before)?;
-        write_private_project(&stage, &pid, &project)
+        write_private_project(&private.workspace, &pid, &project)
     })?;
-    Ok((pid, names))
-}
-
-pub(super) fn publish_prepared(
-    p: &SpeechPaths, prepared: PreparedImport,
-) -> Result<(String, Vec<String>), String> {
-    let PreparedImport {
-        pid, resources, project_stage, project_root, project, voices, proof, before, ..
-    } = prepared;
-    if let Some(voices) = voices {
-        let project_pid = pid.clone();
-        let (added, gate) = voices::http::commit_voice_archive(&p.voices_dir, voices, move |added, _same| {
-            let gate = publish_project(
-                p, &project_pid, &project_root, &resources, project, &proof, &before, &added
-            )?;
-            let names = added.into_iter().map(|(_, target)| target).collect::<Vec<_>>();
-            Ok((names, gate))
-        })?;
-        drop(project_stage);
-        drop(gate);
-        if !added.is_empty() {
-            crate::app::publish(serde_json::json!({"changed":"voices"}));
-        }
-        Ok((pid, added))
-    } else {
-        let gate = publish_project(
-            p, &pid, &project_root, &resources, project, &proof, &before, &[]
-        )?;
-        drop(project_stage);
-        drop(gate);
-        Ok((pid, Vec::new()))
-    }
+    Ok((pid, added.into_iter().map(|(_, name)| name).collect()))
 }
 
 #[cfg(test)]
@@ -506,6 +370,145 @@ mod tests {
     fn keep_stage(root: &Path) {
         fs::create_dir_all(root.join(".speech-import-keep")).unwrap();
         fs::write(root.join(".speech-import-keep/keep"), b"keep").unwrap();
+    }
+
+    #[tokio::test]
+    async fn package_readers_cross_the_same_decision_on_independent_roots() {
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        book.settings.lang_voices.insert("en".into(), "Shared".into());
+        book.dictionary.push(crate::text::pron_dict::Entry {
+            id: "word".into(), find: "hello".into(), say: "hi".into(), ..Default::default()
+        });
+        let bytes = package(&book, &[
+            ("Anna", b"reference", Some("spoken"), None),
+            ("Shared", b"existing", None, None),
+        ], &[], false);
+        for point in ["project-dir", "committed", "voice-clean"] {
+            let root = tempfile::tempdir().unwrap();
+            let library = tempfile::tempdir().unwrap();
+            let mut dst = paths(root.path());
+            dst.voices_dir = library.path().join("voices");
+            fs::create_dir(&dst.voices_dir).unwrap();
+            fs::write(dst.voices_dir.join("Shared.wav"), b"existing").unwrap();
+            let prepared = prepare_import(&dst, Cursor::new(&bytes)).unwrap();
+            let id = prepared.pid.clone();
+            let mut events = crate::app::subscribe_project_events();
+            let request = crate::app::RequestContext::new("window:archive".into(), None);
+            let outcome = request.outcome();
+            voices::checked_zip::inject_failure(point);
+            let result = request.run(async { publish_prepared(&dst, prepared) }).await;
+            let visible = point != "project-dir";
+            assert_eq!(outcome.saved_revision(), visible.then_some(1));
+            let mut changes = Vec::new();
+            while let Ok(message) = events.try_recv() {
+                let event: serde_json::Value = serde_json::from_str(&message).unwrap();
+                if event["pid"] == id {
+                    changes.push(event);
+                }
+            }
+            assert_eq!(changes.len(), usize::from(visible));
+            if visible {
+                assert_eq!(changes[0], serde_json::json!({
+                    "changed":"project", "pid":id, "rev":1, "by":"window:archive", "job":false
+                }));
+                assert_eq!(result.unwrap(), (id.clone(), vec!["Anna".to_owned()]));
+            } else {
+                assert!(result.unwrap_err().contains(point));
+                assert!(crate::speech::save(&dst.workspace, &id, &book).is_err());
+                assert!(voices::write_card(&dst.voices_dir, "Anna", &Default::default()).is_err());
+            }
+            let mut state = crate::AppState::new(root.path());
+            state.voices_dir = dst.voices_dir.clone();
+            let response = crate::speech::http::list(
+                axum::extract::State(state.clone()), axum::extract::Query(Vec::<(String, String)>::new()),
+            ).await;
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let listed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(listed["projects"].as_array().unwrap().len(), usize::from(visible));
+            assert_eq!(crate::speech::load(&dst.workspace, &id).is_ok(), visible);
+            let mut thin = book.clone();
+            thin.dictionary.clear();
+            assert_eq!(crate::speech::attach_dictionary(&dst.workspace, &id, &mut thin).is_ok(), visible);
+            if visible {
+                assert_eq!(thin.dictionary[0].id, "word");
+            }
+            let names = voices::list(&dst.voices_dir).0;
+            assert!(names.iter().any(|v| v.name == "Shared"));
+            assert_eq!(names.iter().any(|v| v.name == "Anna"), visible);
+            assert_eq!(voices::http::export_zip(&dst.voices_dir, &["Anna".into()]).is_ok(), visible);
+            let request = axum::http::Request::builder().uri("/voices/sample?name=Anna")
+                .body(axum::body::Body::empty()).unwrap();
+            let sample = voices::http::sample(axum::extract::State(state), request).await;
+            assert_eq!(sample.status().is_success(), visible);
+            drop(sample);
+            if visible {
+                crate::speech::edit(&dst.workspace, &id, |p| p.name = "Later".into()).unwrap();
+            }
+            for _ in 0..2 {
+                archive_import::recover_imports(&dst.workspace, &dst.voices_dir).unwrap();
+                assert_eq!(dst.workspace.join(&id).exists(), visible);
+                assert_eq!(dst.voices_dir.join("Anna.wav").exists(), visible);
+                assert_eq!(fs::read(dst.voices_dir.join("Shared.wav")).unwrap(), b"existing");
+                if visible {
+                    assert_eq!(crate::speech::load(&dst.workspace, &id).unwrap().name, "Later");
+                    assert_eq!(crate::app::project_revision_at(&dst.workspace.join(&id)).unwrap(), 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_ownership_includes_the_library_and_reused_file_identity() {
+        let root = tempfile::tempdir().unwrap();
+        let mut dst = paths(root.path());
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let bytes = package(&book, &[("Anna", b"reference", None, None)], &[], false);
+        fs::create_dir(&dst.voices_dir).unwrap();
+        let voice = dst.voices_dir.join("Anna.wav");
+        fs::write(&voice, b"reference").unwrap();
+        for redirect in [false, true] {
+            let prepared = prepare_import(&dst, Cursor::new(&bytes)).unwrap();
+            assert_eq!(prepared.same, ["Anna"]);
+            let id = prepared.pid.clone();
+            if redirect {
+                dst.voices_dir = root.path().join("different");
+                fs::create_dir(&dst.voices_dir).unwrap();
+            } else {
+                fs::rename(&voice, root.path().join("old.wav")).unwrap();
+            }
+            fs::write(dst.voices_dir.join("Anna.wav"), b"reference").unwrap();
+            assert!(publish_prepared(&dst, prepared).is_err());
+            assert!(!dst.workspace.join(id).exists());
+            assert_eq!(fs::read(dst.voices_dir.join("Anna.wav")).unwrap(), b"reference");
+        }
+    }
+
+    #[test]
+    fn concurrent_prepared_packages_cannot_reallocate_a_family() {
+        let root = tempfile::tempdir().unwrap();
+        let dst = paths(root.path());
+        let mut book = sp::from_text("Book", "Hello.", "Reader");
+        book.settings.voice = Some("Anna".into());
+        let bytes = package(&book, &[("Anna", b"reference", None, None)], &[], false);
+        let first = prepare_import(&dst, Cursor::new(&bytes)).unwrap();
+        let second = prepare_import(&dst, Cursor::new(&bytes)).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let publish = |prepared| {
+            barrier.wait();
+            publish_prepared(&dst, prepared)
+        };
+        let results = std::thread::scope(|scope| {
+            let other = scope.spawn(|| publish(first));
+            [publish(second), other.join().unwrap()]
+        });
+        assert_eq!(results.iter().filter(|result| result.is_ok()).count(), 1, "{results:?}");
+        let (id, added) = results.into_iter().flatten().next().unwrap();
+        assert_eq!(added, ["Anna"]);
+        assert_eq!(crate::speech::load(&dst.workspace, &id).unwrap().settings.voice, book.settings.voice);
+        assert_eq!(fs::read(dst.voices_dir.join("Anna.wav")).unwrap(), b"reference");
+        assert!(!dst.voices_dir.join("Anna 2.wav").exists());
     }
 
     #[tokio::test]

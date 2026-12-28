@@ -44,6 +44,38 @@ fn pid() -> String {
 }
 
 #[tokio::test]
+async fn startup_retries_only_known_claims_when_the_library_returns() {
+    for point in ["project-dir", "committed"] {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let id = pid();
+        let ordinary = pid();
+        Kind::Speech.save(&state.workspace, &ordinary, "ordinary", true).unwrap();
+        let document = crate::speech::from_text("import", "Text.", "Reader");
+        state.interrupt_test_import(&id, point, json!(document));
+        let library = root.path().join("testLibrary");
+        let offline = root.path().join("offline");
+        fs::rename(&library, &offline).unwrap();
+        let mut restarted = AppState::new(root.path());
+        restarted.voices_dir = library.clone();
+        restarted.recover_archive_imports();
+        assert!(!library.exists());
+        assert!(Kind::Speech.load(&state.workspace, &id).is_err());
+        assert_eq!(Kind::Speech.load(&state.workspace, &ordinary).unwrap()["name"], "ordinary");
+        fs::rename(offline, library).unwrap();
+        for _ in 0..2 {
+            restarted.recover_archive_imports();
+            if point == "committed" {
+                assert_eq!(Kind::Speech.load(&state.workspace, &id).unwrap()["name"], "import");
+                assert_eq!(revisions::revision_at(&state.workspace.join(&id)).unwrap(), 1);
+            } else {
+                assert!(!state.workspace.join(&id).exists());
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn import_decision_is_root_local_and_precedes_revision_or_restore() {
     let root = tempfile::tempdir().unwrap();
     let other = tempfile::tempdir().unwrap();

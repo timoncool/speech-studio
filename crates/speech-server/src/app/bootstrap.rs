@@ -144,8 +144,29 @@ pub(super) fn wait_for_own_service(
     }
 }
 
+impl AppState {
+    pub(super) fn recover_archive_imports(&self) {
+        if let Err(error) = crate::speech::archive_import::recover_imports(&self.workspace, &self.voices_dir) {
+            tracing::error!("archive import recovery: {error}");
+        }
+    }
+
+    pub(crate) fn archive_published(workspace: &Path, pid: &str, added: bool) {
+        if let Err(error) = app::project_revision_at(&workspace.join(pid)) {
+            tracing::error!("committed archive revision: {error}");
+        }
+        let super::context::SaveOrigin { actor, job, .. } = super::context::save_origin();
+        super::context::record_save(1);
+        app::publish(serde_json::json!({"changed":"project", "pid":pid, "rev":1, "by":actor, "job":job}));
+        if added {
+            app::publish(serde_json::json!({"changed":"voices"}));
+        }
+    }
+}
+
 /// Обслуживать API и SPA на занятом слушателе до остановки рантайма.
 pub async fn serve(state: AppState, listener: std::net::TcpListener) -> anyhow::Result<()> {
+    state.recover_archive_imports();
     listener.set_nonblocking(true)?;
     service::record_port(listener.local_addr()?.port());
     apply_hf_mirror(&state.repo_root);
