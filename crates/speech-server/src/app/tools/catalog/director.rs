@@ -4,12 +4,21 @@ use std::collections::HashSet;
 const REVIEW: &str = "project_director_review";
 const PREVIEWS: &str = "project_director_previews";
 const FILE: &str = "project_director_preview_file";
+const PRONUNCIATION: &str = "project_director_pronunciation";
+const CANDIDATE: &str = "project_director_candidate";
+const COMPARE: &str = "project_director_compare";
+const DECISION: &str = "project_director_compare_decision";
 
 pub(super) fn annotations(name: &str) -> Option<Value> {
-    matches!(name, REVIEW | PREVIEWS | FILE).then(|| json!({
+    let read = match name {
+        REVIEW | PREVIEWS | FILE | PRONUNCIATION | COMPARE => true,
+        CANDIDATE | DECISION => false,
+        _ => return None,
+    };
+    Some(json!({
         "title": name.replace('_', " "),
-        "readOnlyHint": true, "idempotentHint": true,
-        "destructiveHint": false, "openWorldHint": false
+        "readOnlyHint": read, "idempotentHint": read,
+        "destructiveHint": name == DECISION, "openWorldHint": name == CANDIDATE
     }))
 }
 
@@ -40,7 +49,30 @@ fn unique_ids<'a>(args: &'a Value, field: &str) -> Result<&'a Vec<Value>, String
     Ok(values)
 }
 
-pub(super) fn tools() -> [Tool; 3] {
+fn strict(properties: Value, required: &[&str]) -> Value {
+    let mut schema = object(properties, required);
+    schema["additionalProperties"] = json!(false);
+    schema
+}
+
+fn only(args: &Value, fields: &[&str]) -> Result<(), String> {
+    let values = args.as_object().ok_or("Expected an object")?;
+    if values.keys().any(|key| key != "pid" && !fields.contains(&key.as_str())) {
+        return Err("Unexpected director argument".into());
+    }
+    Ok(())
+}
+
+fn block_body(args: &Value) -> Result<Value, String> {
+    Ok(json!({"snapshot":text(args, "snapshot")?, "block_id":text(args, "block_id")?}))
+}
+
+fn take_number(args: &Value, key: &str) -> Result<Value, String> {
+    args[key].as_u64().and_then(|n| u32::try_from(n).ok()).map(Value::from)
+        .ok_or_else(|| format!("'{key}' must be an unsigned 32-bit integer"))
+}
+
+pub(super) fn tools() -> [Tool; 7] {
     [
         Tool {
             name: REVIEW,
@@ -95,7 +127,7 @@ pub(super) fn tools() -> [Tool; 3] {
         },
         Tool {
             name: FILE,
-            description: "Save one complete preview WAV to agent-files and return {file,mime,bytes}, not a project export. Use only the opaque token at the end of this project's project_director_previews URL, never a URL or file path.",
+            description: "Save one complete preview WAV to agent-files and return {file,mime,bytes}, not a project export. Use only the opaque final token from this project's director preview, pronunciation or blind comparison URL, never a URL or file path.",
             schema: || object(json!({
                 "pid": pid(),
                 "token": {"type":"string","minLength":1}
@@ -103,6 +135,98 @@ pub(super) fn tools() -> [Tool; 3] {
             call: |args| {
                 let token = component(args, "token")?;
                 get(director_path(args, &format!("previews/{}", segment(&token)))?)
+            },
+        },
+        Tool {
+            name: PRONUNCIATION,
+            description: "Read saved QC, status, coverage and the audible clip URL for a take at the review snapshot. No ASR. For listen, offer playback only; never infer a score.",
+            schema: || strict(json!({
+                "pid":pid(), "snapshot":{"type":"string","minLength":1}, "block_id":{"type":"string","minLength":1},
+                "take":{"type":"integer","minimum":0,"maximum":u32::MAX}
+            }), &["pid","snapshot","block_id","take"]),
+            call: |args| {
+                only(args, &["snapshot","block_id","take"])?;
+                let mut body = block_body(args)?;
+                body["take"] = take_number(args, "take")?;
+                post(director_path(args, "pronunciation")?, body)
+            },
+        },
+        Tool {
+            name: CANDIDATE,
+            description: "Only with explicit consent for synthesis and any cost, queue one inactive alternative using the existing local engine. Optional check runs within the job. Use studio_wait with job_id until terminal; never resubmit on timeout or failure.",
+            schema: || strict(json!({
+                "pid":pid(), "snapshot":{"type":"string","minLength":1}, "block_id":{"type":"string","minLength":1},
+                "voice":{"type":"string","minLength":1}, "rate":{"type":"number","exclusiveMinimum":0},
+                "check":{"type":"boolean"}
+            }), &["pid","snapshot","block_id"]),
+            call: |args| {
+                only(args, &["snapshot","block_id","voice","rate","check"])?;
+                let mut body = block_body(args)?;
+                if let Some(voice) = args.get("voice") {
+                    component(args, "voice")?;
+                    body["voice"] = voice.clone();
+                }
+                if let Some(rate) = args.get("rate") {
+                    if !rate.as_f64().is_some_and(|n| n.is_finite() && n > 0.0) {
+                        return Err("'rate' must be a positive finite number".into());
+                    }
+                    body["rate"] = rate.clone();
+                }
+                if let Some(check) = args.get("check") {
+                    body["check"] = check.as_bool().ok_or("'check' must be boolean")?.into();
+                }
+                post(director_path(args, "candidates")?, body)
+            },
+        },
+        Tool {
+            name: COMPARE,
+            description: "Prepare blind a/b clips over the shared interval. Use the finished job's take as candidate. Keep comparison_token for the listener's decision; never identify sides or substitute a missing side.",
+            schema: || {
+                let mut schema = strict(json!({
+                    "pid":pid(), "snapshot":{"type":"string","minLength":1}, "block_id":{"type":"string","minLength":1},
+                    "candidate":{"type":"integer","minimum":0,"maximum":u32::MAX},
+                    "against":{"type":"string","enum":["current","approved","baseline"]},
+                    "baseline_id":{"type":"string","pattern":"^[0-9A-Fa-f]{32}$"}
+                }), &["pid","snapshot","block_id","candidate","against"]);
+                schema["if"] = json!({"properties":{"against":{"const":"baseline"}}});
+                schema["then"] = json!({"required":["baseline_id"]});
+                schema["else"] = json!({"not":{"required":["baseline_id"]}});
+                schema
+            },
+            call: |args| {
+                only(args, &["snapshot","block_id","candidate","against","baseline_id"])?;
+                let mut body = block_body(args)?;
+                body["candidate"] = take_number(args, "candidate")?;
+                match args["against"].as_str() {
+                    Some("baseline") => {
+                        let id = args["baseline_id"].as_str()
+                            .filter(|id| id.len() == 32 && id.bytes().all(|c| c.is_ascii_hexdigit()))
+                            .ok_or("A baseline requires a 32-digit hexadecimal baseline_id")?;
+                        body["baseline_id"] = id.into();
+                    }
+                    Some("current" | "approved") if args.get("baseline_id").is_none() => {}
+                    _ => return Err("Choose current or approved without baseline_id, or baseline with baseline_id".into()),
+                }
+                body["against"] = args["against"].clone();
+                post(director_path(args, "compare")?, body)
+            },
+        },
+        Tool {
+            name: DECISION,
+            description: "Submit only the listener's explicit choice for this blind pair once. a or b can change the active take; tie and close do not. On 409 review again and ask anew, never replay.",
+            schema: || strict(json!({
+                "pid":pid(), "comparison_token":{"type":"string","minLength":1},
+                "choice":{"type":"string","enum":["a","b","tie","close"]}
+            }), &["pid","comparison_token","choice"]),
+            call: |args| {
+                only(args, &["comparison_token","choice"])?;
+                component(args, "comparison_token")?;
+                if !matches!(args["choice"].as_str(), Some("a" | "b" | "tie" | "close")) {
+                    return Err("An explicit listener choice is required: a, b, tie or close".into());
+                }
+                post(director_path(args, "compare/decision")?, json!({
+                    "comparison_token":args["comparison_token"], "choice":args["choice"]
+                }))
             },
         },
     ]

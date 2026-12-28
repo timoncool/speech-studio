@@ -6,6 +6,7 @@ use super::*;
 pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("project_create", "create", "project"),
     ("project_update", "update", "project"),
+    ("project_director_compare_decision", "update", "project"),
     ("project_delete", "delete", "project"),
     ("project_restore", "restore", "project"),
     ("project_track_import", "update", "project"),
@@ -126,27 +127,40 @@ pub(super) fn journal_target(args: &Value) -> String {
         .collect()
 }
 
+pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answer: Option<&Value>) -> Option<&'a str> {
+    if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
+        return None;
+    }
+    if name == "listen_voices" && answer.and_then(|a| a.get("made")?.as_array()).is_none_or(Vec::is_empty) {
+        return None;
+    }
+    Some(match name {
+        "project_director_compare_decision" => {
+            let reply = answer?;
+            if reply["changed"] != true || !reply["active"].is_u64() || !reply["job_id"].is_null() || !reply["error"].is_null() {
+                return None;
+            }
+            ""
+        }
+        "project_restore" | "project_track_import" | "project_track_upload" | "block_ref_set" | "listen_voices" => {
+            if answer.is_some_and(|a| !a["job_id"].is_null()) {
+                return None;
+            }
+            ""
+        }
+        _ if matches!(kind, "key" | "proxy") => "",
+        _ => target,
+    })
+}
+
 /// Journals a tool's change once it succeeded; work an agent still waits for (`done: false`) is journaled when it is
 /// asked for again and answers whole, and a call that found its finished work (`reused`) changed nothing.
 pub(super) fn journal_call(name: &str, target: &str, answer: Option<&Value>) {
     let Some((_, verb, kind)) = JOURNAL.iter().find(|(tool, _, _)| *tool == name) else {
         return;
     };
-    if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
+    let Some(target) = completed_target(name, kind, target, answer) else {
         return;
-    }
-    if name == "listen_voices" && answer.and_then(|a| a.get("made")?.as_array()).is_none_or(Vec::is_empty) {
-        return;
-    }
-    let target = match name {
-        "project_restore" | "project_track_import" | "project_track_upload" | "block_ref_set" | "listen_voices" => {
-            if answer.is_some_and(|a| !a["job_id"].is_null()) {
-                return;
-            }
-            ""
-        }
-        _ if matches!(*kind, "key" | "proxy") => "",
-        _ => target,
     };
     crate::app::journal::agent_change(verb, kind, &agent_text(target.to_owned()));
 }

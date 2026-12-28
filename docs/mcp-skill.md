@@ -201,6 +201,32 @@ connected and the address to paste.
      MCP saves the full WAV in `agent-files` and returns `{file,mime,bytes}`; HTTP supports Range (206/416).
      On 400 `invalid_review`, correct the selection or arguments. On 404 `preview_missing`, request a fresh
      preview for this project. On 409 `snapshot_changed`, review again and reconsider the joins before proceeding.
+- **Pronunciation and blind listening** (replace synthetic IDs with returned values):
+  1. With a fresh review snapshot, call `project_director_pronunciation` with
+     `{"pid":"book1","snapshot":"s1","block_id":"b1","take":1}`. Use the server's audible clip
+     `url`, saved QC, `status` and `coverage`. This runs no ASR. For `listen`, offer playback only;
+     `partial` is not a verdict. Never invent a score.
+  2. Ask for explicit consent before synthesis, including compute, storage and any potential external
+     engine charges. The current endpoint requires a local engine; never switch engines or send data
+     elsewhere. Call `project_director_candidate` once, for example
+     `{"pid":"book1","snapshot":"s1","block_id":"b1","voice":"Reader","rate":1.05,"check":true}`.
+     Voice, rate and check are optional. This queues an alternative without activating it.
+  3. The reply is only a job ID. Call `studio_wait` with `{"job_id":"j1"}`; if still pending, wait
+     on that same ID. Never resubmit on timeout or error. Only after successful completion use the
+     actual result's `take` and requested `check`; report failure or cancellation as such.
+  4. Review again, then call `project_director_compare` with
+     `{"pid":"book1","snapshot":"s2","block_id":"b1","candidate":2,"against":"current"}`.
+     Use `current` or `approved` without a baseline ID, or `baseline` with exactly one
+     `baseline_id` such as `0123456789abcdef0123456789abcdef`. Never substitute a missing side.
+     Present the returned a/b clips to the listener over the same `interval` in samples at
+     `sample_rate`. Use `project_director_preview_file` with each URL's final token as above.
+     Keep the opaque `comparison_token` separate. Do not investigate or reveal which side is which.
+  5. Stop for the listener's explicit choice. Only if they choose b, for example, call
+     `project_director_compare_decision` with
+     `{"pid":"book1","comparison_token":"c1","choice":"b"}`. Never choose for them.
+     Either `a` or `b` may change the active take, not approve it. Explicit `tie` and `close`
+     leave it unchanged. Each decision consumes the token. On 409 reread the project and review,
+     prepare a new pair and ask the listener again; never replay a write or reuse the old choice.
 - **Projects from files**: `project_create_from_subtitles` (SRT, VTT, ASS), `book_preview` + `book_chapter` +
   `project_create_from_book` (an audiobook of the chosen chapters; `dialogue` puts direct speech under its own speaker; `into` rebuilds a project from the edited book keeping the voiced blocks of unchanged paragraphs, `dry_run` counts first), `project_package` / `project_import_package` (one
   `.speechproj` file to move a project), `listen_to_speech` (a recording's transcript).
