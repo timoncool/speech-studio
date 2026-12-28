@@ -249,11 +249,16 @@ impl Drop for Pending {
 }
 
 impl Pending {
+    #[cfg(all(test, windows))]
     pub(super) fn write(parent: &Path, bytes: &[u8]) -> Result<Self> {
+        Self::write_pinned(parent, bytes, &guard(parent, true)?)
+    }
+
+    fn write_pinned(parent: &Path, bytes: &[u8], pinned: &File) -> Result<Self> {
         #[cfg(windows)]
         let mut pending = {
             let path = parent.join(format!(".pending-{}", uuid::Uuid::new_v4()));
-            let parent = guard(parent, true)?;
+            let parent = pinned.try_clone()?;
             let file = create_nt_leaf(&parent, path.file_name().context("missing pending name")?, false, true)?;
             Self { file, parent, #[cfg(test)] path, committed: false }
         };
@@ -478,11 +483,11 @@ impl Installation {
         Ok(())
     }
 
-    fn install(&mut self, parent: &Path, path: &Path, bytes: &[u8]) -> Result<()> {
+    fn install(&mut self, parent: &Path, path: &Path, bytes: &[u8], pinned: &File) -> Result<()> {
         match fs::symlink_metadata(path) {
             Ok(_) => Ok(()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let pending = Pending::write(parent, bytes)?;
+                let pending = Pending::write_pinned(parent, bytes, pinned)?;
                 #[cfg(target_os = "linux")]
                 {
                     use std::os::fd::AsRawFd;
@@ -631,18 +636,17 @@ fn create_owned(path: &Path) -> Result<File> {
 }
 
 #[cfg(windows)]
-fn create_owned(path: &Path) -> Result<File> {
-    let parent = guard(path.parent().context("missing parent")?, true)?;
-    create_relative(&parent, path.file_name().context("missing directory name")?, true)
-}
-
-#[cfg(windows)]
 pub(super) fn create_relative(parent: &File, leaf: &std::ffi::OsStr, directory: bool) -> Result<File> {
     create_nt_leaf(parent, leaf, directory, false)
 }
 
 #[cfg(windows)]
 fn create_nt_leaf(parent: &File, leaf: &std::ffi::OsStr, directory: bool, pending: bool) -> Result<File> {
+    nt_leaf(parent, leaf, directory, pending, 2)
+}
+
+#[cfg(windows)]
+pub(super) fn nt_leaf(parent: &File, leaf: &std::ffi::OsStr, directory: bool, pending: bool, disposition: u32) -> Result<File> {
     use std::{ffi::c_void, os::windows::{ffi::OsStrExt, io::{AsRawHandle, FromRawHandle}}};
     use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_READ_ATTRIBUTES};
 
@@ -665,7 +669,10 @@ fn create_nt_leaf(parent: &File, leaf: &std::ffi::OsStr, directory: bool, pendin
     let mut data: Vec<u16> = leaf.encode_wide().collect();
     ensure!(!data.is_empty() && !data.iter().any(|c| matches!(*c, 0 | 47 | 58 | 92)), "invalid leaf");
     let sharing = if pending { 0 } else { FILE_SHARE_READ | FILE_SHARE_WRITE };
-    let (access, options) = if pending {
+    let (access, options) = if disposition != 2 {
+        // FILE_OPEN / FILE_OPEN_IF. Never traverse a reparse point.
+        (FILE_READ_ATTRIBUTES | 0x100000, if directory { 0x200021 } else { 0x200060 })
+    } else if pending {
         use windows_sys::Win32::{Foundation::{GENERIC_READ, GENERIC_WRITE}, Storage::FileSystem::DELETE};
         (GENERIC_READ | GENERIC_WRITE | DELETE | 0x100000, 0x200060)
     } else if directory {
@@ -687,13 +694,17 @@ fn create_nt_leaf(parent: &File, leaf: &std::ffi::OsStr, directory: bool, pendin
     // The NT name, attributes and IO_STATUS_BLOCK live through synchronous creation.
     let result = unsafe {
         NtCreateFile(&mut handle, access, &mut attrs, &mut status,
-            std::ptr::null(), 0, sharing, 2, options, std::ptr::null(), 0)
+            std::ptr::null(), 0, sharing, disposition, options, std::ptr::null(), 0)
     };
     if result < 0 {
         return Err(std::io::Error::from_raw_os_error(unsafe { RtlNtStatusToDosError(result) } as i32).into());
     }
     // NtCreateFile transferred one owned handle on success.
-    Ok(unsafe { File::from_raw_handle(handle) })
+    let file = unsafe { File::from_raw_handle(handle) };
+    use std::os::windows::fs::MetadataExt;
+    let metadata = file.metadata()?;
+    ensure!(metadata.file_attributes() & 0x400 == 0 && metadata.is_dir() == directory, "invalid adapter component");
+    Ok(file)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -762,6 +773,9 @@ impl Attempt {
             let used = fs::read_dir("/proc/self/fd")?.count() as u64;
             self.check_descriptor_budget(run.epochs, used, limit.rlim_cur as u64)?;
         }
+        #[cfg(windows)]
+        let directory = create_relative(self.guards.last().context("missing attempt")?, "output".as_ref(), true)?;
+        #[cfg(not(windows))]
         let directory = create_owned(&self.runner)?;
         let id = identity(&directory)?;
         #[cfg(target_os = "linux")]
@@ -931,6 +945,29 @@ impl Production<'_> {
         self.parent.as_ref().map(|parent| parent.warm_start(Factors { rank: run.rank, alpha: run.alpha })).transpose()
     }
 
+    /// Runner creates this leaf. It must not be the private staging directory.
+    pub(crate) fn runner_output(&self) -> PathBuf {
+        self.attempt.runner.with_file_name(format!("native-{}", self.nonce)).join("adapter.safetensors")
+    }
+
+    /// Copy a Runner validation handle. Identity checks bind the callback to
+    /// this job, but do not attest what happened before Runner opened the file.
+    pub(crate) fn capture(&mut self, artifact: Artifact, source: &mut File) -> Result<()> {
+        let staged = Attempt::artifact_path(self.plan, artifact)?;
+        let output = self.runner_output();
+        let mut pins = Vec::new();
+        let dir = pin_dir(output.parent().context("missing native workspace")?, &mut pins)?;
+        let path = dir.join(staged.file_name().context("missing checkpoint name")?);
+        let pin = guard(&path, false)?;
+        ensure!(identity(source)? == identity(&pin)?, "foreign runner artifact");
+        let run = self.context();
+        let bytes = validated_bytes(source, Factors { rank: run.rank, alpha: run.alpha })?;
+        ensure!(identity(&guard(&path, false)?)? == identity(&pin)?, "runner artifact replaced");
+        let mut writer = self.writer(artifact)?;
+        writer.write_all(&bytes)?;
+        writer.finish()
+    }
+
     pub(crate) fn writer(&mut self, artifact: Artifact) -> Result<ArtifactWriter<'_>> {
         self.attempt.create_artifact(self.plan, artifact)
     }
@@ -970,6 +1007,26 @@ impl Production<'_> {
     }
 }
 
+/// A successful link is irrevocable. A later sync error is not a retryable
+/// registration failure and must never trigger deletion of published weights.
+#[derive(Debug)]
+#[must_use]
+pub(crate) struct Publication {
+    pub(crate) versions: Vec<Adapter>,
+    pub(crate) durability_error: Option<anyhow::Error>,
+}
+
+impl std::ops::Deref for Publication {
+    type Target = [Adapter];
+    fn deref(&self) -> &[Adapter] { &self.versions }
+}
+
+impl IntoIterator for Publication {
+    type Item = Adapter;
+    type IntoIter = std::vec::IntoIter<Adapter>;
+    fn into_iter(self) -> Self::IntoIter { self.versions.into_iter() }
+}
+
 pub(crate) struct Library {
     root: PathBuf,
     producer_key: [u8; 32],
@@ -985,6 +1042,8 @@ pub(crate) struct Library {
     pub(super) after_lookup: Option<fn(&Path) -> Result<()>>,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) before_link: Option<fn(&Path) -> Result<()>>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(super) after_link: Option<fn(&Path) -> Result<()>>,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) after_authentication: Option<fn(&File) -> Result<()>>,
 }
@@ -1053,6 +1112,8 @@ impl Library {
             #[cfg(all(test, target_os = "linux"))]
             before_link: None,
             #[cfg(all(test, target_os = "linux"))]
+            after_link: None,
+            #[cfg(all(test, target_os = "linux"))]
             after_authentication: None,
         }
     }
@@ -1100,6 +1161,12 @@ impl Library {
                 Component::Prefix(_) | Component::RootDir => {}
                 Component::Normal(name) => {
                     ensure!(!name.to_string_lossy().contains(':'), "invalid data root");
+                    #[cfg(windows)]
+                    if let Some(parent) = guards.last() {
+                        let handle = nt_leaf(parent, name, true, false, 1)?;
+                        guards.push(handle);
+                        continue;
+                    }
                     path = pin_dir(&path, &mut guards)?;
                 }
                 _ => anyhow::bail!("invalid data root"),
@@ -1109,8 +1176,23 @@ impl Library {
             path = pin_dir(&path, &mut guards)?;
         }
         let root_id = identity(guards.last().context("missing root handle")?)?;
+        #[cfg(windows)]
+        let mut parents = std::collections::HashMap::from([(path.clone(), guards.len() - 1)]);
         let mut child = |parent: &Path, name: &str| -> Result<Option<PathBuf>> {
             let path = parent.join(name);
+            #[cfg(windows)]
+            {
+                let handle = match nt_leaf(&guards[parents[parent]], name.as_ref(), true, false, if create { 3 } else { 1 }) {
+                    Ok(file) => file,
+                    Err(e) if !create && e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) => return Ok(None),
+                    Err(e) => return Err(e),
+                };
+                parents.insert(path.clone(), guards.len());
+                guards.push(handle);
+                Ok(Some(path))
+            }
+            #[cfg(not(windows))]
+            {
             if create {
                 if let Err(error) = fs::create_dir(&path) {
                     ensure!(error.kind() == std::io::ErrorKind::AlreadyExists, "{error}");
@@ -1119,6 +1201,7 @@ impl Library {
                 return Ok(None);
             }
             pin_dir(&path, &mut guards).map(Some)
+            }
         };
         let Some(training) = child(&path, "training")? else { return Ok(None) };
         let Some(model) = child(&training, "voxcpm2")? else { return Ok(None) };
@@ -1214,17 +1297,11 @@ impl Library {
     pub(crate) fn begin(&self) -> Result<Attempt> {
         let mut dirs = self.directory(true)?.context("missing adapter directory")?;
         #[cfg(windows)]
-        let gate = dirs.ledger.join(".gate");
-        #[cfg(windows)]
-        if matches!(fs::symlink_metadata(&gate), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-            use std::os::windows::fs::OpenOptionsExt;
-            use windows_sys::Win32::Storage::FileSystem::FILE_READ_ATTRIBUTES;
-            if let Err(error) = OpenOptions::new().write(true).create_new(true)
-                .access_mode(FILE_READ_ATTRIBUTES).open(&gate) {
-                ensure!(error.kind() == std::io::ErrorKind::AlreadyExists, "{error}");
-            }
-        }
+        nt_leaf(dirs.guards.last().context("missing ledger")?, ".gate".as_ref(), false, false, 3)?;
         let dir = dirs.adapters.join(format!(".attempt-{}", uuid::Uuid::new_v4()));
+        #[cfg(windows)]
+        let created = create_relative(&dirs.guards[dirs.guards.len() - 2], dir.file_name().unwrap(), true)?;
+        #[cfg(not(windows))]
         let created = create_owned(&dir)?;
         let parent = pin_dir(&dir, &mut dirs.guards)?;
         ensure!(identity(&created)? == identity(dirs.guards.last().context("missing attempt handle")?)?,
@@ -1244,7 +1321,7 @@ impl Library {
         plan: &Training,
         record: &Provenance,
         current: &Current<'_>,
-    ) -> Result<Vec<Adapter>> {
+    ) -> Result<Publication> {
         record.check()?;
         ensure!(record.profile.voxr_revision == VOXR && record.profile == *current.profile, "profile changed");
         let dirs = self.directory(false)?.context("missing adapter directory")?;
@@ -1320,12 +1397,17 @@ impl Library {
         }
         let mut object_dir = Vec::new();
         let version = dirs.adapters.join("objects");
+        #[cfg(windows)]
+        let object_handle = nt_leaf(&dirs.guards[dirs.guards.len() - 2], "objects".as_ref(), true, false, 3)?;
+        #[cfg(not(windows))]
         match fs::create_dir(&version) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error.into()),
         }
         let version = pin_dir(&version, &mut object_dir)?;
+        #[cfg(windows)]
+        ensure!(identity(&object_dir[0])? == identity(&object_handle)?, "object directory redirected");
         let mut transaction = Installation::default();
         transaction.model = dirs.model.clone();
         let mut installed_guards = Vec::new();
@@ -1333,19 +1415,19 @@ impl Library {
             let (file, bytes) = read_weights(&source, record.factors(), sha)?;
             ensure!(identity(&file)? == expected, "runner artifact changed before installation");
             let installed = version.join(format!("{sha}.safetensors"));
-            transaction.install(&version, &installed, &bytes)?;
+            transaction.install(&version, &installed, &bytes, &object_dir[0])?;
             drop(bytes);
             let _checked = read_weights(&installed, record.factors(), sha)?.0;
             #[cfg(windows)]
             installed_guards.push(_checked);
         }
         let record_path = dirs.adapters.join(format!("{id}.json"));
-        transaction.install(&dirs.adapters, &record_path, &manifest)?;
+        transaction.install(&dirs.adapters, &record_path, &manifest, &dirs.guards[dirs.guards.len() - 2])?;
         Self::verify_record(&dirs, &id, &mut installed_guards)?;
         let mut body = manifest;
         let tag = self.receipt_tag(dirs.library_id, &body);
         body.extend_from_slice(tag.to_hex().as_bytes());
-        let mut receipt = Pending::write(&dirs.ledger, &body)?;
+        let mut receipt = Pending::write_pinned(&dirs.ledger, &body, dirs.guards.last().context("missing ledger")?)?;
         #[cfg(test)]
         if let Some(hook) = self.before_commit {
             hook(&receipt, &version, record)?;
@@ -1380,7 +1462,7 @@ impl Library {
             for dir in dirs.guards.iter().chain([&record]) {
                 let path = std::ffi::CString::new(format!("/proc/self/fd/{}", dir.as_raw_fd()))?;
                 let mask = libc::IN_MOVE_SELF | libc::IN_DELETE_SELF
-                    | if dir.as_raw_fd() == record.as_raw_fd() { libc::IN_ATTRIB } else { 0 };
+                    | if dir.as_raw_fd() == record.as_raw_fd() { libc::IN_ATTRIB | libc::IN_MODIFY | libc::IN_CLOSE_WRITE } else { 0 };
                 if unsafe { libc::inotify_add_watch(changes.as_raw_fd(), path.as_ptr(), mask) } < 0 {
                     return Err(std::io::Error::last_os_error().into());
                 }
@@ -1403,6 +1485,17 @@ impl Library {
             use std::os::fd::AsRawFd;
             receipt.file = File::open(format!("/proc/self/fd/{}", receipt.file.as_raw_fd()))?;
             lease_read(&receipt.file)?;
+        }
+        #[cfg(target_os = "linux")]
+        let receipt_pin = receipt.file.try_clone()?;
+        #[cfg(target_os = "linux")]
+        {
+            // Persist object names, provenance and the new directory chain
+            // before any recognizable commit name can reach disk.
+            object_dir[0].sync_all()?;
+            for dir in dirs.guards.iter().rev() {
+                dir.sync_all()?;
+            }
         }
         let installed = self.read_receipt(&fresh, &id, &mut receipt.file)?;
         #[cfg(all(test, target_os = "linux"))]
@@ -1451,25 +1544,16 @@ impl Library {
                 Ok(_) => anyhow::bail!("weight store changed during final verification"),
             }
         }
-        #[cfg(target_os = "linux")]
-        let receipt_pin = receipt.file.try_clone()?;
-        #[cfg(target_os = "linux")]
-        {
-            // Persist object names, provenance and the new directory chain
-            // before any recognizable commit name can reach disk.
-            object_dir[0].sync_all()?;
-            for dir in dirs.guards.iter().rev() {
-                dir.sync_all()?;
-            }
-        }
         #[cfg(all(test, target_os = "linux"))]
         if let Some(hook) = self.before_link {
             hook(&self.root)?;
         }
         #[cfg(not(target_os = "linux"))]
+        let durability_error = None;
+        #[cfg(not(target_os = "linux"))]
         receipt.install(&target).context("cannot publish adapter receipt")?;
         #[cfg(target_os = "linux")]
-        {
+        let durability_error = {
             // Keep the leased inode unnamed until the only authoritative link.
             let receipt_id = identity(&receipt_pin)?;
             let live = self.directory(false)?.context("publication tree disappeared at commit")?;
@@ -1485,10 +1569,24 @@ impl Library {
                 Ok(_) => anyhow::bail!("publication tree changed at commit"),
             }
             let ledger = File::open(&live.ledger)?;
-            ledger.sync_all()?;
+            use std::os::fd::AsRawFd;
+            let check_leases = || -> Result<()> {
+                for file in transaction.pins.values().chain([&receipt_pin]) {
+                    ensure!(unsafe { libc::fcntl(file.as_raw_fd(), 1025) } == libc::F_RDLCK as i32,
+                        "adapter lease broken during commit");
+                }
+                Ok(())
+            };
+            Self::verify_record(&live, &id, &mut guards)?;
+            check_leases()?;
             receipt.install(&target).context("cannot publish adapter receipt")?;
             let durable = (|| -> Result<()> {
+                #[cfg(test)]
+                if let Some(hook) = self.after_link {
+                    hook(&self.root)?;
+                }
                 ledger.sync_all()?;
+                check_leases()?;
                 let current = self.directory(false)?.context("missing committed library")?;
                 ensure!(current.root_id == dirs.root_id
                     && identity(&File::open(&current.ledger)?)? == identity(&ledger)?
@@ -1503,24 +1601,11 @@ impl Library {
                 }
                 Ok(())
             })();
-            if let Err(error) = durable {
-                // Withdraw the capability under the writer lock, independently
-                // of whether quarantine is available for later reclamation.
-                let withdrawn = dirs.ledger.join(format!(".withdrawn-{}", uuid::Uuid::new_v4()));
-                if let Err(withdraw) = move_exclusive(&target, &withdrawn) {
-                    transaction.created.clear();
-                    execution.published.get_or_init(|| ());
-                    anyhow::bail!("publication committed but durability unknown: {error}; withdrawal failed: {withdraw}");
-                }
-                transaction.created.push((withdrawn.clone(), receipt_id));
-                transaction.pins.insert(withdrawn, receipt_pin);
-                ledger.sync_all().context("cannot persist receipt withdrawal")?;
-                return Err(error);
-            }
-        }
+            durable.err()
+        };
         execution.published.get_or_init(|| ());
         transaction.created.clear();
-        Ok(versions)
+        Ok(Publication { versions, durability_error })
     }
 
     fn verify_record(dirs: &Directories, id: &str, guards: &mut Vec<File>) -> Result<()> {

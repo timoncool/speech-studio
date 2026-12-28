@@ -925,6 +925,47 @@ fn final_window_tampering_prevents_publication() {
 }
 
 #[test]
+fn runner_callbacks_use_a_fresh_workspace_and_independent_evidence() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    let profile = context("run", 0).profile;
+    let active = current(&profile);
+    let original = fixture(true, false);
+    let changed = edit(&original, "v_proj,q_proj", "q_proj,v_proj");
+    for substitute in [true, false] {
+        let (attempt, plan, _) = started(&lib, 0);
+        let outcome = lib.produce(attempt, &plan, &active, |mut session| {
+            let out = session.runner_output();
+            let workspace = out.parent().unwrap();
+            assert!(!workspace.exists());
+            fs::create_dir(workspace)?;
+            let tag = evidence(&session, &original, &original, &original, None);
+            let first = workspace.join("adapter.epoch1.safetensors");
+            let second = workspace.join("adapter.epoch2.safetensors");
+            fs::write(&first, &original)?;
+            if substitute {
+                fs::write(&first, &changed)?;
+            }
+            fs::write(&second, &original)?;
+            fs::write(&out, &original)?;
+            for (kind, path) in [(Artifact::Epoch(1), &first), (Artifact::Epoch(2), &second), (Artifact::Primary, &out)] {
+                session.capture(kind, &mut fs::File::open(path)?)?;
+                fs::remove_file(path)?;
+            }
+            fs::remove_dir(workspace)?;
+            session.success(tag)
+        });
+        if substitute {
+            assert_eq!(outcome.err().unwrap().to_string(), "invalid producer evidence");
+        } else {
+            let (attempt, record) = outcome.unwrap();
+            let committed = lib.register(&attempt, &plan, &record, &active).unwrap();
+            assert!(committed.durability_error.is_none());
+        }
+    }
+}
+
+#[test]
 fn substituted_nonwinner_before_staging_cannot_be_authenticated() {
     let tmp = tempfile::tempdir().unwrap();
     let lib = library(tmp.path());
@@ -1067,6 +1108,38 @@ fn metadata_preflight_rejects_missing_offsets_and_factors() {
     for field in ["data_offsets", "lora_rank", "lora_alpha", "lora_targets"] {
         assert!(header(&edit(&bytes, field, "absent")).is_err(), "{field}");
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn initialization_uses_original_parent_for_directory_and_gate() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+    let tmp = tempfile::tempdir().unwrap();
+    let parent = tmp.path().join("training");
+    let original = tmp.path().join("original");
+    fs::create_dir(&parent).unwrap();
+    let pinned = fs::OpenOptions::new().read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&parent).unwrap();
+    fs::rename(&parent, &original).unwrap();
+    fs::create_dir(&parent).unwrap();
+    let model = storage::nt_leaf(&pinned, "voxcpm2".as_ref(), true, false, 3).unwrap();
+    storage::nt_leaf(&model, ".gate".as_ref(), false, false, 3).unwrap();
+    assert!(original.join("voxcpm2/.gate").is_file());
+    assert_eq!(fs::read_dir(parent).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn concurrent_first_use_shares_initialized_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    let lib = library(tmp.path());
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| lib.begin().unwrap());
+        let second = scope.spawn(|| lib.begin().unwrap());
+        assert_ne!(first.join().unwrap().dir, second.join().unwrap().dir);
+    });
+    assert!(lib.list(&current(&context("run", 0).profile)).unwrap().is_empty());
 }
 
 #[cfg(windows)]
@@ -1409,6 +1482,54 @@ fn completed_attempt_cannot_cross_producer_authorities() {
     assert!(rotated.register(&attempt, &plan, &record, &active).is_err());
     assert!(original.list(&active).unwrap().is_empty());
     original.register(&attempt, &plan, &record, &active).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn committed_sync_error_is_not_an_unpublished_failure() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut lib = library(tmp.path());
+    let (attempt, plan, record) = run(&lib, 0);
+    let active = current(&record.profile);
+    lib.after_link = Some(|_| anyhow::bail!("injected sync failure"));
+    let committed = lib.register(&attempt, &plan, &record, &active).unwrap();
+    assert_eq!(committed.durability_error.as_ref().unwrap().to_string(), "injected sync failure");
+    assert!(lib.register(&attempt, &plan, &record, &active).is_err());
+    let reopened = library(tmp.path());
+    assert_eq!(reopened.list(&active).unwrap().len(), 3);
+    reopened.open(&committed[0].adapter_id, active.profile).unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn post_commit_receipt_exchange_never_moves_the_replacement() {
+    for directory in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut lib = library(tmp.path());
+        let (attempt, plan, record) = run(&lib, 0);
+        let active = current(&record.profile);
+        fs::write(tmp.path().join("kind"), [directory as u8]).unwrap();
+        lib.after_link = Some(|root| {
+            let ledger = root.join("training/voxcpm2/publications");
+            let path = fs::read_dir(&ledger)?.next().unwrap()?.path();
+            fs::rename(&path, ledger.join("saved"))?;
+            if fs::read(root.join("kind"))? == [1] {
+                fs::create_dir(path)?;
+            } else {
+                fs::write(path, b"unrelated")?;
+            }
+            Ok(())
+        });
+        let committed = lib.register(&attempt, &plan, &record, &active).unwrap();
+        assert!(committed.durability_error.is_some());
+        let name = lib.receipt_name(&committed[0].adapter_id[..64]);
+        let path = tmp.path().join("training/voxcpm2/publications").join(name);
+        if directory {
+            assert!(path.is_dir());
+        } else {
+            assert_eq!(fs::read(path).unwrap(), b"unrelated");
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
