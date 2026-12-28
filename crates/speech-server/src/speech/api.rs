@@ -26,6 +26,7 @@ use crate::{jobs, AppState};
 mod actions;
 mod books;
 mod exports;
+mod package_upload;
 mod project_input;
 mod project_list;
 use project_list::summary;
@@ -744,17 +745,27 @@ pub async fn package(State(st): State<AppState>, AxPath(pid): AxPath<String>, he
 }
 
 /// POST /speechproj/import (multipart `file`) — новый проект из файла переноса; голоса — в библиотеку.
-pub async fn import_package(State(st): State<AppState>, mut multipart: axum::extract::Multipart) -> Response {
-    let mut bytes: Option<Vec<u8>> = None;
-    while let Ok(Some(field)) = multipart.next_field().await {
-        match field.bytes().await {
-            Ok(b) => bytes = Some(b.to_vec()),
-            Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e.to_string()),
-        }
-    }
-    let Some(bytes) = bytes else { return refuse(StatusCode::BAD_REQUEST, "bad_request", "no file") };
+pub async fn import_package(State(st): State<AppState>, request: axum::extract::Request) -> Response {
+    #[cfg(test)]
+    let probe = request.extensions().get::<package_upload::Probe>().cloned();
+    let file = match package_upload::receive(request).await {
+        Ok(file) => file,
+        Err(response) => return response,
+    };
     let p = paths(&st);
-    match joined(tokio::task::spawn_blocking(move || crate::speech::package::unpack(&p, &bytes)).await) {
+    // From this handoff the blocking importer owns the file and may commit even if the client leaves.
+    match joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+        #[cfg(test)]
+        if let Some(probe) = &probe {
+            probe.preparing(&file);
+        }
+        let result = crate::speech::package::unpack_reader(&p, file);
+        #[cfg(test)]
+        if let (Some(probe), Ok(_)) = (&probe, &result) {
+            probe.published();
+        }
+        result
+    })).await) {
         Ok(Ok((pid, voices))) => Json(json!({ "project_id": pid, "voices_added": voices })).into_response(),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "speechproj-refused", e),
         Err(r) => r,
