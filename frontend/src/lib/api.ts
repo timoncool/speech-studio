@@ -1,4 +1,6 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
+import type { EngineCaps } from "./speech";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -722,6 +724,78 @@ export const llmProviderOf = (sel: Selection | undefined, stage: "llm" | "vision
 
 /** Fired after the server took a new engine, model or device choice. */
 export const SELECTION_CHANGED = "speech:selection-changed";
+export function useSpeechChoice(engines: EngineCaps[] | null, isCloud: (id: string) => boolean, key: string) {
+  const inventory = usePresetInventory();
+  const { mac, data, error, loading } = inventory;
+  const { load } = inventory;
+  useEffect(() => {
+    window.addEventListener(SELECTION_CHANGED, load);
+    return () => window.removeEventListener(SELECTION_CHANGED, load);
+  }, [load]);
+  const [saved, setSaved] = useState(() => {
+    try { return { id: localStorage.getItem(key), error: null as string | null }; }
+    catch (e) { return { id: null, error: String(e) }; }
+  });
+  const [picked, setPicked] = useState<string | null>(null);
+  const engine = picked ?? (!data || mac ? saved.id ?? "" : "higgs");
+  const supported = (item: EngineCaps) => !item.unavailable &&
+    (!mac || isCloud(item.id) || data?.hardware.ready_tts?.includes(item.id) === true);
+  const confirmed = engines?.some((item) => item.id === engine && supported(item)) === true;
+  const blocked = loading || !!error || !data || (mac && (!confirmed || data.hardware.ffmpeg_available !== true));
+  const choose = (id: string) => {
+    if (!engines?.some((item) => item.id === id && supported(item))) return false;
+    if (mac) {
+      try {
+        localStorage.setItem(key, id);
+        setSaved({ id, error: null });
+      } catch (e) {
+        setSaved({ id, error: String(e) });
+      }
+    }
+    setPicked(id);
+    return true;
+  };
+  return { ...inventory, engines, engine, supported, confirmed, blocked, choose, storageError: mac && saved.error };
+}
+
+export type HardwarePresets = {
+  presets: {
+    id: string; title: string; subtitle: string;
+    availability?: { state: "ready" | "unconfirmed" | "unavailable"; reason: string | null; tts: string | null; llm: string | null };
+  }[];
+  hardware: {
+    gpuName: string; totalVramGb: number; totalRamGb: number; hasGpu: boolean; recommended: string; reason: string;
+    platform?: string; ffmpeg_available?: boolean; ready_tts?: string[];
+  };
+  current: string;
+};
+
+export function usePresetInventory() {
+  const [data, setData] = useState<HardwarePresets | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++generation.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.hwPresets();
+      if (request !== generation.current) return;
+      setData(next);
+      return next;
+    } catch (e) {
+      if (request === generation.current) setError(String(e));
+    } finally {
+      if (request === generation.current) setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    return () => { generation.current++; };
+  }, [load]);
+  return { data, loading, error, load, mac: data?.hardware.platform === "macos-arm64" };
+}
 const selectionChanged = <T,>(answer: T): T => {
   window.dispatchEvent(new Event(SELECTION_CHANGED));
   return answer;
@@ -1113,7 +1187,7 @@ export const api = {
   // Прокси: проверить связность до HF (закачка моделей) и OpenRouter при таком режиме/адресе — до сохранения.
   proxyTest: (form: { mode: ProxyMode; kind: ProxyKind; url: string; password?: string }) => postJson<ProxyProbe>("/engine/proxy/test", form),
   // Пресеты железа: список + детект GPU/VRAM + рекомендация; применение пишет кванты/облако в active.json.
-  hwPresets: () => getJson<{ presets: { id: string; title: string; subtitle: string }[]; hardware: { gpuName: string; totalVramGb: number; totalRamGb: number; hasGpu: boolean; recommended: string; reason: string }; current: string }>("/engine/presets"),
+  hwPresets: () => getJson<HardwarePresets>("/engine/presets"),
   applyPreset: (id: string) => postJson<{ ok: boolean; id: string; applied: { key: string; value: string }[] }>("/engine/preset", { id }).then(selectionChanged),
   voices: () => getCoded<VoiceListing>("/voices"),
   // Дефолты запуска дубляжа (форма стартового экрана) хранит сервис: одни на все окна и агента.

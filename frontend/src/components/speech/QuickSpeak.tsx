@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, Sparkles, X } from "lucide-react";
 import { speechApi } from "../../lib/speech";
@@ -6,28 +6,61 @@ import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
-import { useEngines } from "../../lib/engines";
+import { isCloudEngine, refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
+import { useSpeechChoice } from "../../lib/api";
+import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
+import { askCloud, CLOUD_ENGINE_NAMES } from "../../lib/cloudConsent";
+import { MediaWarning } from "../setup/PresetsSection";
 import VoicePicker from "./VoicePicker";
 import FileActions from "./FileActions";
+
+export function SpeechEngineSelect({ choice, className, resetVoice, quick = false }: {
+  choice: ReturnType<typeof useSpeechChoice>; className: string; resetVoice: () => void; quick?: boolean;
+}) {
+  const { t } = useTranslation();
+  const { engine, engines, mac, data, load, loading, error, confirmed, storageError } = choice;
+  useChanged(SETTINGS_CHANGED, load);
+  useEffect(() => subscribeEngines(() => void load()), [load]);
+  const missing = mac && !engines?.some((item) => item.id === engine);
+  return <>
+    <select aria-label={t("speech.engine")} value={engine} disabled={loading || !!error}
+      onChange={(e) => { if (choice.choose(e.target.value)) resetVoice(); }} className={className}>
+      {missing && <option disabled value={engine}>{engine || t("appleSetup.choose")}</option>}
+      {engines?.filter((item) => mac || !quick || !item.unavailable).map((item) => (
+        <option key={item.id} value={item.id} disabled={!choice.supported(item)} title={mac ? undefined : item.unavailable ?? undefined}>{item.name}</option>
+      ))}
+    </select>
+    {mac && data && <>
+      <MediaWarning hardware={data.hardware} />
+      {!confirmed && <span role="status" className="block">{engine ? t("appleSetup.unavailable") : t("appleSetup.choose")}</span>}
+      {!engines?.some((item) => !isCloudEngine(item.id) && choice.supported(item)) && <span className="block">{t("appleSetup.tts")}</span>}
+    </>}
+    {(error || storageError) && <span role="alert">{error || storageError}</span>}
+    {(mac || error) && <button type="button" disabled={loading} onClick={refreshEngines} className="underline">{t("url.retry")}</button>}
+  </>;
+}
 
 /** A phrase voiced at once, without making a project of it: the same text, voice and engine again answer with the file
  * already made, as the agent's speak_text does. */
 export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) => void; onClose: () => void }) {
   const { t } = useTranslation();
-  const engines = useEngines();
+  const choice = useSpeechChoice(useEngines(), isCloudEngine, "speech.quick.macEngine");
   const [text, setText] = useState("");
   const [voice, setVoice] = useState<string | null>(null);
-  const [engine, setEngine] = useState("higgs");
+  const { engine, blocked } = choice;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [made, setMade] = useState<{ pid: string; file: string } | null>(null);
   const player = useRef<HTMLAudioElement>(null);
   useEscapeLayer(() => { if (!busy) onClose(); });
   const speak = async () => {
+    if (busy || blocked) return;
     setBusy(true);
     setError(null);
     setMade(null);
     try {
+      const provider = CLOUD_ENGINE_NAMES[engine];
+      if (provider && !(await askCloud("speech", provider))) return;
       const key = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify({ text, voice, engine })));
       const hex = Array.from(new Uint8Array(key)).slice(0, 8).map((b) => b.toString(16).padStart(2, "0")).join("");
       const { project_id: pid, project } = await speechApi.create({ name: text.trim().slice(0, 40), text, voice, engine, key: `quick-${hex}` });
@@ -48,16 +81,14 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
         <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder={t("quick.placeholder")} aria-label={t("quick.text")} className={`${field} resize-y`} />
         <div className="grid grid-cols-2 gap-2">
           <label className="text-[12px] text-[var(--color-muted)] space-y-1">{t("speech.voice")}
-            <VoicePicker engine={engine} value={voice} onChange={setVoice} label={t("speech.voice")} className={field} />
+            {choice.data && engine && <VoicePicker engine={engine} value={voice} onChange={setVoice} label={t("speech.voice")} className={field} />}
           </label>
           <label className="text-[12px] text-[var(--color-muted)] space-y-1">{t("speech.engine")}
-            <select value={engine} onChange={(e) => { setEngine(e.target.value); setVoice(null); }} className={field}>
-              {(engines ?? []).filter((e) => !e.unavailable).map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
-            </select>
+            <SpeechEngineSelect choice={choice} className={field} resetVoice={() => setVoice(null)} quick />
           </label>
         </div>
         <div className="flex items-center gap-2">
-          <button onClick={() => void speak()} disabled={busy || !text.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+          <button onClick={() => void speak()} disabled={busy || blocked || !text.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}{t("quick.speak")}
           </button>
           {made && <button onClick={() => onOpen(made.pid)} className="text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)] underline">{t("quick.openProject")}</button>}
