@@ -204,7 +204,9 @@ export type AbSide = { engine: string; voice: string | null; take: number };
 export type AbVote = { sides: AbSide[]; picked: number | null };
 export type QualityLight = "green" | "amber" | "red" | "none";
 export type QualityTake = { block: string; chapter: string; speaker: string; take: number; text: string; heard: string; off?: WordOp[]; text_checked: boolean; wer: number; passed: boolean; issues: QcIssue[]; notes: QcNote[]; similarity: number | null; similar: boolean | null };
-export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[] };
+export type ReferenceHint = { block: string; take: number; kind: "possible" | "listen"; take_range?: [number, number]; reference?: { name: string; revision: string; range: [number, number] } };
+export type ReferenceBindingFailure = "unknown_file";
+export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[]; reference_hints?: ReferenceHint[] };
 
 export const speechApi = {
   list: () => getCoded<{ projects: ProjectCard[] }>("/projects"),
