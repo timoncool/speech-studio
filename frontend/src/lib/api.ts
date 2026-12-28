@@ -514,8 +514,9 @@ const getPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { hea
 const postJson = <T>(path: string, body: unknown): Promise<T> =>
   fetch(`${BASE}${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) }).then(j<T>);
 // POST маршрутов /setup/*: отказ приходит {code, detail} -> SetupError (тело не JSON — код по HTTP-статусу).
-async function setupPost<T>(path: string, body: unknown): Promise<T> {
-  const r = await fetch(`${BASE}${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+async function setupPost<T>(path: string, body: unknown, target?: string): Promise<T> {
+  const headers = target ? { ...JSON_HEADERS, "X-Setup-Target": target } : JSON_HEADERS;
+  const r = await fetch(`${BASE}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
   if (r.ok) return r.json() as Promise<T>;
   const text = await r.text();
   const parsed = ((): { code?: string; detail?: string } => { try { return JSON.parse(text); } catch { return {}; } })();
@@ -1042,11 +1043,17 @@ function openJobStream(jobId: string) {
   };
 }
 
+let detailedReaders = 0;
+export function requestSetupDetails() {
+  detailedReaders++;
+  return () => { detailedReaders--; };
+}
+
 export const api = {
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
-  setupStatus: () => getPolled<SetupStatus>("/setup/status"),
+  setupStatus: () => getPolled<SetupStatus>(detailedReaders ? "/setup/status" : "/setup/status?summary=1"),
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
-  setupRequirement: (requirement: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }),
+  setupRequirement: (requirement: string, target?: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }, target),
   resumeRequirement: (resume: string) => setupPost<{ download: DownloadJob }>("/setup/download", { resume }),
   setupCancel: () => setupPost<{ paused: boolean }>("/setup/cancel", {}),   // пауза: скачанное остаётся, «Продолжить» докачивает
   setupRemove: (ids: string[]) => setupPost<{ removed: string[]; freedBytes: number; errors: string[]; status: SetupStatus }>("/setup/remove", { ids }),

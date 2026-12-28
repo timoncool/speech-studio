@@ -1,13 +1,14 @@
 
 /// Задача озвучки проекта: свой запрос, затем всё, что встало в очередь, пока она шла.
-pub fn synth(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+pub(super) fn synth(
+    p: &SpeechPaths, pid: &str, mut scope: Scope, mut targets: SynthesisTargets, progress: &dyn Fn(Value),
+) -> Result<Value, String> {
     if let Ok(mut q) = QUEUE.lock() {
         q.insert(pid.to_string(), Some(Vec::new()));
     }
-    let mut current = scope.clone();
     let mut total = json!({ "done": 0, "failed": [], "skipped": 0, "qc_failed": [] });
     let result = loop {
-        match synth_scope(p, pid, &current, progress) {
+        match synth_scope_with_targets(p, pid, &scope, &targets, progress) {
             Ok(v) => {
                 total["done"] = json!(total["done"].as_u64().unwrap_or(0) + v["done"].as_u64().unwrap_or(0));
                 total["skipped"] = json!(total["skipped"].as_u64().unwrap_or(0) + v["skipped"].as_u64().unwrap_or(0));
@@ -30,7 +31,7 @@ pub fn synth(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)
             }
         });
         match next {
-            Some(item) => current = item.scope,
+            Some(item) => (scope, targets) = (item.scope, item.targets),
             None => break Ok(total.clone()),
         }
     };
@@ -213,16 +214,20 @@ impl Drop for ScopedSeed {
     }
 }
 
-pub(crate) fn preflight(p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope) -> Option<(&'static str, String)> {
+pub(super) fn preflight(
+    p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope,
+) -> Result<SynthesisTargets, (&'static str, String)> {
     let _seed = ScopedSeed::enter(scope);
-    let blocks = match planned_blocks(p, project, ids, scope) {
-        Ok(blocks) => blocks,
-        Err(e) => return Some(("dictionary_error", e)),
-    };
-    if let Err(error) = validate_order(p, project, &blocks, project.settings.qc.takes) {
-        return Some(("invalid_order", error));
+    let blocks = planned_blocks(p, project, ids, scope).map_err(|e| ("dictionary_error", e))?;
+    validate_order(p, project, &blocks, project.settings.qc.takes).map_err(|e| ("invalid_order", e))?;
+    if let Some(error) = missing_voice(p, project, &blocks)
+        .or_else(|| unknown_voices(project, &blocks, &crate::voices::list(&p.voices_dir).0))
+        .map(|e| ("no_voice", e))
+        .or_else(|| other_engines_not_ready(p, project, &blocks))
+    {
+        return Err(error);
     }
-    engines_not_ready(p, project, &blocks).or_else(|| missing_voice(p, project, &blocks).map(|e| ("no_voice", e)))
+    synthesis_targets(p, project, &blocks)
 }
 
 /// Why the `wanted` blocks cannot be voiced for want of a voice: those whose engine speaks only a library voice and
@@ -254,7 +259,7 @@ fn missing_voice(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Bl
         .map(|(n, b)| format!("{} «{}»", n + 1, sp::visible_snippet(&b.text)))
         .collect();
     if silent.is_empty() {
-        return None;
+        return incompatible_preset(project, blocks);
     }
     let mut blocks = silent.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
     if silent.len() > 10 {
@@ -271,12 +276,136 @@ fn missing_voice(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Bl
 /// all can.
 pub(crate) fn not_ready(p: &SpeechPaths, project: &SpeechProject, wanted: &[String]) -> Option<(&'static str, String)> {
     match speech_selection(p, project, wanted) {
-        Ok(selection) => engines_not_ready(p, project, &selection.render),
+        Ok(selection) => other_engines_not_ready(p, project, &selection.render).or_else(|| {
+            let keys = mode_keys(p, project, &selection.render);
+            crate::app::check_requirements(&p.repo_root, &p.models_root, &keys, crate::app::Readiness::Ready).err()
+        }),
         Err(e) => Some(("dictionary_error", e)),
     }
 }
 
-fn engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Option<(&'static str, String)> {
+#[cfg(test)]
+#[path = "requirement_tests.rs"]
+mod requirement_tests;
+
+fn incompatible_preset(project: &SpeechProject, blocks: &[(usize, &Block)]) -> Option<String> {
+    blocks.iter().find_map(|(_, block)| {
+        let id = project.engine_of(block);
+        if id != crate::engines::supertonic::ENGINE {
+            return None;
+        }
+        let voice = project.voice_of(block)?;
+        let engine = crate::engines::get(id)?;
+        (!engine.presets.iter().any(|preset| preset.id == voice))
+            .then(|| t!("speech-voice-not-preset", voice = voice.to_string(), engine = engine.name.to_string()))
+    })
+}
+
+fn visit_modes(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], mut visit: impl FnMut(&Block, String)) {
+    use crate::engines::{qwen_tts, supertonic};
+    let mut quant = None;
+    for &(_, b) in blocks {
+        let engine = project.engine_of(b);
+        let key = if engine == supertonic::ENGINE {
+            engine.to_owned()
+        } else if qwen_tts::is_engine(engine) {
+            let voice = project.voice_of(b);
+            let mode = if engine == qwen_tts::ENGINE_STRESS {
+                "qwen-base-ru"
+            } else if voice.is_none() || preset_of(engine, voice.as_deref()).is_some() {
+                "qwen-custom"
+            } else {
+                "qwen-base"
+            };
+            let quant = quant.get_or_insert_with(|| crate::engines::models::qwen_quant(&p.models_root));
+            format!("{mode}:{quant}")
+        } else {
+            continue;
+        };
+        visit(b, key);
+    }
+}
+
+fn mode_keys(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Vec<String> {
+    let mut keys = Vec::new();
+    visit_modes(p, project, blocks, |_, key| {
+        if !keys.contains(&key) { keys.push(key); }
+    });
+    keys
+}
+
+fn block_modes(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> BTreeMap<String, String> {
+    let mut assignments = BTreeMap::new();
+    visit_modes(p, project, blocks, |b, key| {
+        assignments.insert(b.id.clone(), key);
+    });
+    assignments
+}
+
+fn submitted_mode<'a>(plans: &'a [crate::app::SynthesisPlan], id: &String) -> Option<&'a String> {
+    plans.iter().find(|plan| plan.submitted_blocks.binary_search(id).is_ok()).map(|plan| &plan.key)
+}
+
+fn unknown_voices(project: &SpeechProject, blocks: &[(usize, &Block)], library: &[crate::voices::Voice]) -> Option<String> {
+    let unknown: Vec<String> = blocks.iter()
+        .filter_map(|&(n, b)| {
+            if project.engine_of(b) == VOXCPM { return None; }
+            let engine = crate::engines::get(project.engine_of(b))?;
+            let voice = project.voice_of(b)?;
+            let missing = engine.clone != "none" && !engine.presets.iter().any(|x| x.id == voice) && !library.iter().any(|x| x.name == voice);
+            missing.then(|| format!("{} «{}» ({voice})", n + 1, sp::visible_snippet(&b.text)))
+        })
+        .collect();
+    if unknown.is_empty() { return None; }
+    let mut blocks = unknown.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+    if unknown.len() > 10 {
+        blocks.push_str(", …");
+    }
+    Some(t!("speech-unknown-voice-blocks", blocks = blocks))
+}
+
+fn synthesis_targets(
+    p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)],
+) -> Result<SynthesisTargets, (&'static str, String)> {
+    let mut keys = Vec::new();
+    let mut assignments = BTreeMap::<String, Vec<String>>::new();
+    visit_modes(p, project, blocks, |block, key| {
+        assignments.entry(key.clone()).or_insert_with(|| {
+            keys.push(key);
+            Vec::new()
+        }).push(block.id.clone());
+    });
+    let mut plans = crate::app::check_requirements(&p.repo_root, &p.models_root, &keys, crate::app::Readiness::Repairable)?;
+    for plan in &mut plans {
+        plan.submitted_blocks = assignments.remove(&plan.key).ok_or_else(|| ("model_missing", t!("render-model-changed")))?;
+        plan.submitted_blocks.sort_unstable();
+    }
+    Ok(plans.into())
+}
+
+fn prepare_modes(
+    p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)],
+    ensure: impl FnOnce(&[String]) -> Result<Vec<crate::app::SynthesisPlan>, String>,
+) -> Result<Vec<crate::app::SynthesisPlan>, String> {
+    if let Some(error) = incompatible_preset(project, blocks) {
+        return Err(error);
+    }
+    let keys = mode_keys(p, project, blocks);
+    if !keys.is_empty() {
+        crate::jobs::check_cancelled()?;
+        let prepared = ensure(&keys)?;
+        crate::jobs::check_cancelled()?;
+        if keys != mode_keys(p, project, blocks) {
+            return Err(t!("render-qwen-missing"));
+        }
+        crate::app::check_requirements(&p.repo_root, &p.models_root, &keys, crate::app::Readiness::Prepared(&prepared))
+            .map_err(|(_, e)| e)?;
+        return Ok(prepared);
+    }
+    Ok(Vec::new())
+}
+
+fn other_engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Option<(&'static str, String)> {
     if blocks.is_empty() {
         return None;
     }
@@ -286,6 +415,8 @@ fn engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize,
             engines.push(project.engine_of(b));
         }
     }
+    engines.retain(|id| !crate::engines::qwen_tts::is_engine(id) && *id != crate::engines::supertonic::ENGINE);
+    if engines.is_empty() { return None; }
     let window = crate::engines::for_window(&p.models_root);
     for id in engines {
         match id {
@@ -310,7 +441,7 @@ fn engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize,
                 return Some(("model_missing", error));
             }
         }
-        if ["higgs", crate::engines::supertonic::ENGINE, crate::engines::audio8::ENGINE, VOXCPM].contains(&id) {
+        if ["higgs", crate::engines::audio8::ENGINE, VOXCPM].contains(&id) {
             if let Err(e) = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "tts_backend")) {
                 return Some(("no_device", e));
             }
@@ -319,7 +450,28 @@ fn engines_not_ready(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize,
     None
 }
 
+fn render_prepared<T>(
+    p: &SpeechPaths, keys: &[String], prepared: &[crate::app::SynthesisPlan],
+    render: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    let Some(key) = keys.first() else { return render() };
+    let plan = prepared.iter().find(|plan| plan.key == *key).ok_or_else(|| t!("render-model-changed"))?;
+    crate::app::check_requirements(&p.repo_root, &p.models_root, keys, crate::app::Readiness::Prepared(prepared))
+        .map_err(|(_, e)| e)?;
+    // Keep render_series' count and eligibility checks intact. The binding
+    // is checked again inside each snapshot, before the engine can be opened.
+    crate::engines::with_prepared(&p.repo_root, &p.models_root, plan, render)
+}
+
+#[cfg(test)]
 fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    synth_scope_with_targets(p, pid, scope, &[], progress)
+}
+
+fn synth_scope_with_targets(
+    p: &SpeechPaths, pid: &str, scope: &Scope, targets: &[crate::app::SynthesisPlan],
+    progress: &dyn Fn(Value),
+) -> Result<Value, String> {
     let _seed = ScopedSeed::enter(scope);
     crate::jobs::check_cancelled()?;
     let project = crate::speech::load(&p.workspace, pid)?;
@@ -339,7 +491,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     }
     validate_order(p, &project, &blocks, qc.takes)?;
     if used.iter().any(|id| crate::engines::is_cloud(id)) {
-        if let Some((_, error)) = engines_not_ready(p, &project, &blocks) {
+        if let Some((_, error)) = other_engines_not_ready(p, &project, &blocks) {
             return Err(error);
         }
     } else if used.contains(&VOXCPM) {
@@ -350,22 +502,18 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         return Err(e);
     }
     let library = crate::voices::list(&p.voices_dir).0;
-    let unknown: Vec<String> = blocks.iter()
-        .filter_map(|&(n, b)| {
-            if project.engine_of(b) == VOXCPM { return None; }
-            let engine = crate::engines::get(project.engine_of(b))?;
-            let voice = project.voice_of(b)?;
-            let missing = engine.clone != "none" && !engine.presets.iter().any(|x| x.id == voice) && !library.iter().any(|x| x.name == voice);
-            missing.then(|| format!("{} «{}» ({voice})", n + 1, sp::visible_snippet(&b.text)))
-        })
-        .collect();
-    if !unknown.is_empty() {
-        let mut blocks = unknown.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
-        if unknown.len() > 10 {
-            blocks.push_str(", …");
-        }
-        return Err(t!("speech-unknown-voice-blocks", blocks = blocks));
+    if let Some(error) = unknown_voices(&project, &blocks, &library) {
+        return Err(error);
     }
+    let accepted = block_modes(p, &project, &blocks);
+    for (_, block) in &blocks {
+        if submitted_mode(targets, &block.id) != accepted.get(&block.id) {
+            return Err(t!("render-model-changed"));
+        }
+    }
+    let prepared_modes = prepare_modes(p, &project, &blocks, |keys| {
+        crate::app::SynthesisPlan::ensure_matching(&p.repo_root, &p.models_root, keys, targets, &|ev| progress(ev))
+    })?;
     // a library voice without its reference text is heard once here, before the takes' keys are made of that text
     let mut heard: Vec<String> = Vec::new();
     for &(_, b) in blocks.iter().filter(|(_, b)| b.own_ref.as_ref().is_none_or(|r| r.file.is_empty())) {
@@ -382,15 +530,11 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     // the build of the voicing device the local engines run on, once their models are here
     let mut builds: Vec<&str> = Vec::new();
     let higgs = used.contains(&"higgs") && crate::engines::acpp::higgs_gguf(&p.models_root).is_file();
-    let supertonic = used.contains(&crate::engines::supertonic::ENGINE) && crate::engines::supertonic::installed(&p.models_root);
     let audio8 = used.contains(&crate::engines::audio8::ENGINE) && crate::engines::audio8::installed(&p.models_root);
-    if higgs || supertonic || audio8 || used.contains(&VOXCPM) {
+    if higgs || audio8 || used.contains(&VOXCPM) {
         let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(&p.models_root, "tts_backend"))?;
         builds.push(crate::engines::acpp::component(build));
         builds.extend(crate::engines::acpp::runtime_component(build));
-    }
-    if used.iter().any(|e| crate::engines::qwen_tts::is_engine(e)) && crate::engines::qwen_tts::dir(&p.models_root).join(crate::engines::qwen_tts::CODEC).is_file() {
-        builds.extend(crate::engines::qwen_tts::build_components(&p.models_root)?);
     }
     if !builds.is_empty() {
         crate::app::ensure_components(&p.repo_root, &builds, &|ev| progress(ev))?;
@@ -414,6 +558,7 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
     let mut made: BTreeMap<String, Vec<u32>> = BTreeMap::new();
     let total = wanted.len();
     let mut series = BTreeMap::new();
+    let mut render_modes = BTreeMap::new();
     for (i, id) in wanted.iter().enumerate() {
         let Some(before) = planned.get(id.as_str()) else { continue };
         if project.engine_of(before) == "google" && !dispatched.contains(id) {
@@ -435,10 +580,17 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
             skipped += 1;
             continue;
         }
+        let keys = mode_keys(p, &current, &[(i, b)]);
+        if keys.first() != accepted.get(id) {
+            return Err(t!("render-model-changed"));
+        }
+        render_modes.insert(id.clone(), keys);
         series.insert(id.clone(), RenderSeries { block: b.clone(), key: identity.into_render() });
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let source = if qc.takes > 1 { "multitake" } else { "synth" };
-        match render_series(p, pid, id, qc.takes, source, progress, Some(scope), &mut series) {
+        match render_prepared(p, &render_modes[id], &prepared_modes, || {
+            render_series(p, pid, id, qc.takes, source, progress, Some(scope), &mut series)
+        }) {
             Ok(ns) if ns.is_empty() => skipped += 1,
             Ok(ns) => {
                 made.insert(id.clone(), ns);
@@ -461,7 +613,9 @@ fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Valu
         let mut unresolved = Vec::new();
         if !qc_failed.is_empty() {
             let again = retry_failed_series(&checked.0, scope, &qc_failed, &mut series, |id, states| {
-                render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
+                render_prepared(p, &render_modes[id], &prepared_modes, || {
+                    render_series(p, pid, id, 1, "retry", progress, Some(scope), states)
+                })
             })?;
             unresolved = again.recheck(p, pid, &mut qc_failed, progress, &mut series)?;
         }
@@ -1008,7 +1162,7 @@ mod silent_scope_tests {
         assert_eq!(no_voice(&p, &project, &ids), None);
         assert_eq!(not_ready(&p, &project, &ids), None);
         let scope = Scope { ids: Some(ids.clone()), force: true, ..Default::default() };
-        assert_eq!(preflight(&p, &project, &ids, &scope), None);
+        assert!(preflight(&p, &project, &ids, &scope).unwrap().is_empty());
         assert_eq!(synth_scope(&p, &pid, &scope, &unexpected).unwrap(),
             json!({"done":0, "skipped":4, "failed":[], "qc_failed":[]}));
         assert_eq!(fs::read(path).unwrap(), before);
@@ -1060,7 +1214,7 @@ mod silent_scope_tests {
         assert_eq!(silent_ids(&p, &project, &ids).unwrap(), ["4".into(), "5".into(), "6".into()].into());
         let scope = Scope { ids: Some(ids.clone()), force: true, ..Default::default() };
         assert!(planned_blocks(&p, &project, &ids, &scope).unwrap().is_empty());
-        assert_eq!(preflight(&p, &project, &ids, &scope), None);
+        assert!(preflight(&p, &project, &ids, &scope).unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1171,7 +1325,7 @@ mod silent_scope_tests {
         assert!(!needs_synthesis(&project, b, &keys["0"], &general));
         assert!(!needs_synthesis(&project, b, &keys["0"], &direct));
         assert!(planned_blocks(&p, &project, &ids[..4], &direct).unwrap().is_empty());
-        assert_eq!(preflight(&p, &project, &ids[..4], &direct), None);
+        assert!(preflight(&p, &project, &ids[..4], &direct).unwrap().is_empty());
         let direct = Scope { ids: Some(ids.clone()), ..direct };
         assert!(needs_synthesis(&project, project.blocks().last().unwrap(), &keys["4"], &direct));
         project.settings.engine = "higgs".into();
