@@ -4,6 +4,7 @@ use std::path::Path;
 
 use serde::Serialize;
 use serde_json::{json, Value};
+use speech_setup::voxcpm_runner;
 
 use crate::setup::{
     manifest, Component, ComponentStatus, Delivery, DlError, ProgressCb, Requirement, GH_LLAMA_BUILD,
@@ -29,6 +30,8 @@ pub struct ComponentUpdate {
 #[serde(rename_all = "camelCase")]
 pub struct SetupStatus {
     pub components: Vec<ComponentStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub voxcpm_training: Option<VoxcpmTraining>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requirements: Vec<requirements::Plan>,
     /// The required components this release replaces on a computer that has their earlier version, each with the
@@ -53,6 +56,35 @@ pub struct SetupStatus {
     /// Фоновая закачка (идёт, на паузе, прервана перезапуском, упала или завершилась). Заполняет обработчик.
     pub active: Option<super::downloads::DownloadJob>,
     pub queue: super::downloads::QueueSnapshot,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoxcpmTraining {
+    pub component_ids: Vec<&'static str>,
+    pub model_revision: Option<&'static str>,
+    pub runner_revision: Option<&'static str>,
+    pub reason: &'static str,
+}
+
+fn voxcpm_training(manifest: &[Component]) -> Option<VoxcpmTraining> {
+    if !voxcpm_runner::SUPPORTED || !manifest.iter().any(|c| c.id == voxcpm_runner::MODEL_ID) {
+        return None;
+    }
+    let snapshot = crate::components::packages::Snapshot::current();
+    let model_revision = match snapshot.voxcpm_model_revision() {
+        Ok(revision) => Some(revision),
+        Err(error) => {
+            tracing::debug!(%error, "VoxCPM2 training model unavailable in applied catalogue");
+            None
+        }
+    };
+    Some(VoxcpmTraining {
+        component_ids: vec![voxcpm_runner::MODEL_ID],
+        model_revision,
+        runner_revision: None,
+        reason: "unconfirmed_release_report",
+    })
 }
 
 /// Запас видеопамяти под рабочий стол и окна поверх оценки модели.
@@ -115,7 +147,13 @@ pub(super) fn status_from(repo_root: &Path, mroot: &Path, manifest: &[Component]
 
 pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component], detailed: bool) -> SetupStatus {
     let inspect = if detailed { setup::status_at } else { setup::summary_at };
-    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| inspect(repo_root, mroot, c)).collect();
+    let mut comps: Vec<ComponentStatus> = manifest.iter().map(|c| {
+        if c.id == voxcpm_runner::MODEL_ID {
+            voxcpm_runner::model_status(repo_root, mroot, c)
+        } else {
+            inspect(repo_root, mroot, c)
+        }
+    }).collect();
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не
     // преселектится на первом запуске (юзер выбрал облако -> не тянет ненужные гигабайты Gemma/Higgs).
@@ -180,6 +218,7 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         .map(|c| ComponentUpdate { id: c.id.clone(), name: c.name.clone(), reason: setup::update_reason(&c.id) })
         .collect();
     SetupStatus {
+        voxcpm_training: voxcpm_training(manifest),
         updates,
         requirements: if detailed { requirements::plans(repo_root, mroot, manifest, &comps) } else { Vec::new() },
         components: comps,

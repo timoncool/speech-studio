@@ -50,6 +50,31 @@ fn install_files(root: &Path, id: &str) {
 }
 
 #[test]
+fn voxcpm_optional() {
+    let all = manifest();
+    let status = voxcpm_training(&all);
+    if !voxcpm_runner::SUPPORTED {
+        assert!(status.is_none());
+        return;
+    }
+    let status = serde_json::to_value(status.unwrap()).unwrap();
+    assert_eq!(status["componentIds"], json!([voxcpm_runner::MODEL_ID]));
+    assert_eq!(status["runnerRevision"], Value::Null);
+    assert_eq!(status["reason"], "unconfirmed_release_report");
+    let model = all.iter().find(|c| c.id == voxcpm_runner::MODEL_ID).unwrap();
+    assert_eq!(model.requirement, Requirement::Optional);
+    let root = tempfile::tempdir().unwrap();
+    let models = selection(root.path(), json!({"tts_engine":"voxcpm2"}));
+    let before = std::fs::read(models.join("active.json")).unwrap();
+    let ordinary = all.iter().find(|c| c.id == "voxcpm2").unwrap();
+    sized(&root.path().join(ordinary.files[0].dest_rel), 1);
+    let missing = voxcpm_runner::model_status(root.path(), &models, model);
+    assert_eq!(missing.missing, [voxcpm_runner::MODEL.dest_rel]);
+    assert!(!missing.installed);
+    assert_eq!(std::fs::read(models.join("active.json")).unwrap(), before);
+}
+
+#[test]
 fn ready_components_do_not_start_preparation_or_emit_progress() {
     let root = tempfile::tempdir().unwrap();
     install_files(root.path(), "parakeet-ultra");

@@ -7,11 +7,11 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 use speech_setup::{Component, Delivery, Extract};
+use speech_setup::voxcpm_runner::{self, RUNNER};
 use speech_sys::hw::{cards, CudaBuild};
 
 use super::voxcpm_train::{Base, Binary, Device, Tool};
 
-const RUNNER: &str = "voxcpm-runner";
 const REVISION: &str = "6e48c3f1b66ce9106e6e885810d1b57304dd23e4";
 const FINETUNE: &str = "voxcpm_finetune.exe";
 const CLONE: &str = "voxcpm_clone.exe";
@@ -19,8 +19,8 @@ const CLONE: &str = "voxcpm_clone.exe";
 // The digest covers config_json, tokenizer and vae.* as well as the weights.
 const MODEL: Pin = Pin {
     name: "VoxCPM2-Q8_0.gguf",
-    size: 2_814_248_320,
-    sha256: "73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68",
+    size: voxcpm_runner::MODEL.size,
+    sha256: voxcpm_runner::MODEL.sha256,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,7 @@ pub(crate) enum Role {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Reason {
     UnsupportedPlatform,
+    UnconfirmedReleaseReport,
     MissingRunnerComponent,
     MissingRelease,
     InvalidRelease,
@@ -246,14 +247,20 @@ impl<'a> Catalogue<'a> {
     fn applied(manifest: &'a [Component], release: Option<&'a Release>) -> Self {
         Self {
             manifest, release, model: MODEL,
-            supported: cfg!(all(windows, target_arch = "x86_64", target_env = "msvc")),
+            supported: voxcpm_runner::SUPPORTED,
         }
     }
 
     fn component_ids(&self) -> Vec<&'static str> {
-        self.manifest.iter().filter(|c| c.id == RUNNER || c.files.iter().any(|f| {
-            f.extract == Extract::None && f.sha256 == self.model.sha256 && f.size == self.model.size
-        })).map(|c| c.id).collect()
+        self.manifest.iter().filter(|c| c.id == RUNNER || self.matches_model(c)).map(|c| c.id).collect()
+    }
+
+    fn matches_model(&self, component: &Component) -> bool {
+        let [file] = component.files else { return false };
+        component.delivery == Delivery::Download && file.extract == Extract::None
+            && file.sha256 == self.model.sha256 && file.size == self.model.size
+            && (self.model != MODEL || (component.id == voxcpm_runner::MODEL_ID
+                && file.dest_rel == voxcpm_runner::MODEL.dest_rel && file.url == voxcpm_runner::MODEL.url))
     }
 
     fn inspect(&self, repo: &Path, models: &Path, verify: bool) -> Result<Kit> {
@@ -261,6 +268,9 @@ impl<'a> Catalogue<'a> {
             return Err(Reason::UnsupportedPlatform);
         }
         let mut runners = self.manifest.iter().filter(|c| c.id == RUNNER);
+        if self.release.is_none() && !self.manifest.iter().any(|c| c.id == RUNNER) {
+            return Err(Reason::UnconfirmedReleaseReport);
+        }
         let runner = runners.next().ok_or(Reason::MissingRunnerComponent)?;
         if runners.next().is_some() {
             return Err(Reason::AmbiguousComponent);
@@ -283,10 +293,9 @@ impl<'a> Catalogue<'a> {
         }) {
             return Err(Reason::InvalidMarker);
         }
-        let mut bases = self.manifest.iter().filter(|c| c.delivery == Delivery::Download)
-            .flat_map(|c| c.files.iter().map(move |f| (c, f)))
-            .filter(|(_, f)| f.extract == Extract::None && f.sha256 == self.model.sha256 && f.size == self.model.size);
-        let (component, base) = bases.next().ok_or(Reason::MissingModelPin)?;
+        let mut bases = self.manifest.iter().filter(|c| self.matches_model(c));
+        let component = bases.next().ok_or(Reason::MissingModelPin)?;
+        let base = &component.files[0];
         if bases.next().is_some() {
             return Err(Reason::AmbiguousComponent);
         }
@@ -332,7 +341,8 @@ impl<'a> Catalogue<'a> {
         let handle = open(&record, Role::Archive, false)?;
         identity(&handle).map_err(|e| file_error(Role::Archive, e))?;
         let receipt: Receipt = serde_json::from_reader(handle.take(1024 * 1024)).map_err(|_| Reason::InvalidArchive)?;
-        if !release.programs.iter().chain(&release.libraries).all(|pin| receipt.files.iter().any(|member| {
+        if receipt.files.len() != release.programs.len() + release.libraries.len()
+            || !release.programs.iter().chain(&release.libraries).all(|pin| receipt.files.iter().any(|member| {
             member.path == format!("{install}/{}", pin.name) && member.size == pin.size
         })) || !speech_setup::component_status(&repo, runner).installed {
             return Err(Reason::InvalidArchive);

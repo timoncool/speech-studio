@@ -33,6 +33,7 @@ extern crate speech_i18n;
 pub mod build;
 mod installed;
 mod selection;
+pub mod voxcpm_runner;
 mod ytdlp;
 pub use installed::component_status;
 pub use selection::component_selection;

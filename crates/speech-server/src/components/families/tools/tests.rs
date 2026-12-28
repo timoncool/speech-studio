@@ -49,6 +49,24 @@ fn archive(id: &str, path: &str, mode: &str, variant: &str, members: Value) -> V
 }
 
 #[test]
+fn voxcpm_unconfirmed() {
+    let id = speech_setup::voxcpm_runner::RUNNER;
+    assert!(!provider()["units"].as_array().unwrap().iter().any(|unit| unit["unit_id"] == id));
+    for clone in ["voxcpm_clone.exe", "../voxcpm_clone.exe"] {
+        let doc = archive(id, "voxcpm-runner/test/bundle.zip", "flat", "cpu", json!([
+            {"role":"finetune","path":"voxcpm_finetune.exe","bytes":1,"sha256":"a".repeat(64)},
+            {"role":"clone","path":clone,"bytes":2,"sha256":"b".repeat(64)}
+        ]));
+        if clone.starts_with("..") {
+            assert!(serde_json::from_value::<speech_setup::package_catalogue::Catalogue>(doc).is_err());
+        } else {
+            assert!(serde_json::from_value::<speech_setup::package_catalogue::Catalogue>(doc.clone()).is_ok());
+            assert!(resolve(doc, &[id]).is_err());
+        }
+    }
+}
+
+#[test]
 #[cfg(not(target_os = "macos"))]
 fn pick_requires_both_roles_and_the_local_layout() {
     let path = if cfg!(windows) { "ffmpeg/_ffmpeg.zip" } else { "ffmpeg/_ffmpeg.tar.xz" };

@@ -814,10 +814,15 @@ pub fn manifest() -> Vec<Component> {
     if cfg!(target_os = "macos") {
         all.retain(|c| !matches!(c.id, "nvidia-driver" | "drama3") && (c.delivery != Delivery::Download || !c.files.is_empty()));
     }
-    match *MANIFEST_TRANSFORM.read().expect("manifest transform lock") {
+    let mut components = match *MANIFEST_TRANSFORM.read().expect("manifest transform lock") {
         Some(f) => f(all),
         None => all,
+    };
+    // This container is bound to the native profile, not a replaceable audio.cpp quant.
+    if voxcpm_runner::SUPPORTED {
+        components.push(voxcpm_runner::model());
     }
+    components
 }
 
 /// A component as the README tables name it: its id, how much it is needed and its files.

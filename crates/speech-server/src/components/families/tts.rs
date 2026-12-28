@@ -1,4 +1,6 @@
 use super::*;
+use speech_setup::voxcpm_runner::{self, MODEL, MODEL_ID, MODEL_REVISION};
+use crate::components::packages::Snapshot;
 
 mod release_drama;
 
@@ -74,6 +76,10 @@ pub(super) const CUDA: &str = if cfg!(windows) {
 
 pub(super) fn register(registry: &mut Registry, build: Build) {
     release_drama::register(registry);
+    if voxcpm_runner::SUPPORTED {
+        registry.register(Some(MODEL_ID), Kind::Model, "tts", "voxr-voxcpm2", "gguf", "q8_0",
+            file("weights", Root::Models, MODEL.dest_rel.strip_prefix("models/").unwrap(), Extract::None, &[]));
+    }
     for &(owner, protocol, abi, variant, roles) in MODELS {
         registry.owners.push(Some(owner));
         registry.host.adapters.push(Adapter {
@@ -93,5 +99,22 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
     for owner in ["qwen3-tts-cuda", key] {
         registry.register(Some(owner), Kind::Engine, "tts", "qwen3-tts", "ggml", "cuda",
             file("module", Root::Models, CUDA.strip_prefix("models/").unwrap(), Extract::None, &[]));
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn voxcpm_model_revision(&self) -> anyhow::Result<&'static str> {
+        let selection = self.resolve(Build::Cpu, &[MODEL_ID.into()],
+            &Default::default(), Default::default())?;
+        let [choice] = selection.choices() else { anyhow::bail!("unexpected_dependency") };
+        let [file] = selection.files() else { anyhow::bail!("unexpected_layout") };
+        let [build] = selection.builds() else { anyhow::bail!("unexpected_build") };
+        anyhow::ensure!(choice.release_id == MODEL_REVISION && build.os == "windows"
+            && build.arch == "x86_64" && build.backend == "cpu" && build.needs.is_empty()
+            && file.root.destination(&file.path) == MODEL.dest_rel && file.marker_bytes() == Some(MODEL.size)
+            && file.sha256 == MODEL.sha256 && file.url == MODEL.url
+            && file.mirrors.iter().all(|url| *url == speech_setup::mirror_url(MODEL.url)),
+            "voxcpm_model_pin_mismatch");
+        Ok(MODEL_REVISION)
     }
 }

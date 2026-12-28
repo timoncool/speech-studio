@@ -23,6 +23,33 @@ fn resolve(doc: &Value, ids: &[&str]) -> anyhow::Result<Selection> {
 }
 
 #[test]
+fn voxcpm_q8() {
+    let doc = source();
+    let check = |doc: Value| -> anyhow::Result<_> {
+        Snapshot::fixture(serde_json::from_value(doc)?).voxcpm_model_revision()
+    };
+    if !voxcpm_runner::SUPPORTED {
+        assert!(resolve(&doc, &[MODEL_ID]).is_err());
+        return;
+    }
+    assert_eq!(check(doc.clone()).unwrap(), MODEL_REVISION);
+    let selected = resolve(&doc, &[MODEL_ID]).unwrap();
+    assert_eq!(selected.files().len(), 1);
+    let temp = tempfile::tempdir().unwrap();
+    let plan = selected.staged_transfer(temp.path(), &temp.path().join("external"), &"a".repeat(64)).unwrap();
+    assert_eq!(plan.pins().len(), 1);
+    for (field, value) in [("sha256", json!("f".repeat(64))), ("bytes", json!(2955007488u64)),
+        ("url", json!("ssh://example.org/model")), ("url", json!("https://example.org/model")),
+        ("marker", Value::Null), ("mirrors", json!(["https://example.org/model"]))] {
+        let mut changed = doc.clone();
+        let file = changed["files"].as_array_mut().unwrap().iter_mut()
+            .find(|file| file["path"] == MODEL.dest_rel.strip_prefix("models/").unwrap()).unwrap();
+        file[field] = value;
+        assert!(check(changed).is_err(), "{field}");
+    }
+}
+
+#[test]
 fn three_talkers_share_one_codec_per_quant() {
     let doc = source();
     for suffix in ["", "-q8_0"] {
