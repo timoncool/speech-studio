@@ -655,6 +655,163 @@ fn resources_survive_with_and_without_generated_takes() {
 }
 
 #[test]
+fn seekable_legacy_and_current_archives_keep_recording_verdicts() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&legacy_package(LEGACY, &[("audio/old.flac", b"take")])).unwrap();
+    let (id, _) = unpack_reader(&p, file).unwrap();
+    let mut project = crate::speech::load(&p.workspace, &id).unwrap();
+    let block = &mut project.chapters[0].blocks[0];
+    block.takes[0].source = "own".into();
+    block.takes[0].pending_recording = Some(sha(b"take"));
+    let mut failed = block.clone();
+    failed.id = "failed".into();
+    failed.takes[0].pending_recording = None;
+    failed.takes[0].qc = Some(Default::default());
+    project.chapters[0].blocks.push(failed);
+    crate::speech::save(&p.workspace, &id, &project).unwrap();
+    let (name, _) = pack(&p, &id, true).unwrap();
+    let file = std::fs::File::open(p.workspace.join(&id).join("exports").join(name)).unwrap();
+    let (copy, _) = unpack_reader(&p, file).unwrap();
+    let back = crate::speech::load(&p.workspace, &copy).unwrap();
+    assert_eq!(back, project);
+    for (block, status) in back.blocks().zip(["pending", "failed"]) {
+        assert_eq!(sp::status_for(&back, block, &block.takes[0].key), status);
+        assert!(!sp::active_approved(block));
+    }
+    assert_eq!(std::fs::read_dir(p.workspace.join(copy).join("takes")).unwrap().count(), 1);
+    std::fs::write(p.workspace.join(&id).join("takes/old.flac"), b"fake").unwrap();
+    assert!(pack(&p, &id, true).is_err());
+}
+
+#[test]
+fn valid_outer_digest_does_not_hide_a_bad_last_voice() {
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    std::fs::create_dir(&p.voices_dir).unwrap();
+    std::fs::write(p.voices_dir.join("A.wav"), b"local").unwrap();
+    let mut project = sp::from_text("Book", "One.", "Reader");
+    project.settings.voice = Some("A".into());
+    project.settings.lang_voices.insert("en".into(), "Z".into());
+    let json = serde_json::to_vec(&project).unwrap();
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut nested = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (name, data) in [("A.wav", "first recording"), ("Z.wav", "last recording")] {
+        nested.start_file(name, options).unwrap();
+        nested.write_all(data.as_bytes()).unwrap();
+    }
+    let mut voices = nested.finish().unwrap().into_inner();
+    let at = voices.windows(14).position(|w| w == b"last recording").unwrap();
+    voices[at] ^= 1;
+    let mut outer = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+    let mut assets = Vec::new();
+    for (path, data) in [("project.json", &json), ("voices.zip", &voices)] {
+        outer.start_file(path, options).unwrap();
+        outer.write_all(data).unwrap();
+        assets.push(Asset { path: path.into(), size: data.len() as u64, sha256: sha(data) });
+    }
+    outer.start_file("manifest.json", options).unwrap();
+    serde_json::to_writer(&mut outer, &serde_json::json!({
+        "format":FORMAT, "version":VERSION, "app_version":"1", "created":1, "name":"Book",
+        "engines":[{"id":project.settings.engine}], "with_audio":false, "voices":["A", "Z"], "assets":assets
+    })).unwrap();
+    let error = unpack_reader(&p, outer.finish().unwrap()).unwrap_err();
+    assert!(error.contains("Z.wav"), "{error}");
+    assert_eq!(std::fs::read_dir(&p.voices_dir).unwrap().count(), 1);
+    assert_eq!(std::fs::read(p.voices_dir.join("A.wav")).unwrap(), b"local");
+    assert!(!p.workspace.exists());
+}
+
+#[test]
+fn streaming_media_errors_after_nested_voices_publish_nothing() {
+    use std::io::{self, SeekFrom};
+
+    struct Meter {
+        file: std::fs::File,
+        fault: Option<io::ErrorKind>,
+        hit: bool,
+        largest: usize,
+    }
+    impl Seek for Meter {
+        fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+            self.file.seek(position)
+        }
+    }
+    impl Read for Meter {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.largest = self.largest.max(buf.len());
+            if let Some(kind) = self.fault {
+                if (2 << 20..3 << 20).contains(&self.file.stream_position()?) {
+                    self.hit = true;
+                    return if kind == io::ErrorKind::UnexpectedEof { Ok(0) } else { Err(kind.into()) };
+                }
+            }
+            self.file.read(buf)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let p = paths(root.path());
+    let source = root.path().join("source");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("Anna.wav"), b"reference").unwrap();
+    std::fs::write(source.join("Anna.txt"), "reference text").unwrap();
+    std::fs::write(source.join("Anna.words.json"), b"[]").unwrap();
+    let voices = crate::voices::http::export_zip(&source, &["Anna".into()]).unwrap();
+    std::fs::create_dir(&p.voices_dir).unwrap();
+    std::fs::write(p.voices_dir.join("Anna.wav"), b"original").unwrap();
+    let mut project = sp::from_text("Reader", "One.", "Anna");
+    let existing = sp::new_id();
+    crate::speech::save(&p.workspace, &existing, &project).unwrap();
+    let saved = p.workspace.join(&existing).join("project.json");
+    let original = std::fs::read(&saved).unwrap();
+    let revision = crate::app::revision(&existing);
+    project.settings.voice = Some("Anna".into());
+    project.chapters[0].blocks[0].own_ref = Some(sp::OwnRef { file: "big.wav".into(), ..Default::default() });
+    let json = serde_json::to_vec(&project).unwrap();
+    let mut output = zip::ZipWriter::new(tempfile::tempfile().unwrap());
+    let options = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut assets = Vec::new();
+    for (path, bytes) in [("project.json", &json), ("voices.zip", &voices)] {
+        output.start_file(path, options).unwrap();
+        output.write_all(bytes).unwrap();
+        assets.push(Asset { path: path.into(), size: bytes.len() as u64, sha256: sha(bytes) });
+    }
+    output.start_file("refs/big.wav", options).unwrap();
+    let mut digest = Sha256::new();
+    let chunk = [0x5a; 8192];
+    for _ in 0..512 {
+        output.write_all(&chunk).unwrap();
+        digest.update(chunk);
+    }
+    assets.push(Asset { path: "refs/big.wav".into(), size: 4 << 20, sha256: digest_hex(digest) });
+    output.start_file("manifest.json", options).unwrap();
+    serde_json::to_writer(&mut output, &serde_json::json!({
+        "format":FORMAT, "version":VERSION, "app_version":"1", "created":1, "name":"Reader",
+        "engines":[{"id":project.settings.engine}], "with_audio":false, "voices":["Anna"], "assets":assets
+    })).unwrap();
+    let mut reader = Meter { file: output.finish().unwrap(), fault: None, hit: false, largest: 0 };
+    for fault in [io::ErrorKind::UnexpectedEof, io::ErrorKind::Other] {
+        reader.fault = Some(fault);
+        reader.hit = false;
+        assert!(unpack_reader(&p, &mut reader).is_err());
+        assert!(reader.hit);
+        assert_eq!(std::fs::read_dir(&p.workspace).unwrap().count(), 1);
+        assert_eq!(std::fs::read(&saved).unwrap(), original);
+        assert_eq!(crate::app::revision(&existing), revision);
+        assert_eq!(std::fs::read_dir(&p.voices_dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read(p.voices_dir.join("Anna.wav")).unwrap(), b"original");
+    }
+    reader.fault = None;
+    let (id, added) = unpack_reader(&p, &mut reader).unwrap();
+    assert!(reader.largest > 0 && reader.largest <= 32 * 1024);
+    assert_eq!(added, ["Anna 2"]);
+    assert_eq!(std::fs::read(p.voices_dir.join("Anna 2.words.json")).unwrap(), b"[]");
+    assert_eq!(std::fs::metadata(p.workspace.join(id).join("refs/big.wav")).unwrap().len(), 4 << 20);
+}
+
+#[test]
 fn bad_resources_never_reach_the_voice_library_or_workspace() {
     let root = tempfile::tempdir().unwrap();
     let p = paths(root.path());
