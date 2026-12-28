@@ -13,6 +13,8 @@ use crate::voices::ref_pick::Word;
 use super::namespace;
 
 mod transaction;
+#[cfg(test)]
+mod snapshot_tests;
 use transaction::{Change, Transaction, regular};
 pub(super) use transaction::{Snapshot, lock};
 
@@ -305,7 +307,7 @@ fn check_pending(dir: &Path, name: &str) -> Result<Option<std::fs::File>, String
     Ok(visible)
 }
 
-fn marker(dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
+pub(super) fn marker(dir: &Path, name: &str) -> Result<Option<std::fs::File>, String> {
     let path = dir.join(WORK).join(format!("{name}.pending"));
     let marker = match std::fs::File::open(&path) {
         Ok(file) => {
@@ -622,7 +624,7 @@ fn resolve_transcript_entries(candidates: &[PathBuf], entries: &[PathBuf]) -> Re
     Ok(paths)
 }
 
-fn transcript_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
+pub(super) fn transcript_files(dir: &Path, name: &str) -> Result<Vec<PathBuf>, String> {
     let mut candidates = Vec::new();
     for path in transcript_paths(dir, name) {
         if regular(&path)? {
@@ -665,11 +667,15 @@ pub(super) fn voice_revision_readonly(dir: &Path, name: &str) -> Result<String, 
 }
 
 pub(super) fn installed_revision(dir: &Path, name: &str) -> Result<String, String> {
-    Ok(transaction::revisions(dir, name)?.0)
+    Ok(bundle_revisions(dir, name)?.0)
+}
+
+pub(super) fn bundle_revisions(dir: &Path, name: &str) -> Result<(String, String), String> {
+    transaction::revisions(dir, name)
 }
 
 pub(super) fn versioned(dir: &Path, name: &str) -> Result<Value, String> {
-    let (revision, audio) = transaction::revisions(dir, name)?;
+    let (revision, audio) = bundle_revisions(dir, name)?;
     let mut voice = serde_json::to_value(read_bundle(dir, name)?).map_err(|e| e.to_string())?;
     voice["revision"] = Value::String(revision);
     voice["audio_revision"] = Value::String(audio);
@@ -882,12 +888,12 @@ pub(super) fn read_published<T>(dir: &Path, name: &str, read: impl FnOnce() -> R
 
 fn read_bundle(dir: &Path, name: &str) -> Result<Voice, String> {
     let (audio, ext) = with_ext(dir, name, &AUDIO_EXTS).ok_or_else(|| format!("no voice named {name}"))?;
-    let card = read_card(dir, name)?;
+    let (size, card, transcript) = super::snapshot::summary(dir, name, &audio)?;
     Ok(Voice {
         name: name.to_string(),
         audio: ext,
-        size: std::fs::metadata(&audio).map(|m| m.len()).unwrap_or(0),
-        transcript: read_transcript(dir, name),
+        size,
+        transcript,
         photo: with_ext(dir, name, &PHOTO_EXTS).map(|(_, e)| e),
         original: original_path(dir, name).is_some(),
         quiet: card.lufs.is_some_and(|l| l < QUIET_LUFS),

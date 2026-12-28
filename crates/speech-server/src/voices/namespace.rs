@@ -6,6 +6,23 @@ pub(super) fn pending(dir: &Path, name: &str) -> Result<bool, String> {
     Ok(voice_state(dir, name)? == ImportState::Pending)
 }
 
+pub(super) fn snapshot_names(dir: &Path, name: &str, parent: &str) -> Result<Vec<(String, bool)>, String> {
+    if parent == name {
+        return Err(CHANGED.into());
+    }
+    let ordered: BTreeSet<_> = [name, parent].into_iter().filter(|n| !n.is_empty())
+        .map(|n| (portable_keys(n), n)).collect();
+    let mut names = Vec::new();
+    for (_, key) in ordered {
+        if library::check_name(key)? != key || pending(dir, key)? {
+            return Err(CHANGED.into());
+        }
+        ownership(dir, key)?;
+        names.push((key.to_owned(), library::marker(dir, key)?.is_some()));
+    }
+    Ok(names)
+}
+
 pub(super) fn access(dir: &Path, name: &str) -> Result<(), String> {
     let dir = if dir.ends_with(".originals") { dir.parent().ok_or(CHANGED)? } else { dir };
     if pending(dir, name)? {

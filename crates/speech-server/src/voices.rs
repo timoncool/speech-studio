@@ -72,6 +72,7 @@ pub(crate) mod record {
 pub(crate) mod ref_pick;
 mod ref_selection;
 mod reference;
+mod snapshot;
 mod transfer;
 pub(crate) mod voxcpm_train;
 pub(crate) mod voxcpm_adapter;
@@ -212,23 +213,12 @@ pub(crate) fn audio_revision(path: &std::path::Path) -> Result<String, String> {
 pub(crate) fn words_for_recording(
     dir: &std::path::Path, name: &str, revision: &str,
 ) -> Result<Option<Vec<ref_pick::Word>>, String> {
-    let Some(audio) = lookup_audio(dir, name)? else { return Ok(None) };
-    let pin = RenderInput::open(&audio)?;
-    if audio_revision(&audio)? != revision {
+    let Some(_audio) = lookup_audio(dir, name)? else { return Ok(None) };
+    let snapshot = snapshot::capture_in(dir, name, "current")?;
+    if snapshot.audio_revision != revision {
         return Ok(None);
     }
-    let words_path = dir.join(format!("{name}.words.json"));
-    if !words_path.try_exists().map_err(|e| e.to_string())? {
-        return Ok(None);
-    }
-    let words_pin = RenderInput::open(&words_path)?;
-    let words = library::read_words(dir, name).ok_or_else(|| format!("{}: invalid word timings", words_path.display()))?;
-    words_pin.verify(&words_path)?;
-    pin.verify(&audio)?;
-    if audio_revision(&audio)? != revision {
-        return Ok(None);
-    }
-    Ok(Some(words))
+    Ok(snapshot.words.clone())
 }
 
 pub(crate) fn hold_read_only(path: &std::path::Path) -> std::io::Result<std::fs::File> {
