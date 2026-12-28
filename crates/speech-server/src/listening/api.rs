@@ -24,6 +24,7 @@ fn saved(r: Result<Result<Value, String>, Response>, missing: StatusCode) -> Res
     match r {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => refuse(missing, "listen_failed", e),
         Err(r) => r,
     }
@@ -226,6 +227,7 @@ pub async fn record_live() -> Json<Value> {
 pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     match super::storage::snapshot(&st.workspace, &pid) {
         Ok((p, _)) => Json(json!(p)).into_response(),
+        Err(e) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
         Err(e) => refuse(StatusCode::NOT_FOUND, "no_project", e),
     }
@@ -272,6 +274,7 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
 pub async fn audio(State(st): State<AppState>, AxPath(pid): AxPath<String>, req: axum::http::Request<axum::body::Body>) -> Response {
     let project = match crate::listening::load(&st.workspace, &pid) {
         Ok(p) => p,
+        Err(e) if e == AppState::IMPORT_PENDING => return AppState::import_error(e),
         Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
     };
     let dir = crate::listening::project_dir(&st.workspace, &pid);

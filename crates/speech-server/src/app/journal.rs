@@ -135,10 +135,25 @@ fn journal() -> Result<&'static Journal, String> {
 
 /// The name of a project (Speech or Listening) the journal names instead of its id.
 pub fn project_name(pid: &str) -> Option<String> {
-    if pid.is_empty() || !pid.chars().all(|c| c.is_ascii_alphanumeric()) {
+    project_name_in(&journal().ok()?.root.join("workspace"), pid)
+}
+
+pub(super) fn project_name_in(workspace: &Path, pid: &str) -> Option<String> {
+    let visible = || match crate::AppState::check_import(workspace, pid) {
+        Ok(()) => true,
+        Err(error) if error == crate::AppState::IMPORT_PENDING => false,
+        Err(error) => {
+            tracing::warn!("journal project visibility: {error}");
+            false
+        }
+    };
+    if !visible() {
         return None;
     }
-    let text = std::fs::read_to_string(journal().ok()?.root.join("workspace").join(pid).join("project.json")).ok()?;
+    let text = std::fs::read_to_string(crate::platform::workspace::project_file(workspace, pid)).ok()?;
+    if !visible() {
+        return None;
+    }
     serde_json::from_str::<serde_json::Value>(&text).ok()?.get("name")?.as_str().map(str::trim).filter(|n| !n.is_empty()).map(str::to_string)
 }
 

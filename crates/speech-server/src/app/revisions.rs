@@ -10,6 +10,7 @@ use serde_json::json;
 
 use super::{context, events};
 use crate::platform::{fs::write_atomic, workspace::is_pid};
+use crate::speech::archive_import::{self, ImportState};
 
 mod floor;
 
@@ -19,6 +20,57 @@ const MARKER: &str = ".project.rev";
 
 #[derive(Clone)]
 pub(super) struct Workspace(pub PathBuf);
+
+tokio::task_local! { static IMPORT_WRITER: (PathBuf, bool); }
+
+impl super::AppState {
+    pub(crate) const IMPORT_PENDING: &'static str = "import_pending";
+
+    pub(crate) fn check_import(workspace: &Path, pid: &str) -> Result<(), String> {
+        if !is_pid(pid) {
+            return Err(format!("bad project id {pid}"));
+        }
+        match archive_import::project_state(workspace, pid) {
+            Ok(ImportState::Pending) => Err(Self::IMPORT_PENDING.into()),
+            Ok(ImportState::Ordinary | ImportState::Committed) => Ok(()),
+            Err(error) => Err(format!("{}: {error}", workspace.join(pid).display())),
+        }
+    }
+
+    // Coordinate takes the import reservation before the Speech writer. Nested
+    // revision publication must reuse that reservation, never take it in reverse.
+    pub(crate) fn with_import_writer<T>(
+        workspace: &Path, pid: &str, operation: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        if !is_pid(pid) {
+            return Err(format!("bad project id {pid}"));
+        }
+        let dir = workspace.join(pid);
+        let guard = import_guard(&dir)?;
+        IMPORT_WRITER.sync_scope((dir, guard.is_some()), operation)
+    }
+}
+
+fn import_guard(dir: &Path) -> Result<Option<archive_import::WriteGuard>, String> {
+    let pid = project_id(dir)?;
+    let workspace = dir.parent().ok_or("missing workspace")?;
+    super::AppState::check_import(workspace, pid)?;
+    // The first coordinator creates its lock namespace before entering the
+    // project writer. Legacy workspaces must not acquire extra directory entries.
+    if !workspace.join(".archive-locks").try_exists().map_err(|e| format!("{}: {e}", dir.display()))? {
+        return Ok(None);
+    }
+    if let Ok(Some(held)) = IMPORT_WRITER.try_with(|(path, held)| (path == dir).then_some(*held)) {
+        return if held { Ok(None) } else { Err(format!("{PROJECT_CHANGED}: import reservation changed")) };
+    }
+    match archive_import::project_write_guard(workspace, pid) {
+        Ok(guard) => Ok(Some(guard)),
+        Err(error) => {
+            super::AppState::check_import(workspace, pid)?;
+            Err(error)
+        }
+    }
+}
 
 pub(super) fn parse_revision(bytes: &[u8]) -> Option<u64> {
     if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
@@ -98,6 +150,7 @@ impl Files {
         let pid = project_id(dir)?;
         // The directory itself can be in the bin. Its lock must survive disappearance and re-creation.
         let root = dir.parent().ok_or("missing workspace")?;
+        super::AppState::check_import(root, pid)?;
         let root = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
         let canonical_pid = if cfg!(windows) { pid.to_ascii_lowercase() } else { pid.to_owned() };
         let key = root.join(&canonical_pid);
@@ -230,6 +283,7 @@ pub(super) fn revision_at(dir: &Path) -> Result<u64, String> {
     let files = Files::open(dir)?;
     let _available = files.available()?;
     let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
+    super::AppState::check_import(dir.parent().ok_or("missing workspace")?, project_id(dir)?)?;
     saves.observe(&files).inspect_err(|error| {
         if error.starts_with(PROJECT_CHANGED) {
             context::record_conflict();
@@ -266,6 +320,7 @@ impl std::fmt::Display for RestoreError {
 
 impl super::AppState {
     pub(crate) fn delete_with_revision(dir: &Path, delete: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+        let _import = import_guard(dir)?;
         let files = Files::open(dir)?;
         let _moving = files.state.lifecycle.try_write().map_err(|_| format!("{PROJECT_CHANGED}: project is busy"))?;
         let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
@@ -302,6 +357,7 @@ impl super::AppState {
         dir: &Path,
         restore: impl FnOnce() -> Result<(), String>,
     ) -> Result<(), RestoreError> {
+        let _import = import_guard(dir)?;
         let files = Files::open(dir)?;
         let _moving = files.state.lifecycle.try_write().map_err(|_| format!("{PROJECT_CHANGED}: project is busy"))?;
         let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
@@ -393,6 +449,7 @@ pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), 
     let root = dir.parent().ok_or("missing workspace")?;
     let directory_error = |error: io::Error| format!("{}: {error}", dir.display());
     fs::create_dir_all(root).map_err(directory_error)?;
+    let _import = import_guard(dir)?;
     let files = Files::open(dir)?;
     let context::SaveOrigin { actor, expected, exact, observed, job } = context::save_origin();
     // A job keeps the author that started it, but its saves count as another author's for a revision check: the
@@ -414,7 +471,9 @@ pub(crate) fn save_with_revision(dir: &Path, write: impl FnOnce() -> Result<(), 
     }
     let reserved = next(current)?;
     // Even an empty project directory would make restore skip the move from the bin.
+    super::AppState::check_import(root, pid)?;
     fs::create_dir_all(dir).map_err(directory_error)?;
+    super::AppState::check_import(root, pid)?;
     files.migrate(current)?;
     // A crash can leave an unused number, never a new document bearing its predecessor's number.
     write_atomic(&files.marker, reserved.to_string().as_bytes())?;

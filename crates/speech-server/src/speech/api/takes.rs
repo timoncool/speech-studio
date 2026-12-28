@@ -1085,6 +1085,9 @@ pub async fn take_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
     }
+    if let Err(error) = AppState::check_import(&st.workspace, &pid) {
+        return AppState::import_error(error);
+    }
     serve_take(&st.workspace.join(pid).join("takes"), file, q, req, cfg!(target_os = "linux")).await
 }
 
@@ -1266,6 +1269,9 @@ pub async fn take_peaks(State(st): State<AppState>, AxPath((pid, file)): AxPath<
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
     }
+    if let Err(error) = AppState::check_import(&st.workspace, &pid) {
+        return AppState::import_error(error);
+    }
     peaks_of(st.workspace.join(&pid).join("takes").join(&file)).await
 }
 
@@ -1274,6 +1280,9 @@ pub async fn media_peaks(State(st): State<AppState>, AxPath((pid, file)): AxPath
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
     }
+    if let Err(error) = AppState::check_import(&st.workspace, &pid) {
+        return AppState::import_error(error);
+    }
     peaks_of(crate::speech::tracks::media_dir(&st.workspace, &pid).join(&file)).await
 }
 
@@ -1281,6 +1290,9 @@ pub async fn media_peaks(State(st): State<AppState>, AxPath((pid, file)): AxPath
 pub async fn media_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(String, String)>, req: axum::http::Request<axum::body::Body>) -> Response {
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
+    }
+    if let Err(error) = AppState::check_import(&st.workspace, &pid) {
+        return AppState::import_error(error);
     }
     let path = crate::speech::tracks::media_dir(&st.workspace, &pid).join(&file);
     if !path.is_file() {

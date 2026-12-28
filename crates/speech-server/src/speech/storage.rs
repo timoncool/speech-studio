@@ -359,9 +359,11 @@ pub(super) fn with_snapshot_lock<T>(
     if !is_pid(pid) {
         return Err(format!("bad project id {pid}"));
     }
+    crate::AppState::check_import(workspace, pid)?;
     let key = writer_key(workspace, pid)?;
     let lock = WRITERS.lock().unwrap_or_else(|p| p.into_inner()).entry(key).or_default().clone();
     let _turn = lock.lock().unwrap_or_else(|p| p.into_inner());
+    crate::AppState::check_import(workspace, pid)?;
     let dir = workspace.join(pid);
     if present(&dir.join(PENDING)).map_err(|error| format!("{}: {error}", dir.display()))? {
         crate::app::project_revision_at(&dir)?;
@@ -441,9 +443,7 @@ fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) -> Result<Spe
 }
 
 fn complete_directory(workspace: &Path, pid: &str) -> Result<PathBuf, String> {
-    if !is_pid(pid) {
-        return Err(format!("bad project id {pid}"));
-    }
+    crate::AppState::check_import(workspace, pid)?;
     let dir = workspace.join(pid);
     if present(&dir.join(PENDING))? {
         return Err(format!("{}: incomplete project snapshot", dir.join(PENDING).display()));
@@ -755,8 +755,16 @@ fn retained_languages(stored: &SpeechProject, submitted: &SpeechProject) -> Vec<
 
 /// Записать проект через ревизии (кто сохранил — окно, агент, задача — узнают все окна).
 pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), String> {
-    with_snapshot_lock(workspace, pid, false, |snapshot| {
+    with_write_snapshot(workspace, pid, |snapshot| {
         save_snapshot(workspace, pid, project, snapshot, Media::None)
+    })
+}
+
+fn with_write_snapshot<T>(
+    workspace: &Path, pid: &str, operation: impl FnOnce(&Recovery) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::AppState::with_import_writer(workspace, pid, || {
+        with_snapshot_lock(workspace, pid, false, operation)
     })
 }
 
@@ -811,7 +819,7 @@ pub(super) fn with_writer<R>(
     workspace: &Path, pid: &str, expected_revision: u64,
     operation: impl FnOnce(&SpeechProject) -> Result<R, String>,
 ) -> Result<R, String> {
-    with_snapshot_lock(workspace, pid, false, |snapshot| {
+    with_write_snapshot(workspace, pid, |snapshot| {
         crate::app::RequestContext::with_exact_revision(expected_revision, || {
             let observed = crate::app::project_revision_at(&workspace.join(pid))?;
             crate::app::RequestContext::with_exact_revision(observed, || {
@@ -1022,7 +1030,7 @@ fn retry_cleanup(dir: &Path, project: &SpeechProject) {
 pub(super) fn delete_sample(
     workspace: &Path, pid: &str, id: &str, expected_revision: u64,
 ) -> Result<(), String> {
-    with_snapshot_lock(workspace, pid, false, |snapshot| {
+    with_write_snapshot(workspace, pid, |snapshot| {
         let dir = workspace.join(pid);
         crate::app::project_revision_at(&dir)?;
         let stored = load_snapshot(workspace, pid, snapshot)?;
@@ -1517,7 +1525,7 @@ pub(crate) fn try_edit<R>(
     pid: &str,
     change: impl FnOnce(&mut SpeechProject) -> Result<R, String>,
 ) -> Result<R, String> {
-    with_snapshot_lock(workspace, pid, false, |snapshot| {
+    with_write_snapshot(workspace, pid, |snapshot| {
         // Keep only fingerprints, never private sample or reading content. A replay
         // is recognized only while the same project still has the committed result.
         type Replay = (PathBuf, (super::project::QueuedPerformance, Digest));

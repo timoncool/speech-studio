@@ -43,6 +43,116 @@ fn pid() -> String {
     crate::platform::ids::new_id()
 }
 
+#[tokio::test]
+async fn import_decision_is_root_local_and_precedes_revision_or_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let ws = &state.workspace;
+    let id = "recording";
+    let dir = ws.join(id);
+    let project = crate::listening::ListenProject::new("private title", "source.wav", "recording");
+    state.interrupt_test_import(id, "project-dir", json!(project));
+    Kind::Listening.save(other.path(), id, "ordinary", true).unwrap();
+    assert_eq!(Kind::Listening.load(other.path(), id).unwrap()["name"], "ordinary");
+    assert_eq!(super::journal::project_name_in(other.path(), id).as_deref(), Some("ordinary"));
+    assert_eq!(super::journal::project_name_in(ws, id), None);
+    let original = fs::read(dir.join("project.json")).unwrap();
+    fs::remove_file(dir.join(".project.rev")).unwrap();
+    for kind in [Kind::Speech, Kind::Listening] {
+        assert_eq!(kind.load(ws, id).unwrap_err(), AppState::IMPORT_PENDING);
+        assert_eq!(kind.save(ws, id, "overwrite", true).unwrap_err(), AppState::IMPORT_PENDING);
+    }
+    assert_eq!(crate::listening::source_path(ws, id, &project).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(revisions::revision_at(&dir).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(revisions::save_with_revision(&dir, || panic!()).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(AppState::delete_with_revision(&dir, || panic!()).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(AppState::restore_with_revision(&dir, || panic!()).unwrap_err(), AppState::IMPORT_PENDING);
+    assert!(!dir.join(".project.rev").exists());
+    assert!(!ws.join(".recording.deleted").exists());
+    assert_eq!(fs::read(dir.join("project.json")).unwrap(), original);
+    fs::write(dir.join(".project.rev"), b"1").unwrap();
+    let mirror = root.path().join("testLibrary/.archive-claims");
+    let receipt = fs::read_dir(mirror).unwrap().next().unwrap().unwrap().path();
+    let held = receipt.with_extension("held");
+    fs::rename(&receipt, &held).unwrap();
+    let error = Kind::Listening.load(ws, id).unwrap_err();
+    assert_ne!(error, AppState::IMPORT_PENDING);
+    assert!(error.contains("claim"), "{error}");
+    assert!(super::journal::project_name_in(ws, id).is_none());
+    fs::rename(held, receipt).unwrap();
+
+    let decision = fs::read_dir(ws.join(".archive-claims")).unwrap().next().unwrap().unwrap().path();
+    std::thread::scope(|scope| {
+        let (ready, waiting) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        scope.spawn(move || {
+            assert_eq!(Kind::Listening.load(ws, id).unwrap_err(), AppState::IMPORT_PENDING);
+            ready.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(Kind::Listening.load(ws, id).unwrap()["name"], "private title");
+            assert!(crate::listening::source_path(ws, id, &project).unwrap().is_file());
+            assert_eq!(super::journal::project_name_in(ws, id).as_deref(), Some("private title"));
+        });
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        fs::rename(&decision, decision.with_extension("committed")).unwrap();
+        resume.send(()).unwrap();
+    });
+    assert_eq!(revisions::revision_at(&dir).unwrap(), 1);
+    Kind::Listening.save(ws, id, "published", true).unwrap();
+    assert_eq!(revisions::revision_at(&dir).unwrap(), 2);
+}
+
+#[test]
+fn competing_import_reservation_precedes_both_writers_without_blocking_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = root.path();
+    let id = "book";
+    Kind::Speech.save(ws, id, "original", true).unwrap();
+    let before = contents(&ws.join(id));
+    let reservation = crate::speech::archive_import::project_write_guard(ws, id).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(Kind::Speech.load(ws, id).unwrap()["name"], "original");
+            for kind in [Kind::Speech, Kind::Listening] {
+                let error = kind.save(ws, id, "competing", true).unwrap_err();
+                assert!(error.contains("import busy"), "{error}");
+            }
+        });
+    });
+    assert_eq!(contents(&ws.join(id)), before);
+    drop(reservation);
+    Kind::Speech.save(ws, id, "saved", true).unwrap();
+    assert_eq!(Kind::Speech.load(ws, id).unwrap()["name"], "saved");
+}
+
+#[test]
+fn legacy_read_only_projects_need_no_import_or_revision_files() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let dir = ws.join("legacy");
+        fs::create_dir(&dir).unwrap();
+        let document = match kind {
+            Kind::Speech => json!(crate::speech::from_text("legacy", "Text.", "Narrator")),
+            Kind::Listening => json!(crate::listening::ListenProject::new("legacy", "source.wav", "recording")),
+        };
+        let file = dir.join("project.json");
+        fs::write(&file, document.to_string()).unwrap();
+        let permissions = fs::metadata(&file).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&file, readonly).unwrap();
+        let before = contents(&dir);
+        assert_eq!(kind.load(ws, "legacy").unwrap()["name"], "legacy");
+        assert_eq!(super::journal::project_name_in(ws, "legacy").as_deref(), Some("legacy"));
+        assert_eq!(revisions::revision_at(&dir).unwrap(), 0);
+        assert_eq!(contents(&dir), before);
+        assert_eq!(fs::read_dir(ws).unwrap().count(), 1);
+        fs::set_permissions(file, permissions).unwrap();
+    }
+}
+
 fn changes(rx: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {
     let mut found = Vec::new();
     loop {

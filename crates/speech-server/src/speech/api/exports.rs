@@ -445,10 +445,7 @@ pub async fn renders(State(st): State<AppState>) -> Response {
             match project_state(&workspace, &pid) {
                 Ok(ImportState::Pending) => continue,
                 Ok(_) => {}
-                Err(error) => {
-                    tracing::warn!("render visibility: {error}");
-                    continue;
-                }
+                Err(error) => return Err(error),
             }
             let exports = entry.path().join("exports");
             let listing = export_files(&exports);
@@ -491,11 +488,12 @@ pub async fn renders(State(st): State<AppState>) -> Response {
             }
         }
         out.sort_by_key(|v| std::cmp::Reverse(v["mtime"].as_u64().unwrap_or(0)));
-        out
+        Ok(out)
     })
     .await);
     match res {
-        Ok(v) => Json(json!({ "renders": v })).into_response(),
+        Ok(Ok(v)) => Json(json!({ "renders": v })).into_response(),
+        Ok(Err(error)) => AppState::import_error(error),
         Err(r) => r,
     }
 }

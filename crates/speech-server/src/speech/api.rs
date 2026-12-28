@@ -151,7 +151,7 @@ pub async fn list(State(st): State<AppState>, Query(query): Query<Vec<(String, S
             match summary(&p, pid, scope) {
                 Ok(Some(card)) => out.push(card),
                 Ok(None) => {}
-                Err(error) if error.starts_with(PROJECT_CHANGED) => {}
+                Err(error) if error == AppState::IMPORT_PENDING || error.starts_with(PROJECT_CHANGED) => {}
                 Err(error) => errors.push(json!({ "pid": pid, "detail": error })),
             }
         }
@@ -204,6 +204,7 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
         Ok(Ok(Some(v))) => Json(v).into_response(),
         Ok(Ok(None)) => refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid)),
         Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "no_project", e),
         Err(r) => r,
     }
@@ -261,6 +262,7 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
         Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
         Err(r) => r,
     }
@@ -290,7 +292,7 @@ pub async fn delete(
         Err(error) => return archive::target_error_response(error),
     };
     let res = joined(tokio::task::spawn_blocking(move || {
-        with_project_lock(&workspace, &id, || {
+        AppState::with_import_writer(&workspace, &id, || with_project_lock(&workspace, &id, || {
             let dir = workspace.join(&id);
             let document = dir.join("project.json");
             if !document.try_exists().map_err(|e| format!("{}: {e}", document.display()))? {
@@ -317,7 +319,7 @@ pub async fn delete(
                 }
                 Err(error) => Ok((None, Some(error))),
             }
-        })
+        }))
     }).await);
     match res {
         Ok(Ok((Some(()), None))) => {
@@ -329,6 +331,7 @@ pub async fn delete(
         Ok(Ok((None, Some(error)))) => archive::target_error_response(error),
         Ok(Ok((None, None))) => refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid)),
         Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "delete_failed", e),
         Err(r) => r,
     }
@@ -345,7 +348,7 @@ pub async fn restore(
     }
     let id = pid.clone();
     let res = joined(tokio::task::spawn_blocking(move || {
-        with_project_lock(&st.workspace, &id, || {
+        AppState::with_import_writer(&st.workspace, &id, || with_project_lock(&st.workspace, &id, || {
             let dir = st.workspace.join(&id);
             let mut bin_failed = false;
             let restored = AppState::restore_with_revision_checked(&dir, || {
@@ -362,7 +365,7 @@ pub async fn restore(
                 None
             };
             Ok((restored, bin_failed, pin_error))
-        })
+        }))
     }).await);
     match res {
         Ok(Ok((Ok(()), _, None))) => {
@@ -383,6 +386,7 @@ pub async fn restore(
             refuse(status, "restore_failed", detail)
         }
         Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, e),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "restore_failed", e),
         Err(r) => r,
     }
@@ -420,6 +424,9 @@ pub async fn google_report(State(st): State<AppState>, AxPath(pid): AxPath<Strin
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", pid);
     }
+    if let Err(error) = AppState::check_import(&st.workspace, &pid) {
+        return AppState::import_error(error);
+    }
     Json(crate::app::google::report(&st.workspace.join(&pid))).into_response()
 }
 
@@ -448,6 +455,14 @@ pub async fn history(State(st): State<AppState>, Query(query): Query<Vec<(String
                 None => std::fs::read_dir(&ws).map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).filter(|n| sp::is_pid(n)).collect()).unwrap_or_default(),
             };
             for pid in dirs {
+                if !sp::is_pid(&pid) {
+                    continue;
+                }
+                match AppState::check_import(&ws, &pid) {
+                    Err(error) if only.is_none() && error == AppState::IMPORT_PENDING => continue,
+                    Err(error) => return Err(error),
+                    Ok(()) => {}
+                }
                 let snapshot = read_snapshot(&ws, &pid, |value, _| {
                     if value["kind"] != sp::KIND || !scope.includes(archive::card(&ws, &pid).is_some()) {
                         return Ok(None);
@@ -471,12 +486,13 @@ pub async fn history(State(st): State<AppState>, Query(query): Query<Vec<(String
                 }
             }
             rows.sort_by(|a, b| b["created"].as_u64().cmp(&a["created"].as_u64()));
-            rows
+            Ok(rows)
         })
         .await,
     );
     match rows {
-        Ok(rows) => Json(json!({ "takes": rows })).into_response(),
+        Ok(Ok(rows)) => Json(json!({ "takes": rows })).into_response(),
+        Ok(Err(error)) => AppState::import_error(error),
         Err(r) => r,
     }
 }
@@ -685,6 +701,9 @@ pub async fn try_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(S
     if !sp::is_pid(&pid) || !safe_file(&file) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", file);
     }
+    if let Err(error) = AppState::check_import(&st.workspace, &pid) {
+        return AppState::import_error(error);
+    }
     let path = st.workspace.join(&pid).join("tries").join(&file);
     if !path.is_file() {
         return refuse(StatusCode::NOT_FOUND, "no_file", file);
@@ -800,6 +819,31 @@ pub async fn import_package(State(st): State<AppState>, request: axum::extract::
 }
 
 #[cfg(test)]
+impl AppState {
+    pub(crate) fn interrupt_test_import(&self, pid: &str, point: &'static str, document: Value) {
+        use crate::voices::checked_zip::{inject_failure, private_stage};
+        use std::fs;
+        let mut p = paths(self);
+        p.voices_dir = p.workspace.parent().unwrap().join("testLibrary");
+        fs::create_dir_all(&p.workspace).unwrap();
+        let stage = private_stage(Some(&p.workspace)).unwrap();
+        fs::create_dir(stage.path().join(pid)).unwrap();
+        inject_failure(point);
+        let error = crate::speech::archive_import::coordinate(&p, pid, stage, None, |private| {
+            let dir = private.workspace.join(pid);
+            fs::write(dir.join("project.json"), document.to_string()).unwrap();
+            fs::write(dir.join("source.wav"), b"private audio").unwrap();
+            for folder in ["takes", "media", "exports"] {
+                fs::create_dir(dir.join(folder)).unwrap();
+                fs::write(dir.join(folder).join("clip.wav"), b"private audio").unwrap();
+            }
+            Ok(())
+        }).unwrap_err();
+        assert!(error.contains(point), "{error}");
+    }
+}
+
+#[cfg(test)]
 mod route_tests {
     use super::*;
     use axum::body::{to_bytes, Body};
@@ -828,6 +872,66 @@ mod route_tests {
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn import_decision_controls_editor_routes_media_and_history() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let app = crate::build_router(state.clone());
+        let mut book = sp::from_text("private title", "private text", "Narrator");
+        book.chapters[0].blocks[0].takes.push(sp::Take { n: 1, file: "clip.wav".into(), ..Default::default() });
+        state.interrupt_test_import("book", "project-dir", json!(book));
+        let dir = state.workspace.join("book");
+        let before = std::fs::read(dir.join("project.json")).unwrap();
+        for (method, uri) in [
+            ("GET", "/projects/book"), ("GET", "/listen/book"), ("GET", "/listen/book/audio"),
+            ("GET", "/projects/%62ook/takes/clip.wav"), ("GET", "/projects/book/media/clip.wav"),
+            ("GET", "/projects/book/takes/clip.wav/peaks"), ("GET", "/projects/book/media/clip.wav/peaks"),
+            ("GET", "/history?pid=book"), ("PUT", "/projects/book"), ("PUT", "/listen/book"),
+            ("DELETE", "/projects/book"), ("POST", "/projects/book/restore"),
+        ] {
+            for request in [request(method, uri, json!({})), window_request(method, uri, "one", json!({}))] {
+                let (status, body) = send(&app, request).await;
+                assert_eq!(status, StatusCode::CONFLICT, "{uri}: {body}");
+                assert_eq!(body["error"], "import_pending");
+                assert!(!body.to_string().contains("private"));
+            }
+        }
+        for uri in ["/projects/book/exports", "/projects/book/exports/clip.wav"] {
+            for request in [request("GET", uri, Value::Null), window_request("GET", uri, "one", Value::Null)] {
+                let (status, body) = send(&app, request).await;
+                assert_eq!(status, StatusCode::LOCKED, "{uri}: {body}");
+                assert_eq!(body["error"], "import_pending");
+                assert!(!body.to_string().contains("private"));
+            }
+        }
+        for (uri, field) in [("/projects", "projects"), ("/history", "takes"), ("/renders", "renders")] {
+            let (status, body) = send(&app, request("GET", uri, Value::Null)).await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body[field], json!([]));
+            assert!(body.get("errors").is_none());
+            assert!(!body.to_string().contains("private"));
+        }
+        assert_eq!(std::fs::read(dir.join("project.json")).unwrap(), before);
+        assert_eq!(std::fs::read(dir.join(".project.rev")).unwrap(), b"1");
+        assert!(!state.workspace.join(".book.deleted").exists());
+        assert_eq!(send(&app, request("GET", "/projects/missing", Value::Null)).await.0, StatusCode::NOT_FOUND);
+
+        let claims = state.workspace.join(".archive-claims");
+        let receipt = std::fs::read_dir(&claims).unwrap().next().unwrap().unwrap().path();
+        std::fs::rename(&receipt, receipt.with_extension("committed")).unwrap();
+        for uri in ["/projects/book", "/projects", "/renders", "/history?pid=book"] {
+            let (status, body) = send(&app, request("GET", uri, Value::Null)).await;
+            assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+            assert!(body.to_string().contains("private title"), "{uri}: {body}");
+        }
+        std::fs::write(receipt.with_extension("committed"), b"broken").unwrap();
+        for uri in ["/projects/book", "/listen/book/audio", "/history?pid=book", "/renders"] {
+            let (status, body) = send(&app, request("GET", uri, Value::Null)).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}: {body}");
+            assert!(!body.to_string().contains("private"));
+        }
     }
 
     fn move_to_bin(dir: &Path) -> Result<(), String> {

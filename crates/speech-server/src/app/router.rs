@@ -94,6 +94,61 @@ async fn book_window(mut request: axum::extract::Request, next: axum::middleware
 #[derive(Clone)]
 struct BookReply;
 
+impl AppState {
+    pub(crate) fn import_error(error: String) -> axum::response::Response {
+        use axum::http::StatusCode;
+        if error == Self::IMPORT_PENDING {
+            super::refuse(StatusCode::CONFLICT, Self::IMPORT_PENDING, "project import pending")
+        } else {
+            tracing::warn!("project visibility: {error}");
+            super::refuse(StatusCode::SERVICE_UNAVAILABLE, "import_unavailable", "cannot verify project visibility")
+        }
+    }
+}
+
+async fn project_access(
+    axum::Extension(super::revisions::Workspace(workspace)): axum::Extension<super::revisions::Workspace>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    use axum::extract::{FromRequestParts, MatchedPath, RawPathParams};
+    use axum::response::IntoResponse;
+    let route = request.extensions().get::<MatchedPath>().map(MatchedPath::as_str);
+    if !route.is_some_and(|path| path.contains("{pid}")) {
+        return next.run(request).await;
+    }
+    // Render probes, downloads and the export list use the render protocol's 423.
+    let render_read = matches!(route, Some("/projects/{pid}/exports" | "/projects/{pid}/exports/{file}"));
+    let denied = |error: String| {
+        if render_read && error == AppState::IMPORT_PENDING {
+            super::refuse(axum::http::StatusCode::LOCKED, AppState::IMPORT_PENDING, "project import pending")
+        } else {
+            AppState::import_error(error)
+        }
+    };
+    let (mut parts, body) = request.into_parts();
+    let params = match RawPathParams::from_request_parts(&mut parts, &()).await {
+        Ok(params) => params,
+        Err(error) => return error.into_response(),
+    };
+    let request = axum::extract::Request::from_parts(parts, body);
+    let Some((_, pid)) = params.iter().find(|(key, _)| *key == "pid") else {
+        return next.run(request).await;
+    };
+    if !crate::platform::workspace::is_pid(pid) {
+        return next.run(request).await;
+    }
+    if let Err(error) = AppState::check_import(&workspace, pid) {
+        return denied(error);
+    }
+    let response = next.run(request).await;
+    // A file-only handler may have opened a directory installed during the request.
+    match AppState::check_import(&workspace, pid) {
+        Ok(()) => response,
+        Err(error) => denied(error),
+    }
+}
+
 async fn track_request(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| route.as_str() == "/projects/from-book") {
         let response = tools::track(request, next).await;
@@ -445,6 +500,7 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(track_request))
+        .layer(axum::middleware::from_fn(project_access))
         .layer(axum::Extension(super::revisions::Workspace(state.workspace.clone())))
         .merge(hub::router())
         .with_state(state);
