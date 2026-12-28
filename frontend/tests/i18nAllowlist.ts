@@ -5,7 +5,7 @@ export const ALLOW: Allow = {
     "OpenRouter", "top-k", "top-p", "GitHub", "Telegram", "X", "Claude Code", "Nerual Dreming", "ArtGeneration.me", "Нейро-Софт",
     "Parakeet-TDT", "Nemotron 3.5", "Higgs Audio v3", "Hugging Face", "HTTP", "HTTPS", "SOCKS5", "SOCKS4", "CrisperWhisper", "GigaAM", "GPU", "VRAM", "RAM", "VRAM ·",
     "v",
-    "Content-Type", "Aa",
+    "Content-Type", "X-Setup-Target", "Aa",
     "Bahasa Indonesia", "Bahasa Melayu", "Basa Jawa", "Basa Sunda",
     "YuE2 Studio", "MiniMax Music3 Studio", "ACE-Step Studio", "Dub Studio", "Speech Studio", "Dungeon Ultimate", "Bulka", "VideoSOS",
   ]),
