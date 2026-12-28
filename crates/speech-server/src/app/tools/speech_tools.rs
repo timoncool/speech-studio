@@ -645,8 +645,23 @@ mod tests {
         assert_eq!(reply.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
         let http: Value = serde_json::from_slice(&bytes).unwrap();
+        let preview: crate::app::text_api::NumeralResponse = serde_json::from_value(http.clone()).unwrap();
+        assert_eq!(preview.blocks.len(), args["blocks"].as_array().unwrap().len());
+        assert_eq!(serde_json::to_value(preview).unwrap(), http);
         assert_eq!(http, json!({"blocks":["Say {name} \"hello\"", "Say {name} \"hello\" two", null]}));
         assert_eq!(invoke(&api, "text_spell_numerals", &args).await.unwrap(), http);
+    }
+
+    #[test]
+    fn numeral_preview_rejects_metadata_and_nested_payloads() {
+        for value in [
+            json!({"blocks":["text"], "metadata":{"path":"private"}}),
+            json!({"blocks":[{"text":"nested"}]}),
+            json!({"blocks":[["nested"]]}),
+            json!({"error":"not a preview"}),
+        ] {
+            assert!(serde_json::from_value::<crate::app::text_api::NumeralResponse>(value).is_err());
+        }
     }
 
     #[test]

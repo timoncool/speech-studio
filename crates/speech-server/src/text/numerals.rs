@@ -236,7 +236,7 @@ impl Locale {
 static OPAQUE: LazyLock<Regex> = LazyLock::new(|| {
     let spans = concat!(
         r#"(?i:<say-as\b(?:[^<>"']|"[^"]*"|'[^']*')*>(?s:.*?)</say-as\s*>)|"#,
-        r#"(?P<inline>(?i:</?(?:emphasis|strong|em|b|i|whisper|slow|prosody|span|voice|lang|speak|s|p)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?>))|"#,
+        r#"(?P<inline>(?i:</?(?:emphasis|strong|em|b|i|whisper|slow|prosody|span|voice|lang|mark)(?:\s(?:[^<>"']|"[^"]*"|'[^']*')*)?/?>))|"#,
         r#"<(?:/?[A-Za-z_:][\w.:-]*|\||\[|!|\?)(?:[^<>"']|"[^"]*"|'[^']*')*>|"#,
         r"\[\[[^\[\]]+\]\]|\{\\[^{}]*\}|",
         r"&#(?:[0-9]+|[xX][0-9a-fA-F]+);"
@@ -248,8 +248,8 @@ static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
     let spans = concat!(
         r#"(?:[a-zA-Z]:[\\/]|\\{1,2}|\.\.?[\\/]|(?-u:\B)/[\p{L}_][\w.-]*/)[^\s<>:"'|?*\[\]，。！？；、]+|"#,
         r"(?i:(?:(?:[a-z]+://)?\[(?P<bracket>[0-9a-f.]*:[0-9a-f:.]*:[0-9a-f:.]*)(?:%[\w.-]+)?\](?::[0-9]+)?|",
-        r"(?:(?:[a-z0-9-]+\.)+[a-z]{2,}|localhost):[0-9]+)(?:[/?#]{tail})?|",
-        r"(?:[a-z]+://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}[/?#]|",
+        r"(?:{domain}|localhost):[0-9]+)(?:[/?#]{tail})?|",
+        r"(?:[a-z]+://|www\.|{domain}[/?#]|",
         r"(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?::[0-9]+)?[/?#]){tail})|",
         r"[0-9]+(?:[._-][0-9]+)*\.[a-zA-Z][a-zA-Z0-9]{0,15}(?-u:\b)|",
         r"[\w.+-]+@[\w.-]+|",
@@ -257,14 +257,18 @@ static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
         r"(?:%[\w.-]+)?(?:/[0-9]{1,3})?"
     );
     let tail = r#"(?:[^\s<>\[\]【】{}，。！？；：、（）()»”"』」]|\((?:[^()\s<>\[\]]|\([^()\s<>\[\]]*\))*\)|(?:\[[\w.-]*\])+=)*"#;
-    let spans = spans.replace("{tail}", tail);
+    let domain = r"(?:[\p{L}\p{M}0-9-]+\.)+(?:\p{L}{2,}|xn--[a-z0-9-]+)";
+    let spans = spans.replace("{domain}", domain).replace("{tail}", tail);
     Regex::new(&spans).expect("paths, addresses and links")
 });
 
 static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
         r"[\[\]]|[.,…]{2,}|",
-        r"[0-9]{1,3}(?:[, \x{a0}\x{202f}.][0-9]{3})+(?:[.,][0-9]+)?(?:[-−/][0-9]*)?[_\p{L}--\p{Han}][\w/-]*|",
+        r"(?:[0-9]{1,3}(?:[, .\x{a0}\x{202f}][0-9]{3})+(?:[.,][0-9]+)?|",
+        r"[0-9]{1,2}(?:,[0-9]{2})+,[0-9]{3}(?:\.[0-9]+)?|",
+        r"[0-9]+(?:[.,][0-9]*)?|[.,][0-9]+)[eE][+−-]?[0-9]+|",
+        r"[0-9]{1,3}(?:[, \x{a0}\x{202f}.][0-9]{3})+(?:[.,][0-9]+)?(?:[-−/][0-9]*)?[_\p{L}--\p{Han}][-\w/--\p{Han}]*|",
         r"(?P<year_note>(?:[0-9]+[ \x{a0}\x{202f}]+)?\([0-9]{4}\)[ \x{a0}\x{202f}]+)",
         r"(?:[0-9]{4}[./-][0-9]{1,2}[./-][0-9]{1,2}|[0-9]{1,2}[./-][0-9]{1,2}[./-][0-9]{4})|",
         r"\+[1-9][0-9]{0,2}[ \x{a0}\x{202f}.-]?\(0\)[ \x{a0}\x{202f}.-]?",
@@ -274,6 +278,11 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"\+[0-9]{1,3}[ \x{a0}\x{202f}.-][0-9]{2,4}[ \x{a0}\x{202f}.-])",
         r"(?:[0-9]{6,9}|[0-9]{3,5}[ \x{a0}\x{202f}.-](?:[0-9]{4}|[0-9]{2}[ \x{a0}\x{202f}.-][0-9]{2}))(?-u:\b)|",
         r"\+[1-9][0-9]{7,14}(?-u:\b)|",
+        // Prefer complete subscriber layouts to a longer match including the next quantity.
+        r"\+[1-9][0-9]{0,2}(?:(?:[ \x{a0}\x{202f}.-][0-9]{5}){2}|",
+        r"(?:[ \x{a0}\x{202f}.-][0-9]{3}){3}|",
+        r"[ \x{a0}\x{202f}.-][0-9](?:[ \x{a0}\x{202f}.-][0-9]{2}){4}|",
+        r"[ \x{a0}\x{202f}.-][0-9]{3}(?:[ \x{a0}\x{202f}.-][0-9]{2}){3})(?-u:\b)|",
         r"(?P<international>\+[1-9][0-9]{0,2}[ \x{a0}\x{202f}.-][0-9]{1,5}",
         r"(?:[ \x{a0}\x{202f}.-][0-9]{2,5}){1,6})(?-u:\b)|",
         r"(?-u:\b)[0-9]{3}[ \x{a0}\x{202f}-][0-9]{3}[ \x{a0}\x{202f}-][0-9]{4}(?-u:\b)|",
@@ -283,7 +292,7 @@ static STRUCTURED: LazyLock<Regex> = LazyLock::new(|| {
         r"[0-9]+(?:\.[0-9]+)+/[0-9a-zA-Z_][0-9a-zA-Z_./-]*|",
         r"[0-9]+\.[0-9]+\.[0-9]+(?:[-+][0-9A-Za-z.-]+)+|",
         r"[a-zA-Z_\p{Cyrillic}][a-zA-Z_0-9\p{Cyrillic}-]*/[a-zA-Z_0-9\p{Cyrillic}/-]+|",
-        r"[0-9]+(?:[.,][0-9]+)?(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][\w/-]*|",
+        r"[0-9]+(?:[.,][0-9]+)?(?:[/−-][0-9]+)*[/−-][0-9]*[a-zA-Z_\p{Cyrillic}][-\w/--\p{Han}]*|",
         r"(?P<time>[0-9]+:[0-9]+(?::[0-9]+)?)|",
         r"(?:[0-9]{4}(?:-[0-9]+[./]|/[0-9]+[.-]|\.[0-9]+[/-])[0-9]+|",
         r"[0-9]+(?:-[0-9]+[./]|/[0-9]+[.-]|\.[0-9]+[/-])[0-9]{4})|",
@@ -500,11 +509,11 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                 let width = group.trim_start_matches('+').len();
                 let next = &speech[from..];
                 // A comma after the last group can introduce a separate list item.
-                let complete_pairs = pairs >= 4 || pairs >= 3 && digits >= 11;
+                let complete = pairs >= 4 || pairs >= 3 && digits >= 11;
                 let comma_after_phone = from + group.len() == phone.end() && next[group.len()..].starts_with(',')
-                    && (locale_at(from).decimal != ',' || !complete_pairs);
+                    && (locale_at(from).decimal != ',' || !complete);
                 if digits >= 8 && (CLOCK.is_match(next) || !comma_after_phone && MEASUREMENT.is_match(next)
-                    || DATE_START.is_match(next) || complete_pairs || pairs >= 3 && width != 2)
+                    || DATE_START.is_match(next) || complete || pairs >= 3 && width != 2)
                 {
                     break;
                 }
@@ -575,7 +584,7 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
             Some((offset + token.start()..offset + token.end(), Some((number_end, unit))))
         }).chain(date.then_some((span, None)))
     });
-    for (token, number) in candidates {
+    'candidate: for (token, number) in candidates {
         let locale = locale_at(token.start);
         let mut start = token.start;
         let follows_number = number_end.take() == Some(start);
@@ -635,8 +644,7 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                 let (field, word) = &fields[index];
                 ordered.push((field, word.clone(), &part[1..]));
             }
-            // Inner scopes are closed first. Reattach each pair around all fields it covered.
-            let mut consumed = 0;
+            // Assign each source tag to one side of a localized field before emitting any markup.
             let internal = formatting.partition_point(|tag| tag.start < after)
                 - formatting.partition_point(|tag| tag.end <= first);
             if internal > 0 && !chinese_date {
@@ -652,28 +660,57 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                     boundary = formatting[stop].end;
                     stop += 1;
                 }
-                let mut stack: Vec<&std::ops::Range<usize>> = Vec::new();
-                for tag in &formatting[begin..stop] {
+                let tags = &formatting[begin..stop];
+                let mut destinations = vec![None; tags.len()];
+                let mut stack: Vec<usize> = Vec::new();
+                for (index, tag) in tags.iter().enumerate() {
                     let mark = &source[tag.clone()];
-                    if !mark.starts_with("</") && !(mark == "**" && stack.last().is_some_and(|open| &source[open.start..open.end] == "**")) {
-                        stack.push(tag);
+                    if mark.ends_with("/>") {
+                        // Adjacent tags share the same projected boundary, even inside a scope.
+                        let at = offsets.partition_point(|&byte| byte < tag.start);
+                        destinations[index] = ordered.iter().enumerate().find_map(|(field, (span, _, _))| {
+                            if at < offsets.len() && offsets[at] == span.start {
+                                Some((field, true))
+                            } else if at > 0 && offsets[at - 1] + 1 == span.end {
+                                Some((field, false))
+                            } else {
+                                None
+                            }
+                        });
                         continue;
                     }
-                    let Some(open) = stack.pop() else { continue };
+                    if !mark.starts_with("</") && !(mark == "**" && stack.last().is_some_and(|&i| &source[tags[i].clone()] == "**")) {
+                        stack.push(index);
+                        continue;
+                    }
+                    let Some(open_index) = stack.pop() else { continue };
+                    let open = &tags[open_index];
+                    // An enclosing scope also covers localized articles and year suffixes.
+                    if open.end <= original(start) && tag.start > original(token.end - 1) {
+                        continue;
+                    }
                     let covers = |field: &std::ops::Range<usize>| open.end <= field.start && field.end <= tag.start;
                     let Some(lo) = ordered.iter().position(|(f, _, _)| covers(f)) else { continue };
                     let hi = ordered.iter().rposition(|(f, _, _)| covers(f)).unwrap();
                     if open.start < last || !ordered[lo..=hi].iter().all(|(f, _, _)| covers(f)) {
                         continue;
                     }
-                    ordered[lo].1.insert_str(0, &source[open.clone()]);
-                    ordered[hi].1.push_str(mark);
-                    consumed += usize::from(open.start >= original(start)) + usize::from(tag.end <= original(token.end - 1) + 1);
+                    destinations[open_index] = Some((lo, true));
+                    destinations[index] = Some((hi, false));
                     first = first.min(open.start);
                     after = after.max(tag.end);
                 }
-                if consumed != internal {
-                    continue;
+                let mut prefixes = vec![String::new(); ordered.len()];
+                for (tag, destination) in tags.iter().zip(destinations) {
+                    if tag.end <= first || tag.start >= after {
+                        continue;
+                    }
+                    let Some((field, before)) = destination else { continue 'candidate };
+                    let target = if before { &mut prefixes[field] } else { &mut ordered[field].1 };
+                    target.push_str(&source[tag.clone()]);
+                }
+                for ((_, word, _), prefix) in ordered.iter_mut().zip(prefixes) {
+                    word.insert_str(0, &prefix);
                 }
                 decorated = true;
             }
@@ -729,13 +766,11 @@ pub(crate) fn spell(source: &str, language: &str, user_locale: &str, drama: bool
                     let gap = original(byte - 1) + 1..original(byte);
                     if !gap.is_empty() {
                         let i = anchors.partition_point(|&(pos, _)| pos < at);
-                        let (pos, spoken) = anchors[i];
-                        let (prev, before) = anchors[i - 1];
-                        let target = if at == pos { spoken } else {
-                            let part = &words[before..spoken];
-                            let count = part.chars().count() * (at - prev) / (pos - prev);
-                            before + part.char_indices().nth(count).map_or(part.len(), |(j, _)| j)
-                        };
+                        let (pos, target) = anchors[i];
+                        // A digit inside a cardinal need not correspond to a distinct word.
+                        if at != pos {
+                            continue 'candidate;
+                        }
                         // Between fractional digits the separator belongs outside both scopes.
                         if fraction_start.is_some_and(|first| at > first) && words[target..].starts_with(' ') {
                             let begin = formatting.partition_point(|tag| tag.end <= gap.start);
@@ -816,6 +851,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn structural_scopes_separate_speech_and_enclose_generated_date_words() {
+        for (language, input, expected) in [
+            ("en-GB", "<speak>2026-<emphasis>04</emphasis>-03</speak>",
+                "<speak>the third of <emphasis>April</emphasis> twenty twenty-six</speak>"),
+            ("ru", "<speak><prosody>2026-**12**-11</prosody></speak>",
+                "<speak><prosody>одиннадцатое **декабря** две тысячи двадцать шестого года</prosody></speak>"),
+            ("en", "<s>2</s><s>5</s>", "<s>two</s><s>five</s>"),
+            ("en", "<p>2</p><p>5</p>", "<p>two</p><p>five</p>"),
+            ("en-GB", r#"31/<mark name="middle"/>02/2026 2"#, r#"31/<mark name="middle"/>02/2026 two"#),
+            ("en", "**2**1; 1.**3**1", "**2**1; one point **three** one"),
+            ("en", "<em>1</em>23°C", "<em>1</em>23°C"),
+        ] {
+            let result = spell(input, language, "en", false).unwrap();
+            assert_eq!(result, expected, "{input}");
+            assert_eq!(spell(&result, language, "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
+    fn complete_identifiers_do_not_capture_the_next_quantity() {
+        for (language, input, expected) in [
+            ("en", "+351 912 345 678 20 miles", "+351 912 345 678 twenty miles"),
+            ("auto", "编号123-ABC有2件", "编号123-ABC有二件"),
+            ("zh", "编号1,234-ABC有2件", "编号1,234-ABC有二件"),
+            ("ru", "пример.рф/42?page=5 2", "пример.рф/42?page=5 два"),
+            ("ru", "пример.рф:8080/42#5 2", "пример.рф:8080/42#5 два"),
+            ("en", "1e+10 2.5E-12 .3e4 2", "1e+10 2.5E-12 .3e4 two"),
+            ("ru", "1,5E+10 2", "1,5E+10 два"),
+        ] {
+            let result = spell(input, language, "en", false).unwrap();
+            assert_eq!(result, expected, "{input}");
+            assert_eq!(spell(&result, language, "en", false).unwrap(), result);
+        }
+    }
+
+    #[test]
     fn scope_and_fraction_boundaries_survive_preview() {
         for (language, input, expected) in [
             ("en-GB", r#"31/<voice name="Alex">02</voice>/2026 2"#, r#"31/<voice name="Alex">02</voice>/2026 two"#),
@@ -858,6 +929,14 @@ mod tests {
     #[test]
     fn calendar_scopes_follow_their_fields_without_validating_attribute_digits() {
         for (lang, input, expected) in [
+            ("en-GB", r#"<emphasis><mark name="x"/>2026</emphasis>-04-03"#,
+                r#"the third of April <emphasis><mark name="x"/>twenty twenty-six</emphasis>"#),
+            ("en-GB", r#"<speak>03/<mark name="x"/>04/2026</speak>"#,
+                r#"<speak>the third of <mark name="x"/>April twenty twenty-six</speak>"#),
+            ("en-GB", r#"03/<em>04<mark name="1"/></em><mark name="2"/>/2026"#,
+                r#"the third of <em>April<mark name="1"/></em><mark name="2"/> twenty twenty-six"#),
+            ("en-GB", r#"03/0<mark name="x"/>4/2026"#, r#"03/0<mark name="x"/>4/2026"#),
+            ("en-GB", r#"31/<mark name="x"/>02/2026"#, r#"31/<mark name="x"/>02/2026"#),
             ("en-GB", "**2026**-<emphasis>04-03</emphasis>",
                 "the <emphasis>third of April</emphasis> **twenty twenty-six**"),
             ("en-GB", r#"<prosody rate="90%">2026</prosody>-04-03"#,
@@ -1162,18 +1241,30 @@ mod tests {
     }
 
     #[test]
+    fn scientific_notation_owns_the_complete_mantissa_and_exponent() {
+        for raw in ["1,234.5e+10", "1 234,5E+10", "1.234,5e-10", "1e+10", "1,23,456.7E+5"] {
+            let result = spell(&format!("{raw} 2"), "en", "en", false).unwrap();
+            assert_eq!(result, format!("{raw} two"));
+            assert_eq!(spell(&result, "en", "en", false).unwrap(), result);
+        }
+        assert_eq!(spell("1,234.5", "en", "en", false).unwrap(), "one thousand, two hundred and thirty-four point five");
+    }
+
+    #[test]
     fn international_grouping_leaves_following_quantities_alone() {
-        let prefix = "+33 6 12 34 56 78";
-        for (tail, expected) in [
-            ("09:15", "09:15"),
-            ("20°C", "twenty degrees Celsius"),
-            ("20.5 °C", "twenty point five degrees Celsius"),
-            ("31/02/2026", "31/02/2026"),
-            ("2026-04-03", "the third of April twenty twenty-six"),
-        ] {
-            let result = spell(&format!("{prefix} {tail}"), "en-GB", "en", false).unwrap();
-            assert_eq!(result, format!("{prefix} {expected}"));
-            assert_eq!(spell(&result, "en-GB", "en", false).unwrap(), result);
+        for prefix in ["+33 6 12 34 56 78", "+351 912 345 678", "+91 98765 43210", "+34 612 34 56 78"] {
+            for (tail, expected) in [
+                ("20 miles", "twenty miles"),
+                ("09:15", "09:15"),
+                ("20°C", "twenty degrees Celsius"),
+                ("20.5 °C", "twenty point five degrees Celsius"),
+                ("31/02/2026", "31/02/2026"),
+                ("2026-04-03", "the third of April twenty twenty-six"),
+            ] {
+                let result = spell(&format!("{prefix} {tail}"), "en-GB", "en", false).unwrap();
+                assert_eq!(result, format!("{prefix} {expected}"));
+                assert_eq!(spell(&result, "en-GB", "en", false).unwrap(), result);
+            }
         }
         for gap in [" ", "\u{a0}", "\u{202f}"] {
             let phone = "+33 6 12 34 56 78".replace(' ', gap);

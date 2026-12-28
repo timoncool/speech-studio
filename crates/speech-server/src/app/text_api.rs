@@ -429,9 +429,10 @@ struct NumeralRequest {
     _extra: HashMap<String, serde::de::IgnoredAny>,
 }
 
-#[derive(Serialize)]
-struct NumeralResponse {
-    blocks: Vec<Option<String>>,
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NumeralResponse {
+    pub(super) blocks: Vec<Option<String>>,
 }
 
 async fn spell_numerals(
