@@ -44,7 +44,20 @@ pub async fn fix(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(String,
     }
 }
 
-/// POST /projects/{pid}/blocks/{bid}/fragment {from, to, text, expect_text?, expect_take?} — `text` replaces the chars
+#[derive(serde::Deserialize)]
+struct TimedFragment {
+    from: usize,
+    to: usize,
+    text: String,
+    expect_text: String,
+    expect_take: u32,
+    expect_file: String,
+    expect_ref_file: String,
+    expect_key: String,
+    expect_cut: Value,
+}
+
+/// POST /projects/{pid}/blocks/{bid}/fragment {from, to, text, expect_text?, expect_take?, keep_timing?} — `text` replaces the chars
 /// `from..to` (Unicode scalar indices) of the block's text and is voiced again in the block's voice and direction, put in
 /// place of the words it replaced in the active take by the word times the check heard; a job. `expect_text`/`expect_take`
 /// name the text and active take the window measured the range on: a block changed while the job waited in the queue is
@@ -54,22 +67,51 @@ pub async fn fragment(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(St
         Ok(project) => project,
         Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
     };
-    let from = body.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let to = body.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let phrase = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-    // a window measures the range on the block it shows and sends the expectations; an agent sends neither, and the range
-    // it passes names the block as it is when the request arrives — that block is snapshotted here, before the job waits
-    let source = match body.get("expect_text").and_then(Value::as_str) {
-        Some(text) => Some(speech_jobs::FragmentSource {
-            text: text.to_string(),
-            take: body.get("expect_take").and_then(Value::as_u64).map(|n| n as u32),
-        }),
-        None => project.blocks().find(|b| b.id == bid).map(|b| speech_jobs::FragmentSource { text: b.text.clone(), take: b.active }),
-    };
-    if to <= from || phrase.trim().is_empty() {
-        return refuse(StatusCode::BAD_REQUEST, "bad_request", t!("speech-fragment-bad-range"));
-    }
     let p = paths(&st);
+    let bad = || refuse(StatusCode::BAD_REQUEST, "bad_request", t!("speech-fragment-bad-range"));
+    let (from, to, phrase, source) = match body.get("keep_timing") {
+        Some(Value::Bool(true)) => {
+            let Ok(request) = serde_json::from_value::<TimedFragment>(body) else { return bad() };
+            let Ok(cut) = serde_json::from_value::<Option<[f64; 2]>>(request.expect_cut) else { return bad() };
+            if request.from >= request.to || request.to > request.expect_text.chars().count() || request.text.trim().is_empty()
+                || cut.is_some_and(|[a, z]| !a.is_finite() || !z.is_finite() || a < 0.0 || a >= z)
+            {
+                return bad();
+            }
+            let (paths, book, id) = (p.clone(), pid.clone(), bid.clone());
+            let snapshot = joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+                let b = project.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.clone()))?;
+                let source = speech_jobs::FragmentSource::timed(&paths, &book, &project, b, &request.expect_text,
+                    request.expect_take, &request.expect_file, &request.expect_ref_file, &request.expect_key, cut)?;
+                Ok::<_, String>((request.from, request.to, request.text, Some(source)))
+            })).await);
+            match snapshot {
+                Ok(Ok(input)) => input,
+                Ok(Err(e)) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+                Err(response) => return response,
+            }
+        }
+        None | Some(Value::Bool(false)) => {
+            let from = body.get("from").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let to = body.get("to").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let phrase = body.get("text").and_then(Value::as_str).unwrap_or("").to_string();
+            if to <= from || phrase.trim().is_empty() {
+                return bad();
+            }
+            let source = match body.get("expect_text").and_then(Value::as_str) {
+                Some(text) => Some(speech_jobs::FragmentSource {
+                    text: text.to_string(),
+                    take: body.get("expect_take").and_then(Value::as_u64).map(|n| n as u32),
+                    timing: None,
+                }),
+                None => project.blocks().find(|b| b.id == bid).map(|b| speech_jobs::FragmentSource {
+                    text: b.text.clone(), take: b.active, timing: None,
+                }),
+            };
+            (from, to, phrase, source)
+        }
+        Some(_) => return bad(),
+    };
     let pid2 = pid.clone();
     let bid2 = bid.clone();
     let job: jobs::JobFn = Box::new(move |progress: jobs::ProgressFn| {
@@ -193,6 +235,66 @@ mod tests {
             voices_dir: root.join("voices"),
             models_root: root.join("models"),
         }
+    }
+
+    #[tokio::test]
+    async fn timed_fragment_requires_the_exact_active_recording_before_enqueue() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(root.path());
+        state.models_root = root.path().join("models");
+        let p = paths(&state);
+        let pid = sp::new_id();
+        let project = p.timed_recordings(&pid);
+        let b = &project.chapters[0].blocks[0];
+        let active = &b.takes[1];
+        let reference = b.own_ref.as_ref().unwrap();
+        let request = json!({
+            "from":4, "to":7, "text":"dos", "keep_timing":true,
+            "expect_text":b.text, "expect_take":active.n, "expect_file":active.file,
+            "expect_ref_file":reference.file, "expect_key":active.key, "expect_cut":active.cut,
+        });
+        let send = |body| fragment(State(state.clone()), AxPath((pid.clone(), b.id.clone())), Json(body));
+        // Keep accepted requests queued; this test exercises the HTTP boundary, not the engines.
+        let (release, wait) = std::sync::mpsc::channel();
+        let (_, finished) = state.jobs.enqueue_awaitable(jobs::JobMeta::new(jobs::JobKind::Synth, None),
+            Box::new(move |_| { wait.recv().map_err(|e| e.to_string())?; Ok(Value::Null) })).await.unwrap();
+        for key in ["from", "to", "text", "expect_text", "expect_take", "expect_file", "expect_ref_file", "expect_key", "expect_cut"] {
+            let mut bad = request.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert_eq!(send(bad).await.status(), StatusCode::BAD_REQUEST, "{key}");
+        }
+        for (key, value) in [
+            ("keep_timing", json!("true")), ("keep_timing", Value::Null), ("from", json!(-1)),
+            ("to", json!(500)), ("text", json!(" ")), ("expect_text", json!(" ")),
+            ("expect_text", json!("stale")), ("expect_take", Value::Null), ("expect_take", json!(1)),
+            ("expect_take", json!(4294967298u64)), ("expect_file", json!("other.flac")),
+            ("expect_ref_file", json!("other.wav")), ("expect_ref_file", json!(123)),
+            ("expect_key", json!(" ")), ("expect_key", json!("other")), ("expect_key", Value::Null),
+            ("expect_cut", Value::Null), ("expect_cut", json!([0.5])), ("expect_cut", json!([0.5, 7.4])),
+            ("expect_cut", json!([7.5, 0.5])), ("expect_cut", json!([-1.0, 7.5])),
+        ] {
+            let mut bad = request.clone();
+            bad[key] = value;
+            assert_eq!(send(bad).await.status(), StatusCode::BAD_REQUEST, "{key}");
+        }
+        let mut uncut = project.clone();
+        uncut.chapters[0].blocks[0].takes[1].cut = None;
+        let mut null_cut = request.clone();
+        null_cut["expect_cut"] = Value::Null;
+        for (book, body) in [
+            (&project, request.clone()), (&uncut, null_cut),
+            (&project, json!({"from":4, "to":7, "text":"dos"})),
+        ] {
+            crate::speech::save(&p.workspace, &pid, book).unwrap();
+            let response = send(body).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            let data = serde_json::from_slice::<Value>(&bytes).unwrap();
+            state.jobs.cancel(data["job_id"].as_str().unwrap()).await.unwrap();
+            assert_eq!(&crate::speech::load(&p.workspace, &pid).unwrap().chapters[0].blocks[0], &book.chapters[0].blocks[0]);
+        }
+        release.send(()).unwrap();
+        finished.await.unwrap().unwrap();
     }
 
     #[tokio::test]

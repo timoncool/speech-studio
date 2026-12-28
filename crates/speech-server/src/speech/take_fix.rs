@@ -555,10 +555,7 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
             Edit::Cut { from, to } => (at(*from), at(*to), Vec::new()),
             Edit::Revoice { sentence, from, to } => {
                 let mut p = pieces.get(sentence).cloned().unwrap_or_default();
-                if let (Some(t), Some(l)) = (take_lufs, crate::audio::loudness::integrated_lufs(&p, sr).or_else(|| short_lufs(&p, sr))) {
-                    let g = 10f64.powf((t - l) / 20.0) as f32;
-                    p.iter_mut().for_each(|s| *s *= g);
-                }
+                match_level(&mut p, sr, take_lufs);
                 (at(*from), at(*to), p)
             }
         };
@@ -571,6 +568,60 @@ pub fn splice(x: &[f32], sr: u32, edits: &[Edit], pieces: &std::collections::BTr
         cur = out;
     }
     cur
+}
+
+fn match_level(piece: &mut [f32], sr: u32, take_lufs: Option<f64>) {
+    if let (Some(target), Some(level)) = (take_lufs, crate::audio::loudness::integrated_lufs(piece, sr).or_else(|| short_lufs(piece, sr))) {
+        let gain = 10f64.powf((target - level) / 20.0) as f32;
+        piece.iter_mut().for_each(|s| *s *= gain);
+    }
+}
+
+/// Unlike a concatenating crossfade, both ramps are entirely inside the source interval.
+pub(super) fn replace_timed(
+    samples: &mut [f32], sr: u32, window: std::ops::Range<usize>, mut piece: Vec<f32>, cap: f64,
+    tempo: impl FnOnce(&[f32], f64) -> Result<Vec<f32>, String>,
+) -> Result<(), String> {
+    let len = window.len();
+    let usable = |x: &[f32]| x.iter().all(|s| s.is_finite()) && x.iter().any(|s| s.abs() > 1e-6);
+    if sr == 0 || len < 2 || len < sr as usize / 20 || window.end > samples.len()
+        || !cap.is_finite() || cap < 1.0 || !usable(&piece)
+    {
+        return Err(t!("speech-repair-time"));
+    }
+    let rate = piece.len() as f64 / len as f64;
+    if rate > cap || rate < 1.0 / cap {
+        return Err(t!("speech-repair-time"));
+    }
+    if piece.len() != len {
+        piece = tempo(&piece, rate)?;
+    }
+    // atempo works in frames. Correct only a small residual across the full phrase,
+    // retaining both endpoints instead of truncating a phoneme or appending silence.
+    if piece.len() < 2 || piece.len().abs_diff(len) > (sr as usize * 30 / 1000).min(len / 40) || !usable(&piece) {
+        return Err(t!("speech-repair-time"));
+    }
+    let level = crate::audio::loudness::integrated_lufs(samples, sr).or_else(|| short_lufs(samples, sr));
+    match_level(&mut piece, sr, level);
+    if !usable(&piece) {
+        return Err(t!("speech-repair-time"));
+    }
+    let fade = (sr as usize * 30 / 1000).min(len / 4);
+    let step = (piece.len() - 1) as f64 / (len - 1) as f64;
+    for (i, original) in samples[window].iter_mut().enumerate() {
+        let pos = i as f64 * step;
+        let left = pos as usize;
+        let right = (left + 1).min(piece.len() - 1);
+        let replacement = piece[left] + (piece[right] - piece[left]) * pos.fract() as f32;
+        let edge = i.min(len - 1 - i);
+        *original = if edge < fade {
+            let weight = edge as f32 / fade as f32;
+            *original * (1.0 - weight) + replacement * weight
+        } else {
+            replacement
+        };
+    }
+    Ok(())
 }
 
 /// The loudness of a clip too short for the gated BS.1770 measure (under 400 ms): the same K-weighting and offset over
@@ -707,6 +758,54 @@ mod tests {
             issues: issues.iter().map(|s| s.to_string()).collect(),
             timed: timed.iter().map(|(w, a, z)| (w.to_string(), *a, *z)).collect(),
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn timed_edits_preserve_every_sample_beyond_the_selected_words() {
+        let text = "¡Sí sí!\r\nNYC espera. Adiós.";
+        let words = prepared_words("¡Sí sí! New York City espera. Adiós.", text);
+        let heard = check(&[
+            ("sí", 1.2, 1.7), ("sí", 2.08, 2.92), ("new", 4.08, 4.6), ("york", 4.7, 5.2),
+            ("city", 5.3, 5.92), ("espera", 6.1, 6.9), ("adiós", 8.08, 8.9),
+        ], true, &[]);
+        let sr = 24_000;
+        let original: Vec<_> = (0..sr * 10).map(|i| {
+            let phase = if i < 4 * sr { 0.13 } else { 0.21 };
+            (i as f32 * phase).sin() * 0.2
+        }).collect();
+        let mut samples = original.clone();
+        for (from, to, start, end) in [(1, 3, 1, 1.78), (4, 6, 2, 3.0), (10, 11, 4, 6.0), (21, 26, 8, 9.0)] {
+            let (from, to, _) = whole_selection(text, from, to, "x");
+            let Span::Time(a, z) = span(text, &words, &heard, 10.0, from, to) else { panic!("{from}..{to}") };
+            let window = (a.max(1.0) * sr as f64) as usize..(z.min(9.0) * sr as f64) as usize;
+            assert_eq!(window, start * sr as usize..(end * sr as f64) as usize);
+            let before = samples.clone();
+            let piece = (0..window.len()).map(|i| (i as f32 * 0.31).sin() * 0.1).collect();
+            replace_timed(&mut samples, sr, window.clone(), piece, 1.25, |_, _| panic!("already fits")).unwrap();
+            assert_eq!(samples.len(), original.len());
+            assert_ne!(samples[window.clone()], before[window.clone()]);
+            for i in (0..window.start).chain(window.end..samples.len()) {
+                assert_eq!(samples[i].to_bits(), before[i].to_bits(), "sample {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn timed_fit_changes_only_the_piece_and_never_pads_or_chops_a_word() {
+        let mut samples = vec![0.0; 24_000];
+        for n in [0, 500, 9000, 15001, 30_000] {
+            let result = replace_timed(&mut samples, 24_000, 6000..18000, vec![0.3; n], 1.25, |_, _| panic!("outside cap"));
+            assert_eq!(result.unwrap_err(), t!("speech-repair-time"));
+        }
+        for n in [10_000, 15_000] {
+            replace_timed(&mut samples, 24_000, 6000..18000, vec![0.2; n], 1.25, |input, rate| {
+                assert_eq!(input.len(), n);
+                assert_eq!(rate, n as f64 / 12_000.0);
+                Ok(vec![0.2; if n < 12_000 { 11_950 } else { 12_050 }])
+            }).unwrap();
+            assert!(samples[6001..17999].iter().all(|x| *x > 0.0));
+            assert!(samples[..6000].iter().chain(&samples[18000..]).all(|x| *x == 0.0));
         }
     }
 
