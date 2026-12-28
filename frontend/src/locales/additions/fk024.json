@@ -1,0 +1,116 @@
+{
+  "en": {
+    "transferHelp": {
+      "operation": "Text assistant (optional)",
+      "punctuate": "Correct punctuation only",
+      "translate": "Translate to fit the duration",
+      "seconds": "Duration in seconds",
+      "to": "Recipient:",
+      "target": "Translate into {{lang}} for {{seconds}} s",
+      "accept": "Use this text",
+      "send": "Confirm recipient and send",
+      "preview": "Review text and recipient",
+      "failure": "Request failed ({{code}}). You can still edit the text manually.",
+      "cancelFailed": "Could not confirm cancellation. Any late reply will be ignored.",
+      "network": "Could not reach the assistant. You can still edit the text manually.",
+      "local": "On this computer",
+      "server": "Configured server",
+      "openrouter": "OpenRouter cloud"
+    }
+  },
+  "ru": {
+    "transferHelp": {
+      "operation": "Помощник по тексту (необязательно)",
+      "punctuate": "Исправить только пунктуацию",
+      "translate": "Перевести с учётом длительности",
+      "seconds": "Длительность в секундах",
+      "to": "Получатель:",
+      "target": "Перевод на {{lang}}, длительность {{seconds}} с",
+      "accept": "Принять текст",
+      "send": "Подтвердить получателя и отправить",
+      "preview": "Проверить текст и получателя",
+      "failure": "Ошибка запроса ({{code}}). Текст можно исправить вручную.",
+      "cancelFailed": "Не удалось подтвердить отмену. Запоздалый ответ будет проигнорирован.",
+      "network": "Нет связи с помощником. Текст можно исправить вручную.",
+      "local": "На этом компьютере",
+      "server": "Настроенный сервер",
+      "openrouter": "Облако OpenRouter"
+    }
+  },
+  "zh": {
+    "transferHelp": {
+      "operation": "文本助手（可选）",
+      "punctuate": "仅修正标点",
+      "translate": "按时长翻译",
+      "seconds": "时长（秒）",
+      "to": "接收方：",
+      "target": "翻译为 {{lang}}，时长 {{seconds}} 秒",
+      "accept": "采用此文本",
+      "send": "确认接收方并发送",
+      "preview": "检查文本和接收方",
+      "failure": "请求失败（{{code}}）。仍可手动编辑文本。",
+      "cancelFailed": "无法确认取消。迟到的回复将被忽略。",
+      "network": "无法连接助手。仍可手动编辑文本。",
+      "local": "本机",
+      "server": "已配置的服务器",
+      "openrouter": "OpenRouter 云服务"
+    }
+  },
+  "es": {
+    "transferHelp": {
+      "operation": "Asistente de texto (opcional)",
+      "punctuate": "Corregir solo la puntuación",
+      "translate": "Traducir según la duración",
+      "seconds": "Duración en segundos",
+      "to": "Destinatario:",
+      "target": "Traducir a {{lang}} para {{seconds}} s",
+      "accept": "Usar este texto",
+      "send": "Confirmar destinatario y enviar",
+      "preview": "Revisar texto y destinatario",
+      "failure": "Error de solicitud ({{code}}). Puedes editar el texto manualmente.",
+      "cancelFailed": "No se pudo confirmar la cancelación. Se ignorarán las respuestas tardías.",
+      "network": "No se pudo contactar con el asistente. Puedes editar el texto manualmente.",
+      "local": "En este equipo",
+      "server": "Servidor configurado",
+      "openrouter": "Nube de OpenRouter"
+    }
+  },
+  "fr": {
+    "transferHelp": {
+      "operation": "Assistant de rédaction (facultatif)",
+      "punctuate": "Corriger uniquement la ponctuation",
+      "translate": "Traduire selon la durée",
+      "seconds": "Durée en secondes",
+      "to": "Destinataire :",
+      "target": "Traduire en {{lang}} pour {{seconds}} s",
+      "accept": "Utiliser ce texte",
+      "send": "Confirmer le destinataire et envoyer",
+      "preview": "Vérifier le texte et le destinataire",
+      "failure": "Échec de la demande ({{code}}). Vous pouvez modifier le texte manuellement.",
+      "cancelFailed": "Annulation non confirmée. Les réponses tardives seront ignorées.",
+      "network": "Assistant inaccessible. Vous pouvez modifier le texte manuellement.",
+      "local": "Sur cet ordinateur",
+      "server": "Serveur configuré",
+      "openrouter": "Cloud OpenRouter"
+    }
+  },
+  "pt": {
+    "transferHelp": {
+      "operation": "Assistente de texto (opcional)",
+      "punctuate": "Corrigir apenas a pontuação",
+      "translate": "Traduzir conforme a duração",
+      "seconds": "Duração em segundos",
+      "to": "Destinatário:",
+      "target": "Traduzir para {{lang}} em {{seconds}} s",
+      "accept": "Usar este texto",
+      "send": "Confirmar destinatário e enviar",
+      "preview": "Revisar texto e destinatário",
+      "failure": "Falha na solicitação ({{code}}). Você pode editar o texto manualmente.",
+      "cancelFailed": "Não foi possível confirmar o cancelamento. Respostas tardias serão ignoradas.",
+      "network": "Não foi possível acessar o assistente. Você pode editar o texto manualmente.",
+      "local": "Neste computador",
+      "server": "Servidor configurado",
+      "openrouter": "Nuvem da OpenRouter"
+    }
+  }
+}

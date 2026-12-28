@@ -12,6 +12,7 @@ import { playSfx } from "../../lib/sfx";
 import { useStore } from "../../store";
 import { errorText, voiceLabel } from "../../lib/voices";
 import TransferDialog from "./TransferDialog";
+import TransferAssistant from "./TransferAssistant";
 
 type TransferLanguage = keyof typeof samples;
 const languages = Object.keys(samples) as TransferLanguage[];
@@ -166,6 +167,13 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     setSelected(null);
   }
 
+  function editText(value: string) {
+    setText(value);
+    clearTrials();
+    setStatus("");
+    setError(null);
+  }
+
   const changeLang = (next: TransferLanguage) => {
     setClip(undefined);
     setFragment(null);
@@ -301,8 +309,11 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         </label>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.designSample")}</span>
-          <textarea lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={(e) => { setText(e.target.value); clearTrials(); setStatus(""); setError(null); }} />
+          <textarea data-mcp-secret="" lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={e => editText(e.target.value)} />
         </label>
+        {!busy && !editingClip && <TransferAssistant key={JSON.stringify([lang, fragment?.reference?.reference_id])}
+          text={text} lang={lang} field={field} secondary={secondary} accept={editText}
+          seconds={fragment?.reference && (fragment.reference.span.end - fragment.reference.span.start) / fragment.reference.rate} />}
         <button type="button" disabled={!!busy} className={secondary} onClick={() => {
           clearTrials();
           setError(null);
