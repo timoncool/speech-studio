@@ -156,7 +156,7 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
       setLocalError(t("idea09.stale"));
       return;
     }
-    const snapshot = after;
+    const snapshot = after as ListenProject;
     lastAction.current = boundary.id;
     stageSpeakerMarks(pid, snapshot.speaker_marks);
     setLocalError("");
@@ -195,7 +195,7 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
       setLocalError(t("idea09.restoreBlocked"));
       return;
     }
-    stageSpeakerMarks(pid, restored.speaker_marks);
+    stageSpeakerMarks(pid, (restored as ListenProject).speaker_marks);
     if (lastAction.current === boundary.id) lastAction.current = null;
     setRecords((current) => {
       const next = new Map(current);

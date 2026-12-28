@@ -1,6 +1,6 @@
 {
   "en": {
-    "speech": {
+    "issue047": {
       "stagesTitle": "Book stages",
       "stagePreparation": "Preparation",
       "stageReview": "Listen and approve",
@@ -19,7 +19,7 @@
     }
   },
   "ru": {
-    "speech": {
+    "issue047": {
       "stagesTitle": "Этапы книги",
       "stagePreparation": "Подготовка",
       "stageReview": "Прослушивание и согласование",
@@ -38,7 +38,7 @@
     }
   },
   "zh": {
-    "speech": {
+    "issue047": {
       "stagesTitle": "书籍阶段",
       "stagePreparation": "准备",
       "stageReview": "试听与确认",
@@ -57,7 +57,7 @@
     }
   },
   "es": {
-    "speech": {
+    "issue047": {
       "stagesTitle": "Etapas del libro",
       "stagePreparation": "Preparación",
       "stageReview": "Escuchar y aprobar",
@@ -76,7 +76,7 @@
     }
   },
   "pt": {
-    "speech": {
+    "issue047": {
       "stagesTitle": "Etapas do livro",
       "stagePreparation": "Preparação",
       "stageReview": "Ouvir e aprovar",
@@ -95,7 +95,7 @@
     }
   },
   "fr": {
-    "speech": {
+    "issue047": {
       "stagesTitle": "Étapes du livre",
       "stagePreparation": "Préparation",
       "stageReview": "Écoute et validation",
