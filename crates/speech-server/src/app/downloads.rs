@@ -15,9 +15,13 @@ use serde_json::Value;
 use crate::setup::{self, DlError};
 use super::engine_setup::repair::Prepared;
 
+mod queue;
+pub use queue::{DownloadSnapshot, QueueSnapshot};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DownloadStatus {
+    Queued,
     Downloading,
     Completed,
     /// Остановлена кнопкой: скачанное лежит в .part и докачается следующим запуском.
@@ -25,6 +29,7 @@ pub enum DownloadStatus {
     /// Оборвана закрытием или падением приложения; докачивается так же, как после паузы.
     Interrupted,
     Failed,
+    Cancelled,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -39,12 +44,18 @@ pub struct PartProgress {
 #[serde(rename_all = "camelCase")]
 pub struct DownloadJob {
     pub id: String,
+    #[serde(default = "first_attempt")]
+    pub attempt: u64,
+    #[serde(default)]
+    pub position: Option<u64>,
     /// Компоненты этой закачки (их же шлёт кнопка «Продолжить»).
     pub ids: Vec<String>,
     #[serde(default)]
     pub requirement: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     resume_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transfer_target: Option<String>,
     pub status: DownloadStatus,
     /// Что делается сейчас: waiting (эти компоненты качает кто-то ещё) | verify (SHA-256) | download | extract.
     pub phase: String,
@@ -62,9 +73,13 @@ pub struct DownloadJob {
     pub updated_at: u64,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+fn first_attempt() -> u64 { 1 }
+
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct PersistentState {
     active: Option<DownloadJob>,
+    #[serde(default)]
+    queue: QueueSnapshot,
 }
 
 const RUNNING: u8 = 0;
@@ -81,6 +96,7 @@ struct Inner {
     repo_root: PathBuf,
     models_root: PathBuf,
     state_path: PathBuf,
+    load_error: Option<String>,
     starting: Mutex<()>,
     pending: Mutex<Option<Prepared>>,
     state: Mutex<PersistentState>,
@@ -102,6 +118,20 @@ fn now_s() -> u64 {
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn transfer_target(data: &Path, models: &Path, prepared: &Prepared) -> String {
+    let pins: Vec<_> = prepared.transfer.pins().iter().map(|pin| {
+        (pin.dest_rel, pin.url, pin.size, pin.sha256, format!("{:?}", pin.extract))
+    }).collect();
+    let target = serde_json::json!([
+        data.as_os_str().as_encoded_bytes(),
+        models.as_os_str().as_encoded_bytes(),
+        prepared.transfer.ids(),
+        prepared.resume_target(),
+        pins,
+    ]);
+    blake3::hash(target.to_string().as_bytes()).to_hex().to_string()
 }
 
 /// Закачка, оставшаяся «идущей» в файле состояния, оборвалась вместе с прошлым процессом.
@@ -142,18 +172,32 @@ impl Downloads {
             library.join(".speech-profiles").join(profile)
         };
         let state_path = dir.join(".setup-download.json");
-        let mut state: PersistentState = match std::fs::read_to_string(&state_path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
-                tracing::warn!("{} is unreadable ({e}); the previous download is forgotten", state_path.display());
-                PersistentState::default()
-            }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => PersistentState::default(),
-            Err(e) => {
-                tracing::warn!("{}: {e}", state_path.display());
-                PersistentState::default()
+        let loaded = match std::fs::read_to_string(&state_path) {
+            Ok(text) => serde_json::from_str::<Value>(&text)
+                .map_err(|e| e.to_string())
+                .and_then(|value| {
+                    let valid = value.as_object().is_some_and(|object| {
+                        object.contains_key("active") && object.keys().all(|key| key == "active" || key == "queue")
+                    });
+                    if !valid {
+                        return Err("unknown download state format".to_owned());
+                    }
+                    serde_json::from_value::<PersistentState>(value).map_err(|e| e.to_string())
+                }),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PersistentState::default()),
+            Err(e) => Err(e.to_string()),
+        };
+        let (mut state, load_error) = match loaded {
+            Ok(state) => (state, None),
+            Err(error) => {
+                tracing::error!("{}: {error}", state_path.display());
+                (PersistentState::default(), Some(error))
             }
         };
-        if recover_interrupted(&mut state) {
+        let interrupted = recover_interrupted(&mut state);
+        let migrate = state.queue.items.is_empty() && state.active.is_some();
+        if interrupted || migrate {
+            state.queue.record(state.active.as_ref());
             let saved = crate::model_storage::writer(repo_root)
                 .and_then(|_permit| persist(&state_path, &state).map_err(DlError::from));
             if let Err(e) = saved {
@@ -166,6 +210,7 @@ impl Downloads {
                 repo_root: repo_root.to_path_buf(),
                 models_root: library.to_owned(),
                 state_path,
+                load_error,
                 state: Mutex::new(state),
                 pause: Mutex::new(Arc::new(AtomicU8::new(RUNNING))),
                 starting: Mutex::new(()),
@@ -179,7 +224,16 @@ impl Downloads {
         lock(&self.inner.state).active.clone()
     }
 
-    fn save(&self, state: &PersistentState) {
+    pub fn snapshot(&self) -> Result<DownloadSnapshot, DlError> {
+        if let Some(error) = &self.inner.load_error {
+            return Err(DlError::new("io", format!("Download state: {error}")));
+        }
+        let state = lock(&self.inner.state);
+        Ok(DownloadSnapshot { active: state.active.clone(), queue: state.queue.clone() })
+    }
+
+    fn save(&self, state: &mut PersistentState) {
+        state.queue.record(state.active.as_ref());
         if let Err(e) = persist(&self.inner.state_path, state) {
             tracing::warn!("{}: {e}", self.inner.state_path.display());
         }
@@ -216,6 +270,9 @@ impl Downloads {
         confirmed: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
+        if let Some(error) = &self.inner.load_error {
+            return Err(DlError::new("io", format!("Download state: {error}")));
+        }
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
         // Hashing installed pins can take seconds. Serialize admission without
         // blocking status reads or pause requests on the state mutex.
@@ -229,7 +286,7 @@ impl Downloads {
             return Err(DlError::new("busy", t!("downloads-busy")));
         }
         let changed = || DlError::new("requirement_changed", "Repair target changed");
-        let expected = match (confirmed, active) {
+        let expected = match (confirmed, active.clone()) {
             (Some(target), _) => Some(target),
             (None, Some(job)) if requirement.is_some() && job.requirement == requirement && job.status != DownloadStatus::Completed =>
                 Some(job.resume_target.ok_or_else(changed)?),
@@ -245,6 +302,15 @@ impl Downloads {
         if expected.is_some() && expected != resume_target {
             return Err(changed());
         }
+        let transfer_target = transfer_target(data, models, &prepared);
+        if let Some(previous) = active.as_ref().filter(|job| {
+            matches!(job.status, DownloadStatus::Paused | DownloadStatus::Interrupted | DownloadStatus::Failed)
+                && job.requirement == requirement && job.ids == prepared.transfer.ids()
+        }) {
+            if previous.transfer_target.as_ref().is_some_and(|target| target != &transfer_target) {
+                return Err(DlError::new("requirement_changed", "Download target changed"));
+            }
+        }
         prepared.transfer.reserve()?;
         prepared.transfer.check_space()?;
         prepared.check_admission()?;
@@ -254,9 +320,12 @@ impl Downloads {
         let now = now_s();
         let job = DownloadJob {
             id: uuid::Uuid::new_v4().simple().to_string(),
+            attempt: 1,
+            position: None,
             ids: prepared.transfer.ids().to_vec(),
             requirement,
             resume_target,
+            transfer_target: Some(transfer_target),
             status: DownloadStatus::Downloading,
             phase: String::new(),
             downloaded: 0,
@@ -269,7 +338,9 @@ impl Downloads {
             started_at: now,
             updated_at: now,
         };
-        let next = PersistentState { active: Some(job.clone()) };
+        let mut next = state.clone();
+        next.active = Some(job.clone());
+        next.queue.record(next.active.as_ref());
         persist(&self.inner.state_path, &next)?;
         *lock(&self.inner.pending) = Some(prepared);
         *state = next;
@@ -297,7 +368,7 @@ impl Downloads {
                     j.status = DownloadStatus::Failed;
                     j.error_code = Some("io".into());
                     j.error = Some(t!("downloads-thread-failed", error = e.to_string()));
-                    self.save(&state);
+                    self.save(&mut state);
                 }
                 DlError::new("io", t!("downloads-thread-failed", error = e.to_string()))
             })?;
@@ -309,6 +380,18 @@ impl Downloads {
         let on_progress = |ev: Value| self.apply_progress(id, &ev);
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let job = self.active().filter(|job| job.id == id)
+                .ok_or_else(|| DlError::new("requirement_changed", "Download is no longer active"))?;
+            let current = match &job.requirement {
+                Some(key) => Prepared::from_modes(
+                    &self.inner.repo_root, &self.inner.models_root, (self.catalog)(), std::slice::from_ref(key),
+                )?,
+                None => Prepared::full(&self.inner.repo_root, &self.inner.models_root, &job.ids, true)?,
+            };
+            let target = transfer_target(&self.inner.repo_root, &self.inner.models_root, &current);
+            if job.transfer_target.as_deref() != Some(target.as_str()) {
+                return Err(DlError::new("requirement_changed", "Download target changed"));
+            }
             prepared.run_with(&stop, &on_progress, || seal(&pause))
         }))
         .unwrap_or_else(|_| {
@@ -343,7 +426,7 @@ impl Downloads {
             if job.status == DownloadStatus::Completed {
                 crate::app::hub::setup_ready();
             }
-            self.save(&state);
+            self.save(&mut state);
         }
     }
 
@@ -382,7 +465,10 @@ impl Downloads {
         job.updated_at = now_s();
         // Диск — не на каждый тик: после перезапуска достаточно снимка раз в пару секунд.
         if lock(&self.inner.last_persist).elapsed() > Duration::from_secs(2) {
-            self.save(&state);
+            self.save(&mut state);
+        } else {
+            let active = state.active.clone();
+            state.queue.record(active.as_ref());
         }
     }
 
@@ -399,7 +485,7 @@ impl Downloads {
         job.speed_bps = 0;
         job.waiting_s = 0;
         job.updated_at = now_s();
-        self.save(&state);
+        self.save(&mut state);
         true
     }
 
@@ -411,7 +497,8 @@ impl Downloads {
         });
         if stale {
             state.active = None;
-            self.save(&state);
+            state.queue.items.retain(|job| !job.ids.iter().any(|id| removed.contains(id)));
+            self.save(&mut state);
         }
     }
 }
@@ -423,9 +510,12 @@ mod tests {
     fn job(status: DownloadStatus) -> DownloadJob {
         DownloadJob {
             id: "x".into(),
+            attempt: 1,
+            position: None,
             ids: vec!["gemma-q8_0".into()],
             requirement: None,
             resume_target: None,
+            transfer_target: None,
             status,
             phase: "download".into(),
             downloaded: 5,
@@ -442,14 +532,14 @@ mod tests {
 
     #[test]
     fn a_download_running_at_exit_comes_back_as_interrupted() {
-        let mut st = PersistentState { active: Some(job(DownloadStatus::Downloading)) };
+        let mut st = PersistentState { active: Some(job(DownloadStatus::Downloading)), ..Default::default() };
         assert!(recover_interrupted(&mut st));
         let j = st.active.unwrap();
         assert_eq!(j.status, DownloadStatus::Interrupted);
         assert_eq!(j.error_code.as_deref(), Some("interrupted"));
         assert_eq!((j.speed_bps, j.waiting_s, j.downloaded), (0, 0, 5), "скачанное не обнуляется");
 
-        let mut done = PersistentState { active: Some(job(DownloadStatus::Completed)) };
+        let mut done = PersistentState { active: Some(job(DownloadStatus::Completed)), ..Default::default() };
         assert!(!recover_interrupted(&mut done));
     }
 
@@ -457,7 +547,7 @@ mod tests {
     fn state_survives_a_restart_and_removal_forgets_it() {
         let root = std::env::temp_dir().join(format!("dub-dl-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(root.join("models")).unwrap();
-        persist(&root.join("models/.setup-download.json"), &PersistentState { active: Some(job(DownloadStatus::Downloading)) }).unwrap();
+        persist(&root.join("models/.setup-download.json"), &PersistentState { active: Some(job(DownloadStatus::Downloading)), ..Default::default() }).unwrap();
         let d = Downloads::open(&root);
         assert_eq!(d.active().unwrap().status, DownloadStatus::Interrupted);
         assert!(!d.pause(), "пауза без идущей закачки ничего не делает");
@@ -467,6 +557,79 @@ mod tests {
         assert!(d.active().is_none());
         assert!(Downloads::open(&root).active().is_none(), "забытое не возвращается после перезапуска");
         std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn unreadable_or_foreign_state_is_not_overwritten() {
+        for contents in ["{broken", r#"{"future":true}"#] {
+            let root = tempfile::tempdir().unwrap();
+            let models = root.path().join("models");
+            std::fs::create_dir_all(&models).unwrap();
+            let path = models.join(".setup-download.json");
+            std::fs::write(&path, contents).unwrap();
+
+            let downloads = Downloads::open(root.path());
+            let error = downloads.start(vec!["langid".into()]).unwrap_err();
+            assert_eq!(error.code, "io");
+            assert_eq!(std::fs::read_to_string(path).unwrap(), contents);
+        }
+    }
+
+    #[test]
+    fn legacy_active_is_migrated_into_the_queue_snapshot() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let mut legacy = serde_json::to_value(job(DownloadStatus::Downloading)).unwrap();
+        legacy.as_object_mut().unwrap().remove("attempt");
+        legacy.as_object_mut().unwrap().remove("position");
+        std::fs::write(models.join(".setup-download.json"),
+            serde_json::to_vec(&serde_json::json!({"active": legacy})).unwrap()).unwrap();
+
+        let downloads = Downloads::open(root.path());
+        let snapshot = downloads.snapshot().unwrap();
+        let active = snapshot.active.unwrap();
+        assert_eq!((active.status, active.attempt, active.position), (DownloadStatus::Interrupted, 1, None));
+        assert_eq!(snapshot.queue.items.len(), 1);
+        assert_eq!(snapshot.queue.items[0].id, active.id);
+        assert_eq!(snapshot.queue.items[0].status, active.status);
+        assert!(snapshot.queue.revision > 0);
+        let reopened = Downloads::open(root.path()).snapshot().unwrap();
+        assert_eq!(reopened.queue.revision, snapshot.queue.revision);
+        assert_eq!(reopened.queue.items[0].status, DownloadStatus::Interrupted);
+    }
+
+    #[test]
+    fn changed_transfer_target_is_refused_on_resume() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = Downloads::open(root.path());
+        let mut held = None;
+        let ids = vec!["langid".to_owned()];
+        downloads.start_with(ids.clone(), None, |run| {
+            held = Some(run);
+            Ok(())
+        }).unwrap();
+        assert!(downloads.pause());
+        held.unwrap()();
+        lock(&downloads.inner.state).active.as_mut().unwrap().transfer_target = Some("old target".into());
+        let error = downloads.start_with(ids, None, |_| panic!("changed target started")).unwrap_err();
+        assert_eq!(error.code, "requirement_changed");
+    }
+
+    #[test]
+    fn changed_transfer_target_is_refused_before_writer_runs() {
+        let root = tempfile::tempdir().unwrap();
+        let downloads = Downloads::open(root.path());
+        let mut held = None;
+        downloads.start_with(vec!["langid".into()], None, |run| {
+            held = Some(run);
+            Ok(())
+        }).unwrap();
+        lock(&downloads.inner.state).active.as_mut().unwrap().transfer_target = Some("old target".into());
+        held.unwrap()();
+        let job = downloads.active().unwrap();
+        assert_eq!(job.status, DownloadStatus::Failed);
+        assert_eq!(job.error_code.as_deref(), Some("requirement_changed"));
     }
 
     #[test]
@@ -605,7 +768,7 @@ mod tests {
         let d = Downloads::open_in(&root, &models);
         assert!(!models.exists());
         assert!(d.inner.state_path.starts_with(&models));
-        persist(&d.inner.state_path, &PersistentState { active: Some(job(DownloadStatus::Downloading)) }).unwrap();
+        persist(&d.inner.state_path, &PersistentState { active: Some(job(DownloadStatus::Downloading)), ..Default::default() }).unwrap();
         assert!(Downloads::open_in(&other, &models).active().is_none());
         let reopened = Downloads::open_in(&root, &models);
         assert_eq!(reopened.active().unwrap().status, DownloadStatus::Interrupted);
