@@ -188,7 +188,8 @@ fn enrolment(models_root: &Path) -> Enrolment {
         return Enrolment::None;
     };
     if let Ok(p) = serde_json::from_slice::<Print>(&body) {
-        if p.print.len() == EMB_DIM {
+        if p.print.len() == EMB_DIM && p.print.iter().all(|x| x.is_finite())
+            && p.print.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() > 1e-16 {
             match source(models_root) {
                 Ok((_, key, _)) if p.model.as_deref().unwrap_or(ORIGINAL) == key => {}
                 Ok(_) => return Enrolment::Stale,
@@ -199,6 +200,7 @@ fn enrolment(models_root: &Path) -> Enrolment {
             }
             return Enrolment::Ready(p.print);
         }
+        return Enrolment::Stale;
     }
     if serde_json::from_slice::<Vec<f32>>(&body).is_ok_and(|v| v.len() == EMB_DIM) {
         return Enrolment::Stale;
@@ -589,6 +591,21 @@ mod tests {
         let v = l2(vec![3.0, 4.0]);
         let n: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!((n - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn invalid_voice_print_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("voice-gate");
+        std::fs::create_dir_all(&gate).unwrap();
+        std::fs::write(model_path(dir.path()), b"fixture").unwrap();
+        let model = Some(source(dir.path()).unwrap().1);
+        let path = gate.join("owner.json");
+        let body = serde_json::to_vec(&Print { model, print: vec![0.0; EMB_DIM], speech_secs: 1.0 }).unwrap();
+        std::fs::write(&path, &body).unwrap();
+        assert!(stale(dir.path()));
+        assert!(!enrolled(dir.path()));
+        assert_eq!(std::fs::read(path).unwrap(), body);
     }
 
     #[test]
