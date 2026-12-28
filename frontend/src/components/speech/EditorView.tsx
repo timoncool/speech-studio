@@ -31,6 +31,7 @@ import DirectorAsk from "./DirectorAsk";
 import EnrichDialog from "./EnrichDialog";
 import Transport from "./Transport";
 import RecastDialog from "./RecastDialog";
+import EnsembleCast from "./EnsembleCast";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockDictation from "./BlockDictation";
 import { createRef, type SyntheticEvent } from "react";
@@ -595,6 +596,8 @@ export function renderEditor(model: EditorModel) {
                 {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
               </button>
             </Tip>
+            <EnsembleCast key={pid} pid={pid} project={project} engines={engines} edit={edit}
+              flushStrict={flushStrict} isCurrent={model.isDiagnosticCurrent} onError={setJobError} />
             {speakers.map((s) => (
             <label key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
               <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
