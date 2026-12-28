@@ -1,6 +1,89 @@
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn admitted_voice_reaches_phrases_and_rejects_changed_generation() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let p = SpeechPaths {
+            repo_root: root.path().into(), workspace: root.path().join("ws"),
+            models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+        };
+        let dir = &p.voices_dir;
+        fs::create_dir(dir).unwrap();
+        let audio = dir.join("Anna.wav");
+        let replace = |frequency: f32| {
+            let samples: Vec<_> = (0..16000).map(|i| (i as f32 * frequency).sin() * 0.3).collect();
+            crate::audio::wavio::write_mono_f32(&audio, &samples, 16000).unwrap();
+            fs::File::options().write(true).open(&audio).unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1700000000)).unwrap();
+        };
+        let mut book = sp::from_lines("Test", "Hello.", "Narrator");
+        book.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        book.settings.voice = Some("Anna".into());
+        book.settings.auto_stress = false;
+        let b = book.blocks().next().unwrap();
+        let key = || keys_cached(&p, &book)[&b.id].clone();
+        let missing = key();
+        let mut own = book.clone();
+        own.chapters[0].blocks[0].own_ref = Some(sp::OwnRef {
+            file: "local.wav".into(), text: "Local.".into(), whole: true,
+        });
+        let own_key = keys(&p, &own);
+        replace(0.05);
+        fs::copy(&audio, dir.join("Parent.wav")).unwrap();
+        crate::voices::write_card(dir, "Anna", &crate::voices::VoiceCard {
+            variant_of: "Parent".into(), ..Default::default()
+        }).unwrap();
+        crate::voices::write_transcript(dir, "Anna", "Sample.").unwrap();
+        let first = key();
+        assert_ne!(first, missing);
+        crate::voices::write_words(dir, "Anna", &[crate::voices::ref_pick::Word {
+            word: "Sample.".into(), start: 0.1, end: 0.8,
+        }]).unwrap();
+        let timed = key();
+        assert_ne!(first, timed);
+        crate::voices::write_transcript(dir, "Parent", "Changed.").unwrap();
+        let parent = key();
+        assert_ne!(timed, parent);
+        let mut batch = KeyBatch::new(&p, &book).unwrap();
+        assert_eq!(batch.key(b, None), parent);
+        let before = batch.render_generation(b).unwrap().unwrap();
+        replace(0.08);
+        assert!(before.render(dir, "Anna", 12.0, 1).is_err());
+        assert_ne!(key(), parent);
+        let pid = sp::new_id();
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        let mut batch = KeyBatch::new(&p, &book).unwrap();
+        let admitted = batch.key(b, None);
+        let voice = batch.render_generation(b).unwrap().unwrap();
+        let reopened = crate::speech::load(&p.workspace, &pid).unwrap();
+        assert_eq!(keys(&p, &reopened)[&b.id], admitted);
+        let mut called = false;
+        let result = synth_using_bound(&p, &pid, &book, b, 1, &[], None, None, Some(&voice),
+            |_| Ok(()), |_, _| panic!("unexpected conversion"), |_, req, _| {
+                assert_eq!(req.ref_text, Some("Sample."));
+                let (samples, _) = crate::audio::wavio::read_mono_f32(req.ref_wav.unwrap())?;
+                assert!((samples[8000] - (8000.0_f32 * 0.08).sin() * 0.3).abs() < 0.001);
+                assert!(!called, "a changed recording cannot enter a fit retry");
+                called = true;
+                Ok(tts_host::Synth {
+                    samples, sr: 16000, seed: 1, temperature: 1.0, seconds: 0.1,
+                    defects: Vec::new(), flawed: None, reference_digest: None,
+                })
+            }, |_, _| panic!("unbound engine"), |samples| {
+                let mut fitted = fit_to_cue(&book, b, samples)?;
+                fitted.over = true;
+                replace(0.11);
+                Ok(fitted)
+            });
+        assert!(called, "{:?}", result.err());
+        assert!(result.is_err());
+        assert!(voice.publication(dir).is_err());
+        assert_ne!(key(), admitted);
+        assert_eq!(keys(&p, &own), own_key);
+    }
+
 
     #[test]
     fn a_long_book_is_cut_at_chapters_then_blocks() {

@@ -93,8 +93,23 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
     }
     library::get(voices, name)?;
     let voice = snapshot::capture_in(voices, name, "current")?;
+    prepare_snapshot(voices, &voice, limit, take, || {
+        if !snapshot::same_snapshot_in(voices, &voice)? {
+            return Err(library::CHANGED.into());
+        }
+        Ok(())
+    })
+}
+
+pub(super) fn prepare_snapshot(
+    voices: &Path, voice: &snapshot::VoiceSnapshot, limit: f64, take: u32,
+    verify: impl Fn() -> Result<(), String>,
+) -> Result<Piece, String> {
+    if !limit.is_finite() || limit <= 0.0 {
+        return Err(t!("voice-ref-invalid"));
+    }
     let turn = if voice.card.rotate { take.saturating_sub(1) as usize } else { 0 };
-    let key = request_key(&voice, limit, turn)?;
+    let key = request_key(voice, limit, turn)?;
     let work = voices.join(library::WORK);
     let cache = work.join("refs");
     fs::create_dir_all(&cache).map_err(|e| format!("{}: {e}", cache.display()))?;
@@ -104,12 +119,6 @@ pub(crate) fn prepare_reference(voices: &Path, name: &str, limit: f64, take: u32
     let lock = fs::File::options().read(true).write(true).create(true).truncate(false)
         .open(locks.join(&key)).map_err(|e| e.to_string())?;
     lock.lock().map_err(|e| e.to_string())?;
-    let verify = || {
-        if !snapshot::same_snapshot_in(voices, &voice)? {
-            return Err(library::CHANGED.to_string());
-        }
-        Ok(())
-    };
     if let Some(piece) = cached(&dir, &key)? {
         verify()?;
         return Ok(piece);

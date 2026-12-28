@@ -428,25 +428,29 @@ mod tests {
     }
 }
 
-/// Отпечаток голоса для ключа: имя, размер и время звука, текст рефа.
 pub fn voice_tag(voices: &Path, name: Option<&str>) -> String {
     VoiceTag::read(voices, name).current
 }
 
 pub(super) struct VoiceTag {
     pub current: String,
+    pub generation: Option<std::rc::Rc<crate::voices::VoiceGeneration>>,
+    pub previous: Option<String>,
     file: Option<(String, u64)>,
 }
 
 impl VoiceTag {
     pub fn preset(name: &str) -> Self {
-        Self { current: format!("preset:{name}"), file: None }
+        Self { current: format!("preset:{name}"), file: None, generation: None, previous: None }
     }
 
     pub fn read(voices: &Path, name: Option<&str>) -> Self {
-        let Some(name) = name else { return Self { current: "base".into(), file: None } };
-        let missing = || Self { current: format!("missing:{name}"), file: None };
+        let Some(name) = name else { return Self { current: "base".into(), file: None, generation: None, previous: None } };
+        let missing = || Self { current: format!("missing:{name}"), file: None, generation: None, previous: None };
         let Some(audio) = crate::voices::audio_path(voices, name) else { return missing() };
+        let Some(generation) = crate::voices::lookup_result(crate::voices::VoiceGeneration::read(voices, name)) else {
+            return missing();
+        };
         let (size, modified) = match std::fs::metadata(&audio).and_then(|m| Ok((m.len(), m.modified()?))) {
             Ok(info) => info,
             Err(e) => {
@@ -461,16 +465,19 @@ impl VoiceTag {
                 return missing();
             }
         };
-        let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
+        let transcript = generation.transcript().unwrap_or_default();
         let hash = blake3::hash(transcript.as_bytes());
         let seconds = stamp.as_secs();
         let legacy = format!("{name}|{size}|{seconds}|{hash}");
-        let current = if stamp.subsec_nanos() == 0 {
+        let previous = if stamp.subsec_nanos() == 0 {
             legacy.clone()
         } else {
             format!("{name}|{size}|{seconds}.{:09}|{hash}", stamp.subsec_nanos())
         };
-        Self { current, file: Some((legacy, seconds)) }
+        Self {
+            current: generation.signature(), file: Some((legacy, seconds)),
+            generation: Some(std::rc::Rc::new(generation)), previous: Some(previous),
+        }
     }
 
     pub fn legacy(&self, created: u64, own_ref: bool) -> Option<&str> {

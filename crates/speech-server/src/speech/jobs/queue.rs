@@ -913,9 +913,17 @@ fn render_series(
                 }
             }
         }
+        let generation = if local && snapshot.is_ok() { batch.render_generation(b)? } else { None };
         drop(batch);
         let entries = if local && snapshot.is_ok() { dictionary(p, &project) } else { Vec::new() };
-        let generate = |selected| render_local_attempt(p, pid, &project, b, attempt, &entries, selected);
+        let generate = |selected| match &generation {
+            Some(voice) => {
+                SpeechPaths::check_dispatch()?;
+                voice.verify(&p.voices_dir)?;
+                synth_local_bound(p, pid, &project, b, attempt, &entries, None, selected, Some(voice))
+            }
+            None => render_local_attempt(p, pid, &project, b, attempt, &entries, selected),
+        };
         let result = with_dispatch(p, pid, scope, || match &snapshot {
             Err(error) => Err(error.clone()),
             Ok(None) if !local => {
@@ -995,6 +1003,7 @@ fn render_series(
         // Keep the final settings check atomic with the numbered file and project
         // publication, but never hold the settings mutex while running FFmpeg.
         let mut publication = None;
+        let mut voice_publication = None;
         let kept = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
             crate::jobs::check_cancelled()?;
             let current = fresh.blocks().find(|block| block.id == id).ok_or(DISCARDED)?;
@@ -1114,6 +1123,9 @@ fn render_series(
                     }
                     crate::jobs::check_cancelled()?;
                     check_higgs()?;
+                    if let Some(voice) = &generation {
+                        voice_publication = Some(voice.publication(&p.voices_dir)?);
+                    }
                     publication = guard_publication()?;
                     let written = encoded.and_then(|(staged, bytes)| {
                         staged.persist_noclobber(&path).map_err(|e| e.error.to_string())?;

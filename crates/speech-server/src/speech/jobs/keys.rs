@@ -44,15 +44,15 @@ fn vox_digest(path: &Path) -> Result<blake3::Hash, String> {
 }
 
 fn vox_voice(dir: &Path, name: &str) -> Result<String, String> {
-    let audio = crate::voices::lookup_audio(dir, name)?.ok_or_else(|| t!("voice-missing", name = name.to_string()))?;
-    let transcript = crate::voices::read_transcript(dir, name).unwrap_or_default();
-    Ok(format!("{name}|{}|{}", vox_digest(&audio)?, blake3::hash(transcript.as_bytes())))
+    crate::voices::VoiceGeneration::read(dir, name)?.map(|voice| voice.signature())
+        .ok_or_else(|| t!("voice-missing", name = name.to_string()))
 }
 
 #[derive(Default)]
 struct VoxInputs {
     source: std::cell::OnceCell<Result<VoxSource, String>>,
     voices: BTreeMap<String, Result<String, String>>,
+    generations: BTreeMap<String, std::rc::Rc<crate::voices::VoiceGeneration>>,
 }
 
 impl VoxInputs {
@@ -67,7 +67,13 @@ impl VoxInputs {
             return Ok(None);
         }
         let name = project.voice_of(b).ok_or_else(|| t!("render-voxcpm-needs-voice"))?;
-        let signature = self.voices.entry(name.clone()).or_insert_with(|| vox_voice(&p.voices_dir, &name)).clone()?;
+        let signature = self.voices.entry(name.clone()).or_insert_with(|| {
+            let voice = crate::voices::VoiceGeneration::read(&p.voices_dir, &name)?
+                .ok_or_else(|| t!("voice-missing", name = name.clone()))?;
+            let signature = voice.signature();
+            self.generations.insert(name.clone(), std::rc::Rc::new(voice));
+            Ok(signature)
+        }).clone()?;
         Ok(Some((name, signature)))
     }
 }
@@ -138,13 +144,38 @@ struct KeyBatch<'a> {
     sources: std::collections::HashMap<&'a str, (&'a Block, &'a Take)>,
     stress_model: std::cell::OnceCell<Option<String>>,
     limit: f64,
-    tags: BTreeMap<(String, Option<String>), preparation::VoiceTag>,
+    tags: BTreeMap<(String, Option<String>), crate::speech::preparation::VoiceTag>,
     engines: BTreeMap<String, String>,
     vox: VoxInputs,
     providers: BTreeMap<String, Result<CloudVoice, String>>,
 }
 
 impl<'a> KeyBatch<'a> {
+    fn render_generation(&self, b: &Block) -> Result<Option<std::rc::Rc<crate::voices::VoiceGeneration>>, String> {
+        let engine = self.project.engine_of(b);
+        let Some(name) = self.project.voice_of(b) else { return Ok(None) };
+        if crate::engines::is_cloud(engine) || preset_of(engine, Some(&name)).is_some()
+            || crate::engines::get(engine).is_none_or(|manifest| manifest.clone == "none")
+        {
+            return Ok(None);
+        }
+        if !sp::comparison_replaces_reference(self.project, b)
+            && (b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty())
+                || (crate::engines::get(engine).is_some_and(|m| m.continuation)
+                    && self.sources.get(b.id.as_str()).is_some_and(|(_, t)| {
+                        t.duration > 0.5 && t.duration <= reference_limit_for(self.paths, engine) + 0.5
+                    })))
+        {
+            return Ok(None);
+        }
+        let generation = if engine == VOXCPM {
+            self.vox.generations.get(&name).cloned()
+        } else {
+            self.tags.get(&(engine.to_string(), Some(name.clone()))).and_then(|tag| tag.generation.clone())
+        }.ok_or_else(|| t!("voice-missing", name = name.clone()))?;
+        Ok(Some(generation))
+    }
+
     fn prepared(paths: &'a SpeechPaths, project: &'a SpeechProject, higgs: Option<&tts_host::RenderSnapshot>) -> Result<Self, String> {
         let mut batch = Self::new(paths, project)?;
         if let Some(selected) = higgs {
@@ -231,10 +262,18 @@ impl<'a> KeyBatch<'a> {
             }
         } else { None };
         let engine = self.engines.entry(own.to_string()).or_insert_with(|| engine_tag(p, project, own));
+        use crate::speech::preparation::VoiceTag;
         let tag = self.tags.entry((own.to_string(), voice.clone())).or_insert_with(|| match preset_of(own, voice.as_deref()) {
-            Some(preset) => preparation::VoiceTag::preset(preset),
-            None if cloud || own == VOXCPM => preparation::VoiceTag::read(&p.voices_dir, None),
-            None => preparation::VoiceTag::read(&p.voices_dir, voice.as_deref()),
+            Some(preset) => VoiceTag::preset(preset),
+            None if cloud || own == VOXCPM => VoiceTag::read(&p.voices_dir, None),
+            None => {
+                let mut tag = VoiceTag::read(&p.voices_dir, voice.as_deref());
+                if let Some(generation) = &tag.generation {
+                    tag.current.push('\0');
+                    tag.current.push_str(generation.revision());
+                }
+                tag
+            }
         });
         let stress = sp::stress_applies(project, b, &b.text);
         let opts = prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &[], stress);
@@ -262,7 +301,11 @@ impl<'a> KeyBatch<'a> {
         } else {
             b
         };
-        let voice_signature = vox_signature.as_ref().unwrap_or(&tag.current);
+        let independent = !cloud && !sp::comparison_replaces_reference(project, b)
+            && (b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty())
+                || (crate::engines::get(own).is_some_and(|m| m.continuation)
+                    && source.is_some_and(|(_, t)| t.duration > 0.5 && t.duration <= self.limit + 0.5)));
+        let voice_signature = if independent { "base" } else { vox_signature.as_ref().unwrap_or(&tag.current) };
         let indexed = |prep: &str| sp::indexed_key(project, b, voice_signature, engine, self.limit, prep, source);
         let adapter = adapter_revision(own);
         let caching = cache.is_some();
@@ -338,6 +381,20 @@ impl<'a> KeyBatch<'a> {
             if own == VOXCPM { return render_only() }
             let Some(take) = active else { return render_only() };
             if take.key == prepared.current || take.key.len() != 20 { return render_only() }
+            let recorded = take.key_recording.as_ref().or(take.metadata_recording.as_ref()).or_else(|| match &take.origin {
+                Some(sp::TakeOrigin::Rendered { voice: sp::VoiceOrigin::Library { audio_revision, .. }, .. }) => Some(audio_revision),
+                _ => None,
+            });
+            if !independent && recorded.is_some_and(|revision| tag.generation.as_ref().is_none_or(|voice| voice.revision() != revision)) {
+                return render_only();
+            }
+            if let Some(previous) = &tag.previous {
+                let historical = sp::indexed_key(project, b, previous, engine, self.limit, &prepared.fingerprint, source);
+                if take.key == historical && legacy_take_matches(project, b, take, engine, voice.as_deref())
+                {
+                    return KeyIdentity { render: prepared.current.clone(), legacy: Some(historical) };
+                }
+            }
             let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
             let Some(legacy_tag) = tag.legacy(take.created, own_ref) else { return render_only() };
             let legacy = sp::indexed_key_v1(project, b, legacy_tag, engine, self.limit, &prepared.fingerprint, source);

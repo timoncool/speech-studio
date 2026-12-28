@@ -1989,19 +1989,35 @@ pub struct Higgs {
 /// studio's own cache under `cache`, by the source's path, size and time: never beside the source (a library folder, a
 /// project, a neighbour's file). The key carries the level, so a reference cached at another level is made anew.
 pub(crate) fn prepared_reference(cache: &Path, src: &Path) -> Result<PathBuf, String> {
-    let meta = std::fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
-    let stamp = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    let key = blake3::hash(format!("{}|{}|{stamp}|{REF_LEVEL_RMS}", src.display(), meta.len()).as_bytes()).to_hex()[..16].to_string();
+    let input = crate::voices::RenderInput::open(src)?;
+    let revision = crate::voices::audio_revision(src)?;
+    let key = blake3::hash(format!("higgs-v2|{}|{revision}|{REF_LEVEL_RMS}", src.display()).as_bytes()).to_hex();
     std::fs::create_dir_all(cache).map_err(|e| format!("{}: {e}", cache.display()))?;
     let dst = cache.join(format!("{key}.wav"));
-    if !dst.is_file() {
-        let shaped = cache.join(format!("{key}.shaped.wav"));
-        crate::audio::media::ref_for_higgs(src, &shaped)?;
-        let (mut x, sr) = crate::audio::wavio::read_mono_f32(&shaped)?;
-        raise_quiet_reference(&mut x);
-        dub_core::atomic::write(&dst, &crate::audio::wavio::encode_wav(&x, sr as i32, 1)).map_err(|e| format!("{}: {e}", dst.display()))?;
-        std::fs::remove_file(&shaped).map_err(|e| format!("{}: {e}", shaped.display()))?;
+    static VERIFIED: std::sync::Mutex<std::collections::VecDeque<(PathBuf, String)>> =
+        std::sync::Mutex::new(std::collections::VecDeque::new());
+    let mut verified = VERIFIED.lock().map_err(|e| e.to_string())?;
+    if let Some(index) = verified.iter().position(|(path, _)| path == &dst) {
+        let entry = verified.remove(index).expect("known reference");
+        if dst.try_exists().map_err(|e| e.to_string())? && crate::voices::audio_revision(&dst)? == entry.1 {
+            input.verify(src)?;
+            verified.push_front(entry);
+            return Ok(dst);
+        }
     }
+    let stage = tempfile::tempdir_in(cache).map_err(|e| e.to_string())?;
+    let shaped = stage.path().join("shaped.wav");
+    crate::audio::media::ref_for_higgs(src, &shaped)?;
+    let (mut x, sr) = crate::audio::wavio::read_mono_f32(&shaped)?;
+    raise_quiet_reference(&mut x);
+    input.verify(src)?;
+    let bytes = crate::audio::wavio::encode_wav(&x, sr as i32, 1);
+    let digest = blake3::hash(&bytes).to_hex().to_string();
+    if !dst.try_exists().map_err(|e| e.to_string())? || crate::voices::audio_revision(&dst)? != digest {
+        dub_core::atomic::write(&dst, &bytes).map_err(|e| format!("{}: {e}", dst.display()))?;
+    }
+    verified.push_front((dst.clone(), digest));
+    verified.truncate(128);
     Ok(dst)
 }
 
@@ -3625,6 +3641,26 @@ pub(crate) mod tests {
 
     /// A reference prepared for Higgs is kept in the studio's cache, by the source's path, size and time: nothing new
     /// appears beside the source (a voice library stays the same set of voices), and a changed source is prepared anew.
+    #[test]
+    fn same_size_same_time_reference_replacement_reaches_higgs() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("source.wav");
+        let cache = root.path().join("refs");
+        let stamp = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1700000000);
+        let prepare = |frequency: f32| {
+            let tone: Vec<_> = (0..24000).map(|i| 0.2 * (frequency * i as f32).sin()).collect();
+            crate::audio::wavio::write_mono_f32(&src, &tone, 24000).unwrap();
+            std::fs::File::options().write(true).open(&src).unwrap().set_modified(stamp).unwrap();
+            super::prepared_reference(&cache, &src).unwrap()
+        };
+        let first = std::fs::read(prepare(0.04)).unwrap();
+        let second = prepare(0.08);
+        let expected = std::fs::read(&second).unwrap();
+        assert_ne!(first, expected);
+        std::fs::write(&second, first).unwrap();
+        assert_eq!(std::fs::read(prepare(0.08)).unwrap(), expected);
+    }
+
     #[test]
     fn a_reference_for_higgs_is_kept_in_the_cache_not_beside_its_source() {
         let root = tempfile::tempdir().unwrap();

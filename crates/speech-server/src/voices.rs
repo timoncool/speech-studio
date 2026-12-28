@@ -152,7 +152,7 @@ pub(crate) fn audio_path(dir: &std::path::Path, name: &str) -> Option<VoiceAudio
     lookup_result(lookup_audio(dir, name))
 }
 
-fn lookup_result<T>(result: Result<Option<T>, String>) -> Option<T> {
+pub(crate) fn lookup_result<T>(result: Result<Option<T>, String>) -> Option<T> {
     match result {
         Ok(value) => value,
         Err(error) => {
@@ -220,6 +220,63 @@ pub(crate) fn prepare_reference(
 
 pub(crate) fn audio_revision(path: &std::path::Path) -> Result<String, String> {
     library::audio_revision(path)
+}
+
+pub(crate) struct VoiceGeneration(snapshot::VoiceSnapshot);
+
+impl VoiceGeneration {
+    pub(crate) fn read(dir: &std::path::Path, name: &str) -> Result<Option<Self>, String> {
+        let Some(_audio) = lookup_audio(dir, name)? else { return Ok(None) };
+        snapshot::capture_in(dir, name, "current").map(|voice| Some(Self(voice)))
+    }
+
+    pub(crate) fn signature(&self) -> String {
+        let voice = &self.0;
+        let inputs = serde_json::to_vec(&(
+            &voice.transcript, &voice.words, voice.card.rotate,
+            voice.parent.as_ref().map(|parent| (&parent.name, &parent.revision)),
+        )).expect("serializable voice inputs");
+        format!("{}|{}|{}", voice.name, voice.audio_revision, blake3::hash(&inputs))
+    }
+
+    pub(crate) fn revision(&self) -> &str {
+        &self.0.audio_revision
+    }
+
+    pub(crate) fn transcript(&self) -> Option<&str> {
+        self.0.transcript.as_deref()
+    }
+
+    pub(crate) fn verify(&self, dir: &std::path::Path) -> Result<(), String> {
+        if !snapshot::same_snapshot_in(dir, &self.0)? {
+            return Err(library::CHANGED.into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn publication(&self, dir: &std::path::Path) -> Result<Vec<std::fs::File>, String> {
+        let mut locks = vec![library::read_lock(dir, &self.0.name)?];
+        if let Some(parent) = &self.0.parent {
+            locks.push(library::read_lock(dir, &parent.name)?);
+        }
+        self.verify(dir)?;
+        Ok(locks)
+    }
+
+    pub(crate) fn render(&self, dir: &std::path::Path, name: &str, limit: f64, n: u32) -> Result<RenderVoice, String> {
+        if self.0.name != name {
+            return Err(library::CHANGED.into());
+        }
+        let _locks = self.publication(dir)?;
+        let voice = RenderVoice::capture_with(dir, name, Some((limit, n)), |private, _, limit, take| {
+            reference::prepare_snapshot(private, &self.0, limit, take, || self.verify(dir))
+        })?;
+        if voice.snapshot.revision != self.0.revision || voice.recording_revision() != self.revision() {
+            return Err(library::CHANGED.into());
+        }
+        self.verify(dir)?;
+        Ok(voice)
+    }
 }
 
 pub(crate) fn words_for_recording(
@@ -751,6 +808,11 @@ impl RenderVoice {
         paths: &VoicePaths, name: &str, lang: &str, limit: f64, n: u32,
         prepare: impl Fn(&std::path::Path, &str, f64, u32) -> Result<(std::path::PathBuf, Option<String>), String>,
     ) -> Result<Self, String> {
+        let live = Self::ensure_inputs(paths, name, lang, limit)?;
+        Self::capture_locked(&paths.voices_dir, name, Some((limit, n)), prepare, live)
+    }
+
+    pub(crate) fn ensure_inputs(paths: &VoicePaths, name: &str, lang: &str, limit: f64) -> Result<std::fs::File, String> {
         let dir = &paths.voices_dir;
         let mut live = library::read_lock(dir, name)?;
         if lookup_transcript(dir, name)?.is_none() {
@@ -780,7 +842,7 @@ impl RenderVoice {
         if lookup_transcript(dir, name)?.is_none() {
             return Err(library::CHANGED.into());
         }
-        Self::capture_locked(dir, name, Some((limit, n)), prepare, live)
+        Ok(live)
     }
 
     #[cfg(test)]
