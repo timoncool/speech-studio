@@ -111,6 +111,46 @@ enum Pool {
     Fixture(u8),
 }
 
+// Live's legacy GPU selector and the native runner both require the default
+// card. Managed leases also carry the CUDA/Vulkan physical memory identity.
+struct Occupant {
+    pool: Option<Pool>,
+    exclusive: bool,
+}
+
+static OCCUPANTS: std::sync::Mutex<Vec<std::sync::Weak<Occupant>>> = std::sync::Mutex::new(Vec::new());
+
+pub(crate) struct PhysicalLease(#[allow(dead_code)] Arc<Occupant>);
+
+impl PhysicalLease {
+    #[cfg(test)]
+    pub(crate) fn fixture(card: u8, exclusive: bool) -> Result<Self> {
+        Self::claim(Some(Pool::Fixture(card)), exclusive)
+    }
+
+    fn claim(pool: Option<Pool>, exclusive: bool) -> Result<Self> {
+        let mut owners = OCCUPANTS.lock().map_err(|_| anyhow::anyhow!("device_registry_failed"))?;
+        owners.retain(|owner| owner.strong_count() != 0);
+        for active in owners.iter().filter_map(std::sync::Weak::upgrade) {
+            if exclusive || active.exclusive {
+                ensure!(pool.is_some() && active.pool.is_some() && active.pool != pool, "busy");
+            }
+        }
+        let owner = Arc::new(Occupant { pool, exclusive });
+        owners.push(Arc::downgrade(&owner));
+        Ok(Self(owner))
+    }
+
+    pub(crate) fn live() -> Result<Self> {
+        Self::claim(None, false)
+    }
+
+    pub(crate) fn train(group: MemoryGroup) -> Result<Self> {
+        ensure!(matches!(group, MemoryGroup::Cuda(_)), "identity_unknown");
+        Self::claim(Some(Pool::Physical(group)), true)
+    }
+}
+
 pub(crate) struct Resources {
     target: String,
     pool: Pool,
@@ -407,6 +447,8 @@ impl JobSnapshot {
         let lease = self.acquire_resource(&plan.request.unit)?;
         ensure!(lease.generation() == plan.generation, "generation_changed");
         let sample = probe(&plan.candidate.target_id)?;
+        let physical = (sample.pool != Pool::System)
+            .then(|| PhysicalLease::claim(Some(sample.pool.clone()), false)).transpose()?;
         ensure!(owner.catalogue().digest() == plan.candidate.digest, "digest_changed");
         let id = Uuid::new_v4();
         let job = crate::jobs::current();
@@ -420,12 +462,13 @@ impl JobSnapshot {
                 outstanding: plan.candidate.requirements });
             Ok(())
         })?;
-        Ok(DeviceLease { id, lease, assignment: plan.clone(), device: sample.device, job })
+        Ok(DeviceLease { id, lease, assignment: plan.clone(), device: sample.device, job, _physical: physical })
     }
 }
 
 /// Keep in the actual request or process owner until unload/exit, not in job history.
 pub(crate) struct DeviceLease {
+    _physical: Option<PhysicalLease>,
     id: Uuid,
     lease: Arc<Lease>,
     assignment: Assignment,

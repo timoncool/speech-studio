@@ -280,6 +280,25 @@ fn execute<C: ChildControl>(
         })();
         session.close()?;
         drop(session);
+        // A stopped child can leave a complete prefix. Never inspect a
+        // primary file here, or accept a warm start without load evidence.
+        if let Operation::Train { run, warm_start: None, .. } = operation {
+            if check_cancel().is_err() || !matches!(&outcome, Ok(status) if status.success()) {
+                let training = plan.training.as_ref().ok_or(Error::Plan)?;
+                for epoch in 1..=run.recipe.epochs {
+                    let path = training.epoch_path(epoch).map_err(|_| Error::Plan)?;
+                    if !path.try_exists().map_err(|_| Error::Output)? {
+                        break;
+                    }
+                    let result = open_staged(&path, false)
+                        .and_then(|mut file| validate(Artifact::Epoch(epoch), &mut file));
+                    if let Err(reason) = result {
+                        tracing::warn!(?reason, epoch, "invalid stopped checkpoint");
+                        break;
+                    }
+                }
+            }
+        }
         check_cancel()?;
         let status = outcome?;
         if !status.success() {
@@ -317,6 +336,16 @@ fn execute<C: ChildControl>(
 }
 
 const POLL: Duration = Duration::from_millis(40);
+
+#[cfg(test)]
+pub(crate) fn simulated_exit(plan: &Plan, op: Operation<'_>, lines: &[(Stream, String)],
+    mut notify: impl FnMut(Event) -> Result<()>) -> Result<()> {
+    let mut progress = metrics::Progress::default();
+    for (stream, line) in lines {
+        progress.accept(plan, op, *stream, line, &mut notify)?;
+    }
+    progress.complete(op)
+}
 type Pipe = Box<dyn Read + Send>;
 type Packet = Result<(Stream, Vec<u8>)>;
 

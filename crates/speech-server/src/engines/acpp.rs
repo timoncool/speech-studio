@@ -144,6 +144,24 @@ pub(crate) fn try_one_at_a_time(key: &str) -> Option<std::sync::MutexGuard<'stat
     }
 }
 
+pub(crate) fn training_gates(group: &crate::engines::hw::MemoryGroup, inventory: &crate::engines::hw::LocalInventory)
+    -> Result<Vec<std::sync::MutexGuard<'static, ()>>, &'static str>
+{
+    use crate::engines::hw::{Availability, DeviceKey, MemoryGroup};
+    let mut guards = vec![try_one_at_a_time(backend_key(Backend::Cuda)).ok_or("busy")?];
+    let separate = match &inventory.vulkan {
+        Availability::Available(cards) => cards.iter().filter(|c| c.visible_index == 0).all(|card| {
+            inventory.memory_group(&DeviceKey::Vulkan(card.id.clone()))
+                .is_ok_and(|other| other != MemoryGroup::Unknown && &other != group)
+        }),
+        _ => false,
+    };
+    if !separate {
+        guards.push(try_one_at_a_time(backend_key(Backend::Vulkan)).ok_or("busy")?);
+    }
+    Ok(guards)
+}
+
 /// The same, but a caller that is cancelled while the gate is held by someone else stops waiting instead of sitting
 /// through the 20 s the voicing guard gives a cancel: returning from `speak` is what tells the guard the phrase ended.
 pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {

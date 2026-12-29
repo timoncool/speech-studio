@@ -46,8 +46,18 @@ impl RunContext {
 }
 
 impl Provenance {
+    fn partial(&self) -> bool {
+        self.primary_sha256.is_empty()
+    }
+
     fn check(&self) -> Result<()> {
         self.run.check()?;
+        if self.partial() {
+            ensure!(self.best_epoch.is_none() && !self.epoch_sha256.is_empty()
+                && self.epoch_sha256.len() <= self.epochs as usize
+                && self.epoch_sha256.iter().all(|sha| is_digest(sha)), "invalid partial receipt");
+            return Ok(());
+        }
         ensure!(self.epochs > 0 && self.epochs as usize == self.epoch_sha256.len()
             && is_digest(&self.primary_sha256)
             && self.epoch_sha256.iter().all(|s| is_digest(s)), "invalid artifact digests");
@@ -68,7 +78,8 @@ impl Provenance {
     fn versions(&self, id: &str, current: &Current<'_>) -> Vec<Adapter> {
         let compatible = self.profile.voxr_revision == VOXR && self.profile == *current.profile;
         let mut versions = Vec::new();
-        for (kind, epoch) in (1..=self.epochs).map(|n| (Kind::Epoch, n)).chain([self.primary()]) {
+        let primary = (!self.partial()).then(|| self.primary());
+        for (kind, epoch) in (1..=self.epoch_sha256.len() as u32).map(|n| (Kind::Epoch, n)).chain(primary) {
             let suffix = match kind {
                 Kind::Epoch => epoch.to_string(),
                 Kind::Best => "best".into(),
@@ -713,6 +724,7 @@ fn create_owned(_: &Path) -> Result<File> {
 }
 
 pub(crate) struct Attempt {
+    nonce: uuid::Uuid,
     model: PathBuf,
     guards: Vec<File>,
     pub(super) dir: PathBuf,
@@ -863,6 +875,10 @@ impl Attempt {
 
     /// Called only on successful completion with the runner's selection evidence.
     pub(super) fn complete(&self, plan: &Training, best_epoch: Option<u32>) -> Result<Provenance> {
+        self.seal(plan, best_epoch, None)
+    }
+
+    fn seal(&self, plan: &Training, best_epoch: Option<u32>, prefix: Option<u32>) -> Result<Provenance> {
         let execution = self.check_output(plan)?;
         let sha = |artifact| -> Result<String> {
             let path = Self::artifact_path(plan, artifact)?;
@@ -874,8 +890,9 @@ impl Attempt {
         let record = Provenance {
             run: execution.run.clone(),
             best_epoch,
-            epoch_sha256: (1..=execution.run.epochs).map(|epoch| sha(Artifact::Epoch(epoch))).collect::<Result<_>>()?,
-            primary_sha256: sha(Artifact::Primary)?,
+            epoch_sha256: (1..=prefix.unwrap_or(execution.run.epochs))
+                .map(|epoch| sha(Artifact::Epoch(epoch))).collect::<Result<_>>()?,
+            primary_sha256: if prefix.is_some() { String::new() } else { sha(Artifact::Primary)? },
         };
         record.check()?;
         ensure!(execution.completed.set(record.clone()).is_ok(), "attempt already completed");
@@ -914,6 +931,10 @@ impl Attempt {
     pub(crate) fn output(&self) -> &Path {
         &self.out
     }
+
+    pub(crate) fn native_output(&self) -> PathBuf {
+        self.runner.with_file_name(format!("native-{}", self.nonce)).join("adapter.safetensors")
+    }
 }
 
 /// A verified producer streams checkpoints as they are emitted. It owns the
@@ -930,6 +951,7 @@ pub(crate) struct Production<'a> {
 
 /// Not constructible from a backend, a path or another run's measurements.
 pub(crate) struct Success {
+    prefix: Option<u32>,
     nonce: uuid::Uuid,
     best_epoch: Option<u32>,
     producer_tag: [u8; 32],
@@ -947,7 +969,7 @@ impl Production<'_> {
 
     /// Runner creates this leaf. It must not be the private staging directory.
     pub(crate) fn runner_output(&self) -> PathBuf {
-        self.attempt.runner.with_file_name(format!("native-{}", self.nonce)).join("adapter.safetensors")
+        self.attempt.native_output()
     }
 
     /// Copy a Runner validation handle. Identity checks bind the callback to
@@ -1003,7 +1025,17 @@ impl Production<'_> {
             let path = Attempt::artifact_path(self.plan, artifact)?;
             self.attempt.observe(self.plan, artifact, &guard(&path, false)?)?;
         }
-        Ok(Success { producer_tag, nonce: self.nonce, best_epoch: self.best.map(|(epoch, _)| epoch) })
+        Ok(Success { prefix: None, producer_tag, nonce: self.nonce, best_epoch: self.best.map(|(epoch, _)| epoch) })
+    }
+
+    pub(crate) fn interrupted(self, count: u32, producer_tag: [u8; 32]) -> Result<Success> {
+        ensure!((1..=self.context().epochs).contains(&count), "invalid checkpoint count");
+        for epoch in 1..=count {
+            let artifact = Artifact::Epoch(epoch);
+            let path = Attempt::artifact_path(self.plan, artifact)?;
+            self.attempt.observe(self.plan, artifact, &guard(&path, false)?)?;
+        }
+        Ok(Success { prefix: Some(count), producer_tag, nonce: self.nonce, best_epoch: None })
     }
 }
 
@@ -1236,12 +1268,15 @@ impl Library {
             ensure!(current.can_warm_start, "unsupported warm start");
             snapshot.warm_start(Factors { rank: run.rank, alpha: run.alpha })?;
         }
-        let nonce = uuid::Uuid::new_v4();
+        let nonce = attempt.nonce;
         let success = produce(Production {
             attempt: &mut attempt, plan, parent, nonce, evaluations: 0, best: None,
         })?;
         ensure!(success.nonce == nonce, "foreign completion");
-        let record = attempt.complete(plan, success.best_epoch)?;
+        let record = match success.prefix {
+            Some(count) => attempt.seal(plan, None, Some(count))?,
+            None => attempt.complete(plan, success.best_epoch)?,
+        };
         // The publication key cannot be used to attest production. The
         // independent MAC covers epoch order, selection and all run inputs.
         ensure!(self.producer_key != self.publication_key, "independent producer key required");
@@ -1308,6 +1343,7 @@ impl Library {
             "new attempt exchanged");
         let runner = parent.join("output");
         Ok(Attempt {
+            nonce: uuid::Uuid::new_v4(),
             model: dirs.model,
             out: runner.join("adapter.safetensors"), runner, dir,
             authority: self.attempt_authority(),
@@ -1342,7 +1378,7 @@ impl Library {
         ensure!(serde_json::to_vec(record)? == serde_json::to_vec(frozen)?, "attempt provenance changed");
         let record = frozen;
         ensure!(execution.id == identity(&pinned[0])?, "unverified runner directory");
-        ensure!(matches!((&plan.primary, record.best_epoch),
+        ensure!(record.partial() || matches!((&plan.primary, record.best_epoch),
             (Primary::LowestEvalTotal, Some(_)) | (Primary::LastEpoch, None)), "wrong primary");
         plan.epoch_path(record.epochs)?;
         ensure!(record.epochs.checked_add(1).is_none_or(|n| plan.epoch_path(n).is_err()), "epoch mismatch");
@@ -1356,7 +1392,8 @@ impl Library {
         let mut saved = HashSet::new();
         let selected = record.primary().1 as usize - 1;
         let mut selected_tensors = None;
-        for (index, sha) in record.epoch_sha256.iter().chain([&record.primary_sha256]).enumerate() {
+        let main = (!record.partial()).then_some(&record.primary_sha256);
+        for (index, sha) in record.epoch_sha256.iter().chain(main).enumerate() {
             let primary = index == record.epoch_sha256.len();
             let source = if primary { plan.out.clone() } else { plan.epoch_path(index as u32 + 1)? };
             let name = source.file_name().context("missing output name")?;
@@ -1364,7 +1401,7 @@ impl Library {
             let (file, bytes) = read_weights(&source, record.factors(), sha)?;
             let observed = execution.files.get(name).context("unverified runner artifact")?;
             ensure!(observed.id == identity(&file)?, "runner artifact exchanged");
-            if record.primary_sha256 != record.epoch_sha256[selected] {
+            if !record.partial() && record.primary_sha256 != record.epoch_sha256[selected] {
                 if index == selected {
                     selected_tensors = Some(tensor_digest(&bytes)?);
                 } else if primary {
@@ -1691,10 +1728,10 @@ impl Library {
         guards.extend(dirs.guards);
         ensure!(record.profile.voxr_revision == VOXR && record.profile == *profile, "incompatible profile");
         let (epoch, sha) = match (suffix, record.primary()) {
-            ("best", (Kind::Best, n)) | ("last", (Kind::Last, n)) => (n, &record.primary_sha256),
+            ("best", (Kind::Best, n)) | ("last", (Kind::Last, n)) if !record.partial() => (n, &record.primary_sha256),
             _ => {
                 let n = suffix.parse::<u32>()?;
-                ensure!(suffix == n.to_string() && (1..=record.epochs).contains(&n), "unknown epoch");
+                ensure!(suffix == n.to_string() && (1..=record.epoch_sha256.len()).contains(&(n as usize)), "unknown epoch");
                 (n, &record.epoch_sha256[n as usize - 1])
             }
         };

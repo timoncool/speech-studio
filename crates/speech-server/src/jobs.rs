@@ -44,7 +44,7 @@ pub const CANCELLED: &str = "job cancelled";
 pub const ENGINE_STUCK: &str = "ENGINE_STUCK";
 
 /// Короткий (12 симв.) идентификатор джобы из UUIDv4.
-fn new_job_id() -> String {
+pub(crate) fn new_job_id() -> String {
     let mut id = uuid::Uuid::new_v4().simple().to_string();
     id.truncate(12);
     id
@@ -79,6 +79,7 @@ pub enum JobKind {
     /// Голос по описанию: кандидаты VoiceDesign.
     VoiceDesign,
     VoiceTransfer,
+    VoxcpmTrain,
     Synth,
     Export,
     /// Сценарий подкаста режиссёром-LLM.
@@ -91,7 +92,8 @@ pub enum JobKind {
 }
 
 impl JobKind {
-    const ALL: [JobKind; 24] = [
+    const ALL: [JobKind; 25] = [
+        JobKind::VoxcpmTrain,
         JobKind::Analyze,
         JobKind::Retranslate,
         JobKind::Remix,
@@ -138,6 +140,7 @@ impl JobKind {
             JobKind::VoiceClean => "voice_clean",
             JobKind::VoiceDesign => "voice_design",
             JobKind::VoiceTransfer => "voice_transfer",
+            JobKind::VoxcpmTrain => "voxcpm_train",
             JobKind::Synth => "synth",
             JobKind::Export => "export",
             JobKind::Write => "write",
@@ -156,6 +159,7 @@ impl JobKind {
     /// чтение вшитого текста проект не меняют и дублируют только сами себя.
     fn class(self) -> Option<&'static str> {
         match self {
+            JobKind::VoxcpmTrain => None,
             JobKind::Analyze | JobKind::Retranslate | JobKind::Remix | JobKind::Align | JobKind::Shorten | JobKind::Glossary | JobKind::Cast | JobKind::Enrich => Some("text"),
             JobKind::DubAudio | JobKind::Render | JobKind::ExportLang => Some("audio"),
             JobKind::Separate => Some("separate"),
@@ -169,6 +173,7 @@ impl JobKind {
 
 /// Что ставим: вид, проект и (для персистентных) каталог проекта + аргументы для повтора.
 pub struct JobMeta {
+    training: Option<(String, String, TrainingObserver)>,
     probe: bool,
     pub kind: JobKind,
     pub pid: Option<String>,
@@ -177,7 +182,11 @@ pub struct JobMeta {
 
 impl JobMeta {
     pub fn new(kind: JobKind, pid: Option<&str>) -> Self {
-        JobMeta { probe: false, kind, pid: pid.map(str::to_string), store: None }
+        JobMeta { training: None, probe: false, kind, pid: pid.map(str::to_string), store: None }
+    }
+
+    pub(crate) fn training(id: String, run: String, observer: TrainingObserver) -> Self {
+        Self { training: Some((id, run, observer)), ..Self::new(JobKind::VoxcpmTrain, None) }
     }
 
     pub fn probe(pid: Option<&str>) -> Self {
@@ -186,7 +195,7 @@ impl JobMeta {
 
     /// Джоба проекта с записью workspace/<pid>/job.json (переживает рестарт, её можно продолжить).
     pub fn persistent(kind: JobKind, pid: &str, dir: PathBuf, args: Value) -> Self {
-        JobMeta { probe: false, kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
+        JobMeta { training: None, probe: false, kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
     }
 }
 
@@ -271,6 +280,7 @@ fn voice_models(result: &Value) -> Option<Vec<String>> {
 }
 
 type CompletionObserver = Arc<dyn Fn(&JobCompletion) + Send + Sync>;
+type TrainingObserver = Box<dyn Fn(Option<JobStatus>) + Send + Sync>;
 type ActivityObserver = Arc<dyn Fn(bool) + Send + Sync>;
 static ACTIVITY: OnceLock<ActivityObserver> = OnceLock::new();
 
@@ -318,6 +328,8 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    run_id: Option<String>,
+    training: std::sync::Mutex<Option<TrainingObserver>>,
     pub(crate) accounting: crate::app::hub::device::Accounting,
     pub(crate) components: std::sync::Mutex<Option<JobSnapshot>>,
     sessions: Option<Arc<Sessions>>,
@@ -349,6 +361,8 @@ impl JobCtl {
     fn new(store: Option<(PathBuf, String)>, probe: bool) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            run_id: None,
+            training: Default::default(),
             accounting: Default::default(),
             components: Default::default(),
             sessions: None,
@@ -378,6 +392,9 @@ impl JobCtl {
         }
         self.cancel.store(true, Ordering::SeqCst);
         drop(publication);
+        if let Some(observer) = self.training.lock().unwrap().as_ref() {
+            observer(None);
+        }
         let pids: Vec<u32> = self.children.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().collect();
         for pid in pids {
             kill_pid(pid);
@@ -478,6 +495,9 @@ impl JobCtl {
 
     /// Терминал: job.json (состояние + последняя стадия + ошибка) и событие подписчикам.
     fn finish(&self, status: JobStatus, error: Option<&str>, ev: Value) {
+        if let Some(observer) = self.training.lock().unwrap().take() {
+            observer(Some(status));
+        }
         let stage = {
             let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
             publication.finished = true;
@@ -808,7 +828,7 @@ impl JobQueue {
                 let progress: ProgressFn = Arc::new(move |ev: Value| ctl_p.progress(ev));
                 let ctl_b = ctl.clone();
                 // Тело джобы синхронное и тяжёлое -> в блокирующий пул, поток привязан к джобе.
-                let res = tokio::task::spawn_blocking(move || {
+                let mut res = tokio::task::spawn_blocking(move || {
                     if ctl_b.probe && ctl_b.is_cancelled() {
                         return Err(CANCELLED.into());
                     }
@@ -821,6 +841,9 @@ impl JobQueue {
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("job panicked: {e}")));
+                if kind == JobKind::VoxcpmTrain && res.is_err() && !ctl.publication.lock().unwrap().preview_committed {
+                    res = Err("training_worker_failed".into());
+                }
                 let snapshot = ctl.components.lock().unwrap().take();
                 drop(snapshot);
                 let cancelled;
@@ -928,7 +951,13 @@ impl JobQueue {
                 return Err(EnqueueError::Conflict { job_id, kind });
             }
         }
-        let job_id = new_job_id();
+        let (job_id, run_id, training) = match meta.training {
+            Some((id, run, observer)) => (id, Some(run), Some(observer)),
+            None => (new_job_id(), None, None),
+        };
+        if g.jobs.contains_key(&job_id) {
+            return Err(EnqueueError::Store("job_id_collision".into()));
+        }
         let store_dir = match meta.store {
             Some((dir, args)) => {
                 job_store::write_queued(&dir, meta.kind.as_str(), &args, &job_id)
@@ -938,6 +967,8 @@ impl JobQueue {
             None => None,
         };
         let mut ctl = JobCtl::new(store_dir, meta.probe);
+        ctl.training = std::sync::Mutex::new(training);
+        ctl.run_id = run_id;
         ctl.sessions = self.sessions.clone();
         let ctl = Arc::new(ctl);
         g.jobs.insert(
@@ -969,8 +1000,14 @@ impl JobQueue {
     /// Поставить джобу в очередь; вернуть job_id. Персистентная джоба сначала пишет job.json. Её сохранения
     /// проекта — автора запроса, который её поставил (app::context::carry_job).
     pub async fn enqueue(&self, meta: JobMeta, fn_: JobFn) -> Result<String, EnqueueError> {
+        let training = meta.training.is_some();
         let job_id = self.insert(meta, None, None).await?;
-        let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
+        if self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_)))).is_err() && training {
+            let mut inner = self.inner.lock().await;
+            inner.jobs.remove(&job_id);
+            inner.queue.retain(|id| id != &job_id);
+            return Err(EnqueueError::Store("queue_closed".into()));
+        }
         Ok(job_id)
     }
 
@@ -1116,8 +1153,19 @@ impl JobQueue {
     /// Отменить: в очереди — сразу cancelled; выполняется — кооперативная отмена + kill дочерних
     /// процессов (терминал cancelled придёт от воркера).
     pub async fn cancel(&self, job_id: &str) -> Result<Value, CancelError> {
+        self.cancel_owned(job_id, None).await
+    }
+
+    pub(crate) async fn cancel_training(&self, job_id: &str, run_id: &str) -> Result<Value, CancelError> {
+        self.cancel_owned(job_id, Some(run_id)).await
+    }
+
+    async fn cancel_owned(&self, job_id: &str, run_id: Option<&str>) -> Result<Value, CancelError> {
         let mut g = self.inner.lock().await;
         let j = g.jobs.get_mut(job_id).ok_or(CancelError::NotFound)?;
+        if run_id.is_some() && j.ctl.run_id.as_deref() != run_id {
+            return Err(CancelError::NotFound);
+        }
         match j.status {
             JobStatus::Queued => {
                 j.status = JobStatus::Cancelled;

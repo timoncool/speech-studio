@@ -84,6 +84,7 @@ pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> 
     if !crate::engines::vad::installed(models_root) {
         return Err(t!("listen-live-no-vad"));
     }
+    let lease = live_lease(models_root)?;
     let stop = Arc::new(LiveStop::default());
     *live().lock().unwrap_or_else(|p| p.into_inner()) = Some(Live {
         lines: Vec::new(),
@@ -102,7 +103,7 @@ pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> 
         stop: stop.clone(),
         worker: None,
     });
-    run(choice, repo_root, models_root, lang, stop, 0.0);
+    run(choice, repo_root, models_root, lang, stop, 0.0, lease);
     Ok(())
 }
 
@@ -111,6 +112,7 @@ pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> 
 pub fn switch(repo_root: &Path, models_root: &Path, engine: &str) -> Result<String, String> {
     let lang = with(|l| l.lang.clone()).ok_or_else(|| t!("listen-live-not-running"))?;
     let choice = crate::app::recognition::choice_of(repo_root, models_root, &lang, &t!("listen-live-name"), engine)?;
+    let lease = live_lease(models_root)?;
     let (stop, worker) = with(|l| (l.stop.clone(), l.worker.take())).ok_or_else(|| t!("listen-live-not-running"))?;
     stop.stopped.store(true, Ordering::Release);
     if let Some(w) = worker {
@@ -125,7 +127,7 @@ pub fn switch(repo_root: &Path, models_root: &Path, engine: &str) -> Result<Stri
         l.draft = None;
         l.engine = label.clone();
     });
-    run(choice, repo_root, models_root, &lang, stop, at);
+    run(choice, repo_root, models_root, &lang, stop, at, lease);
     Ok(label)
 }
 
@@ -135,14 +137,17 @@ pub fn engine() -> Option<(String, String)> {
 }
 
 /// Recognises what the recorder hears from now on, its phrases placed `at` seconds into the recording.
-fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root: &Path, lang: &str, stop: Arc<LiveStop>, at: f64) {
+fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root: &Path, lang: &str,
+    stop: Arc<LiveStop>, at: f64, lease: (String, Option<PhysicalLease>)) {
     let repo_root = repo_root.to_path_buf();
     let models_root = models_root.to_path_buf();
     let (to, from) = channel::<Vec<f32>>();
     crate::voices::record::tap(Some(to));
-    std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&models_root, "asr_backend"));
+    let (backend, physical) = lease;
+    std::env::set_var("DUB_ASR_BACKEND", backend);
     let lang = if lang == "auto" { String::new() } else { lang.to_string() };
     let worker = std::thread::spawn(move || {
+        let _physical = physical;
         if let Err(e) = listen(choice, &repo_root, &models_root, &lang, from, &stop, &crate::voices::record::rate, at) {
             if e == crate::jobs::CANCELLED && stop.stopped.load(Ordering::Relaxed) {
                 return;
@@ -152,6 +157,14 @@ fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root:
         }
     });
     with(|l| l.worker = Some(worker));
+}
+
+use crate::app::component_sessions::devices::PhysicalLease;
+
+fn live_lease(models: &Path) -> Result<(String, Option<PhysicalLease>), String> {
+    let backend = crate::engines::models::stage_backend(models, "asr_backend").to_string();
+    let lease = (backend != "cpu").then(PhysicalLease::live).transpose().map_err(|e| e.to_string())?;
+    Ok((backend, lease))
 }
 
 /// A piece of the microphone as recognition takes it: silence while the person has it muted.

@@ -7,6 +7,16 @@ use super::super::voxcpm_train::{plan, Base, Binary, Device, Finetune, Operation
 const SMALL: Factors = Factors { rank: 2, alpha: 4. };
 const FULL: Factors = Factors { rank: 1, alpha: 2. };
 
+impl Library {
+    pub(crate) fn fail_publication(&mut self) {
+        self.before_publish = Some(|_, _, _| anyhow::bail!("publication failure"));
+    }
+
+    pub(crate) fn test_weights() -> Vec<u8> {
+        fixture(true, false)
+    }
+}
+
 fn fixture(full: bool, omit: bool) -> Vec<u8> {
     let factors = if full { FULL } else { SMALL };
     let rank = factors.rank as usize;
