@@ -104,12 +104,17 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const savedLanguage = voice.card.lang.trim().toLowerCase().split(/[-_]/)[0];
   const unknownLanguage = !savedLanguage || savedLanguage === "auto";
   const saving = busy === "text" || busy === "rename";
-  useLayoutEffect(() => {
-    optionsGeneration.current++;
+  const optionsKey = JSON.stringify([voice.name, voice.card.lang, voice.revision, voice.audio_revision, refresh, saving]);
+  const [optionsBase, setOptionsBase] = useState(optionsKey);
+  if (optionsBase !== optionsKey) {
+    setOptionsBase(optionsKey);
     setReloadingVoice(false);
-    const controller = new AbortController();
     setOptionsError(null);
     setOptions(null);
+  }
+  useLayoutEffect(() => {
+    optionsGeneration.current++;
+    const controller = new AbortController();
     if (!unknownLanguage && !saving) {
       api.voiceAsrOptions(voice.name, controller.signal).then((found) => {
         if (controller.signal.aborted || !current.current) return;

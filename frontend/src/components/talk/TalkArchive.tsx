@@ -62,7 +62,7 @@ function Policy() {
   );
 }
 
-type Consumer = { close: () => Promise<void> };
+type Consumer = { token: symbol; close: () => Promise<void> };
 
 function consumerFor(pid: string, kind: "reader" | "player", fail: (error: unknown) => void) {
   const ready = acquireArchive(pid, kind, false, fail).catch((error: unknown) => {
@@ -101,29 +101,41 @@ export default function TalkArchive() {
     setPlaying(null);
     await retire(current);
   }, [retire]);
-  const leave = useCallback(async () => {
+  const releaseConsumers = useCallback(async () => {
     const current = reader.current;
     reader.current = null;
+    const player = preview.current;
+    preview.current = null;
+    await Promise.all([retire(player), retire(current)]);
+  }, [retire]);
+  const leave = useCallback(() => {
     setSelected(null);
     setTakes(null);
-    await Promise.all([stop(), retire(current)]);
-  }, [stop, retire]);
+    setPlaying(null);
+    return releaseConsumers();
+  }, [releaseConsumers]);
 
-  useEffect(() => () => { void leave().catch(report); }, [leave, report]);
+  if (selected && projects && !projects.some((card) => card.pid === selected)) {
+    setSelected(null);
+    setTakes(null);
+    setPlaying(null);
+  }
+  useEffect(() => () => { void releaseConsumers().catch(report); }, [releaseConsumers, report]);
   useEffect(() => {
-    if (selected && projects && !projects.some((card) => card.pid === selected)) void leave().catch(report);
-  }, [selected, projects, leave, report]);
+    if (selected === null && reader.current) void releaseConsumers().catch(report);
+  }, [selected, projects, releaseConsumers, report]);
 
   const select = async (pid: string) => {
     setError(null);
     void leave().catch(report);
     setSelected(pid);
+    const token = Symbol();
     const fail = (e: unknown) => {
-      if (reader.current !== consumer) return;
+      if (reader.current?.token !== token) return;
       report(e);
       void leave().catch(report);
     };
-    const consumer = consumerFor(pid, "reader", fail);
+    const consumer = { token, ...consumerFor(pid, "reader", fail) };
     reader.current = consumer;
     try {
       await consumer.ready;
@@ -139,13 +151,14 @@ export default function TalkArchive() {
     if (playing === take) return;
     setPlaying(take);
     let audio: HTMLAudioElement | undefined;
+    const token = Symbol();
     const fail = (e: unknown) => {
-      if (preview.current !== consumer) return;
+      if (preview.current?.token !== token) return;
       report(e);
       void stop().catch(report);
     };
     const lease = consumerFor(take.pid, "player", fail);
-    const consumer = { close: async () => {
+    const consumer = { token, close: async () => {
       audio?.pause();
       await lease.close();
     } };
@@ -186,7 +199,7 @@ export default function TalkArchive() {
       void load();
     } catch (e) {
       if (e instanceof ApiError && (e.code === "restore_failed" || /Finder/i.test(e.detail))) {
-        throw new Error(t("talkArchive.finder", { detail: errorText(e), pid: undo.pid }));
+        throw new Error(t("talkArchive.finder", { detail: errorText(e), pid: undo.pid }), { cause: e });
       }
       throw e;
     }

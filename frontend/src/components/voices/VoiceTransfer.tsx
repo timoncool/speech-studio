@@ -95,6 +95,12 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const [variant, setVariant] = useState(saved?.variant ?? "");
   const parent = source.card.variant_of || source.name;
   const session = useRef<AbortController | null>(null);
+  const [busy, setBusy] = useState<"generate" | "save" | null>(null);
+  const inFlight = useRef(false);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [status, setStatus] = useState("");
+  const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
   useLayoutEffect(() => {
     const controller = new AbortController();
     session.current = controller;
@@ -133,12 +139,6 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     void restore();
     return () => controller.abort();
   }, [saved]);
-  const [busy, setBusy] = useState<"generate" | "save" | null>(null);
-  const inFlight = useRef(false);
-  const [jobId, setJobId] = useState<string | null>(null);
-  const [stopping, setStopping] = useState(false);
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
   const [journalError, setJournalError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);

@@ -89,10 +89,14 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   const sameBlocks = selected.length === initialSelection.length &&
     selected.every((id, index) => id === initialSelection[index]);
   const valid = sameBlocks && matchesTarget(target, pid, block, committed);
+  if (!valid && !interrupted) setInterrupted(true);
   const running = phase === "starting" || phase === "recording" || phase === "finishing";
   const manual = interrupted || !valid;
   const retrySave = committed !== null && !saved && replaceSelection(target, phrase) === committed;
-  const [ready, setReady] = useState(false);
+  type Snapshot = { commit: () => Promise<boolean>; checkSaved: () => void };
+  const [request, setRequest] = useState<{ resolve: (snapshot: Snapshot) => void } | null>(null);
+  // A flush can publish a new editor before React has rendered it.
+  const renderedEditor = () => new Promise<Snapshot>(resolve => setRequest({ resolve }));
 
   useLayoutEffect(() => {
     if (!restoreFocus.current) return;
@@ -199,7 +203,6 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
   useLayoutEffect(() => {
     if (!valid) {
       abandoned.current = true;
-      setInterrupted(true);
       stop.current?.("finish");
     }
   }, [valid]);
@@ -243,86 +246,78 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
     pending.current = true;
     setApplying(true);
     setError("");
-    if (committed !== null && !retrySave) {
-      setReady(true);
-      return;
-    }
-    unwatch.current?.();
     try {
-      // Render the flushed snapshot before checking its identity against the writer.
-      await flushStrict();
-      if (retrySave) {
-        if (pending.current) setSaved(true);
-        pending.current = false;
-        setApplying(false);
-      } else setReady(true);
-    } catch (cause) {
-      watchFailedEdit();
-      setError(errorText(cause));
-      pending.current = false;
-      setApplying(false);
-    }
-  };
-
-  const commit = useEffectEvent(async () => {
-    setReady(false);
-    try {
-      if (!pending.current || manual) return;
-      // edit pushes history before invoking the callback. Check the writer's published identity first.
-      const revising = committed !== null;
-      const current = revising ? canUndo && localEdit.current === block : isCurrent();
-      if (!current || !matchesEdit(block)) {
-        setInterrupted(true);
-        return;
-      }
-      const replacement = replaceSelection(target, phrase);
-      if (revising) {
+      if (committed === null || retrySave) {
         unwatch.current?.();
-        // Undo queues the PUT in a microtask. Replace the same history entry synchronously before it runs.
-        undo();
+        await flushStrict();
       }
-      localEdit.current = null;
-      let applied = replacement === target.text;
-      if (!applied) edit(project => {
-        const at = locate(project, target.id);
-        const actual = at && project.chapters[at[0]].blocks[at[1]];
-        if (actual && actual.text === target.text && matchesTarget(target, pid, actual, committed)) {
-          actual.text = replacement;
-          localEdit.current = actual;
-          applied = true;
-        }
-        return project;
-      });
-      if (!applied) {
-        setInterrupted(true);
-        return;
+      if (!pending.current) return;
+      if (!retrySave) {
+        const editor = await renderedEditor();
+        if (!pending.current || !(await editor.commit())) return;
       }
-      setCommitted(replacement);
-      await flushStrict();
-      if (pending.current) setSaved(true);
+      if (!pending.current) return;
+      setSaved(true);
+      setApplying(false);
+      const editor = await renderedEditor();
+      if (pending.current) editor.checkSaved();
     } catch (cause) {
       watchFailedEdit();
       setError(errorText(cause));
     } finally {
       pending.current = false;
+      setRequest(null);
       setApplying(false);
     }
-  });
-  useEffect(() => {
-    if (ready) void commit();
-  }, [ready]);
+  };
 
-  const checkSaved = useEffectEvent(() => {
+  const commit = async () => {
+    if (manual) return false;
+    // edit pushes history before invoking the callback. Check the writer's published identity first.
+    const revising = committed !== null;
+    const current = revising ? canUndo && localEdit.current === block : isCurrent();
+    if (!current || !matchesEdit(block)) {
+      setInterrupted(true);
+      return false;
+    }
+    const replacement = replaceSelection(target, phrase);
+    if (revising) {
+      unwatch.current?.();
+      // Undo queues the PUT in a microtask. Replace the same history entry synchronously before it runs.
+      undo();
+    }
+    localEdit.current = null;
+    let applied = replacement === target.text;
+    if (!applied) edit(project => {
+      const at = locate(project, target.id);
+      const actual = at && project.chapters[at[0]].blocks[at[1]];
+      if (actual && actual.text === target.text && matchesTarget(target, pid, actual, committed)) {
+        actual.text = replacement;
+        localEdit.current = actual;
+        applied = true;
+      }
+      return project;
+    });
+    if (!applied) {
+      setInterrupted(true);
+      return false;
+    }
+    setCommitted(replacement);
+    await flushStrict();
+    return true;
+  };
+
+  const checkSaved = () => {
     if (!isCurrent() || committed === null || block?.text !== committed || !valid ||
         target.area.value !== textareaText(committed)) {
       setInterrupted(true);
       return;
     }
     close();
-  });
+  };
   useEffect(() => {
-    if (saved) checkSaved();
-  }, [saved]);
+    request?.resolve({ commit, checkSaved });
+  });
 
   return <dialog open ref={dialog} aria-label={t("idea15.title")} onClick={event => event.stopPropagation()}
     onClickCapture={() => { restoreFocus.current = true; setDialogActive(true); }}
