@@ -111,6 +111,14 @@ it("shows one pending plan over the window bridge and refuses replay after a man
     const { open } = (await answer("editor_state")).result;
     expect(open).toMatchObject({ kind: "speech", pid: "book", editor_token: ui.plan.editor_token, base_rev: 7 });
     const submit = () => answer("editor_propose_edits", ui.plan);
+    const literal = 'Use {"x":1} here.';
+    const preview = await answer("editor_propose_edits", {
+      ...ui.plan, plan_id: "literal1", edits: [{ ...ui.plan.edits[0], after: literal }],
+    });
+    expect(JSON.parse(preview.result.text)).toEqual({ plan_id: "literal1", status: "pending", count: 1 });
+    expect(ui.container.textContent).toContain(literal);
+    await ui.click("common.cancel");
+    expect(ui.writes).toEqual([]);
     const receipt = (await submit()).result;
     expect(receipt).toEqual({ text: JSON.stringify({ plan_id: "p1", status: "pending", count: 2 }) });
     expect((await submit()).error).toBeTruthy();

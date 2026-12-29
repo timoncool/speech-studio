@@ -84,6 +84,32 @@ impl Drop for Listening {
     }
 }
 
+// A proposal's two literal strings are source text, not serialized result envelopes.
+fn redact_window_event(mut event: Value) -> Value {
+    if event["command"] != "editor_propose_edits" {
+        return redact(event);
+    }
+    let mut literals = Vec::new();
+    if let Some(edits) = event.pointer_mut("/args/edits").and_then(Value::as_array_mut) {
+        for (index, edit) in edits.iter_mut().enumerate() {
+            for field in ["before", "after"] {
+                if edit[field].is_string() {
+                    literals.push((index, field, edit[field].take()));
+                }
+            }
+        }
+    }
+    let mut projected = redact(event);
+    if let Some(edits) = projected.pointer_mut("/args/edits").and_then(Value::as_array_mut) {
+        for (index, field, literal) in literals {
+            if let Some(slot) = edits.get_mut(index).and_then(|edit| edit.get_mut(field)) {
+                *slot = literal;
+            }
+        }
+    }
+    projected
+}
+
 /// The stream of commands and notices the studio's page follows. Its first message names the
 /// window, so the page knows the commands addressed to it. A window that fell behind the stream
 /// is told to read everything again instead of silently missing a notice.
@@ -97,7 +123,7 @@ pub async fn window_events() -> Response {
             let notice = match receiver.recv().await {
                 Ok(text) => match serde_json::from_str::<Value>(&text) {
                     Ok(event) if event.get("command").is_some() && event["window"] != listening.0 => continue,
-                    Ok(event) => redact(event),
+                    Ok(event) => redact_window_event(event),
                     Err(_) => json!({"changed":"everything","error":"invalid event"}),
                 },
                 Err(RecvError::Lagged(missed)) => json!({ "changed": "everything", "missed": missed }),
@@ -210,7 +236,7 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
         let integer = |v: &Value| v.as_u64().filter(|n| *n <= 9007199254740991).ok_or(invalid);
         let edits = args["edits"].as_array().filter(|list| !list.is_empty()).ok_or(invalid)?;
         if args.as_object().is_none_or(|fields| fields.len() != 4)
-            || !identifier(&args["plan_id"]) || !identifier(&args["editor_token"]) || redact(args.clone()) != args {
+            || !identifier(&args["plan_id"]) || !identifier(&args["editor_token"]) {
             return Err(invalid.into());
         }
         integer(&args["base_rev"])?;
@@ -229,9 +255,19 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
         None
     };
     let id = format!("w{}", bridge().sequence.fetch_add(1, Ordering::Relaxed));
+    let mut event = json!({ "id": id, "window": window, "command": command });
+    if proposal.is_some() {
+        event["args"] = args.clone();
+        event = redact_window_event(event);
+        if event["args"] != args {
+            return Err("Invalid edit proposal metadata".into());
+        }
+    } else {
+        event["args"] = redact(args);
+    }
     let (sender, receiver) = tokio::sync::oneshot::channel();
     pending().insert(id.clone(), (window, sender));
-    if !events::publish(json!({ "id": id, "window": window, "command": command, "args": redact(args) })) {
+    if !events::publish(event) {
         pending().remove(&id);
         return Err(NO_WINDOW.into());
     }
@@ -261,6 +297,9 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
         Ok(Err(_)) => Err(format!("The window dropped '{command}' without an answer.")),
         Err(_) => {
             pending().remove(&id);
+            if proposal.is_some() {
+                return Err(format!("The window did not acknowledge '{command}' within {seconds} s. The plan may already be displayed. Inspect editor_state and ui_read_page, then wait for the person's decision. Do not replay the proposal."));
+            }
             Err(format!("The window did not answer '{command}' within {seconds} s: it may be reloading or busy. ui_read_page shows what it is doing; call the tool again."))
         }
     }
@@ -691,6 +730,38 @@ mod tests {
                 assert_eq!(reply["open"], open);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn proposal_literals_survive_sse_and_lost_receipts_do_not_invite_replay() {
+        let _turn = TURN.lock().await;
+        let mut stream = window_events().await.into_body().into_data_stream();
+        let before = r#"Use {"x":1} here."#;
+        let after = r#"Write {"x":2} instead."#;
+        let command = "editor_propose_edits";
+        let plan = json!({"plan_id":"literal1","editor_token":"session1","base_rev":7,
+            "edits":[{"chapter_id":"c","block_id":"b","start":0,"end":before.chars().count(),
+                "before":before,"after":after}]});
+        let mut private = plan.clone();
+        private["edits"][0]["block_id"] = json!(r#"id {"grantToken":"hidden"}"#);
+        let rejected = ask_window(command, private, 0).await.unwrap_err();
+        assert_eq!(rejected, "Invalid edit proposal metadata");
+
+        let timeout = ask_window(command, plan.clone(), 0).await.unwrap_err();
+        assert!(timeout.contains("editor_state") && timeout.contains("wait for the person's decision"));
+        assert!(timeout.contains("Do not replay") && !timeout.contains("call the tool again"));
+        let delivered = tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                let frame = futures_util::StreamExt::next(&mut stream).await.unwrap().unwrap();
+                let data = String::from_utf8_lossy(&frame);
+                let event: Value = serde_json::from_str(data.trim().trim_start_matches("data:").trim()).unwrap();
+                if event["command"] == command {
+                    break event;
+                }
+            }
+        }).await.unwrap();
+        assert_eq!(delivered["args"], plan);
+        assert!(!pending().contains_key(delivered["id"].as_str().unwrap()));
     }
 
     #[tokio::test]
