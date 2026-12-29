@@ -1015,6 +1015,7 @@ pub async fn stress(State(st): State<AppState>, Json(req): Json<StressReq>) -> R
     let done = joined(tokio::task::spawn_blocking(move || crate::engines::stress::shared(&models_root).and_then(|s| s.annotate(&req.text))).await);
     match done {
         Ok(Ok(r)) => Json(json!({ "text": r.text, "words": r.words, "russian": true })).into_response(),
+        Ok(Err(e)) if e.starts_with("install ruaccent2-") => refuse(StatusCode::CONFLICT, "stress-model-missing", e),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "stress-failed", t!("stress-failed", detail = e)),
         Err(resp) => resp,
     }

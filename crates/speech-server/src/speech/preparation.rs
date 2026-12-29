@@ -81,7 +81,7 @@ fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stre
 }
 
 pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
-    let model = o.uses_stress_model(text).then(|| stress_engine::omograph_model(o.models_root));
+    let model = o.uses_stress_model(text).then(|| stress_engine::model_tag(o.models_root));
     fingerprint_compiled(text, o, model.as_deref(), &pron_dict::compiled(o.entries))
 }
 
@@ -101,6 +101,7 @@ pub(crate) struct PrepareText {
 #[derive(Serialize)]
 pub(crate) struct TextPreview {
     pub prepared: prep::Prepared,
+    pub words: Vec<stress::WordNote>,
     pub stress_applied: bool,
     pub stress_missing: bool,
 }
@@ -134,9 +135,16 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
     let russian = stress::is_russian(&request.text, lang);
     let stress = project.settings.auto_stress && russian && stress_engine::installed(&p.repo_root);
-    let prepared = prepare(&request.text, &opts(p, &project, lang, &engine, voice.as_deref(), &entries, stress))?;
+    let options = opts(p, &project, lang, &engine, voice.as_deref(), &entries, stress);
+    let mut words = Vec::new();
+    let prepared = prepare_with(&request.text, &options, |text| {
+        let annotated = stress_engine::shared(options.models_root)?.annotate(text)?;
+        words.clone_from(&annotated.words);
+        Ok(annotated)
+    })?;
     Ok(TextPreview {
         prepared,
+        words,
         stress_applied: stress,
         stress_missing: project.settings.auto_stress && russian && !stress,
     })
@@ -188,12 +196,19 @@ pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, 
         for w in &prepared.unknown {
             words.entry(w.clone()).or_insert((0, "unread")).0 += 1;
         }
-        if let Some(s) = &stresser {
-            for w in stress::cyrillic_words(&prepared.text) {
-                if !s.knows(&w) {
+        match &stresser {
+            Some(stress_engine::Selected::Legacy(s)) => {
+                for w in stress::cyrillic_words(&prepared.text).into_iter().filter(|w| !s.knows(w)) {
                     words.entry(w).or_insert((0, "no_stress")).0 += 1;
                 }
             }
+            Some(s @ stress_engine::Selected::Small(_)) if stress::is_russian(&b.text, project.lang_of(b)) => {
+                for note in s.annotate(&prepared.text)?.words.into_iter().filter(|w| w.source == "small") {
+                    let word = note.word.replace('+', "").to_lowercase();
+                    words.entry(word).or_insert((0, "no_stress")).0 += 1;
+                }
+            }
+            _ => {}
         }
     }
     let mut words: Vec<_> = words
@@ -240,6 +255,60 @@ mod tests {
             say: say.into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn ru2_host_russian_manual_reading_and_dictionary_match_without_auto_stress() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        fs::create_dir(&p.models_root).unwrap();
+        crate::engines::models::set_selection(&p.models_root, "ruaccent_version", "v2").unwrap();
+        let mut project = sp::from_text("Book", "З+амок NASA", "Narrator");
+        project.settings.auto_stress = false;
+        project.settings.engine = "supertonic".into();
+        project.settings.lang = "ru".into();
+        project.settings.normalize = false;
+        for reading in ["НАСА", "Н+аса"] {
+            project.dictionary = vec![rule("project", "NASA", reading)];
+            let pid = save_fixture(&p, &project);
+            let block = project.blocks().next().unwrap();
+            let preview = prepare_text(&p, PrepareText {
+                text: block.text.clone(), pid: Some(pid.clone()), block: Some(block.id.clone()), lang: None, engine: None,
+            }).unwrap();
+            let entries = jobs::checked_dictionary(&p, &project).unwrap();
+            let book = prepare(&block.text, &opts(&p, &project, project.lang_of(block), project.engine_of(block),
+                project.voice_of(block).as_deref(), &entries, sp::stress_applies(&project, block, &block.text))).unwrap();
+            assert_eq!(book, preview.prepared);
+            assert_eq!(book.text, format!("З+амок {reading}"));
+            assert_eq!(crate::speech::load(&p.workspace, &pid).unwrap().blocks().next().unwrap().text, block.text);
+        }
+    }
+
+    #[test]
+    fn ru2_host_preview_and_book_require_selected_package_only_for_russian() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        fs::create_dir(&p.models_root).unwrap();
+        let mut project = sp::from_text("Book", "З+амок", "Narrator");
+        project.settings.engine = "supertonic".into();
+        project.settings.auto_stress = true;
+        let pid = save_fixture(&p, &project);
+        let file = crate::speech::project_path(&p.workspace, &pid);
+        let before = fs::read(&file).unwrap();
+        let preview = |text: &str, lang: &str| prepare_text(&p, PrepareText {
+            text: text.into(), pid: Some(pid.clone()), block: None, lang: Some(lang.into()), engine: None,
+        });
+        let book = |text: &str, lang: &str| prepare(text,
+            &opts(&p, &project, lang, "supertonic", None, &[], stress::is_russian(text, lang)));
+        crate::engines::models::set_selection(&p.models_root, "ruaccent_version", "v2").unwrap();
+        assert!(preview("З+амок", "ru").err().unwrap().contains("ruaccent2-small"));
+        assert!(book("З+амок", "ru").unwrap_err().contains("ruaccent2-small"));
+        let english = preview("Hello", "en").unwrap();
+        assert!(!english.stress_missing && !english.stress_applied);
+        assert_eq!(english.prepared.engine_text, book("Hello", "en").unwrap().engine_text);
+        crate::engines::models::set_selection(&p.models_root, "ruaccent_version", "v1").unwrap();
+        assert!(preview("З+амок", "ru").unwrap().stress_missing);
+        assert_eq!(fs::read(file).unwrap(), before);
     }
 
     #[test]

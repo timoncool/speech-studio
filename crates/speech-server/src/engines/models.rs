@@ -411,6 +411,7 @@ pub fn is_selection_key(key: &str) -> bool {
             | "assistant_model" // модель OpenRouter ассистента
             | "assistant_server_model"
             | "tts_idle_unload_min" // через сколько минут простоя выгружать модель озвучки (0 — никогда)
+            | "ruaccent_version" | "ruaccent_dictionary"
             | "tts_keep_loaded" // "1" — держать модель озвучки в памяти, даже когда распознавание, разделение или режиссёр просят места
             | "live_interrupt"  // кто обрывает речь студии, когда человек говорит поверх: always | agent | never
             | "live_interrupt_ms" // сколько ждать решения агента, мс, прежде чем студия замолчит сама
@@ -445,7 +446,8 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
         "assistant_server_model" => !value.trim().is_empty(),
         "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" | "clone_terms_ok" => matches!(value, "0" | "1"),
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
-        "tts_keep_loaded" => matches!(value, "0" | "1"),
+        "ruaccent_version" => matches!(value, "v1" | "v2"),
+        "ruaccent_dictionary" | "tts_keep_loaded" => matches!(value, "0" | "1"),
         "qwen_tts_quant" => crate::engines::qwen_tts::QUANTS.iter().any(|(q, _, _)| *q == value),
         "fish_audio_backend" => matches!(value, "auto" | "gpu"),
         "fish_audio_codec_window" => matches!(value, "0" | "32" | "64"),

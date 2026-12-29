@@ -367,7 +367,7 @@ impl<'a> KeyBatch<'a> {
         let opts = prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), &[], stress);
         let model = if opts.uses_stress_model(&b.text) {
             self.stress_model.get_or_init(|| {
-                let model = crate::engines::stress::omograph_model(&p.models_root);
+                let model = crate::engines::stress::model_tag(&p.models_root);
                 // RUAccent names tiny2 even when neither model is installed.
                 if model == "tiny2" {
                     let tiny = p.models_root.join("ruaccent/nn/nn_omograph/tiny2");
