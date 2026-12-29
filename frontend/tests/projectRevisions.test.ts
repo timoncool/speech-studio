@@ -1,16 +1,32 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   api, ApiError, apiFetch, coded, dictionarySnapshotRev, getCoded, isObsoleteSnapshot, postCoded, projectRev,
-  sendCoded, snapshotRev, WINDOW_ID,
+  resetProjectRevisions, sendCoded, snapshotRev, WINDOW_ID,
 } from "../src/lib/api";
 import { PROJECT_CHANGED, startBridge } from "../src/lib/mcpBridge";
-import { speechApi } from "../src/lib/speech";
+import { speechApi, type SpeechProject } from "../src/lib/speech";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 
 const request = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
 const revision = "x-project-rev";
-const reply = (rev: number | string, body: unknown = { kind: "speech" }) =>
+const speechProject: SpeechProject = {
+  kind: "speech", version: 1, name: "Book", created: 1, cast: {}, dictionary: [],
+  settings: {
+    lang: "ru", engine: "higgs", voice: null,
+    params: { temperature: 1, top_k: 50, top_p: 1, seed_mode: "fixed", seed: 1, max_tokens: 1024, steps: 10, speed: 1 },
+    pause_same_ms: 200, pause_switch_ms: 400, loudness: "off",
+    qc: { asr_check: false, strictness: "normal", takes: 1, similarity: false },
+    auto_stress: false, normalize: false, normalize_off: [], timeline: false, max_stretch: 1,
+    lead_into_silence: false, room_tone: false, breaths: false, continuation: false,
+    tidy_pauses: false, level_pieces: false, cloud_model: "", cloud_voice: "", cloud_values: {},
+  },
+  chapters: [{ id: "c1", title: "Chapter", blocks: [{
+    id: "b1", speaker: "Narrator", voice: null, text: "Текст", direction: "", pause_ms: null,
+    hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null,
+  }] }],
+};
+const reply = (rev: number | string, body: unknown = speechProject) =>
   Response.json(body, { headers: { [revision]: String(rev) } });
 const lastHeaders = () => new Headers(request.mock.calls.at(-1)![1].headers);
 
@@ -21,6 +37,7 @@ function pendingResponse() {
 }
 
 beforeEach(() => {
+  resetProjectRevisions();
   request.mockReset();
   vi.stubGlobal("fetch", request);
 });
@@ -51,7 +68,7 @@ it("orders reads separately per project and dictionary even when the first reque
   expect(late.map(snapshotRev)).toEqual([9, 0, 4]);
   expect(late.map(isObsoleteSnapshot)).toEqual([true, true, true]);
   expect([latestA, latestB, latestDict].map(isObsoleteSnapshot)).toEqual([false, false, false]);
-  expect(Reflect.ownKeys(latestA)).toEqual(["kind"]);
+  expect(Reflect.ownKeys(latestA)).toEqual(Reflect.ownKeys(speechProject));
   expect(snapshotRev({ ...latestA })).toBeUndefined();
   expect(isObsoleteSnapshot({})).toBe(false);
   expect(snapshotRev(null)).toBeUndefined();
@@ -74,7 +91,7 @@ it("publishes only after JSON decoding and keeps the slow body's own revision", 
   expect(projectRev("slow")).toBeUndefined();
   const slow = coded(headersOnly);
   const current = await speechApi.get("slow");
-  finish({ kind: "speech" });
+  finish(structuredClone(speechProject));
   const late = await slow;
   expect(snapshotRev(late)).toBe(3);
   expect(isObsoleteSnapshot(late)).toBe(true);
@@ -87,6 +104,11 @@ it("keeps a concurrent PUT's explicit base and answer apart from a newer read an
   const original = await speechApi.get("writes");
   const finish = pendingResponse();
   const saving = speechApi.put("writes", original, 5);
+  expect(request).toHaveBeenCalledTimes(2);
+  const [url, init] = request.mock.calls[1];
+  expect(new URL(url, window.location.href).pathname).toBe("/projects/writes");
+  expect(init.method).toBe("PUT");
+  expect(JSON.parse(String(init.body))).toEqual(original);
   expect(lastHeaders().get(revision)).toBe("5");
   request.mockResolvedValueOnce(reply(10));
   const newer = await speechApi.get("writes");
@@ -103,6 +125,39 @@ it("keeps a concurrent PUT's explicit base and answer apart from a newer read an
   expect(projectRev("writes")).toBe(11);
 });
 
+it.each(["success", "conflict"])("restores own_ref only against the first PUT revision: %s", async outcome => {
+  const reference = { file: "clip.wav", text: "Пример", whole: false };
+  const draft = structuredClone(speechProject);
+  draft.chapters[0].blocks[0].own_ref = reference;
+  const created = { ...speechProject, name: "Created" };
+  const restored = { ...draft, name: created.name };
+  const finish = pendingResponse();
+  const saving = speechApi.put("refs", draft, 5);
+  expect(lastHeaders().get(revision)).toBe("5");
+  if (outcome === "conflict") {
+    request.mockResolvedValueOnce(reply(10))
+      .mockResolvedValueOnce(Response.json({ error: "project_changed" }, { status: 409 }));
+    await speechApi.get("refs");
+    finish(reply(6, created));
+    await expect(saving).rejects.toMatchObject({ code: "project_changed" });
+    expect(request).toHaveBeenCalledTimes(3);
+    expect(projectRev("refs")).toBe(10);
+  } else {
+    request.mockResolvedValueOnce(reply(7, restored));
+    finish(reply(6, created));
+    const saved = await saving;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(saved.chapters[0].blocks[0].own_ref).toEqual(reference);
+    expect(snapshotRev(saved)).toBe(7);
+    expect(projectRev("refs")).toBe(7);
+  }
+  const [url, init] = request.mock.calls.at(-1)!;
+  expect(new URL(url, window.location.href).pathname).toBe("/projects/refs");
+  expect(init.method).toBe("PUT");
+  expect(lastHeaders().get(revision)).toBe("6");
+  expect(JSON.parse(String(init.body))).toEqual(restored);
+});
+
 it("shares a confirmed save only with the other copy at the save's actual base", async () => {
   const dict = { entries: [] };
   request.mockResolvedValueOnce(reply(1)).mockResolvedValueOnce(reply(1, dict))
@@ -117,7 +172,7 @@ it("shares a confirmed save only with the other copy at the save's actual base",
   expect(lastHeaders().get(revision)).toBe("2");
   await speechApi.saveProjectDictionary("shared", []);
   expect(lastHeaders().get(revision)).toBe("3");
-  await sendCoded("PUT", "/projects/shared?rev=1", {});
+  await sendCoded("PUT", "/projects/shared?rev=1", project);
   expect(lastHeaders().has(revision)).toBe(false);
   await speechApi.saveProjectDictionary("shared", []);
   expect(lastHeaders().get(revision)).toBe("4");
@@ -134,7 +189,7 @@ it("ignores peek, partial dictionaries, unrelated routes and mutations but track
   await getCoded("/projects/routes/dictionary?from=2");
   await getCoded("/projects/routes/dictionary/try");
   await getCoded("/projects/routes/text");
-  await postCoded("/projects/routes", {});
+  await postCoded("/projects/routes", speechProject);
   const wrongDocument = speechApi.dictionary();
   await expect(wrongDocument).rejects.toBeInstanceOf(ApiError);
   await expect(wrongDocument).rejects.toMatchObject({ code: "invalid_response" });
@@ -173,7 +228,7 @@ it("accepts only server project ids and safe decimal revisions", async () => {
     await expect(speechApi.get(pid)).rejects.toMatchObject({ code: "invalid_revision" });
     expect(projectRev(pid)).toBe(Number.MAX_SAFE_INTEGER);
   }
-  request.mockResolvedValueOnce(Response.json({ kind: "speech" }));
+  request.mockResolvedValueOnce(Response.json(speechProject));
   await expect(speechApi.get(pid)).rejects.toMatchObject({ code: "invalid_revision" });
   await speechApi.put(pid, project);
   expect(lastHeaders().get(revision)).toBe(String(Number.MAX_SAFE_INTEGER));

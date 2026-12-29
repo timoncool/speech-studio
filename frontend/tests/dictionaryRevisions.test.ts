@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   ApiError, dictionarySnapshotRev, getCoded, isObsoleteSnapshot, projectRev, resetProjectRevisions, snapshotRev, WINDOW_ID,
 } from "../src/lib/api";
-import { newEntry, speechApi } from "../src/lib/speech";
+import { newEntry, speechApi, type SpeechProject } from "../src/lib/speech";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 
@@ -12,6 +12,22 @@ const projectHeader = "x-project-rev";
 const first = "0123456789abcdef".repeat(4);
 const second = "0".repeat(64);
 const third = "f".repeat(64);
+const speechProject: SpeechProject = {
+  kind: "speech", version: 1, name: "Book", created: 1, cast: {}, dictionary: [],
+  settings: {
+    lang: "ru", engine: "higgs", voice: null,
+    params: { temperature: 1, top_k: 50, top_p: 1, seed_mode: "fixed", seed: 1, max_tokens: 1024, steps: 10, speed: 1 },
+    pause_same_ms: 200, pause_switch_ms: 400, loudness: "off",
+    qc: { asr_check: false, strictness: "normal", takes: 1, similarity: false },
+    auto_stress: false, normalize: false, normalize_off: [], timeline: false, max_stretch: 1,
+    lead_into_silence: false, room_tone: false, breaths: false, continuation: false,
+    tidy_pauses: false, level_pieces: false, cloud_model: "", cloud_voice: "", cloud_values: {},
+  },
+  chapters: [{ id: "c1", title: "Chapter", blocks: [{
+    id: "b1", speaker: "Narrator", voice: null, text: "Текст", direction: "", pause_ms: null,
+    hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null,
+  }] }],
+};
 const reply = (rev: string | number, body: unknown = { entries: [] }) =>
   Response.json(body, { headers: { [typeof rev === "string" ? globalHeader : projectHeader]: String(rev) } });
 
@@ -68,7 +84,7 @@ it("keeps explicit bases ahead of both the array and the latest read on a failed
   const entries = [newEntry("Термин", "термин")];
   request.mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(0))
     .mockResolvedValueOnce(reply(second, { entries })).mockResolvedValueOnce(reply(1, { entries }))
-    .mockResolvedValueOnce(reply(1, { kind: "speech" }))
+    .mockResolvedValueOnce(reply(1, speechProject))
     .mockResolvedValueOnce(Response.json({ error: "invalid_revision", detail: "token" }, { status: 400, headers: { [globalHeader]: third } }))
     .mockResolvedValueOnce(new Response("down", { status: 503, headers: { [projectHeader]: "9" } }));
   await speechApi.dictionary();
@@ -143,9 +159,9 @@ it("keeps slow headers and slow JSON tied to their requests, without ordering ha
 });
 
 it("keeps project copies independent by pid and advances only the peer at the actual PUT base", async () => {
-  request.mockResolvedValueOnce(reply(4, { kind: "speech" })).mockResolvedValueOnce(reply(6))
+  request.mockResolvedValueOnce(reply(4, speechProject)).mockResolvedValueOnce(reply(6))
     .mockResolvedValueOnce(reply(Number.MAX_SAFE_INTEGER)).mockResolvedValueOnce(reply(7))
-    .mockResolvedValueOnce(reply(8, { kind: "speech" })).mockResolvedValueOnce(reply(9))
+    .mockResolvedValueOnce(reply(8, speechProject)).mockResolvedValueOnce(reply(9))
     .mockResolvedValueOnce(Response.json({ error: "project_changed" }, { status: 409 }));
   const project = await speechApi.get("A");
   expect(dictionarySnapshotRev(project)).toBeUndefined();
@@ -194,11 +210,13 @@ it("does not lend a new GET's base to an older array or retry conflicts", async 
 
 it("requires a full read of the target, not a project save, page, chunk, import or another dictionary", async () => {
   const entries = [newEntry("Текст", "текст")];
-  request.mockResolvedValueOnce(reply(1, { kind: "speech", dictionary: entries }))
-    .mockResolvedValueOnce(reply(2, { kind: "speech", dictionary: entries }))
+  const document = { ...speechProject, dictionary: entries };
+  request.mockResolvedValueOnce(reply(1, document))
+    .mockResolvedValueOnce(reply(2, document))
     .mockResolvedValueOnce(reply(first, { entries, source: "test" }));
   const project = await speechApi.get("A");
   await speechApi.put("A", project);
+  expect(JSON.parse(String(checkRequest("/projects/A", 1)))).toEqual(document);
   expect(projectRev("A")).toBe(2);
   const imported = await speechApi.importDictionary(new File(["{}"], "rules.json"));
   await expectBlocked(() => speechApi.saveDictionary(imported.entries, first), globalHeader);
@@ -224,7 +242,7 @@ it("requires a full read of the target, not a project save, page, chunk, import 
 });
 
 it("rejects project documents and mixed responses without publishing either dictionary revision", async () => {
-  for (const body of [{ kind: "speech" }, { kind: "speech", entries: [newEntry()] }]) {
+  for (const body of [speechProject, { ...speechProject, entries: [newEntry()] }]) {
     request.mockResolvedValueOnce(reply(first, body)).mockResolvedValueOnce(reply(0, body));
     for (const read of [speechApi.dictionary, () => speechApi.projectDictionary("A")]) {
       const reading = read();
@@ -235,8 +253,8 @@ it("rejects project documents and mixed responses without publishing either dict
     await expectBlocked(() => speechApi.saveProjectDictionary("A", [], 0), projectHeader);
   }
   request.mockResolvedValueOnce(reply(first)).mockResolvedValueOnce(reply(0))
-    .mockResolvedValueOnce(reply(second, { kind: "speech", entries: [] }))
-    .mockResolvedValueOnce(reply(1, { kind: "speech", entries: [] }));
+    .mockResolvedValueOnce(reply(second, { ...speechProject, entries: [] }))
+    .mockResolvedValueOnce(reply(1, { ...speechProject, entries: [] }));
   const current = [await speechApi.dictionary(), await speechApi.projectDictionary("A")];
   await expect(speechApi.saveDictionary([])).rejects.toMatchObject({ code: "invalid_response" });
   await expect(speechApi.saveProjectDictionary("A", [])).rejects.toMatchObject({ code: "invalid_response" });
@@ -251,7 +269,7 @@ it("does not unlock writes with explicit old bases or JSON decoded after a reset
   const local = reply(7);
   vi.spyOn(global, "json").mockReturnValue(bodyReady.then(() => ({ entries: [...entries] })));
   vi.spyOn(local, "json").mockReturnValue(bodyReady.then(() => ({ entries: [...entries] })));
-  request.mockResolvedValueOnce(global).mockResolvedValueOnce(local).mockResolvedValueOnce(reply(7, { kind: "speech" }));
+  request.mockResolvedValueOnce(global).mockResolvedValueOnce(local).mockResolvedValueOnce(reply(7, speechProject));
   const pending = Promise.all([speechApi.dictionary(), speechApi.projectDictionary("A")]);
   await speechApi.get("A");
   expect(global.json).toHaveBeenCalledOnce();
