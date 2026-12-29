@@ -272,6 +272,30 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
 
 /// GET /listen/{pid}/audio — запись (или её AAC-копия для формата, который webview не играет) с Range.
 pub async fn audio(State(st): State<AppState>, AxPath(pid): AxPath<String>, req: axum::http::Request<axum::body::Body>) -> Response {
+    let ws = st.workspace.clone();
+    let id = pid.clone();
+    match crate::app::SourceNote::prepare(req.uri(), ws.clone(), move |expected, original| {
+        let (project, revision) = super::storage::snapshot(&ws, &id).map_err(|_| StatusCode::NOT_FOUND)?;
+        if revision != expected {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+        if project.source.contains(['/', '\\', ':']) || !lp::is_media(&project.source) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        let dir = super::storage::project_dir(&ws, &id);
+        let source = dir.join(project.source);
+        let preview = dir.join("work/play.m4a");
+        let selected = if !original && preview.try_exists().map_err(|_| StatusCode::NOT_FOUND)? {
+            preview
+        } else {
+            source.clone()
+        };
+        Ok((source, selected))
+    }).await {
+        Ok(Some(note)) => return note.serve(req, None).await,
+        Err(status) => return status.into_response(),
+        Ok(None) => {}
+    }
     let project = match crate::listening::load(&st.workspace, &pid) {
         Ok(p) => p,
         Err(e) if e == AppState::IMPORT_PENDING => return AppState::import_error(e),
@@ -576,6 +600,83 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn source_note_audio_requires_both_versions_even_with_a_play_copy() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let pid = "recording1";
+        let project = ListenProject::new("test", "source.m4a", "original");
+        storage::save(&ws, pid, &project).unwrap();
+        let dir = storage::project_dir(&ws, pid);
+        let source = dir.join("source.m4a");
+        let wav = dir.join("input.wav");
+        crate::audio::wavio::write_mono_f32(&wav, &[0.2; 16000], 16000).unwrap();
+        crate::audio::media::encode_preview_aac(&wav, &source).unwrap();
+        let original = fs::read(&source).unwrap();
+        fs::create_dir_all(dir.join("work")).unwrap();
+        let preview = dir.join("work/play.m4a");
+        fs::write(&preview, b"preview1").unwrap();
+        let router = crate::build_router(state);
+        let get = |query: &str, range: &str, tags: Option<&HeaderMap>| {
+            let mut request = Request::get(format!("/listen/{pid}/audio?{query}"))
+                .header("host", "127.0.0.1:8797").header("x-speech-window", "one");
+            if !range.is_empty() { request = request.header("range", range); }
+            if let Some(tags) = tags {
+                request = request.header("if-match", &tags["etag"]).header("x-source-if-match", &tags["x-source-etag"]);
+            }
+            router.clone().oneshot(request.body(Body::empty()).unwrap())
+        };
+        let query = "source_note=1&note_rev=1";
+        assert_eq!(get("source_note=1", "", None).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(get("source_note=1&note_rev=2", "", None).await.unwrap().status(), StatusCode::PRECONDITION_FAILED);
+        let full = get("source_note=1&note_rev=1&note_original=1", "", None).await.unwrap();
+        assert_eq!(full.status(), StatusCode::OK);
+        let digest = |path: &Path| format!("\"{}\"", crate::setup::sha256_file(path, &|| false).unwrap().unwrap());
+        assert_eq!(full.headers()["etag"], digest(&source));
+        assert_eq!(to_bytes(full.into_body(), usize::MAX).await.unwrap().as_ref(), original.as_slice());
+        let first = get(query, "bytes=0-2", None).await.unwrap();
+        assert_eq!(first.status(), StatusCode::PARTIAL_CONTENT);
+        let tags = first.headers().clone();
+        assert_eq!(tags["x-project-rev"], "1");
+        assert_eq!(tags["etag"], digest(&preview));
+        assert_eq!(tags["x-source-etag"], digest(&source));
+        let check = || get(query, "bytes=0-0", Some(&tags));
+        assert_eq!(check().await.unwrap().status(), StatusCode::PARTIAL_CONTENT);
+        let invalid = get(query, "bytes=8-", Some(&tags)).await.unwrap();
+        assert_eq!(invalid.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+        assert_eq!(invalid.headers()["content-range"], "bytes */8");
+        fs::write(&preview, b"preview2").unwrap();
+        assert_eq!(check().await.unwrap().status(), StatusCode::PRECONDITION_FAILED);
+        fs::write(&preview, b"changed!").unwrap();
+        assert_eq!(&to_bytes(first.into_body(), 3).await.unwrap()[..], b"pre");
+        fs::write(&preview, b"preview1").unwrap();
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        let stamp = source.metadata().unwrap().modified().unwrap();
+        fs::write(&source, changed).unwrap();
+        fs::File::options().write(true).open(&source).unwrap().set_modified(stamp).unwrap();
+        let refused = check().await.unwrap();
+        assert_eq!(refused.status(), StatusCode::PRECONDITION_FAILED);
+        assert!(to_bytes(refused.into_body(), 0).await.unwrap().is_empty());
+        let removed = source.clone();
+        let raced = crate::app::SourceNote::during_request(
+            move || fs::remove_file(&removed).unwrap(), get(query, "bytes=0-0", None),
+        ).await.unwrap();
+        assert_eq!(raced.status(), StatusCode::NOT_FOUND);
+        assert_eq!(check().await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(get(query, "", None).await.unwrap().status(), StatusCode::NOT_FOUND);
+        let ordinary = get("", "", None).await.unwrap();
+        assert_eq!(&to_bytes(ordinary.into_body(), 8).await.unwrap()[..], b"preview1");
+        let mut foreign = json!(project);
+        foreign["source"] = json!("../other.wav");
+        fs::write(ws.join("other.wav"), b"foreign").unwrap();
+        fs::write(dir.join("project.json"), foreign.to_string()).unwrap();
+        let rev = storage::snapshot(&ws, pid).unwrap().1;
+        assert_eq!(get(&format!("source_note=1&note_rev={rev}"), "", None).await.unwrap().status(), StatusCode::NOT_FOUND);
+    }
 
     #[tokio::test]
     async fn library_recording() {

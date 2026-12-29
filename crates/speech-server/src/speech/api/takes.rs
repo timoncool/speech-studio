@@ -419,6 +419,79 @@ mod take_tests {
     use super::*;
     use axum::http::{header, Request};
 
+    #[tokio::test]
+    async fn source_note_audio_binds_raw_and_processed_take_to_the_project() {
+        use std::fs;
+        use tower::ServiceExt;
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let ws = state.workspace.clone();
+        let mut project = sp::from_text("Book", "Hello.", "N");
+        let block = &mut project.chapters[0].blocks[0];
+        block.takes.push(sp::Take { n: 1, file: "voice.wav".into(), duration: 1.0, ..Default::default() });
+        block.active = Some(1);
+        crate::speech::save(&ws, "book", &project).unwrap();
+        let dir = ws.join("book/takes");
+        fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("voice.wav");
+        crate::audio::wavio::write_mono_f32(&source, &quiet_speech(24000), 24000).unwrap();
+        let original = fs::read(&source).unwrap();
+        fs::write(dir.join("other.wav"), &original).unwrap();
+        let router = crate::build_router(state);
+        let get = |file: &str, query: &str, tags: Option<&axum::http::HeaderMap>| {
+            let mut request = Request::get(format!("/projects/book/takes/{file}?{query}"))
+                .header("host", "127.0.0.1:8797").header("x-speech-window", "one")
+                .header("range", "bytes=0-15");
+            if let Some(tags) = tags {
+                request = request.header("if-match", &tags["etag"]).header("x-source-if-match", &tags["x-source-etag"]);
+            }
+            router.clone().oneshot(request.body(axum::body::Body::empty()).unwrap())
+        };
+        let raw = "source_note=1&note_rev=1";
+        let mixed = "source_note=1&note_rev=1&gain=3";
+        assert_eq!(get("voice.wav", "source_note=1", None).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(get("other.wav", raw, None).await.unwrap().status(), StatusCode::NOT_FOUND);
+        assert_eq!(body(get("other.wav", "", None).await.unwrap(), StatusCode::PARTIAL_CONTENT).await, &original[..16]);
+        let first = get("voice.wav", raw, None).await.unwrap();
+        let digest = |path: &Path| format!("\"{}\"", recording_digest(path).unwrap());
+        assert_eq!(first.headers()["x-project-rev"], "1");
+        assert_eq!(first.headers()["etag"], digest(&source));
+        assert_eq!(first.headers()["x-source-etag"], digest(&source));
+        let processed = get("voice.wav", mixed, None).await.unwrap();
+        let tags = processed.headers().clone();
+        let preview = fs::read_dir(dir.join(".fx")).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(tags["etag"], digest(&preview));
+        assert_eq!(tags["x-source-etag"], digest(&source));
+        assert_ne!(tags["etag"], tags["x-source-etag"]);
+        let check = || get("voice.wav", mixed, Some(&tags));
+        let interrupted = check().await.unwrap();
+        assert_eq!(interrupted.status(), StatusCode::PARTIAL_CONTENT);
+        drop(interrupted);
+        let mut bytes = fs::read(&preview).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        let replaced = preview.clone();
+        let replacement = bytes.clone();
+        let raced = crate::app::SourceNote::during_request(
+            move || fs::write(&replaced, &replacement).unwrap(), check(),
+        ).await.unwrap();
+        assert!(body(raced, StatusCode::PRECONDITION_FAILED).await.is_empty());
+        assert!(body(check().await.unwrap(), StatusCode::PRECONDITION_FAILED).await.is_empty());
+        assert_eq!(body(processed, StatusCode::PARTIAL_CONTENT).await, &bytes[..16]);
+        let mut changed = original.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(&source, &changed).unwrap();
+        assert_eq!(get("voice.wav", raw, Some(first.headers())).await.unwrap().status(), StatusCode::PRECONDITION_FAILED);
+        changed[0] ^= 1;
+        fs::write(&source, changed).unwrap();
+        assert_eq!(get("voice.wav", raw, Some(first.headers())).await.unwrap().status(), StatusCode::PRECONDITION_FAILED);
+        assert_eq!(body(first, StatusCode::PARTIAL_CONTENT).await, &original[..16]);
+        fs::remove_file(&source).unwrap();
+        assert_eq!(check().await.unwrap().status(), StatusCode::NOT_FOUND);
+        fs::write(&source, original).unwrap();
+        crate::speech::edit(&ws, "book", |project| project.chapters[0].blocks[0].text = "Edited.".into()).unwrap();
+        assert_eq!(get("voice.wav", raw, None).await.unwrap().status(), StatusCode::PRECONDITION_FAILED);
+    }
+
     const WEBKIT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15";
     const CHROME: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36";
 
@@ -433,7 +506,7 @@ mod take_tests {
         }
         let req = request.body(axum::body::Body::empty()).unwrap();
         let axum::extract::Query(q) = axum::extract::Query::try_from_uri(req.uri()).unwrap();
-        serve_take(path.parent().unwrap(), file.into(), q, req, linux).await
+        serve_take(path.parent().unwrap(), file.into(), q, req, linux, None).await
     }
 
     async fn body(response: Response, status: StatusCode) -> Vec<u8> {
@@ -1088,7 +1161,28 @@ pub async fn take_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(
     if let Err(error) = AppState::check_import(&st.workspace, &pid) {
         return AppState::import_error(error);
     }
-    serve_take(&st.workspace.join(pid).join("takes"), file, q, req, cfg!(target_os = "linux")).await
+    let ws = st.workspace.clone();
+    let id = pid.clone();
+    let name = file.clone();
+    let note = match crate::app::SourceNote::prepare(req.uri(), ws.clone(), move |expected, _| {
+        let dir = ws.join(&id);
+        if super::project_revision_at(&dir).map_err(|_| StatusCode::NOT_FOUND)? != expected {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+        let project = crate::speech::load(&ws, &id).map_err(|_| StatusCode::NOT_FOUND)?;
+        if name.contains(':') || !project.blocks().any(|block| block.takes.iter().any(|take| take.file == name)) {
+            return Err(StatusCode::NOT_FOUND);
+        }
+        if super::project_revision_at(&dir).map_err(|_| StatusCode::NOT_FOUND)? != expected {
+            return Err(StatusCode::PRECONDITION_FAILED);
+        }
+        let path = dir.join("takes").join(&name);
+        Ok((path.clone(), path))
+    }).await {
+        Ok(note) => note,
+        Err(status) => return status.into_response(),
+    };
+    serve_take(&st.workspace.join(pid).join("takes"), file, q, req, cfg!(target_os = "linux"), note).await
 }
 
 fn webkit_gtk(headers: &axum::http::HeaderMap) -> bool {
@@ -1147,11 +1241,11 @@ fn fresh_preview(path: &Path, modified: std::time::SystemTime, channels: u16) ->
         && file.stream_position().map_err(error)? + u64::from(samples) * 4 == meta.len())
 }
 
-async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<String, String>, req: axum::http::Request<axum::body::Body>, linux: bool) -> Response {
+async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<String, String>, req: axum::http::Request<axum::body::Body>, linux: bool, note: Option<crate::app::SourceNote>) -> Response {
     use crate::audio::wavio::{self, TakeAudio};
 
     let path = dir.join(&file);
-    if !path.is_file() {
+    if note.is_none() && !path.is_file() {
         return refuse(StatusCode::NOT_FOUND, "no_file", file);
     }
     let fx = q.get("fx").filter(|f| !f.is_empty()).cloned();
@@ -1187,8 +1281,13 @@ async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<Strin
         },
     };
     let webkit = linux && webkit_gtk(req.headers());
+    let rendering_note = note.clone();
+    let is_note = note.is_some();
     let serve = |path: std::path::PathBuf| async move {
-        let mut response = crate::app::serve_file_range(&path, req, None).await;
+        let mut response = match note {
+            Some(note) => note.serve(req, Some(path)).await,
+            None => crate::app::serve_file_range(&path, req, None).await,
+        };
         if linux {
             response.headers_mut().append(axum::http::header::VARY, axum::http::HeaderValue::from_static("User-Agent"));
         }
@@ -1207,7 +1306,16 @@ async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<Strin
             let source = webkit.then(|| wavio::take_audio(&path)).transpose()?;
             let dir = path.parent().unwrap_or(Path::new(".")).join(".fx");
             let channels = if webkit { 2 } else { 1 };
-            let recipe = format!("take-v2 {source:?}->{channels} {stamp:?} {fx:?} {mix:?} {cut:?} {level:?}");
+            let mut recipe = format!("take-v2 {source:?}->{channels} {stamp:?} {fx:?} {mix:?} {cut:?} {level:?}");
+            if let Some(note) = &rendering_note {
+                recipe.push_str(note.tag());
+                if dir.try_exists().map_err(|e| e.to_string())? {
+                    let parent = path.parent().unwrap().canonicalize().map_err(|e| e.to_string())?;
+                    if dir.canonicalize().map_err(|e| e.to_string())? != parent.join(".fx") {
+                        return Err("invalid preview directory".into());
+                    }
+                }
+            }
             let key = blake3::hash(recipe.as_bytes());
             let out = dir.join(format!("{file}.{}.wav", &key.to_hex()[..16]));
             // Windows cannot replace an open file. The recipe stripe protects the header
@@ -1220,14 +1328,16 @@ async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<Strin
                     return Ok(out);
                 }
             }
+            let frozen = rendering_note.as_ref().map(|note| note.decoder_input()).transpose().map_err(|e| e.to_string())?;
+            let input = frozen.as_ref().map_or(path.as_path(), |file| file.path());
             let (samples, sr) = match source {
-                Some(TakeAudio::Wav(1)) => wavio::read_mono_f32(&path)?,
-                Some(TakeAudio::Flac(1)) => decode_mono_flac(&path)?,
+                Some(TakeAudio::Wav(1)) => wavio::read_mono_f32(input)?,
+                Some(TakeAudio::Flac(1)) => decode_mono_flac(input)?,
                 Some(_) => return Ok(path),
                 None => {
                     let tmp = tempfile::Builder::new().prefix("take-fx-").tempdir().map_err(|e| e.to_string())?;
                     let wav = tmp.path().join("take.wav");
-                    crate::audio::media::extract_audio(&path, &wav, crate::speech::jobs::SR, 1)?;
+                    crate::audio::media::extract_audio(input, &wav, crate::speech::jobs::SR, 1)?;
                     wavio::read_mono_f32(&wav)?
                 }
             };
@@ -1243,6 +1353,9 @@ async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<Strin
                 wavio::write_mono_f32(&part, &done, sr)?;
             }
             let _guard = publication.lock().map_err(|e| e.to_string())?;
+            if let Some(note) = &rendering_note {
+                note.verify().map_err(|status| status.to_string())?;
+            }
             if source_stamp()? != stamp {
                 return Err(format!("take changed during rendering: {}", path.display()));
             }
@@ -1257,6 +1370,7 @@ async fn serve_take(dir: &Path, file: String, q: std::collections::HashMap<Strin
     );
     match rendered {
         Ok(Ok(out)) => serve(out).await,
+        Ok(Err(_)) if is_note => StatusCode::PRECONDITION_FAILED.into_response(),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "fx_failed", e),
         Err(r) => r,
     }

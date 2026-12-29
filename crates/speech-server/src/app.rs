@@ -56,7 +56,7 @@ mod setup_api;
 mod state;
 mod ui_api;
 pub use bootstrap::{serve, serve_blocking, start_embedded};
-pub(crate) use files::{file_revealer, open_folder, reveal_in_explorer, serve_file_range};
+pub(crate) use files::{file_revealer, open_folder, reveal_in_explorer, serve_file_range, SourceNote};
 #[cfg(test)]
 pub(crate) use files::REVEAL_SPAWN;
 pub(crate) use jobs_api::enqueue_error;
