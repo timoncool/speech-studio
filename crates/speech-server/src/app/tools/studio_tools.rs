@@ -39,6 +39,35 @@ fn provider() -> Value {
     json!({ "type": "string", "enum": ["fal", "runware"] })
 }
 
+pub(super) fn listen_process_tools() -> [Tool; 2] {
+    let [mut process, audio] = super::listen_process::tools();
+    process.description = "Preview a Listening selection without editing. Use listen_get's _studio_rev. For beat_markers pass the selected Beat This! route_id as model. Job result contains absolute timestamps and downbeat flags, no audio. Follow with job_get or job_cancel.";
+    process.schema = || {
+        let [original, _] = super::listen_process::tools();
+        let mut schema = (original.schema)();
+        schema["properties"]["operation"]["enum"] = json!(["isolate_speech", "beat_markers"]);
+        schema["properties"]["model"] = json!({"type":"string","pattern":"^(roformer|r1-[0-9a-f]{64})$"});
+        schema["oneOf"] = json!([
+            {"properties":{"operation":{"const":"isolate_speech"},"model":{"const":"roformer"}}},
+            {"properties":{"operation":{"const":"beat_markers"},"model":{"pattern":"^r1-[0-9a-f]{64}$"}}}
+        ]);
+        schema
+    };
+    process.call = |args| {
+        if args["operation"] != "beat_markers" {
+            let [original, _] = super::listen_process::tools();
+            return (original.call)(args);
+        }
+        let pid = args["pid"].as_str().ok_or("invalid pid")?;
+        if !crate::platform::workspace::is_pid(pid) { return Err("invalid pid".into()); }
+        let request: crate::listening::process::Request = serde_json::from_value(body_without(args, &["pid"]))
+            .map_err(|e| format!("invalid preview arguments: {e}"))?;
+        request.validate()?;
+        post(format!("/listen/{pid}/process"), json!(request))
+    };
+    [process, audio]
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     vec![
         // ---------------------------------------------------------------- the service
@@ -949,6 +978,26 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_tool_accepts_only_a_beat_route_and_never_a_write() {
+        let [tool, _] = listen_process_tools();
+        let id = crate::engines::profiles::route_id(&json!({"engine":"audio.cpp","family":"beat_this",
+            "model":"beat_this_small0","task":"midi","mode":"offline","planned_backend":"cpu"}));
+        let mut args = json!({"pid":"recording1","operation":"beat_markers","model":id,"rev":1,"start":2,"end":4});
+        let call = (tool.call)(&args).unwrap();
+        assert_eq!(call.path, "/listen/recording1/process");
+        assert!(matches!(call.payload, Payload::Json(body) if body == body_without(&args, &["pid"])));
+        args["keep"] = json!(true);
+        assert!((tool.call)(&args).is_err());
+        args.as_object_mut().unwrap().remove("keep");
+        args["model"] = json!(format!("r1-{}", "a".repeat(64)));
+        assert!((tool.call)(&args).is_err());
+        args["model"] = json!("roformer");
+        assert!((tool.call)(&args).is_err());
+        args["operation"] = json!("isolate_speech");
+        assert!((tool.call)(&args).is_ok());
+    }
 
     #[test]
     fn history_list_keeps_pid_with_and_without_scope() {

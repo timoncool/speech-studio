@@ -35,8 +35,11 @@ import Hint, { Tip } from "../Hint";
 import SpeakerBoundary from "./SpeakerBoundary";
 import ProcessPreview from "./ProcessPreview";
 import DialogueLanes from "./DialogueLanes";
-import { validDialogue } from "../../lib/listenProcess";
-import { snapshotRev } from "../../lib/api";
+import { currentBase, validDialogue } from "../../lib/listenProcess";
+import { api, requestSetupDetails, SELECTION_CHANGED, snapshotRev } from "../../lib/api";
+import { checkBeatPreview, type BeatPreview } from "../../lib/listen";
+import { modelRoutes, resolveProfile, type ModelRoute } from "../../lib/modelRoutes";
+import ProfileSlot from "../ProfileSlot";
 
 
 /** A recording and its transcript: playback, recognition, speakers, editing, cutting by text, exports. */
@@ -625,6 +628,10 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       {pair && <DialogueLanes pid={pid} pair={pair} speakers={project.speakers} lane={lane} select={selectLane} />}
       {project.dialogue_pair != null && !pair && <p role="alert" className="text-warn">{t("idea11.invalid")}</p>}
       {audioError && <p role="alert" className="text-warn">{t("listenProcess.audioError")}</p>}
+      {first && last && lane === undefined && rev !== undefined && !saving && !conflict && !busy
+        && first.start < last.end && last.end <= limit && editor.isDiagnosticCurrent() &&
+        <BeatLayer key={JSON.stringify([selection, rev, first.start, last.end])}
+          pid={pid} project={project} rev={rev} start={first.start} end={last.end} seek={seek} />}
       <div role="region" aria-label={t("transport.label")} className="shrink-0 px-3 md:px-5 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface)]/80 flex items-center gap-2 md:gap-3">
         <button onClick={toggle} className="grid place-items-center w-8 h-8 rounded-full bg-[var(--color-accent)] text-[var(--color-on-accent)]" {...named(playing ? t("listen.pause") : t("listen.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
         <Tip text={t("listen.loopHint")}><button onClick={() => setLooping(!loop)} aria-pressed={loop}
@@ -646,4 +653,141 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       </div>
     </main>
   );
+}
+
+export function BeatLayer({ pid, project, rev, start, end, seek }: {
+  pid: string; project: ListenProject; rev: number; start: number; end: number; seek: (time: number) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const [routes, setRoutes] = useState<ModelRoute[]>([]);
+  const [preview, setPreview] = useState<BeatPreview>();
+  const [visible, setVisible] = useState(true);
+  const [working, setWorking] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  const job = useRef<AbortController | null>(null);
+  const attemptId = useRef(0);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const active = useMemo(() => routes.flatMap(route => route.profile_slug === "beat"
+    ? route.packages.flatMap(pkg => {
+      const binding = resolveProfile(routes, route, pkg, "ops");
+      return binding && pkg.selected && !pkg.busy && !route.restartRequired && route.runningReleaseId === pkg.release_id
+        ? [{ route, binding }] : [];
+    }) : []), [routes]);
+  useLayoutEffect(() => {
+    let generation = 0;
+    const release = requestSetupDetails();
+    const refresh = () => {
+      const attempt = ++generation;
+      attemptId.current++;
+      job.current?.abort();
+      job.current = null;
+      setWorking(false);
+      setRoutes([]);
+      setPreview(undefined);
+      setFailure(undefined);
+      void api.setupStatus().then(status => {
+        if (generation !== attempt) return;
+        const rows = modelRoutes(status);
+        if (!rows) throw new Error(t("speech.engineUnavailable"));
+        setRoutes(rows);
+      }).catch(error => { if (generation === attempt) setFailure(errorText(error)); });
+    };
+    refresh();
+    window.addEventListener(SELECTION_CHANGED, refresh);
+    return () => {
+      generation++;
+      attemptId.current++;
+      window.removeEventListener(SELECTION_CHANGED, refresh);
+      job.current?.abort();
+      release();
+    };
+  }, [pid, rev, start, end, t]);
+  useEffect(() => {
+    if (!preview) return;
+    const timer = window.setTimeout(() => {
+      setPreview(undefined);
+      setFailure(t("listenProcess.expired"));
+    }, Math.max(0, preview.expires_at_ms - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [preview, t]);
+
+  if (!active.length && !failure) return null;
+  if (active.length !== 1) return <p role="alert" className="text-warn">{failure || t("speech.engineUnavailable")}</p>;
+  const { route, binding } = active[0];
+  async function run() {
+    if (job.current) return;
+    const attempt = ++attemptId.current;
+    const controller = new AbortController();
+    job.current = controller;
+    setWorking(true);
+    setFailure(undefined);
+    setPreview(undefined);
+    try {
+      if (!currentBase(project, rev)) throw new Error("project_changed");
+      const { job_id } = await listenApi.beats(pid, route.route_id, rev, start, end);
+      if (!job_id || typeof job_id !== "string") throw new Error("invalid_preview");
+      const cancel = () => void api.cancelJob(job_id).catch(error => {
+        if (attemptId.current === attempt) setFailure(errorText(error));
+      });
+      const { signal } = controller;
+      if (signal.aborted) cancel();
+      signal.throwIfAborted();
+      signal.addEventListener("abort", cancel, { once: true });
+      const result = await api.watchJob(job_id, () => {}, signal) as BeatPreview;
+      signal.throwIfAborted();
+      if (!currentBase(project, rev)) throw new Error("project_changed");
+      setPreview(checkBeatPreview(result, pid, rev, start, end, route));
+      setVisible(true);
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        const code = error instanceof Error ? error.message : "";
+        setFailure(code === "expired" ? t("listenProcess.expired") : code === "project_changed"
+          ? t("speech.changedElsewhere") : code === "invalid_preview" ? t("listenProcess.invalidResult") : errorText(error));
+      }
+    } finally {
+      if (job.current === controller) {
+        job.current = null;
+        setWorking(false);
+      }
+    }
+  }
+  const button = "rounded border border-border px-2 py-1 hover:border-accent focus-visible:outline-accent";
+  return <section aria-label={t("beat.run")} className="px-5 py-1 text-xs space-y-1"
+    onKeyDown={e => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (working) job.current?.abort();
+      else setVisible(false);
+      trigger.current?.focus();
+    }}>
+    <div className="flex flex-wrap items-center gap-2">
+      <ProfileSlot binding={binding} values={{ route_id: route.route_id, session: {}, request: {} }}
+        allowed={false} onChange={() => { throw new Error("invalid_preview"); }} />
+      <button className={button} ref={trigger} onClick={() => working ? job.current?.abort() : void run()}>
+        {working ? t("listenProcess.cancel") : t("beat.run")}
+      </button>
+      {preview && <>
+        <button className={button} aria-pressed={visible} onClick={() => setVisible(!visible)}>{t("beat.show")}</button>
+        <button className={button} onClick={() => { setPreview(undefined); trigger.current?.focus(); }}>{t("beat.clear")}</button>
+      </>}
+      {failure && <p role="alert" className="text-warn">{failure}</p>}
+    </div>
+    {visible && preview && <div className="overflow-x-auto">
+      <div className="relative h-8" style={{ minWidth: preview.markers.length * 24 }}>
+        {preview.markers.map(marker => <button key={marker.time}
+          {...named(t(marker.downbeat ? "beat.downbeat" : "beat.beat") + " " +
+            marker.time.toLocaleString(i18n.language, { maximumFractionDigits: 6 }))}
+          className="absolute bottom-0 h-8 w-5 focus-visible:outline-accent"
+          style={{ left: `calc(${100 * (marker.time - preview.start) / (preview.end - preview.start)}% - 0.5rem)` }}
+          onClick={() => {
+            if (Date.now() >= preview.expires_at_ms || !currentBase(project, rev)) {
+              setPreview(undefined);
+              setFailure(t(Date.now() >= preview.expires_at_ms ? "listenProcess.expired" : "speech.changedElsewhere"));
+            } else seek(marker.time);
+          }}>
+          <span className={`absolute bottom-0 left-1/2 ${marker.downbeat ? "h-7 w-1 bg-accent" : "h-3 w-0.5 bg-muted"}`} />
+        </button>)}
+      </div>
+    </div>}
+  </section>;
 }

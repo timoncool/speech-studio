@@ -57,6 +57,7 @@ tasks! {
     Tts: "tts", String => Vec<f32>;
     Asr: "asr", Vec<f32> => String;
     Ops: "ops", Vec<f32> => Vec<f32>;
+    Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
     Live: "live", Vec<f32> => String;
     Vc: "vc", Vec<f32> => Vec<f32>;
     Duplex: "duplex", Vec<f32> => Vec<f32>;
@@ -111,6 +112,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
             let stage = registration.handler.stage();
             let route = &registration.route;
             let compatible = match (route.task, &route.mode) {
+                ("midi", Mode::Offline) => slug == "beat" && route.family == "beat_this"
+                    && matches!(registration.handler, Handler::Beats(_)),
                 ("clon", _) => stage == "tts",
                 ("diar", _) => stage == "asr",
                 ("turn", _) | ("asr", Mode::Streaming) => stage == "live",
@@ -148,7 +151,9 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
             }
             for old in &slots {
                 let prior = &old.registration;
-                if (old.slug == slug && prior.handler.stage() == stage) || prior.route == *route {
+                let beat_variants = slug == "beat" && route.task == "midi" && prior.route.task == "midi"
+                    && prior.route.model != route.model;
+                if (old.slug == slug && prior.handler.stage() == stage && !beat_variants) || prior.route == *route {
                     return Err("duplicate_registration");
                 }
                 if let (Unit::Model { id, .. }, Unit::Model { id: other, .. }) = (registration.unit, prior.unit) {
@@ -276,7 +281,9 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
     previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'s, T>>, &'a str>
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
-        T::plan(&s.registration.handler).filter(|_| s.slug == slug).map(|p| (s, p))
+        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (slug != "beat"
+            || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
+            .map(|p| (s, p))
     }) else { return Ok(None) };
     let profile = check(slot, routes, selection, previous)?;
     Ok(Some(Bound { slot, profile, plan }))

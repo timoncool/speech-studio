@@ -17,6 +17,7 @@ export type Package = Partial<ProfileSelection> & {
   package: null | Pick<Release, "unitId" | "releaseId" | "variant" | "digest"> & { action: string; offline: boolean };
 };
 export type ModelRoute = {
+  family?: string;
   profile_slug?: string; profile_stage?: ProfileStage; usable?: boolean; schema?: number;
   route_id: string; model: string; engine: string; mode: string; task: string; languages?: string[] | null;
   requested_backend: string | null; planned_backend: string | null; backend: string | null;
@@ -101,7 +102,15 @@ export type ProfileBinding = Readonly<{
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
   const { profile_slug: slug, task, mode } = route;
-  const expected = task === "clon" ? "tts" : task === "diar" ? "asr"
+  const beat = slug === "beat";
+  if (beat && (task !== "midi" || mode !== "offline" || route.engine !== "audio.cpp"
+    || route.family !== "beat_this" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+    || !["final0", "small0"].includes(pkg.variant)
+    || route.model !== `beat_this_${pkg.variant}` || pkg.unitId !== route.model
+    || pkg.release_id !== "554dc10a5ddb4a3ae335687d659fb0b79fe6eca3"
+    || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+    || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
+  const expected = beat ? "ops" : task === "clon" ? "tts" : task === "diar" ? "asr"
     : task === "turn" || (task === "asr" && mode === "streaming") ? "live" : task;
   if (!slug || !stage || route.profile_stage !== stage || expected !== stage
     || (stage === "duplex" && mode !== "streaming")
@@ -111,7 +120,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || !routes.includes(route) || !route.packages.includes(pkg) || pkg.route_id !== route.route_id
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
-    || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage).length !== 1
+    || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage && (!beat || r.model === route.model)).length !== 1
     || route.selectable !== true || route.running !== true || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)

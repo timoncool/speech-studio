@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod preview;
+#[cfg(speech_profile = "beat")]
+pub(crate) mod beat;
 
 pub(super) fn copy_mix<'a>(root: &'a Path, info: &'a preview::PreviewInfo, dir: &Path)
     -> Result<(PathBuf, impl FnOnce() -> Result<(), String> + 'a), String>
@@ -65,14 +67,20 @@ macro_rules! operation_slots {
 }
 
 operation_slots! {
-    sidon => "sidon", overtone => "overtone", deformer => "deformer", beat => "beat"
+    sidon => "sidon", overtone => "overtone", deformer => "deformer"
 }
 
-struct Operation {
-    actor: String,
-    adapter: Adapter,
-    bound: slots::Bound<'static, slots::Ops>,
-    state: AppState,
+enum Operation {
+    Audio {
+        actor: String,
+        adapter: Adapter,
+        bound: slots::Bound<'static, slots::Ops>,
+        state: AppState,
+    },
+    Beats {
+        bound: slots::Bound<'static, slots::Beats>,
+        state: AppState,
+    },
 }
 
 async fn probe(state: &AppState) -> Result<Value, String> {
@@ -96,7 +104,9 @@ pub(crate) struct Request {
 
 impl Request {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if !(self.operation == "isolate_speech" && self.model == "roformer")
+        if self.operation == "beat_markers" {
+            crate::engines::profiles::beat_route(&self.model)?;
+        } else if !(self.operation == "isolate_speech" && self.model == "roformer")
             && (adapter(&self.operation).is_none() || self.model.trim().is_empty())
         {
             return Err("unsupported preview operation or model".into());
@@ -145,6 +155,11 @@ impl Request {
         if self.operation == "isolate_speech" {
             return Ok(None);
         }
+        if self.operation == "beat_markers" {
+            let caps = beat::capabilities(state).await?;
+            let bound = beat::bind(&caps, &self.model, None)?;
+            return Ok(Some(Operation::Beats { bound, state: state.clone() }));
+        }
         let adapter = adapter(&self.operation).ok_or("unsupported operation")?;
         let caps = probe(state).await?;
         let routes = caps["routes"].as_array().ok_or("routes_missing")?;
@@ -157,7 +172,7 @@ impl Request {
         let bound = slots::resolve::<slots::Ops>(&self.operation, routes, &selection, None)?
             .ok_or("operation unavailable")?;
         let actor = if author_window(headers) { crate::app::current_actor() } else { String::new() };
-        Ok(Some(Operation { actor, adapter, bound, state: state.clone() }))
+        Ok(Some(Operation::Audio { actor, adapter, bound, state: state.clone() }))
     }
 
     fn run(self, paths: ListenPaths, pid: String, source: preview::Source, progress: jobs::ProgressFn,
@@ -169,10 +184,15 @@ impl Request {
         let output = tempfile::tempdir().map_err(|e| e.to_string())?;
         let track = output.path().join("0.wav");
         let input = source.copy_into(work.path())?;
-        if let Some(Operation { actor, adapter, bound, state }) = operation {
+        if let Some(operation) = operation {
             let rate = media::audio_rate(&input)?;
             media::extract_audio(&input, &decoded, rate, 2)?;
             let mut info = self.select(&pid, &decoded, &selected)?;
+            let (actor, adapter, bound, state) = match operation {
+                Operation::Beats { bound, state } =>
+                    return beat::run(&state, bound, &self.model, source, info, selected, output),
+                Operation::Audio { actor, adapter, bound, state } => (actor, adapter, bound, state),
+            };
             let samples = (adapter.encode)(&selected, &info)?;
             jobs::check_cancelled()?;
             let caps = tokio::runtime::Handle::current().block_on(probe(&state))?;
@@ -379,7 +399,8 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
         let extension = operation.is_some();
         request.run(paths, pid, source, progress, operation).map_err(|error| {
             if matches!(error.as_str(), PROJECT_CHANGED | jobs::CANCELLED | "separator unavailable"
-                | "range exceeds source" | "empty or invalid sample range" | "preview dimensions mismatch") {
+                | "range exceeds source" | "empty or invalid sample range" | "preview dimensions mismatch"
+                | "invalid_markers" | "empty_markers" | "invalid_artifacts" | "beat_failed") {
                 return error;
             }
             tracing::warn!("Listening preview: {error}");

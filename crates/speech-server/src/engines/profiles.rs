@@ -5,6 +5,8 @@ use std::collections::BTreeMap;
 
 pub(crate) mod packages;
 pub(crate) mod slots;
+#[cfg(speech_profile = "beat")]
+pub(crate) use beat::{beat_route, Marker};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]

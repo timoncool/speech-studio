@@ -1,0 +1,68 @@
+{
+  "en": {
+    "beat": {
+      "format": "Beat This! · JSON timestamps",
+      "hint": "Mark beats in the selection without changing the recording or transcript. Tall lines mark downbeats.",
+      "run": "Mark beats",
+      "beat": "Beat",
+      "downbeat": "Downbeat",
+      "show": "Show beat grid",
+      "clear": "Clear beat grid"
+    }
+  },
+  "ru": {
+    "beat": {
+      "format": "Beat This! · Метки времени JSON",
+      "hint": "Отметьте доли в выделении без изменения записи и текста. Высокие линии обозначают сильные доли.",
+      "run": "Отметить доли",
+      "beat": "Доля",
+      "downbeat": "Сильная доля",
+      "show": "Показать сетку долей",
+      "clear": "Удалить сетку долей"
+    }
+  },
+  "fr": {
+    "beat": {
+      "format": "Beat This! · Repères temporels JSON",
+      "hint": "Marquez les temps de la sélection sans modifier l’enregistrement ni le texte. Les traits longs indiquent les temps forts.",
+      "run": "Marquer les temps",
+      "beat": "Temps",
+      "downbeat": "Temps fort",
+      "show": "Afficher la grille des temps",
+      "clear": "Effacer la grille des temps"
+    }
+  },
+  "es": {
+    "beat": {
+      "format": "Beat This! · Marcas de tiempo JSON",
+      "hint": "Marca los pulsos de la selección sin cambiar la grabación ni el texto. Las líneas largas indican los tiempos fuertes.",
+      "run": "Marcar pulsos",
+      "beat": "Pulso",
+      "downbeat": "Tiempo fuerte",
+      "show": "Mostrar la cuadrícula de pulsos",
+      "clear": "Borrar la cuadrícula de pulsos"
+    }
+  },
+  "pt": {
+    "beat": {
+      "format": "Beat This! · Marcas de tempo JSON",
+      "hint": "Marque as batidas da seleção sem alterar a gravação nem o texto. As linhas longas indicam os tempos fortes.",
+      "run": "Marcar batidas",
+      "beat": "Batida",
+      "downbeat": "Tempo forte",
+      "show": "Mostrar grade de batidas",
+      "clear": "Apagar grade de batidas"
+    }
+  },
+  "zh": {
+    "beat": {
+      "format": "Beat This! · JSON 时间标记",
+      "hint": "标记选区中的节拍，不更改录音或文本。长线表示强拍。",
+      "run": "标记节拍",
+      "beat": "节拍",
+      "downbeat": "强拍",
+      "show": "显示节拍网格",
+      "clear": "清除节拍网格"
+    }
+  }
+}

@@ -117,7 +117,36 @@ export function clock(seconds: number): string {
 /** Who a recording's speaker is like by voice: a named speaker (profile) or a library voice, and whether it is the same person. */
 export type SpeakerMatch = { speaker: string; name: string | null; best: { name: string; kind: "profile" | "voice"; score: number; same: boolean } | null };
 
+export type BeatPreview = {
+  operation: "beat_markers"; project_id: string; rev: number; start: number; end: number;
+  rate: number; expires_at_ms: number; preview_id: string; tracks: [];
+  markers: { time: number; downbeat: boolean }[];
+  route_id: string; release_id: string; generation: string; model: string;
+  requestedTargetId: string | null; plannedTargetId: string | null; revision: string | null;
+  backend: string; requested_backend: string | null; actual_device: unknown; requested_device: unknown;
+};
+
+export function checkBeatPreview(result: BeatPreview, pid: string, rev: number, start: number, end: number,
+  route: import("./modelRoutes").ModelRoute) {
+  if (result?.project_id !== pid || result.rev !== rev) throw new Error("project_changed");
+  if (result.operation !== "beat_markers" || !Array.isArray(result.tracks) || result.tracks.length
+    || !Number.isSafeInteger(result.rate) || result.rate <= 0
+    || typeof result.preview_id !== "string" || !/^[a-f0-9]{32}$/.test(result.preview_id)
+    || result.start !== Math.round(start * result.rate) / result.rate
+    || result.end !== Math.round(end * result.rate) / result.rate
+    || !Number.isSafeInteger(result.expires_at_ms) || !Array.isArray(result.markers) || !result.markers.length
+    || result.markers.some((m, i) => !Number.isFinite(m?.time) || typeof m.downbeat !== "boolean"
+      || m.time < result.start || m.time >= result.end || (i > 0 && m.time <= result.markers[i - 1].time))
+    || (["route_id", "release_id", "generation", "model", "requestedTargetId", "plannedTargetId", "revision",
+      "backend", "requested_backend", "actual_device", "requested_device"] as const)
+      .some(key => result[key] !== (route[key] ?? null))) throw new Error("invalid_preview");
+  if (result.expires_at_ms <= Date.now()) throw new Error("expired");
+  return result;
+}
+
 export const listenApi = {
+  beats: (pid: string, model: string, rev: number, start: number, end: number) =>
+    postCoded<{ job_id: string }>(`/listen/${pid}/process`, { operation: "beat_markers", model, rev, start, end }),
   upload: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);
