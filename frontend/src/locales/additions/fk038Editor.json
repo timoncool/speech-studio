@@ -1,0 +1,122 @@
+{
+  "en": {
+    "manner": {
+      "title": "Speaking style",
+      "base": "Default mood",
+      "copy": "Copy from a role or mood",
+      "failed": "Style unavailable or request rejected. Check the role and project version.",
+      "undo": "Confirm undoing the last style change",
+      "inherited": "Inherited",
+      "direct": "Direct binding",
+      "none": "No style selected",
+      "name": "Draft name",
+      "preview": "Review changes without audio",
+      "changed": "Affected lines",
+      "skipped": "Skipped lines",
+      "protected": "Protected lines",
+      "frozen": "Fixed bindings",
+      "confirm": "Confirm this exact selection",
+      "losses": "Accept these losses"
+    }
+  },
+  "ru": {
+    "manner": {
+      "title": "Манера речи",
+      "base": "Основное настроение",
+      "copy": "Скопировать из роли или настроения",
+      "failed": "Манера недоступна или запрос отклонён. Проверьте роль и версию проекта.",
+      "undo": "Подтверждаю отмену последнего изменения манеры",
+      "inherited": "Наследуется",
+      "direct": "Прямая привязка",
+      "none": "Манера не выбрана",
+      "name": "Имя черновика",
+      "preview": "Проверить изменения без озвучки",
+      "changed": "Изменяемые строки",
+      "skipped": "Пропущенные строки",
+      "protected": "Защищённые строки",
+      "frozen": "Закреплённые привязки",
+      "confirm": "Подтверждаю именно эту выборку",
+      "losses": "Принимаю эти потери"
+    }
+  },
+  "zh": {
+    "manner": {
+      "title": "说话方式",
+      "base": "默认情绪",
+      "copy": "从角色或情绪复制",
+      "failed": "风格不可用或请求被拒绝。请检查角色和项目版本。",
+      "undo": "确认撤销上次风格更改",
+      "inherited": "继承",
+      "direct": "直接绑定",
+      "none": "未选择风格",
+      "name": "草稿名称",
+      "preview": "检查更改（不合成音频）",
+      "changed": "受影响的台词",
+      "skipped": "跳过的台词",
+      "protected": "受保护的台词",
+      "frozen": "固定绑定",
+      "confirm": "确认此选择范围",
+      "losses": "接受这些损失"
+    }
+  },
+  "es": {
+    "manner": {
+      "title": "Estilo de habla",
+      "base": "Ánimo predeterminado",
+      "copy": "Copiar de un personaje o estado de ánimo",
+      "failed": "Estilo no disponible o solicitud rechazada. Revisa el personaje y la versión del proyecto.",
+      "undo": "Confirmar que se deshaga el último cambio de estilo",
+      "inherited": "Heredado",
+      "direct": "Vínculo directo",
+      "none": "Sin estilo seleccionado",
+      "name": "Nombre del borrador",
+      "preview": "Revisar cambios sin audio",
+      "changed": "Líneas afectadas",
+      "skipped": "Líneas omitidas",
+      "protected": "Líneas protegidas",
+      "frozen": "Vínculos fijos",
+      "confirm": "Confirmar esta selección exacta",
+      "losses": "Aceptar estas pérdidas"
+    }
+  },
+  "pt": {
+    "manner": {
+      "title": "Estilo de fala",
+      "base": "Humor padrão",
+      "copy": "Copiar de um personagem ou humor",
+      "failed": "Estilo indisponível ou solicitação recusada. Confira o personagem e a versão do projeto.",
+      "undo": "Confirmar a reversão da última alteração de estilo",
+      "inherited": "Herdado",
+      "direct": "Vínculo direto",
+      "none": "Nenhum estilo selecionado",
+      "name": "Nome do rascunho",
+      "preview": "Revisar alterações sem áudio",
+      "changed": "Falas afetadas",
+      "skipped": "Falas ignoradas",
+      "protected": "Falas protegidas",
+      "frozen": "Vínculos fixos",
+      "confirm": "Confirmar exatamente esta seleção",
+      "losses": "Aceitar estas perdas"
+    }
+  },
+  "fr": {
+    "manner": {
+      "title": "Style de parole",
+      "base": "Humeur par défaut",
+      "copy": "Copier depuis un personnage ou une humeur",
+      "failed": "Style indisponible ou demande refusée. Vérifiez le personnage et la version du projet.",
+      "undo": "Confirmer l’annulation du dernier changement de style",
+      "inherited": "Hérité",
+      "direct": "Lien direct",
+      "none": "Aucun style sélectionné",
+      "name": "Nom du brouillon",
+      "preview": "Vérifier les modifications sans audio",
+      "changed": "Répliques concernées",
+      "skipped": "Répliques ignorées",
+      "protected": "Répliques protégées",
+      "frozen": "Liens fixes",
+      "confirm": "Confirmer cette sélection exacte",
+      "losses": "Accepter ces pertes"
+    }
+  }
+}

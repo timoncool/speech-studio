@@ -1,5 +1,6 @@
 import { createContext } from "react";
 import type { CaptureDriver } from "./transport";
+import type { StyleProvider } from "./roleStyles";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
 
 export type ActingScope = {
@@ -14,6 +15,7 @@ export type ActingScope = {
 };
 
 export type ActingEditor = {
+  style?: StyleProvider;
   ipa?: AuthorIpaRequest | null;
   ipaReason?: "acting_window_only";
   pid: string;
