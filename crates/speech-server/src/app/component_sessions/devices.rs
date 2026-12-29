@@ -1,5 +1,6 @@
 use super::{JobSnapshot, Lease, Live, Map, Sessions};
 use crate::components::capabilities::targets::target_device;
+use crate::engines::profiles::{self, ProfileSelection, ProfileSnapshot};
 use crate::engines::hw::{DeviceKey, LocalDevice, LocalInventory, MemoryGroup};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -87,6 +88,7 @@ pub(crate) struct Assignment {
     pub generation: String,
     pool: Pool,
     token: Uuid,
+    profile: Option<Arc<ProfileSnapshot>>,
 }
 
 pub(crate) struct Status {
@@ -105,6 +107,7 @@ struct Reservation {
 
 #[derive(Default)]
 pub(super) struct Registry {
+    proposals: Map<String, Assignment>,
     pub(super) plans: Map<String, Assignment>,
     active: Map<Uuid, Reservation>,
     fixed: Map<String, Assignment>,
@@ -112,6 +115,10 @@ pub(super) struct Registry {
 }
 
 impl Assignment {
+    pub(crate) fn plan_id(&self) -> Uuid { self.token }
+
+    pub(crate) fn profile(&self) -> Option<&ProfileSnapshot> { self.profile.as_deref() }
+
     fn compatible(&self, other: &Self) -> bool {
         self.generation == other.generation && self.candidate.target_id == other.candidate.target_id
             && self.candidate.abi == other.candidate.abi
@@ -177,6 +184,7 @@ impl Sessions {
             let revision = intent.revision;
             self.publish(live, index)?;
             live.devices.plans.remove(&route);
+            live.devices.proposals.remove(&route);
             Ok(revision)
         })
     }
@@ -197,6 +205,7 @@ impl Sessions {
             intent.revision = next;
             self.publish(live, index)?;
             live.devices.plans.remove(route);
+            live.devices.proposals.remove(route);
             Ok(next)
         })
     }
@@ -208,7 +217,8 @@ impl Sessions {
             let running: Vec<_> = live.devices.active.values()
                 .filter(|r| r.confirmed && r.assignment.request.route_id == route)
                 .map(|r| r.assignment.clone()).collect();
-            let pending = !running.iter().any(|r| r.revision == requested.revision);
+            let pending = !running.iter().any(|r| r.revision == requested.revision
+                && planned.as_ref().is_none_or(|plan| plan.token == r.token));
             let restart = planned.as_ref().is_some_and(|p| p.restart(live));
             Ok(Status { requested, planned, running, pending, restart })
         })
@@ -216,6 +226,22 @@ impl Sessions {
 
     pub(crate) fn prepare_device(&self, route: &str, revision: u64, candidate: Candidate,
         probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
+    {
+        self.prepare_assignment(route, revision, candidate, None, probe)
+    }
+
+    pub(crate) fn prepare_device_plan(&self, routes: &[serde_json::Value], selection: &ProfileSelection,
+        revision: u64, candidate: Candidate, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
+    {
+        let profile = profiles::resolve(routes, selection, None).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let row = routes.iter().find(|r| r["route_id"] == selection.route_id).context("route_missing")?;
+        ensure!(row["plannedTargetId"] == candidate.target_id, "device_changed");
+        ensure!(row["release_id"] == candidate.release_id && row["abi"] == candidate.abi, "incompatible_abi");
+        self.prepare_assignment(&selection.route_id, revision, candidate, Some((selection, profile)), probe)
+    }
+
+    fn prepare_assignment(&self, route: &str, revision: u64, candidate: Candidate,
+        profile: Option<(&ProfileSelection, ProfileSnapshot)>, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
     {
         let _permit = self.permit()?;
         let (request, receipt, epoch) = self.access(|live| {
@@ -226,6 +252,9 @@ impl Sessions {
             Ok((intent.request.clone(), receipt.clone(), live.devices.materializations))
         })?;
         ensure!(request.automatic || request.requested_target_id == candidate.target_id, "device_changed");
+        if let Some((selection, _)) = &profile {
+            ensure!(selection.target_id.as_ref() == Some(&request.requested_target_id), "device_changed");
+        }
         self.verify(&receipt)?;
         let catalogue = self.catalogue();
         ensure!(candidate.digest == catalogue.digest(), "digest_changed");
@@ -233,10 +262,36 @@ impl Sessions {
         let choice = selection.choices().iter().find(|c| c.unit_id == request.unit).context("missing_unit")?;
         ensure!(candidate.release_id == choice.release_id && candidate.abi == choice.abi, "incompatible_abi");
         let sample = probe(&candidate.target_id)?;
+        ensure!(self.catalogue().digest() == candidate.digest, "digest_changed");
         let plan = Assignment { request, revision, candidate, generation: receipt.key,
+            profile: profile.map(|(_, snapshot)| Arc::new(snapshot)),
             pool: sample.pool.clone(), token: Uuid::new_v4() };
         self.access(|live| {
             plan.budget(live, &sample, epoch)?;
+            if plan.profile.is_some() {
+                live.devices.proposals.insert(route.into(), plan.clone());
+            } else {
+                live.devices.proposals.remove(route);
+                live.devices.plans.insert(route.into(), plan.clone());
+            }
+            Ok(plan)
+        })
+    }
+
+    pub(crate) fn confirm_device_plan(&self, plan_id: Uuid, routes: &[serde_json::Value],
+        selection: &ProfileSelection) -> Result<Assignment>
+    {
+        let _permit = self.permit()?;
+        let route = &selection.route_id;
+        let profile = profiles::resolve(routes, selection, None).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let digest = self.catalogue().digest();
+        self.access(|live| {
+            let plan = live.devices.proposals.get(route).context("selection_changed")?;
+            ensure!(plan.token == plan_id, "selection_changed");
+            ensure!(plan.profile() == Some(&profile), "profile_changed");
+            ensure!(plan.candidate.digest == digest, "digest_changed");
+            plan.check(live)?;
+            let plan = live.devices.proposals.remove(route).context("selection_changed")?;
             live.devices.plans.insert(route.into(), plan.clone());
             Ok(plan)
         })
