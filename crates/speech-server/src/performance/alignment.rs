@@ -12,6 +12,21 @@ pub(crate) struct Alignment<'a> {
 }
 
 impl Alignment<'_> {
+    pub(crate) fn project_at(
+        &self, focus: &Focus, frame: u32, permitted: &impl Fn(u32) -> bool,
+        evidence: &LineReviewEvidence, current: &LineReviewContext,
+    ) -> Result<[u32; 2], Status> {
+        let projected = self.project(focus, permitted, Some((evidence, current)))?;
+        let receipt = evidence.revalidate(current)?;
+        if !receipt.units.iter().any(|unit| {
+            focus.from <= unit.source[0] && unit.source[1] <= focus.to
+                && (unit.frames[0]..unit.frames[1]).contains(&frame)
+        }) {
+            return Err(Status::Inapplicable);
+        }
+        Ok(projected)
+    }
+
     pub(crate) fn project(
         &self, focus: &Focus, permitted: &impl Fn(u32) -> bool,
         review: Option<(&LineReviewEvidence, &LineReviewContext)>,
@@ -34,6 +49,10 @@ impl Alignment<'_> {
             let receipt = evidence.revalidate(context)?;
             let length = self.source.chars().count();
             if !receipt.pronunciation_confirmed || !evidence.contains_focus(focus)
+                || [focus.from, focus.to].into_iter().any(|at|
+                    super::alignment_line::inside_compound(self.source, at))
+                || self.plan.segments.iter().any(|s| [s.from, s.to].into_iter()
+                    .any(|edge| focus.from < edge && edge < focus.to))
                 || receipt.units.iter().any(|unit| {
                     unit.source[1] as usize > length
                         || !permitted(unit.source[0]) || !permitted(unit.source[1])
@@ -51,4 +70,4 @@ impl Alignment<'_> {
 
 #[cfg(test)]
 #[path = "alignment_tests.rs"]
-mod tests;
+pub(super) mod tests;
