@@ -5,7 +5,20 @@ import { checkVoxClips, newVoxClip, type VoxTrainingBatch } from "../src/lib/vox
 import type {} from "../src/locales/additions/voxclips";
 import { mount } from "./support/mounted";
 
-const request = vi.fn(async () => new Response());
+// FieldDictation imports i18n through the API before beforeAll runs.
+const languageRequest = vi.hoisted(() => {
+  const fetch = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url !== "/settings/ui-lang" || init?.method !== "PUT") {
+      throw new Error(`Unexpected request: ${init?.method} ${url}`);
+    }
+    return new Response();
+  });
+  vi.stubGlobal("fetch", fetch);
+  return fetch;
+});
+const request = vi.fn(async (url: string) => {
+  throw new Error(`Unexpected editor request: ${url}`);
+});
 const microphone = vi.fn();
 const urls = new Map<string, Blob>();
 const players: TestAudio[] = [];
@@ -22,10 +35,16 @@ class TestAudio {
 }
 
 beforeAll(async () => {
-  vi.stubGlobal("fetch", request);
-  const { default: i18n } = await import("../src/lib/i18n");
-  await i18n.changeLanguage("en");
-  vi.unstubAllGlobals();
+  try {
+    const { default: i18n } = await import("../src/lib/i18n");
+    await i18n.changeLanguage("en");
+    expect(languageRequest.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ["/settings/ui-lang", "PUT"],
+      ["/settings/ui-lang", "PUT"],
+    ]);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 beforeEach(() => {
