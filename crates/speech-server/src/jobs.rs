@@ -80,6 +80,7 @@ pub enum JobKind {
     VoiceDesign,
     VoiceTransfer,
     VoxcpmTrain,
+    VoxcpmCompare,
     Synth,
     Export,
     /// Сценарий подкаста режиссёром-LLM.
@@ -92,7 +93,8 @@ pub enum JobKind {
 }
 
 impl JobKind {
-    const ALL: [JobKind; 25] = [
+    const ALL: [JobKind; 26] = [
+        JobKind::VoxcpmCompare,
         JobKind::VoxcpmTrain,
         JobKind::Analyze,
         JobKind::Retranslate,
@@ -141,6 +143,7 @@ impl JobKind {
             JobKind::VoiceDesign => "voice_design",
             JobKind::VoiceTransfer => "voice_transfer",
             JobKind::VoxcpmTrain => "voxcpm_train",
+            JobKind::VoxcpmCompare => "voxcpm_compare",
             JobKind::Synth => "synth",
             JobKind::Export => "export",
             JobKind::Write => "write",
@@ -159,7 +162,7 @@ impl JobKind {
     /// чтение вшитого текста проект не меняют и дублируют только сами себя.
     fn class(self) -> Option<&'static str> {
         match self {
-            JobKind::VoxcpmTrain => None,
+            JobKind::VoxcpmTrain | JobKind::VoxcpmCompare => None,
             JobKind::Analyze | JobKind::Retranslate | JobKind::Remix | JobKind::Align | JobKind::Shorten | JobKind::Glossary | JobKind::Cast | JobKind::Enrich => Some("text"),
             JobKind::DubAudio | JobKind::Render | JobKind::ExportLang => Some("audio"),
             JobKind::Separate => Some("separate"),
@@ -872,7 +875,7 @@ impl JobQueue {
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("job panicked: {e}")));
-                if kind == JobKind::VoxcpmTrain && res.is_err() && !ctl.publication.lock().unwrap().preview_committed {
+                if matches!(kind, JobKind::VoxcpmTrain | JobKind::VoxcpmCompare) && res.is_err() && !ctl.publication.lock().unwrap().preview_committed {
                     res = Err("training_worker_failed".into());
                 }
                 let snapshot = ctl.components.lock().unwrap().take();

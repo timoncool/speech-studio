@@ -137,6 +137,21 @@ Both filename templates (`export_name` and `clip_name`) accept a width from 1 to
 
 # VoxCPM2 local training
 
+Window only, under `/voices/voxcpm`: POST `/comparisons` accepts
+`{request_id,adapter_id,text,seed,dataset_id,revision,ref_clip_id?,device_id,profile_id}`
+or only `{request_id,repeat_of}`. An identical request returns the existing comparison;
+reusing the key with different inputs returns 409. Repeats require unchanged verified
+inputs and consent, and create a new comparison. Requires can_compare, not can_render.
+GET `/comparisons` returns `{comparisons:[...]}`; POST and GET `/comparisons/{id}`
+return `{comparison_id,job_id,status,adapter_id,seed,dataset_id,revision,ref_clip_id?,
+device_id,profile_id,available_sides,measurements,reason?,diagnostic?,base_pcm_equal?}`.
+Measurements in side order include frames, duration_ms, pcm_sha256 and wav_sha256.
+Sides a, b, a2 are independent base, adapted and base processes; identical adapted
+PCM yields adapter_effect_unconfirmed, and base equality is observational only.
+GET `/comparisons/{id}/audio/{side}` serves published WAV with Range via window
+apiFetch and Blob. Monitor /jobs/{job_id}/events and POST /jobs/{job_id}/cancel.
+Interrupted comparisons retain published sides and never resume automatically.
+
 All routes below use the prefix `/voices/voxcpm` and require the local author window
 (`apiFetch`, one valid `x-speech-window`, no `x-speech-agent`). POST requires a local
 Origin; a same-origin GET may omit it. Responses are private, not MCP tools.

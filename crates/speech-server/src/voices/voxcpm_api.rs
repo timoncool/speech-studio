@@ -1,5 +1,6 @@
 use super::{voxcpm_data as data, voxcpm_profile as profile, voxcpm_runs as training, voxcpm_train::Device};
 use crate::{app, AppState};
+use super::voxcpm_ab as ab;
 use axum::{
     extract::{rejection::{JsonRejection, QueryRejection}, FromRequest, Multipart, Path, Query, Request, State},
     http::{header, StatusCode},
@@ -63,6 +64,36 @@ async fn disk<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, Response> + Send + 'static,
 ) -> Result<T, Response> {
     tokio::task::spawn_blocking(work).await.map_err(|_| error("storage_io"))?
+}
+
+pub(crate) async fn comparisons(State(state): State<AppState>) -> Reply {
+    disk(move || {
+        state.voxcpm_recovery.map_err(training_error)?;
+        ab::list(&state.repo_root).map(|v| Json(v).into_response()).map_err(|code| error(&code))
+    }).await
+}
+
+pub(crate) async fn comparison(State(state): State<AppState>, Path(id): Path<String>) -> Reply {
+    disk(move || {
+        state.voxcpm_recovery.map_err(training_error)?;
+        ab::get(&state.repo_root, &id).map(|v| Json(v).into_response()).map_err(|code| error(&code))
+    }).await
+}
+
+pub(crate) async fn compare(State(state): State<AppState>, input: Result<Json<ab::Request>, JsonRejection>) -> Reply {
+    let value = ab::create(state, body(input)?).await.map_err(|code| error(&code))?;
+    Ok(Json(value).into_response())
+}
+
+pub(crate) async fn comparison_audio(
+    State(state): State<AppState>, Path((id, side)): Path<(String, String)>, request: Request,
+) -> Reply {
+    let wav = disk(move || {
+        state.voxcpm_recovery.map_err(training_error)?;
+        let bytes = ab::audio(&state.repo_root, &id, &side).map_err(|code| error(&code))?;
+        wav_file(&bytes)
+    }).await?;
+    wav_response(wav, request).await
 }
 
 fn body<T>(input: Result<Json<T>, JsonRejection>) -> Result<T, Response> {
@@ -150,10 +181,18 @@ pub(crate) async fn clip(
     let revision = query.revision.ok_or_else(|| error("revision_required"))?;
     let wav = disk(move || {
         let bytes = data::Store::new(&state.repo_root).wav(&id, revision, &clip).map_err(data_error)?;
-        let mut file = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|_| error("storage_io"))?;
-        file.write_all(&bytes).map_err(|_| error("storage_io"))?;
-        Ok(file)
+        wav_file(&bytes)
     }).await?;
+    wav_response(wav, request).await
+}
+
+fn wav_file(bytes: &[u8]) -> Result<tempfile::NamedTempFile, Response> {
+    let mut file = tempfile::Builder::new().suffix(".wav").tempfile().map_err(|_| error("storage_io"))?;
+    file.write_all(bytes).map_err(|_| error("storage_io"))?;
+    Ok(file)
+}
+
+async fn wav_response(wav: tempfile::NamedTempFile, request: Request) -> Reply {
     let mut response = app::serve_file_range(wav.path(), request, None).await;
     if response.status().is_success() {
         response.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static("audio/wav"));
@@ -188,7 +227,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
         let profile = json!({"profile_id":installed.map_or(speech_setup::voxcpm_runner::MODEL_ID, |(id, _)| id),
             "label":"VoxCPM2 Q8_0 · voxr","ready":snapshot.ready,"reason":reason,
             "component_ids":snapshot.component_ids,"device_ids":ids,"can_train":snapshot.can_train,
-            "can_compare":false,"can_render":false,"can_warm_start":snapshot.can_warm_start,
+            "can_compare":snapshot.can_compare,"can_render":false,"can_warm_start":snapshot.can_warm_start,
             "can_resume":false,"can_scale":false});
         Ok(Json(json!({"profiles":[profile],"devices":devices,"datasets":datasets})).into_response())
     }).await
@@ -299,7 +338,6 @@ pub(crate) async fn adapters(State(state): State<AppState>) -> Reply {
         };
         let mut versions = service.adapters().map_err(training_error)?;
         for version in &mut versions {
-            version.can_compare = false;
             version.can_render = false;
             version.can_scale = false;
             version.reason.get_or_insert("render_unavailable");

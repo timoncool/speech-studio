@@ -359,6 +359,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/voices/voxcpm/runs/{id}", get(vox::run))
         .route("/voices/voxcpm/runs/{id}/cancel", post(vox::cancel))
         .route("/voices/voxcpm/adapters", get(vox::adapters))
+        .route("/voices/voxcpm/comparisons", get(vox::comparisons).post(vox::compare))
+        .route("/voices/voxcpm/comparisons/{id}", get(vox::comparison))
+        .route("/voices/voxcpm/comparisons/{id}/audio/{side}", get(vox::comparison_audio))
         .layer(axum::extract::DefaultBodyLimit::max(vox::JSON_LIMIT))
         .route_layer(axum::middleware::from_fn(vox_window));
     let api = Router::new()

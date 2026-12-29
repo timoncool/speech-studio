@@ -105,9 +105,11 @@ pub(crate) type Challenge = Arc<dyn Fn(&adapter::RunContext, [u8; 16]) -> Result
 pub(crate) struct Runs {
     root: PathBuf,
     queue: JobQueue,
-    library: adapter::Library,
-    profile: adapter::Profile,
-    release: profile::Release,
+    pub(super) library: adapter::Library,
+    pub(super) profile: adapter::Profile,
+    pub(super) release: profile::Release,
+    #[cfg(test)]
+    pub(super) comparison: Option<super::voxcpm_ab::tests::Driver>,
     repo: PathBuf,
     models: PathBuf,
     challenge: Challenge,
@@ -120,7 +122,8 @@ fn history_at(root: &Path) -> History {
 }
 
 pub(crate) fn recover_at(root: &Path) -> Result<()> {
-    history_at(root).recover()
+    history_at(root).recover()?;
+    super::voxcpm_ab::recover(root)
 }
 
 pub(crate) fn list_at(root: &Path) -> Result<Vec<Run>> {
@@ -176,6 +179,8 @@ impl Runs {
         };
         Self { root: root.into(), queue, library, profile, release, repo, models, challenge,
             #[cfg(test)]
+            comparison: None,
+            #[cfg(test)]
             simulation: None,
         }
     }
@@ -197,6 +202,13 @@ impl Runs {
     }
 
     pub(crate) fn adapters(&self) -> Result<Vec<adapter::Adapter>> {
+        #[cfg(test)]
+        if self.comparison.is_some() {
+            return self.library.list(&adapter::Current {
+                profile: &self.profile, can_compare: self.release.can_compare, can_render: false,
+                can_warm_start: self.release.can_warm_start,
+            }).map_err(|_| "adapter_list_failed".into());
+        }
         let snapshot = profile::snapshot(&self.repo, &self.models, Some(&self.release));
         self.library.list(&adapter::Current {
             profile: &self.profile, can_compare: snapshot.can_compare, can_render: snapshot.can_render,
