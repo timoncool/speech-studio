@@ -6,6 +6,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { activeTake, sameRecording, sourceOffsets, type Block } from "../../lib/speech";
 import BlockVoiceFx from "./BlockVoiceFx";
+import FieldDictation from "../FieldDictation";
 import TagPalette, { type TagPlace } from "./TagPalette";
 
 type Props = {
@@ -131,8 +132,9 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
         </header>
         <div className="min-h-0 space-y-3 overflow-y-auto p-3">
           <label className="block">{t("speech.blockText", { n: index + 1 })}
-            <textarea ref={area} rows={4} value={text} onChange={e => setText(e.target.value)} className={field} />
+            <textarea ref={area} rows={4} value={visible(text)} onChange={e => setText(e.target.value)} className={field} />
           </label>
+          <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={conflict} />
           <label className="block">{t("speech.direction")}
             <input value={direction} aria-label={t("speech.direction")} placeholder={t("speech.directionHint")}
               onChange={e => setDirection(e.target.value)} className={field} />

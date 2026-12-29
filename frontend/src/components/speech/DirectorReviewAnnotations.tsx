@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { named } from "../../lib/a11y";
 import {
@@ -18,6 +18,8 @@ import {
   type SignalDecision,
 } from "../../lib/directorAnnotations";
 import type { SpeechProject } from "../../lib/speech";
+import { textareaText } from "../../lib/textareaSource";
+import FieldDictation from "../FieldDictation";
 
 type Props = {
   pid: string;
@@ -67,6 +69,23 @@ const EMPTY_FORM: MarkForm = {
 const U32_MAX = 4_294_967_295;
 const button = "rounded border border-[var(--color-border)] px-2 py-1 hover:text-[var(--color-accent)] disabled:opacity-50";
 const field = "border border-[var(--color-border)] rounded bg-transparent px-1 py-0.5 text-[11px]";
+
+function ReviewText({ id, label, value, disabled, targetKey, onChange }: {
+  id: string;
+  label: string;
+  value: string;
+  disabled: boolean;
+  targetKey: string;
+  onChange: (text: string) => void;
+}) {
+  const area = useRef<HTMLTextAreaElement>(null);
+  return <>
+    <label htmlFor={id} className="block text-[11px] text-[var(--color-muted)]">{label}</label>
+    <textarea ref={area} id={id} className={`${field} w-full`} aria-label={label}
+      rows={2} value={textareaText(value)} disabled={disabled} onChange={event => onChange(event.target.value)} />
+    <FieldDictation area={area} value={value} targetKey={targetKey} disabled={disabled} onChange={onChange} />
+  </>;
+}
 
 function uintField(value: string, min: number, max: number): number | null {
   const trimmed = value.trim();
@@ -273,6 +292,14 @@ function DirectorReviewAnnotationsForProject({ pid, project, textOf, snapshot, r
   const chapter = form.chapter === "" ? null
     : project.chapters.find(item => item.id === form.chapter) || null;
   const chapterBlocks = chapter ? chapter.blocks : [];
+  const noteTarget = useMemo(() => {
+    const start = chapter?.blocks.findIndex(block => block.id === form.start);
+    const end = chapter?.blocks.findIndex(block => block.id === form.end);
+    const range = chapter && start !== undefined && end !== undefined && start >= 0 && end >= start
+      ? chapter.blocks.slice(start, end + 1).map(block => [block.id, block.text, textOf(block.id)])
+      : null;
+    return JSON.stringify([pid, marksRevision, form.id, form.chapter, form.start, form.end, range]);
+  }, [pid, marksRevision, form.id, form.chapter, form.start, form.end, chapter, textOf]);
   const staleRangeIds = new Set<string>();
   for (const id of [form.start, form.end]) {
     if (id !== "" && !chapterBlocks.some(block => block.id === id)) staleRangeIds.add(id);
@@ -678,10 +705,8 @@ function DirectorReviewAnnotationsForProject({ pid, project, textOf, snapshot, r
               onChange={event => changeForm({ pauseMs: event.target.value })} />
           </div>}
           {form.kind === "note" && <div className="min-w-56 flex-1">
-            <label htmlFor={noteId} className="block text-[11px] text-[var(--color-muted)]">{t("directorMarksUi.note")}</label>
-            <textarea id={noteId} className={`${field} w-full`} aria-label={t("directorMarksUi.note")}
-              rows={2} value={form.note} disabled={blocked}
-              onChange={event => changeForm({ note: event.target.value })} />
+            <ReviewText id={noteId} label={t("directorMarksUi.note")} value={form.note} disabled={blocked}
+              targetKey={noteTarget} onChange={note => changeForm({ note })} />
           </div>}
           {form.kind === "reference" && <>
             <div>
@@ -770,10 +795,9 @@ function DirectorReviewAnnotationsForProject({ pid, project, textOf, snapshot, r
                 </select>
               </div>
               <div className="min-w-48 flex-1">
-                <label htmlFor={remarkId} className="block text-[11px] text-[var(--color-muted)]">{t("directorMarksUi.remark")}</label>
-                <textarea id={remarkId} className={`${field} w-full`} aria-label={t("directorMarksUi.remark")}
-                  rows={2} value={draft.remark} disabled={disabledForSignal}
-                  onChange={event => updateDraft(fingerprint, { remark: event.target.value })} />
+                <ReviewText id={remarkId} label={t("directorMarksUi.remark")} value={draft.remark} disabled={disabledForSignal}
+                  targetKey={JSON.stringify([pid, snapshot, revision, fingerprint, textOf(signal.id)])}
+                  onChange={remark => updateDraft(fingerprint, { remark })} />
               </div>
               <button type="button" className={button} disabled={blocked || decisionRevision === null}
                 {...named(t("directorMarksUi.saveDecision"))}

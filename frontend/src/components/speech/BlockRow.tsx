@@ -26,6 +26,8 @@ import { cues, spans, withoutCue, type Cue } from "../../lib/prosody";
 import { wordAt, wordTimes } from "../../lib/readAlong";
 import Hint, { Tip } from "../Hint";
 import { DictateButton } from "./BlockDictation";
+import FieldDictation from "../FieldDictation";
+import { textareaText } from "../../lib/textareaSource";
 import { TakeProtection, type TakeAccess } from "./HistoryDialog";
 
 /** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
@@ -463,7 +465,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         ))}
       </div>
       <WordNoteField block={block} a={a} text={text} />
-      <OwnRefField block={block} a={a} />
+      <OwnRefField pid={pid} block={block} a={a} />
       {take && !a.locked && (
         <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
           <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{take.cut ? t("speech.takeEdgesSet", { n: take.n, a: take.cut[0].toFixed(1), z: take.cut[1].toFixed(1) }) : t("speech.takeEdges", { n: take.n })} <Hint text={t("hint.takeEdges")} /></summary>
@@ -679,7 +681,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
 }
 
 /** The block's own reference instead of a voice: a clip with its text; "whole" continues the clip's speech. */
-function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
+export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: Pick<BlockActions, "locked" | "patch" | "ownRef"> }) {
+  const area = useRef<HTMLTextAreaElement>(null);
   const { t } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [whole, setWhole] = useState(false);
@@ -704,8 +707,10 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
             <button onClick={() => a.patch({ own_ref: null })} className="px-1.5 rounded border border-[var(--color-border)] text-[11px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.ownRefClear")}</button>
           </div>
           <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.ownRefText")}
-            <textarea value={r.text} rows={2} onChange={(e) => a.patch({ own_ref: { ...r, text: e.target.value } })} className={`${field} resize-y`} />
+            <textarea ref={area} value={textareaText(r.text)} rows={2} onChange={(e) => a.patch({ own_ref: { ...r, text: e.target.value } })} className={`${field} resize-y`} />
           </label>
+          <FieldDictation area={area} value={r.text} targetKey={JSON.stringify([pid, block.id, r.file, r.whole])}
+            onChange={text => a.patch({ own_ref: { ...r, text } })} />
           <label className="flex items-center gap-1.5 text-[11px]">
             <input type="checkbox" checked={r.whole} onChange={(e) => a.patch({ own_ref: { ...r, whole: e.target.checked } })} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />
           </label>
