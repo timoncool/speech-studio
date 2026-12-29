@@ -4,7 +4,10 @@ import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
-import { activeTake, sameRecording, sourceOffsets, type Block } from "../../lib/speech";
+import { activeTake, sameRecording, type Block } from "../../lib/speech";
+import { editTextareaSource, pendingTextareaSource, textareaSourceRange, textareaText } from "../../lib/textareaSource";
+import { checkBoundaries } from "../../lib/performance/ranges";
+import IpaReadingText from "./IpaReadingText";
 import BlockVoiceFx from "./BlockVoiceFx";
 import FieldDictation from "../FieldDictation";
 import TagPalette, { type TagPlace } from "./TagPalette";
@@ -27,12 +30,8 @@ const button = "rounded-md border border-[var(--color-border)] px-3 py-1.5 hover
 
 function sentenceStart(value: string, cursor: number) {
   let start = 0;
-  for (const m of value.slice(0, cursor).matchAll(/[.!?…]+["»”)]*\s+|\n+/g)) start = m.index + m[0].length;
+  for (const m of value.slice(0, cursor).matchAll(/[.!?…]+["»”)]*\s+|[\r\n]+/g)) start = m.index + m[0].length;
   return start;
-}
-
-function visible(value: string) {
-  return value.replace(/\r\n?/g, "\n");
 }
 
 export default function DeliveryDialog({ pid, block, engine, voice, lang, index, initial, dialog, patch, close }: Props) {
@@ -41,13 +40,14 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   const area = useRef<HTMLTextAreaElement>(null);
   const [base] = useState(() => ({
     pid, engine, voice, lang, block: structuredClone(block),
-    text: visible(block.text) === initial.value ? block.text : initial.value,
+    text: pendingTextareaSource(block.text, initial.value),
   }));
-  const [text, setText] = useState(base.text);
+  const [text, setText] = useState(base.text === null ? initial.value : base.text);
   const [direction, setDirection] = useState(base.block.direction);
   const [pause, setPause] = useState(base.block.pause_ms);
   const [fx, setFx] = useState(base.block.fx ?? "");
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState(base.text === null);
+  const [selectionError, setSelectionError] = useState(false);
   const before = base.block;
   const take = activeTake(before);
   if (!conflict && (pid !== base.pid || engine !== base.engine || voice !== base.voice || lang !== base.lang
@@ -77,17 +77,30 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     if (!pending.current) return;
     const [start, end] = pending.current;
     area.current!.focus();
-    area.current!.setSelectionRange(visible(text.slice(0, start)).length, visible(text.slice(0, end)).length);
+    area.current!.setSelectionRange(textareaText(text.slice(0, start)).length, textareaText(text.slice(0, end)).length);
     pending.current = null;
   }, [text]);
 
-  const selection = () => {
+  const selection = (place?: TagPlace) => {
     const el = area.current!;
-    return sourceOffsets(text, el.value, el.selectionStart, el.selectionEnd);
+    try {
+      const [from, to] = textareaSourceRange(text, el.value, el.selectionStart, el.selectionEnd);
+      checkBoundaries(text, from, to);
+      const at = place === "sentence" ? sentenceStart(text, from) : from;
+      if (at !== from) checkBoundaries(text, at, at);
+      setSelectionError(false);
+      return { from, to, at };
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      if (error.message === "stale_source") setConflict(true);
+      else setSelectionError(true);
+      return null;
+    }
   };
   const insert = (tag: string, place: TagPlace) => {
-    const [from, to] = selection();
-    const at = place === "sentence" ? sentenceStart(text, from) : from;
+    const range = selection(place);
+    if (!range) return;
+    const { from, to, at } = range;
     const left = text.slice(0, at);
     const right = text.slice(at);
     const prefix = left && !/\s$/.test(left) && !left.endsWith(">") ? " " : "";
@@ -97,12 +110,16 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     setText(left + addition + right);
   };
   const wrap = (opening: string, closing: string) => {
-    const [from, to] = selection();
+    const range = selection();
+    if (!range) return;
+    const { from, to } = range;
     pending.current = [from + opening.length, to + opening.length];
     setText(text.slice(0, from) + opening + text.slice(from, to) + closing + text.slice(to));
   };
   const rate = (tag: string) => {
-    const [from, to] = selection();
+    const range = selection();
+    if (!range) return;
+    const { from, to } = range;
     if (from === to) return insert(tag, "inline");
     // Rate tags switch state rather than nesting. Resume the tempo that was in force at the right edge.
     const rates = text.slice(0, to).match(/\[\s*rate\s*:\s*\d+(?:[.,]\d+)?\s*\]/gi);
@@ -110,7 +127,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   };
 
   const change: Partial<Block> = {};
-  if (visible(text) !== initial.value) change.text = text;
+  if (textareaText(text) !== initial.value) change.text = text;
   if (direction !== before.direction) change.direction = direction;
   if (pause !== before.pause_ms) change.pause_ms = pause;
   if (fx !== (before.fx ?? "")) change.fx = fx;
@@ -132,9 +149,14 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
         </header>
         <div className="min-h-0 space-y-3 overflow-y-auto p-3">
           <label className="block">{t("speech.blockText", { n: index + 1 })}
-            <textarea ref={area} rows={4} value={visible(text)} onChange={e => setText(e.target.value)} className={field} />
+            <textarea ref={area} rows={4} value={textareaText(text)} onChange={e => {
+              setSelectionError(false);
+              setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
+            }} className={field} />
           </label>
           <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={conflict} />
+          {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
+          {!conflict && <IpaReadingText key={text} text={text} area={area} onPronounce={setText} />}
           <label className="block">{t("speech.direction")}
             <input value={direction} aria-label={t("speech.direction")} placeholder={t("speech.directionHint")}
               onChange={e => setDirection(e.target.value)} className={field} />
