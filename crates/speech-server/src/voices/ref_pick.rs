@@ -14,6 +14,8 @@ pub struct Word {
 
 #[derive(Serialize, Clone, Debug)]
 pub struct Candidate {
+    #[serde(skip)]
+    pub(super) selection: Option<(u32, Vec<Word>)>,
     pub start: f64,
     pub end: f64,
     pub duration: f64,
@@ -64,12 +66,19 @@ fn timed_words(words: &[Word], total: f64, reject_invalid: bool) -> Option<Vec<&
 }
 
 pub(super) fn whole_words_in(words: &[Word], total: f64, start: f64, end: f64) -> Option<Vec<&Word>> {
+    words_on_grid(words, total, start, end, 0.0)
+}
+
+pub(super) fn words_on_grid(words: &[Word], total: f64, start: f64, end: f64, tail: f64) -> Option<Vec<&Word>> {
     if !(total.is_finite() && 0.0 <= start && start < end && end <= total) {
         return None;
     }
     let mut inside = timed_words(words, total, true)?;
     inside.retain(|w| w.start < end && w.end > start);
-    if inside.is_empty() || inside.iter().any(|w| w.start < start || w.end > end) {
+    let (last, preceding) = inside.split_last()?;
+    if last.start < start || last.end > end + tail
+        || preceding.iter().any(|w| w.start < start || w.end > end)
+    {
         return None;
     }
     Some(inside)
@@ -181,7 +190,7 @@ fn pick_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
         }
         let score = duration / max_len * 40.0 + snr.min(40.0) - max_pause * 10.0 - clip * 2000.0;
         let text = join_reference_words(words[i..=j].iter().map(|w| w.word.as_str()));
-        all.push(Candidate { start, end, duration, max_pause, snr_db: snr, clipping: clip, text, score, issues });
+        all.push(Candidate { selection: None, start, end, duration, max_pause, snr_db: snr, clipping: clip, text, score, issues });
     }
     all.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     let mut picked: Vec<Candidate> = Vec::new();
