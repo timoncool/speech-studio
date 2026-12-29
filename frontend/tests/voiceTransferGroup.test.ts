@@ -47,7 +47,7 @@ async function setup() {
   await start();
   const radios = () => [...container.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
   const choose = (index: number) => act(async () => radios()[index].click());
-  return { ...view, screen, button, click, start, keep, radios, choose, t };
+  return { ...view, screen, button, click, start, keep, radios, choose, t, i18n };
 }
 
 it("keeps shuffled players stable through reveal and applies only the final choice without saving", async () => {
@@ -88,14 +88,29 @@ it("discards a cancelled choice and restores the draft without a group selection
 });
 
 it("removes failed audio even after reveal and never offers it for saving", async () => {
-  const { choose, click, container, button, keep, t } = await setup();
+  const { choose, click, container, button, keep, t, i18n } = await setup();
   await choose(0);
   await click(t("clipCompare.reveal"));
-  await act(async () => { container.querySelector("audio")!.dispatchEvent(new Event("error")); });
+  const preview = t("voices.transferPreview");
+  const trialLabels = [1, 2].map(n => preview + " " + n.toLocaleString(i18n.language));
+  const failed = container.querySelector("audio")!;
+  const failedIndex = trialLabels.findIndex(label => failed.parentElement!.textContent!.includes(label));
+  expect(failedIndex).not.toBe(-1);
+  await act(async () => { failed.dispatchEvent(new Event("error")); });
+  expect(container.querySelector("audio")).toBeNull();
   expect(container.querySelector('[role="alert"]')?.textContent).toContain(t("voices.transferPlaybackError"));
   expect(button(t("trialComparison.start"))).toBeUndefined();
   expect(button(t("trialComparison.apply"))).toBeUndefined();
-  expect(container.querySelectorAll('[aria-pressed]')).toHaveLength(1);
+  const trials = [...container.querySelectorAll("button")].filter(control =>
+    trialLabels.includes(control.textContent!));
+  expect(trials).toHaveLength(1);
+  expect(trials[0].getAttribute("aria-pressed")).toBe("false");
   expect(button(t("voices.designKeep"))).toBeUndefined();
   expect(keep).not.toHaveBeenCalled();
+  await click(trialLabels[0]);
+  expect(container.querySelector("audio")?.getAttribute("aria-label")).toBe(preview);
+  expect(button(t("trialComparison.start"))).toBeUndefined();
+  await click(t("voices.designKeep"));
+  expect(keep).toHaveBeenCalledTimes(1);
+  expect(keep.mock.calls[0][0]).toBe(failedIndex === 0 ? "Secretjob2" : "Secretjob1");
 });
