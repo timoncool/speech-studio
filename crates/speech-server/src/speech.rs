@@ -27,6 +27,7 @@ mod review_montage {
 #[cfg(test)]
 mod drama_remarks_tests;
 mod floor;
+mod ipa_annotations;
 mod jobs;
 mod live;
 mod metrics;

@@ -6,6 +6,9 @@ pub(crate) fn validate(project: &SpeechProject) -> Result<(), String> {
 }
 
 pub(super) fn validate_book(project: &SpeechProject) -> Result<(), String> {
+    if let Some(notes) = &project.ipa_annotations {
+        notes.check_document(project)?;
+    }
     let engines: Vec<_> = crate::engines::all()
         .into_iter()
         .map(|e| EngineRule {

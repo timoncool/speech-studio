@@ -935,6 +935,8 @@ pub struct SpeechProject {
     /// Exact UTF-8 for original and selected readings, keyed by TextRevision.id@rev.
     #[serde(default, deserialize_with = "performance_document::deserialize_revisions", skip_serializing_if = "BTreeMap::is_empty")]
     pub reading_revisions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing, deserialize_with = "super::ipa_annotations::deserialize")]
+    pub(crate) ipa_annotations: Option<super::ipa_annotations::Notes>,
     /// Runtime context for subsequent validation, not part of the document.
     #[serde(skip)]
     pub(crate) attached_root: Option<std::path::PathBuf>,
@@ -995,6 +997,7 @@ impl PartialEq for SpeechProject {
             && self.book == other.book && self.key == other.key && self.tracks == other.tracks
             && self.director == other.director
             && self.performance == other.performance && self.reading_revisions == other.reading_revisions
+            && self.ipa_annotations == other.ipa_annotations
     }
 }
 
@@ -1053,7 +1056,7 @@ pub struct BookMeta {
 
 impl Default for SpeechProject {
     fn default() -> Self {
-        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), attached_root: None, queued_performance: None, editor_update: false, transition_error: None, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
+        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), ipa_annotations: None, attached_root: None, queued_performance: None, editor_update: false, transition_error: None, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
     }
 }
 
@@ -1096,6 +1099,7 @@ pub struct ValidationRules<'a> {
 
 impl SpeechProject {
     pub(super) fn remove_private_performance(&mut self) {
+        self.ipa_annotations = None;
         self.suspended_language_blocks.clear();
         self.suspended_languages.clear();
         self.performance = None;
@@ -2548,6 +2552,10 @@ pub fn reset_moved_checks(project: &mut SpeechProject, was: &SpeechProject) {
         }
     }
     project.transition_error = super::acting::reconcile_roles(was, project).err();
+    if project.ipa_annotations.is_some() {
+        project.transition_error = Some("ipa_annotations is read-only".into());
+    }
+    project.ipa_annotations.clone_from(&was.ipa_annotations);
     let previous: HashMap<_, _> = was.blocks().map(|b| (b.id.as_str(), b)).collect();
     let retained_ids: std::collections::HashSet<_> = project.blocks().map(|b| b.id.as_str()).collect();
     let replaces_approved = previous.values().any(|b| approved_number(b).is_some()

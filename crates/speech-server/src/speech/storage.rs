@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
+use super::ipa_annotations;
 use super::project::{SpeechProject, KIND};
 use crate::performance::types::{Availability, BlockBinding, Performance, PerformanceSample, Storage, TextRevision};
 use crate::platform::fs::write_atomic;
@@ -224,6 +225,7 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
         if !checked.insert((hash, old)) { continue; }
         let mut book = serde_json::from_slice::<SpeechProject>(&bytes)
             .map_err(|error| format!("invalid recovery document: {error}"))?;
+        validate_notes(dir, &book)?;
         if !book.reading_revisions.is_empty() && book.performance.as_ref().is_none_or(Performance::is_empty) {
             return Err("reading_revisions without performance".into());
         }
@@ -461,6 +463,11 @@ pub fn attach_dictionary(workspace: &Path, pid: &str, project: &mut SpeechProjec
     let file = path(workspace, pid);
     let bytes = fs::read(&file).map_err(|e| format!("{}: {e}", file.display()))?;
     let strict: SpeechProject = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", file.display()))?;
+    validate_notes(&dir, &strict)?;
+    if project.ipa_annotations.is_some() && project.ipa_annotations != strict.ipa_annotations {
+        return Err("IPA snapshot changed".into());
+    }
+    project.ipa_annotations = strict.ipa_annotations;
     if strict.performance != project.performance || strict.reading_revisions != project.reading_revisions {
         return Err(format!("{}: performance snapshot changed", file.display()));
     }
@@ -480,7 +487,13 @@ pub(super) fn attach_verified_dictionary(dir: &Path, project: &mut SpeechProject
     })
 }
 
+fn validate_notes(dir: &Path, project: &SpeechProject) -> Result<(), String> {
+    let pid = dir.file_name().and_then(|s| s.to_str()).ok_or("missing project id")?;
+    ipa_annotations::validate(pid, project)
+}
+
 fn validate_loaded_document(dir: &Path, project: &mut SpeechProject) -> Result<(), String> {
+    validate_notes(dir, project)?;
     super::project::infer_approvals(project);
     for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
         block.own_ref_cleared = false;
@@ -1136,7 +1149,7 @@ fn save_snapshot(
         None => present(&document)?,
     };
     let mut history_check = Ok(());
-    let (recordings, selections, suspended, legacy) = if exists {
+    let (recordings, selections, suspended, legacy, notes) = if exists {
         crate::app::project_revision_at(&workspace.join(pid))?;
         let stored = load_snapshot(workspace, pid, snapshot)?;
         if !matches!(media, Media::Delete(_)) {
@@ -1165,15 +1178,15 @@ fn save_snapshot(
             }
         }
         (recordings_before_edit(&stored), stored.selection_inputs(), retained_languages(&stored, project),
-            stored.performance.as_ref().is_none_or(Performance::is_empty))
+            stored.performance.as_ref().is_none_or(Performance::is_empty), stored.ipa_annotations)
     } else {
         if !matches!(media, Media::None) {
             return Err("missing sample project".into());
         }
-        (HashMap::new(), None, Vec::new(), false)
+        (HashMap::new(), None, Vec::new(), false, None)
     };
     project.validate_provisional_transitions(selections.as_ref())?;
-    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media, history_check)
+    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media, history_check, notes)
         .map(|_| ())
 }
 
@@ -1182,6 +1195,7 @@ fn save_locked(
     previous: &Recordings, snapshot: &Recovery, origin: WriteOrigin,
     suspended: Vec<BlockBinding>, legacy: bool, media: Media<'_>,
     history_check: Result<(), String>,
+    mut notes: Option<ipa_annotations::Notes>,
 ) -> Result<SpeechProject, String> {
     validate_plan_origin(&workspace.join(pid), project)?;
     for sample in samples(project) {
@@ -1192,6 +1206,13 @@ fn save_locked(
         }
     }
     let mut thin = project.clone();
+    if project.ipa_annotations.is_some() && project.ipa_annotations != notes {
+        return Err("ipa_annotations is read-only".into());
+    }
+    if let Some(entries) = &mut notes {
+        entries.reconcile(project);
+    }
+    thin.ipa_annotations = notes;
     for block in thin.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
         if block.params.is_none() {
             block.seed_override = None;
@@ -1237,7 +1258,15 @@ fn save_locked(
     }
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
     let dictionary = std::mem::take(&mut thin.dictionary);
-    let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
+    #[derive(serde::Serialize)]
+    struct Stored<'a> {
+        #[serde(flatten)]
+        book: &'a SpeechProject,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ipa_annotations: Option<&'a ipa_annotations::Notes>,
+    }
+    let text = serde_json::to_string_pretty(&Stored { book: &thin, ipa_annotations: thin.ipa_annotations.as_ref() })
+        .map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
         if legacy && thin.performance.as_ref().is_some_and(|doc| !doc.is_empty()) {
             backup_legacy(&dir, snapshot)?;
@@ -1608,6 +1637,21 @@ pub(super) fn edit_snapshot<R>(
     pid: &str,
     change: impl FnOnce(&mut SpeechProject) -> Result<R, String>,
 ) -> Result<(R, SpeechProject), String> {
+    edit_document(workspace, pid, None, change)
+}
+
+pub(super) fn edit_ipa(
+    workspace: &Path, pid: &str, revision: u64, change: ipa_annotations::Change,
+) -> Result<String, String> {
+    crate::app::RequestContext::with_exact_revision(revision, || {
+        edit_document(workspace, pid, Some(revision), |book| change.apply(pid, book)).map(|(id, _)| id)
+    })
+}
+
+fn edit_document<R>(
+    workspace: &Path, pid: &str, ipa_revision: Option<u64>,
+    change: impl FnOnce(&mut SpeechProject) -> Result<R, String>,
+) -> Result<(R, SpeechProject), String> {
     with_write_snapshot(workspace, pid, |snapshot| {
         // Keep only fingerprints, never private sample or reading content. A replay
         // is recognized only while the same project still has the committed result.
@@ -1646,7 +1690,14 @@ pub(super) fn edit_snapshot<R>(
             .filter(|b| b.review == "approved")
             .map(|b| (b.id.clone(), b.approved_take))
             .collect();
+        let mut notes = project.ipa_annotations.clone();
+        if ipa_revision.is_some_and(|expected| expected != revision) {
+            return Err(format!("{}: stale IPA revision", crate::app::PROJECT_CHANGED));
+        }
         let out = change(&mut project)?;
+        if ipa_revision.is_some() {
+            notes.clone_from(&project.ipa_annotations);
+        }
         project.validate_provisional_transitions(selections.as_ref())?;
         let remaining = pending_recordings(&project);
         let unchanged_document = original.is_some() && Some(performance_digest(&project)?) == original;
@@ -1760,8 +1811,9 @@ pub(super) fn edit_snapshot<R>(
         if let Some(previous) = old_samples {
             protect_samples(&workspace.join(pid), &previous, &project)?;
         }
-        let publish = || save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None, Ok(()));
-        let mut saved = if project.editor_update && !legacy {
+        let has_notes = notes.is_some();
+        let publish = || save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None, Ok(()), notes);
+        let mut saved = if project.editor_update && (!legacy || has_notes) {
             crate::app::RequestContext::with_exact_revision(revision, publish)?
         } else {
             publish()?
