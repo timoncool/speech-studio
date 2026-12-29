@@ -57,6 +57,8 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("voice_level", "update", "voice"),
     ("voice_design", "create", "voice"),
     ("voice_design_keep", "create", "voice"),
+    ("voice_transfer", "create", "voice"),
+    ("voice_transfer_keep", "create", "voice"),
     ("voice_restore", "restore", "voice"),
     ("voice_ref_apply", "update", "voice"),
     ("listen_speaker_remember", "update", "listening"),

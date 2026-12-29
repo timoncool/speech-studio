@@ -3,6 +3,97 @@ use super::*;
 mod director;
 
 #[tokio::test]
+async fn verify29_tools() {
+    if !crate::mcp::isolated_test("app::tools::tests::verify29_tools") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut state = crate::AppState::new(root.path());
+    state.models_root = root.path().join("models");
+    state.voices_dir = root.path().join("voices");
+    std::fs::create_dir_all(&state.voices_dir).unwrap();
+    crate::audio::wavio::write_mono_f32(&state.voices_dir.join("A.wav"), &[0.1; 32000], 16000).unwrap();
+    let api = crate::build_router(state.clone());
+    let rpc = |profile: &str, method: &str, params: Value| {
+        let request = Request::post(format!("/mcp?profile={profile}"))
+            .header("host", "localhost").header("content-type", "application/json")
+            .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())).unwrap();
+        let api = api.clone();
+        async move {
+            let response = api.oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            serde_json::from_slice::<Value>(&reply_of(response).await.unwrap().bytes).unwrap()
+        }
+    };
+    let full = rpc("full", "tools/list", json!({})).await;
+    let live = rpc("live", "tools/list", json!({})).await;
+    for name in ["voice_transfer_reference","voice_transfer_suggest","voice_transfer","voice_transfer_sample","voice_transfer_keep"] {
+        for (list, visible) in [(&full, true), (&live, false)] {
+            assert_eq!(list["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == name), visible, "{name}");
+        }
+        let denied = rpc("live", "tools/call", json!({"name":name})).await;
+        assert_eq!(denied["error"]["code"], -32602);
+    }
+    let send = json!({"name":"voice_transfer_suggest","arguments":{"action":"confirm","token":"PRIVATE","input":{}}});
+    let denied = rpc("full", "tools/call", send.clone()).await;
+    assert_eq!(denied["result"]["isError"], true);
+    assert!(!denied.to_string().contains("PRIVATE"));
+    let reference = json!({"name":"A","source":"current","lang":"en","draft":"Private",
+        "span":{"start":0,"end":16000}});
+    let request = Request::post("/voices/transfer/reference")
+        .header("host","localhost").header("origin","http://localhost")
+        .header("x-speech-window","main").header("content-type","application/json")
+        .body(Body::from(reference.to_string())).unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let review: Value = serde_json::from_slice(&reply_of(response).await.unwrap().bytes).unwrap();
+    let id = review["reference_id"].as_str().unwrap();
+    let key = uuid::Uuid::new_v4().to_string();
+    let calls = json!([
+        {"name":"voice_transfer_reference","arguments":reference},
+        {"name":"voice_transfer_suggest","arguments":{"action":"prepare","input":{}}},
+        send,
+        {"name":"voice_transfer_sample","arguments":{"id":id,"preview_key":key}},
+        {"name":"voice_transfer_keep","arguments":{"id":id,"preview_key":key,"name":"New"}},
+        {"name":"voice_transfer","arguments":{"source":"A","lang":"en","text":"Target"}}
+    ]);
+    let batch = rpc("full","tools/call",json!({"name":"studio_batch","arguments":{"keep_going":true,"calls":calls}})).await;
+    let results = batch["result"]["structuredContent"]["calls"].as_array().unwrap();
+    assert_eq!(results.len(), 6);
+    for (index, call) in calls.as_array().unwrap().iter().enumerate() {
+        let single = rpc("full","tools/call",call.clone()).await;
+        assert_eq!(single["result"]["isError"], true, "{single}");
+        let error = results[index]["error"].as_str().unwrap();
+        if index < 3 {
+            assert!(error.contains("transfer_window_only"), "{error}");
+        }
+        assert!(!error.contains("PRIVATE"));
+    }
+    assert!(!state.voices_dir.join("New.wav").exists());
+
+    use crate::jobs::{JobKind, JobMeta};
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let running = state.jobs.enqueue(JobMeta::new(JobKind::VoiceTransfer, None), Box::new(move |_| {
+        blocked.recv_timeout(Duration::from_secs(10)).map_err(|error| error.to_string())?;
+        Ok(json!({}))
+    })).await.unwrap();
+    let queued = state.jobs.enqueue(JobMeta::new(JobKind::VoiceTransfer, Some("voice:transfer")),
+        Box::new(|_| panic!("cancelled preview ran"))).await.unwrap();
+    let args = json!({"job_id":queued});
+    let status = rpc("full","tools/call",json!({"name":"job_get","arguments":args})).await;
+    assert_eq!(status["result"]["structuredContent"]["id"], queued);
+    let cancelled = rpc("full","tools/call",json!({"name":"studio_batch","arguments":{"calls":[
+        {"name":"job_cancel","arguments":args}, {"name":"studio_wait","arguments":args}
+    ]}})).await;
+    release.send(()).unwrap();
+    assert_eq!(state.jobs.wait(&running, 5).await.unwrap()["status"], "done");
+    let terminal = &cancelled["result"]["structuredContent"]["calls"][1]["result"]["state"];
+    assert_eq!(terminal["id"], queued);
+    assert_eq!(terminal["status"], "cancelled");
+    assert!(terminal["result"].is_null());
+}
+
+#[tokio::test]
 async fn mcp_assistant_respects_profile_and_recipient_on_the_shared_router() {
     use axum::{body::{to_bytes, Body}, http::Request, Router};
     use dub_llm::test_http::{serve, Reply};
@@ -562,8 +653,6 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/projects/{pid}/blocks/{bid}/performance/unlink", "only the author may detach an accepted performance"),
     ("GET", "/projects/{pid}/performance", "only the native author window may obtain an editor lease and private block and role access"),
     ("DELETE", "/projects/{pid}/performance", "only the owning editor may revoke its lease and cancel its pending work"),
-    ("POST", "/voices/transfer/suggest", "only the author window can approve sending this exact transfer text to the displayed recipient"),
-    ("POST", "/voices/transfer/reference", "the author window selects a temporary private reference and reviews its transcript"),
     ("GET", "/voices/transfer/reference", "only the selecting window can listen to the temporary reference"),
     ("GET", "/voices/voxcpm/status", "the local author reviews private corpus inventory and device availability"),
     ("POST", "/voices/voxcpm/datasets", "the author supplies recordings, transcripts and explicit training consent"),
@@ -653,21 +742,6 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
         "/listen/record/start",
         "the microphone is turned on only by the person, with their button in the window",
     ),
-    (
-        "POST",
-        "/voices/transfer",
-        "a voice transfer is an interactive window flow: the person picks the voices and listens before keeping anything",
-    ),
-    (
-        "GET",
-        "/voices/transfer/sample",
-        "the transfer sample is audio for the person's ears in the window, not a result an agent can judge",
-    ),
-    (
-        "POST",
-        "/voices/transfer/keep",
-        "keeping a transferred voice is the person's decision in the window after they have listened",
-    ),
 ];
 
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
@@ -722,6 +796,7 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
             other => other.as_str().unwrap_or("string").to_string(),
         };
         match (kind.as_str(), name) {
+            ("string", "preview_key") => json!(uuid::Uuid::new_v4().to_string()),
             ("integer", "from") if tool.name == "project_block_fragment" => json!(0),
             ("integer", _) => json!(1),
             ("number", _) => json!(1.5),

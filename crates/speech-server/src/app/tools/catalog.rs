@@ -738,6 +738,7 @@ pub(super) fn tools() -> &'static [Tool] {
             },
         ];
         all.extend(speech_tools::tools());
+        all.extend(voice_transfer::tools());
         all.extend(listen_process::tools());
         all.extend(director::tools());
         all.extend(atomic::tools());
@@ -822,6 +823,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "voice_sample",
         "voice_asr_options",
         "voice_design_sample",
+        "voice_transfer_sample",
         "dictionary_import",
         "dictionary_try_file",
         "project_dictionary_counts",

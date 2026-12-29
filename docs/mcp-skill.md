@@ -106,11 +106,17 @@ connected and the address to paste.
   Only the originating window can submit its own job_id and original zero-based index; a shared assistant cannot
   apply preview IDs. Do not substitute manual trimming. On a changed source (409), stop and review fresh candidates;
   do not retry. A separately requested manual trim takes only name and start/end in seconds.
-  For a transfer already in the queue, use `job_get`, `studio_wait` or `job_cancel` with its
+  For an authorized local library voice, `voice_transfer` takes source (exact name), lang and
+  text (up to 240 characters). Keep its private preview_key for this job only. Never share it.
+  Use `job_get`, `studio_wait` or `job_cancel` with its
   job_id, not a reference or preview ID. `studio_wait` with `until: "voice_transfer"` waits
   for that kind of work. Completion does not add a voice to the library.
-  The author selects the reference, approves any external text recipient, listens and chooses
-  a preview and a fresh name in the window. Neither a profile nor `studio_batch` grants consent.
+  Pass the successful result's id and the same preview_key to `voice_transfer_sample`.
+  Only after the person listens and asks to save, call `voice_transfer_keep` once with both
+  values and a fresh name. Never auto-save or retry a cancelled, expired or foreign preview.
+  Private cuts (`voice_transfer_reference`) and suggestions (`voice_transfer_suggest`) require
+  the author window and return transfer_window_only to agents. Never submit private text
+  for external processing. Neither a profile nor `studio_batch` grants consent.
   A voice from a description: `voice_design` (description best in English or Chinese, a sample text,
   1-6 candidates; a job), `voice_design_sample` (a candidate as a file), then `voice_design_keep` (one candidate into the
   library). `voice_sample` gives a voice's reference as a file (`original` - before cleaning), `voice_photo_get` its photo.

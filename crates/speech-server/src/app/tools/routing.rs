@@ -40,6 +40,13 @@ pub(super) async fn respond_with(api: Router, call: Call) -> Result<Response, St
         }
     }
     let request = match call.payload {
+        Payload::Transfer { owner, body } => {
+            let builder = builder.extension(voice_transfer::Owner(owner));
+            match body {
+                Some(body) => builder.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())),
+                None => builder.body(Body::empty()),
+            }
+        }
         Payload::None | Payload::Stream { body: None, .. } => builder.body(Body::empty()),
         Payload::Window { command, .. } => return Err(format!("{command} is a command of the studio's window, not a route")),
         Payload::Json(body) | Payload::Stream { body: Some(body), .. } => builder.header(header::CONTENT_TYPE, "application/json").body(Body::from(body.to_string())),

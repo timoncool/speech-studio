@@ -22,6 +22,7 @@ mod routing;
 mod speech_tools;
 mod studio_tools;
 mod summaries;
+mod voice_transfer;
 mod window;
 
 use activity::*;
@@ -33,7 +34,8 @@ use routing::*;
 use summaries::*;
 
 pub(crate) use assistant::{agent_llm, ask_agent, follow_agent_steps};
-pub(crate) use window::{track, REV_HEADER};
+pub(crate) use window::REV_HEADER;
+pub(crate) use voice_transfer::track;
 pub use window::{window_events, window_focus, window_result};
 
 /// The studio's API router, set once the service has built it.
@@ -58,6 +60,7 @@ pub(crate) const LIMIT: usize = 60_000;
 
 /// What a tool sends to its route.
 enum Payload {
+    Transfer { owner: uuid::Uuid, body: Option<Value> },
     None,
     Json(Value),
     /// Multipart form fields and files, as the page uploads them.
@@ -465,6 +468,10 @@ async fn route_answer(
     journal: impl FnOnce(Option<&Value>),
 ) -> Result<Answer, String> {
     let asked = call.path.clone();
+    let transfer_owner = match &call.payload {
+        Payload::Transfer { owner, .. } if name == "voice_transfer" => Some(*owner),
+        _ => None,
+    };
     let response = respond_with(api, call).await?;
     if !response.status().is_success() {
         if name == "models_select" {
@@ -538,7 +545,14 @@ async fn route_answer(
     {
         journal(Some(&value));
     }
-    Ok(Answer::Json(shape(name, args, value)))
+    let mut result = shape(name, args, value);
+    if let Some(owner) = transfer_owner {
+        if !result["job_id"].is_string() {
+            return Err("missing transfer job_id".into());
+        }
+        result["preview_key"] = json!(owner.to_string());
+    }
+    Ok(Answer::Json(result))
 }
 
 /// The tools allowed for the Assistant panel, as OpenAI-style functions.
