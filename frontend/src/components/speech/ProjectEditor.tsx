@@ -20,6 +20,7 @@ import type { TakeAccess } from "./HistoryDialog";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
 import { RestartTake, transportSpace } from "../../lib/restartTake";
+import { navigationArrow, wordTarget } from "../../lib/wordBlockNavigation";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
@@ -584,6 +585,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const listening = useRef(false);
   const seekTimer = useRef<number | null>(null);
   const seekWanted = useRef<number | null>(null);
+  const loaded = useRef<{ id: string; active: number | null; take: Take; at: number; pending: number | null } | null>(null);
   const gapLeft = useRef<number | null>(null);
   const gapTotal = useRef(0);
   // The pause being waited now and when it began: what is left of it is measured from the clock, never from a slice
@@ -755,6 +757,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }, [lastPlayedId, nextId, playbackProject, transportBlocks, timeline]);
   const waitAt = gap?.entry ? pausePosition(gap.entry, gap.total - gapElapsed) : null;
   const cancelSeek = useCallback(() => {
+    if (loaded.current) loaded.current.pending = null;
     if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
     seekTimer.current = null;
     seekWanted.current = null;
@@ -1039,6 +1042,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setGapElapsed(0);
   }, []);
   const clearListen = useCallback(() => {
+    loaded.current = null;
     listenRevision.current++;
     listening.current = false;
     followTail.current = false;
@@ -1153,7 +1157,12 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   };
   useEffect(() => {
     const toggle = (e: KeyboardEvent) => {
-      if (!session.active || menu || bookDialog.current || !transportSpace(e)) return;
+      if (!session.active || menu || bookDialog.current) return;
+      if (listening.current && !drag.current && !restart.pending && navigationArrow(e)) {
+        if (navigate(e.key)) e.preventDefault();
+        return;
+      }
+      if (!transportSpace(e)) return;
       if (audio.current || queue.length) {
         e.preventDefault();
         if (paused) resumeAudio();
@@ -1208,10 +1217,27 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     livePlayer?.stop();
     const [from, to] = take.cut ?? [0, Infinity];
     session.load(takeSrc(b, take), volume.current, rate.current, Math.max(at, from), to, () => {
+      loaded.current = null;
       setPlaying(null);
       setSounding(null);
       setPreview(false);
     });
+    const source = { id: b.id, active: b.active, take, at: Math.max(at, from), pending: null as number | null };
+    loaded.current = source;
+    const element = audio.current!;
+    if (element.readyState < HTMLMediaElement.HAVE_METADATA) {
+      // PlaybackSession positions the initial cut first; an arrow pressed during loading supersedes it.
+      element.addEventListener("loadedmetadata", () => {
+        if (!session.active || audio.current !== element || loaded.current !== source || source.pending === null) return;
+        const block = playbackNow.current.playbackById.get(source.id);
+        const latest = block?.takes.find(candidate => candidate.n === take.n);
+        if (block && block.active === source.active && !block.hidden && latest && sameRecording(latest, take) &&
+            latest.cut?.[0] === take.cut?.[0] && latest.cut?.[1] === take.cut?.[1] &&
+            latest.text === block.text && latest.text === take.text && latest.qc?.text_checked &&
+            JSON.stringify(latest.qc.timed) === JSON.stringify(take.qc?.timed)) element.currentTime = source.pending;
+      }, { once: true });
+    }
+    element.addEventListener("seeked", () => { source.pending = null; });
     setPlaying(b.id);
     setSounding(take);
     pausedNow.current = hold;
@@ -2227,7 +2253,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       await readQueue(job);
     }
   };
-  const playExisting = (id: string, mode: "single" | "existingOnly", step?: 1 | -1) => {
+  const playExisting = (id: string, mode: "single" | "existingOnly", step?: 1 | -1, includeAnchor = false) => {
     if (!session.active) return;
     const outside = !step && autoplayView && !playbackById.has(id);
     const source = outside ? project : playbackProject;
@@ -2235,7 +2261,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     if (!source) return;
     let at = order.findIndex((b) => b.id === id);
     if (at < 0) return;
-    if (step) at += step;
+    if (step && !includeAnchor) at += step;
     while (at >= 0 && at < order.length) {
       const b = order[at];
       const take = currentPlaybackTake(source, b);
@@ -2249,17 +2275,53 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
         followTail.current = mode === "existingOnly";
         setWaitingForJob(null);
         setPreview(false);
-        startTake(b, take, rest, 0, !!step && paused);
-        return;
+        startTake(b, take, rest, 0, !!step && pausedNow.current);
+        return true;
       }
       if (!step && mode === "single") break;
       at += step ?? 1;
     }
     if (!step) stopAudio();
   };
-  const listenFrom = (id: string) => playExisting(id, continuous ? "existingOnly" : "single");
+  const listenFrom = (id: string) => { playExisting(id, continuous ? "existingOnly" : "single"); };
   const skip = (step: 1 | -1) => {
     if (playing) playExisting(playing, continuous || followTail.current ? "existingOnly" : "single", step);
+  };
+  const navigate = (key: string) => {
+    if (!playbackProject || playbackNow.current.playbackProject !== playbackProject) return false;
+    const element = audio.current;
+    const source = element ? loaded.current : null;
+    const hit = seekWanted.current === null ? null : seekProject(timeline.entries, seekWanted.current);
+    const id = hit?.id ?? source?.id ?? lastPlayedId;
+    if (!id || (!element && !queue.length)) return false;
+    const inGap = hit ? hit.pauseLeft > 0 : !element;
+    const step = key === "ArrowUp" || key === "ArrowLeft" ? -1 : 1;
+    if (key === "ArrowUp" || key === "ArrowDown") {
+      return playExisting(id, continuous ? "existingOnly" : "single", step, inGap && step === -1);
+    }
+    if (inGap) return false;
+    const block = playbackById.get(id);
+    if (!block || block.hidden || playbackProject.status?.[id]?.state === "skipped") return false;
+    const take = !hit && preview ? block.takes.find(candidate => candidate.n === source?.take.n)
+      : currentPlaybackTake(playbackProject, block);
+    if (!take) return false;
+    if (hit) {
+      const target = wordTarget(block.text, take, (take.cut?.[0] ?? 0) + hit.offset, step);
+      if (target === null) return false;
+      const index = timeline.entries.findIndex(entry => entry.id === id);
+      setWaitingForJob(null);
+      startTake(block, take, continuous ? timeline.entries.slice(index + 1).map(entry => entry.id) : [], target, pausedNow.current);
+      return true;
+    }
+    if (!source || !element || block.active !== source.active || !sameRecording(take, source.take) ||
+        take.cut?.[0] !== source.take.cut?.[0] || take.cut?.[1] !== source.take.cut?.[1]) return false;
+    const loading = element.readyState < HTMLMediaElement.HAVE_METADATA;
+    const at = (loading || element.seeking) && source.pending !== null ? source.pending : loading ? source.at : element.currentTime;
+    const target = wordTarget(block.text, take, at, step);
+    if (target === null) return false;
+    source.pending = target;
+    if (!loading) element.currentTime = target;
+    return true;
   };
   const rememberSelection = () => {
     if (!selected.length) return;
