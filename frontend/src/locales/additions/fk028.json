@@ -1,0 +1,26 @@
+{
+  "en": { "voices": {
+    "transferMissingModel": "Install the voice transfer model in Settings.",
+    "transferExpired": "This preview is no longer available. Generate a new one."
+  } },
+  "ru": { "voices": {
+    "transferMissingModel": "Установите модель переноса голоса в настройках.",
+    "transferExpired": "Проба больше недоступна. Создайте новую."
+  } },
+  "zh": { "voices": {
+    "transferMissingModel": "请在设置中安装声音迁移模型。",
+    "transferExpired": "此试听样本已不可用。请重新生成。"
+  } },
+  "es": { "voices": {
+    "transferMissingModel": "Instala el modelo de transferencia de voz en Ajustes.",
+    "transferExpired": "Esta muestra ya no está disponible. Genera una nueva."
+  } },
+  "fr": { "voices": {
+    "transferMissingModel": "Installez le modèle de transfert de voix dans les paramètres.",
+    "transferExpired": "Cet aperçu n’est plus disponible. Générez-en un autre."
+  } },
+  "pt": { "voices": {
+    "transferMissingModel": "Instale o modelo de transferência de voz nas configurações.",
+    "transferExpired": "Esta prévia não está mais disponível. Gere outra."
+  } }
+}

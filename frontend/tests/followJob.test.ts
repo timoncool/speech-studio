@@ -1492,6 +1492,32 @@ it.each(["analyze", "voice_transcript", "voice_clean"] as const)("supports a pro
   }
 });
 
+it.each(["transfer_model_missing", "future_mode: unsupported cadence"])("keeps transfer diagnostics on replay: %s", async error => {
+  const result = followJob("a", "voice_transfer");
+  streams[0].send({ type: "error", error });
+  const message = error === "transfer_model_missing" ? i18n.t("voices.transferMissingModel") : error;
+  await expect(result).rejects.toMatchObject({ code: error, message });
+  await expect(followJob("a", undefined)).rejects.toMatchObject({ code: error, message });
+  expect(useStore.getState().activities.filter(a => a.kind === "error").map(a => a.text))
+    .toEqual([expect.stringContaining(message)]);
+  expect(streams).toHaveLength(1);
+});
+
+it("detaches transfer before a late error and receives cancellation only on reconnect", async () => {
+  const controller = new AbortController();
+  const first = followJob("a", "voice_transfer", { signal: controller.signal });
+  const late = streams[0].onmessage!;
+  controller.abort();
+  await expect(first).rejects.toMatchObject({ name: "AbortError" });
+  expect(streams[0].close).toHaveBeenCalledOnce();
+  const next = followJob("a", "voice_transfer");
+  late({ data: JSON.stringify({ type: "error", error: "transfer_model_missing" }) });
+  streams[1].send({ type: "cancelled" });
+  await expect(next).rejects.toBeInstanceOf(JobCancelledError);
+  expect(useStore.getState().terminalJobs.get("a")?.status).toBe("cancelled");
+  expect(playSfx).not.toHaveBeenCalled();
+});
+
 it("preserves revision bases", async () => {
   const reply = (rev: number, body: unknown, token = "a") => Response.json(body, { headers: {
     "x-project-rev": String(rev), "x-dictionary-rev": token.repeat(64),

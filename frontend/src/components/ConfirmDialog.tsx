@@ -21,6 +21,8 @@ export default function ConfirmDialog({ title, message, confirmLabel, danger = f
   const initialFocus = useRef(true);
   const titleId = useId();
   const messageId = useId();
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(() => { if (!busy) onCancel(); }, true, true, dialog);
 
   const runConfirm = async () => {
     if (busy || disabled) return;
@@ -35,16 +37,18 @@ export default function ConfirmDialog({ title, message, confirmLabel, danger = f
   };
 
   useLayoutEffect(() => {
-    if (busy) return;
+    if (busy) {
+      dialog.current?.focus();
+      return;
+    }
     if (danger || disabled || error !== null) cancelRef.current?.focus();
     else if (initialFocus.current) confirmRef.current?.focus();
     initialFocus.current = false;
   }, [busy, danger, disabled, error]);
-  useEscapeLayer(() => { if (!busy) onCancel(); });
 
   return (
     <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); if (!busy) onCancel(); }}>
-      <div role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId}
+      <div ref={dialog} tabIndex={-1} role="alertdialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={messageId}
         className="w-[min(92vw,420px)] rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-start gap-3">
           {danger && <TriangleAlert size={18} className="shrink-0 mt-0.5 text-[var(--color-warn)]" />}

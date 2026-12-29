@@ -19,6 +19,15 @@ type Group = {
 const following = new Map<string, Group>();
 const recovering = new WeakSet<JobStreamError>();
 
+function followedFailure(error?: string, kind?: JobKind) {
+  if (kind !== "voice_transfer" || !error || error === "voice_source_changed") return jobFailure(error, kind);
+  const detail = error === "transfer_model_missing" ? i18n.t("voices.transferMissingModel")
+    : error === "transfer_gone" ? i18n.t("voices.transferExpired") : "";
+  const failure = new ApiError(error, detail);
+  if (detail) failure.message = detail;
+  return failure;
+}
+
 export async function followJob(jobId: string, kind: JobKind | undefined, options: Options = {}): Promise<unknown> {
   const { signal, snapshot, pid, agentLabel } = options;
   if (signal?.aborted) throw new DOMException("aborted", "AbortError");
@@ -29,7 +38,7 @@ export async function followJob(jobId: string, kind: JobKind | undefined, option
   const terminal = useStore.getState().terminalJobs?.get(jobId);
   if (terminal) {
     if (terminal.status === "cancelled" && !agentLabel) throw new JobCancelledError();
-    if (terminal.status === "error" && !agentLabel) throw jobFailure(terminal.error, terminal.kind ?? kind);
+    if (terminal.status === "error" && !agentLabel) throw followedFailure(terminal.error, terminal.kind ?? kind);
     return terminal.result;
   }
   const label = agentLabel ?? (kind ? i18n.t(`jobs.kind.${kind}`) : i18n.t("bridge.job.other"));
@@ -104,6 +113,7 @@ export async function followJob(jobId: string, kind: JobKind | undefined, option
     else setProgress(stage, message, null);
     if (outcome !== "cancelled" && notify) playSfx(outcome);
   }
+  let streamFailure: Error | undefined;
   try {
     const { progress, detachedProgress } = useStore.getState();
     const resuming = progress?.job?.id === jobId && progress.job.phase === "running";
@@ -114,7 +124,7 @@ export async function followJob(jobId: string, kind: JobKind | undefined, option
       reconcileJobProgress(snapshot, options.discoveryVersion ?? 0);
       update(jobEvent(snapshot));
       if (snapshot.status === "cancelled") throw new JobCancelledError();
-      if (snapshot.status === "error") throw jobFailure(snapshot.error, snapshot.kind ?? kind);
+      if (snapshot.status === "error") throw followedFailure(snapshot.error, snapshot.kind ?? kind);
       finish("success", i18n.t("bridge.jobDone", { kind: group.label }));
       return snapshot.result;
     }
@@ -126,6 +136,10 @@ export async function followJob(jobId: string, kind: JobKind | undefined, option
     // display, but only the leader publishes subsequent events shared by the group.
     let joining = true;
     const ordered = (e: JobEvent, ticket?: number, displayOnly?: boolean) => {
+      if (signal?.aborted) return;
+      if (e.type === "error" && (e.kind ?? kind) === "voice_transfer") {
+        streamFailure = followedFailure(e.error, "voice_transfer");
+      }
       if (e.type === "progress" && !signal?.aborted && !group.finished) options.onProgress?.(e);
       if (!joining && group.followers.values().next().value !== member) return;
       // Replaying the checkpoint on subscribe is not evidence that the service recovered.
@@ -145,7 +159,8 @@ export async function followJob(jobId: string, kind: JobKind | undefined, option
     const result = await watching;
     finish("success", i18n.t("bridge.jobDone", { kind: group.label }));
     return result;
-  } catch (e) {
+  } catch (reason) {
+    const e = streamFailure ?? reason;
     if (e instanceof JobStreamError) {
       // Only observers with a pending retry retain ownership after the transport ends.
       const editorOwnsRecovery = [...group.leases.values()].some(lease => lease.notify) ||
