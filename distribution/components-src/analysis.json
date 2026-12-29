@@ -552,12 +552,12 @@
       "kind": "model",
       "family": "analysis",
       "label": {
-        "en": "Speaker separation",
-        "ru": "Разметка говорящих",
-        "zh": "说话人分离",
-        "es": "Diarización",
-        "fr": "Segmentation en locuteurs",
-        "pt": "Diarização"
+        "en": "Speaker diarization (Nemotron 3)",
+        "ru": "Разметка говорящих (Nemotron 3)",
+        "zh": "说话人分离（Nemotron 3）",
+        "es": "Diarización (Nemotron 3)",
+        "fr": "Segmentation en locuteurs (Nemotron 3)",
+        "pt": "Diarização (Nemotron 3)"
       },
       "releases": [
         {

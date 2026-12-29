@@ -1,5 +1,6 @@
 use super::*;
 
+mod pin_diar;
 mod pin_gemma;
 mod pin_unsloth;
 #[cfg(test)]
@@ -33,10 +34,7 @@ pub(super) fn register(registry: &mut Registry) {
         file("weights", Root::Models, "voice-gate/redimnet2_b3_lm.onnx", Extract::None, &[]));
     registry.register(Some("wespeaker"), Kind::Model, "analysis", "wespeaker-resnet34", "onnx", "lm",
         file("weights", Root::Models, "faces/wespeaker/voxceleb_resnet34_LM.onnx", Extract::None, &[]));
-    registry.register(Some("sortformer"), Kind::Model, "analysis", "nemotron-diar-v3", "onnx", "streaming",
-        file("license", Root::Models, "nemotron-diar/LICENSE", Extract::None, &[]));
-    registry.host.adapters.last_mut().unwrap().files.push(
-        file("weights", Root::Models, "nemotron-diar/nemotron3_diar_v3.onnx", Extract::None, &[]));
+    pin_diar::register(registry);
     registry.register(Some("wake-word"), Kind::Model, "analysis", "wav2vec2phoneme", "onnx-vocab", "int8",
         file("weights", Root::Models, "wake-word/model.int8.onnx", Extract::None, &[]));
     registry.host.adapters.last_mut().unwrap().files.push(
