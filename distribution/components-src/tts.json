@@ -15,6 +15,32 @@
       "mirrors": []
     },
     {
+      "file_id": "qwen3-tts-vulkan-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-vulkan-windows-x64.dll",
+      "bytes": 41529856,
+      "sha256": "a9440ef91097312a1a87826bad0fd7f5f1fa8efefc2bca5f68c9274cd629f611",
+      "marker": "qwen3-tts/ggml-vulkan.dll",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/ggml-vulkan.dll",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-vulkan-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-vulkan-linux-x64.so",
+      "bytes": 42242640,
+      "sha256": "efce535b0ba4a3d7803ab2ec75f0a1a06693fb44699baebbdd61dbc032c2177d",
+      "marker": "qwen3-tts/libggml-vulkan.so",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/libggml-vulkan.so",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
       "file_id": "qwen3-tts-base",
       "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q4_K_M.gguf",
       "bytes": 1219245248,
@@ -1145,6 +1171,22 @@
       "contents": []
     },
     {
+      "file_id": "qwen3-tts-vulkan-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-vulkan-windows-x64.dll",
+      "bytes": 41529856,
+      "sha256": "a9440ef91097312a1a87826bad0fd7f5f1fa8efefc2bca5f68c9274cd629f611",
+      "marker": "qwen3-tts/ggml-vulkan.dll",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-vulkan-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-vulkan-linux-x64.so",
+      "bytes": 42242640,
+      "sha256": "efce535b0ba4a3d7803ab2ec75f0a1a06693fb44699baebbdd61dbc032c2177d",
+      "marker": "qwen3-tts/libggml-vulkan.so",
+      "contents": []
+    },
+    {
       "file_id": "qwen3-tts-base",
       "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q4_K_M.gguf",
       "bytes": 1219245248,
@@ -1889,6 +1931,56 @@
                 {
                   "role": "codec",
                   "file_id": "qwen3-tts-codec-codec"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-vulkan",
+      "kind": "engine",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS · Vulkan module",
+        "ru": "Qwen3-TTS · Модуль Vulkan",
+        "zh": "Qwen3-TTS · Vulkan 模块",
+        "fr": "Qwen3-TTS · Module Vulkan",
+        "es": "Qwen3-TTS · Módulo Vulkan",
+        "pt": "Qwen3-TTS · Módulo para Vulkan"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.2.2",
+          "version": "0.2.2",
+          "order": 1,
+          "protocol": "qwen3-tts",
+          "abi": "ggml",
+          "builds": [
+            {
+              "variant": "vulkan",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-vulkan-windows"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "vulkan",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-vulkan-linux"
                 }
               ],
               "needs": []
@@ -2963,6 +3055,26 @@
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "codec",
       "file_id": "qwen3-tts-codec-codec"
+    },
+    {
+      "platform": "windows",
+      "id": "qwen3-tts-vulkan",
+      "dest_rel": "models/qwen3-tts/ggml-vulkan.dll",
+      "alias": "qwen3-tts-vulkan@windows",
+      "unit_id": "qwen3-tts-vulkan",
+      "release_id": "engine-0.2.2",
+      "variant": "vulkan",
+      "file_id": "qwen3-tts-vulkan-windows"
+    },
+    {
+      "platform": "linux",
+      "id": "qwen3-tts-vulkan",
+      "dest_rel": "models/qwen3-tts/libggml-vulkan.so",
+      "alias": "qwen3-tts-vulkan@linux",
+      "unit_id": "qwen3-tts-vulkan",
+      "release_id": "engine-0.2.2",
+      "variant": "vulkan",
+      "file_id": "qwen3-tts-vulkan-linux"
     },
     {
       "platform": "all",

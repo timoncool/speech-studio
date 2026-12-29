@@ -910,6 +910,12 @@ pub(crate) fn tts_generation(
     unit: &str, member: &str,
 ) -> Result<Option<(PathBuf, std::sync::Arc<crate::app::component_sessions::Lease>)>, String> {
     let Some(snapshot) = crate::jobs::current_components() else { return Ok(None) };
+    pinned_tts_generation(&snapshot, unit, member)
+}
+
+pub(crate) fn pinned_tts_generation(
+    snapshot: &crate::app::component_sessions::JobSnapshot, unit: &str, member: &str,
+) -> Result<Option<(PathBuf, std::sync::Arc<crate::app::component_sessions::Lease>)>, String> {
     let lease = match snapshot.acquire(unit) {
         Ok(lease) => lease,
         Err(error) if error.to_string() == "not_selected" => return Ok(None),

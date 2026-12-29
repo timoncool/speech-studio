@@ -94,6 +94,11 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
     }
     registry.register_profiles("tts");
     release_qwen::register_module(registry, build);
+    if build == Build::Vulkan && release_qwen::native_supported(&registry.host, build) {
+        let path = if cfg!(windows) { "qwen3-tts/ggml-vulkan.dll" } else { "qwen3-tts/libggml-vulkan.so" };
+        registry.register(Some("qwen3-tts-vulkan"), Kind::Engine, "tts", "qwen3-tts", "ggml", "vulkan",
+            file("module", Root::Models, path, Extract::None, &[]));
+    }
 }
 
 impl Snapshot {

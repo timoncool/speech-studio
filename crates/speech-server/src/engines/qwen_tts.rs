@@ -425,7 +425,8 @@ pub fn design_installed(models_root: &Path, quant: &str) -> bool {
 
 pub fn installed(models_root: &Path, quant: &str, clone: bool, stress: bool) -> bool {
     let d = dir(models_root);
-    (clone || library_installed(models_root))
+    (!stress || clone)
+        && (clone || library_installed(models_root))
         && d.join(CODEC).is_file()
         && talker(models_root, quant, clone).is_some_and(|t| t.is_file())
         && (!stress || d.join(STRESS_LORA).is_file())
@@ -509,9 +510,18 @@ pub(super) fn talker_generation(quant: &str, path: &Path, role: &str)
     let name = path.file_name().and_then(|s| s.to_str()).ok_or("invalid Qwen talker path")?;
     let generation = super::models::tts_generation(&format!("{prefix}{suffix}"), &format!("{DIR}/{name}"))?;
     if let Some((_, lease)) = &generation {
-        lease.lookup(&format!("models/{DIR}/{CODEC}")).map_err(|e| format!("qwen3-tts codec: {e:#}"))?;
+        let codec = lease.lookup(&format!("models/{DIR}/{CODEC}")).map_err(|e| format!("qwen3-tts codec: {e:#}"))?;
+        verify_codec(&codec)?;
     }
     Ok(generation)
+}
+
+pub(crate) fn verify_codec(codec: &Path) -> Result<(), String> {
+    let digest = speech_setup::sha256_file(codec, &|| false).map_err(|e| format!("qwen3-tts codec: {e}"))?;
+    if digest.as_deref() != Some("1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94") {
+        return Err("qwen3-tts: incompatible 12 Hz codec".into());
+    }
+    Ok(())
 }
 
 impl Engine {
@@ -564,9 +574,23 @@ impl Engine {
         let d = dir(generation.as_ref().map_or(models_root, |(root, _)| root.as_path()));
         let talker = d.join(talker.file_name().ok_or("invalid Qwen talker path")?);
         let lib = dir(models_root);
+        let mut modules = Vec::new();
         if let (Some(unit), Some(module)) = (module_component(build), module(build)) {
-            if super::models::tts_generation(unit, &format!("{DIR}/{module}"))?.is_some() {
-                return Err("qwen3-tts: native module requires a matching projected library and restart".into());
+            let alias = match build {
+                Build::Cuda12 => Some("qwen3-tts-cuda12"),
+                Build::Cuda13 => Some("qwen3-tts-cuda13"),
+                _ => None,
+            };
+            for id in std::iter::once(unit).chain(alias) {
+                if let Some((root, lease)) = super::models::tts_generation(id, &format!("{DIR}/{module}"))? {
+                    let digest = |path: PathBuf| speech_setup::sha256_file(&path, &|| false)
+                        .map_err(|e| format!("qwen3-tts: {}: {e}", path.display()))?
+                        .ok_or_else(|| format!("qwen3-tts: module verification cancelled: {id}"));
+                    if digest(lib.join(module))? != digest(dir(&root).join(module))? {
+                        return Err("qwen3-tts: native module requires a matching projected library and restart".into());
+                    }
+                    modules.push(lease);
+                }
             }
         }
         // its ggml libraries sit beside it under names other engines' libraries could share: this folder comes first
@@ -592,6 +616,9 @@ impl Engine {
             }),
             stop: AtomicBool::new(false),
         };
+        for lease in modules {
+            lease.confirm(lease.generation(), false).map_err(|e| format!("qwen3-tts module: {e:#}"))?;
+        }
         let Inner::Native(native) = &engine.inner else { unreachable!("built above") };
         let kind = unsafe { CStr::from_ptr((native.api.model_type)(native.raw)) }.to_string_lossy().into_owned();
         if kind != expected {

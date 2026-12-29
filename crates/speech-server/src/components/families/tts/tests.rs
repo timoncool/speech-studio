@@ -96,6 +96,97 @@ fn big_omograph_requires_matching_dictionaries() {
     assert!(resolve(&doc, &ids).is_err());
 }
 
+#[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[test]
+fn vulkan_module_is_bound_to_its_device_and_platform() {
+    let doc = source();
+    let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
+    let resolve_module = |build| snapshot.resolve(build, &["qwen3-tts-vulkan".into()],
+        &Default::default(), Default::default());
+    let selected = resolve_module(Build::Vulkan).unwrap();
+    let [file] = selected.files() else { panic!("expected one Vulkan module") };
+    assert_eq!(file.marker_bytes(), Some(if cfg!(windows) { 41_529_856 } else { 42_242_640 }));
+    assert_eq!(selected.builds()[0].os, std::env::consts::OS);
+    for build in [Build::Cpu, Build::Cuda12, Build::Cuda13, Build::Metal] {
+        assert!(resolve_module(build).is_err());
+    }
+}
+
+#[test]
+fn offline_omograph_switch_waits_for_the_consumer_and_rolls_back_without_downloads() {
+    use crate::app::{component_sessions::{Action, Request, Sessions}, Downloads};
+    use crate::engines::stress;
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let models = root.join("models");
+    let mut doc = source();
+    let unit_id = "ruaccent-omograph-big";
+    let big = doc["units"].as_array_mut().unwrap().iter_mut()
+        .find(|unit| unit["unit_id"] == unit_id).unwrap();
+    let releases = big["releases"].as_array_mut().unwrap();
+    let first = releases[0]["release_id"].as_str().unwrap().to_owned();
+    let mut second = releases[0].clone();
+    second["release_id"] = json!("next");
+    second["version"] = json!("next");
+    second["order"] = json!(2);
+    releases.push(second);
+    for file in doc["files"].as_array_mut().unwrap() {
+        let name = file["path"].as_str().unwrap().to_owned();
+        if !name.starts_with("ruaccent/") { continue; }
+        let path = models.join(&name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name.as_bytes()).unwrap();
+        file["bytes"] = json!(name.len());
+        file["sha256"] = json!(Sha256::digest(name.as_bytes()).iter()
+            .map(|byte| format!("{byte:02x}")).collect::<String>());
+    }
+    let active = models.join("active.json");
+    let settings = br#"{"qwen_tts_quant":"Q8_0","tts_backend":"cpu"}"#;
+    fs::write(&active, settings).unwrap();
+    let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
+    let sessions = Sessions::open(root);
+    sessions.set_fixture(snapshot.clone());
+    let downloads = Downloads::open(root);
+    let plan = |release: &str, action| sessions.prepare(Request {
+        unit_id: unit_id.into(), release_id: release.into(), variant: "big-poetry".into(),
+        digest: snapshot.digest(), action, offline: true,
+    }).unwrap();
+    let consume = || {
+        let job = sessions.pin().unwrap();
+        let (weights, lease) = stress::pinned_weights(&job).unwrap().unwrap();
+        assert_eq!(stress::omograph_model(&weights), "big_poetry");
+        for name in ["ruaccent/dictionary/accents.json.gz", "ruaccent/nn/nn_omograph/big_poetry/tokenizer.json"] {
+            assert_eq!(fs::read(weights.join(name)).unwrap(), name.as_bytes());
+        }
+        lease
+    };
+    assert!(stress::pinned_weights(&sessions.pin().unwrap()).unwrap().is_none());
+    let a = plan(&first, Action::Update);
+    assert!(a.execute(&downloads).unwrap().is_none());
+    let held = consume();
+    assert_eq!(held.generation(), a.generation());
+    let b = plan("next", Action::Update);
+    assert_ne!(a.generation(), b.generation());
+    let tokenizer = models.join("ruaccent/nn/nn_omograph/big_poetry/tokenizer.json");
+    let original = fs::read(&tokenizer).unwrap();
+    fs::write(&tokenizer, vec![0; original.len()]).unwrap();
+    assert!(b.execute(&downloads).is_err());
+    assert_eq!(consume().generation(), a.generation());
+    fs::write(tokenizer, original).unwrap();
+    drop(plan("next", Action::Update));
+    assert_eq!(consume().generation(), a.generation());
+    assert!(b.execute(&downloads).unwrap().is_none());
+    assert_eq!(consume().generation(), a.generation());
+    drop(held);
+    assert_eq!(consume().generation(), b.generation());
+    assert!(plan(&first, Action::Rollback).execute(&downloads).unwrap().is_none());
+    assert_eq!(consume().generation(), a.generation());
+    assert_eq!(fs::read(active).unwrap(), settings.as_slice());
+    assert!(downloads.snapshot().unwrap().queue.items.is_empty());
+}
+
 fn touch(path: &Path) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, b"fixture").unwrap();
@@ -128,4 +219,6 @@ fn unmanaged_layout_requires_every_graph_config_style_and_drama_layer() {
     for file in [qwen_tts::CODEC, qwen_tts::QUANTS[0].2] { touch(&qwen_tts::dir(root).join(file)); }
     assert!(qwen_tts::installed(root, "Q4_K_M", true, false));
     assert!(!qwen_tts::installed(root, "Q4_K_M", true, true));
+    assert!(qwen_tts::verify_codec(&qwen_tts::dir(root).join(qwen_tts::CODEC))
+        .unwrap_err().contains("incompatible 12 Hz codec"));
 }
