@@ -2,7 +2,7 @@ import { act } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import AssistantPanel from "../src/components/AssistantPanel";
 import TopBar from "../src/components/shell/TopBar";
-import { useChatStore, type ChatModels } from "../src/lib/chat";
+import { stopChat, useChatStore, type ChatModels } from "../src/lib/chat";
 import i18n from "../src/lib/i18n";
 import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 import { setUiScale } from "../src/lib/uiScale";
@@ -18,6 +18,9 @@ const { transport, models, chat } = vi.hoisted(() => {
     if (path === "/journal") return Response.json([]);
     if (path === "/mic/state") return Response.json({ on: false });
     if (path === "/v1/hub/state") return Response.json({ items: [] });
+    if (path === "/engine/capabilities") return Response.json({ selection: {} });
+    if (path === "/speech/say/voice") return Response.json({ engine: "", voice: null, params: null });
+    if (path === "/engines") return Response.json({ engines: [] });
     if (path === "/chat/models") return models();
     if (path === "/chat") return chat(url, init);
     throw new Error(`Unexpected request: ${path}`);
@@ -29,6 +32,18 @@ const { transport, models, chat } = vi.hoisted(() => {
 const root = document.documentElement;
 const space = () => root.style.getPropertyValue("--assistant-space");
 const agent: ChatModels = { assistant: "agent", models: [], default: null, has_key: false, agent_connected: true, agent_polling: false };
+
+const liveSources: LocalEventSource[] = [];
+class LocalEventSource {
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+  close = vi.fn();
+
+  constructor(url: string) {
+    const path = new URL(url, location.href).pathname;
+    if (path !== "/speech/live") throw new Error(`Unexpected SSE: ${path}`);
+    liveSources.push(this);
+  }
+}
 
 function resize(width: number, height: number) {
   vi.stubGlobal("innerWidth", width);
@@ -44,11 +59,16 @@ beforeEach(async () => {
   const language = i18n.language;
   const zoom = root.style.zoom;
   vi.stubGlobal("fetch", transport);
+  vi.stubGlobal("EventSource", LocalEventSource);
   vi.stubGlobal("visualViewport", null);
   await i18n.changeLanguage("ru");
   resize(375, 812);
   setUiScale(150);
   onTestFinished(async () => {
+    stopChat();
+    for (const source of liveSources.splice(0)) {
+      if (!source.close.mock.calls.length) source.close();
+    }
     useChatStore.setState(useChatStore.getInitialState());
     useStore.setState(useStore.getInitialState());
     localStorage.removeItem("speech-studio:chat");
@@ -170,8 +190,10 @@ describe("Assistant viewport", () => {
       { id: "answer", role: "assistant", text: `1. ${long}\n2. конец`, error: null,
         tools: [{ id: "step", name: "studio_batch", state: "error", args: {}, summary: "" }] },
     ] });
-    chat.mockImplementationOnce(async (_, init) => new Response(new ReadableStream({
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    chat.mockImplementationOnce(async (_, init) => new Response(new ReadableStream<Uint8Array>({
       start(controller) {
+        stream = controller;
         controller.enqueue(new TextEncoder().encode('data: {"type":"text","text":"Started"}\n\n'));
         init!.signal!.addEventListener("abort", () => controller.error(new DOMException("Stopped", "AbortError")));
       },
@@ -184,6 +206,7 @@ describe("Assistant viewport", () => {
     expect(panel.style.width).toBe("420px");
     expect(space()).toBe("420px");
     expect(panel.textContent).toContain(i18n.t("chat.byAgent"));
+    expect(liveSources).toHaveLength(1);
     expect(panel.querySelector("ol li")!.textContent).toBe(long);
     expect(panel.querySelector(`[aria-label="${i18n.t("chat.toolFailed")}"]`)).not.toBeNull();
     const input = panel.querySelector("textarea")!;
@@ -232,6 +255,18 @@ describe("Assistant viewport", () => {
     expect(input.value).toBe("");
     await act(async () => { resize(375, 812); setUiScale(150); });
     expect(panel.textContent).toContain("Started");
+    await act(async () => {
+      resize(1440, 900);
+      setUiScale(100);
+      stream.enqueue(new TextEncoder().encode('data: {"type":"text","text":" again"}\n\n'));
+    });
+    expect(space()).toBe("420px");
+    expect(panel.querySelector("ol li")!.textContent).toBe(long);
+    expect(panel.querySelector('[aria-live="polite"]')!.textContent).toContain("Started again");
+    expect(useChatStore.getState().entries.slice(51)).toMatchObject([
+      { role: "user", text: draft },
+      { role: "assistant", text: "Started again", error: null },
+    ]);
     expect(request.signal!.aborted).toBe(false);
     expect(useChatStore.getState().busy).toBe(true);
     const stop = panel.querySelector<HTMLButtonElement>(`button[aria-label="${i18n.t("chat.stop")}"]`)!;
@@ -241,9 +276,12 @@ describe("Assistant viewport", () => {
     expect(useChatStore.getState().busy).toBe(false);
     expect(chat).toHaveBeenCalledOnce();
     expect(models).toHaveBeenCalledOnce();
+    expect(liveSources).toHaveLength(1);
+    expect(liveSources[0]!.close).not.toHaveBeenCalled();
     await act(async () => panel.querySelector<HTMLButtonElement>("button[aria-label]")!.click());
     expect(close).toHaveBeenCalledOnce();
     await unmount();
+    expect(liveSources[0]!.close).toHaveBeenCalledOnce();
     resize(1440, 900);
     setUiScale(90);
     expect(root.hasAttribute("data-assistant")).toBe(false);
