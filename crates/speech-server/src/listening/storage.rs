@@ -11,6 +11,8 @@ pub fn project_dir(workspace: &Path, pid: &str) -> PathBuf {
 pub fn load(workspace: &Path, pid: &str) -> Result<ListenProject, String> {
     crate::AppState::check_import(workspace, pid)?;
     let p = crate::platform::workspace::project_file(workspace, pid);
+    #[cfg(test)]
+    crate::AppState::count_project_read(&p);
     let text = std::fs::read_to_string(&p).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             t!("project-missing", pid = pid.to_string())

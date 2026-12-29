@@ -258,7 +258,6 @@ fn ready_count(p: &SpeechPaths, mut project: SpeechProject, silent: &HashSet<Str
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::extract::{Query, State};
     use std::fs;
     use std::time::{Duration, UNIX_EPOCH};
 
@@ -412,7 +411,11 @@ mod tests {
             fs::File::options().write(true).open(path).unwrap()
                 .set_modified(UNIX_EPOCH + Duration::from_secs(seconds)).unwrap();
         };
-        let recording = crate::listening::ListenProject::new("Audio", "a.wav", "test");
+        let mut recording = crate::listening::ListenProject::new("Audio", "a.wav", "test");
+        recording.lines.resize_with(5000, Default::default);
+        for line in &mut recording.lines {
+            line.text = "Recorded.".into();
+        }
         crate::listening::save(&p.workspace, "audio", &recording).unwrap();
         stamp("audio", 1700000000);
         let mut audio = crate::listening::summary(&recording);
@@ -425,6 +428,15 @@ mod tests {
         fs::write(p.workspace.join("numeric/project.json"), r#"{"kind":42}"#).unwrap();
 
         for size in [8, 5000] {
+            if size == 5000 {
+                let file = p.workspace.join("audio/project.json");
+                let length = file.metadata().unwrap().len();
+                recording.name = "Other".into();
+                crate::listening::save(&p.workspace, "audio", &recording).unwrap();
+                stamp("audio", 1700000000);
+                assert_eq!(file.metadata().unwrap().len(), length);
+                audio["name"] = json!(recording.name);
+            }
             let mut book = sp::from_lines("Book", &"Hello.\n".repeat(size), "N");
             book.settings.continuation = true;
             let blocks = &mut book.chapters[0].blocks;
@@ -472,7 +484,9 @@ mod tests {
                 }
             }
             cards.sort_by_key(|card| std::cmp::Reverse(card["mtime"].as_u64().unwrap()));
-            let response = super::super::list(State(state.clone()), Query(vec![])).await;
+            let response = crate::speech::storage::measured_list(state.clone(), &[
+                &p.workspace.join("book/project.json"), &p.workspace.join("audio/project.json"),
+            ]).await;
             assert_eq!(response.status(), axum::http::StatusCode::OK);
             let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
             assert_eq!(serde_json::from_slice::<Value>(&body).unwrap(), json!({"projects":cards}));

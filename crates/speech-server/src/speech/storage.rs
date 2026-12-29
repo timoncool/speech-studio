@@ -45,10 +45,39 @@ fn present(file: &Path) -> Result<bool, String> {
     }
 }
 
+#[cfg(test)]
+static READS: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Default::default);
+
+#[cfg(test)]
+impl crate::AppState {
+    pub(crate) fn count_project_read(file: &Path) {
+        if let Some(count) = READS.lock().unwrap().get_mut(file) {
+            *count += 1;
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) async fn measured_list(state: crate::AppState, files: &[&Path]) -> axum::response::Response {
+    use axum::extract::{Query, State};
+    for file in files {
+        READS.lock().unwrap().insert(file.to_path_buf(), 0);
+    }
+    let start = std::time::Instant::now();
+    let response = crate::speech::http::list(State(state), Query(vec![])).await;
+    let elapsed = start.elapsed();
+    let counts: Vec<_> = files.iter().map(|file| READS.lock().unwrap().remove(*file).unwrap()).collect();
+    eprintln!("list {files:?}: {counts:?} in {elapsed:?}");
+    assert_eq!(counts, vec![1; files.len()], "{files:?} in {elapsed:?}");
+    response
+}
+
 fn read_optional(file: &Path) -> Result<Option<Vec<u8>>, String> {
     if !present(file)? {
         return Ok(None);
     }
+    #[cfg(test)]
+    crate::AppState::count_project_read(file);
     fs::read(file).map(Some).map_err(|error| format!("{}: {error}", file.display()))
 }
 
@@ -163,17 +192,33 @@ fn finish(dir: &Path) -> Result<(), String> {
 // Missing entry: keep the live file. None: the file did not exist before publication.
 type Previous = Option<(Vec<u8>, fs::Metadata)>;
 
+fn read_participant(file: &Path) -> Result<Previous, String> {
+    if !present(file)? {
+        return Ok(None);
+    }
+    let failed = |error: std::io::Error| format!("{}: {error}", file.display());
+    let mut handle = fs::File::open(file).map_err(failed)?;
+    #[cfg(test)]
+    crate::AppState::count_project_read(file);
+    let mut data = Vec::new();
+    std::io::Read::read_to_end(&mut handle, &mut data).map_err(failed)?;
+    Ok(Some((data, handle.metadata().map_err(failed)?)))
+}
+
 #[derive(Default)]
 pub(super) struct Recovery {
     pub(super) pending: bool,
     defer_cleanup: bool,
     files: Vec<(PathBuf, Previous)>,
+    // Validated live bytes are a read view, never a rollback write.
+    live_document: Option<(PathBuf, Previous)>,
     document_error: std::cell::OnceCell<String>,
 }
 
 impl Recovery {
     pub(super) fn get(&self, path: &Path) -> Option<&Previous> {
-        self.files.iter().find(|(file, _)| file == path).map(|(_, previous)| previous)
+        self.files.iter().chain(&self.live_document)
+            .find(|(file, _)| file == path).map(|(_, previous)| previous)
     }
 
     fn read<T>(self, operation: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
@@ -190,30 +235,34 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
     let pending = Pending::read(dir)?;
     let document = dir.join(PROJECT_FILE);
     let dictionary = dictionary_file(dir);
-    let live = read_optional(&document)?;
-    let project_hash = live.as_deref().map(digest);
+    let live = read_participant(&document)?;
+    let project_hash = live.as_ref().map(|(bytes, _)| digest(bytes));
     let dictionary_hash = read_optional(&dictionary)?.as_deref().map(digest);
     if project_hash != pending.old_project && project_hash.is_some_and(|hash| hash != pending.new_project) {
         return Err(format!("{}: unrecognized snapshot", document.display()));
     }
     let mut recovery = Recovery { pending: true, ..Default::default() };
     // Cleanup removes even unused sidecars, including after a complete publication.
-    for (suffix, expected) in [("json.bak", pending.old_dictionary), ("json.tmp", Some(pending.new_dictionary))] {
-        let path = dictionary.with_extension(suffix);
-        if read_optional(&path)?.is_some_and(|bytes| Some(digest(&bytes)) != expected) {
-            return Err(format!("{}: unrecognized snapshot", path.display()));
-        }
+    let prior_rules = read_participant(&dictionary.with_extension("json.bak"))?;
+    if prior_rules.as_ref().is_some_and(|(bytes, _)| Some(digest(bytes)) != pending.old_dictionary) {
+        return Err(format!("{}: unrecognized snapshot", dictionary.with_extension("json.bak").display()));
+    }
+    let staged_rules = dictionary.with_extension("json.tmp");
+    if read_optional(&staged_rules)?.is_some_and(|bytes| digest(&bytes) != pending.new_dictionary) {
+        return Err(format!("{}: unrecognized snapshot", staged_rules.display()));
     }
     // A legacy logical snapshot does not prove that the other publication is legacy.
     let mut checked = std::collections::HashSet::new();
+    let prior_document = read_participant(&document.with_extension("json.bak"))?;
+    let staged_document = read_optional(&document.with_extension("json.tmp"))?;
     for (participant, old) in [
-        (live, project_hash == pending.old_project && (project_hash != Some(pending.new_project)
+        (live.as_ref().map(|(bytes, _)| bytes), project_hash == pending.old_project && (project_hash != Some(pending.new_project)
             || dictionary_hash == pending.old_dictionary)),
-        (read_optional(&document.with_extension("json.bak"))?, true),
-        (read_optional(&document.with_extension("json.tmp"))?, false),
+        (prior_document.as_ref().map(|(bytes, _)| bytes), true),
+        (staged_document.as_ref(), false),
     ] {
         let Some(bytes) = participant else { continue };
-        let hash = digest(&bytes);
+        let hash = digest(bytes);
         let (expected, rules, suffix) = if old {
             (pending.old_project, pending.old_dictionary, "json.bak")
         } else {
@@ -223,7 +272,7 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
             return Err(format!("{}: unrecognized snapshot", document.with_extension(suffix).display()));
         }
         if !checked.insert((hash, old)) { continue; }
-        let mut book = serde_json::from_slice::<SpeechProject>(&bytes)
+        let mut book = serde_json::from_slice::<SpeechProject>(bytes)
             .map_err(|error| format!("invalid recovery document: {error}"))?;
         validate_notes(dir, &book)?;
         if !book.reading_revisions.is_empty() && book.performance.as_ref().is_none_or(Performance::is_empty) {
@@ -246,16 +295,20 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
             validate_loaded_document(dir, &mut book)?;
         }
     }
-    if project_hash == Some(pending.new_project) && dictionary_hash == Some(pending.new_dictionary) {
+    let committed = project_hash == Some(pending.new_project) && dictionary_hash == Some(pending.new_dictionary);
+    if committed || project_hash == pending.old_project {
+        recovery.live_document = Some((document.clone(), live));
+    }
+    if committed {
         return Ok(recovery);
     }
 
     // Prove the entire old snapshot before changing either half. Keep both backups until
     // recovery itself can be interrupted and repeated with the same result.
     let mut restore = Vec::new();
-    for (file, actual, old, new) in [
-        (document, project_hash, pending.old_project, pending.new_project),
-        (dictionary, dictionary_hash, pending.old_dictionary, pending.new_dictionary),
+    for (file, actual, old, new, backup) in [
+        (document, project_hash, pending.old_project, pending.new_project, prior_document),
+        (dictionary, dictionary_hash, pending.old_dictionary, pending.new_dictionary, prior_rules),
     ] {
         if actual == old {
             continue;
@@ -263,24 +316,10 @@ fn recovery_plan(dir: &Path) -> Result<Recovery, String> {
         if actual.is_some_and(|hash| hash != new) {
             return Err(format!("{}: unrecognized snapshot", file.display()));
         }
-        let bytes = if let Some(expected) = old {
-            let backup = file.with_extension("json.bak");
-            let invalid = || format!("{}: missing or invalid snapshot backup", backup.display());
-            if !present(&backup)? {
-                return Err(invalid());
-            }
-            let failed = |error: std::io::Error| format!("{}: {error}", backup.display());
-            let mut handle = fs::File::open(&backup).map_err(failed)?;
-            let mut data = Vec::new();
-            std::io::Read::read_to_end(&mut handle, &mut data).map_err(failed)?;
-            if digest(&data) != expected {
-                return Err(invalid());
-            }
-            Some((data, handle.metadata().map_err(failed)?))
-        } else {
-            None
-        };
-        restore.push((file, bytes));
+        if old.is_some() && backup.is_none() {
+            return Err(format!("{}: missing or invalid snapshot backup", file.with_extension("json.bak").display()));
+        }
+        restore.push((file, backup));
     }
     recovery.files = restore;
     Ok(recovery)
@@ -418,6 +457,8 @@ pub(super) fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) ->
         Some(Some((bytes, _))) => std::str::from_utf8(bytes).map_err(|e| format!("{}: {e}", p.display()))?,
         Some(None) => return Err(t!("project-missing", pid = pid.to_string())),
         None => {
+            #[cfg(test)]
+            crate::AppState::count_project_read(&p);
             live = std::fs::read_to_string(&p).map_err(|e| {
                 if e.kind() == std::io::ErrorKind::NotFound {
                     t!("project-missing", pid = pid.to_string())
@@ -2209,13 +2250,12 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn interrupted_pair_card() {
-        use axum::extract::{Query, State};
         let root = tempfile::tempdir().unwrap();
         let state = crate::AppState::new(root.path());
         let ws = &state.workspace;
         let pid = "interrupted";
         let dir = ws.join(pid);
-        let mut book = sp::from_text("Before", "Замок стоял.", "N");
+        let mut book = sp::from_lines("Before", &"Замок стоял.\n".repeat(5000), "N");
         book.dictionary.push(entry("rule"));
         let paths = super::super::api::paths(&state);
         let keys = super::super::jobs::keys_checked(&paths, &book).unwrap();
@@ -2240,7 +2280,7 @@ pub(super) mod tests {
         for (project_bytes, dictionary_bytes) in [(&old_project, &new_dictionary), (&new_project, &old_dictionary)] {
             fs::write(&document, project_bytes).unwrap();
             fs::write(&dictionary, dictionary_bytes).unwrap();
-            let response = crate::speech::http::list(State(state.clone()), Query(vec![])).await;
+            let response = measured_list(state.clone(), &[&document, &document.with_extension("json.bak")]).await;
             assert!(response.status().is_success());
             let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let result: Value = serde_json::from_slice(&body).unwrap();
@@ -2309,7 +2349,6 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn same_time_ready() {
-        use axum::extract::{Query, State};
         use std::time::{Duration, UNIX_EPOCH};
 
         let root = tempfile::tempdir().unwrap();
@@ -2340,7 +2379,7 @@ pub(super) mod tests {
             let before = bytes();
             let sizes = (before.0.len(), before.1.len());
             assert_eq!(*lengths.get_or_insert(sizes), sizes);
-            let response = crate::speech::http::list(State(state.clone()), Query(vec![])).await;
+            let response = measured_list(state.clone(), &[&file]).await;
             assert!(response.status().is_success());
             let body = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
             let result: Value = serde_json::from_slice(&body).unwrap();

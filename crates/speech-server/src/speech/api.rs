@@ -121,6 +121,8 @@ fn read_document<T>(
                     Err(error) => return Err(failed(error)),
                 };
                 let mut text = String::new();
+                #[cfg(test)]
+                AppState::count_project_read(&path);
                 file.read_to_string(&mut text).map_err(failed)?;
                 let metadata = file.metadata().map_err(failed)?;
                 // An open handle can block a concurrent Listening replacement on Windows.
