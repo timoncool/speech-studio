@@ -241,6 +241,122 @@ try {
     Assert-Blocked 'missing_source' 'voice1'
     $emptyDraft = Get-Fixture (Join-Path $resultDir 'components.draft.json')
     Assert-Condition (!$emptyDraft.Contains('packages') -and !$emptyDraft.components.Count) 'audit must not supply pins'
+    $ttsFile = Join-Path $sourceDir 'tts.json'
+    $tts = Get-Fixture (Join-Path $publishedSources 'tts.json')
+    $fileId = 'drama3-gitattributes'
+    $installed = 'models/drama3/.gitattributes'
+    $transport = 'models/drama3/gitattributes'
+    $drama = @{
+        format=1; files=@($tts.files | Where-Object file_id -CEQ $fileId)
+        proofs=@($tts.proofs | Where-Object file_id -CEQ $fileId)
+        bindings=@($tts.bindings | Where-Object file_id -CEQ $fileId)
+        units=@($tts.units | Where-Object unit_id -CEQ 'drama3')
+    }
+    $pin = $drama.files[0]
+    $auditDrama = Get-Fixture $inventoryFile
+    $auditDrama.rows = @($auditDrama.rows[0],$auditDrama.rows[1])
+    $auditDrama.counts = @{
+        rows=2; bindings=2; common_rows=0; total_markers=0
+        platforms=@{windows=@{rows=1;files=1}; linux=@{rows=1;files=1}; macos=@{rows=0;files=0}}
+    }
+    foreach ($build in $drama.units[0].releases[0].builds) {
+        $build.roles = @($build.roles | Where-Object file_id -CEQ $fileId)
+        $build.needs = @()
+        $row = $auditDrama.rows[[int]($build.os -ceq 'linux')]
+        $row.id='drama3'
+        $row.platform=$build.os
+        $row.arch=$build.arch
+        $row.backend=$build.backend
+        $row.markers=@()
+        $row.files_bytes=$pin.bytes
+        $row.files=@(@{line=15; url=$pin.url; dest_rel=$installed; size=$pin.bytes; sha256=$pin.sha256
+            extract='None'; version='1'; unit='drama3'; effective_schema1=$null; match='exact'})
+    }
+    Write-Fixture $ttsFile $drama
+    Write-Fixture $inventoryFile $auditDrama
+    $dramaDigest = Get-FixtureDigest $inventoryFile
+    Invoke-Importer -CheckStrict
+    $report = Get-Fixture (Join-Path $resultDir 'coverage.json')
+    $draft = Get-Fixture (Join-Path $resultDir 'components.draft.json')
+    Assert-Condition ($report.confirmed -eq 2 -and $report.artifacts -eq 1 -and
+        $report.provenance.inventory_sha256 -ceq $dramaDigest -and (Get-FixtureDigest $inventoryFile) -ceq $dramaDigest -and
+        $draft.packages.files[0].path -ceq 'drama3/gitattributes') 'Drama transport or audit changed'
+    foreach ($os in 'windows','linux') {
+        $group = $draft.components["drama3@$os"].files
+        Assert-Condition ("${os}:drama3/$installed" -cin $report.bindings.key -and
+            $group[$installed].sha256 -ceq $pin.sha256 -and !$group.Contains($transport)) 'Drama legacy path'
+    }
+    foreach ($mutation in @(
+        @{change={ $bad.rows[0].blockers=@('blocked') }; cause='audit_blocker'}
+        @{change={ $bad.rows[1].files[0].sha256='a'*64 }; cause='unconfirmed_delta'}
+        @{change={ $provider.proofs[0].bytes++ }; cause='pin_mismatch'}
+        @{change={ $provider.proofs=@() }; cause='missing_proof'}
+        @{change={ $provider.bindings += $provider.bindings[0] }; reject='destination_conflict'}
+        @{change={
+            $binding = $provider.bindings | Where-Object platform -CEQ 'linux'
+            $binding.platform='macos'
+            $binding.alias='drama3@macos'
+            $build = $provider.units[0].releases[0].builds | Where-Object os -CEQ 'linux'
+            $build.os='macos'
+            $bad.rows[1].platform='macos'
+            $bad.counts.platforms.macos=@{rows=1;files=1}
+            $bad.counts.platforms.linux=@{rows=0;files=0}
+        }; reject='binding_path_mismatch'}
+        @{change={ $provider.bindings[0].id='other'; $provider.bindings[0].alias="other@$($provider.bindings[0].platform)" }; reject='binding_path_mismatch'}
+        @{change={
+            $provider.units[0].unit_id='other'
+            foreach ($binding in $provider.bindings) { $binding.unit_id='other' }
+        }; reject='binding_path_mismatch'}
+        @{change={
+            $provider.files[0].role='other'
+            foreach ($build in $provider.units[0].releases[0].builds) { $build.roles[0].role='other' }
+        }; reject='unknown_inventory_binding'}
+        @{change={
+            $provider.files[0].file_id=$provider.proofs[0].file_id='other'
+            foreach ($binding in $provider.bindings) { $binding.file_id='other' }
+            foreach ($build in $provider.units[0].releases[0].builds) { $build.roles[0].file_id='other' }
+        }; reject='unknown_inventory_binding'}
+        @{change={ $provider.files[0].extract='flat' }; reject='unknown_inventory_binding'}
+        @{change={
+            $provider.files[0].root='tools'
+            foreach ($binding in $provider.bindings) { $binding.dest_rel='tools/drama3/gitattributes' }
+        }; reject='unknown_inventory_binding'}
+        @{change={
+            $provider.files[0].path='drama3/Gitattributes'
+            foreach ($binding in $provider.bindings) { $binding.dest_rel='models/drama3/Gitattributes' }
+        }; reject='unknown_inventory_binding'}
+        @{change={ $provider.bindings[0].dest_rel=$installed }; reject='bad_path'}
+        @{change={ $bad.rows[0].files[0].dest_rel='models/drama3/.other' }; reject='bad_path'}
+        @{change={
+            $extra = $bad.rows[0].files[0] + @{}
+            $extra.dest_rel=$transport
+            $bad.rows[0].files += $extra
+            $bad.rows[0].files_bytes += $extra.size
+            $bad.counts.bindings++
+            $bad.counts.platforms.windows.files++
+        }; reject='destination_conflict'}
+        @{change={
+            $extra = $provider.files[0] + @{}
+            $extra.file_id='other'
+            $extra.path='drama3/Gitattributes'
+            $provider.files += $extra
+        }; reject='destination_conflict'}
+    )) {
+        $bad = Get-Fixture $inventoryFile
+        $provider = Get-Fixture $ttsFile
+        & $mutation.change
+        Write-Fixture $inventoryFile $bad
+        Write-Fixture $ttsFile $provider
+        if ($mutation.reject) { Assert-Rejected { Invoke-Importer } $mutation.reject }
+        else { Assert-Blocked $mutation.cause 'drama3@windows' }
+        Write-Fixture $inventoryFile $auditDrama
+        Write-Fixture $ttsFile $drama
+    }
+    Write-Output 'Drama Windows/Linux transport, proofs, audit blockers and path conflicts OK'
+    Write-Fixture $ttsFile @{format=1;files=@();proofs=@();bindings=@();units=@()}
+    Write-Fixture $sourceFile $drama
+    Assert-Rejected { Invoke-Importer } 'binding_path_mismatch'
+    Write-Fixture $inventoryFile $matrix
     Write-Fixture $sourceFile $declarations
     $originalSource = Get-FixtureDigest $sourceFile
     Invoke-Importer -CheckStrict -CheckProviders
