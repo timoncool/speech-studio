@@ -50,8 +50,8 @@ export default function IpaDictionaryDownload({ focus }: { focus: string }) {
   }, []);
 
   useEffect(() => {
-    void refresh();
-    return () => { ticket.current++; };
+    const timer = setTimeout(() => void refresh(), 0);
+    return () => { clearTimeout(timer); ticket.current++; };
   }, [refresh]);
   useEffect(() => {
     if (busy || !snapshot?.jobs.some(live)) return;
