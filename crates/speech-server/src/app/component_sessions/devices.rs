@@ -23,7 +23,7 @@ pub(crate) struct Intent {
     pub request: Request,
     pub revision: u64,
     pub previous: Option<Request>,
-    confirmed: Option<Request>,
+    pub confirmed: Option<Request>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -181,6 +181,26 @@ impl Sessions {
         })
     }
 
+    pub(crate) fn rollback_device(&self, route: &str, revision: u64) -> Result<u64> {
+        let _permit = self.permit()?;
+        self.access(|live| {
+            let mut index = live.index.clone();
+            let intent = index.devices.get_mut(route).context("not_requested")?;
+            ensure!(intent.revision == revision, "selection_changed");
+            let target = if intent.confirmed.as_ref() == Some(&intent.request) {
+                &intent.previous
+            } else {
+                &intent.confirmed
+            };
+            intent.request = target.clone().context("rollback_unavailable")?;
+            let next = revision.checked_add(1).context("revision_overflow")?;
+            intent.revision = next;
+            self.publish(live, index)?;
+            live.devices.plans.remove(route);
+            Ok(next)
+        })
+    }
+
     pub(crate) fn device_status(&self, route: &str) -> Result<Status> {
         self.access(|live| {
             let requested = live.index.devices.get(route).context("not_requested")?.clone();
@@ -273,6 +293,7 @@ impl DeviceLease {
         owner.verify(&self.lease.receipt)?;
         ensure!(owner.catalogue().digest() == plan.candidate.digest, "digest_changed");
         let route = &plan.request.route_id;
+        let resident_permit = plan.candidate.fixed_dll.then(|| owner.permit()).transpose()?;
         owner.access(|live| {
             plan.check(live)?;
             ensure!(live.devices.plans.get(route).is_some_and(|p| p.token == plan.token), "selection_changed");
@@ -284,12 +305,12 @@ impl DeviceLease {
                 owner.publish(live, index)?;
             }
             live.devices.active.get_mut(&self.id).context("unmatched_lease")?.confirmed = true;
-            if plan.candidate.fixed_dll {
+            if let Some(permit) = resident_permit {
+                live.retain_resident(generation, permit);
                 live.devices.fixed.insert(route.clone(), plan.clone());
             }
             Ok(())
-        })?;
-        self.lease.confirm(generation, !plan.candidate.fixed_dll)
+        })
     }
 
     /// Only bytes already reflected by subsequent free-memory probes may be retired.

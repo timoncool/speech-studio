@@ -10,7 +10,7 @@ fn studio() -> (tempfile::TempDir, crate::AppState) {
     let app = crate::AppState::new(root.path());
     let catalogue = json!({
         "format":1,
-        "files":[{"file_id":"a","role":"weights","root":"models","path":"asr/a/model.gguf",
+        "files":[{"file_id":"a","role":"weights","root":"models","path":"asr/primary/a/model.gguf",
             "url":"https://example.org/a","bytes":1,"extract":"none",
             "sha256":"ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"}],
         "units":[{"unit_id":"primary","kind":"model","family":"analysis",
@@ -20,8 +20,8 @@ fn studio() -> (tempfile::TempDir, crate::AppState) {
                     "roles":[{"role":"weights","file_id":"a"}]}]}]}]
     });
     *app.sessions.fixture.lock().unwrap() = Some(Snapshot::fixture(serde_json::from_value(catalogue).unwrap()));
-    fs::create_dir_all(root.path().join("models/asr/a")).unwrap();
-    fs::write(root.path().join("models/asr/a/model.gguf"), "a").unwrap();
+    fs::create_dir_all(root.path().join("models/asr/primary/a")).unwrap();
+    fs::write(root.path().join("models/asr/primary/a/model.gguf"), "a").unwrap();
     app.sessions.prepare(Package {
         unit_id: "primary".into(), release_id: "a".into(), variant: "q8_0".into(),
         digest: app.sessions.catalogue().digest(), action: Action::Update, offline: true,
@@ -135,6 +135,15 @@ async fn carried_job_before_unload_and_deferred_switch() {
     let b = s.pin().unwrap().start_device("voice", probe).unwrap();
     b.confirm("cuda-b", b.component().generation()).unwrap();
     assert!(!s.device_status("voice").unwrap().pending);
+    let revision = b.assignment().revision;
+    let rollback = s.rollback_device("voice", revision).unwrap();
+    assert_eq!(s.rollback_device("voice", revision).unwrap_err().to_string(), "selection_changed");
+    s.prepare_device("voice", rollback, candidate(s, "cuda-a"), probe).unwrap();
+    assert_eq!(s.pin().unwrap().start_device("voice", probe).err().unwrap().to_string(), "busy");
+    drop(b);
+    let restored = s.pin().unwrap().start_device("voice", probe).unwrap();
+    restored.confirm("cuda-a", restored.component().generation()).unwrap();
+    assert!(!s.device_status("voice").unwrap().pending);
 }
 
 #[tokio::test]
@@ -188,7 +197,7 @@ async fn panic_cancel_and_fixed_restart() {
         assert!(model_storage::reserve(dir.path()).is_ok());
         assert!(s.device_status("voice").unwrap().running.is_empty());
     }
-    for name in ["voice.wav", "project.json", "models/asr/a/model.gguf"] {
+    for name in ["voice.wav", "project.json", "models/asr/primary/a/model.gguf"] {
         assert_eq!(fs::read_to_string(dir.path().join(name)).unwrap(), if name.starts_with("models") { "a" } else { "original" });
     }
     let revision = s.request_device(request("voice", "cuda-a")).unwrap();

@@ -149,6 +149,13 @@ struct Live {
     removing: Vec<Vec<String>>,
 }
 
+impl Live {
+    fn retain_resident(&mut self, generation: &str, permit: OwnedRwLockReadGuard<()>) {
+        self.resident.insert(generation.to_owned());
+        self.resident_permit = Some(permit);
+    }
+}
+
 pub(crate) struct Sessions {
     root: PathBuf,
     models: PathBuf,
@@ -561,8 +568,7 @@ impl Lease {
         if !unload_guaranteed {
             let permit = self.owner.permit()?;
             self.owner.access(|live| {
-                live.resident.insert(generation.to_owned());
-                live.resident_permit = Some(permit);
+                live.retain_resident(generation, permit);
                 Ok(())
             })?;
         }
