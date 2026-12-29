@@ -1,5 +1,6 @@
 import { act } from "react";
 import { afterAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
+import tauriConfig from "../../desktop/src-tauri/tauri.conf.json";
 import ProjectEditor from "../src/components/speech/ProjectEditor";
 import { api, JobCancelledError, journalApi } from "../src/lib/api";
 import { openEditor } from "../src/lib/editorBridge";
@@ -34,6 +35,7 @@ const field = (id: string) => document.getElementById(`block-${id}`)!.querySelec
 const selected = () => openEditor()!.state().selected as string[];
 
 beforeEach(async () => {
+  vi.stubGlobal("__APP_VERSION__", tauriConfig.version);
   available = 375;
   intrinsic = 1100;
   applyUiScale(150);
@@ -209,11 +211,17 @@ it("voices only current IDs once and disables voicing during a job", async () =>
   select("a");
   touch(trigger()!);
   const voice = button(i18n.t("speech.voiceSelected"));
+  expect(selected()).toEqual(["a"]);
   select("b");
   select("c", true);
+  select("c", true);
+  expect(selected()).toEqual(["b", "c"]);
+  expect(voice.disabled).toBe(false);
   await act(async () => voice.click());
   expect(speechApi.synth).toHaveBeenCalledExactlyOnceWith("p", { ids: ["b", "c"], force: true });
   expect(voice.disabled).toBe(true);
+  await act(async () => voice.click());
+  expect(speechApi.synth).toHaveBeenCalledTimes(1);
   await act(async () => cancel());
   expect(voice.disabled).toBe(false);
 });
