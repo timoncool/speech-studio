@@ -1,11 +1,11 @@
-use super::{ProfileSelection, ProfileSnapshot};
+use super::{Fields, ProfileSelection, ProfileSnapshot};
 use acpp_server::asset::Build;
 use crate::app::component_sessions::{Action, Plan, Request, Sessions};
 use crate::components::packages::Snapshot;
 use crate::engines::{acpp, hw, models, qwen_tts};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{path::Path, sync::Arc};
+use std::{io::Write, path::Path, sync::Arc};
 
 #[derive(Deserialize, Serialize)]
 #[serde(untagged, deny_unknown_fields)]
@@ -20,6 +20,10 @@ pub(crate) enum Input {
 pub(crate) struct Route {
     route_id: String,
     release_id: String,
+    #[serde(default)]
+    session: Fields,
+    #[serde(default)]
+    request: Fields,
     #[serde(rename = "targetId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     #[serde(rename = "planId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -53,6 +57,41 @@ pub(crate) struct Binding {
 }
 
 type Check<T> = Result<T, &'static str>;
+
+#[derive(Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Parameters {
+    session: Fields,
+    request: Fields,
+}
+
+fn parameters_path(models_root: &Path, route: &str, generation: &str) -> std::path::PathBuf {
+    let key = blake3::hash(json!([route, generation]).to_string().as_bytes());
+    models_root.join(format!(".speech-profile-{key}.json"))
+}
+
+fn read_parameters(path: &Path, row: &Value) -> Check<Option<Parameters>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("profile_read_failed"),
+    };
+    let params: Parameters = serde_json::from_slice(&bytes).map_err(|_| "selection_invalid")?;
+    let rules = super::parameter_rules(row, |_, _| true);
+    super::validate(&params.session, &rules["session"], "unknown_session_parameter")?;
+    super::validate(&params.request, &rules["request"], "unknown_request_parameter")?;
+    Ok(Some(params))
+}
+
+fn write_parameters(path: &Path, params: &Parameters) -> Check<()> {
+    let mut tmp = tempfile::NamedTempFile::new_in(path.parent().ok_or("profile_write_failed")?)
+        .map_err(|_| "profile_write_failed")?;
+    serde_json::to_writer(&mut tmp, params).map_err(|_| "profile_write_failed")?;
+    tmp.flush().map_err(|_| "profile_write_failed")?;
+    tmp.as_file().sync_all().map_err(|_| "profile_write_failed")?;
+    tmp.persist(path).map_err(|_| "profile_write_failed")?;
+    Ok(())
+}
 
 pub(crate) fn base_unit(id: &str) -> bool {
     legacy_unit(id) || super::slots::supports(id)
@@ -206,8 +245,12 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
         let status = json!(plan.status().map_err(|_| "verification_failed")?);
         let installed = status["verified"] == true;
         let local = if installed { selection.bytes() } else { plan.local_bytes().map_err(|_| "verification_failed")? };
-        let selected = plan.profile_selected(row["route_id"].as_str().ok_or("route_missing")?)
+        let route = row["route_id"].as_str().ok_or("route_missing")?;
+        let selected = plan.profile_selected(route)
             .map_err(|_| "selection_changed")?;
+        let params = if selected {
+            read_parameters(&parameters_path(models_root, route, plan.generation()), row)?
+        } else { None };
         let transfer = if local < selection.bytes() {
             let transfer = plan.transfer().map_err(|_| "verification_failed")?;
             if transfer.bytes() != selection.bytes() - local { return Err("selection_changed"); }
@@ -228,7 +271,7 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
         })).collect();
         let dependencies: Vec<_> = selection.choices().iter().filter(|c| c.unit_id != id)
             .map(|c| json!({"unitId":c.unit_id,"releaseId":c.release_id,"variant":c.variant})).collect();
-        result.push(json!({
+        let mut package = json!({
             "route_id":row["route_id"],"targetId":row["plannedTargetId"],"revision":row["revision"],
             "closure":closure,"missingRoles":missing_roles,
             "unitId":id,"family":choice.family,"release_id":choice.release_id,"variant":choice.variant,
@@ -238,7 +281,12 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
             "busy":status["in_use"].as_array().is_some_and(|keys| !keys.is_empty()) || !status["pending"].is_null(),
             "package":(!installed).then(|| json!({"unitId":id,"releaseId":choice.release_id,
                 "variant":choice.variant,"digest":digest,"action":"install","offline":local == selection.bytes()}))
-        }));
+        });
+        if let Some(params) = params {
+            package["session"] = json!(params.session);
+            package["request"] = json!(params.request);
+        }
+        result.push(package);
     }
     Ok(result)
 }
@@ -257,6 +305,10 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
                 if let Some(selected) = packages.iter().find(|p| p["selected"] == true) {
                     row["selected"] = true.into();
                     row["selectedReleaseId"] = selected["release_id"].clone();
+                    if selected.get("session").is_some() {
+                        row["session"] = selected["session"].clone();
+                        row["request"] = selected["request"].clone();
+                    }
                 }
                 row["packages"] = packages.into();
             }
@@ -287,7 +339,7 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
             && row["requestedTargetId"] != *target && row["plannedTargetId"] != *target)
     { return Err("selection_changed"); }
     let selection = ProfileSelection {
-        route_id: request.route_id.clone(), session: Default::default(), request: Default::default(),
+        route_id: request.route_id.clone(), session: request.session.clone(), request: request.request.clone(),
         resource: None, target_id: request.target.clone(),
     };
     let profile = super::resolve(routes, &selection, None).map_err(|reason| match reason {
@@ -297,6 +349,9 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
         "artifact_missing" => "artifact_missing",
         "generation_changed" => "generation_changed",
         "package_unknown" => "package_unknown",
+        "unknown_session_parameter" => "unknown_session_parameter",
+        "unknown_request_parameter" => "unknown_request_parameter",
+        "invalid_parameter" => "invalid_parameter",
         _ => "route_unavailable",
     })?;
     if let Some(target) = row["targets"].as_array().and_then(|targets|
@@ -316,14 +371,37 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
     if &models::try_load_selection(models_root).map_err(|_| "selection_invalid")? != settings {
         return Err("selection_changed");
     }
-    plan.select_profile(&binding, downloads).map_err(|e| match e.to_string().as_str() {
+    let path = parameters_path(models_root, &request.route_id, plan.generation());
+    let old = read_parameters(&path, row)?;
+    let params = Parameters { session: selection.session, request: selection.request };
+    let changed = old.as_ref().map_or(!params.session.is_empty() || !params.request.is_empty(), |p| p != &params);
+    // A new generation becomes visible at index publication; for an already
+    // selected generation the atomic file replacement is the commit point.
+    let stage = changed && !plan.profile_selected(&request.route_id).map_err(|_| "selection_changed")?;
+    if stage {
+        write_parameters(&path, &params)?;
+    }
+    let result = plan.select_profile(&binding, downloads).map_err(|e| match e.to_string().as_str() {
         "selection_changed" => "selection_changed",
         "digest_changed" => "digest_changed",
         "busy" | "dependency_busy" => "busy",
         "held" => "held",
         _ => "verification_failed",
-    })?;
+    });
+    if let Err(reason) = result {
+        if stage {
+            match old {
+                Some(previous) => write_parameters(&path, &previous)?,
+                None => std::fs::remove_file(&path).map_err(|_| "profile_rollback_failed")?,
+            }
+        }
+        return Err(reason);
+    }
+    if changed && !stage {
+        write_parameters(&path, &params)?;
+    }
     Ok(json!({"route_id":request.route_id,"release_id":request.release_id,"selected":true,
+        "session":params.session,"request":params.request,
         "unitId":id,"variant":choice.variant,"generation":plan.generation(),
         "targetId":request.target,"revision":row["revision"],"planId":request.plan,
         "requested_backend":row["requested_backend"],"actual_backend":row["backend"],
@@ -454,6 +532,51 @@ mod tests {
             }
             assert!(!plan.profile_selected(&request.route_id).unwrap());
         }
+        let mut live = row.clone();
+        live["backend"] = json!("cpu");
+        live["running"] = json!(true);
+        live["usable"] = json!(true);
+        live["reason"] = Value::Null;
+        live["session_params"] = json!(["incremental_streaming"]);
+        live["request_params"] = json!(["seed","stream_chunk_frames"]);
+        let body = json!({"route_id":live["route_id"],"release_id":"one",
+            "session":{"incremental_streaming":false},"request":{"seed":42,"stream_chunk_frames":8}});
+        let Input::Route(mut scoped) = serde_json::from_value(body.clone()).unwrap() else { panic!() };
+        assert_eq!(choose(&row, &scoped).unwrap_err(), "unknown_session_parameter");
+        scoped.plan = Some(uuid::Uuid::new_v4().to_string());
+        assert_eq!(choose(&live, &scoped).unwrap_err(), "selection_changed");
+        let path = parameters_path(&models, &scoped.route_id, plan.generation());
+        assert!(!path.exists());
+        scoped.plan = None;
+        let saved = choose(&live, &scoped).unwrap();
+        assert_eq!(saved["session"], body["session"]);
+        assert_eq!(saved["request"], body["request"]);
+        let reopen = || {
+            let reopened = Sessions::open(root);
+            reopened.set_fixture(snapshot.clone());
+            describe(&row, &reopened, &snapshot, &models, &settings).unwrap().remove(0)
+        };
+        let restored = reopen();
+        assert_eq!(restored["selected"], true);
+        assert_eq!(restored["session"], body["session"]);
+        assert_eq!(restored["request"], body["request"]);
+        for (scope, key, value, reason) in [
+            ("session","seed",json!(1),"unknown_session_parameter"),
+            ("request","api_key",json!(1),"unknown_request_parameter"),
+            ("request","stream_chunk_frames",json!(9),"invalid_parameter"),
+            ("request","seed",json!(false),"invalid_parameter"),
+        ] {
+            let mut invalid = body.clone();
+            invalid[scope][key] = value;
+            assert_eq!(choose(&live, &serde_json::from_value(invalid).unwrap()).unwrap_err(), reason);
+        }
+        scoped.request.insert("seed".into(), super::super::Parameter::Integer(7));
+        let mut stale = live.clone();
+        stale["generation"] = json!("replaced");
+        assert_eq!(choose(&stale, &scoped).unwrap_err(), "generation_changed");
+        assert_eq!(reopen()["request"], body["request"]);
+        choose(&live, &scoped).unwrap();
+        assert_eq!(reopen()["request"]["seed"], 7);
         let receipt = choose(&row, &request).unwrap();
         assert_eq!(receipt["selected"], true);
         assert!(receipt["actual_backend"].is_null());
@@ -493,5 +616,20 @@ mod tests {
         assert!(choose(&changed, &request).is_err());
         assert_eq!(fs::read(index).unwrap(), bytes);
         assert!(!models.join("active.json").exists());
+    }
+
+    #[test]
+    fn route_input_accepts_scoped_parameters_only() {
+        let body = json!({"route_id":route()["route_id"],"release_id":"one",
+            "session":{"incremental_streaming":false},"request":{"seed":42}});
+        let input: Input = serde_json::from_value(body.clone()).unwrap();
+        assert!(input.valid());
+        for extra in [json!({"path":"private"}), json!({"resource":"private"}),
+            json!({"request":{"key":"secret"}}), json!({"session":null}),
+            json!({"request":{"seed":-1}}), json!({"request":{"seed":1.5}})] {
+            let mut invalid = body.clone();
+            invalid.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            assert!(serde_json::from_value::<Input>(invalid).is_err());
+        }
     }
 }
