@@ -1,5 +1,6 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import FieldDictation from "../FieldDictation";
 import { AudioLines, Captions, Files, FlaskConical, FolderDown, FolderOpen, Library, Loader2, Mic2, MoreHorizontal, Plus, Sparkles, Trash2, Type } from "lucide-react";
 import BookImport, { FileBlockField } from "./BookImport";
 import { blockOptions, readBlockLimit } from "../../lib/fileBlockLimit";
@@ -87,6 +88,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const { t, i18n } = useTranslation();
   const [name, setName] = useState("");
   const [text, setText] = useState("");
+  const area = useRef<HTMLTextAreaElement>(null);
   const [split, setSplit] = useState<"paragraphs" | "lines" | "blank" | "markers">("paragraphs");
   // the files panel cuts each file into blocks, so it offers no chapter-mark mode; its own state keeps the text panel's
   // choice from deciding how an imported file is cut
@@ -285,8 +287,9 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             {way === "text" && (
               <>
               <input value={name} onChange={(e) => setName(e.target.value)} placeholder={t("speech.namePlaceholder")} aria-label={t("speech.name")} className={field} maxLength={120} />
-              <textarea value={text} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
+              <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={8} placeholder={t("speech.textPlaceholder")} aria-label={t("speech.text")}
                 className={`${field} resize-y leading-relaxed min-h-[160px]`} />
+              <FieldDictation area={area} value={text} onChange={setText} targetKey="new-project" lang={lang} disabled={busy} />
               {!text.trim() && (
                 <button onClick={() => { setText(t("speech.sample")); setSplit("paragraphs"); }} className="-mt-1 text-[12px] text-[var(--color-accent)] hover:underline">{t("speech.sampleInsert")}</button>
               )}

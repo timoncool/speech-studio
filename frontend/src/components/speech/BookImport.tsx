@@ -1,4 +1,6 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
+import FieldDictation from "../FieldDictation";
+import { textareaText } from "../../lib/textareaSource";
 import { useTranslation } from "react-i18next";
 import { BookOpen, ChevronDown, Loader2, X } from "lucide-react";
 import { speechApi, type BookPreview, type BookRemoval, type RebuildStats } from "../../lib/speech";
@@ -84,6 +86,10 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
   const { picked, titles, texts, removals, name, voice, names, namesToDict, dialogue } = draft;
   const change = (patch: Partial<typeof draft>) => setDraft((previous) => ({ ...previous, ...patch }));
   const [open, setOpen] = useState<number | null>(null);
+  const chapterArea = useRef<HTMLTextAreaElement>(null);
+  const editText = (index: number, text: string) => setDraft(previous => ({
+    ...previous, texts: { ...previous.texts, [index]: text },
+  }));
   const [details, setDetails] = useState<number | null>(null);
   const [count, setCount] = useState<{ draft: typeof draft; stats: RebuildStats } | null>(null);
   const counted = count?.draft === draft ? count.stats : null;
@@ -178,8 +184,12 @@ function BookForm({ preview, into, beforeSubmit, onClose, onCreated }: BookImpor
                 }} />}
               {expanded === c.index ? (
                 texts[c.index] === undefined ? <Loader2 size={13} className="m-2 animate-spin text-[var(--color-muted)]" /> : (
-                  <textarea value={texts[c.index]} onChange={(e) => change({ texts: { ...texts, [c.index]: e.target.value } })} rows={10} aria-label={t("book.chapterText")}
-                    className={`${field} mx-2 mb-2 w-[calc(100%-1rem)] resize-y leading-relaxed text-[12px]`} />
+                  <>
+                    <textarea ref={chapterArea} value={textareaText(texts[c.index])} onChange={(e) => editText(c.index, e.target.value)} rows={10} aria-label={t("book.chapterText")}
+                      className={`${field} mx-2 mb-2 w-[calc(100%-1rem)] resize-y leading-relaxed text-[12px]`} />
+                    <FieldDictation area={chapterArea} value={texts[c.index]} onChange={text => editText(c.index, text)}
+                      targetKey={`${preview.id}:${c.index}`} disabled={locked} />
+                  </>
                 )
               ) : (
                 <p className="px-9 pb-1.5 text-[11px] text-[var(--color-muted)] line-clamp-2">{c.head}</p>

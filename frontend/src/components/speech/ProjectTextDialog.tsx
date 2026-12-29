@@ -5,6 +5,7 @@ import { FileText, Loader2, Trash2 } from "lucide-react";
 import { errorText } from "../../lib/voices";
 import type { speechApi } from "../../lib/speech";
 import ConfirmDialog from "../ConfirmDialog";
+import FieldDictation from "../FieldDictation";
 
 type Replacement = Parameters<typeof speechApi.replaceText>[1];
 type Split = NonNullable<Replacement["split"]>;
@@ -143,8 +144,11 @@ export default function ProjectTextDialog({ hasBlocks, onClose, onReplace, block
             </>}
           </div>
         ) : (
-          <textarea ref={input} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} spellCheck={false} rows={12}
-            aria-label={t("speech.text")} placeholder={t("speech.textReplacePlaceholder")} className={`${field} mono resize-y min-h-40`} />
+          <>
+            <textarea ref={input} value={text} disabled={busy} onChange={(e) => setText(e.target.value)} spellCheck={false} rows={12}
+              aria-label={t("speech.text")} placeholder={t("speech.textReplacePlaceholder")} className={`${field} mono resize-y min-h-40`} />
+            <FieldDictation area={input} value={text} onChange={setText} targetKey="replace-text" disabled={blocked || busy || !!confirming} />
+          </>
         )}
         <div className="flex flex-wrap items-center gap-2 text-[12px]">
           <label className="inline-flex items-center gap-1.5">{t("speech.splitMode")}

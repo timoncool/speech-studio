@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import FieldDictation from "../FieldDictation";
 import { Loader2, Sparkles, X } from "lucide-react";
 import { speechApi } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
@@ -46,6 +47,7 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
   const { t } = useTranslation();
   const choice = useSpeechChoice(useEngines(), isCloudEngine, "speech.quick.macEngine");
   const [text, setText] = useState("");
+  const area = useRef<HTMLTextAreaElement>(null);
   const [voice, setVoice] = useState<string | null>(null);
   const { engine, blocked } = choice;
   const [busy, setBusy] = useState(false);
@@ -78,7 +80,8 @@ export default function QuickSpeak({ onOpen, onClose }: { onOpen: (pid: string) 
           <h2 className="font-semibold flex items-center gap-2"><Sparkles size={16} className="text-[var(--color-accent)]" />{t("quick.title")}</h2>
           <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder={t("quick.placeholder")} aria-label={t("quick.text")} className={`${field} resize-y`} />
+        <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={4} placeholder={t("quick.placeholder")} aria-label={t("quick.text")} className={`${field} resize-y`} />
+        <FieldDictation area={area} value={text} onChange={setText} targetKey="quick" disabled={busy} />
         <div className="grid grid-cols-2 gap-2">
           <label className="text-[12px] text-[var(--color-muted)] space-y-1">{t("speech.voice")}
             {choice.data && engine && <VoicePicker engine={engine} value={voice} onChange={setVoice} label={t("speech.voice")} className={field} />}
