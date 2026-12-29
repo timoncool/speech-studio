@@ -1,12 +1,21 @@
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use speech_server::AppState;
+use tauri::async_runtime::Mutex;
 use tauri::{State, WebviewWindow};
 
 use super::Shell;
 
 pub(super) const COMMAND: &str = "acting_settings";
+const OPEN: &str = "acting_open";
+const CLOSE: &str = "acting_close";
+const UNLINK: &str = "acting_unlink";
+const COMMANDS: [&str; 4] = [COMMAND, OPEN, CLOSE, UNLINK];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
 const UNAVAILABLE: &str = "acting_unavailable";
@@ -34,28 +43,97 @@ impl Snapshot {
     }
 }
 
-fn remote_scope() -> tauri::utils::url::UrlPattern {
-    "http://127.0.0.1:*".parse().expect("фиксированная область IPC должна быть корректным URL pattern")
-}
-
-fn allow_command(authority: &mut tauri::ipc::RuntimeAuthority) {
-    authority.__allow_command(
-        COMMAND.to_owned(),
-        tauri::utils::acl::ExecutionContext::Remote { url: remote_scope() },
-    );
+fn allow_command(authority: &mut tauri::ipc::RuntimeAuthority, port: u16) {
+    let url: tauri::utils::url::UrlPattern = format!("http://127.0.0.1:{port}/")
+        .parse()
+        .expect("фиксированная область IPC должна быть корректным URL pattern");
+    for command in COMMANDS {
+        authority.__allow_command(
+            command.to_owned(),
+            tauri::utils::acl::ExecutionContext::Remote { url: url.clone() },
+        );
+    }
 }
 
 pub(super) fn authorize<R: tauri::Runtime>(context: &mut tauri::Context<R>) {
-    allow_command(context.runtime_authority_mut());
+    // start_embedded reports an invalid port through the normal startup dialog.
+    match speech_server::service::listen_port() {
+        Ok(port) => allow_command(context.runtime_authority_mut(), port),
+        Err(error) => eprintln!("[ERROR] acting IPC: {error}"),
+    }
 }
 
-fn is_main_origin(url: &tauri::Url, port: u16) -> bool {
+fn is_main_editor(url: &tauri::Url, port: u16) -> bool {
     port != 0
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && url.port_or_known_default() == Some(port)
         && url.username().is_empty()
         && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none()
+}
+
+fn check_editor(label: &str, current_url: Result<tauri::Url, String>, port: u16) -> Result<(), String> {
+    if label != MAIN_WINDOW {
+        return Err(WINDOW_ONLY.to_owned());
+    }
+    let url = current_url.map_err(|_| UNAVAILABLE.to_owned())?;
+    if !is_main_editor(&url, port) {
+        return Err(WINDOW_ONLY.to_owned());
+    }
+    Ok(())
+}
+
+fn check_window(window: &WebviewWindow, shell: &Shell) -> Result<(), String> {
+    check_editor(window.label(), window.url().map_err(|e| e.to_string()), shell.port.load(Ordering::SeqCst))
+}
+
+// A frame can call its parent's Tauri invoke. The top-level bridge must also have
+// registered this exact call, once, in its private pending set.
+fn claim_script(command: &str, call_id: &str) -> Result<String, String> {
+    if !COMMANDS.contains(&command) || call_id.len() != 36
+        || !call_id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
+    {
+        return Err(WINDOW_ONLY.into());
+    }
+    Ok(format!(
+        r#"[window.length, window.__SPEECH_STUDIO_EDITOR_READY__ === true, window.__SPEECH_STUDIO_CLAIM__("{command}", "{call_id}")]"#
+    ))
+}
+
+async fn editor_claim(window: &WebviewWindow, shell: &Shell, command: &str, call_id: &str) -> Result<String, String> {
+    let script = claim_script(command, call_id)?;
+    let (send, receive) = std::sync::mpsc::channel();
+    window.eval_with_callback(script, move |answer| {
+        if send.send(answer).is_err() {
+            eprintln!("[ERROR] acting editor check expired");
+        }
+    }).map_err(|_| UNAVAILABLE)?;
+    let answer = tauri::async_runtime::spawn_blocking(move || receive.recv_timeout(Duration::from_secs(5)))
+        .await.map_err(|_| UNAVAILABLE)?.map_err(|_| UNAVAILABLE)?;
+    check_window(window, shell)?;
+    Ok(answer)
+}
+
+async fn speech_only<T, Fut>(
+    command: &str,
+    mode: impl std::future::Future<Output = Result<String, String>>,
+    operation: impl FnOnce(String) -> Fut,
+) -> Result<T, String>
+where
+    Fut: std::future::Future<Output = Result<T, String>>,
+{
+    let answer = mode.await?;
+    let (frames, ready, (intent, session)): (u32, bool, (String, String)) =
+        serde_json::from_str(&answer).map_err(|_| WINDOW_ONLY)?;
+    let active = ready && intent == "editor";
+    let cleanup = command == CLOSE && intent == "departure";
+    if frames != 0 || session.is_empty() || !(active || cleanup) {
+        return Err(WINDOW_ONLY.to_owned());
+    }
+    operation(session).await
 }
 
 async fn authorize_call<F, Fut>(
@@ -69,55 +147,215 @@ where
     F: FnOnce(Option<Value>) -> Fut,
     Fut: std::future::Future<Output = Result<Value, String>> + Send,
 {
-    if label != MAIN_WINDOW {
-        return Err(WINDOW_ONLY.to_owned());
-    }
-    let url = current_url.map_err(|_| UNAVAILABLE.to_owned())?;
-    if !is_main_origin(&url, port) {
-        return Err(WINDOW_ONLY.to_owned());
-    }
+    check_editor(label, current_url, port)?;
     author(update).await.and_then(Snapshot::parse)
 }
 
-// The main page is served over loopback HTTP, so Tauri treats it as remote.
-// The runtime ACL opens only this one command; this handler then verifies the
-// native window identity and lets the embedded server prove it owns the route.
 #[tauri::command(rename = "acting_settings")]
 pub(super) async fn author(
     window: WebviewWindow,
     shell: State<'_, Shell>,
+    call_id: String,
     settings: Option<Value>,
 ) -> Result<Snapshot, String> {
-    let port = shell.port.load(Ordering::SeqCst);
     authorize_call(
         window.label(),
         window.url().map_err(|error| error.to_string()),
-        port,
+        shell.port.load(Ordering::SeqCst),
         settings,
-        speech_server::service::author_acting_settings,
+        |update| speech_only(COMMAND, editor_claim(&window, &shell, COMMAND, &call_id), |_| {
+            speech_server::service::author_acting_settings(update)
+        }),
     )
     .await
 }
 
-pub(super) fn main_bridge_script() -> &'static str {
+type OwnerSlot = Arc<Mutex<Option<Lease>>>;
+
+#[derive(Default)]
+pub(super) struct EditorLeases {
+    active: Mutex<HashMap<(String, String), OwnerSlot>>,
+}
+
+struct Lease {
+    nonce: String,
+    session: String,
+    expires: Instant,
+}
+
+impl EditorLeases {
+    async fn open(
+        &self, pid: &str, editor: &str, revision: Option<u64>,
+        discover: impl std::future::Future<Output = Result<(Value, String, String), String>>,
+    ) -> Result<Value, String> {
+        let slot = {
+            let mut active = self.active.lock().await;
+            let now = Instant::now();
+            active.retain(|_, slot| {
+                // Never replace a slot with an operation in flight or waiting for its owner.
+                Arc::strong_count(slot) > 1 || slot.try_lock()
+                    .map_or(true, |lease| lease.as_ref().is_some_and(|lease| lease.expires > now))
+            });
+            active.entry((pid.to_owned(), editor.to_owned())).or_default().clone()
+        };
+        // Discovery only replaces the server lease on success. Keep the previous handle until then.
+        let mut current = slot.lock().await;
+        let (snapshot, nonce, session) = discover.await?;
+        let rev = snapshot["rev"].as_u64().ok_or(RESPONSE)?;
+        let ttl = snapshot["ttl_seconds"].as_u64().filter(|seconds| *seconds > 0).ok_or(RESPONSE)?;
+        if nonce.is_empty() || snapshot["pid"] != pid || revision.is_some_and(|expected| expected != rev)
+            || !snapshot["blocks"].is_array() || !snapshot["roles"].is_array()
+        {
+            return Err(RESPONSE.into());
+        }
+        let expires = Instant::now().checked_add(Duration::from_secs(ttl)).ok_or(RESPONSE)?;
+        *current = Some(Lease { nonce, session, expires });
+        Ok(snapshot)
+    }
+
+    async fn nonce(&self, pid: &str, editor: &str, session: &str, close: bool) -> Result<String, String> {
+        let key = (pid.to_owned(), editor.to_owned());
+        let slot = self.active.lock().await.get(&key).cloned().ok_or(WINDOW_ONLY)?;
+        let mut current = slot.lock().await;
+        let lease = current.as_ref()
+            .filter(|lease| lease.session == session && lease.expires > Instant::now())
+            .ok_or(WINDOW_ONLY)?;
+        let nonce = lease.nonce.clone();
+        if close {
+            *current = None;
+        }
+        Ok(nonce)
+    }
+}
+
+#[tauri::command]
+pub(super) async fn acting_open(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, revision: Option<u64>,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    let discover = speech_only(OPEN, editor_claim(&window, &shell, OPEN, &call_id), |session| async {
+        let (snapshot, nonce) = AppState::author_open_performance(&pid, &editor, revision).await?;
+        Ok((snapshot, nonce, session))
+    });
+    shell.leases.open(&pid, &editor, revision, discover).await
+}
+
+#[tauri::command]
+pub(super) async fn acting_close(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String, pid: String, editor: String,
+) -> Result<(), String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(CLOSE, editor_claim(&window, &shell, CLOSE, &call_id), |session| async move {
+        let nonce = leases.nonce(&pid, &editor, &session, true).await?;
+        AppState::author_close_performance(&pid, &editor, &nonce).await
+    }).await
+}
+
+#[tauri::command]
+pub(super) async fn acting_unlink(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, bid: String, action: Value,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(UNLINK, editor_claim(&window, &shell, UNLINK, &call_id), |session| async move {
+        let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+        AppState::author_unlink_performance(&pid, &editor, &nonce, &bid, action).await
+    }).await
+}
+
+pub(super) fn main_bridge_script(port: u16) -> String {
+    let host = if port == 80 { "127.0.0.1".to_owned() } else { format!("127.0.0.1:{port}") };
     r#"
 (() => {
   if (window.top !== window) return;
+  let speechReady = () => false;
+  Object.defineProperty(window, "__SPEECH_STUDIO_EDITOR_READY__", {
+    configurable: false,
+    get: () => speechReady() === true
+  });
+  let session;
+  const pending = Object.create(null);
+  Object.defineProperty(window, "__SPEECH_STUDIO_CLAIM__", {
+    configurable: false,
+    writable: false,
+    value: (command, callId) => {
+      const call = pending[callId];
+      if (!call || call.command !== command) return null;
+      delete pending[callId];
+      if (!call.departing && call.session !== session) return null;
+      return [call.departing ? "departure" : "editor", call.session];
+    }
+  });
+  if (window.location.protocol !== "http:" || window.location.host !== "__EDITOR_HOST__" ||
+      window.location.href !== window.location.origin + "/") return;
   const internals = window.__TAURI_INTERNALS__;
   if (!internals || typeof internals.invoke !== "function") {
     throw new Error("acting settings require Tauri IPC");
   }
-  const invoke = internals.invoke;
+  const send = internals.invoke;
+  const newId = crypto.randomUUID.bind(crypto);
+  session = newId();
+  const owners = new Map();
+  const invoke = async (command, args, departing) => {
+    if (window.length !== 0 || (!departing && !speechReady())) throw new Error("acting_window_only");
+    const callId = newId();
+    pending[callId] = { command, session: departing || session, departing: !!departing };
+    try {
+      return await send(command, { ...args, callId });
+    } finally {
+      delete pending[callId];
+    }
+  };
   const read = () => invoke("acting_settings", {});
   const save = (settings) => invoke("acting_settings", { settings });
   let connecting = false;
   const connect = () => {
     if (connecting) return;
-    if (window.location.protocol !== "http:" || window.location.hostname !== "127.0.0.1") return;
     connecting = true;
     const moduleUrl = new URL("assets/acting-editor.js", `${window.location.origin}/`).href;
     import(moduleUrl)
-      .then((editor) => editor.connectActing({ read, save }))
+      .then((module) => {
+        const open = async (pid, editor, revision) => {
+          if (!module.speechReady()) throw new Error("acting_window_only");
+          const key = JSON.stringify([pid, editor]);
+          const previous = owners.get(key);
+          const owner = { pid, editor };
+          owners.set(key, owner);
+          try {
+            return await invoke("acting_open", { pid, editor, revision });
+          } catch (error) {
+            if (owners.get(key) === owner) {
+              if (previous) owners.set(key, previous);
+              else owners.delete(key);
+            }
+            throw error;
+          }
+        };
+        const close = async (pid, editor) => {
+          const key = JSON.stringify([pid, editor]);
+          const owner = owners.get(key);
+          await invoke("acting_close", { pid, editor });
+          if (owners.get(key) === owner) owners.delete(key);
+        };
+        const unlink = async (pid, editor, bid, action) => {
+          if (!module.speechReady()) throw new Error("acting_window_only");
+          return invoke("acting_unlink", { pid, editor, bid, action });
+        };
+        module.connectActing({ read, save, open, close, unlink });
+        speechReady = module.speechReady;
+        module.onSpeechDeparture(() => {
+          const departing = session;
+          session = newId();
+          for (const owner of owners.values()) {
+            invoke("acting_close", owner, departing)
+              .catch(() => console.error("acting editor lease cleanup failed"));
+          }
+          owners.clear();
+        });
+      })
       .catch((error) => console.error("acting settings bridge unavailable:", error instanceof Error ? error.name : "unknown"));
   };
   connect();
@@ -125,7 +363,7 @@ pub(super) fn main_bridge_script() -> &'static str {
     document.addEventListener("DOMContentLoaded", connect, { once: true });
   }
 })();
-"#
+"#.replace("__EDITOR_HOST__", &host)
 }
 
 #[cfg(test)]
@@ -212,6 +450,165 @@ mod tests {
 
         fn restart(&mut self) {
             self.current = self.pending;
+        }
+    }
+
+    fn book_snapshot() -> Value {
+        json!({
+            "pid":"book", "rev":3, "m1":true, "m2":false, "capture":false,
+            "blocks":[{"id":"b17", "role_id":null}], "roles":[], "ttl_seconds":600
+        })
+    }
+
+    #[test]
+    fn direct_calls_from_an_inactive_main_editor_do_not_reach_the_service() {
+        tauri::async_runtime::block_on(async {
+            check_editor(MAIN_WINDOW, Ok(url("http://127.0.0.1:8797/")), 8797).unwrap();
+            let leases = EditorLeases::default();
+            for answer in ["false", "null", "", "1", r#""true""#, "true", r#"[0,false,["editor","old"]]"#] {
+                let mode = || std::future::ready(Ok(answer.to_owned()));
+                let discover = speech_only(OPEN, mode(), |_| async { panic!("inactive editor opened a lease") });
+                assert_eq!(leases.open("book", "one", None, discover).await.unwrap_err(), WINDOW_ONLY);
+                let unlink = speech_only::<Value, _>(UNLINK, mode(), |_| async { panic!("inactive editor unlinked a take") });
+                assert_eq!(unlink.await.unwrap_err(), WINDOW_ONLY);
+            }
+            let missing = std::future::ready(Err(UNAVAILABLE.to_owned()));
+            assert_eq!(speech_only::<Value, _>(OPEN, missing, |_| async { panic!("missing mode") }).await.unwrap_err(), UNAVAILABLE);
+            let active = async { Ok(r#"[0,true,["editor","current"]]"#.into()) };
+            let discover = speech_only(OPEN, active, |session| async move { Ok((book_snapshot(), "private".into(), session)) });
+            assert_eq!(leases.open("book", "one", Some(3), discover).await.unwrap(), book_snapshot());
+        });
+    }
+
+    #[test]
+    fn parent_invoke_without_a_top_level_call_is_denied_even_when_speech_is_ready() {
+        let id = "4cc00732-5be2-455a-8aea-bfad2a419db2";
+        tauri::async_runtime::block_on(async {
+            for command in COMMANDS {
+                let script = claim_script(command, id).unwrap();
+                assert!(script.contains("window.length"));
+                assert!(script.contains(&format!(r#"window.__SPEECH_STUDIO_CLAIM__("{command}", "{id}")"#)));
+                assert_eq!(claim_script(command, "").unwrap_err(), WINDOW_ONLY);
+                assert_eq!(claim_script(command, &"\"".repeat(36)).unwrap_err(), WINDOW_ONLY);
+                for answer in [r#"[1,true,null]"#, r#"[1,true,["editor","current"]]"#, r#"[0,true,null]"#] {
+                    let denied = speech_only::<Value, _>(command, async { Ok(answer.into()) }, |_| async {
+                        panic!("unregistered or framed IPC reached the author")
+                    });
+                    assert_eq!(denied.await.unwrap_err(), WINDOW_ONLY);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn live_cannot_close_and_departure_can_only_revoke_its_own_session() {
+        tauri::async_runtime::block_on(async {
+            let leases = EditorLeases::default();
+            let first = async { Ok((book_snapshot(), "original".into(), "old".into())) };
+            leases.open("book", "one", None, first).await.unwrap();
+            let close = |session: String| {
+                let leases = &leases;
+                async move { leases.nonce("book", "one", &session, true).await }
+            };
+            let live = async { Ok(r#"[0,false,["editor","old"]]"#.into()) };
+            assert_eq!(speech_only(CLOSE, live, close).await.unwrap_err(), WINDOW_ONLY);
+            assert_eq!(leases.nonce("book", "one", "old", false).await.unwrap(), "original");
+            let departing = || async { Ok(r#"[0,false,["departure","old"]]"#.into()) };
+            for other in [COMMAND, OPEN, UNLINK] {
+                assert_eq!(speech_only(other, departing(), close).await.unwrap_err(), WINDOW_ONLY);
+            }
+            assert_eq!(speech_only(CLOSE, departing(), close).await.unwrap(), "original");
+            let next = async { Ok((book_snapshot(), "replacement".into(), "new".into())) };
+            leases.open("book", "one", None, next).await.unwrap();
+            assert_eq!(speech_only(CLOSE, departing(), close).await.unwrap_err(), WINDOW_ONLY);
+            assert_eq!(leases.nonce("book", "one", "new", false).await.unwrap(), "replacement");
+        });
+    }
+
+    #[test]
+    fn failed_replacement_keeps_the_previous_lease_revocable() {
+        tauri::async_runtime::block_on(async {
+            let leases = EditorLeases::default();
+            let first = async { Ok((book_snapshot(), "original".into(), "current".into())) };
+            leases.open("book", "one", Some(3), first).await.unwrap();
+            let stale = async { Err("project_changed".into()) };
+            assert_eq!(leases.open("book", "one", Some(2), stale).await.unwrap_err(), "project_changed");
+            let malformed = async { Ok((Value::Null, "invalid".into(), "current".into())) };
+            assert_eq!(leases.open("book", "one", None, malformed).await.unwrap_err(), RESPONSE);
+            assert_eq!(leases.nonce("book", "one", "current", true).await.unwrap(), "original");
+            assert_eq!(leases.nonce("book", "one", "current", false).await.unwrap_err(), WINDOW_ONLY);
+        });
+    }
+
+    #[test]
+    fn pending_discovery_only_serializes_its_own_editor() {
+        use std::future::{pending, Future};
+        use std::task::{Context, Poll, Waker};
+
+        tauri::async_runtime::block_on(async {
+            let leases = EditorLeases::default();
+            let first = async { Ok((book_snapshot(), "original".into(), "current".into())) };
+            leases.open("book", "one", None, first).await.unwrap();
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut slow = std::pin::pin!(leases.open("other", "two", None, pending()));
+            assert!(slow.as_mut().poll(&mut cx).is_pending());
+            let mut same = std::pin::pin!(leases.nonce("other", "two", "current", true));
+            assert!(same.as_mut().poll(&mut cx).is_pending());
+            let mut close = std::pin::pin!(leases.nonce("book", "one", "current", true));
+            assert_eq!(close.as_mut().poll(&mut cx), Poll::Ready(Ok("original".into())));
+        });
+    }
+
+    #[test]
+    fn lease_is_native_and_scoped_to_the_project_and_editor_until_close() {
+        tauri::async_runtime::block_on(async {
+            let leases = EditorLeases::default();
+            let snapshot = book_snapshot();
+            let discover = async { Ok((snapshot.clone(), "private".to_owned(), "current".into())) };
+            let opened = leases.open("book", "one", Some(3), discover).await.unwrap();
+            assert_eq!(opened, snapshot);
+            for (pid, editor) in [("other", "one"), ("book", "two")] {
+                for close in [false, true] {
+                    assert_eq!(leases.nonce(pid, editor, "current", close).await.unwrap_err(), WINDOW_ONLY);
+                }
+            }
+            assert_eq!(leases.nonce("book", "one", "current", false).await.unwrap(), "private");
+            assert_eq!(leases.nonce("book", "one", "current", true).await.unwrap(), "private");
+            assert_eq!(leases.nonce("book", "one", "current", false).await.unwrap_err(), WINDOW_ONLY);
+            let malformed = async { Ok((snapshot, String::new(), "current".into())) };
+            assert_eq!(leases.open("book", "one", None, malformed).await.unwrap_err(), RESPONSE);
+            assert_eq!(leases.nonce("book", "one", "current", false).await.unwrap_err(), WINDOW_ONLY);
+        });
+    }
+
+    #[test]
+    fn performance_requires_the_embedded_router_even_with_a_matching_address() {
+        check_editor(MAIN_WINDOW, Ok(url("http://127.0.0.1:8797/")), 8797).unwrap();
+        tauri::async_runtime::block_on(async {
+            let leases = EditorLeases::default();
+            let discover = async {
+                let (snapshot, nonce) = AppState::author_open_performance("book", "one", None).await?;
+                Ok((snapshot, nonce, "current".into()))
+            };
+            assert_eq!(leases.open("book", "one", None, discover).await.unwrap_err(), UNAVAILABLE);
+            assert_eq!(leases.nonce("book", "one", "current", false).await.unwrap_err(), WINDOW_ONLY);
+            let close = AppState::author_close_performance("book", "one", "private");
+            assert_eq!(close.await.unwrap_err(), UNAVAILABLE);
+            let unlink = AppState::author_unlink_performance("book", "one", "private", "b17", json!({}));
+            assert_eq!(unlink.await.unwrap_err(), UNAVAILABLE);
+        });
+    }
+
+    #[test]
+    fn main_navigation_outside_the_editor_never_calls_the_author() {
+        for path in ["/?widget", "/?widget&close", "/live", "/index.html", "/#widget", "/?other"] {
+            let address = url(&format!("http://127.0.0.1:8797{path}"));
+            for update in [None, Some(json!({"m1":true,"m2":false}))] {
+                let result = call(MAIN_WINDOW, Ok(address.clone()), 8797, update, |_| {
+                    panic!("non-editor navigation reached the author: {path}")
+                });
+                assert_eq!(result, Err(WINDOW_ONLY.to_owned()), "{path}");
+            }
         }
     }
 
@@ -386,11 +783,16 @@ mod tests {
             std::collections::BTreeMap::new(),
             Resolved::default()
         );
-        allow_command(&mut authority);
+        allow_command(&mut authority, 8797);
         let remote = |address: &str| Origin::Remote { url: url(address) };
-        assert!(authority
-            .resolve_access(COMMAND, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
-            .is_some());
+        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink"] {
+            assert!(authority
+                .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
+                .is_some());
+            assert!(authority
+                .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8798/"))
+                .is_none());
+        }
         assert!(authority
             .resolve_access("other_command", MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
             .is_none());
@@ -407,12 +809,28 @@ mod tests {
 
     #[test]
     fn main_bridge_exposes_only_the_stable_module_and_fixed_command() {
-        let script = main_bridge_script();
+        let script = main_bridge_script(8797);
         assert!(script.contains("window.top !== window"));
+        assert!(script.contains(r#"Object.defineProperty(window, "__SPEECH_STUDIO_EDITOR_READY__""#));
+        assert!(script.contains("configurable: false"));
+        assert!(script.contains("let speechReady = () => false"));
+        assert!(script.contains("speechReady = module.speechReady"));
+        assert!(script.contains("const pending = Object.create(null)"));
+        assert!(script.contains("window.length !== 0"));
+        assert!(script.contains("if (!call || call.command !== command) return null"));
+        assert!(script.contains("delete pending[callId]"));
+        assert!(script.contains("module.onSpeechDeparture("));
+        assert!(script.contains(r#"invoke("acting_close", owner, departing)"#));
+        assert!(script.contains(r#"window.location.host !== "127.0.0.1:8797""#));
+        assert!(script.contains(r#"window.location.href !== window.location.origin + "/""#));
         assert!(script.contains("assets/acting-editor.js"));
         assert!(script.contains("connectActing"));
         assert!(script.contains(r#"invoke("acting_settings", {})"#));
         assert!(script.contains(r#"invoke("acting_settings", { settings })"#));
+        assert!(script.contains(r#"invoke("acting_open", { pid, editor, revision })"#));
+        assert!(script.contains(r#"invoke("acting_close", { pid, editor })"#));
+        assert!(script.contains(r#"invoke("acting_unlink", { pid, editor, bid, action })"#));
+        assert!(script.contains("connectActing({ read, save, open, close, unlink })"));
         for forbidden in [
             "localStorage",
             "sessionStorage",
@@ -427,6 +845,7 @@ mod tests {
             "https://",
             "token",
             "secret",
+            "nonce",
             "x-speech-window",
         ] {
             assert!(!script.contains(forbidden), "мост не должен содержать {forbidden}");
@@ -439,7 +858,13 @@ mod tests {
         let (before_run, run) = production.split_once("pub fn run()").unwrap();
         assert!(production.contains("mod acting_settings;"));
         assert!(run.contains("acting_settings::authorize(&mut context)"));
-        assert!(run.contains(".invoke_handler(tauri::generate_handler![acting_settings::author])"));
+        let (_, handlers) = run.split_once(".invoke_handler(tauri::generate_handler![").unwrap();
+        let (handlers, _) = handlers.split_once("])").unwrap();
+        let commands: Vec<_> = handlers.split_terminator(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+        assert_eq!(commands, [
+            "acting_settings::author", "acting_settings::acting_open",
+            "acting_settings::acting_close", "acting_settings::acting_unlink",
+        ]);
 
         let (_, widget_fn) = before_run.split_once("fn open_talk_widget(").unwrap();
         let (_, widget_builder) = widget_fn.split_once("WebviewWindowBuilder::new(").unwrap();
@@ -450,6 +875,6 @@ mod tests {
         let (_, run_builder) = run.split_once("WebviewWindowBuilder::new(").unwrap();
         let (main_builder, _) = run_builder.split_once(".build()").unwrap();
         assert!(main_builder.contains(".initialization_script(runtime_version_script(service::app_version()))"));
-        assert!(main_builder.contains(".initialization_script(acting_settings::main_bridge_script())"));
+        assert!(main_builder.contains(".initialization_script(acting_settings::main_bridge_script(port))"));
     }
 }

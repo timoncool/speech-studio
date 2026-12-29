@@ -64,10 +64,19 @@ pub fn build_router(state: AppState) -> axum::Router {
     let roots = std::sync::Arc::new((state.repo_root.clone(), state.models_root.clone()));
     let _ = TOOL_ROOTS.set(roots.clone());
     crate::engines::tts_host::register_profile(&roots);
-    router::build_router(state).layer(axum::middleware::from_fn(
+    let api = router::build_router(state).layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
             let roots = roots.clone();
             async move {
+                // A same-origin child could invoke the editor's IPC through parent.
+                if request.method() == axum::http::Method::GET && request.uri().path() == "/" && request.uri().query().is_none() {
+                    let mut response = next.run(request).await;
+                    response.headers_mut().append(
+                        axum::http::header::CONTENT_SECURITY_POLICY,
+                        axum::http::HeaderValue::from_static("frame-src 'none'; object-src 'none'; frame-ancestors 'none'"),
+                    );
+                    return response;
+                }
                 if request.method() != axum::http::Method::POST {
                     return next.run(request).await;
                 }
@@ -75,8 +84,124 @@ pub fn build_router(state: AppState) -> axum::Router {
                 submission_scope(design, next.run(request)).await
             }
         },
-    ))
+    ));
+    if service::bound_port().is_some() && PERFORMANCE_API.set(api.clone()).is_err() {
+        tracing::error!("performance editor already connected");
+    }
+    api
 }
+
+// Only serve() records a bound listener. Attaching to another process never installs a router.
+static PERFORMANCE_API: std::sync::OnceLock<axum::Router> = std::sync::OnceLock::new();
+
+async fn performance_reply(request: axum::extract::Request) -> Result<(axum::http::HeaderMap, serde_json::Value), String> {
+    use axum::http::StatusCode;
+    use tower::ServiceExt;
+
+    let api = PERFORMANCE_API.get().ok_or("acting_unavailable")?;
+    let response = api.clone().oneshot(request).await.expect("infallible router");
+    let (parts, body) = response.into_parts();
+    if parts.status == StatusCode::NO_CONTENT {
+        return Ok((parts.headers, serde_json::Value::Null));
+    }
+    let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.map_err(|_| "acting_response")?;
+    if parts.status == StatusCode::NOT_FOUND && bytes.is_empty() {
+        return Err("acting_unavailable".into());
+    }
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "acting_response")?;
+    if !parts.status.is_success() {
+        return Err(value["error"].as_str().ok_or("acting_response")?.to_owned());
+    }
+    if !value.is_object() {
+        return Err("acting_response".into());
+    }
+    Ok((parts.headers, value))
+}
+
+impl AppState {
+    /// Native main editor only. Keep the second result in the shell, never in the webview.
+    pub async fn author_open_performance(
+        pid: &str, editor: &str, revision: Option<u64>,
+    ) -> Result<(serde_json::Value, String), String> {
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_performance_request(port, pid, editor, None, revision, false)?;
+        let (headers, value) = performance_reply(request).await?;
+        let nonce = headers.get("x-acting-nonce").and_then(|h| h.to_str().ok()).ok_or("acting_response")?;
+        Ok((value, nonce.to_owned()))
+    }
+
+    pub async fn author_close_performance(pid: &str, editor: &str, nonce: &str) -> Result<(), String> {
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_performance_request(port, pid, editor, Some(nonce), None, true)?;
+        let (_, reply) = performance_reply(request).await?;
+        if !reply.is_null() {
+            return Err("acting_response".into());
+        }
+        Ok(())
+    }
+
+    pub async fn author_unlink_performance(
+        pid: &str, editor: &str, nonce: &str, bid: &str, action: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use axum::http::{header, HeaderValue, Method};
+        use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let revision = action["expected_revision"].as_u64().ok_or("bad_request")?;
+        let mut request = Self::author_performance_request(port, pid, editor, Some(nonce), Some(revision), false)?;
+        if bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':']) || bid.chars().any(char::is_control) {
+            return Err("bad_request".into());
+        }
+        let block = utf8_percent_encode(bid, NON_ALPHANUMERIC);
+        *request.uri_mut() = format!("/projects/{pid}/blocks/{block}/performance/unlink").parse().map_err(|_| "bad_request")?;
+        *request.method_mut() = Method::POST;
+        request.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        *request.body_mut() = axum::body::Body::from(action.to_string());
+        let (_, value) = performance_reply(request).await?;
+        if value["unlinked"] != true || value["block_id"] != bid || value["take"] != action["take"] {
+            return Err("acting_response".into());
+        }
+        Ok(value)
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn acting_settings_performance_uses_the_author_router_and_revokes_on_close() {
+    use tower::ServiceExt;
+
+    if !crate::mcp::isolated_test("app::acting_settings_performance_uses_the_author_router_and_revokes_on_close") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+    let state = AppState::new(root.path());
+    crate::speech::save(&workspace, "book", &crate::speech::from_text("Book", "Text.", "A")).unwrap();
+    service::record_port(8797);
+    let api = build_router(state);
+    let editor = axum::http::Request::get("/")
+        .header("host", "127.0.0.1:8797")
+        .body(axum::body::Body::empty()).unwrap();
+    let response = api.oneshot(editor).await.unwrap();
+    assert!(response.headers().get_all("content-security-policy").iter().any(|value| {
+        value == "frame-src 'none'; object-src 'none'; frame-ancestors 'none'"
+    }));
+    let (snapshot, nonce) = AppState::author_open_performance("book", "one", Some(1)).await.unwrap();
+    assert_eq!(snapshot["pid"], "book");
+    assert!(!snapshot.to_string().contains(&nonce));
+    let action = || serde_json::json!({
+        "request_id":uuid::Uuid::new_v4().to_string(), "expected_revision":1, "confirmed":true,
+        "take":1, "plan_id":"plan-1", "recipe_hash":"a".repeat(64)
+    });
+    let unlink = || AppState::author_unlink_performance("book", "one", &nonce, "b17", action());
+    assert_eq!(AppState::author_close_performance("book", "other", &nonce).await.unwrap_err(), "acting_window_only");
+    assert_eq!(unlink().await.unwrap_err(), "not_found");
+    AppState::author_close_performance("book", "one", &nonce).await.unwrap();
+    assert_eq!(unlink().await.unwrap_err(), "acting_window_only");
+}
+
 pub use runtime::{apply_gpu_choice, augment_path_for_tools, ensure_library_path, init_proxy_route, prepare_service, set_ort_dylib_env};
 pub(crate) use runtime::{models_root, ort_session, point_ort};
 pub use state::AppState;

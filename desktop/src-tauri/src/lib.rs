@@ -260,6 +260,7 @@ struct Shell {
     repo_root: PathBuf,
     port: std::sync::atomic::AtomicU16,
     asking: std::sync::atomic::AtomicBool,
+    leases: acting_settings::EditorLeases,
 }
 
 fn sync_autostart_on_exit(shell: Option<&Shell>, sync: impl FnOnce(&std::path::Path)) {
@@ -479,7 +480,12 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--autostarted"]),
         ))
-        .invoke_handler(tauri::generate_handler![acting_settings::author])
+        .invoke_handler(tauri::generate_handler![
+            acting_settings::author,
+            acting_settings::acting_open,
+            acting_settings::acting_close,
+            acting_settings::acting_unlink,
+        ])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
             // Окно открывается только после ответа /health, чтобы не встать на пустую страницу.
@@ -528,7 +534,7 @@ pub fn run() {
                 WebviewUrl::External(url.parse().expect("валидный URL")),
             )
             .initialization_script(runtime_version_script(service::app_version()))
-            .initialization_script(acting_settings::main_bridge_script())
+            .initialization_script(acting_settings::main_bridge_script(port))
             .title(format!("Speech Studio {}", app.package_info().version))
             .inner_size(1600.0, 1040.0)
             .min_inner_size(1280.0, 800.0)
