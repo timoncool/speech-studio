@@ -54,6 +54,8 @@ pub(crate) mod record {
     }
 
     pub(crate) fn download_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
+        // Отказ по JSON-контракту каталога не должен оставлять следов в библиотеке (`.work`, замки).
+        recorder::contract_denial()?;
         let _namespace = library::namespace_access(dir)?;
         // Both the neighbour copy and the verified download install the
         // same manifest. Check the whole set before either starts writing.

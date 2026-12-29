@@ -1251,7 +1251,9 @@ pub fn download_pack(dir: &std::path::Path, cb: &dyn Fn(serde_json::Value)) -> R
     install_pack(dir, cb).map_err(|error| library::install_error(dir, error))
 }
 
-fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
+/// Отказ по JSON-контракту каталога: данные каталога не дают права распаковывать ZIP в библиотеку.
+/// Проверяется до любых записей в каталог: отказ не должен создавать `.work` и замки в библиотеке.
+pub(crate) fn contract_denial() -> Result<(), String> {
     if let Some(snapshot) = crate::jobs::current_components() {
         match snapshot.acquire(OFFICIAL_UNIT) {
             Ok(lease) => {
@@ -1264,6 +1266,11 @@ fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json
             Err(e) => return Err(e.to_string()),
         }
     }
+    Ok(())
+}
+
+fn install_pack(dir: &Path, cb: &dyn Fn(serde_json::Value)) -> Result<serde_json::Value, String> {
+    contract_denial()?;
     let manifest = pack_files()?;
     publish_official_pack(dir, cb, &manifest, |stage, missing| {
         if let Some(app) = take_pack_from_neighbor(stage, &manifest, missing)? {

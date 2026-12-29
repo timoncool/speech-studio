@@ -148,7 +148,8 @@ async fn verified_json_generations_roll_back_without_authorizing_a_voice_archive
     let sessions = Sessions::open(root.path());
     let queue = JobQueue::new().with_sessions(sessions.clone());
     let downloads = Downloads::open(root.path());
-    let mut generations = Vec::new();
+    let mut generations: Vec<String> = Vec::new();
+    let mut released: Option<std::path::PathBuf> = None;
     for (action, version) in [(Action::Update, "a"), (Action::Update, "b"), (Action::Rollback, "a")] {
         let mut doc = packages();
         let mut bytes = serde_json::to_vec(&json!({"version": version})).unwrap();
@@ -175,9 +176,10 @@ async fn verified_json_generations_roll_back_without_authorizing_a_voice_archive
             fs::write(import.path().join(path), empty_zip).unwrap();
             assert!(plan.import_from_dir(import.path()).is_err());
             if version == "b" {
-                let current = sessions.pin().unwrap().acquire(OFFICIAL_UNIT).unwrap();
-                assert_eq!(current.generation(), generations[0]);
-                let data = fs::read(current.lookup(path).unwrap()).unwrap();
+                // Неудачный импорт b не переключает активную генерацию: выбранной осталась a,
+                // а файл a лежит на прежнем месте и по-прежнему содержит версию a.
+                assert_eq!(plan.status().unwrap().selected.as_deref(), Some(generations[0].as_str()));
+                let data = fs::read(released.as_ref().unwrap()).unwrap();
                 assert_eq!(serde_json::from_slice::<Value>(&data).unwrap()["version"], "a");
             }
             fs::write(import.path().join(path), &bytes).unwrap();
@@ -187,6 +189,7 @@ async fn verified_json_generations_roll_back_without_authorizing_a_voice_archive
         assert_eq!(lease.generation(), plan.generation());
         assert_eq!(fs::read(lease.lookup(path).unwrap()).unwrap(), bytes);
         generations.push(lease.generation().to_owned());
+        released = Some(lease.lookup(path).unwrap());
         let dir = library.clone();
         let id = queue.enqueue(JobMeta::new(JobKind::VoicesPack, None), Box::new(move |_| {
             crate::jobs::current_components().unwrap().acquire(OFFICIAL_UNIT).unwrap();

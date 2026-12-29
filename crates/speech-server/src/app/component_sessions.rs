@@ -148,7 +148,7 @@ struct Index {
 pub(crate) struct Status {
     available: String,
     verified: bool,
-    selected: Option<String>,
+    pub(crate) selected: Option<String>,
     previous: Option<String>,
     pending: Option<String>,
     held: bool,
