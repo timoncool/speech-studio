@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "stages": [
+    "duplex"
+  ],
+  "files": [
+    {
+      "file_id": "haru-4b-q8_0",
+      "url": "https://huggingface.co/Jmica/Haru-GGUF-audiocpp/resolve/579922bb7e8135b6343edf9c66fc33747d59e7da/Haru-4B-Q8_0.gguf",
+      "bytes": 6621879968,
+      "sha256": "37d149ad367a0bee5304cd93bb8b0d86f043cddbfc8c2bef372455ee856578c8",
+      "marker": "Haru-4B-GGUF/Haru-4B-Q8_0.gguf",
+      "role": "weights",
+      "root": "models",
+      "path": "Haru-4B-GGUF/Haru-4B-Q8_0.gguf",
+      "extract": "none"
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "haru-4b-q8_0",
+      "url": "https://huggingface.co/Jmica/Haru-GGUF-audiocpp/resolve/579922bb7e8135b6343edf9c66fc33747d59e7da/Haru-4B-Q8_0.gguf",
+      "bytes": 6621879968,
+      "sha256": "37d149ad367a0bee5304cd93bb8b0d86f043cddbfc8c2bef372455ee856578c8",
+      "marker": "Haru-4B-GGUF/Haru-4B-Q8_0.gguf"
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "haru",
+      "kind": "model",
+      "family": "audio",
+      "label": {
+        "en": "Haru-4B Q8_0 · Experimental streaming speech-to-speech · Apache-2.0 + MIT (codec)",
+        "ru": "Haru-4B Q8_0 · Экспериментальная потоковая обработка речи с голосовым ответом · Apache-2.0 + MIT (кодек)",
+        "zh": "Haru-4B Q8_0 · 实验性流式语音对话 · Apache-2.0 + MIT (编解码器)",
+        "es": "Haru-4B Q8_0 · Diálogo de voz experimental en tiempo real · Apache-2.0 + MIT (códec)",
+        "pt": "Haru-4B Q8_0 · Diálogo de voz experimental em tempo real · Apache-2.0 + MIT (codec)",
+        "fr": "Haru-4B Q8_0 · Dialogue vocal expérimental en continu · Apache-2.0 + MIT (codec)"
+      },
+      "releases": [
+        {
+          "release_id": "579922bb7e8135b6343edf9c66fc33747d59e7da",
+          "version": "579922bb",
+          "order": 1,
+          "protocol": "haru",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "haru-4b-q8_0"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "all",
+      "id": "haru",
+      "alias": "haru",
+      "dest_rel": "models/Haru-4B-GGUF/Haru-4B-Q8_0.gguf",
+      "unit_id": "haru",
+      "release_id": "579922bb7e8135b6343edf9c66fc33747d59e7da",
+      "variant": "q8_0",
+      "file_id": "haru-4b-q8_0"
+    }
+  ]
+}
