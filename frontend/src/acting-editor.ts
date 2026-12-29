@@ -10,6 +10,10 @@ export type ActingSnapshot = {
 export type ActingAdapter = {
   read(): Promise<ActingSnapshot>;
   save(settings: ActingSettings): Promise<ActingSnapshot>;
+  open?(pid: string, editor: string, revision?: number): Promise<unknown>;
+  close?(pid: string, editor: string): Promise<void>;
+  unlink?(pid: string, editor: string, bid: string, action: unknown): Promise<unknown>;
+  restart?(): Promise<boolean>;
 };
 
 const widget = new URLSearchParams(window.location.search).has("widget");
@@ -48,7 +52,31 @@ export function connectActing(api: ActingAdapter): void {
   if (widget || hidden || adapter || typeof api?.read !== "function" || typeof api.save !== "function") {
     throw new Error("Invalid acting connection");
   }
-  adapter = { read: api.read.bind(api), save: api.save.bind(api) };
+  adapter = {
+    read: api.read.bind(api), save: api.save.bind(api),
+    open: api.open?.bind(api), close: api.close?.bind(api), unlink: api.unlink?.bind(api),
+    restart: api.restart?.bind(api),
+  };
+}
+
+let restartCheck: (() => boolean) | undefined;
+
+export function canRestartActing(): boolean {
+  return speechReady() && restartCheck?.() === true;
+}
+
+export async function restartActing(clean: () => boolean): Promise<boolean> {
+  if (!adapter?.restart || restartCheck || !speechReady()) throw new Error("acting_unavailable");
+  const started = generation;
+  restartCheck = () => started === generation && clean();
+  try {
+    if (!canRestartActing()) throw new Error("acting_unavailable");
+    const accepted = await adapter.restart();
+    if (typeof accepted !== "boolean") throw new Error("acting_response");
+    return accepted;
+  } finally {
+    restartCheck = undefined;
+  }
 }
 
 function settings(value: ActingSettings): ActingSettings {
@@ -61,7 +89,11 @@ function settings(value: ActingSettings): ActingSettings {
 }
 
 async function request(value?: ActingSettings): Promise<ActingSnapshot> {
-  if (!adapter || !speechReady()) throw new Error("Acting settings unavailable");
+  if (!adapter || !speechReady()) {
+    const error = new Error("Acting settings unavailable");
+    error.name = "ActingUnavailable";
+    throw error;
+  }
   const started = generation;
   function checkSession() {
     if (started !== generation || !speechReady()) throw new Error("Speech editor departed");

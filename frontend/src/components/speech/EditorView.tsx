@@ -35,7 +35,8 @@ import EnsembleCast from "./EnsembleCast";
 import EditProposal from "./EditProposal";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockDictation from "./BlockDictation";
-import { createRef, Fragment, type SyntheticEvent } from "react";
+import { createRef, Fragment, useLayoutEffect, useRef, type SyntheticEvent } from "react";
+import { registerActingEditor } from "../../lib/performance/actingSettings";
 import { PreviousDialog } from "./DirectorCompare";
 import { TimelineDecisionReload } from "../../lib/directorMatchPrevious";
 import LazyBlock from "./LazyBlock";
@@ -271,6 +272,31 @@ const blockCollision: CollisionDetection = (args) => {
   });
 };
 
+export function ActingRestartGuard({ model }: { model: EditorModel }) {
+  const { pid, project, flushStrict } = model;
+  const latest = useRef(model);
+  useLayoutEffect(() => { latest.current = model; });
+  useLayoutEffect(() => registerActingEditor({
+    flushStrict,
+    current: () => {
+      const state = latest.current;
+      return !!pid && !!project && state.pid === pid && state.project === project
+        && state.error === null && state.conflict === null && state.saving === false
+        && state.dirty === 0 && state.job === null && state.stoppingJob === null
+        && state.jobError === null && state.synthQueue?.length === 0 && state.playing === null
+        && state.currentBook === null && state.fragment === null && state.comparing === null
+        && state.stressing === null && state.asking === null && state.enriched === null
+        && state.unlinkDialog === null && state.recast === null
+        && [state.pendingAutoplay, state.castOpen, state.searching,
+          state.exporting, state.casting, state.picking, state.splitting, state.enriching,
+          state.spelling, state.dictionary, state.textDialog, state.timelineOpen, state.musicOpen,
+          state.history, state.quality, state.linting, state.settings].every(flag => flag === false)
+        && state.diagnosticActivity?.isBusy() === false && state.isDiagnosticCurrent?.() === true;
+    },
+  }), [pid, project, flushStrict]);
+  return null;
+}
+
 export function renderEditor(model: EditorModel) {
   const editorBack = createRef<HTMLButtonElement>();
   const {
@@ -401,6 +427,7 @@ export function renderEditor(model: EditorModel) {
       onChangeCapture={guardEditorInput}
       onClickCapture={guardEditorInput}
       className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
+      <ActingRestartGuard model={model} />
       <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
         <button ref={editorBack} data-mcp-secret={privatePreview ? "book-navigation" : undefined}
           onClick={leaveProject} onKeyDown={event => { if (event.key === "Delete") event.stopPropagation(); }}

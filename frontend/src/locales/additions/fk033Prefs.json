@@ -1,0 +1,122 @@
+{
+  "en": {
+    "fk033Prefs": {
+      "title": "Experimental voice acting",
+      "next": "{{mode}} on next start",
+      "status": "{{support}}. Now: {{current}}",
+      "available": "Available",
+      "unsupported": "Not supported",
+      "on": "on",
+      "off": "off",
+      "loading": "Checking availability…",
+      "restart": "Restart required to apply your selection.",
+      "action": "Restart now",
+      "requested": "Restart requested.",
+      "cancelled": "Restart cancelled.",
+      "blocked": "Cannot restart. Check that the open book is saved and all tasks have finished, then try again.",
+      "denied": "Only the main desktop window can change this setting.",
+      "read": "Could not read the experiment settings.",
+      "write": "Could not confirm the change. The last confirmed selection is shown."
+    }
+  },
+  "ru": {
+    "fk033Prefs": {
+      "title": "Экспериментальная актёрская озвучка",
+      "next": "{{mode}} при следующем запуске",
+      "status": "{{support}}. Сейчас: {{current}}",
+      "available": "Доступно",
+      "unsupported": "Не поддерживается",
+      "on": "включено",
+      "off": "выключено",
+      "loading": "Проверяем доступность…",
+      "restart": "Чтобы применить выбор, нужен перезапуск.",
+      "action": "Перезапустить сейчас",
+      "requested": "Запрос на перезапуск отправлен.",
+      "cancelled": "Перезапуск отменён.",
+      "blocked": "Не удалось перезапустить приложение. Убедитесь, что открытая книга сохранена и все задачи завершены, и повторите попытку.",
+      "denied": "Менять эту настройку можно только в главном окне настольного приложения.",
+      "read": "Не удалось прочитать настройки эксперимента.",
+      "write": "Не удалось подтвердить изменение. Показан последний подтверждённый выбор."
+    }
+  },
+  "zh": {
+    "fk033Prefs": {
+      "title": "实验性角色配音",
+      "next": "下次启动时启用 {{mode}}",
+      "status": "{{support}}。当前：{{current}}",
+      "available": "可用",
+      "unsupported": "不支持",
+      "on": "已开启",
+      "off": "已关闭",
+      "loading": "正在检查可用性…",
+      "restart": "需要重启应用才能使选择生效。",
+      "action": "立即重启",
+      "requested": "已请求重启。",
+      "cancelled": "已取消重启。",
+      "blocked": "无法重启。请确认已保存当前书稿且所有任务均已完成，然后重试。",
+      "denied": "只能在桌面应用的主窗口中更改此设置。",
+      "read": "无法读取实验设置。",
+      "write": "无法确认更改。当前显示的是上次确认的选择。"
+    }
+  },
+  "es": {
+    "fk033Prefs": {
+      "title": "Interpretación de voz experimental",
+      "next": "{{mode}} en el próximo inicio",
+      "status": "{{support}}. Ahora: {{current}}",
+      "available": "Disponible",
+      "unsupported": "No compatible",
+      "on": "activado",
+      "off": "desactivado",
+      "loading": "Comprobando disponibilidad…",
+      "restart": "Debes reiniciar la aplicación para aplicar tu selección.",
+      "action": "Reiniciar ahora",
+      "requested": "Reinicio solicitado.",
+      "cancelled": "Reinicio cancelado.",
+      "blocked": "No se pudo reiniciar. Comprueba que el libro abierto esté guardado y que todas las tareas hayan terminado e inténtalo de nuevo.",
+      "denied": "Solo puedes cambiar este ajuste en la ventana principal de la aplicación de escritorio.",
+      "read": "No se pudo leer la configuración del experimento.",
+      "write": "No se pudo confirmar el cambio. Se muestra la última selección confirmada."
+    }
+  },
+  "pt": {
+    "fk033Prefs": {
+      "title": "Interpretação de voz experimental",
+      "next": "{{mode}} na próxima inicialização",
+      "status": "{{support}}. Agora: {{current}}",
+      "available": "Disponível",
+      "unsupported": "Sem suporte",
+      "on": "ativado",
+      "off": "desativado",
+      "loading": "Verificando disponibilidade…",
+      "restart": "É preciso reiniciar o aplicativo para aplicar sua seleção.",
+      "action": "Reiniciar agora",
+      "requested": "Reinicialização solicitada.",
+      "cancelled": "Reinicialização cancelada.",
+      "blocked": "Não foi possível reiniciar. Verifique se o livro aberto foi salvo e se todas as tarefas terminaram e tente novamente.",
+      "denied": "Só é possível alterar essa configuração na janela principal do aplicativo para computador.",
+      "read": "Não foi possível ler as configurações do experimento.",
+      "write": "Não foi possível confirmar a alteração. A última seleção confirmada é exibida."
+    }
+  },
+  "fr": {
+    "fk033Prefs": {
+      "title": "Jeu vocal expérimental",
+      "next": "{{mode}} au prochain démarrage",
+      "status": "{{support}}. État actuel : {{current}}",
+      "available": "Disponible",
+      "unsupported": "Non pris en charge",
+      "on": "activé",
+      "off": "désactivé",
+      "loading": "Vérification de la disponibilité…",
+      "restart": "Un redémarrage est nécessaire pour appliquer votre choix.",
+      "action": "Redémarrer maintenant",
+      "requested": "Redémarrage demandé.",
+      "cancelled": "Redémarrage annulé.",
+      "blocked": "Redémarrage impossible. Vérifiez que le livre ouvert est enregistré et que toutes les tâches sont terminées, puis réessayez.",
+      "denied": "Seule la fenêtre principale de l’application de bureau permet de modifier ce réglage.",
+      "read": "Impossible de lire les paramètres de l’expérience.",
+      "write": "Impossible de confirmer la modification. Le dernier choix confirmé est affiché."
+    }
+  }
+}

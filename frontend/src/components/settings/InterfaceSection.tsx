@@ -7,6 +7,7 @@ import { setSimpleMode, useSimpleMode } from "../../lib/simpleMode";
 import { DUB_LANGS, LANGS, setLang, type Lang } from "../../lib/i18n";
 import { playSfx, setSfxEnabled, sfxEnabled } from "../../lib/sfx";
 import SettingSwitch from "./SettingSwitch";
+import ActingModeSetting from "./ActingModeSetting";
 import ShortcutsSection from "./ShortcutsSection";
 import { THEMES, savedTheme, setTheme, type Theme } from "../../lib/theme";
 import { masterVolume, setMasterVolume, MASTER_VOLUME_EVENT } from "../../lib/masterVolume";
@@ -148,6 +149,7 @@ export default function InterfaceSection() {
       <SettingSwitch icon={Rocket} label={t("voiceGate.autostart")} hint={t("voiceGate.autostartHint")} on={autostart} onToggle={toggleAutostart} />
       <SettingSwitch icon={Footprints} label={t("simple.title")} hint={t("simple.hint")} on={simple} onToggle={() => setSimpleMode(!simple)} />
     </div>
+    <ActingModeSetting />
     <ShortcutsSection />
     </div>
   );
