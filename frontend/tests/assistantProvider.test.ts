@@ -10,7 +10,21 @@ import translations from "../src/locales/additions/assistantProvider.json";
 import { mount } from "./support/mounted";
 
 const origin = "http://127.0.0.1:49327";
+const liveSources = new Set<LiveSource>();
+class LiveSource {
+  onmessage: ((event: MessageEvent<string>) => void) | null = null;
+
+  constructor(url: string) {
+    expect(url).toBe(`${origin}/speech/live`);
+    liveSources.add(this);
+  }
+
+  close() {
+    liveSources.delete(this);
+  }
+}
 vi.stubEnv("VITE_API", origin);
+vi.stubGlobal("EventSource", LiveSource);
 vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
 const { default: AgentPanel } = await import("../src/components/AgentPanel");
 const { default: AssistantPanel } = await import("../src/components/AssistantPanel");
@@ -72,6 +86,8 @@ const transport = vi.fn<typeof fetch>(async (input, init) => {
   if (url.origin !== origin) throw new Error("Unexpected origin");
   switch (url.pathname) {
     case "/settings/ui-lang": return Response.json({});
+    case "/speech/say/voice": return Response.json({ engine: "", voice: null, params: null });
+    case "/engines": return Response.json({ engines: [] });
     case "/engine/capabilities": return capabilities();
     case "/mcp/status": return statusFailed ? failure(marker) : Response.json({ agent_connected: true, window_open: true });
     case "/mcp/profiles": return missingProfiles ? new Response("missing", { status: 404 }) : Response.json(profiles);
@@ -101,6 +117,7 @@ function bodies(path = "/chat", method = "POST") {
 
 beforeEach(async () => {
   const previousLanguage = i18n.language;
+  vi.stubGlobal("EventSource", LiveSource);
   vi.stubGlobal("fetch", transport);
   await i18n.changeLanguage("ru");
   transport.mockClear();
@@ -124,7 +141,13 @@ beforeEach(async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
     await i18n.changeLanguage(previousLanguage);
-    vi.unstubAllGlobals();
+    try {
+      expect(liveSources.size).toBe(0);
+      expect(globalThis.fetch).toBe(transport);
+      expect(transport.mock.calls.every(([url]) => new URL(String(url), origin).origin === origin)).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });
 
@@ -410,6 +433,26 @@ describe("Assistant catalog", () => {
 });
 
 describe("Assistant recipient boundaries", () => {
+  it("closes the Live subscription on unmount and reconnects for the next panel", async () => {
+    for (const recipient of [server, agent]) {
+      catalog = recipient;
+      selection.assistant = recipient.assistant;
+      const { container, unmount } = await panel();
+      expect(liveSources.size).toBe(0);
+      await enter(container, recipient.assistant);
+      expect(container.textContent).toContain("Reply");
+      expect(liveSources.size).toBe(1);
+      await unmount();
+      expect(liveSources.size).toBe(0);
+    }
+    expect(calls("/speech/say/voice")).toHaveLength(2);
+    expect(calls("/engines")).toHaveLength(2);
+    expect(bodies().map(body => body.messages)).toEqual([
+      [{ role: "user", content: "server" }],
+      [{ role: "user", content: "agent" }],
+    ]);
+  });
+
   it.each([false, true])("requires a listed and saved server model, independent of key: %s", async has_key => {
     catalog = { ...server, has_key, models: [], default: null };
     useChatStore.setState({ model: "cloud" });
