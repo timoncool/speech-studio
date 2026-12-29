@@ -70,6 +70,7 @@ pub(crate) mod capture {
     }
 }
 mod lease;
+mod plans;
 pub(crate) mod prosody_cancel;
 pub(super) use lease::PackageTicket;
 pub(crate) mod reading;

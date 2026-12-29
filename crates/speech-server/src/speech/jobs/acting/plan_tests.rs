@@ -1,6 +1,39 @@
 use super::*;
 
 #[test]
+fn preset_weights_replaced_under_the_same_name_invalidate_preview() {
+    use crate::engines::supertonic;
+    use std::fs;
+    let root = tempfile::tempdir().unwrap();
+    let paths = SpeechPaths {
+        repo_root: root.path().into(), workspace: root.path().join("workspace"),
+        models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+    };
+    let dir = supertonic::dir(&paths.models_root);
+    let graphs = dir.join("onnx");
+    let styles = dir.join("voice_styles");
+    fs::create_dir_all(&graphs).unwrap();
+    fs::create_dir(&styles).unwrap();
+    for file in ["duration_predictor.onnx", "text_encoder.onnx", "vector_estimator.onnx",
+        "vocoder.onnx", "tts.json", "unicode_indexer.json"]
+    {
+        fs::write(graphs.join(file), b"old").unwrap();
+    }
+    for voice in supertonic::VOICES {
+        fs::write(styles.join(format!("{voice}.json")), b"old").unwrap();
+    }
+    let capture = || artifacts(&paths, supertonic::ENGINE, true).unwrap();
+    let initial = capture();
+    assert_eq!(initial, capture());
+    fs::write(graphs.join("vocoder.onnx"), b"new").unwrap();
+    let changed = capture();
+    assert_ne!(initial, changed);
+    fs::write(styles.join("F1.json"), b"new").unwrap();
+    assert_ne!(changed, capture());
+    assert!(!paths.workspace.exists());
+}
+
+#[test]
 fn forged_active_cannot_feed_a_private_trial_to_continuation() {
     let mut book = sp::from_text("Book", "First.\n\nSecond.\n\nThird.", "Reader");
     book.settings.continuation = true;

@@ -16,7 +16,7 @@ fn hash(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(value).map(|s| pt::digest(&s)).map_err(|e| e.to_string())
 }
 
-fn read_book(paths: &SpeechPaths, pid: &str, expected: u64) -> Result<SpeechProject, String> {
+pub(in crate::speech) fn read_book(paths: &SpeechPaths, pid: &str, expected: u64) -> Result<SpeechProject, String> {
     use crate::speech::storage;
     storage::with_snapshot_lock(&paths.workspace, pid, false, |snapshot| {
         if crate::app::project_revision_at(&paths.workspace.join(pid))? != expected {
@@ -58,6 +58,16 @@ fn artifacts(paths: &SpeechPaths, engine: &str, preset: bool) -> Result<BTreeMap
             }
             files.extend((0..40).map(|i| dir.join(format!("layer{i:02}.safetensors"))));
         }
+        crate::engines::supertonic::ENGINE => {
+            let dir = crate::engines::supertonic::dir(root);
+            for file in ["duration_predictor.onnx", "text_encoder.onnx", "vector_estimator.onnx",
+                "vocoder.onnx", "tts.json", "unicode_indexer.json"]
+            {
+                files.push(dir.join("onnx").join(file));
+            }
+            files.extend(crate::engines::supertonic::VOICES.iter()
+                .map(|voice| dir.join("voice_styles").join(format!("{voice}.json"))));
+        }
         "higgs" => files.push(crate::engines::acpp::higgs_gguf(root)),
         crate::engines::audio8::ENGINE => files.push(crate::engines::audio8::gguf(root)),
         qwen_tts::ENGINE | qwen_tts::ENGINE_STRESS => {
@@ -95,17 +105,17 @@ fn neighbors(book: &SpeechProject, block: &Block, rows: &[Row]) -> Result<String
     hash(&(&chapter.id, index, context))
 }
 
-struct Context<'a> {
-    role: &'a pt::CharacterProfile,
+pub(in crate::speech) struct Context<'a> {
+    pub role: &'a pt::CharacterProfile,
     scene: Option<&'a String>,
     mood: Option<&'a String>,
-    style: Option<&'a String>,
+    pub style: Option<&'a String>,
     language: &'a pt::LanguagePlan,
     reading: &'a pt::Reading,
-    binding: &'a pt::BlockBinding,
+    pub binding: &'a pt::BlockBinding,
 }
 
-fn context<'a>(book: &'a SpeechProject, block: &Block, rows: &'a [Row]) -> Result<Context<'a>, String> {
+pub(in crate::speech) fn context<'a>(book: &'a SpeechProject, block: &Block, rows: &'a [Row]) -> Result<Context<'a>, String> {
     let doc = book.performance.as_ref().ok_or("missing performance")?;
     let role = doc.characters.iter().flatten().find(|r| r.speaker == block.speaker).ok_or("missing role")?;
     let binding = doc.bindings.iter().flatten().find(|b| b.block_id == block.id).ok_or("missing binding")?;
@@ -136,6 +146,7 @@ fn context<'a>(book: &'a SpeechProject, block: &Block, rows: &'a [Row]) -> Resul
 }
 
 pub(in crate::speech) struct Inputs {
+    pub render_base: String,
     pub snapshot: pt::JobSnapshot,
     pub engine: String,
     pub adapter_version: String,
@@ -166,6 +177,26 @@ impl Inputs {
     ) -> Result<Self, String> {
         let revision = candidate.expected_revision;
         let book = read_book(paths, pid, revision)?;
+        Self::capture_book(paths, pid, id, candidate, preview, rows, &book)
+    }
+
+    pub(in crate::speech) fn preview(
+        paths: &SpeechPaths, pid: &str, id: &str, candidate: &pt::Candidate,
+        preview: Preview, rows: &[Row], book: &SpeechProject,
+    ) -> Result<Self, String> {
+        let block = book.blocks().find(|b| b.id == id).ok_or("missing block")?;
+        // SOURCE materializes every non-preset piece in a private temporary directory.
+        if render_preset(book, block).is_none() || block.match_previous.is_some() || candidate.match_previous.is_some() {
+            return Err("reference requires file preparation".into());
+        }
+        Self::capture_book(paths, pid, id, candidate, preview, rows, book)
+    }
+
+    fn capture_book(
+        paths: &SpeechPaths, pid: &str, id: &str, candidate: &pt::Candidate,
+        preview: Preview, rows: &[Row], book: &SpeechProject,
+    ) -> Result<Self, String> {
+        let revision = candidate.expected_revision;
         let block = book.blocks().find(|b| b.id == id && !b.hidden).ok_or("missing block")?;
         let context = context(&book, block, rows)?;
         let binding = context.binding;
@@ -238,7 +269,8 @@ impl Inputs {
         let settings_hash = hash(&(&document, &params, &versions, &adapter_version, turn, seed,
             limit.to_bits(), &candidate.performance, candidate.rate, manifest.max_chars,
             &reference.transition, reference.piece.as_ref().map(|p| (&p.audio, &p.text))))?;
-        let original_key = block_identity(paths, &book, block)?.into_selected();
+        let identity = block_identity(paths, &book, block)?;
+        let original_key = identity.selected().to_owned();
         let neighbors_hash = neighbors(&book, block, rows)?;
         let proposed_key = hash(&(&original_key, &settings_hash, &neighbors_hash, &dictionary_hash,
             &mapped.map.version, &reference.fingerprint, &policy))?;
@@ -251,7 +283,7 @@ impl Inputs {
             map_version: mapped.map.version.clone(), original_key, proposed_key,
         };
         let result = Self {
-            snapshot, engine: engine.into(), adapter_version, voice_id, voice_kind, policy, seed,
+            render_base: identity.into_render(), snapshot, engine: engine.into(), adapter_version, voice_id, voice_kind, policy, seed,
             artifacts: versions, reference, paths: paths.clone(), document, candidate: candidate.clone(),
             model, selection, modes, limit, mapped: preview.mapped,
         };
