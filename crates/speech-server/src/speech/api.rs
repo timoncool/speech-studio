@@ -1051,8 +1051,8 @@ mod route_tests {
         };
         let (other, _) = recorded_book("race", "Снова та же фраза.");
         crate::speech::save(&ws, "race", &other).unwrap();
-        let request = AppState::author_performance_request(8797, "race", "edit", None, None, false).unwrap();
-        let response = api.clone().oneshot(request).await.unwrap();
+        let edit_request = AppState::author_performance_request(8797, "race", "edit", None, None, false).unwrap();
+        let response = api.clone().oneshot(edit_request).await.unwrap();
         let token = response.headers()["x-acting-nonce"].to_str().unwrap();
         let mut late = post(token, "b17", action());
         *late.uri_mut() = "/projects/race/blocks/b17/performance/unlink".parse().unwrap();
