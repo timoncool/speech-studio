@@ -1,4 +1,6 @@
-import { act } from "react";
+import { act, createRef } from "react";
+import DeliveryDialog from "../src/components/speech/DeliveryDialog";
+import * as engines from "../src/lib/engines";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import DirectorAsk from "../src/components/speech/DirectorAsk";
 import FragmentRevoice from "../src/components/speech/FragmentRevoice";
@@ -118,6 +120,18 @@ it.each(["project", "text", "selection", "close", "speaker", "hidden"])("rejects
   expect(direct).not.toHaveBeenCalled();
 });
 
+it("does not reread the script when a queue refresh recreates the selection", async () => {
+  const readText = vi.fn(() => "same");
+  const blocks = [{ ...block("a", "same"), get text() { return readText(); } }];
+  const render = () => <DirectorAsk mode="rewrite" pid="p" blocks={blocks} selected={["a"]}
+    busy={false} error={null} onRun={vi.fn()} onClose={vi.fn()} />;
+  const { rerender } = await mount(render());
+  expect(readText).toHaveBeenCalled();
+  readText.mockClear();
+  await rerender(render());
+  expect(readText).not.toHaveBeenCalled();
+});
+
 it("keeps dictation across queue rerenders and runs only on explicit submit", async () => {
   const audio = recording();
   const run = vi.fn();
@@ -145,6 +159,66 @@ it("keeps dictation across queue rerenders and runs only on explicit submit", as
   expect(run).not.toHaveBeenCalled();
   await act(async () => container.querySelector<HTMLButtonElement>("button[type=submit]")!.click());
   expect(run).toHaveBeenCalledWith(2, area.value, 3);
+});
+
+it.each([false, true])("keeps delivery dictation local until Apply and rejects conflicts: changed=%s", async changed => {
+  const audio = recording();
+  vi.spyOn(engines, "useEngines").mockReturnValue([]);
+  const dialog = createRef<HTMLDialogElement>();
+  const patch = vi.fn();
+  const close = vi.fn();
+  const initial = { value: "A\nold!", from: 2, to: 5 };
+  const render = (text: string) => <DeliveryDialog pid="p" block={block("a", text)}
+    engine="local" voice={null} lang="ru" index={0} initial={initial} dialog={dialog}
+    patch={patch} close={close} />;
+  const { rerender } = await mount(render("A\r\nold!"));
+  const area = dialog.current!.querySelector("textarea")!;
+  const mic = dialog.current!.querySelector<HTMLButtonElement>("button[data-person-only]")!;
+  await dictate(mic);
+  if (changed) await rerender(render("external edit"));
+  await audio.deliver();
+  expect(patch).not.toHaveBeenCalled();
+  expect(close).not.toHaveBeenCalled();
+  const apply = Array.from(dialog.current!.querySelectorAll<HTMLButtonElement>("footer button"))
+    .find(button => button.textContent === "speech.deliveryApply")!;
+  if (changed) {
+    expect(audio.ops).toEqual(["start", "finish", "cancel"]);
+    expect(audio.insert).not.toHaveBeenCalled();
+    expect(area.value).toBe(initial.value);
+    expect(mic.disabled).toBe(true);
+    expect(apply.disabled).toBe(true);
+    return;
+  }
+  expect(area.value).toBe("A\nтише!");
+  expect(document.activeElement).toBe(area);
+  await act(async () => apply.click());
+  expect(patch).toHaveBeenCalledExactlyOnceWith({ text: "A\r\nтише!" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it.each(["startBlock", "endBlock"])("cancels a partial note when the live %s changes", async endpoint => {
+  const audio = recording();
+  vi.spyOn(marks, "listAnnotations").mockResolvedValue({ annotations: [], invalid_ids: [], revision: 1 });
+  const saved = project([block("a", "original")]);
+  const render = (text: string) => <DirectorReviewAnnotations pid="p" project={saved}
+    textOf={id => id === "a" ? text : id} snapshot="s" revision={1} signals={[]} />;
+  const { container, rerender } = await mount(render("original"));
+  for (const [label, value] of [["speech.chapter", "c"], ["directorMarksUi." + endpoint, "a"]]) {
+    const select = container.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+    await act(async () => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(select.value).toBe(value);
+  }
+  const note = container.querySelector("textarea")!;
+  note.focus();
+  await dictate(container.querySelector<HTMLButtonElement>("form button[data-person-only]")!);
+  await rerender(render("changed"));
+  await audio.deliver();
+  expect(audio.ops).toEqual(["start", "finish", "cancel"]);
+  expect(audio.insert).not.toHaveBeenCalled();
+  expect(note.value).toBe("");
 });
 
 it.each(["saved", "live"])("cancels a note when the %s interior block text changes without a new revision", async source => {

@@ -23,9 +23,11 @@ type Props = {
 export default function DirectorAsk({ mode, pid, blocks, selected, busy, error, onRun, onClose }: Props) {
   const { t } = useTranslation();
   const count = selected.length;
-  const targetKey = useMemo(() => JSON.stringify([
-    mode, pid, blocks.map(block => [block.id, block.text, block.speaker, block.hidden]), selected,
-  ]), [mode, pid, blocks, selected]);
+  const scriptKey = useMemo(() => JSON.stringify(
+    blocks.map(block => [block.id, block.text, block.speaker, block.hidden]),
+  ), [blocks]);
+  const selectionKey = JSON.stringify([mode, pid, selected]);
+  const targetKey = useMemo(() => `${selectionKey}:${scriptKey}`, [selectionKey, scriptKey]);
   const [text, setText] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const [minutes, setMinutes] = useState(3);

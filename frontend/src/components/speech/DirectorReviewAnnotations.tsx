@@ -297,7 +297,8 @@ function DirectorReviewAnnotationsForProject({ pid, project, textOf, snapshot, r
     const end = chapter?.blocks.findIndex(block => block.id === form.end);
     const range = chapter && start !== undefined && end !== undefined && start >= 0 && end >= start
       ? chapter.blocks.slice(start, end + 1).map(block => [block.id, block.text, textOf(block.id)])
-      : null;
+      : [form.start, form.end].filter(id => id !== "").map(id =>
+          [id, chapter?.blocks.find(block => block.id === id)?.text, textOf(id)]);
     return JSON.stringify([pid, marksRevision, form.id, form.chapter, form.start, form.end, range]);
   }, [pid, marksRevision, form.id, form.chapter, form.start, form.end, chapter, textOf]);
   const staleRangeIds = new Set<string>();
