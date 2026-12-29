@@ -1,3 +1,4 @@
+pub(crate) mod capture;
 pub(crate) mod features;
 mod focus_range;
 pub(crate) mod scenes;

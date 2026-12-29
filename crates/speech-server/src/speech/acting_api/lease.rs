@@ -116,6 +116,13 @@ pub(super) struct Ticket {
 }
 
 impl Ticket {
+    pub(super) async fn revoked(&mut self) {
+        tokio::select! {
+            _ = self.revoked.changed() => (),
+            _ = tokio::time::sleep_until(self.expires.into()) => (),
+        }
+    }
+
     // Only the first submission gets a ticket. A replay must read the current document.
     pub(super) fn begin(
         state: &AppState, owner: Owner, nonce: Uuid, revision: u64,

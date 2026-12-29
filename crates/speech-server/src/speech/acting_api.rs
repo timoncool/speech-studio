@@ -6,6 +6,7 @@ use axum::{Extension, Json};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+pub(crate) mod capture;
 mod lease;
 mod unlink;
 pub(crate) use unlink::unlink;
