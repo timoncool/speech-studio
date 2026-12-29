@@ -320,11 +320,20 @@ pub(crate) async fn handle(
             } else {
                 state.acting_leases.verify_replay(&owner, nonce, OPERATION, request_id)?;
                 let sample = recording.confirmed.as_ref().ok_or("request_conflict")?;
-                if project && !speech::load(&state.workspace, &owner.pid)?.performance.iter()
-                    .flat_map(|doc| doc.samples.iter().flatten()).any(|s| s == sample)
-                {
-                    return Err("request_conflict".into());
-                }
+                #[cfg(test)]
+                if let Some(Extension(waiting)) = waiting { waiting.notify_one(); }
+                storage::with_snapshot_lock(&state.workspace, &owner.pid, false, |snapshot| {
+                    if app::project_revision_at(&state.workspace.join(&owner.pid))? != current {
+                        return Err(app::PROJECT_CHANGED.into());
+                    }
+                    if project {
+                        let book = storage::load_snapshot(&state.workspace, &owner.pid, snapshot)?;
+                        if !book.performance.iter().flat_map(|doc| doc.samples.iter().flatten()).any(|s| s == sample) {
+                            return Err("request_conflict".into());
+                        }
+                    }
+                    recording.verify(&state, &headers, &owner)
+                })?;
             }
             return Ok(json!({"sample_id":id.to_string(),"storage":confirm.storage}));
         }
@@ -451,18 +460,19 @@ impl Captures {
         target.revision = revision;
         target.check_target(state, headers, sample.purpose, sample.reading.as_ref())?;
         storage::with_writer(&state.workspace, &owner.pid, revision, |book| {
+            recording.verify(state, headers, &owner)?;
             let signal = if project {
                 if !book.performance.iter().flat_map(|d| d.samples.iter().flatten()).any(|s| s == &sample) {
                     return Err("request_conflict".into());
                 }
                 let dir = state.workspace.join(&owner.pid);
                 let op = storage::operation_id(&dir, &sample)?;
-                let wav = std::fs::read(dir.join(format!("performance-{op}.wav"))).map_err(|_| "acting_unavailable")?;
-                storage::check_wav(&sample, &wav).map_err(|_| "acting_unavailable")?;
-                let mut reader = hound::WavReader::new(std::io::Cursor::new(wav)).map_err(|_| "acting_unavailable")?;
-                reader.seek(sample.audio.from).map_err(|_| "acting_unavailable")?;
-                reader.samples::<i16>().take((sample.audio.to - sample.audio.from) as usize)
-                    .map(|v| v.map(|x| x as f32 / 32767.0)).collect::<Result<Vec<_>, _>>().map_err(|_| "acting_unavailable")?
+                let wav = std::fs::File::open(dir.join(format!("performance-{op}.wav")))
+                    .map_err(|_| "acting_unavailable")?;
+                let selected = storage::verify_sample_pcm(&sample, std::io::BufReader::new(wav),
+                    || recording.access.verify(state, headers), true)
+                    .map_err(|error| if error == "acting_forbidden" { error } else { "acting_unavailable".into() })?;
+                selected.into_iter().map(|value| value as f32 / 32767.0).collect()
             } else {
                 recording.signal.take().ok_or("request_conflict")?
             };

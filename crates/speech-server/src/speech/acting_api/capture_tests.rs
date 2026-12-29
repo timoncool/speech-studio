@@ -79,6 +79,69 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn close_during_confirm_replay_revokes_reply_not_commit() {
+    if !crate::mcp::isolated_test("speech::acting_api::capture_tests::close_during_confirm_replay_revokes_reply_not_commit") {
+        return;
+    }
+    let f = Fixture::new().await;
+    let body = f.ready("project").await;
+    f.send(f.request("confirm", 1, body.clone()), StatusCode::OK).await;
+    let workspace = f.state.workspace.clone();
+    let (locked, ready) = tokio::sync::oneshot::channel();
+    let (release, wait) = std::sync::mpsc::channel();
+    let writer = tokio::task::spawn_blocking(move || {
+        speech::storage::with_snapshot_lock(&workspace, "book", false, |_| {
+            locked.send(()).unwrap();
+            wait.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+            Ok(())
+        }).unwrap();
+    });
+    ready.await.unwrap();
+    let waiting = std::sync::Arc::new(tokio::sync::Notify::new());
+    let mut replay = f.request("confirm", 1, body.clone());
+    replay.extensions_mut().insert(waiting.clone());
+    let pending = tokio::spawn(f.api.clone().oneshot(replay));
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiting.notified()).await.unwrap();
+    let close = AppState::author_performance_request(8797, "book", "one", Some(&f.nonce), None, true).unwrap();
+    f.send(close, StatusCode::NO_CONTENT).await;
+    release.send(()).unwrap();
+    writer.await.unwrap();
+    assert_eq!(pending.await.unwrap().unwrap().status(), StatusCode::FORBIDDEN);
+    let book = speech::load(&f.state.workspace, "book").unwrap();
+    let samples = book.performance.unwrap().samples.unwrap();
+    assert_eq!(samples.len(), 1);
+    assert_eq!(body["ticket"], samples[0].id);
+    assert!(samples[0].consent);
+}
+
+#[tokio::test]
+async fn altered_frame_outside_consent_blocks_signal_without_consuming_it() {
+    if !crate::mcp::isolated_test("speech::acting_api::capture_tests::altered_frame_outside_consent_blocks_signal_without_consuming_it") {
+        return;
+    }
+    let f = Fixture::new().await;
+    let body = f.ready("project").await;
+    f.send(f.request("confirm", 1, body.clone()), StatusCode::OK).await;
+    let ticket = body["ticket"].as_str().unwrap();
+    let book = speech::load(&f.state.workspace, "book").unwrap();
+    let sample = &book.performance.as_ref().unwrap().samples.as_ref().unwrap()[0];
+    let dir = f.state.workspace.join("book");
+    let op = speech::storage::operation_id(&dir, sample).unwrap();
+    let source = dir.join(format!("performance-{op}.wav"));
+    let original = std::fs::read(&source).unwrap();
+    let altered = crate::audio::wavio::encode_wav(&[0.25, 0.5, 0.0], 16000, 1);
+    std::fs::write(&source, altered).unwrap();
+    let headers = f.request("stop", 2, json!({})).headers().clone();
+    app::RequestContext::new("window:main".into(), Some(2)).run(async {
+        let result = f.state.acting_leases.captures.take_signal(
+            &f.state, &headers, "book".into(), 2, Uuid::parse_str(ticket).unwrap(), &f.block, None);
+        assert_eq!(result.unwrap_err(), "acting_unavailable");
+    }).await;
+    std::fs::write(source, original).unwrap();
+    f.consume(ticket, 2).await;
+}
+
+#[tokio::test]
 async fn private_capture_guards_and_close() {
     if !crate::mcp::isolated_test("speech::acting_api::capture_tests::private_capture_guards_and_close") { return; }
     let f = Fixture::new().await;
