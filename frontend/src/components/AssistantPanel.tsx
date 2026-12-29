@@ -17,6 +17,7 @@ import { Tip } from "./Hint";
 import FieldDictation from "./FieldDictation";
 import { byPerson, PERSON_ONLY } from "../lib/person";
 import { AnswerReading, AnswerReadings } from "./AnswerReading";
+import { ReviewNote } from "./SourceNotes";
 
 const SUGGESTIONS = ["what", "voice", "check", "listen"] as const;
 const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+/;
@@ -401,7 +402,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
               {entry.text && <AnswerText text={entry.text} />}
               {entry.role === "assistant" && entry.text.trim() && entry.error === null &&
                 !(busy && entry === entries.at(-1)) && !entry.tools.some(tool => tool.state === "running") &&
-                <AnswerReading entry={entry} />}
+                <><AnswerReading entry={entry} /><ReviewNote text={entry.text} /></>}
               {!entry.text && !entry.error && busy && entry === entries[entries.length - 1] && entry.tools.every((tool) => tool.state !== "running") && <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" aria-label={t("chat.thinking")} />}
               {entry.error && <p role="alert" className="flex gap-1 text-[11px] text-[var(--color-warn)]"><CircleAlert size={12} className="mt-px shrink-0" />{entry.error}</p>}
             </div>

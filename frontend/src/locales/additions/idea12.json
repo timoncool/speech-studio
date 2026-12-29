@@ -1,0 +1,140 @@
+{
+  "en": {
+    "idea12": {
+      "title": "Local source notes",
+      "name": "Note title",
+      "search": "Find a note",
+      "add": "Add note",
+      "rename": "Rename",
+      "remove": "Delete",
+      "bind": "Rebind to selection",
+      "open": "Open source",
+      "select": "Select one voiced block or words in one line.",
+      "range": "{{id}} · Selection {{from}}–{{to}}",
+      "phrase": "Whole phrase: {{start}}–{{end}} s",
+      "words": "Words: {{start}}–{{end}} s",
+      "invalid": "Source unavailable, changed or mismatched. Check the selection and rebind manually.",
+      "storage": "Local notes unavailable or changed. Reopen and check device storage.",
+      "unsaved": "Could not save. The project remains open.",
+      "person": "Me",
+      "assistant": "Assistant",
+      "review": "Check suggested note",
+      "confirm": "Confirm note"
+    }
+  },
+  "ru": {
+    "idea12": {
+      "title": "Локальные заметки к источникам",
+      "name": "Название заметки",
+      "search": "Найти заметку",
+      "add": "Добавить заметку",
+      "rename": "Переименовать",
+      "remove": "Удалить",
+      "bind": "Привязать к выделению",
+      "open": "Открыть источник",
+      "select": "Выделите один озвученный блок или слова в одной реплике.",
+      "range": "{{id}} · Выделено {{from}}–{{to}}",
+      "phrase": "Вся фраза: {{start}}–{{end}} с",
+      "words": "Слова: {{start}}–{{end}} с",
+      "invalid": "Источник недоступен, изменён или не совпадает. Проверьте выделение и привяжите вручную.",
+      "storage": "Локальные заметки недоступны или изменились. Откройте заново и проверьте хранилище устройства.",
+      "unsaved": "Не удалось сохранить. Проект остался открыт.",
+      "person": "Я",
+      "assistant": "Помощник",
+      "review": "Проверить предложенную заметку",
+      "confirm": "Подтвердить заметку"
+    }
+  },
+  "zh": {
+    "idea12": {
+      "title": "本地原文笔记",
+      "name": "笔记标题",
+      "search": "查找笔记",
+      "add": "添加笔记",
+      "rename": "重命名",
+      "remove": "删除",
+      "bind": "重新绑定到所选内容",
+      "open": "打开原文",
+      "select": "请选择一个已配音的段落或同一句中的词。",
+      "range": "{{id}} · 已选 {{from}}–{{to}}",
+      "phrase": "整句：{{start}}–{{end}} 秒",
+      "words": "词语：{{start}}–{{end}} 秒",
+      "invalid": "来源不可用、已更改或不匹配。请检查所选内容并手动重新绑定。",
+      "storage": "本地笔记不可用或已更改。请重新打开并检查设备存储。",
+      "unsaved": "保存失败。项目仍保持打开。",
+      "person": "我",
+      "assistant": "助手",
+      "review": "检查建议的笔记",
+      "confirm": "确认笔记"
+    }
+  },
+  "es": {
+    "idea12": {
+      "title": "Notas locales sobre las fuentes",
+      "name": "Título de la nota",
+      "search": "Buscar nota",
+      "add": "Añadir nota",
+      "rename": "Cambiar nombre",
+      "remove": "Eliminar",
+      "bind": "Vincular a la selección",
+      "open": "Abrir fuente",
+      "select": "Selecciona un bloque con voz o palabras de una sola línea.",
+      "range": "{{id}} · Selección {{from}}–{{to}}",
+      "phrase": "Frase completa: {{start}}–{{end}} s",
+      "words": "Palabras: {{start}}–{{end}} s",
+      "invalid": "La fuente no está disponible, ha cambiado o no coincide. Revisa la selección y vuelve a vincularla manualmente.",
+      "storage": "Las notas locales cambiaron o no están disponibles. Vuelve a abrirlas y comprueba el almacenamiento.",
+      "unsaved": "No se pudo guardar. El proyecto sigue abierto.",
+      "person": "Yo",
+      "assistant": "Asistente",
+      "review": "Revisar nota sugerida",
+      "confirm": "Confirmar nota"
+    }
+  },
+  "pt": {
+    "idea12": {
+      "title": "Notas locais sobre as fontes",
+      "name": "Título da nota",
+      "search": "Buscar nota",
+      "add": "Adicionar nota",
+      "rename": "Renomear",
+      "remove": "Excluir",
+      "bind": "Vincular à seleção",
+      "open": "Abrir fonte",
+      "select": "Selecione um bloco narrado ou palavras de uma única linha.",
+      "range": "{{id}} · Seleção {{from}}–{{to}}",
+      "phrase": "Frase inteira: {{start}}–{{end}} s",
+      "words": "Palavras: {{start}}–{{end}} s",
+      "invalid": "Fonte indisponível, alterada ou incompatível. Confira a seleção e refaça o vínculo manualmente.",
+      "storage": "As notas locais mudaram ou estão indisponíveis. Reabra e verifique o armazenamento.",
+      "unsaved": "Falha ao salvar. O projeto continua aberto.",
+      "person": "Eu",
+      "assistant": "Assistente",
+      "review": "Revisar nota sugerida",
+      "confirm": "Confirmar anotação"
+    }
+  },
+  "fr": {
+    "idea12": {
+      "title": "Notes locales sur les sources",
+      "name": "Titre de la note",
+      "search": "Rechercher une note",
+      "add": "Ajouter une note",
+      "rename": "Renommer",
+      "remove": "Supprimer",
+      "bind": "Relier à la sélection",
+      "open": "Ouvrir la source",
+      "select": "Sélectionnez un bloc narré ou des mots sur une seule ligne.",
+      "range": "{{id}} · Sélection {{from}}–{{to}}",
+      "phrase": "Phrase entière : {{start}}–{{end}} s",
+      "words": "Mots : {{start}}–{{end}} s",
+      "invalid": "Source indisponible, modifiée ou différente. Vérifiez la sélection et rétablissez le lien manuellement.",
+      "storage": "Les notes locales ont changé ou sont indisponibles. Rouvrez-les et vérifiez le stockage.",
+      "unsaved": "Échec de l’enregistrement. Le projet reste ouvert.",
+      "person": "Moi",
+      "assistant": "Assistant de rédaction",
+      "review": "Vérifier la note proposée",
+      "confirm": "Confirmer la note"
+    }
+  }
+}

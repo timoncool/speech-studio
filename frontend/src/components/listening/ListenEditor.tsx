@@ -22,6 +22,7 @@ import { CLOUD_ENGINE_NAMES, askCloud } from "../../lib/cloudConsent";
 import { bridgeError, flash } from "../../lib/mcpBridge";
 import Transcript, { type Selection } from "./Transcript";
 import EditorMore from "../EditorMore";
+import SourceNotes from "../SourceNotes";
 import { RATES } from "../speech/rates";
 import ListenSettings from "./ListenSettings";
 import ListenExport from "./ListenExport";
@@ -410,6 +411,30 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
             <Undo2 size={13} />{t("idea10.return")}
           </button>}
           <button onClick={() => setDialog("settings")} className={`${bar} max-md:hidden`}><Settings2 size={13} />{t("listen.settings")}</button>
+          <SourceNotes pid={pid} project={project} flushStrict={flushStrict}
+            current={() => !busy && editor.isDiagnosticCurrent()}
+            selection={first && last && first.line === last.line
+              ? { id: lines[first.line].id, from: first.word, to: last.word + 1 } : null}
+            reveal={async ({ id, from, to, start, end }, play) => {
+              const line = lines.findIndex(item => item.id === id);
+              const words = tokens.filter(token => token.line === line && token.word >= from && token.word < to);
+              const player = audio.current;
+              if (!player || words.length !== to - from || player.error || (duration > 0 && end > duration)) throw new Error();
+              setHiddenSpeakers(previous => {
+                const next = new Set(previous);
+                next.delete(lines[line].speaker);
+                return next;
+              });
+              setSelection({ anchor: words[0].index, focus: words.at(-1)!.index });
+              requestAnimationFrame(() => {
+                if (audio.current === player) document.querySelector(`[data-line="${line}"]`)?.scrollIntoView({ block: "center" });
+              });
+              player.pause();
+              setLooping(false);
+              stopAt.current = play ? end : null;
+              seek(start);
+              if (play) await player.play();
+            }} />
           <button onClick={() => void run("transcribe")} disabled={!!busy} className={`${bar} ${project.made ? "" : "bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent font-semibold"}`}>
             {busy === "transcribe" ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{project.made ? t("listen.retranscribe") : t("listen.transcribe")}
           </button>

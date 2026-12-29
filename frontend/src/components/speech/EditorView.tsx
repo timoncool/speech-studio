@@ -17,6 +17,7 @@ import { BOOK_STAGES, STAGE_FACTS, STATUS_FILTERS, type BookStage, type BookStag
 import { blockSeed, chapterVoiceEngine, clearUnsupportedSeeds, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
+import SourceNotes from "../SourceNotes";
 import ErrorNote from "../ErrorNote";
 import Hint, { Tip } from "../Hint";
 import type { EditorModel } from "./ProjectEditor";
@@ -368,6 +369,7 @@ export function renderEditor(model: EditorModel) {
     return next;
   });
   const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
+  const noteBlock = selected.length === 1 ? blocks.find(b => b.id === selected[0]) : undefined;
   const menuPresent = menuIds().filter((id) => blockIndex.has(id));
   const zoom = menu ? currentUiZoom() : 1;
   const assignMenu = menuPresent.length > 0 && menuPresent.every(model.canAssign);
@@ -437,6 +439,16 @@ export function renderEditor(model: EditorModel) {
           className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
         <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
         <QualityButton key={pid} pid={pid} version={project} onOpen={() => void afterSave("quality", () => setQuality(true))} />
+        <SourceNotes key={`notes-${pid}`} pid={pid} project={project} flushStrict={flushStrict}
+          selection={noteBlock ? { id: noteBlock.id, from: 0, to: Array.from(noteBlock.text).length } : null}
+          current={() => !job && !currentBook && model.isDiagnosticCurrent()}
+          reveal={({ id, take, start }, play) => {
+            const block = blocks.find(b => b.id === id);
+            if (!block || take === null) throw new Error();
+            setSelected([id]);
+            revealBlock(id, { focus: true });
+            if (play) playBlock(block, [], take, start);
+          }} />
         <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
         <button onClick={redo} disabled={!canRedo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
         <div className="flex items-center gap-1.5 w-full md:w-auto md:shrink-0 max-md:order-last">
