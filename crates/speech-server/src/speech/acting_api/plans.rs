@@ -457,6 +457,7 @@ struct StyleRequest {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum StyleAction {
     List,
+    Scene(SceneRequest),
     Preview(style::Proposal),
     Apply { plan_id: String, confirmed: bool, changed: Vec<String>, losses: Vec<String> },
     Undo { undo_operation: String, confirmed: bool },
@@ -484,6 +485,9 @@ struct Undo {
 
 #[derive(Default)]
 struct History {
+    transitions: BTreeMap<Uuid, (String, SceneTarget, TransitionPreview)>,
+    scene_undo: BTreeMap<String, (String, SceneTarget, AppliedTransition)>,
+    scene_requests: BTreeMap<Uuid, Uuid>,
     pending: BTreeMap<Uuid, Pending>,
     undo: BTreeMap<String, Undo>,
     replies: BTreeMap<(Uuid, Uuid), Value>,
@@ -500,6 +504,8 @@ impl StyleHistory {
     pub(super) fn forget(&self, nonce: Uuid) -> Result<(), Response> {
         let mut history = self.lock().map_err(|_| super::denied())?;
         history.pending.remove(&nonce);
+        history.transitions.remove(&nonce);
+        history.scene_requests.remove(&nonce);
         history.replies.retain(|(session, _), _| *session != nonce);
         Ok(())
     }
@@ -640,6 +646,187 @@ fn check_recording(dir: &std::path::Path, doc: &Performance, key: &str) -> Resul
     }
 }
 
+#[derive(serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct SceneTarget {
+    chapter: String,
+    scene: String,
+    role: String,
+    block: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SceneRequest {
+    List { role: String, chapter: Option<String> },
+    Preview { target: SceneTarget, mode: SceneMode },
+    Apply { target: SceneTarget, plan_id: String, confirmed: bool },
+    Undo { target: SceneTarget, undo_operation: String, confirmed: bool },
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum SceneMode {
+    Start { mood: String, action: SceneAction, strength: f64, steps: u32 },
+    Carry,
+    Reset,
+    Suggest,
+}
+
+fn scene_state(row: &scenes::Row) -> Value {
+    json!({"mood":row.mood, "style":row.style, "origin":row.origin,
+        "step":row.step.as_ref().map(|s| json!({"number":s.number,"steps":s.transition.steps,
+            "action":s.transition.action,"strength":s.transition.strength}))})
+}
+
+fn installed_director(state: &AppState) -> Result<app::llm::LlmProvider, String> {
+    use crate::engines::models;
+    if models::llm_backend(&state.models_root, "llm") != models::LlmBackend::Local {
+        return Err("unavailable".into());
+    }
+    let (mt_model, mmproj) = models::resolve_mt(&state.models_root, &models::load_selection(&state.models_root));
+    let open = app::llm::LlmOpen {
+        llama_bin: &state.llama_bin, mt_model: &mt_model, mmproj: &mmproj,
+        repo_root: &state.repo_root, models_root: &state.models_root,
+    };
+    app::llm::open(&open, app::llm::LlmMode::Text)
+}
+
+fn execute_scene(
+    state: &AppState, headers: &HeaderMap, pid: &str, nonce: Uuid, revision: u64, request: SceneRequest,
+) -> Result<Value, String> {
+    let history = &state.acting_leases.styles;
+    let paths = api::paths(state);
+    let bind = |target: &SceneTarget| {
+        let access = Access::bind(state, headers, pid.into(), revision, target.block.clone(), Some(target.role.clone()))?;
+        access.check_block(state, headers, None)?;
+        Ok::<_, String>(access)
+    };
+    let reply = match request {
+        SceneRequest::List { role, chapter } => {
+            let book = acting::read_book(&paths, pid, revision).map_err(|_| app::PROJECT_CHANGED)?;
+            book.validate_performance_pid(pid)?;
+            let doc = book.performance.as_ref().ok_or("missing_performance")?;
+            if !doc.characters.iter().flatten().any(|r| r.id == role) { return Err("missing_role".into()); }
+            let chapters: Vec<_> = book.chapters.iter().filter(|c|
+                doc.scenes.iter().flatten().any(|s| s.chapter == c.id && s.participants.contains(&role)))
+                .map(|c| json!({"id":c.id,"title":c.title})).collect();
+            let mut scenes = Vec::new();
+            if let Some(id) = &chapter {
+                let c = book.chapters.iter().find(|c| c.id == *id).ok_or("stale_plan")?;
+                let preview = trajectory(&paths, &book, &c.blocks.first().ok_or("missing_block")?.id, revision);
+                for scene in doc.scenes.iter().flatten().filter(|s| s.chapter == *id && s.participants.contains(&role)) {
+                    let first = c.blocks.iter().position(|b| b.id == scene.first_block).ok_or("missing_block")?;
+                    let last = c.blocks.iter().position(|b| b.id == scene.last_block).ok_or("missing_block")?;
+                    let mut rows = Vec::new();
+                    for block in c.blocks.get(first..=last).ok_or("invalid_trajectory")? {
+                        let profile = doc.characters.iter().flatten().find(|p| p.speaker == block.speaker);
+                        if profile.is_some_and(|p| p.id != role) { continue; }
+                        let row = preview.as_ref().ok().and_then(|p| p.rows.iter().find(|r|
+                            r.block == block.id && r.scene == scene.id && r.role == role));
+                        let reason = if block.hidden { Some("hidden") }
+                            else if profile.is_none() { Some("unknown") }
+                            else if scene.changes.iter().any(|change| change.block_id == block.id && change.origin == Origin::User) { Some("manual") }
+                            else if block.text.trim().is_empty() || row.is_none() { Some("inapplicable") }
+                            else if scene.changes.iter().any(|change| change.block_id == block.id)
+                                || row.is_some_and(|r| editable(&book, r).is_err()) { Some("protected") }
+                            else { None };
+                        rows.push(json!({"block":block.id,"reason":reason,"state":row.map(scene_state)}));
+                    }
+                    scenes.push(json!({"id":scene.id,"first":scene.first_block,"last":scene.last_block,
+                        "reset":scene.reset,"rows":rows}));
+                }
+            }
+            let cache = history.lock()?;
+            let undo = cache.scene_undo.get(pid).filter(|(_, target, applied)|
+                target.role == role && Some(&target.chapter) == chapter.as_ref() && applied.0.revision + 1 == revision)
+                .map(|(id, target, _)| json!({"undo_operation":id,"target":target}));
+            json!({"rev":revision,"role":role,"chapter":chapter,"chapters":chapters,"scenes":scenes,"undo":undo})
+        }
+        SceneRequest::Preview { target, mode } => {
+            let access = bind(&target)?;
+            let serial = Uuid::new_v4();
+            {
+                let mut cache = history.lock()?;
+                cache.transitions.remove(&nonce);
+                cache.scene_requests.insert(nonce, serial);
+            }
+            let provider;
+            let edit = match mode {
+                SceneMode::Reset => Transition::Reset,
+                SceneMode::Carry => Transition::Carry,
+                SceneMode::Start { mood, action, strength, steps } => {
+                    if action == SceneAction::Unknown || !(strength > 0.0 && strength <= 1.0) || steps == 0 {
+                        return Err("bad_request".into());
+                    }
+                    Transition::Manual(SceneTransition {
+                        id: crate::speech::project::new_id(), block_id: target.block.clone(),
+                        steps, until_block: None, action, strength, addressee: None,
+                    }, mood)
+                }
+                SceneMode::Suggest => {
+                    let Ok(local) = installed_director(state) else {
+                        return Ok(json!({"rev":revision,"target":target,"plan_id":null,"reason":"unavailable"}));
+                    };
+                    provider = local;
+                    Transition::Suggest(&provider)
+                }
+            };
+            let plan = access.preview_transition(state, headers, revision, &target.chapter, &target.role, edit);
+            match plan {
+                Ok(plan) => {
+                    if plan.before.id != target.scene { return Err("stale_plan".into()); }
+                    let rows: Vec<_> = plan.original.rows.iter().zip(&plan.proposed.rows)
+                        .filter(|(_, row)| plan.affected.contains(&row.block))
+                        .map(|(old, row)| json!({"block":row.block,"before":scene_state(old),"after":scene_state(row)})).collect();
+                    let id = Uuid::new_v4().to_string();
+                    let reply = json!({"rev":revision,"target":target,"plan_id":id,"rows":rows,"losses":plan.losses});
+                    let mut cache = history.lock()?;
+                    if cache.scene_requests.get(&nonce) != Some(&serial) { return Err("stale_plan".into()); }
+                    cache.transitions.insert(nonce, (id, target, plan));
+                    reply
+                }
+                Err(Stale) => return Err("stale_plan".into()),
+                Err(_) => json!({"rev":revision,"target":target,"plan_id":null,"reason":"inapplicable"}),
+            }
+        }
+        SceneRequest::Apply { target, plan_id, confirmed } => {
+            bind(&target)?;
+            let plan = {
+                let mut cache = history.lock()?;
+                if !confirmed || !cache.transitions.get(&nonce).is_some_and(|(id, scope, plan)|
+                    *id == plan_id && *scope == target && plan.revision == revision && plan.access.target().0 == pid)
+                { return Err("stale_plan".into()); }
+                cache.transitions.remove(&nonce).ok_or("stale_plan")?.2
+            };
+            let applied = plan.apply(state, headers)?;
+            let id = Uuid::new_v4().to_string();
+            let reply = json!({"rev":revision+1,"target":target,"plan_id":plan_id,"undo_operation":id,"undone":false});
+            if app::project_revision_at(&state.workspace.join(pid))? != revision+1 { return Err(app::PROJECT_CHANGED.into()); }
+            history.lock()?.scene_undo.insert(pid.into(), (id, target, applied));
+            return Ok(reply);
+        }
+        SceneRequest::Undo { target, undo_operation, confirmed } => {
+            let access = bind(&target)?;
+            let mut applied = {
+                let mut cache = history.lock()?;
+                if !confirmed || !cache.scene_undo.get(pid).is_some_and(|(id, scope, applied)|
+                    *id == undo_operation && *scope == target && applied.0.revision + 1 == revision)
+                { return Err("stale_undo".into()); }
+                cache.scene_undo.remove(pid).ok_or("stale_undo")?.2
+            };
+            applied.0.access = access;
+            applied.undo(state, headers)?;
+            if app::project_revision_at(&state.workspace.join(pid))? != revision+1 { return Err(app::PROJECT_CHANGED.into()); }
+            return Ok(json!({"rev":revision+1,"target":target,"undo_operation":undo_operation,"undone":true}));
+        }
+    };
+    let (owner, _) = super::credentials(headers, pid.into()).map_err(|_| "acting_forbidden")?;
+    state.acting_leases.verify(&owner, nonce).map_err(|_| "acting_forbidden")?;
+    if app::project_revision_at(&state.workspace.join(pid))? != revision { return Err(app::PROJECT_CHANGED.into()); }
+    Ok(reply)
+}
+
 fn execute_style(
     state: &AppState, headers: &HeaderMap, pid: &str, request: StyleRequest, bytes: &[u8],
 ) -> Result<Value, String> {
@@ -653,7 +840,11 @@ fn execute_style(
     let history = &leases.styles;
     let ticket = Ticket::begin(state, owner.clone(), nonce, revision, OP, id, bytes)?;
     let Some(ticket) = ticket else {
-        leases.verify_replay(&owner, nonce, OP, id)?;
+        if matches!(&request.action, StyleAction::Scene(_)) {
+            leases.verify(&owner, nonce).map_err(|_| "acting_forbidden")?;
+        } else {
+            leases.verify_replay(&owner, nonce, OP, id)?;
+        }
         return history.lock()?.replies.get(&(nonce, id)).cloned().ok_or_else(|| "request_conflict".into());
     };
     let dir = state.workspace.join(pid);
@@ -662,6 +853,13 @@ fn execute_style(
         return Err("acting_forbidden".into());
     }
     let (delta, expected, review) = match request.action {
+        StyleAction::Scene(action) => {
+            let reply = execute_scene(state, headers, pid, nonce, revision, action)?;
+            if reply.get("undone").is_some() {
+                history.lock()?.replies.insert((nonce, id), reply.clone());
+            }
+            return Ok(reply);
+        }
         StyleAction::List => {
             let book = acting::read_book(&api::paths(state), pid, revision).map_err(|_| app::PROJECT_CHANGED)?;
             book.validate_performance_pid(pid)?;
@@ -676,7 +874,7 @@ fn execute_style(
                 .map(|r| json!({"character_id":r.id,"default":r.default_style_rev,"moods":r.moods})).collect();
             leases.verify(&owner, nonce).map_err(|_| "acting_forbidden")?;
             if app::project_revision_at(&dir)? != revision { return Err(app::PROJECT_CHANGED.into()); }
-            return Ok(json!({"rev":revision,"styles":styles,"roles":roles,"undo_operation":undo}));
+            return Ok(json!({"rev":revision,"styles":styles,"roles":roles,"undo_operation":undo,"scene_transitions":true}));
         }
         StyleAction::Preview(proposal) => {
             let plan_id = Uuid::new_v4().to_string();

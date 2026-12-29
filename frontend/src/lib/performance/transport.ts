@@ -1,5 +1,7 @@
 import type { SpeechProject, UnlinkBody, UnlinkTransport } from "../speech";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
+import type { StyleProvider, StyleRequest } from "./roleStyles";
+import type { SceneRequest } from "./sceneTransitions";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
 import type { LanguagePlan, Purpose, Reading, Storage } from "./types";
 
@@ -20,6 +22,7 @@ export type CaptureDriver = {
 };
 
 export type PerformanceIPC = {
+  stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest): Promise<unknown>;
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
   commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
   capture?(pid: string, editor: string, revision: number, action: CaptureAction, body: Record<string, unknown>): Promise<unknown>;
@@ -89,6 +92,19 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
+    },
+    style(revision: number, styles: StyleProvider["styles"], valid: () => boolean, refresh: StyleProvider["refresh"]): StyleProvider | undefined {
+      const send = window.ipc.stylePlan?.bind(window.ipc);
+      const serial = discovery;
+      const live = () => current() && opened && discovery === serial && revisionAtOpen === revision && valid();
+      if (!send || !live()) return;
+      return {
+        styles, current: live, refresh,
+        request(body: StyleRequest | SceneRequest) {
+          if (!live() || body.expected_revision !== revision) throw Error("stale_source");
+          return send(pid, editor, body);
+        },
+      };
     },
     ipa(response: unknown, revision: number): AuthorIpaRequest | null {
       const { ipa } = response as { ipa?: AuthorIpaRequest };

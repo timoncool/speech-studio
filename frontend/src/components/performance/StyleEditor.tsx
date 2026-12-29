@@ -4,6 +4,7 @@ import { ActingContext, type ActingEditor } from "../../lib/performance/editor";
 import { checkedCatalog, parameters, requestStyle, type Catalog, type Preview, type Proposal, type StyleProvider, type StyleTarget } from "../../lib/performance/roleStyles";
 import { useEscapeLayer } from "../../lib/escape";
 import RoleMannerCopy from "./RoleMannerCopy";
+import SceneTransitions from "./SceneTransitions";
 
 type Props = { target: StyleTarget; onClose: () => void };
 
@@ -20,6 +21,7 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
   useEscapeLayer(close, true, true, dialog);
   useLayoutEffect(() => { dialog.current?.focus(); }, []);
   const [loaded, setLoaded] = useState<{ editor: ActingEditor; catalog: Catalog }>();
+  const [scenes, setScenes] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!editor?.style) return;
@@ -47,8 +49,15 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
         : <>
           <p>{destination === "default" ? t("manner.base") : "mood" in destination ? destination.mood.mood_id : destination.block.block_id}
             {" · "}{block && !block.styleRevision ? t("manner.inherited") : t("manner.direct")} · {binding ?? t("manner.none")}</p>
-          <Draft provider={editor.style} catalog={catalog} target={target} binding={binding}
-            onClose={onClose} writing={writing} />
+          {"scene_transitions" in catalog && catalog.scene_transitions === true &&
+            <button type="button" aria-pressed={scenes} onClick={() => { if (!writing.current) setScenes(!scenes); }}>
+              {t("fk039.title")}
+            </button>}
+          <div hidden={scenes}>
+            <Draft provider={editor.style} catalog={catalog} target={target} binding={binding}
+              onClose={onClose} writing={writing} />
+          </div>
+          {scenes && <SceneTransitions editor={editor} role={role} writing={writing} onClose={onClose} />}
         </>}
       <button type="button" onClick={close}>{t("common.cancel")}</button>
     </div>
