@@ -1,0 +1,122 @@
+{
+  "en": {
+    "enginePairUi": {
+      "waitingBoth": "Waiting for both recordings…",
+      "incompletePair": "Both recordings are needed for comparison.",
+      "qualityFailed": "A recording failed the quality check.",
+      "sourceChanged": "The voice source has changed.",
+      "expiredPair": "This comparison has expired.",
+      "refreshPair": "Refresh comparison",
+      "playbackFailed": "Could not play this recording.",
+      "voteFailed": "Could not confirm your choice.",
+      "pairFailed": "Could not prepare the comparison.",
+      "linkedSource": "Linked recording",
+      "actualTake": "Variant {{n}}: take {{take}}",
+      "actualReference": "Reference: {{name}}",
+      "noReference": "No reference",
+      "unavailableHistory": "Reference information unavailable",
+      "playVariant": "Play variant {{n}}",
+      "pauseVariant": "Pause variant {{n}}"
+    }
+  },
+  "ru": {
+    "enginePairUi": {
+      "waitingBoth": "Ждём обе записи…",
+      "incompletePair": "Для сравнения нужны обе записи.",
+      "qualityFailed": "Запись не прошла проверку качества.",
+      "sourceChanged": "Источник голоса изменился.",
+      "expiredPair": "Эта пара устарела.",
+      "refreshPair": "Обновить пару",
+      "playbackFailed": "Не удалось воспроизвести запись.",
+      "voteFailed": "Не удалось подтвердить выбор.",
+      "pairFailed": "Не удалось подготовить сравнение.",
+      "linkedSource": "Связанная запись",
+      "actualTake": "Вариант {{n}}: дубль {{take}}",
+      "actualReference": "Референс: {{name}}",
+      "noReference": "Без референса",
+      "unavailableHistory": "Нет данных о референсе",
+      "playVariant": "Воспроизвести вариант {{n}}",
+      "pauseVariant": "Приостановить вариант {{n}}"
+    }
+  },
+  "zh": {
+    "enginePairUi": {
+      "waitingBoth": "正在等待两段录音…",
+      "incompletePair": "需要两段录音才能比较。",
+      "qualityFailed": "录音未通过质量检查。",
+      "sourceChanged": "声音来源已更改。",
+      "expiredPair": "本次比较已过期。",
+      "refreshPair": "刷新比较",
+      "playbackFailed": "无法播放此录音。",
+      "voteFailed": "无法确认你的选择。",
+      "pairFailed": "无法准备比较。",
+      "linkedSource": "关联录音",
+      "actualTake": "版本 {{n}}：第 {{take}} 次录音",
+      "actualReference": "参考音频：{{name}}",
+      "noReference": "无参考音频",
+      "unavailableHistory": "没有参考音频信息",
+      "playVariant": "播放版本 {{n}}",
+      "pauseVariant": "暂停版本 {{n}}"
+    }
+  },
+  "es": {
+    "enginePairUi": {
+      "waitingBoth": "Esperando ambas grabaciones…",
+      "incompletePair": "Se necesitan ambas grabaciones para comparar.",
+      "qualityFailed": "Una grabación no superó el control de calidad.",
+      "sourceChanged": "La fuente de la voz ha cambiado.",
+      "expiredPair": "Esta comparación ha caducado.",
+      "refreshPair": "Actualizar comparación",
+      "playbackFailed": "No se pudo reproducir la grabación.",
+      "voteFailed": "No se pudo confirmar tu elección.",
+      "pairFailed": "No se pudo preparar la comparación.",
+      "linkedSource": "Grabación vinculada",
+      "actualTake": "Variante {{n}}: toma {{take}}",
+      "actualReference": "Referencia: {{name}}",
+      "noReference": "Sin referencia",
+      "unavailableHistory": "No hay datos de referencia",
+      "playVariant": "Reproducir variante {{n}}",
+      "pauseVariant": "Pausar variante {{n}}"
+    }
+  },
+  "pt": {
+    "enginePairUi": {
+      "waitingBoth": "Aguardando as duas gravações…",
+      "incompletePair": "A comparação exige as duas gravações.",
+      "qualityFailed": "Uma gravação não passou no controle de qualidade.",
+      "sourceChanged": "A fonte da voz mudou.",
+      "expiredPair": "Esta comparação expirou.",
+      "refreshPair": "Atualizar comparação",
+      "playbackFailed": "Não foi possível reproduzir a gravação.",
+      "voteFailed": "Não foi possível confirmar sua escolha.",
+      "pairFailed": "Não foi possível preparar a comparação.",
+      "linkedSource": "Gravação vinculada",
+      "actualTake": "Variante {{n}}: tomada {{take}}",
+      "actualReference": "Referência: {{name}}",
+      "noReference": "Sem referência",
+      "unavailableHistory": "Dados de referência indisponíveis",
+      "playVariant": "Reproduzir variante {{n}}",
+      "pauseVariant": "Pausar variante {{n}}"
+    }
+  },
+  "fr": {
+    "enginePairUi": {
+      "waitingBoth": "En attente des deux enregistrements…",
+      "incompletePair": "Les deux enregistrements sont nécessaires pour comparer.",
+      "qualityFailed": "Un enregistrement a échoué au contrôle qualité.",
+      "sourceChanged": "La source de la voix a changé.",
+      "expiredPair": "Cette comparaison a expiré.",
+      "refreshPair": "Actualiser la comparaison",
+      "playbackFailed": "Impossible de lire cet enregistrement.",
+      "voteFailed": "Impossible de confirmer votre choix.",
+      "pairFailed": "Impossible de préparer la comparaison.",
+      "linkedSource": "Enregistrement lié",
+      "actualTake": "Variante {{n}} : prise {{take}}",
+      "actualReference": "Référence : {{name}}",
+      "noReference": "Sans référence",
+      "unavailableHistory": "Informations sur la référence indisponibles",
+      "playVariant": "Lire la variante {{n}}",
+      "pauseVariant": "Mettre la variante {{n}} en pause"
+    }
+  }
+}

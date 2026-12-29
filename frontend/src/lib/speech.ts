@@ -25,6 +25,9 @@ export function managedTakeState(project: SpeechProject, blockId: string, take: 
 
 export type Alignment = { target: string; source: string; baseline_wpm: number | null };
 export type Take = {
+  voice?: string;
+  comparison?: { pair: string; index: number; side: AbSide };
+  origin?: { status: string; voice?: { kind: string } };
   alignment_trial?: { link: Alignment | null; inputs: string; audio: string };
   matched_audio?: string;
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -243,6 +246,24 @@ export type ExportProgress = ExportRetry & { part_total: number; part: ExportPar
 export type AbSide = { engine: string; voice: string | null; take: number };
 /** `picked` is the index of the side chosen, null when no difference was heard. */
 export type AbVote = { sides: AbSide[]; picked: number | null };
+type AbResultSide = AbSide & { voice: string; check: QcCheck | null };
+export type AbPair = { comparison_token: string; sides: AbResultSide[] };
+
+export function confirmedPair(result: unknown, requested: Omit<AbSide, "take">[]): AbPair | null {
+  if (!result || typeof result !== "object" || !("comparison_token" in result)
+    || typeof result.comparison_token !== "string" || !result.comparison_token.startsWith("engine-")
+    || !("takes" in result) || !Array.isArray(result.takes) || result.takes.length !== 2
+    || !("sides" in result) || !Array.isArray(result.sides) || result.sides.length !== 2) return null;
+  const { takes, sides, comparison_token } = result;
+  if (takes[0] === takes[1] || !takes.every(n => Number.isSafeInteger(n) && n > 0)) return null;
+  for (const [index, side] of sides.entries()) {
+    const input = requested[index];
+    if (!input || side?.take !== takes[index] || side.engine !== input.engine || typeof side.voice !== "string"
+      || (input.voice !== null && side.voice !== input.voice)
+      || (side.check !== null && typeof side.check?.passed !== "boolean")) return null;
+  }
+  return { comparison_token, sides };
+}
 export type QualityLight = "green" | "amber" | "red" | "none";
 export type QualityTake = { block: string; chapter: string; speaker: string; take: number; text: string; heard: string; off?: WordOp[]; text_checked: boolean; wer: number; passed: boolean; issues: QcIssue[]; notes: QcNote[]; similarity: number | null; similar: boolean | null };
 export type ReferenceHint = { block: string; take: number; kind: "possible" | "listen"; take_range?: [number, number]; reference?: { name: string; revision: string; range: [number, number] } };
