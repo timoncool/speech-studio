@@ -1,6 +1,8 @@
 use super::*;
 use crate::app::component_sessions::tinyasr as packs;
 
+mod release_acpp;
+
 #[cfg(test)]
 mod tests;
 
@@ -23,35 +25,16 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             }
         }
     }
-    if cfg!(target_os = "macos") {
-        if !cfg!(target_arch = "aarch64") || build != Build::Metal {
-            return;
-        }
+    let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
+    if build == Build::Metal {
         registry.register(Some("transcribe-engine-cpu"), Kind::Engine, "audio", "transcribe", "0.1.4", "metal",
             file("library", Root::Models, "transcribe-engine-cpu/libtranscribe_engine.dylib", Extract::None, &[]));
-    } else if !cfg!(all(target_arch = "x86_64", any(windows, target_os = "linux"))) || build == Build::Metal {
-        return;
     }
     register_models(registry);
     registry.register_profiles("audio");
-    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some()
-    {
-        return;
+    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
+        release_acpp::register(registry, build, asset);
     }
-    let (id, directory) = match build {
-        Build::Cuda13 => ("audiocpp-cuda13", "audiocpp"),
-        Build::Cuda12 => ("audiocpp-cuda12", "audiocpp-cuda12"),
-        Build::Cpu => ("audiocpp-cpu", "audiocpp-cpu"),
-        Build::Vulkan => ("audiocpp-vulkan", "audiocpp-vulkan"),
-        Build::Metal => ("audiocpp-metal", "audiocpp-metal"),
-    };
-    let (archive, program) = if cfg!(windows) {
-        ("_server.zip", "audiocpp_server.exe")
-    } else {
-        ("_server.tar.gz", "audiocpp_server")
-    };
-    registry.register(Some(id), Kind::Engine, "audio", "audiocpp", "v1", "server",
-        file("server", Root::Tools, &format!("{directory}/{archive}"), Extract::Flat, &[(program, "program")]));
 }
 
 fn register_models(registry: &mut Registry) {
