@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ApiError } from "../../lib/api";
 import { speechApi, type HistoryTake } from "../../lib/speech";
@@ -121,7 +121,8 @@ export default function TalkArchive() {
     setPlaying(null);
   }
   useEffect(() => () => { void releaseConsumers().catch(report); }, [releaseConsumers, report]);
-  useEffect(() => {
+  // Detach the invalidated reader before a click can install its replacement.
+  useLayoutEffect(() => {
     if (selected === null && reader.current) void releaseConsumers().catch(report);
   }, [selected, projects, releaseConsumers, report]);
 
