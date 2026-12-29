@@ -13,6 +13,7 @@ import { runningProgress, useStore } from "../../store";
 import { errorText, voiceLabel } from "../../lib/voices";
 import TransferDialog from "./TransferDialog";
 import TransferAssistant from "./TransferAssistant";
+import TrialComparison from "./TrialComparison";
 
 type TransferLanguage = keyof typeof samples;
 const languages = Object.keys(samples) as TransferLanguage[];
@@ -79,13 +80,14 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const [selected, setSelected] = useState(saved?.selected ?? null);
   const [trials, setTrials] = useState<Trial[]>(() => saved ? saved.trials : []);
   const [sounds, setSounds] = useState(() => new Map<string, Blob>());
+  const [comparing, setComparing] = useState(false);
   const [positions] = useState(() => saved?.positions ?? new Map<string, number>());
   const [editingClip, setEditingClip] = useState(saved?.editingClip ?? false);
   const [fragment, setFragment] = useState<ClipDraft | null>(saved?.fragment ?? null);
   const [clip, setClip] = useState<Blob>();
   const [restoring, setRestoring] = useState(!!saved && (!!saved.trials.length || !!saved.fragment?.reference));
   const trial = trials.find(item => item.id === selected);
-  const preview = !restoring && !editingClip && trial && sounds.has(trial.id) ? trial.id : null;
+  const preview = !comparing && !restoring && !editingClip && trial && sounds.has(trial.id) ? trial.id : null;
   const sampleFirst = trial?.sampleFirst;
   const revealed = trial?.revealed;
   const blind = !!preview && !!clip && !revealed;
@@ -155,7 +157,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     if (!confirm && document.activeElement === document.body) {
       dialog.current?.querySelector("button:enabled")?.focus();
     }
-  }, [busy, confirm, blind, restoring]);
+  }, [busy, confirm, blind, restoring, comparing]);
   const initialLang = source.card.lang === "zh" ? "en" : "zh";
   const edited = !!fragment || lang !== initialLang || text !== samples[lang] ||
     name !== suggestedName(label, lang) || linked || !!variant;
@@ -165,10 +167,15 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions });
     else drafts.delete(identity);
   }, [dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
-  const close = () => { if (busy !== "save" && !confirm) onClose(); };
+  const close = () => {
+    if (busy === "save" || confirm) return;
+    setComparing(false);
+    onClose();
+  };
   useEscapeLayer(close);
 
   function clearTrials() {
+    setComparing(false);
     setTrials([]);
     setSounds(new Map());
     setSelected(null);
@@ -305,7 +312,16 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     }
   };
 
-  function playbackError() {
+  function playbackError(id?: string) {
+    if (id) {
+      setTrials(items => items.filter(item => item.id !== id));
+      setSounds(previous => {
+        const remaining = new Map(previous);
+        remaining.delete(id);
+        return remaining;
+      });
+    }
+    setComparing(false);
     setSelected(null);
     setError({ detail: t("voices.transferPlaybackError") });
   }
@@ -359,7 +375,12 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           <button ref={resetButton} type="button" disabled={!!busy} className={secondary} onClick={() => setConfirm(true)}>{t("voices.resetTransfer")}</button>
         </div>}
         {restoring && <p role="status">{t("voices.transferWorking")}</p>}
-        {!restoring && !blind && <>
+        {comparing && <TrialComparison trials={trials} primary={primary} secondary={secondary}
+          renderPlayer={(id, side) => <Player audio={sounds.get(id)!} id={id} positions={positions}
+            label={side} onError={() => playbackError(id)} />}
+          onCancel={() => setComparing(false)}
+          onApply={id => { setSelected(id); setComparing(false); }} />}
+        {!restoring && !blind && !comparing && <>
         <p className="text-[12px] text-[var(--color-muted)]">{t("voices.transferHint", { name: label })}</p>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.transferLanguage")}</span>
@@ -393,8 +414,10 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           {(!preview || busy === "generate") && <span role="status" className="text-[12px] text-[var(--color-muted)]">{stopping ? t("jobs.cancelling") : status || (busy === "generate" ? t("voices.transferWorking") : "")}</span>}
         </div>}
         </>}
-        {!restoring && !editingClip && !blind && (trials.length > 1 || (!preview && trials.length > 0)) &&
+        {!restoring && !editingClip && !blind && !comparing && (trials.length > 1 || (!preview && trials.length > 0)) &&
           <div className="flex flex-wrap gap-2">
+            {trials.length >= 2 && <button type="button" className={secondary} disabled={!!busy}
+              onClick={() => setComparing(true)}>{t("trialComparison.start")}</button>}
             {trials.map((item, index) => <button type="button" key={item.id} className={secondary}
               disabled={!!busy} aria-pressed={item.id === preview} onClick={() => setSelected(item.id)}>
               {t("voices.transferPreview")} { (index + 1).toLocaleString(i18n.language) }
@@ -406,7 +429,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
             return <div key={index}>
               {side}{revealed && <> · {t(sample ? "clipCompare.generated" : "clipCompare.source")}</>}
               <Player audio={sample ? sounds.get(preview)! : clip} positions={positions}
-                id={sample ? preview : "reference:" + fragment!.reference!.reference_id} label={side} onError={playbackError} />
+                id={sample ? preview : "reference:" + fragment!.reference!.reference_id} label={side}
+                onError={() => playbackError(sample ? preview : undefined)} />
             </div>;
           })}
           {blind ? <button type="button" className={primary} onClick={() => setTrials(items =>
@@ -416,7 +440,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         {preview && !blind && (
           <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
             {!clip && <Player audio={sounds.get(preview)!} id={preview} positions={positions}
-              label={t("voices.transferPreview")} onError={playbackError} />}
+              label={t("voices.transferPreview")} onError={() => playbackError(preview)} />}
             <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
               <span>{t("voices.designName")}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} disabled={!!busy} className={field} />
@@ -434,8 +458,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
             </button>
           </div>
         )}
-        {journalError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{journalError}</p>}
-        {error && (
+        {!comparing && journalError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{journalError}</p>}
+        {!comparing && error && (
           <div className="space-y-2">
             <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error.detail}</p>
             {error.missingModel && <button type="button" onClick={() => { onClose(); openSettings("models"); }} className={secondary}>{t("prefs.sections.models")}</button>}

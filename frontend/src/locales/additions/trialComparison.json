@@ -1,0 +1,50 @@
+{
+  "en": {
+    "trialComparison": {
+      "start": "Compare previews blind",
+      "choose": "Choose your preferred preview",
+      "apply": "Use selected preview",
+      "cancel": "Cancel comparison"
+    }
+  },
+  "ru": {
+    "trialComparison": {
+      "start": "Сравнить дубли вслепую",
+      "choose": "Выберите понравившийся дубль",
+      "apply": "Использовать выбранный дубль",
+      "cancel": "Отменить сравнение"
+    }
+  },
+  "zh": {
+    "trialComparison": {
+      "start": "盲听对比试听片段",
+      "choose": "选择喜欢的试听片段",
+      "apply": "使用所选片段",
+      "cancel": "取消对比"
+    }
+  },
+  "es": {
+    "trialComparison": {
+      "start": "Comparar muestras a ciegas",
+      "choose": "Elige tu muestra favorita",
+      "apply": "Usar la muestra elegida",
+      "cancel": "Cancelar comparación"
+    }
+  },
+  "pt": {
+    "trialComparison": {
+      "start": "Comparar amostras às cegas",
+      "choose": "Escolha sua amostra favorita",
+      "apply": "Usar a amostra escolhida",
+      "cancel": "Cancelar comparação"
+    }
+  },
+  "fr": {
+    "trialComparison": {
+      "start": "Comparer les extraits à l’aveugle",
+      "choose": "Choisissez votre extrait préféré",
+      "apply": "Utiliser l’extrait choisi",
+      "cancel": "Annuler la comparaison"
+    }
+  }
+}
