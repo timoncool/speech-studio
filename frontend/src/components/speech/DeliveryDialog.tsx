@@ -11,12 +11,15 @@ import { activeTake, sameRecording, type Block } from "../../lib/speech";
 import { editTextareaSource, pendingTextareaSource, textareaSourceRange, textareaText } from "../../lib/textareaSource";
 import { checkBoundaries } from "../../lib/performance/ranges";
 import IpaDeliveryPreview from "./IpaDeliveryPreview";
+import IpaAnnotationsPanel from "./IpaAnnotationsPanel";
+import { ipaSelection } from "../../lib/ipaAnnotations";
 import BlockVoiceFx from "./BlockVoiceFx";
 import FieldDictation from "../FieldDictation";
 import TagPalette, { type TagPlace } from "./TagPalette";
 
 type Props = {
   pid: string;
+  locked?: boolean;
   block: Block;
   engine: string;
   voice: string | null;
@@ -37,7 +40,7 @@ function sentenceStart(value: string, cursor: number) {
   return start;
 }
 
-export default function DeliveryDialog({ pid, block, engine, voice, lang, index, initial, dialog, patch, close }: Props) {
+export default function DeliveryDialog({ pid, block, engine, voice, lang, index, initial, dialog, locked, patch, close }: Props) {
   const { t } = useTranslation();
   const caps = useEngines()?.find(item => item.id === engine);
   const area = useRef<HTMLTextAreaElement>(null);
@@ -58,6 +61,26 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   const [conflict, setConflict] = useState(base.text === null);
   const [selectionError, setSelectionError] = useState(false);
   const before = base.block;
+  const protectedSource = !!locked || block.review === "approved" || block.pinned != null || block.approved_take != null
+    || block.hidden || activeTake(block)?.source === "own";
+  const blocked = conflict || protectedSource;
+  const [cursor, setCursor] = useState(initial);
+  const author = context?.pid === pid && context.ipa && !block.hidden && pid === base.pid && block.id === before.id && block.text === before.text
+    ? context : null;
+  // Discovery briefly drops the context while installing a dictionary revision. Keep the draft owner mounted.
+  const [lastAuthor, setLastAuthor] = useState(author);
+  if (author && author !== lastAuthor) setLastAuthor(author);
+  const binding = author ?? lastAuthor;
+  const exact = text === before.text && cursor.value === textareaText(text);
+  let focus = null;
+  if (exact && cursor.from !== cursor.to) {
+    try {
+      focus = ipaSelection(text, cursor.value, cursor.from, cursor.to);
+    } catch (error) {
+      if (!(error instanceof RangeError)) throw error;
+      // A partial grapheme is not an occurrence; the panel asks for a new selection.
+    }
+  }
   const take = activeTake(before);
   if (!conflict && (pid !== base.pid || engine !== base.engine || voice !== base.voice || lang !== base.lang
     || block.id !== before.id || block.review === "approved" || block.review !== before.review
@@ -82,8 +105,11 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     return () => modal.close();
   }, [dialog, initial.from, initial.to]);
   useLayoutEffect(() => {
-    if (mode === "delivery") area.current?.focus();
-  }, [mode]);
+    if (mode === "delivery" && area.current && document.activeElement !== area.current) {
+      area.current.focus();
+      area.current.setSelectionRange(cursor.from, cursor.to);
+    }
+  }, [mode, cursor.from, cursor.to]);
 
   const pending = useRef<[number, number] | null>(null);
   useLayoutEffect(() => {
@@ -95,7 +121,21 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   }, [text]);
 
   const selection = (place?: TagPlace) => {
-    const el = area.current!;
+    const el = area.current;
+    if (blocked || reading || !el || !dialog.current?.contains(el) || el.readOnly || el.disabled) return null;
+    if (el.hidden) {
+      el.hidden = false;
+      el.focus();
+      return null;
+    }
+    for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+      const style = getComputedStyle(node);
+      if (node.matches("[hidden], [inert], [aria-hidden=true], details:not([open])") ||
+          style.display === "none" || style.visibility === "hidden") {
+        setSelectionError(true);
+        return null;
+      }
+    }
     try {
       const [from, to] = textareaSourceRange(text, el.value, el.selectionStart, el.selectionEnd);
       checkBoundaries(text, from, to);
@@ -145,7 +185,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   if (pause !== before.pause_ms) change.pause_ms = pause;
   if (fx !== (before.fx ?? "")) change.fx = fx;
   const apply = () => {
-    if (conflict || reading || saving) return;
+    if (blocked || reading || saving) return;
     if (Object.keys(change).length) patch(change);
     dismiss();
   };
@@ -167,18 +207,28 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           </button>}
           {mode !== "initial" && <ReadingEditor bid={before.id} source={before.text} context={context} session={session}
             target={target} visible={reading} saving={saving} setSaving={setSaving}
-            blocked={conflict || text !== before.text || block.hidden || block.pinned != null || block.approved_take != null
+            blocked={blocked || text !== before.text
               || JSON.stringify(block.params) !== JSON.stringify(before.params) || block.seed_override !== before.seed_override} />}
-          {!reading && <>
+          <div hidden={reading} className="space-y-3">
           <label className="block">{t("speech.blockText", { n: index + 1 })}
-            <textarea ref={area} rows={4} value={textareaText(text)} onChange={e => {
+            <textarea ref={area} rows={4} readOnly={blocked} value={textareaText(text)} onSelect={e => {
+              const el = e.currentTarget;
+              setCursor({ value: el.value, from: el.selectionStart, to: el.selectionEnd });
+            }} onChange={e => {
               setSelectionError(false);
               setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
             }} className={field} />
           </label>
-          <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={conflict} />
+          <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={blocked || reading} />
           {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
-          {!conflict && <IpaDeliveryPreview key={text} text={text} area={area} onPronounce={setText} />}
+          {binding?.ipa && <div hidden={!author || text !== before.text}>
+            <h3>{t("fk051.source")}</h3>
+            <IpaAnnotationsPanel target={{ pid: base.pid, block_id: before.id, text: before.text, rev: binding.revision, lang: base.lang }}
+              selection={focus} request={binding.ipa} readOnly={blocked || !author || reading || text !== before.text}
+              onChanged={() => area.current?.focus()} />
+          </div>}
+          <fieldset disabled={blocked || reading} className="space-y-3">
+          {!blocked && <IpaDeliveryPreview key={text} text={text} area={area} onPronounce={setText} />}
           <label className="block">{t("speech.direction")}
             <input value={direction} aria-label={t("speech.direction")} placeholder={t("speech.directionHint")}
               onChange={e => setDirection(e.target.value)} className={field} />
@@ -187,7 +237,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
             {t(!caps.direction ? "speech.directionIgnored" : "speech.directionPresetsOnly", { engine: caps.name })}
           </p>}
           <h3 className="font-semibold">{t("speech.tagsTitle")}</h3>
-          <TagPalette engine={engine} onInsert={insert} onWrap={wrap} onRate={rate} />
+          {!reading && !blocked && <TagPalette engine={engine} onInsert={insert} onWrap={wrap} onRate={rate} />}
           <p className="text-[var(--color-muted)]">{t("speech.deliveryNeedsRender")}</p>
           <label className="block border-t border-[var(--color-border)] pt-2">{t("speech.pauseAfter")}
             <input type="number" step={50} min={-2000} max={10000} value={pause ?? ""} placeholder={t("speech.pauseAuto")}
@@ -197,12 +247,13 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           </label>
           <h3 className="font-semibold">{t("speech.deliveryPlaybackOnly")}</h3>
           <BlockVoiceFx value={fx} onChange={setFx} />
-          </>}
+          </fieldset>
+          </div>
         </div>
         <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--color-border)] p-3">
           {conflict && <p role="alert" className="w-full text-[var(--color-warn)]">{t("speech.deliveryConflict")}</p>}
           <button type="button" aria-label={t("common.cancel")} className={button} onClick={dismiss}>{t("common.cancel")}</button>
-          {!reading && <button type="button" className={button} disabled={conflict} onClick={apply}>{t("speech.deliveryApply")}</button>}
+          {!reading && <button type="button" className={button} disabled={blocked} onClick={apply}>{t("speech.deliveryApply")}</button>}
         </footer>
       </div>
     </dialog>, document.body,

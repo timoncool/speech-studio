@@ -16,7 +16,8 @@ const OPEN: &str = "acting_open";
 const CLOSE: &str = "acting_close";
 const UNLINK: &str = "acting_unlink";
 const RESTART: &str = "acting_restart";
-const COMMANDS: [&str; 5] = [COMMAND, OPEN, CLOSE, UNLINK, RESTART];
+const IPA: &str = "author_ipa";
+const COMMANDS: [&str; 6] = [COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
 const UNAVAILABLE: &str = "acting_unavailable";
@@ -343,6 +344,19 @@ pub(super) async fn acting_unlink(
     }).await
 }
 
+#[tauri::command]
+pub(super) async fn author_ipa(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, bid: String, revision: u64, action: Option<Value>,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(IPA, editor_claim(&window, &shell, IPA, &call_id), |session| async move {
+        leases.nonce(&pid, &editor, &session, false).await?;
+        AppState::author_ipa(&pid, &bid, revision, action).await
+    }).await
+}
+
 pub(super) fn main_bridge_script(port: u16) -> String {
     let host = if port == 80 { "127.0.0.1".to_owned() } else { format!("127.0.0.1:{port}") };
     r#"
@@ -420,7 +434,13 @@ pub(super) fn main_bridge_script(port: u16) -> String {
           const owner = { pid, editor };
           owners.set(key, owner);
           try {
-            return await invoke("acting_open", { pid, editor, revision });
+            const snapshot = await invoke("acting_open", { pid, editor, revision });
+            const ipa = async (book, bid, rev, action) => {
+              if (!module.speechReady() || owners.get(key) !== owner || book !== pid || rev !== revision ||
+                  !snapshot.blocks.some(block => block.id === bid)) throw new Error("acting_window_only");
+              return invoke("author_ipa", { pid, editor, bid, revision, action });
+            };
+            return { ...snapshot, ipa };
           } catch (error) {
             if (owners.get(key) === owner) {
               if (previous) owners.set(key, previous);
@@ -932,7 +952,7 @@ mod tests {
         );
         allow_command(&mut authority, 8797);
         let remote = |address: &str| Origin::Remote { url: url(address) };
-        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink", "acting_restart"] {
+        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink", "author_ipa", "acting_restart"] {
             assert!(authority
                 .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
                 .is_some());
@@ -1013,7 +1033,7 @@ mod tests {
         assert_eq!(commands, [
             "acting_settings::author", "acting_settings::acting_open",
             "acting_settings::acting_close", "acting_settings::acting_unlink",
-            "acting_settings::acting_restart",
+            "acting_settings::author_ipa", "acting_settings::acting_restart",
         ]);
 
         let (_, widget_fn) = before_run.split_once("fn open_talk_widget(").unwrap();

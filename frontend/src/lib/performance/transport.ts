@@ -1,4 +1,5 @@
 import type { UnlinkBody, UnlinkTransport } from "../speech";
+import type { AuthorIpaRequest } from "../ipaAnnotations";
 import type { Commit, Draft } from "./readingEditor";
 import type { Purpose, Reading, Storage } from "./types";
 
@@ -83,6 +84,16 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
+    },
+    ipa(response: unknown, revision: number): AuthorIpaRequest | null {
+      const { ipa } = response as { ipa?: AuthorIpaRequest };
+      if (!current() || !opened || revisionAtOpen !== revision || typeof ipa !== "function") return null;
+      return async (book, bid, rev, action) => {
+        if (!current() || !opened || book !== pid || revisionAtOpen !== rev || rev !== revision) throw Error("acting_window_only");
+        const result = await ipa(book, bid, rev, action);
+        if (!current() || !opened || revisionAtOpen !== rev) throw Error("stale_source");
+        return result;
+      };
     },
     async previewReading(bid: string, draft: Draft) {
       if (!current() || !opened || draft.expected_revision !== revisionAtOpen || !window.ipc.previewReading) throw Error("acting_forbidden");

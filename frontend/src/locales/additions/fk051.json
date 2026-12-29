@@ -1,0 +1,8 @@
+{
+  "en": { "fk051": { "source": "Original with IPA notes (not spoken)", "stale": "Some IPA notes need a new selection in Delivery." } },
+  "ru": { "fk051": { "source": "Исходник с заметками МФА (не озвучиваются)", "stale": "Для некоторых заметок МФА заново выделите текст в окне подачи." } },
+  "zh": { "fk051": { "source": "带国际音标注释的原文（注释不朗读）", "stale": "部分音标注释需要在朗读设置中重新选择文字。" } },
+  "es": { "fk051": { "source": "Original con notas del AFI (no se leen)", "stale": "Vuelve a seleccionar el texto de algunas notas del AFI en Interpretación." } },
+  "pt": { "fk051": { "source": "Original com notas do AFI (não são lidas)", "stale": "Selecione novamente o texto de algumas notas do AFI em Interpretação." } },
+  "fr": { "fk051": { "source": "Original avec notes en API (non lues)", "stale": "Certaines notes en API nécessitent une nouvelle sélection dans Interprétation." } }
+}

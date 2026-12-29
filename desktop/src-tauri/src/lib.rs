@@ -489,6 +489,7 @@ pub fn run() {
             acting_settings::acting_open,
             acting_settings::acting_close,
             acting_settings::acting_unlink,
+            acting_settings::author_ipa,
             acting_settings::acting_restart,
         ])
         .setup(move |app| {

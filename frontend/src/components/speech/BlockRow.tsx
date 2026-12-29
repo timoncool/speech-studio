@@ -17,6 +17,9 @@ import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
 import DeliveryDialog from "./DeliveryDialog";
+import IpaReadingText from "./IpaReadingText";
+import { ActingContext } from "../../lib/performance/editor";
+import { ipaClient, type IpaView } from "../../lib/ipaAnnotations";
 import ExpressionLibrary from "./ExpressionLibrary";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
@@ -216,7 +219,7 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
     ...(found ? [...draft.matchAll(found)].filter((m) => m[0].length > 0).map((m) => ({ kind: "found" as const, from: m.index ?? 0, to: (m.index ?? 0) + m[0].length })) : []),
   ], [draft, value, reading, found]);
   const area = (
-    <textarea ref={inputRef} value={draft} rows={1} aria-label={label} spellCheck readOnly={locked}
+    <textarea ref={inputRef} value={textareaText(draft)} rows={1} aria-label={label} spellCheck readOnly={locked}
       onChange={(e) => { delete e.currentTarget.dataset.expressionUndo; setDraft(e.target.value); }}
       onBlur={() => { if (!editingDelivery && !locked && draft !== value) onCommit(draft); }}
       className={`relative block w-full resize-none overflow-hidden bg-transparent text-[14px] leading-relaxed focus:outline-none placeholder:text-[var(--color-muted)] ${stale ? "underline decoration-dotted decoration-[var(--color-warn)] underline-offset-4" : ""}`} />
@@ -327,6 +330,23 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const { t } = useTranslation();
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: block.id });
   const [howRead, setHowRead] = useState(false);
+  const acting = useContext(ActingContext);
+  const request = acting?.pid === pid && !block.hidden ? acting.ipa : null;
+  const revision = acting?.revision;
+  const ipaTarget = useMemo(() => request && revision !== undefined
+    ? { pid, block_id: block.id, text: block.text, rev: revision } : null,
+  [request, revision, pid, block.id, block.text]);
+  const [projection, setProjection] = useState<{ target: typeof ipaTarget; view: IpaView | null }>();
+  useEffect(() => {
+    if (!open || !ipaTarget || !request) return;
+    let live = true;
+    ipaClient(request).get(ipaTarget).then(
+      view => { if (live) setProjection({ target: ipaTarget, view }); },
+      () => { if (live) setProjection({ target: ipaTarget, view: null }); },
+    );
+    return () => { live = false; };
+  }, [open, ipaTarget, request]);
+  const ipa = projection?.target === ipaTarget ? projection.view : undefined;
   const text = useRef<HTMLTextAreaElement>(null);
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
   // row's too.
@@ -400,7 +420,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
           </select>
         </label>
-        <button type="button" ref={opener} aria-haspopup="dialog" disabled={block.review === "approved"}
+        <button type="button" ref={opener} aria-haspopup="dialog" disabled={block.review === "approved" && !request}
           onMouseDown={e => e.preventDefault()} onClick={() => {
             const area = text.current!;
             setDelivery({ value: area.value, from: area.selectionStart, to: area.selectionEnd });
@@ -481,7 +501,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       )}
       <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
-        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} /></div>}
+        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} ipa={ipa} /></div>}
       </details>
       </>}
       <div className="flex flex-wrap gap-1">
@@ -597,6 +617,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
         <div className="col-span-full @sm/row:order-last min-w-0 @xl/row:order-none @xl/row:flex-1">
           <AutoText value={block.text} onCommit={a.setText} label={t("speech.blockText", { n: index + 1 })} inputRef={text} stale={state === "stale"} locked={block.review === "approved"} reading={reading} found={found} foundHere={foundHere} editingDelivery={!!delivery} />
+          {ipa === null && open && <p role="alert">{t("ipaRead.error")}</p>}
+          {ipaTarget && ipa && (ipa.entries.length > 0 || ipa.stale.length > 0) && <div className="text-[12px]">
+            <IpaReadingText target={ipaTarget} view={ipa} />
+            {ipa.stale.length > 0 && <p className="text-[var(--color-warn)]">{t("fk051.stale")}</p>}
+          </div>}
           <CueList text={text} value={block.text} locked={block.review === "approved"} onChange={a.setText} />
           {doubts.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
@@ -676,7 +701,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       {open && !side && panel}
       {open && side && createPortal(panel, side)}
       {delivery && <DeliveryDialog pid={pid} block={block} engine={engine} voice={voice} lang={lang} index={index}
-        initial={delivery} dialog={dialog} patch={a.patch} close={() => {
+        initial={delivery} dialog={dialog} locked={!!a.locked || rendering} patch={a.patch} close={() => {
           setDelivery(null);
           if (opener.current && !opener.current.disabled) opener.current.focus();
           else text.current?.focus();

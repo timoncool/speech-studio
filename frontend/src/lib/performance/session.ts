@@ -3,6 +3,7 @@ import { managedTakeState, type UnlinkTransport } from "../speech";
 import type { useSpeechProject } from "../useSpeechProject";
 import type { ActingEditor, ActingScope } from "./editor";
 import { currentWindow, ownerFor, subscribe } from "./transport";
+import { PROJECT_CHANGED } from "../mcpBridge";
 
 type Installed = NonNullable<ReturnType<typeof useSpeechProject>["installed"]>;
 type Discovery = {
@@ -66,6 +67,27 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
         const response = await owner.open(installed.revision);
         if (!valid() || !installed.current()) return;
         const context = projectScopes(pid, installed, response);
+        const request = owner.ipa(response, installed.revision);
+        if (!request) {
+          context.ipa = null;
+          context.ipaReason = "acting_window_only";
+        } else {
+          const refresh = (rev?: number) => globalThis.window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, {
+            detail: { changed: "project", pid, rev },
+          }));
+          context.ipa = async (book, bid, rev, action) => {
+            if (!valid() || !installed.current() || !context.scopes.has(bid)) throw Error("stale_source");
+            try {
+              const reply = await request(book, bid, rev, action);
+              if (action && "change" in action) refresh(rev + 1);
+              else if (!valid() || !installed.current()) throw Error("stale_source");
+              return reply;
+            } catch (error) {
+              if (error === "project_changed") refresh();
+              throw error;
+            }
+          };
+        }
         const unlink: UnlinkTransport = (book, bid, body) => {
           const state = managedTakeState(installed.project, bid, body.take);
           if (!valid() || !installed.sending() || book !== pid || body.expected_revision !== installed.revision || body.confirmed !== true
