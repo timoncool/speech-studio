@@ -20,6 +20,7 @@ import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
+import IpaDictionaryDownload from "./IpaDictionaryDownload";
 import ModelRouteSettings from "./ModelRouteSettings";
 import { LegacyDevice } from "./DeviceTargets";
 import { modelRoutes } from "../../lib/modelRoutes";
@@ -732,6 +733,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         <FishBatchTool installed={fish.installed} cudaBuild={status.gpu.cudaBuild} capabilities={cap} loadError={capError} />
       </div>}
       {group(t("settings.roleText"), <>{rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}</>)}
+      {window.__SPEECH_DICTIONARIES__ && <IpaDictionaryDownload focus={focusId} />}
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}
         <div className="flex gap-1 mb-1.5">

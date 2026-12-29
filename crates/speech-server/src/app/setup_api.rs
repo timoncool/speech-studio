@@ -18,6 +18,40 @@ struct DictionaryProjection;
 tokio::task_local! { static AUTHOR: (); }
 
 impl AppState {
+    /// Only the verified main editor may dispatch through the embedded router.
+    pub async fn author_dictionary(action: Option<Value>) -> Result<Value, String> {
+        use tower::ServiceExt;
+
+        let router = super::PERFORMANCE_API.get().ok_or("acting_unavailable")?;
+        let port = super::service::bound_port().ok_or("acting_unavailable")?;
+        if let Some(body) = &action {
+            if body.get("action").is_some() && body["action"] != "cancel" {
+                return Err("invalid_request".into());
+            }
+        }
+        let request = Self::author_dictionary_request(port, action);
+        let response = router.clone().oneshot(request).await.expect("infallible router");
+        let status = response.status();
+        let bytes = axum::body::to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await.map_err(|_| "acting_response")?;
+        let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| "acting_response")?;
+        if !status.is_success() {
+            return Err(value["code"].as_str().or_else(|| value["error"].as_str())
+                .ok_or("acting_response")?.to_owned());
+        }
+        let fields = value.as_object_mut().ok_or("acting_response")?;
+        fields.retain(|key, _| matches!(key.as_str(), "ipaDictionaries" | "queue" | "active" | "download"));
+        for job in value.pointer_mut("/queue/items").and_then(Value::as_array_mut).into_iter().flatten() {
+            job["error"] = Value::Null;
+        }
+        for key in ["active", "download"] {
+            if value[key].is_object() {
+                value[key]["error"] = Value::Null;
+            }
+        }
+        Ok(value)
+    }
+
     /// Native IPC must verify the main webview before constructing this request.
     pub fn author_dictionary_request(port: u16, action: Option<Value>) -> axum::extract::Request {
         let path = match &action {
@@ -93,9 +127,10 @@ pub(super) async fn full_setup_status(root: std::path::PathBuf, downloads: &supe
 async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, detailed: bool) -> Result<Value, String> {
     let catalog = downloads.catalog;
     let author = AUTHOR.try_with(|_| ()).is_ok();
-    let (mut status, packages, dictionaries) = tokio::task::spawn_blocking(move || {
+    let dictionary_root = author.then(|| root.clone());
+    let (mut status, packages) = tokio::task::spawn_blocking(move || {
         (app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed),
-            packages::rows(&root), author.then(|| dictionary_download::status(&root, &app::models_root(&root), catalog)))
+            packages::rows(&root))
     })
         .await
         .map_err(|e| e.to_string())?;
@@ -107,7 +142,12 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
         status.queue.items.retain(|job| !job.dictionary());
     }
     let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
-    if let Some(rows) = dictionaries { value["ipaDictionaries"] = rows; }
+    // Verify files after the queue snapshot so terminal attempts never use a pre-install check.
+    if let Some(root) = dictionary_root {
+        value["ipaDictionaries"] = tokio::task::spawn_blocking(move ||
+            dictionary_download::status(&root, &app::models_root(&root), catalog))
+            .await.map_err(|e| e.to_string())?;
+    }
     value["packages"] = Value::Array(packages.map_err(|e| e.to_string())?);
     Ok(value)
 }

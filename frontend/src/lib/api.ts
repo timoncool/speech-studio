@@ -1160,7 +1160,20 @@ export function requestSetupDetails() {
   return () => { detailedReaders--; };
 }
 
+export type DictionaryAction = { id: string; version: string; sha256: string }
+  | { id: string; attempt: number; action: "cancel" };
+
+declare global {
+  interface Window {
+    __SPEECH_DICTIONARIES__?: (action: DictionaryAction | null) => Promise<unknown>;
+  }
+}
+
 export const api = {
+  dictionaryRequest(action: DictionaryAction | null) {
+    if (!window.__SPEECH_DICTIONARIES__) return Promise.reject("acting_unavailable");
+    return window.__SPEECH_DICTIONARIES__(action);
+  },
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
   setupStatus: () => fetch(`${BASE}${detailedReaders ? "/setup/status" : "/setup/status?summary=1"}`,
     { headers: POLLED, signal: AbortSignal.timeout(10_000) }).then(j<SetupStatus>),

@@ -491,6 +491,7 @@ pub fn run() {
             acting_settings::acting_unlink,
             acting_settings::author_ipa,
             acting_settings::acting_restart,
+            acting_settings::author_dictionary,
         ])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.

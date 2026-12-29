@@ -17,7 +17,8 @@ const CLOSE: &str = "acting_close";
 const UNLINK: &str = "acting_unlink";
 const RESTART: &str = "acting_restart";
 const IPA: &str = "author_ipa";
-const COMMANDS: [&str; 6] = [COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART];
+const DICTIONARY: &str = "author_dictionary";
+const COMMANDS: [&str; 7] = [COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
 const UNAVAILABLE: &str = "acting_unavailable";
@@ -388,6 +389,16 @@ pub(super) async fn author_ipa(
     }).await
 }
 
+#[tauri::command]
+pub(super) async fn author_dictionary(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String, action: Option<Value>,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    speech_only(DICTIONARY, editor_claim(&window, &shell, DICTIONARY, &call_id), |_| {
+        AppState::author_dictionary(action)
+    }).await
+}
+
 pub(super) fn main_bridge_script(port: u16) -> String {
     let host = if port == 80 { "127.0.0.1".to_owned() } else { format!("127.0.0.1:{port}") };
     r#"
@@ -436,6 +447,14 @@ pub(super) fn main_bridge_script(port: u16) -> String {
     }
   };
   const read = () => invoke("acting_settings", {});
+  Object.defineProperty(window, "__SPEECH_DICTIONARIES__", {
+    value: async action => {
+      const started = session;
+      const result = await invoke("author_dictionary", { action });
+      if (started !== session || !speechReady()) throw new Error("acting_window_only");
+      return result;
+    }
+  });
   let saving = false;
   let saveFailed = false;
   let restarting = false;
@@ -1027,7 +1046,7 @@ mod tests {
         );
         allow_command(&mut authority, 8797);
         let remote = |address: &str| Origin::Remote { url: url(address) };
-        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink", "author_ipa", "acting_restart"] {
+        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink", "author_ipa", "acting_restart", "author_dictionary"] {
             assert!(authority
                 .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
                 .is_some());
@@ -1114,6 +1133,7 @@ mod tests {
             "acting_settings::author", "acting_settings::acting_open",
             "acting_settings::acting_close", "acting_settings::acting_unlink",
             "acting_settings::author_ipa", "acting_settings::acting_restart",
+            "acting_settings::author_dictionary",
         ]);
 
         let (_, widget_fn) = before_run.split_once("fn open_talk_widget(").unwrap();

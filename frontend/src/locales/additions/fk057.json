@@ -1,0 +1,86 @@
+{
+  "en": {
+    "ipaInstall": {
+      "title": "Russian IPA dictionaries",
+      "manual": "Manual IPA remains available. Installing a dictionary does not enable suggestions.",
+      "hash": "SHA-256 checksum: {{hash}}",
+      "previous": "Earlier attempt: {{version}}",
+      "stopping": "Stopping…",
+      "accept": "Review the {{license}} terms before installing this version.",
+      "confirm": "Accept and install",
+      "conflict": "Conflict with the installed RUAccent package.",
+      "denied": "Access denied.",
+      "cleanup": "Cleanup failed. Check storage before retrying."
+    }
+  },
+  "ru": {
+    "ipaInstall": {
+      "title": "Словари МФА для русского языка",
+      "manual": "Ручной ввод МФА доступен всегда. Установка не включает подсказки.",
+      "hash": "Контрольная сумма SHA-256: {{hash}}",
+      "previous": "Предыдущая попытка: {{version}}",
+      "stopping": "Остановка…",
+      "accept": "Перед установкой этой версии ознакомьтесь с условиями {{license}}.",
+      "confirm": "Принять и установить",
+      "conflict": "Конфликт с установленным пакетом RUAccent.",
+      "denied": "В доступе отказано.",
+      "cleanup": "Не удалось очистить временные файлы. Проверьте хранилище перед повтором."
+    }
+  },
+  "zh": {
+    "ipaInstall": {
+      "title": "俄语国际音标词典",
+      "manual": "仍可手动输入国际音标。安装词典不会启用提示。",
+      "hash": "SHA-256 校验和：{{hash}}",
+      "previous": "上次尝试：{{version}}",
+      "stopping": "正在停止…",
+      "accept": "安装此版本前请阅读 {{license}} 条款。",
+      "confirm": "接受并安装",
+      "conflict": "与已安装的 RUAccent 软件包冲突。",
+      "denied": "访问被拒绝。",
+      "cleanup": "清理失败。请检查存储设备后重试。"
+    }
+  },
+  "es": {
+    "ipaInstall": {
+      "title": "Diccionarios AFI de ruso",
+      "manual": "Puedes seguir introduciendo el AFI a mano. La instalación no activa las sugerencias.",
+      "hash": "Suma SHA-256: {{hash}}",
+      "previous": "Intento anterior: {{version}}",
+      "stopping": "Deteniendo…",
+      "accept": "Lee las condiciones de {{license}} antes de instalar esta versión.",
+      "confirm": "Aceptar e instalar",
+      "conflict": "Conflicto con el paquete RUAccent instalado.",
+      "denied": "Acceso denegado.",
+      "cleanup": "No se pudieron limpiar los archivos. Comprueba el almacenamiento antes de volver a intentarlo."
+    }
+  },
+  "pt": {
+    "ipaInstall": {
+      "title": "Dicionários de AFI para russo",
+      "manual": "A entrada manual de AFI continua disponível. A instalação não ativa as sugestões.",
+      "hash": "Soma SHA-256: {{hash}}",
+      "previous": "Tentativa anterior: {{version}}",
+      "stopping": "Interrompendo…",
+      "accept": "Leia os termos de {{license}} antes de instalar esta versão.",
+      "confirm": "Aceitar e instalar",
+      "conflict": "Conflito com o pacote RUAccent instalado.",
+      "denied": "Acesso negado.",
+      "cleanup": "Falha na limpeza. Verifique o armazenamento antes de tentar novamente."
+    }
+  },
+  "fr": {
+    "ipaInstall": {
+      "title": "Dictionnaires API pour le russe",
+      "manual": "La saisie manuelle en API reste disponible. L’installation n’active pas les suggestions.",
+      "hash": "Empreinte SHA-256 : {{hash}}",
+      "previous": "Tentative précédente : {{version}}",
+      "stopping": "Arrêt en cours…",
+      "accept": "Consultez les conditions de {{license}} avant d’installer cette version.",
+      "confirm": "Accepter et installer",
+      "conflict": "Conflit avec le paquet RUAccent installé.",
+      "denied": "Accès refusé.",
+      "cleanup": "Échec du nettoyage. Vérifiez le stockage avant de réessayer."
+    }
+  }
+}
