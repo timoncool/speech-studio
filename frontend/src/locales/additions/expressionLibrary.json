@@ -1,0 +1,134 @@
+{
+  "en": {
+    "expression": {
+      "search": "Search tags",
+      "category": "Category",
+      "all": "All categories",
+      "favorites": "Favorites",
+      "favorite": "Toggle favorite",
+      "scope": "Select words to apply this effect only to them.",
+      "inline": "Insert at the cursor without replacing words.",
+      "glued": "Write the sound immediately after the tag, without a space.",
+      "sentence": "This tag sets the delivery from the start of the sentence.",
+      "example": "Example: {{text}}",
+      "sample": "Hello!",
+      "sound": "Ha ha!",
+      "wrap": "Wrap selection",
+      "sentenceStart": "Sentence start",
+      "cursor": "At cursor",
+      "start": "Start of line",
+      "empty": "No matching tags.",
+      "replace": "Replace"
+    }
+  },
+  "ru": {
+    "expression": {
+      "search": "Поиск тегов",
+      "category": "Категория",
+      "all": "Все категории",
+      "favorites": "Избранное",
+      "favorite": "Добавить в избранное или убрать",
+      "scope": "Выделите слова, чтобы применить эффект только к ним.",
+      "inline": "Тег вставляется у курсора, не заменяя слова.",
+      "glued": "Сразу после тега напишите звукоподражание без пробела.",
+      "sentence": "Тег задаёт подачу с начала предложения.",
+      "example": "Пример: {{text}}",
+      "sample": "Привет!",
+      "sound": "Ха-ха!",
+      "wrap": "Обрамить выделение",
+      "sentenceStart": "В начало предложения",
+      "cursor": "У курсора",
+      "start": "В начало реплики",
+      "empty": "Подходящих тегов нет.",
+      "replace": "Заменить"
+    }
+  },
+  "zh": {
+    "expression": {
+      "search": "搜索标签",
+      "category": "类别",
+      "all": "所有类别",
+      "favorites": "收藏",
+      "favorite": "添加或取消收藏",
+      "scope": "请选择要应用此效果的文字。",
+      "inline": "在光标处插入，不替换文字。",
+      "glued": "在标签后紧接着写拟声词，不加空格。",
+      "sentence": "从句首开始应用此标签的朗读方式。",
+      "example": "示例：{{text}}",
+      "sample": "你好！",
+      "sound": "哈哈！",
+      "wrap": "包裹所选文字",
+      "sentenceStart": "插入句首",
+      "cursor": "插入光标处",
+      "start": "插入台词开头",
+      "empty": "没有匹配的标签。",
+      "replace": "替换"
+    }
+  },
+  "es": {
+    "expression": {
+      "search": "Buscar etiquetas",
+      "category": "Categoría",
+      "all": "Todas las categorías",
+      "favorites": "Favoritas",
+      "favorite": "Añadir o quitar de favoritas",
+      "scope": "Selecciona las palabras a las que aplicar el efecto.",
+      "inline": "Se inserta en el cursor sin sustituir palabras.",
+      "glued": "Escribe la onomatopeya justo después de la etiqueta, sin espacio.",
+      "sentence": "La etiqueta define la interpretación desde el inicio de la oración.",
+      "example": "Ejemplo: {{text}}",
+      "sample": "¡Hola!",
+      "sound": "¡Ja, ja!",
+      "wrap": "Envolver selección",
+      "sentenceStart": "Inicio de oración",
+      "cursor": "En el cursor",
+      "start": "Inicio de la réplica",
+      "empty": "No hay etiquetas coincidentes.",
+      "replace": "Sustituir"
+    }
+  },
+  "fr": {
+    "expression": {
+      "search": "Rechercher une balise",
+      "category": "Catégorie",
+      "all": "Toutes les catégories",
+      "favorites": "Favoris",
+      "favorite": "Ajouter aux favoris ou retirer",
+      "scope": "Sélectionnez les mots auxquels appliquer cet effet.",
+      "inline": "Insère la balise au curseur sans remplacer les mots.",
+      "glued": "Écrivez l’onomatopée juste après la balise, sans espace.",
+      "sentence": "La balise définit le jeu dès le début de la phrase.",
+      "example": "Exemple : {{text}}",
+      "sample": "Bonjour !",
+      "sound": "Ah ah !",
+      "wrap": "Encadrer la sélection",
+      "sentenceStart": "Début de phrase",
+      "cursor": "Au curseur",
+      "start": "Début de réplique",
+      "empty": "Aucune balise correspondante.",
+      "replace": "Remplacer"
+    }
+  },
+  "pt": {
+    "expression": {
+      "search": "Buscar etiquetas",
+      "category": "Categoria",
+      "all": "Todas as categorias",
+      "favorites": "Favoritas",
+      "favorite": "Adicionar ou remover dos favoritos",
+      "scope": "Selecione as palavras às quais aplicar o efeito.",
+      "inline": "Insere na posição do cursor sem substituir palavras.",
+      "glued": "Escreva a onomatopeia logo após a etiqueta, sem espaço.",
+      "sentence": "A etiqueta define a interpretação desde o início da frase.",
+      "example": "Exemplo: {{text}}",
+      "sample": "Olá!",
+      "sound": "Rá, rá!",
+      "wrap": "Envolver seleção",
+      "sentenceStart": "Início da frase",
+      "cursor": "No cursor",
+      "start": "Início da fala",
+      "empty": "Nenhuma etiqueta correspondente.",
+      "replace": "Substituir"
+    }
+  }
+}

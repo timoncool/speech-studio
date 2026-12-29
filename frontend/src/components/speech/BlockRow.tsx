@@ -17,6 +17,7 @@ import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
 import DeliveryDialog from "./DeliveryDialog";
+import ExpressionLibrary from "./ExpressionLibrary";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
 import RefTrim from "../voices/RefTrim";
@@ -104,6 +105,7 @@ export type BlockActions = {
   takeAccess?: (n: number) => TakeAccess | null;
   history?: () => void;
   setText: (text: string) => void;
+  setExpression: (text: string) => void;
   patch: (change: Partial<Block>) => void;
   split: (at: number) => void;
   mergeNext: () => void;
@@ -211,7 +213,8 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
   ], [draft, value, reading, found]);
   const area = (
     <textarea ref={inputRef} value={draft} rows={1} aria-label={label} spellCheck readOnly={locked}
-      onChange={(e) => setDraft(e.target.value)} onBlur={() => { if (!editingDelivery && !locked && draft !== value) onCommit(draft); }}
+      onChange={(e) => { delete e.currentTarget.dataset.expressionUndo; setDraft(e.target.value); }}
+      onBlur={() => { if (!editingDelivery && !locked && draft !== value) onCommit(draft); }}
       className={`relative block w-full resize-none overflow-hidden bg-transparent text-[14px] leading-relaxed focus:outline-none placeholder:text-[var(--color-muted)] ${stale ? "underline decoration-dotted decoration-[var(--color-warn)] underline-offset-4" : ""}`} />
   );
   return (
@@ -431,6 +434,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           </div>
         )}
       </div>
+      {!simple && caps && <ExpressionLibrary key={engine} caps={caps} area={text} value={block.text}
+        locked={!!a.locked || block.review === "approved"} commit={a.setExpression} />}
       {!simple && <div className="flex flex-wrap items-end gap-2">
         <label className="flex-1 min-w-48 text-[11px] text-[var(--color-muted)]">{t("speech.note")}
           <input value={block.note} onChange={(e) => a.patch({ note: e.target.value })} placeholder={t("speech.noteHint")}

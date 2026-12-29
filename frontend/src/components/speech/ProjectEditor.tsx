@@ -7,6 +7,7 @@ import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
+import { expressionEdit, expressions, leadingEmotion } from "../../lib/expressionLibrary";
 import { numeralBlocks } from "../../lib/numerals";
 import { savedProjectAction } from "../../lib/savedProjectAction";
 import { useBookPreview } from "../../lib/bookOperation";
@@ -253,13 +254,15 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }
   const latestProject = useRef(project);
   // The writer changes its current snapshot synchronously, before React publishes the next project.
-  const edit = useCallback((change: Parameters<typeof writeEdit>[0]) => {
+  const edit = useCallback((change: Parameters<typeof writeEdit>[0], separate = false) => {
     splitGeneration.current++;
-    writeEdit(draft => {
+    const tracked = (draft: SpeechProject) => {
       const next = change(draft);
       latestProject.current = next;
       return next;
-    });
+    };
+    if (separate) expressionEdit<SpeechProject>(writeEdit, tracked);
+    else writeEdit(tracked);
   }, [writeEdit]);
   const undo = useCallback(() => {
     if (bookDialog.current) return;
@@ -602,7 +605,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     const h = (e: KeyboardEvent) => {
       if (bookDialog.current || document.querySelector("[data-author-unlink] [role=alertdialog]")) return;
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); return; }
-      if (typingIn(e.target)) return;
+      if (typingIn(e.target) && !(e.target instanceof HTMLTextAreaElement && e.target.dataset.expressionUndo)) return;
       if (matches(e, "undo")) { e.preventDefault(); undo(); }
       else if (matches(e, "redo") || comboOf(e) === "Ctrl+Y") { e.preventDefault(); redo(); }
     };
@@ -668,23 +671,30 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
   const engines = useEngines();
   // the emotion tags the selected blocks' engines read, and one put at the start of each of those blocks
-  const emotionsOf = (id: string) => engines?.find((e) => e.id === id)?.tags.find(([c]) => c === "emotion")?.[1] ?? [];
-  const emotions = project ? [...new Set(blockList(project).filter((b) => selected.includes(b.id)).flatMap((b) => emotionsOf(engineOf(project, b))))] : [];
+  const libraries = useMemo(() => new Map(engines?.map(caps => [caps.id, expressions(caps)] as const)), [engines]);
+  const emotions = new Set<string>();
+  if (project && selected.length) {
+    const chosen = new Set(selected);
+    for (const b of blockList(project)) {
+      if (!chosen.has(b.id)) continue;
+      libraries.get(engineOf(project, b))?.forEach(tag => {
+        if (tag.category === "emotion") emotions.add(tag.value);
+      });
+    }
+  }
   const setEmotion = (value: string) => {
     if (!value || !project) return;
     let done = 0, skipped = 0;
     edit((p) => {
       for (const b of blockList(p).filter((x) => selected.includes(x.id))) {
-        const caps = engines?.find((e) => e.id === engineOf(p, b));
-        if (!caps || !emotionsOf(caps.id).length) { skipped++; continue; }
-        const [head, tail] = caps.tag_format.replace("{category}", "emotion").split("{value}");
-        const escape = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-        const bare = b.text.replace(new RegExp(`^\\s*${escape(head)}[^\\s]+?${escape(tail ?? "")}`), "");
-        b.text = value === "-" ? bare : `${head}${value}${tail ?? ""}${bare}`;
+        const tags = libraries.get(engineOf(p, b));
+        const next = tags && leadingEmotion(tags, b.text, value);
+        if (next == null || next === b.text || b.review === "approved" || locked(b)) { skipped++; continue; }
+        b.text = next;
         done++;
       }
       return p;
-    });
+    }, true);
     pushActivity(t("speech.emotionApplied", { n: done, skipped }), "done");
   };
   const projectEngine = project ? engines?.find((e) => e.id === project.settings.engine)?.name ?? project.settings.engine : null;
@@ -2738,6 +2748,14 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       reload();
     },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
+    setExpression: (text) => edit((p) => {
+      const at = locate(p, b.id);
+      if (at) {
+        const current = p.chapters[at[0]].blocks[at[1]];
+        if (current.text === b.text && current.review !== "approved" && !locked(current)) current.text = text;
+      }
+      return p;
+    }, true),
     fragment: () => { if (!locked(b)) void afterSave("fragment", () => setFragment(b.id)); },
     patch: (change) => {
       if (!session.active) return;
@@ -2858,7 +2876,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     history, setHistory, historyAccess, canAssign, unlinkDialog, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
     textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
     castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
-    recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
+    recast, setRecast, castBlocks, setCast, emotions: [...emotions], setEmotion, variantsFor,
     enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting: splitting || casting, splitSpeech,
     note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
     canSpell, spelling, spellSelection,
