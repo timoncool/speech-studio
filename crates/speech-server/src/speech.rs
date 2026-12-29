@@ -26,6 +26,7 @@ mod review_montage {
 }
 #[cfg(test)]
 mod drama_remarks_tests;
+mod duplicate;
 mod floor;
 mod ipa_annotations;
 mod jobs;
@@ -66,6 +67,7 @@ pub(crate) use project::from_text;
 pub(crate) use director::{casting_rules, podcast_rules};
 
 pub(crate) mod http {
+    pub(crate) use super::duplicate::duplicate_blocks;
     pub(crate) use super::api::{ipa_get, ipa_post};
     pub(crate) use super::api::{
         ab, auto_cast, book_chapter, book_preview, cancel_book_import, check, create, delete, direct_speech, engines, export, export_check, export_file,

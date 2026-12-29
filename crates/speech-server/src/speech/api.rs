@@ -81,6 +81,10 @@ fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
     value
 }
 
+pub(super) fn duplicate_reply(p: &SpeechPaths, project: &SpeechProject, ids: &[String]) -> Result<String, String> {
+    serde_json::to_string(&json!({"ids":ids, "project":shown(p, project)})).map_err(|e| e.to_string())
+}
+
 fn read_snapshot<T>(
     workspace: &Path,
     pid: &str,

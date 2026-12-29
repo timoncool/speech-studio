@@ -104,6 +104,19 @@ impl Occurrence {
 }
 
 impl Notes {
+    pub(super) fn duplicate_active(&mut self, copies: &HashMap<String, String>) {
+        let mut added = Vec::new();
+        for note in self.entries.iter().filter(|note| !note.stale) {
+            if let Some(block_id) = copies.get(&note.source.block_id) {
+                let mut copy = note.clone();
+                copy.id = crate::platform::ids::new_id();
+                copy.source.block_id.clone_from(block_id);
+                added.push(copy);
+            }
+        }
+        self.entries.extend(added);
+    }
+
     pub(super) fn for_block<'a>(&'a self, bid: &'a str) -> impl Iterator<Item = &'a Note> {
         self.entries.iter().filter(move |note| note.source.block_id == bid)
     }
@@ -187,6 +200,8 @@ pub(super) enum Change {
     Remove { id: String },
     #[serde(skip)]
     Author { workspace: std::path::PathBuf, bid: String, digest: String, change: Box<Change> },
+    #[serde(skip)]
+    Duplicate { paths: super::SpeechPaths, ids: Vec<String> },
 }
 
 impl Change {
@@ -216,10 +231,11 @@ impl Change {
                             return Err("missing IPA note".into());
                         }
                     }
-                    Self::Author { .. } => return Err("invalid IPA change".into()),
+                    Self::Author { .. } | Self::Duplicate { .. } => return Err("invalid IPA change".into()),
                 }
                 return change.apply(pid, book);
             }
+            Self::Duplicate { paths, ids } => return super::duplicate::apply(&paths, pid, book, ids),
             Self::Create { source, ipa } => {
                 let id = crate::platform::ids::new_id();
                 notes.entries.push(Note { id: id.clone(), source, ipa, stale: false });

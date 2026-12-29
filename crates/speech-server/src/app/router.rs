@@ -644,6 +644,12 @@ pub fn build_router(state: AppState) -> Router {
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(track_request))
         .route(
+            "/projects/{pid}/duplicate-blocks",
+            post(speech_api::duplicate_blocks)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
             "/projects/{pid}/blocks/{bid}/ipa-annotations",
             get(speech_api::ipa_get).post(speech_api::ipa_post)
                 .route_layer(axum::middleware::from_fn(acting_window))
