@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ActingEditor } from "../../lib/performance/editor";
-import { checkReply, selectReading, validatePlan, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "../../lib/performance/readingEditor";
+import { checkReply, selectReading, unresolved, validatePlan, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "../../lib/performance/readingEditor";
 import { insertReadingRange, readingSelection } from "../../lib/performance/readingRanges";
 import { editTextareaSource, textareaText } from "../../lib/textareaSource";
 
@@ -26,9 +26,13 @@ export default function ReadingEditor({ bid, source, context, session, target, b
   const [busy, setBusy] = useState(false);
   const [saved, setSaved] = useState<number>();
   const area = useRef<HTMLTextAreaElement>(null);
+  const original = useRef<HTMLTextAreaElement>(null);
+  const selectedArea = useRef<HTMLTextAreaElement | null>(null);
   const generation = useRef(0);
   const scope = context?.scopes.get(bid);
-  const key = JSON.stringify([context?.revision, scope, session?.recipe, target, blocked, visible]);
+  const scopeKey = () => JSON.stringify([context?.pid, context?.revision, context?.scopes.get(bid),
+    session?.recipe, session?.targets.get(bid), source, blocked, visible]);
+  const key = scopeKey();
   const [seen, setSeen] = useState(key);
   if (seen !== key) {
     setSeen(key);
@@ -52,7 +56,8 @@ export default function ReadingEditor({ bid, source, context, session, target, b
   const add = () => {
     reset();
     try {
-      const el = area.current!;
+      const el = selectedArea.current ?? area.current!;
+      if (el === original.current && text !== source) throw Error("stale_source");
       const range = readingSelection(text, el.value, el.selectionStart, el.selectionEnd);
       const lang = { selected: language, effective: language, source: "segment" as const };
       const segments = insertReadingRange(text, plan.segments, { ...range, textLang: lang, speechLang: lang, profile: plan.profile });
@@ -61,7 +66,8 @@ export default function ReadingEditor({ bid, source, context, session, target, b
     } catch (problem) { setError(message(problem)); }
   };
   const run = async (mode: "select" | "clear" | "undo" | "save") => {
-    if (stale || saving || busy || !session.current()) {
+    if (stale || saving || busy || !session.current() || scopeKey() !== key) {
+      setPreview(undefined);
       setError(t("speech.deliveryConflict"));
       return;
     }
@@ -96,10 +102,11 @@ export default function ReadingEditor({ bid, source, context, session, target, b
         if (JSON.stringify(base.reading) !== JSON.stringify(target.reading) && saved === undefined) throw Error("stale_source");
         action = await selectReading(bid, source, target, text, plan);
       } else throw Error("acting_forbidden");
-      if (serial !== generation.current || !session.current()) throw Error("stale_source");
+      if (serial !== generation.current || !session.current() || scopeKey() !== key) throw Error("stale_source");
       const draft = { expected_revision: context.revision, action };
       const reply = await checkReply(await session.preview(bid, draft), bid, draft, target);
-      if (serial === generation.current && session.current()) setPreview({ draft, reply });
+      if (!session.current() || scopeKey() !== key) throw Error("stale_source");
+      if (serial === generation.current) setPreview({ draft, reply });
     } catch (problem) {
       if (serial === generation.current || mode === "save") setError(message(problem));
     } finally {
@@ -109,10 +116,12 @@ export default function ReadingEditor({ bid, source, context, session, target, b
   };
   return <fieldset hidden={!visible} disabled={saving} className="min-w-0 space-y-2">
     <label className="block">{t("readingMode.original")}
-      <textarea readOnly className={field} value={textareaText(source)} />
+      <textarea ref={original} readOnly className={field} value={textareaText(source)}
+        onSelect={e => { selectedArea.current = e.currentTarget; }} />
     </label>
     <label className="block">{t("readingMode.selected")}
       <textarea ref={area} className={field} rows={4} value={textareaText(text)} readOnly={!!plan.segments.length}
+        onSelect={e => { selectedArea.current = e.currentTarget; }}
         onChange={e => {
           reset();
           setApproved(false);
@@ -120,9 +129,26 @@ export default function ReadingEditor({ bid, source, context, session, target, b
           setText(editTextareaSource(text, e.target.value, e.target.selectionStart));
         }} />
     </label>
+    {(["sourceLang", "textLang", "speechLang"] as const).map(name => unresolved(base.plan[name]) &&
+      <label key={name} className="block">{t(`readingMode.${name}`)}
+        <select className={field} value={unresolved(plan[name]) ? "" : plan[name].effective}
+          onChange={e => {
+            reset();
+            setConfirmed(false);
+            const code = e.target.value;
+            setPlan({ ...plan, [name]: { selected: code, effective: code, source: "block" } });
+          }}>
+          <option value="" disabled>{t("readingMode.language")}</option>
+          {["ru", "zh"].map(code => <option key={code} value={code}>{code.toUpperCase()}</option>)}
+        </select>
+      </label>)}
     <p>{t("readingMode.gaps", { language: plan.speechLang.effective })}</p>
     <div className="flex flex-wrap gap-2">
-      <select className={button} aria-label={t("readingMode.language")} value={language} onChange={e => setLanguage(e.target.value)}>
+      <select className={button} aria-label={t("readingMode.language")} value={language} onChange={e => {
+        reset();
+        setConfirmed(false);
+        setLanguage(e.target.value);
+      }}>
         {["ru", "zh"].map(code => <option key={code} value={code}>{code.toUpperCase()}</option>)}
       </select>
       <button type="button" className={button} onClick={add}>{t("readingMode.add")}</button>

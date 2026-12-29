@@ -228,7 +228,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
               onChanged={() => area.current?.focus()} />
           </div>}
           <fieldset disabled={blocked || reading} className="space-y-3">
-          {!blocked && <IpaDeliveryPreview key={text} text={text} area={area} onPronounce={setText} />}
+          {!blocked && !reading && <IpaDeliveryPreview key={text} text={text} area={area} onPronounce={setText} />}
           <label className="block">{t("speech.direction")}
             <input value={direction} aria-label={t("speech.direction")} placeholder={t("speech.directionHint")}
               onChange={e => setDirection(e.target.value)} className={field} />

@@ -1,4 +1,5 @@
-import type { LanguagePlan, Reading, TextRevision } from "./types";
+import type { SpeechProject } from "../speech";
+import type { Language, LanguagePlan, Reading, TextRevision } from "./types";
 import { toSelection } from "./ranges";
 
 export type ReadingTarget = {
@@ -30,9 +31,31 @@ export type ReadingSession = {
   commit(bid: string, body: Commit): Promise<unknown>;
 };
 
+export function readingTargets(project: SpeechProject, defaults: ReadonlyMap<string, LanguagePlan>) {
+  const bindings = new Map(project.performance?.bindings?.map(binding => [binding.blockId, binding]));
+  const targets = new Map<string, ReadingTarget>();
+  for (const chapter of project.chapters) for (const block of chapter.blocks) {
+    if (block.hidden || !block.text.trim()) continue;
+    const binding = bindings.get(block.id);
+    const reading = binding?.reading;
+    const plan = binding?.languagePlan ?? defaults.get(block.id);
+    if (!plan) continue;
+    const selected = reading?.selected;
+    const text = selected ? project.reading_revisions?.[`${selected.id}@${selected.rev}`] : block.text;
+    if (text === undefined || (reading && (reading.original.id !== block.id
+      || project.reading_revisions?.[`${block.id}@${reading.original.rev}`] !== block.text))) throw Error("stale_source");
+    targets.set(block.id, structuredClone({ text, plan, reading }));
+  }
+  return targets;
+}
+
 async function digest(text: string) {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export function unresolved(lang: Language) {
+  return !lang.effective.trim() || /^(auto|und)(-|$)/i.test(lang.effective) || lang.source === "unknown";
 }
 
 export function validatePlan(text: string, plan: LanguagePlan) {
@@ -44,7 +67,7 @@ export function validatePlan(text: string, plan: LanguagePlan) {
     end = segment.to;
   }
   for (const lang of [plan.sourceLang, plan.textLang, plan.speechLang, ...plan.segments.flatMap(s => [s.textLang, s.speechLang])]) {
-    if (!lang.effective || /^(auto|und)$/i.test(lang.effective) || lang.source === "unknown") throw Error("ambiguous_language");
+    if (unresolved(lang)) throw Error("ambiguous_language");
   }
 }
 
@@ -86,7 +109,8 @@ export async function checkReply(raw: unknown, bid: string, draft: Draft, target
       || (commit && reply.undo_operation !== commit.request_id)) throw invalid;
   } else {
     const { reading } = reply;
-    if (!reading || typeof reply.engine_text !== "string" || !reply.map_version
+    if (!reading || typeof reply.engine_text !== "string" || typeof reply.map_version !== "string"
+      || !/^[a-f0-9]{64}$/.test(reply.map_version)
       || reading.preparedDigest !== await digest(reply.engine_text)) throw invalid;
     if ("select" in action) {
       const choice = action.select;

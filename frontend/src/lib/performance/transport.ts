@@ -1,7 +1,7 @@
-import type { UnlinkBody, UnlinkTransport } from "../speech";
+import type { SpeechProject, UnlinkBody, UnlinkTransport } from "../speech";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
-import type { Commit, Draft } from "./readingEditor";
-import type { Purpose, Reading, Storage } from "./types";
+import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
+import type { LanguagePlan, Purpose, Reading, Storage } from "./types";
 
 type CaptureAction = "start" | "stop" | "cancel" | "confirm";
 type Retention = Exclude<Storage, "parameters">;
@@ -56,6 +56,8 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let closed = false;
   let opened = false;
   let revisionAtOpen: number | undefined;
+  let readingUndo: { bid: string; revision: number; value: NonNullable<ReadingTarget["undo"]> } | undefined;
+  let discovery = 0;
   let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
   const current = () => !closed && active === window && window.ready();
   const release = async () => {
@@ -71,8 +73,11 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     current,
     async open(revision: number) {
       if (!current()) throw new Error("acting_window_only");
+      const serial = ++discovery;
+      revisionAtOpen = undefined;
       grant = undefined;
       const response = await window.ipc.open(pid, editor, revision);
+      if (serial !== discovery) throw Error("stale_source");
       opened = true;
       revisionAtOpen = revision;
       if (!current()) {
@@ -93,6 +98,39 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         const result = await ipa(book, bid, rev, action);
         if (!current() || !opened || revisionAtOpen !== rev) throw Error("stale_source");
         return result;
+      };
+    },
+    reading(project: SpeechProject, revision: number, defaults: ReadonlyMap<string, LanguagePlan>,
+      recipe: string, valid: () => boolean, refresh: (revision: number) => void): ReadingSession | undefined {
+      const serial = discovery;
+      const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && valid();
+      if (!window.ipc.previewReading || !window.ipc.commitReading || !live()) return;
+      const plans = new Map(defaults);
+      if (readingUndo?.revision === revision && !plans.has(readingUndo.bid)) {
+        plans.set(readingUndo.bid, { ...readingUndo.value.plan, segments: [] });
+      }
+      const targets = readingTargets(project, plans);
+      if (readingUndo?.revision === revision) {
+        const target = targets.get(readingUndo.bid);
+        if (target && !target.reading) target.undo = readingUndo.value;
+      }
+      return {
+        targets, recipe, current: live,
+        preview: (bid, draft) => {
+          if (!live() || !targets.has(bid)) throw Error("stale_source");
+          return this.previewReading(bid, draft);
+        },
+        commit: async (bid, body) => {
+          const target = targets.get(bid);
+          if (!live() || !target) throw Error("stale_source");
+          const raw = await this.commitReading(bid, body);
+          const reply = await checkReply(raw, bid, body.draft, target, body);
+          readingUndo = "clear" in body.draft.action && target.reading
+            ? { bid, revision: reply.rev, value: { operation: body.request_id, reading: target.reading, text: target.text, plan: target.plan } }
+            : undefined;
+          refresh(reply.rev);
+          return reply;
+        },
       };
     },
     async previewReading(bid: string, draft: Draft) {

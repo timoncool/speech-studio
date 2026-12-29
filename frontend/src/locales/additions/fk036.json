@@ -1,6 +1,9 @@
 {
   "en": {
     "readingMode": {
+      "sourceLang": "Source language",
+      "textLang": "Reading language",
+      "speechLang": "Spoken language",
       "open": "Reading",
       "original": "Original",
       "selected": "Author’s reading",
@@ -21,6 +24,9 @@
   },
   "ru": {
     "readingMode": {
+      "sourceLang": "Язык исходника",
+      "textLang": "Язык текста чтения",
+      "speechLang": "Язык произношения",
       "open": "Чтение",
       "original": "Исходник",
       "selected": "Авторское чтение",
@@ -41,6 +47,9 @@
   },
   "zh": {
     "readingMode": {
+      "sourceLang": "原文语言",
+      "textLang": "朗读文本语言",
+      "speechLang": "发音语言",
       "open": "朗读",
       "original": "原文",
       "selected": "作者选定的读法",
@@ -61,6 +70,9 @@
   },
   "es": {
     "readingMode": {
+      "sourceLang": "Idioma del original",
+      "textLang": "Idioma del texto de lectura",
+      "speechLang": "Idioma hablado",
       "open": "Lectura",
       "original": "Original del texto",
       "selected": "Lectura del autor",
@@ -81,6 +93,9 @@
   },
   "pt": {
     "readingMode": {
+      "sourceLang": "Idioma do original",
+      "textLang": "Idioma do texto de leitura",
+      "speechLang": "Idioma falado",
       "open": "Leitura",
       "original": "Texto original",
       "selected": "Leitura do autor",
@@ -101,6 +116,9 @@
   },
   "fr": {
     "readingMode": {
+      "sourceLang": "Langue du texte original",
+      "textLang": "Langue du texte à lire",
+      "speechLang": "Langue parlée",
       "open": "Lecture",
       "original": "Texte original",
       "selected": "Lecture de l’auteur",
