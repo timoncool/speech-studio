@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/globals -- Probe captures the hook handle for the test like the other harnesses */
 // @vitest-environment happy-dom
 import "./support/initialLanguage";
 import { act, createElement } from "react";

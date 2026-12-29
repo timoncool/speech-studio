@@ -15,7 +15,7 @@ export function navigationArrow(e: KeyboardEvent): boolean {
 }
 
 function normalized(word: string) {
-  return word.normalize("NFC").toLowerCase().replace(/[+\u0301]/gu, "").replaceAll("’", "'");
+  return word.normalize("NFC").toLowerCase().replace(/\+|\u0301/gu, "").replaceAll("’", "'");
 }
 
 export function wordTarget(text: string, take: Take, at: number, step: -1 | 1): number | null {

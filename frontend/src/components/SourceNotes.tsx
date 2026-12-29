@@ -36,6 +36,8 @@ export default function SourceNotes(props: Props) {
   useEffect(() => {
     const target = destination;
     destination = undefined;
+    // One-shot handoff from requestOpen: destination is consumed exactly once when the effect subscribes.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     if (target?.pid === props.pid && target.kind === props.project.kind) setOpened({ target });
     const review = (event: Event) => {
       if (!(event instanceof CustomEvent) || typeof event.detail !== "string") return;

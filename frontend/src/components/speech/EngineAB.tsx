@@ -97,8 +97,13 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
       ? "incompletePair" : recordings.some(take => take.qc?.passed === false) ? "qualityFailed" : null;
   useLayoutEffect(() => {
     if (invalid) {
+      // stop() pauses the preview player (setPlaying), same derived-state reset as the pair discard below.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       stop();
+      // The pair can only be validated after takes render; discarding a stale pair is the derived-state reset.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPair(null);
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setProblem(invalid);
     }
   }, [invalid]);

@@ -1086,6 +1086,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       stopAudio();
       setJobError(errorText(error));
     });
+    // Mount-time reset of the restart latch paired with the ref resets below.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setRestarting(false);
     generation.current++;
     latestJob.current = null;
@@ -1159,6 +1161,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     const toggle = (e: KeyboardEvent) => {
       if (!session.active || menu || bookDialog.current) return;
       if (listening.current && !drag.current && !restart.pending && navigationArrow(e)) {
+        // The keydown listener runs after render, when navigate (declared later for hook ordering) is initialized.
+        // eslint-disable-next-line react-hooks/immutability
         if (navigate(e.key)) e.preventDefault();
         return;
       }
@@ -2319,6 +2323,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     const at = (loading || element.seeking) && source.pending !== null ? source.pending : loading ? source.at : element.currentTime;
     const target = wordTarget(block.text, take, at, step);
     if (target === null) return false;
+    // eslint-disable-next-line react-hooks/immutability -- source is a mutable playback cursor ref member
     source.pending = target;
     if (!loading) element.currentTime = target;
     return true;
@@ -2771,6 +2776,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const grabOffset = useRef<number | null>(null);
   const release = useRef<PointerEvent | null>(null);
   const clearDrag = useCallback(() => {
+    // eslint-disable-next-line react-hooks/immutability -- drag bookkeeping lives in refs on purpose
     drag.current = null;
     grabOffset.current = null;
     release.current = null;
@@ -2805,6 +2811,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     grabOffset.current = rect ? rect.top + rect.height / 2 - initialCoordinates.y : null;
   };
   const onDragStart = ({ active, activatorEvent }: DragStartEvent) => {
+    // eslint-disable-next-line react-hooks/immutability -- drag bookkeeping lives in refs on purpose
     drag.current = { pid, active: String(active.id), over: null, activator: activatorEvent };
     refreshNeighbors();
   };
@@ -2812,6 +2819,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     const current = drag.current;
     const target = over ? String(over.id) : null;
     if (!current || current.activator !== activatorEvent || current.over === target) return;
+    // eslint-disable-next-line react-hooks/immutability -- drag bookkeeping lives in refs on purpose
     current.over = target;
     refreshNeighbors();
   };
