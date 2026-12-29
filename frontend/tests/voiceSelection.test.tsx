@@ -2,15 +2,17 @@
 import { act } from "react";
 import { createInstance, type ParseKeys, type TypeOptions } from "i18next";
 import { I18nextProvider } from "react-i18next";
-import { afterAll, beforeEach, describe, expect, expectTypeOf, it, vi } from "vitest";
+import { afterAll, beforeEach, describe, expect, expectTypeOf, it, onTestFinished, vi } from "vitest";
 import type {} from "../src/i18next";
 import type {} from "../src/locales/additions/pr031voice";
+import type {} from "../src/locales/additions/pr054";
 import pr031voice from "../src/locales/additions/pr031voice.json";
 import { bundles, type LocaleAdditions } from "../src/locales/additions";
 import BlockRow, { type BlockActions } from "../src/components/speech/BlockRow";
 import { api, type VoiceEntry, type VoiceListing } from "../src/lib/api";
 import { useEngines } from "../src/lib/engines";
 import { VOICES_CHANGED } from "../src/lib/mcpBridge";
+import { ActingContext, type ActingScope } from "../src/lib/performance/editor";
 import { engineOf, voiceOf, type Block, type EngineCaps, type SpeechProject } from "../src/lib/speech";
 import { block, project, settings } from "./support/factories";
 import { mount } from "./support/mounted";
@@ -109,9 +111,9 @@ function editor(overrides: Partial<Block>, book: SpeechProject = project([])) {
     select: vi.fn(), stress: vi.fn(), pick: vi.fn(), panel: vi.fn(), focus: vi.fn(), release: vi.fn(),
     ownRef: vi.fn<BlockActions["ownRef"]>(), compare: vi.fn(), fragment: vi.fn(), menu: vi.fn(),
   };
-  const render = () => (
+  const render = (side: HTMLElement | null = null) => (
     <I18nextProvider i18n={i18n}>
-      <BlockRow pid="p" index={0} a={a} block={line} simple open side={null}
+      <BlockRow pid="p" index={0} a={a} block={line} simple open side={side}
         engine={engineOf(book, line)} projectEngine={book.settings.engine} projectLang={book.settings.lang}
         speakerEngine={book.cast_engines?.[line.speaker] ?? null} voice={voiceOf(book, line)}
         selected={false} selecting={false} stressing={false} doubts={[]} state="pending" rendering={false}
@@ -130,6 +132,76 @@ async function reload(voices: VoiceEntry[]) {
 }
 
 describe("block voice selection", () => {
+  it("binds the row and its portaled panel to the project's stable role by block ID, never by speaker or voice", async () => {
+    const side = document.body.appendChild(document.createElement("aside"));
+    onTestFinished(() => side.remove());
+    const { render, line, a } = editor({ speaker: "Reader", voice: "main" });
+    const scopes = new Map<string, ActingScope>([
+      ["a", { role: "role-17", source: "inherit", linkedTakes: [], actions: [] }],
+      ["b", { role: "role-42", source: "inherit", linkedTakes: [], actions: [] }],
+    ]);
+    const view = (pid: string) => (
+      <ActingContext.Provider value={{ pid, revision: 7, scopes }}>{render(side)}</ActingContext.Provider>
+    );
+    const { container, rerender } = await mount(view("p"));
+    const binding = () => [container.querySelector("li"), side.firstElementChild].map(element =>
+      [element?.getAttribute("data-block-id"), element?.getAttribute("data-role-id")]);
+    expect(binding()).toEqual([["a", "role-17"], ["a", "role-17"]]);
+    line.speaker = "Renamed";
+    line.voice = "soft";
+    await rerender(view("p"));
+    expect(binding()).toEqual([["a", "role-17"], ["a", "role-17"]]);
+    line.id = "b";
+    await rerender(view("p"));
+    expect(binding()).toEqual([["b", "role-42"], ["b", "role-42"]]);
+    await rerender(view("another-project"));
+    expect(binding()).toEqual([["b", null], ["b", null]]);
+    line.id = "unknown";
+    await rerender(view("p"));
+    expect(binding()).toEqual([["unknown", null], ["unknown", null]]);
+    expect(a.patch).not.toHaveBeenCalled();
+  });
+
+  it("uses the linked previous line instead of diagnosing the saved reference or library variant", async () => {
+    const { render, line, a } = editor({
+      voice: "soft", own_ref: own, match_previous: { source: "previous", target: "a", baseline_wpm: null },
+    });
+    const { container, rerender } = await mount(render());
+    expect(status(container)).toContain(i18n.t("directorPreviousUi.linked"));
+    expect(status(container)).toContain(messages.blockRefInactive);
+    expect(status(container)).not.toContain(messages.blockRefPriority);
+    expect(status(container)).not.toContain(messages.voiceTranscriptRequired);
+    line.own_ref = null;
+    await rerender(render());
+    expect(status(container)).toContain(i18n.t("directorPreviousUi.linked"));
+    expect(status(container)).not.toContain("Reader soft");
+    expect(status(container)).not.toContain(messages.voiceTranscriptRequired);
+    expect(container.querySelector(checked)).toBeNull();
+    delete line.match_previous;
+    await rerender(render());
+    expect(status(container)).toContain("Reader soft");
+    expect(status(container)).toContain(messages.voiceTranscriptRequired);
+    expect(line.voice).toBe("soft");
+    expect(a.patch).not.toHaveBeenCalled();
+  });
+
+  it("offers only one selected option if a library name collides with a preset, restoring the clone on another engine", async () => {
+    vi.mocked(api.voices).mockResolvedValue({ voices: [entry("B", "de", null)], broken: [] });
+    const { render, line, a } = editor({ engine: hybrid.id, voice: "B" });
+    const { container, rerender } = await mount(render());
+    const input = picker(container);
+    await act(async () => input.focus());
+    const options = document.body.querySelectorAll('[role="option"][aria-selected="true"]');
+    expect(options).toHaveLength(1);
+    expect(options[0].textContent).toContain("Beta");
+    await act(async () => input.blur());
+    line.engine = clone.id;
+    await rerender(render());
+    expect(picker(container).value).toContain("Reader B");
+    expect(status(container)).toContain("Reader B");
+    expect(a.patch).not.toHaveBeenCalled();
+  });
+
   it("chooses a variant with arrows and returns to inheritance without selecting the row", async () => {
     const { a, render, line } = editor({}, project([], { cast: { Анна: "main" } }));
     const { container, rerender } = await mount(render());

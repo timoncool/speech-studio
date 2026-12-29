@@ -15,16 +15,18 @@ type BlockSelection = {
   voice: string | null;
   lang: string;
   ownRef?: OwnRef | null;
+  matchPrevious?: boolean;
   variants: VariantChoices | null;
 };
 
 // The saved override is editable even when synthesis uses another source.
-function blockSource(caps: EngineCaps, { voice, ownRef }: BlockSelection) {
+function blockSource(caps: EngineCaps, { voice, ownRef, matchPrevious }: BlockSelection) {
   if (caps.needs_voice && !voice) return { kind: "required" } as const;
   if (isCloudEngine(caps.id)) return { kind: "cloud", provider: caps.name } as const;
   const preset = voice === null ? caps.presets[0] : caps.presets.find((p) => p.id === voice);
   if (preset) return { kind: "preset", preset } as const;
   if (caps.presets.length && caps.clone === "none" && voice) return { kind: "incompatible", voice } as const;
+  if (matchPrevious) return { kind: "previous" } as const;
   if (ownRef?.file) return { kind: "reference", ref: ownRef } as const;
   if (voice) return { kind: "library", voice } as const;
   return { kind: "base" } as const;
@@ -53,7 +55,9 @@ export default function VoicePicker({ value, onChange, inherit, label, className
   const style = className ?? "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px] max-w-full";
   const outer = style.split(/\s+/).filter((c) => /^(m[trblxy]?-|w-|max-w-|min-w-)/.test(c));
   const inner = style.split(/\s+/).filter((c) => !outer.includes(c));
-  const voices = clones ? [...(listing?.voices ?? [])].sort((a, b) => Number(b.card.favorite) - Number(a.card.favorite) || voiceLabel(a).localeCompare(voiceLabel(b))) : [];
+  const voices = clones && listing ? listing.voices
+    .filter(v => !block || !presets.some(p => p.id === v.name))
+    .sort((a, b) => Number(b.card.favorite) - Number(a.card.favorite) || voiceLabel(a).localeCompare(voiceLabel(b))) : [];
   const known = presets.some((p) => p.id === value) || (clones && listing?.voices.some((v) => v.name === value));
   const checkSaved = !block || ((source?.kind === "library" || source?.kind === "incompatible") && source.voice === value);
   const missing = checkSaved && !known && (!engine || caps) && (!clones || (listing && !error));
@@ -106,6 +110,7 @@ export default function VoicePicker({ value, onChange, inherit, label, className
   switch (source?.kind) {
     case "cloud": description = `${t("speech.projectSettings")} · ${source.provider} · ${t("speech.cloudVoiceDefault")}`; break;
     case "preset": description = `${t("speech.engineVoices")}: ${source.preset.name}`; break;
+    case "previous": description = t("directorPreviousUi.linked"); break;
     case "reference": description = `${t("speech.ownRef")}: ${source.ref.file}`; break;
     case "required": description = t("speech.pickVoice"); break;
     case "incompatible": description = t("speech.voiceNotPreset", { name: prettyVoice(source.voice) }); break;

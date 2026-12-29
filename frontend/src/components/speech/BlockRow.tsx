@@ -333,6 +333,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: block.id });
   const [howRead, setHowRead] = useState(false);
   const acting = useContext(ActingContext);
+  const roleId = acting?.pid === pid ? acting.scopes.get(block.id)?.role : undefined;
   const request = acting?.pid === pid && !block.hidden ? acting.ipa : null;
   const revision = acting?.revision;
   const ipaTarget = useMemo(() => request && revision !== undefined
@@ -418,7 +419,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </Tip>
   );
   const panel = (
-    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 @xl/row:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={panelRef} data-block-id={block.id} data-role-id={roleId}
+      data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 @xl/row:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -428,7 +430,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       )}
       <div className="grid gap-2 @md:grid-cols-2 @2xl:grid-cols-4">
         <VoicePicker engine={engine} value={block.voice} onChange={(v) => a.patch({ voice: v })} inherit={t("speech.voiceAsCast")} label={t("speech.blockVoice")}
-          block={{ voice, lang, ownRef: block.own_ref, variants }}
+          block={{ voice, lang, ownRef: block.own_ref, matchPrevious: !!block.match_previous, variants }}
           className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockEngine")}
           <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={lang} onChange={(engine) => (changeEngine ?? a.patch)({ engine })}
@@ -543,7 +545,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} tabIndex={0}
+    <li id={`block-${block.id}`} ref={setNodeRef} tabIndex={0} data-block-id={block.id} data-role-id={roleId}
       aria-label={t("speech.blockN", { n: index + 1 })} aria-haspopup="menu" aria-keyshortcuts="Shift+F10 ContextMenu"
       onPointerDownCapture={() => {
         if (!hold || focused.current === document.activeElement) return;
