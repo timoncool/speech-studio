@@ -6,7 +6,69 @@ use axum::{Extension, Json};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-pub(crate) mod capture;
+pub(crate) mod line;
+pub(crate) mod capture {
+    include!("acting_api/capture.rs");
+
+    impl Captures {
+        #[cfg(test)]
+        pub(super) fn style_signal(
+            &self, state: &AppState, headers: &HeaderMap, access: Access, storage: Storage,
+        ) -> Uuid {
+            let mut draft = Draft::new(access.clone(), Purpose::Style, None, storage);
+            let id = draft.id();
+            let signal = (0..16000).map(|i| 0.3 * (i as f32 * std::f32::consts::TAU / 80.0).sin()).collect();
+            draft.start(state, headers, id, Purpose::Style, Input::Synthetic(signal, vec![0.0], false)).unwrap();
+            let source = draft.stop(state, headers, id, Purpose::Style).unwrap();
+            let start = Start {
+                request_id: Uuid::new_v4().to_string(), block_id: access.block.clone(), role_id: None,
+                purpose: Purpose::Style, reading: None, storage, sample_lang: "ru".into(),
+            };
+            let mut recording = Recording {
+                access, start, draft: Some(draft), source: Some(source), confirmed: None,
+                signal: None, consumed: false, cancelled: false,
+            };
+            let action = Confirm {
+                request_id: Uuid::new_v4().to_string(), ticket: id.to_string(), from: 200, to: 16000,
+                consent: true, purpose: Purpose::Style, storage,
+            };
+            let (mut draft, sample, selected) = recording.prepare(&action).unwrap();
+            draft.confirm(state, headers, id, &sample, |pcm, rate, _| {
+                if storage == Storage::Project {
+                    storage::with_writer(&state.workspace, "book", 1, |book| {
+                        save_project_sample(state, "book", book, &recording.access.block, &selected, pcm, rate)
+                    })?;
+                } else {
+                    recording.signal = Some(pcm.to_vec());
+                }
+                Ok(())
+            }).unwrap();
+            recording.confirmed = Some(selected);
+            self.0.lock().unwrap().insert(id, Arc::new(Mutex::new(recording)));
+            id
+        }
+
+        // Deletion takes the recording lock before the project writer.
+        pub(super) fn with_confirmed<T>(
+            &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid,
+            operation: impl FnOnce(&PerformanceSample) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let entry = self.entry(id)?;
+            let recording = entry.lock().map_err(|_| "acting_unavailable")?;
+            recording.verify(state, headers, &access.owner)?;
+            if recording.access.block != access.block || recording.access.role != access.role
+                || recording.access.revision != access.revision
+            {
+                return Err("request_conflict".into());
+            }
+            let sample = recording.confirmed.as_ref().ok_or("request_conflict")?;
+            if sample.storage == Storage::Project {
+                return Err("request_conflict".into());
+            }
+            operation(sample)
+        }
+    }
+}
 mod lease;
 pub(crate) mod prosody_cancel;
 pub(super) use lease::PackageTicket;

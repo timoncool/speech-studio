@@ -80,6 +80,19 @@ Both actions require an `application/json` object of at most 1024 bytes, with no
 
 `POST /setup/catalogue/rollback` (no body required) swaps the active metadata with the verified `components.previous.snapshot`, so the swap itself can be reversed. It does not lower `highest_revision`. Missing previous metadata returns 409 `no_rollback`; other failures return 500 `rollback_failed`. These routes only affect catalogue metadata (the setup manifest's download URL, size and SHA-256 pins). They do not install or roll back binaries or models, or change the selected model.
 
+# Private performance measurements
+
+`POST /projects/{pid}/blocks/{bid}/performance/style` is local author only (M1, project access,
+current window/editor/nonce and exact project revision as for capture). No tool or query parameters.
+JSON: `request_id` (new UUID), optional `role_id`, `source` (either `{sample_id,rev,storage}` for
+a consented style capture or `{take}` for an explicitly approved take number), `from`, `to`
+(half-open native frames, exact confirmed cut for captures), `include_pitch`, `save_parameters`.
+Session and take requests are read-only. Temporary captures are consumed once, including on
+analysis failure. Explicit save appends an immutable style revision and, for parameters-only
+capture, detached sample metadata without audio. Project recordings remain intact.
+The no-store response contains `version`, `tone`, `include_pitch`, `pitch_missing`, `features`
+and `unavailable`. Missing measurements have reason codes, not zeroes. No raw pitch or media.
+
 # Speech export
 
 ### Verified playback

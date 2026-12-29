@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 pub(super) mod language;
 mod provenance;
 pub(super) mod raw_take;
+pub(super) mod style;
+pub(super) mod evidence;
+#[cfg(test)]
+mod style_tests;
 pub(super) use provenance::check_transition;
 #[cfg(test)]
 mod state_tests;
