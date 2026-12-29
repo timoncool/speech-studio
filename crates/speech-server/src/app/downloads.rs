@@ -196,8 +196,9 @@ impl Downloads {
         };
         let state_path = dir.join(".setup-download.json");
         let loaded = (|| {
+            // A move can temporarily detach the library; absence then does not mean a fresh queue.
+            let _permit = crate::model_storage::writer(repo_root).map_err(|e| e.detail)?;
             if repo_root.try_exists().map_err(|e| e.to_string())? && library.try_exists().map_err(|e| e.to_string())? {
-                let _permit = crate::model_storage::writer(repo_root).map_err(|e| e.detail)?;
                 setup::recover_installation(repo_root, library).map_err(|e| e.to_string())?;
             }
             match std::fs::read_to_string(&state_path) {

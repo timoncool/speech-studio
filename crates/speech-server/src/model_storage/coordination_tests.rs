@@ -53,6 +53,8 @@ fn contend(root: &Path, home: &Path) {
                 assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock, "{err}");
             }
             assert!(writer(root).is_err());
+            assert!(crate::app::Downloads::open(root).snapshot().is_err(),
+                "a moving library must not be opened as an empty download queue");
         }).join().unwrap();
     });
 }
@@ -86,7 +88,11 @@ fn transitions() {
                     Ok(())
                 });
                 drop(permit);
-                assert_eq!(seen.first(), Some(&Boundary::Published), "{result:?}");
+                if copy {
+                    assert!(seen.starts_with(&[Boundary::Copied, Boundary::Published]), "{result:?}");
+                } else {
+                    assert_eq!(seen.first(), Some(&Boundary::Published), "{result:?}");
+                }
                 assert_eq!(changed, copy);
                 if failure {
                     assert_eq!(result.unwrap_err().to_string(), "switch failed");
@@ -104,13 +110,16 @@ fn transitions() {
 #[test]
 fn cancel_and_retry() {
     let (_tmp, root, home) = fixture();
+    let pending = root.join("models/active.json.tmp");
+    fs::write(&pending, b"unfinished").unwrap();
     for returning in [false, true] {
-        for phase in ["partial", "cancel", "publish"] {
+        for phase in ["partial", "cancel", "copied", "publish"] {
             let permit = reserve(&root).unwrap();
             let mut movement = Movement::prepare(&root, (!returning).then_some(home.as_path())).unwrap().unwrap();
             movement.copy = true;
             let cancel = AtomicBool::new(false);
             let mut changed = false;
+            let mut seen = Vec::new();
             let result = movement.run(&cancel, &mut |_| {
                 if changed { return; }
                 changed = true;
@@ -125,15 +134,32 @@ fn cancel_and_retry() {
                     _ => {}
                 }
             }, &mut |point| {
+                seen.push(point);
                 contend(&root, &home);
-                if point == Boundary::Published {
+                if (phase == "copied" && point == Boundary::Copied) || point == Boundary::Published {
                     cancel.store(true, Ordering::Release);
                 }
                 Ok(())
             });
             assert!(changed);
-            assert!(result.is_err());
+            let error = result.unwrap_err();
+            if phase == "copied" || phase == "publish" {
+                assert_eq!(error.to_string(), "move cancelled");
+                if phase == "copied" {
+                    assert_eq!(seen, [Boundary::Copied]);
+                } else {
+                    assert_eq!(seen, [Boundary::Copied, Boundary::Published, Boundary::Restored]);
+                }
+                for parent in [&root, &home] {
+                    for entry in fs::read_dir(parent).unwrap() {
+                        let name = entry.unwrap().file_name();
+                        assert!(!name.to_string_lossy().starts_with("models.arriving-"));
+                        assert!(!name.to_string_lossy().starts_with("models.leaving-"));
+                    }
+                }
+            }
             drop(permit);
+            assert_eq!(fs::read(&pending).unwrap(), b"unfinished");
             verify(&root, &home, returning, br#"{"n":"a"}"#);
         }
         run_move(&root, (!returning).then_some(home.as_path()), &AtomicBool::new(false), &mut |_| {}).unwrap();

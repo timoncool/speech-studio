@@ -355,6 +355,7 @@ struct Movement {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Boundary {
+    Copied,
     Published,
     Switched,
     Restored,
@@ -451,6 +452,9 @@ impl Movement {
                         }
                     }
                 }
+            }
+            if self.copy {
+                hook(Boundary::Copied)?;
             }
             checkpoint(cancel)?;
             let switch = (|| -> Result<()> {
