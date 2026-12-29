@@ -19,7 +19,7 @@ const ACCENT_MIN_SCORE: f32 = 0.55;
 
 pub struct Stresser {
     rules: Rules,
-    model: Model,
+    model: Arc<Model>,
 }
 
 struct Model {
@@ -57,7 +57,12 @@ pub fn shared(models_root: &Path, builder: &SessionBuilderFn) -> Result<Arc<Stre
     // The slot is replaced only after a complete load succeeds.
     let mut slot = LOADED.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(s) = slot.as_ref().filter(|s| s.model.omo_dir == omograph_dir(&dir(models_root))) {
-        return Ok(s.clone());
+        let Some(rules) = s.rules.refreshed(&dir(models_root))? else {
+            return Ok(s.clone());
+        };
+        let updated = Arc::new(Stresser { rules, model: s.model.clone() });
+        *slot = Some(updated.clone());
+        return Ok(updated);
     }
     let s = Arc::new(Stresser::load(&dir(models_root), builder)?);
     *slot = Some(s.clone());
@@ -69,7 +74,7 @@ impl Stresser {
         // ort panics when its dynamic runtime cannot be loaded.
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let rules = Rules::load(d)?;
-            let model = Model::load(d, builder)?;
+            let model = Arc::new(Model::load(d, builder)?);
             Ok(Self { rules, model })
         }))
         .map_err(|p| {
@@ -87,7 +92,7 @@ impl Stresser {
     }
 
     pub fn annotate(&self, text: &str) -> Result<Stressed, String> {
-        self.rules.annotate(text, &self.model)
+        self.rules.annotate(text, self.model.as_ref())
     }
 }
 

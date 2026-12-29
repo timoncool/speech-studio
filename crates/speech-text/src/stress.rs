@@ -10,10 +10,13 @@
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::Path;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 use serde::Serialize;
+
+mod user_yo;
+use user_yo::UserYo;
 
 const VOWELS: &str = "аеёиоуыэюя";
 /// Омограф спорный, когда сеть отдала лучшему варианту меньше этого отрыва от второго.
@@ -69,6 +72,11 @@ pub trait Inference {
 }
 
 pub struct Rules {
+    base: Arc<Dictionaries>,
+    user: UserYo,
+}
+
+struct Dictionaries {
     accents: fst::Map<Vec<u8>>,
     omographs: HashMap<String, Vec<String>>,
     yo_words: HashMap<String, String>,
@@ -112,28 +120,50 @@ impl Rules {
         let dict = d.join("dictionary");
         let mut omographs: HashMap<String, Vec<String>> = json_gz(&dict.join("omographs.json.gz"))?;
         omographs.insert("коса".into(), vec!["к+оса".into(), "кос+а".into()]);
-        Ok(Self {
+        let base = Arc::new(Dictionaries {
             accents: build_accents(&dict.join("accents.json.gz"))?,
             omographs,
             yo_words: json_gz(&dict.join("yo_words.json.gz"))?,
             yo_homographs: json_gz(&dict.join("yo_homographs.json.gz"))?,
-        })
+        });
+        let user = UserYo::default().refresh(d)?.unwrap_or_default();
+        Ok(Self { base, user })
+    }
+
+    pub(crate) fn refreshed(&self, d: &Path) -> Result<Option<Self>, String> {
+        Ok(self.user.refresh(d)?.map(|user| Self {
+            base: self.base.clone(),
+            user,
+        }))
+    }
+
+    fn yo_word(&self, word: &str) -> Option<&String> {
+        if let Some(form) = self.user.words.get(word) {
+            if !self.base.yo_homographs.contains_key(word)
+                && !self.base.omographs.contains_key(word)
+                && !self.base.omographs.contains_key(form)
+                && !self.base.yo_homographs.contains_key(form)
+            {
+                return Some(form);
+            }
+        }
+        self.base.yo_words.get(word)
     }
 
     /// Знает ли разметчик слово: словарь ударений, омографы, «ё».
     pub fn knows(&self, word: &str) -> bool {
         let w = lower(word);
         let e = w.replace('ё', "е");
-        self.accents.contains_key(w.as_bytes())
-            || self.accents.contains_key(e.as_bytes())
-            || self.omographs.contains_key(&w)
-            || self.yo_words.contains_key(&e)
-            || self.yo_homographs.contains_key(&e)
+        self.base.accents.contains_key(w.as_bytes())
+            || self.base.accents.contains_key(e.as_bytes())
+            || self.base.omographs.contains_key(&w)
+            || self.yo_word(&e).is_some()
+            || self.base.yo_homographs.contains_key(&e)
             || w.chars().filter(|c| is_vowel(*c)).count() < 2
     }
 
     fn dict_pos(&self, word: &str) -> Option<usize> {
-        self.accents.get(word.as_bytes()).map(|v| v as usize)
+        self.base.accents.get(word.as_bytes()).map(|v| v as usize)
     }
 
     /// Расставить ударения и «ё» в тексте блока.
@@ -168,12 +198,12 @@ impl Rules {
             if lw.contains('ё') {
                 continue;
             }
-            if let Some(yo) = self.yo_words.get(&lw) {
+            if let Some(yo) = self.yo_word(&lw) {
                 forms[i] = fix_capital(&forms[i], yo);
                 let mut d = Decision::new(s, e, "yo");
                 d.yo = yo_positions(&lw, yo);
                 decisions[i] = Some(d);
-            } else if let Some(yo) = self.yo_homographs.get(&lw) {
+            } else if let Some(yo) = self.base.yo_homographs.get(&lw) {
                 let mut d = Decision::new(s, e, "dictionary");
                 d.yo_choice = Some(fix_capital(&forms[i], yo));
                 decisions[i] = Some(d);
@@ -184,7 +214,7 @@ impl Rules {
                 continue;
             }
             let lw = lower(&forms[i]);
-            let Some(variants) = self.omographs.get(&lw) else { continue };
+            let Some(variants) = self.base.omographs.get(&lw) else { continue };
             let mut scored: Vec<(String, f32)> = Vec::new();
             if variants.len() == 1 {
                 scored.push((variants[0].clone(), 1.0));
@@ -501,12 +531,13 @@ mod tests {
     use super::*;
 
     fn rules() -> Rules {
-        Rules {
+        let base = Dictionaries {
             accents: fst::Map::from_iter([("молоко", 5)]).unwrap(),
             omographs: HashMap::from([("замок".into(), vec!["з+амок".into(), "зам+ок".into()])]),
             yo_words: HashMap::from([("елка".into(), "ёлка".into())]),
             yo_homographs: HashMap::from([("все".into(), "всё".into())]),
-        }
+        };
+        Rules { base: Arc::new(base), user: UserYo::default() }
     }
 
     struct NoInference;
@@ -595,8 +626,7 @@ mod tests {
         }
     }
 
-    #[test]
-    fn dictionary_loading_and_known_words_work_without_onnx_or_a_tokenizer() {
+    fn fixture() -> tempfile::TempDir {
         use std::io::Write;
 
         let root = tempfile::tempdir().unwrap();
@@ -604,7 +634,7 @@ mod tests {
         std::fs::create_dir(&dict).unwrap();
         for (name, json) in [
             ("accents", r#"{"молоко":"молок+о"}"#),
-            ("omographs", r#"{"замок":["з+амок","зам+ок"]}"#),
+            ("omographs", r#"{"замок":["з+амок","зам+ок"],"берег":["б+ерег","бер+ег"]}"#),
             ("yo_words", r#"{"елка":"ёлка"}"#),
             ("yo_homographs", r#"{"все":"всё"}"#),
         ] {
@@ -613,6 +643,87 @@ mod tests {
             gz.write_all(json.as_bytes()).unwrap();
             gz.finish().unwrap();
         }
+        root
+    }
+
+    fn write_user_yo(root: &Path, json: &str) {
+        let user = root.join("user");
+        std::fs::create_dir_all(&user).unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut gz, json.as_bytes()).unwrap();
+        std::fs::write(user.join("yo_words.json.gz"), gz.finish().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn user_yo_reaches_preparation_without_inference() {
+        use crate::{adapter::Adapter, prep, pron_dict};
+        let root = fixture();
+        write_user_yo(root.path(), r#"{"Ученый":"учёный","приема":"приЁма"}"#);
+        let rules = Rules::load(root.path()).unwrap();
+        let opts = prep::Opts {
+            lang: "ru", voice: None, engine: "higgs", entries: &[], normalize: true, normalize_off: &[],
+        };
+        let trace = prep::projection::prepare(
+            "Ученый до ПРИЕМА", &opts, &pron_dict::compiled(&[]),
+            Adapter::Plain { acute: true, own: &[] }, true, |text| rules.annotate(text, &NoInference),
+        ).unwrap();
+        assert_eq!(trace.prepared.text, "Учёный до ПРИЁМА");
+        assert!(rules.knows("УЧЁНЫЙ") && rules.knows("приема"));
+        let result = rules.annotate("уч+еный приёма [[ученый]] елка", &NoInference).unwrap();
+        assert_eq!(result.text, "уч+еный приёма [[ученый]] ёлка");
+    }
+
+    #[test]
+    fn user_yo_keeps_ambiguous_words_in_the_base_pipeline() {
+        let root = fixture();
+        write_user_yo(root.path(), r#"{"все":"всё","берег":"берёг","ученый":"учёный"}"#);
+        let rules = Rules::load(root.path()).unwrap();
+        let model = prediction(Ok(None), Ok(0.6));
+        let result = rules.annotate("Ученый все берег", &model).unwrap();
+        assert_eq!(result.text, "Учёный все б+ерег");
+        assert_eq!(result.words[1].yo_choice.as_deref(), Some("всё"));
+        assert_eq!(result.words[2].variants.len(), 2);
+        assert!(model.seen.borrow()[0].0.contains("Учёный все"));
+    }
+
+    #[test]
+    fn user_yo_refresh_is_atomic_and_reuses_base() {
+        let root = fixture();
+        let d = root.path();
+        let original = Rules::load(d).unwrap();
+        assert!(!original.knows("ученый"));
+        write_user_yo(d, r#"{"ученый":"учёный"}"#);
+        let first = original.refreshed(d).unwrap().unwrap();
+        assert!(first.refreshed(d).unwrap().is_none());
+        let path = d.join("user/yo_words.json.gz");
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes.pop();
+        std::fs::write(&path, bytes).unwrap();
+        assert!(first.refreshed(d).err().unwrap().contains("yo_words.json.gz"));
+        for json in [
+            r#"{"ученый":"учёная"}"#, r#"{"приема":"приема"}"#,
+            r#"{"приема":"при+ёма"}"#, r#"{"eлка":"ёлка"}"#,
+            r#"{"все":"всё","ВСЕ":"всё"}"#, r#"{"берег":"бёрег","берег":"берёг"}"#,
+            r#"{"ученый":["учёный"]}"#, "{}{}",
+        ] {
+            write_user_yo(d, json);
+            let error = first.refreshed(d).err().unwrap();
+            assert!(error.contains(&path.display().to_string()), "{error}");
+        }
+        write_user_yo(d, r#"{"приема":"приёма"}"#);
+        let second = first.refreshed(d).unwrap().unwrap();
+        assert!(first.knows("ученый") && !first.knows("приема"));
+        assert!(second.knows("приема") && !second.knows("ученый"));
+        std::fs::remove_file(path).unwrap();
+        let removed = second.refreshed(d).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&original.base, &removed.base));
+        assert!(!removed.knows("приема") && removed.knows("елка"));
+        assert!(removed.refreshed(d).unwrap().is_none());
+    }
+
+    #[test]
+    fn dictionary_loading_and_known_words_work_without_onnx_or_a_tokenizer() {
+        let root = fixture();
         let rules = Rules::load(root.path()).unwrap();
         for word in ["МОЛОКО", "замок", "коса", "елка", "Ёлка", "все", "кот"] {
             assert!(rules.knows(word), "{word}")
