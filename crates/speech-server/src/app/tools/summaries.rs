@@ -150,6 +150,9 @@ pub(super) fn compact_models(setup: &Value) -> Value {
 #[derive(Clone, Copy, PartialEq)]
 enum Scope {
     Result,
+    Batch,
+    Director,
+    AnnotationIds,
     Speech,
     Block,
     Names,
@@ -187,6 +190,20 @@ fn private_field(key: &str) -> bool {
 
 pub(super) fn redact(mut value: Value) -> Value {
     project(&mut value, Scope::Result, 0);
+    value
+}
+
+fn result_scope(name: &str) -> Scope {
+    if DIRECTOR_WRITES.contains(&name) || matches!(name, "project_director_annotations" | "project_director_review") {
+        Scope::Director
+    } else {
+        Scope::Result
+    }
+}
+
+pub(super) fn tool_result_copy(name: &str, mut value: Value) -> Value {
+    let scope = if name == "studio_batch" { Scope::Batch } else { result_scope(name) };
+    project(&mut value, scope, 0);
     value
 }
 
@@ -346,7 +363,8 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
             });
             let recording = matches!(tag("source"), Some("own" | "own-fragment" | "recording" | "private" | "managed"));
             let speech = tag("kind") != Some("listening")
-                && (scope != Scope::Result || tag("kind") == Some("speech") || fields.contains_key("chapters"));
+                && (matches!(scope, Scope::Speech | Scope::Block) || tag("kind") == Some("speech") || fields.contains_key("chapters"));
+            let batch_result = if scope == Scope::Batch { tag("name").map(result_scope) } else { None };
             let block = scope == Scope::Block || speech && fields.contains_key("speaker") && fields.contains_key("text");
             let sensitive = fields.keys().any(|key| private_field(&field_name(key)));
             let service = fields.contains_key("stage") || fields.contains_key("progress") || fields.contains_key("status");
@@ -402,9 +420,20 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     "blocks" => Scope::Block,
                     "project" | "chapters" | "legacy" | "legacyjson" | "projectjson" => Scope::Speech,
                     _ if speech || block => Scope::Speech,
+                    "calls" if scope == Scope::Batch => Scope::Batch,
+                    "result" if scope == Scope::Batch => batch_result.unwrap_or(Scope::Result),
+                    "annotations" | "annotation" | "plan" | "signals" | "decision" if scope == Scope::Director => Scope::Director,
+                    "invalidids" if scope == Scope::Director => Scope::AnnotationIds,
                     _ => Scope::Result,
                 };
                 if let Value::String(text) = child {
+                    // A literal ID or author's prose can contain JSON followed by more text.
+                    // Treating it as a broken diagnostic envelope can alias two different IDs.
+                    if scope == Scope::Director && matches!(key.as_str(),
+                        "id" | "chapter" | "start_id" | "end_id" | "block_id" | "text" | "remark")
+                    {
+                        return true;
+                    }
                     if key == "proxy_url" {
                         let (url, _) = crate::engines::models::split_proxy_password(text);
                         changed |= *text != url;
@@ -423,7 +452,7 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                 changed |= project(item, scope, depth + 1);
             }
         }
-        Value::String(text) => changed |= project_text(text, scope, depth, false),
+        Value::String(text) if scope != Scope::AnnotationIds => changed |= project_text(text, scope, depth, false),
         _ => {}
     }
     changed

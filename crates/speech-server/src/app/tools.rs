@@ -368,7 +368,7 @@ async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Resu
         }
         return Err(format!("Unknown tool: {name}"));
     }
-    let target = if JOURNAL.iter().any(|(tool, _, _)| *tool == name) {
+    let target = if !DIRECTOR_WRITES.contains(&name) && JOURNAL.iter().any(|(tool, _, _)| *tool == name) {
         journal_target(args)
     } else {
         String::new()
@@ -400,7 +400,7 @@ async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Resu
         call if call.path == "composite:windows" => Answer::Json(window::watch(args).await),
         call if call.path == "composite:window_focus" => Answer::Json(window::focus(args)?),
         call if call.path == "composite:window_drop" => Answer::Json(window::drop_command(args)?),
-        call if call.path == "composite:batch" => Answer::Json(batch(args, caller).await?),
+        call if call.path == "composite:batch" => return Ok(Answer::Json(tool_result_copy("studio_batch", batch(args, caller).await?))),
         call if call.path == "composite:guide" => {
             let topic = text(args, "topic")?;
             return guides::guide(&topic).map(Answer::Text).ok_or_else(|| {
@@ -506,9 +506,13 @@ async fn route_answer(
     let value = if read_tool == Some("project_get") && value["kind"] != "listening" {
         speech_copy(value)
     } else {
-        redact(value)
+        tool_result_copy(name, value)
     };
-    journal(Some(&value));
+    if !DIRECTOR_WRITES.contains(&name) || args.get("revision").is_none()
+        || args["revision"].as_u64().and_then(|n| n.checked_add(1)) == value["revision"].as_u64()
+    {
+        journal(Some(&value));
+    }
     Ok(Answer::Json(shape(name, args, value)))
 }
 

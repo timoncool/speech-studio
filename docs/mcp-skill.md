@@ -231,6 +231,34 @@ connected and the address to paste.
      MCP saves the full WAV in `agent-files` and returns `{file,mime,bytes}`; HTTP supports Range (206/416).
      On 400 `invalid_review`, correct the selection or arguments. On 404 `preview_missing`, request a fresh
      preview for this project. On 409 `snapshot_changed`, review again and reconsider the joins before proceeding.
+  To plan a reading or record the listener's decision (replace these synthetic IDs and revisions with returned values):
+  1. Read `project_director_annotations` with `{"pid":"book1"}`. Use the exact chapter and block IDs from
+     `project_get` and the listed `revision` (zero counts). Save a single-block note with
+     `project_director_annotation_save`:
+     `{"pid":"book1","revision":0,"chapter":"ch1","start_id":"b2","end_id":"b2","plan":{"kind":"note","text":"Hold."}}`.
+     Omit `id` to create. To replace, include the returned annotation's stable `id` and the entire new range and plan.
+     Both endpoints must be in chapter order. Choose exactly one plan: a nonblank note as above,
+     `{"kind":"tempo","target_wpm":145}` (positive integer), `{"kind":"pause","pause_ms":350}` (0–10000 ms,
+     two adjacent blocks for a pause), or `{"kind":"reference","block_id":"b1","take":2}` (this project's
+     block and optional take, never a path, URL or external WAV). Plans can precede synthesis. They do not
+     set a block's `pause_ms`. Only a numbered reference requires an existing take.
+  2. Before replacing, check `invalid_ids` in a fresh list. For a block-only reference, remove `take:null` before resubmitting.
+     Keep a valid numeric `take` on a range edit. For an invalid note, tempo, pause or block-only reference,
+     repair the range by stable ID and confirm any replacement block with the user. These repairs need no recording.
+     Only for an invalid reference with a numeric `take`, a reused number might now name another recording:
+     verify the current recording and obtain explicit user confirmation before rebinding, even for a range-only edit.
+     To remove just one annotation, use `project_director_annotation_delete` with
+     `{"pid":"book1","id":"a1","revision":1}`. Save and delete allow omission of the revision, but then
+     there is no check against your earlier read. Supply it on every edit.
+  3. Review again after a change: `project_director_review` with `{"pid":"book1","chapter":"ch1"}`.
+     Plans can change fingerprints. Absence from a partial report does not mean a signal was fixed.
+     Ask the user about one signal. Copy the review's revision and snapshot and that signal's fingerprint
+     into `project_director_decision`:
+     `{"pid":"book1","revision":2,"snapshot":"s1","fingerprint":"f1","decision":"fix","remark":"Slow down."}`.
+     Choose `accept`, `fix` or `dismiss`; the remark is optional. This replaces the decision for this signal only.
+     These writes advance the project revision locally without synthesis charges, QC changes, approval or take switches.
+     On 400 check the range and reference; on 404 reread the project and annotation IDs. On 409 discard the old
+     choice, reread the annotations, review again and ask the user anew. Never retry with just a newer revision.
 - **Pronunciation and blind listening** (replace synthetic IDs with returned values):
   1. With a fresh review snapshot, call `project_director_pronunciation` with
      `{"pid":"book1","snapshot":"s1","block_id":"b1","take":1}`. Use the server's audible clip

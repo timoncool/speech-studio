@@ -2,11 +2,20 @@
 
 use super::*;
 
+pub(super) const DIRECTOR_WRITES: &[&str] = &[
+    "project_director_annotation_save",
+    "project_director_annotation_delete",
+    "project_director_decision",
+];
+
 /// What a tool that changes something did, for the journal: the verb and the kind of thing (the window words them).
 pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("project_create", "create", "project"),
     ("project_update", "update", "project"),
     ("project_director_compare_decision", "update", "project"),
+    ("project_director_annotation_save", "update", "project"),
+    ("project_director_annotation_delete", "update", "project"),
+    ("project_director_decision", "update", "project"),
     ("project_delete", "delete", "project"),
     ("project_restore", "restore", "project"),
     ("project_track_import", "update", "project"),
@@ -135,6 +144,24 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
         return None;
     }
     Some(match name {
+        name if DIRECTOR_WRITES.contains(&name) => {
+            let reply = answer?;
+            if reply["revision"].as_u64()? == 0 || reply["changed"] == false
+                || !reply["job_id"].is_null() || !reply["error"].is_null() || !reply["status"].is_null()
+            {
+                return None;
+            }
+            let present = |id: &Value| id.as_str().is_some_and(|s| !s.trim().is_empty());
+            let saved = match name {
+                "project_director_annotation_save" => present(&reply["annotation"]["id"]),
+                "project_director_annotation_delete" => present(&reply["id"]),
+                "project_director_decision" => present(&reply["fingerprint"])
+                    && matches!(reply["decision"].as_str(), Some("accept" | "fix" | "dismiss")),
+                _ => false,
+            };
+            if !saved { return None; }
+            ""
+        }
         "project_director_compare_decision" => {
             let reply = answer?;
             if reply["changed"] != true || !reply["active"].is_u64() || !reply["job_id"].is_null() || !reply["error"].is_null() {
