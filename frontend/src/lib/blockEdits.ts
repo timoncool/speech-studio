@@ -171,7 +171,7 @@ export function newStory(project: SpeechProject, narrator: string, makeId: () =>
   }
   const nextId = () => {
     const id = makeId();
-    if (!id || used.has(id)) throw new Error("Duplicate story ID");
+    if (!id || used.has(id)) throw new ApiError("invalid_response", "story.id");
     used.add(id);
     return id;
   };

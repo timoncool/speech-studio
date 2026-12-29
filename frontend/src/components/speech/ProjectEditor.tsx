@@ -218,7 +218,7 @@ async function jobRead<T>(owner: AbortSignal, read: (signal: AbortSignal) => Pro
 function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: UnlinkTransport) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, clearHistory, replace, conflict, resolveConflict,
-    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged, installed } = useSpeechProject(pid);
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged, installed, duplicateSelected } = useSpeechProject(pid);
   const acting = useActingSession(pid, installed);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
@@ -2863,20 +2863,34 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     const requested = new Set(ids);
     return selected.filter(id => requested.has(id));
   };
-  const cloneChosen = (ids: string[]) => {
+  const cloning = useRef<PlaybackSession | null>(null);
+  const cloneTarget = useMemo(() => ({ selectedIds, anchor, shownState, shownReview, filterQuery }),
+    [selectedIds, anchor, shownState, shownReview, filterQuery]);
+  const liveTarget = useRef(cloneTarget);
+  const liveReveal = useRef(revealBlock);
+  useLayoutEffect(() => {
+    liveTarget.current = cloneTarget;
+    liveReveal.current = revealBlock;
+  }, [cloneTarget, revealBlock]);
+  const cloneChosen = async (ids: string[]) => {
     const present = chosenIds(ids);
-    if (!present.length) return;
-    let made: string[] = [];
-    edit((p) => {
-      if (!menu || locate(p, menu.id)) made = duplicateBlocks(p, present, newId);
-      return p;
-    });
-    if (!made.length) return;
-    setSelected(made);
-    // The copies have no status of their own, so a status or review filter can hide them: the batch is revealed through
-    // the filters rather than kept as a set of stray exemptions that no focus would release. The first copy is the range
-    // anchor, as with an inserted block, since it is what the selection was replaced with.
-    if (made[0]) { setAnchor(made[0]); revealBlock(made[0], { focus: true }); }
+    if (!present.length || cloning.current === session || !session.active) return;
+    cloning.current = session;
+    splitGeneration.current++;
+    const current = () => session.active && liveTarget.current === cloneTarget;
+    const restore = (copies: string[] | null) => {
+      setSelected(copies ?? selected);
+      setAnchor(copies ? copies[0] : anchor);
+      if (copies) liveReveal.current(copies[0], { focus: true });
+    };
+    try {
+      await duplicateSelected(present, current, acting?.context.ipa ?? undefined,
+        draft => duplicateBlocks(draft, present, newId), restore);
+    } catch (problem) {
+      if (current()) setJobError(problem instanceof ApiError ? errorText(problem) : t("speech.changedElsewhere"));
+    } finally {
+      if (cloning.current === session) cloning.current = null;
+    }
   };
   const addNear = (target: string, where: "above" | "below") => {
     if (!blockIndex.has(target) || latestProject.current !== project) return;

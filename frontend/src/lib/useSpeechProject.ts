@@ -3,6 +3,8 @@ import i18n from "./i18n";
 import { ApiError, isObsoleteSnapshot, projectRev, snapshotRev } from "./api";
 import { managedTakeProjection, sameRecording, speechApi, type ManagedTakeState, type SpeechProject, type UnlinkTransport } from "./speech";
 import { cloneProject, patchReviewedBlock } from "./blockEdits";
+import { confirmedPlain, requestCopies } from "./ipaClone";
+import type { AuthorIpaRequest } from "./ipaAnnotations";
 import { numeralPlan, numeralSnapshot } from "./numerals";
 import { planProjectMerge, withServerTakes } from "./projectMerge";
 import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
@@ -13,6 +15,8 @@ import { errorText } from "./voices";
 
 const SAVE_DELAY = 500;
 const HISTORY = 100;
+type HistoryFocus = (redo: boolean) => void;
+type HistoryEntry<T> = { project: T; focus?: HistoryFocus };
 
 type DirectedBook = SpeechProject & { director?: unknown };
 type DirectorReceiver = (pid: string, prior: SpeechProject, fresh: SpeechProject, director: unknown) => boolean;
@@ -232,7 +236,8 @@ const SPEECH: Doc<SpeechProject> = {
   },
   get: pid => speechApi.get(pid), put: speechApi.put,
   keep: (cur, saved) => withServerTakes({ ...cur, status: saved.status }, saved),
-  plan: planProjectMerge, clone: cloneProject, readable: readableProject,
+  plan: planProjectMerge, clone: cloneProject,
+  readable: book => readableProject(book) && !("ipa_annotations" in book),
 };
 const LISTEN: Doc<ListenProject> = {
   get: listenApi.get, put: listenApi.put,
@@ -351,7 +356,52 @@ export function useSpeechProject(pid: string) {
       unlinking.current = false;
     }
   }
-  return { ...editor, ...recovery, installed, unlinkManaged, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
+  async function duplicateSelected(ids: string[], current: () => boolean, request: AuthorIpaRequest | undefined,
+    local: (draft: SpeechProject) => string[], select: (copies: string[] | null) => void) {
+    const changed = () => new Error(i18n.t("speech.changedElsewhere"));
+    const start = batch.begin();
+    if (!project || start?.project !== project || !ids.length) throw changed();
+    const snapshot = { pid, generation: start.generation };
+    const wanted = new Set(ids);
+    const selected = (book: SpeechProject) => book.chapters.flatMap(c => c.blocks.filter(b => wanted.has(b.id)));
+    const targets = selected(project);
+    if (targets.length !== ids.length || new Set(targets.map(b => b.id)).size !== ids.length) throw changed();
+    await editor.flushStrict();
+    const before = batch.current(snapshot);
+    const revision = snapshotRev(before);
+    const reads = bookReads.get(pid.toLowerCase());
+    if (!before || revision === undefined || !reads || !current() || !equalJson(selected(before), targets)
+      || sources.get(before)?.contents !== JSON.stringify(before)) throw changed();
+    const check = () => {
+      if (!current() || batch.current(snapshot) !== before || !recovery.diagnosticActivity.isDiagnosticCurrent(before)
+        || sources.get(before)?.pid !== pid || reads.noticeRev > revision || snapshotRev(reads.highest) !== revision
+        || bookWrites.has(pid.toLowerCase()) || projectRev(pid) !== revision) throw changed();
+    };
+    check();
+    let copies: string[];
+    const focus = (redo: boolean) => select(redo ? copies : null);
+    if (request && before === project && await confirmedPlain(pid, revision, targets, request)) {
+      check();
+      batch.apply(draft => {
+        copies = local(draft);
+        return draft;
+      }, focus);
+    } else {
+      check();
+      await replaceCurrent(before, async () => {
+        const result = await requestCopies(pid, revision, targets.map(b => b.id), before);
+        // The nested POST document has no snapshot token. Only the matching GET can own the next PUT.
+        if (!reads.editors.has(isBusy) || snapshotRev(before) !== revision) throw changed();
+        const fresh = await speechApi.get(pid);
+        if (snapshotRev(fresh) !== revision + 1 || snapshotRev(reads.highest) !== revision + 1
+          || reads.noticeRev > revision + 1 || !equalJson(result.project, fresh)) throw changed();
+        copies = result.ids;
+        return fresh;
+      }, focus);
+    }
+    if (current()) focus(true);
+  }
+  return { ...editor, ...recovery, installed, unlinkManaged, duplicateSelected, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
@@ -400,8 +450,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   // Keep the original response: neither a clone nor another consumer's read owns this revision.
   let lastSaved: T | null = null;
   let baseRev: number | undefined;
-  const past: T[] = [];
-  const future: T[] = [];
+  const past: HistoryEntry<T>[] = [];
+  const future: HistoryEntry<T>[] = [];
   let timer: number | null = null;
   let pending: Promise<void> | null = null;
   let replacing = false;
@@ -778,11 +828,11 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     }
   }
 
-  function edit(change: (p: T) => T, from?: T | null, separate = false) {
+  function edit(change: (p: T) => T, from?: T | null, separate = false, focus?: HistoryFocus) {
     if (!active || !latest || (doc.boundary && (!from || doc.boundary(from, latest)))) return;
     // One full history copy per typing burst, not per keystroke.
     if ((timer === null || separate || separateNextEdit) && !conflict && !replacing) {
-      past.push(structuredClone(latest));
+      past.push({ project: structuredClone(latest), focus });
       if (past.length > HISTORY) past.shift();
       future.length = 0;
     }
@@ -798,14 +848,15 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     show();
   }
 
-  function step(from: T[], to: T[]) {
+  function step(from: HistoryEntry<T>[], to: HistoryEntry<T>[]) {
     if (!active || !latest || !from.length || replacing || conflict) return;
     batchGeneration++;
-    to.push(structuredClone(latest));
-    const entry = from.pop()!;
+    const { project: entry, focus } = from.pop()!;
+    to.push({ project: structuredClone(latest), focus });
     latest = doc.keep && lastSaved ? doc.keep(entry, lastSaved) : entry;
     void save();
     show();
+    focus?.(from === future);
   }
 
   function install(fresh: T, confirmed = false) {
@@ -827,7 +878,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     clearHistory();
   }
 
-  async function replace(request: () => Promise<T>, expected?: T): Promise<T> {
+  async function replace(request: () => Promise<T>, expected?: T, focus?: HistoryFocus): Promise<T> {
     batchGeneration++;
     if (expected === undefined) await settle();
     else if (!isDiagnosticCurrent(expected)) throw new Error(i18n.t("speech.changedElsewhere"));
@@ -852,13 +903,25 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
         hold("merge", fresh, plan.conflicts);
         throw new Error(i18n.t("speech.changedElsewhere"));
       }
+      if (focus) {
+        if (missed) throw new Error(i18n.t("speech.changedElsewhere"));
+        past.push({ project: structuredClone(before), focus });
+        if (plan) past.push({ project: structuredClone(fresh) });
+        if (past.length > HISTORY) past.splice(0, past.length - HISTORY);
+        future.length = 0;
+        separateNextEdit = true;
+        accept(fresh, plan ? plan.project : fresh);
+        return fresh;
+      }
       const refresh = missed;
       install(fresh);
       missed = refresh;
       if (plan) latest = plan.project;
       return fresh;
     } catch (problem) {
-      if (doc.readable && active && generation === epoch && !conflict && !rejectedBeforeWrite(problem)) {
+      if (focus && active && generation === epoch && !conflict) {
+        missed = true;
+      } else if (doc.readable && active && generation === epoch && !conflict && !rejectedBeforeWrite(problem)) {
         uncertain = true;
         epoch++;
         await readConflict("unknownWrite");
@@ -926,13 +989,14 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   return {
     mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
-    replaceCurrent: (expected: T, request: () => Promise<T>) => replace(request, expected),
+    replaceCurrent: (expected: T, request: () => Promise<T>, focus?: HistoryFocus) => replace(request, expected, focus),
     advanceSnapshot(prior: T, fresh: T, updateHistory: (entry: T) => T) {
       // The GET already superseded prior in the shared cache; its revision must still match our own base.
       if (isBusy() || mergePending || prior !== lastSaved || baseRev === undefined || snapshotRev(prior) !== baseRev
           || snapshotRev(fresh) !== baseRev + 1 || stale(fresh)) return false;
-      const updatedPast = past.map(updateHistory);
-      const updatedFuture = future.map(updateHistory);
+      const update = (entry: HistoryEntry<T>) => ({ ...entry, project: updateHistory(entry.project) });
+      const updatedPast = past.map(update);
+      const updatedFuture = future.map(update);
       past.splice(0, past.length, ...updatedPast);
       future.splice(0, future.length, ...updatedFuture);
       accept(fresh, fresh);
@@ -948,7 +1012,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
         return batchReady() && snapshot.pid === pid
           && snapshot.generation === batchGeneration ? latest : null;
       },
-      apply: (change: (project: T) => T) => edit(change, undefined, true),
+      apply: (change: (project: T) => T, focus?: HistoryFocus) => edit(change, undefined, true, focus),
       cancel() { batchGeneration++; },
     },
     trackJob() {
