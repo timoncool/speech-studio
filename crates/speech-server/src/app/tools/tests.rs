@@ -637,6 +637,7 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/setup/ipa-dictionaries/confirm", "Only the native author can accept a specific IPA dictionary licence and pin."),
     ("POST", "/projects/{pid}/blocks/{bid}/ipa-annotations/suggestions", "only the native author may inspect private drafts for a saved occurrence"),
     ("POST", "/projects/{pid}/duplicate-blocks", "only the native author window may copy private IPA bindings"),
     ("GET", "/projects/{pid}/blocks/{bid}/ipa-annotations", "private pronunciation notes belong to the native author window"),

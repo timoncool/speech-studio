@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
 pub(super) mod suggestions;
+pub(crate) mod dictionary_download;
 
 #[cfg(test)]
 mod tests;

@@ -408,7 +408,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/engine/openrouter/catalog", get(endpoints::openrouter_catalog))
         .route("/engine/openrouter/catalog/refresh", post(endpoints::openrouter_catalog_refresh))
         .route("/engine/server/models", get(endpoints::server_models))
-        .route("/setup/status", get(setup_status))
+        .route("/setup/status", get(setup_status).route_layer(axum::middleware::from_fn(dictionary_projection)))
+        .route("/setup/ipa-dictionaries/confirm", post(confirm_dictionary)
+            .route_layer(axum::middleware::from_fn(acting_settings::author_only)))
         .route("/setup/catalogue", get(crate::components::catalogue_status))
         .route(
             "/setup/catalogue/check",
@@ -427,7 +429,7 @@ pub fn build_router(state: AppState) -> Router {
             post(crate::components::catalogue_rollback).route_layer(catalogue_window),
         )
         .route("/setup/download", post(setup_download))
-        .route("/setup/cancel", post(setup_cancel))
+        .route("/setup/cancel", post(setup_cancel).route_layer(axum::middleware::from_fn(dictionary_projection)))
         .route("/setup/remove", post(setup_remove))
         .route("/setup/open-models", post(setup_open_models))
         .route("/setup/browse", post(setup_browse))

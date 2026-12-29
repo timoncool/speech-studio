@@ -10,6 +10,49 @@ use axum::Json;
 use serde_json::json;
 use serde_json::Value;
 use std::path::Path;
+use crate::speech::dictionary_download::{self, Consent};
+
+#[derive(Clone)]
+struct DictionaryProjection;
+
+tokio::task_local! { static AUTHOR: (); }
+
+impl AppState {
+    /// Native IPC must verify the main webview before constructing this request.
+    pub fn author_dictionary_request(port: u16, action: Option<Value>) -> axum::extract::Request {
+        let path = match &action {
+            None => "/setup/status",
+            Some(body) if body.get("action").is_some() => "/setup/cancel",
+            Some(_) => "/setup/ipa-dictionaries/confirm",
+        };
+        let mut request = super::acting_settings::author_request(port, action);
+        request.extensions_mut().insert(DictionaryProjection);
+        if path != "/setup/status" { *request.method_mut() = axum::http::Method::POST; }
+        *request.uri_mut() = axum::http::Uri::from_static(path);
+        request
+    }
+}
+
+pub(super) async fn dictionary_projection(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    if request.extensions().get::<DictionaryProjection>().is_none() {
+        return next.run(request).await;
+    }
+    AUTHOR.scope((), super::acting_settings::author_only(request, next)).await
+}
+
+pub(super) async fn confirm_dictionary(
+    State(st): State<AppState>,
+    body: Result<Json<Consent>, axum::extract::rejection::JsonRejection>,
+) -> Response {
+    let Ok(Json(consent)) = body else {
+        return dl_error_response(setup::DlError::new("invalid_request", "invalid_dictionary_consent"));
+    };
+    match tokio::task::spawn_blocking(move || st.downloads.confirm_dictionary(consent)).await {
+        Ok(Ok(job)) => Json(json!({"download":job})).into_response(),
+        Ok(Err(e)) => dl_error_response(e),
+        Err(e) => join_failure(e),
+    }
+}
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +62,7 @@ pub(super) fn dl_error_response(e: setup::DlError) -> Response {
     let status = match e.code {
         "digest_changed" | "package_incompatible" | "generation_changed" | "selection_changed"
         | "held" | "not_installed" | "rollback_unavailable" | "dependency_busy"
-        | "offline_missing" | "offline_import_failed" => StatusCode::CONFLICT,
+        | "offline_missing" | "offline_import_failed" | "blocked_external_asset" => StatusCode::CONFLICT,
         "window_required" => StatusCode::FORBIDDEN,
         "busy" | "requirement_blocked" | "requirement_changed" => StatusCode::CONFLICT,
         "invalid_installation" | "unknown_requirement" | "invalid_request" => StatusCode::BAD_REQUEST,
@@ -49,16 +92,22 @@ pub(super) async fn full_setup_status(root: std::path::PathBuf, downloads: &supe
 
 async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, detailed: bool) -> Result<Value, String> {
     let catalog = downloads.catalog;
-    let (mut status, packages) = tokio::task::spawn_blocking(move || {
+    let author = AUTHOR.try_with(|_| ()).is_ok();
+    let (mut status, packages, dictionaries) = tokio::task::spawn_blocking(move || {
         (app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed),
-            packages::rows(&root))
+            packages::rows(&root), author.then(|| dictionary_download::status(&root, &app::models_root(&root), catalog)))
     })
         .await
         .map_err(|e| e.to_string())?;
     let snapshot = downloads.snapshot().map_err(|e| e.detail)?;
     status.active = snapshot.active;
     status.queue = snapshot.queue;
+    if !author {
+        status.active = status.active.filter(|job| !job.dictionary());
+        status.queue.items.retain(|job| !job.dictionary());
+    }
     let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
+    if let Some(rows) = dictionaries { value["ipaDictionaries"] = rows; }
     value["packages"] = Value::Array(packages.map_err(|e| e.to_string())?);
     Ok(value)
 }
@@ -232,6 +281,7 @@ pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extr
         }
     };
     let dl = st.downloads;
+    let author = AUTHOR.try_with(|_| ()).is_ok();
     match tokio::task::spawn_blocking(move || {
         let (id, attempt, action) = match request {
             CancelRequest::Legacy {} => {
@@ -248,8 +298,8 @@ pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extr
             _ => return Err(setup::DlError::new("invalid_request", "Invalid download action")),
         };
         if dl.package_job(&id)? { local?; }
-        let job = dl.control(&id, attempt, &action)?;
-        Ok(json!({"paused":action == "pause", "download":job}))
+        let job = if author { dl.author_stop(&id, attempt, &action)? } else { dl.control(&id, attempt, &action)? };
+        Ok(json!({"paused":job.status == app::downloads::DownloadStatus::Paused, "download":job}))
     }).await {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(e)) => dl_error_response(e),

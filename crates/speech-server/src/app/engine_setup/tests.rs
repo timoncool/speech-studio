@@ -2,6 +2,54 @@ use super::*;
 use crate::setup::component_status;
 use std::cell::RefCell;
 
+#[test]
+fn dictionary_attempts_share_the_fifo_but_require_author_consent() {
+    use crate::app::downloads::{Downloads, DownloadStatus};
+    use crate::speech::dictionary_download::Dictionary;
+    let dir = tempfile::tempdir().unwrap();
+    let dl = Downloads::open(dir.path());
+    let consent = Dictionary::IpaRuaccentHomographs.consent();
+    let mut held = None;
+    let first = dl.confirm_dictionary_with(consent, |run| {
+        held = Some(run);
+        Ok(())
+    }).unwrap();
+    assert_eq!(first.ids, ["ruaccent"]);
+    assert_eq!(dl.confirm_dictionary(Dictionary::IpaRuaccentHomographs.consent()).unwrap(), first);
+    let revision = dl.snapshot().unwrap().queue.revision;
+    for action in ["pause", "cancel", "resume", "retry"] {
+        assert_eq!(dl.control(&first.id, first.attempt, action).unwrap_err().code, "window_required");
+    }
+    assert_eq!(dl.start(vec!["ipa-ruaccent-homographs".into()]).unwrap_err().code, "window_required");
+    assert_eq!(dl.snapshot().unwrap().queue.revision, revision);
+    let second = dl.confirm_dictionary(Dictionary::IpaRuaccentYoHomographs.consent()).unwrap();
+    assert_eq!(second.position, Some(1));
+    assert_eq!(dl.author_stop(&second.id, 1, "cancel").unwrap().status, DownloadStatus::Cancelled);
+    let draining = dl.author_stop(&first.id, 1, "pause").unwrap();
+    assert_eq!(draining.status, DownloadStatus::Downloading);
+    assert_eq!(draining.phase, "pausing");
+    assert!(dl.begin_mutation(Some(&first.ids)).is_err());
+    assert!(crate::model_storage::reserve(dir.path()).is_err());
+    held.unwrap()();
+    let snapshot = Downloads::open(dir.path()).snapshot().unwrap();
+    assert_eq!(snapshot.queue.items.len(), 2);
+    assert_eq!(snapshot.queue.items[0].status, DownloadStatus::Paused);
+    assert_eq!(snapshot.queue.items[1].status, DownloadStatus::Cancelled);
+    assert!(snapshot.queue.revision > revision);
+    let reopened = Downloads::open(dir.path());
+    let mut resumed = None;
+    let retry = reopened.confirm_dictionary_with(Dictionary::IpaRuaccentHomographs.consent(), |run| {
+        resumed = Some(run);
+        Ok(())
+    }).unwrap();
+    assert_eq!(retry.id, first.id);
+    assert_eq!(retry.attempt, 2);
+    assert_eq!(reopened.author_stop(&first.id, 1, "pause").unwrap_err().code, "busy");
+    reopened.author_stop(&retry.id, 2, "cancel").unwrap();
+    resumed.unwrap()();
+    assert_eq!(reopened.active().unwrap().status, DownloadStatus::Cancelled);
+}
+
 fn selection(root: &Path, value: Value) -> std::path::PathBuf {
     let models = root.join("models");
     std::fs::create_dir_all(&models).unwrap();

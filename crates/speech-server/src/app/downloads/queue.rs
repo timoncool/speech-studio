@@ -36,6 +36,10 @@ impl QueueSnapshot {
 }
 
 impl DownloadJob {
+    pub(crate) fn dictionary(&self) -> bool {
+        self.resume_target.as_deref().is_some_and(|s| s.starts_with("ipa:"))
+    }
+
     pub(super) fn live(&self) -> bool {
         matches!(self.status, DownloadStatus::Queued | DownloadStatus::Downloading)
     }
@@ -203,12 +207,22 @@ impl Downloads {
     }
 
     pub fn control(&self, id: &str, attempt: u64, action: &str) -> Result<DownloadJob, DlError> {
+        self.control_checked(id, attempt, action, false)
+    }
+
+    pub(crate) fn author_stop(&self, id: &str, attempt: u64, action: &str) -> Result<DownloadJob, DlError> {
+        if !matches!(action, "pause" | "cancel") { return Err(busy()); }
+        self.control_checked(id, attempt, action, true)
+    }
+
+    fn control_checked(&self, id: &str, attempt: u64, action: &str, author: bool) -> Result<DownloadJob, DlError> {
         self.readable()?;
         if id.is_empty() || attempt == 0 || !matches!(action, "resume" | "retry" | "cancel" | "pause") {
             return Err(DlError::new("invalid_request", "Invalid download control"));
         }
         if matches!(action, "resume" | "retry") {
             let job = lock(&self.inner.state).latest(id, attempt)?.clone();
+            if job.dictionary() { return Err(DlError::new("window_required", "dictionary_consent_required")); }
             if !matches!((action, job.status),
                 ("resume", DownloadStatus::Paused | DownloadStatus::Interrupted) | ("retry", DownloadStatus::Failed)) {
                 return Err(busy());
@@ -223,11 +237,17 @@ impl Downloads {
         let _publish = self.inner.publishing.enter();
         let mut state = lock(&self.inner.state).clone();
         let mut job = state.latest(id, attempt)?.clone();
+        if job.dictionary() != author { return Err(DlError::new("window_required", "dictionary_consent_required")); }
         let active = job.running(id, attempt);
         if !active && !(job.status == DownloadStatus::Queued && action == "cancel") {
             return Err(busy());
         }
         job.status = if action == "pause" { DownloadStatus::Paused } else { DownloadStatus::Cancelled };
+        let draining = active && job.dictionary();
+        if draining {
+            job.status = DownloadStatus::Downloading;
+            job.phase = if action == "pause" { "pausing" } else { "cancelling" }.into();
+        }
         job.position = None;
         job.updated_at = now_s();
         job.speed_bps = 0;
@@ -245,6 +265,7 @@ impl Downloads {
             flag.store(if saved.is_ok() { PAUSED } else { RUNNING }, Ordering::SeqCst);
         }
         saved?;
+        if draining { return Ok(job); }
         let mut dispatch = lock(&self.inner.pending);
         if !active || (!dispatch.executing && dispatch.jobs.len() == 1) {
             let index = dispatch.jobs.iter().position(|w| w.id == id && w.attempt == attempt);
@@ -312,8 +333,12 @@ impl Downloads {
         self.readable()?;
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
         let prepared = if let Some(token) = generation {
-            let plan = crate::app::component_sessions::Plan::resume(&self.inner.repo_root, &token)?;
-            Prepared::generation(&self.inner.repo_root, &self.inner.models_root, plan.transfer()?, token)
+            if token.starts_with("ipa:") {
+                self.dictionary_plan(&token)?
+            } else {
+                let plan = crate::app::component_sessions::Plan::resume(&self.inner.repo_root, &token)?;
+                Prepared::generation(&self.inner.repo_root, &self.inner.models_root, plan.transfer()?, token)
+            }
         } else {
             self.prepare(&ids, requirement.as_ref())?
         };
@@ -332,7 +357,7 @@ impl Downloads {
         let target = transfer_target(&self.inner.repo_root, &self.inner.models_root, &prepared)?;
         let state = lock(&self.inner.state).clone();
         let same = |j: &DownloadJob| j.requirement == requirement && (requirement.is_some() || j.ids == ids)
-            && j.resume_target.as_ref().filter(|s| s.starts_with("generation:")) == prepared.generation.as_ref();
+            && j.resume_target.as_ref().filter(|s| s.starts_with("generation:") || s.starts_with("ipa:")) == prepared.generation.as_ref();
         let previous = match requested {
             Some((id, attempt)) => Some(state.latest(id, attempt)?),
             None => state.queue.items.iter().rev().find(|j| same(j))

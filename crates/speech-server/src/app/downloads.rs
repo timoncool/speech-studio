@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::setup::{self, DlError};
 use super::engine_setup::repair::Prepared;
+use crate::speech::dictionary_download::{self, Consent, Dictionary};
 
 mod queue;
 pub(super) mod packages;
@@ -148,10 +149,13 @@ fn pin_digest(data: &Path, models: &Path, prepared: &Prepared) -> String {
 }
 
 fn transfer_target(data: &Path, models: &Path, prepared: &Prepared) -> Result<String, DlError> {
-    let roots = serde_json::json!([
+    let mut roots = serde_json::json!([
         data.canonicalize()?.as_os_str().as_encoded_bytes(),
         models.canonicalize()?.as_os_str().as_encoded_bytes(),
     ]);
+    if prepared.generation.as_deref().is_some_and(|token| token.starts_with("ipa:")) {
+        roots = serde_json::json!([roots, setup::MoveWriter::stored_identity(&models.canonicalize()?)?]);
+    }
     Ok(format!("{}:{}", pin_digest(data, models, prepared), blake3::hash(roots.to_string().as_bytes()).to_hex()))
 }
 
@@ -268,6 +272,9 @@ impl Downloads {
 
     /// Принять заявку в общую очередь установки.
     pub fn start(&self, ids: Vec<String>) -> Result<DownloadJob, DlError> {
+        if ids.iter().any(|id| serde_json::from_value::<Dictionary>(Value::String(id.clone())).is_ok()) {
+            return Err(DlError::new("window_required", "dictionary_consent_required"));
+        }
         self.start_with(ids, None, |run| {
             std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
         })
@@ -304,14 +311,49 @@ impl Downloads {
         })
     }
 
+    pub(crate) fn confirm_dictionary(&self, consent: Consent) -> Result<DownloadJob, DlError> {
+        self.confirm_dictionary_with(consent, |run| {
+            std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
+        })
+    }
+
+    pub(super) fn confirm_dictionary_with(
+        &self, consent: Consent, spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<DownloadJob, DlError> {
+        self.enqueue(Vec::new(), None, None, None, Some(consent.token()?), spawn)
+    }
+
+    fn dictionary_plan(&self, token: &str) -> Result<Prepared, DlError> {
+        let data = &self.inner.repo_root;
+        let models = &self.inner.models_root;
+        let plan = Consent::parse(token)?.id.plan(data, models, (self.catalog)())?;
+        if models != &super::models_root(data) {
+            return Err(DlError::new("requirement_changed", "dictionary_root_changed"));
+        }
+        if plan.ids() == ["ruaccent"] {
+            // Package generations live outside the flat tree read by local stress hints.
+            let snapshot = crate::model_storage::sessions(data).pin()
+                .map_err(|e| DlError::new("busy", e.to_string()))?;
+            match snapshot.acquire("ruaccent") {
+                Err(e) if e.to_string() == "not_selected" => {}
+                Err(e) => return Err(DlError::new("generation_changed", e.to_string())),
+                Ok(_) => return Err(DlError::new("generation_changed", "dictionary_root_changed")),
+            }
+        }
+        Ok(Prepared::generation(data, models, plan, token.to_owned()))
+    }
+
     fn run(&self, job: &DownloadJob, prepared: &Prepared, pause: Arc<AtomicU8>, reserved: bool) -> Result<Value, DlError> {
         let stop = || pause.load(Ordering::SeqCst) == PAUSED;
         let on_progress = |ev: Value| self.progress(&job.id, job.attempt, &ev);
         // a panic in the download must end the job as failed: a thread gone silently leaves it «downloading» for good
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let generation = prepared.generation.as_ref().map(|token|
+            let dictionary = prepared.generation.as_deref().filter(|s| s.starts_with("ipa:"));
+            let generation = prepared.generation.as_ref().filter(|_| dictionary.is_none()).map(|token|
                 super::component_sessions::Plan::resume(&self.inner.repo_root, token)).transpose()?;
-            let current = if let Some(plan) = &generation {
+            let current = if let Some(token) = dictionary {
+                self.dictionary_plan(token)?
+            } else if let Some(plan) = &generation {
                 Prepared::generation(&self.inner.repo_root, &self.inner.models_root, plan.transfer()?, plan.token()?)
             } else {
                 self.prepare(&job.ids, job.requirement.as_ref())?
@@ -331,7 +373,18 @@ impl Downloads {
             if stop() {
                 return Err(DlError::new(setup::CANCELLED, t!("setup-paused")));
             }
-            if let Some(plan) = generation {
+            if let Some(token) = dictionary {
+                let data = &self.inner.repo_root;
+                let models = &self.inner.models_root;
+                let validate = || {
+                    if transfer_target(data, models, &self.dictionary_plan(token)?)? != target {
+                        return Err(DlError::new("requirement_changed", "dictionary_target_changed"));
+                    }
+                    Ok(())
+                };
+                dictionary_download::install(data, models, &prepared.transfer, &stop, &on_progress, validate, || seal(&pause))?;
+                Ok(Value::Null)
+            } else if let Some(plan) = generation {
                 setup::fetch_plan(&prepared.transfer, &stop, &on_progress, || Ok((None, ())),
                     || seal(&pause), |_| ())?;
                 plan.complete()?;
@@ -360,17 +413,18 @@ impl Downloads {
                     }
                 }
                 Err(e) if e.code == setup::CANCELLED => {
-                    job.status = DownloadStatus::Paused;
+                    job.status = if job.phase == "cancelling" { DownloadStatus::Cancelled } else { DownloadStatus::Paused };
+                    if job.dictionary() { job.phase.clear(); }
                 }
                 Err(e) => {
                     tracing::warn!("download {:?}: {} ({})", job.ids, e.detail, e.code);
-                    crate::app::hub::setup_failed(e.code, &job.ids, &e.detail);
+                    if !job.dictionary() { crate::app::hub::setup_failed(e.code, &job.ids, &e.detail); }
                     job.status = DownloadStatus::Failed;
                     job.error_code = Some(e.code.to_string());
                     job.error = Some(e.detail);
                 }
             }
-            if job.status == DownloadStatus::Completed {
+            if job.status == DownloadStatus::Completed && !job.dictionary() {
                 crate::app::hub::setup_ready();
             }
             state.queue.record(state.active.as_ref());
@@ -386,6 +440,7 @@ impl Downloads {
         let _publish = self.inner.publishing.enter();
         let mut state = lock(&self.inner.state).clone();
         let Some(job) = state.active.as_mut().filter(|j| j.running(id, attempt)) else { return };
+        if matches!(job.phase.as_str(), "pausing" | "cancelling") { return; }
         let num = |k: &str| ev.get(k).and_then(Value::as_u64);
         if let Some(phase) = ev.get("phase").and_then(Value::as_str) {
             job.phase = phase.to_string();

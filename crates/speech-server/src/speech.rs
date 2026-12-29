@@ -29,6 +29,7 @@ mod drama_remarks_tests;
 mod duplicate;
 mod floor;
 mod ipa_annotations;
+pub(crate) use ipa_annotations::dictionary_download;
 mod jobs;
 mod live;
 mod metrics;

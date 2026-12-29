@@ -170,7 +170,7 @@ async fn private_book_cancellation_is_not_an_agent_action() {
     };
     let forged = json!({"id":id.to_string(),"window":window,
         "headers":{"x-speech-window":window,"x-book-import-id":id.to_string(),"Origin":"http://localhost"}});
-    let names = ["book_import_cancel", "cancel_book_import"];
+    let names = ["book_import_cancel", "cancel_book_import", "setup_ipa_dictionaries_confirm", "confirm_dictionary"];
     for name in names {
         assert!(crate::app::agent::chat_call(name, &forged).await.is_err());
         assert!(!crate::app::agent::chat_tools().iter().any(|tool| tool["function"]["name"] == name));
@@ -267,6 +267,34 @@ async fn assembled_router_keeps_guards_protocols_methods_and_body_limits() {
             .body(body)
             .unwrap()
     };
+
+    let confirm = || AppState::author_dictionary_request(8797, Some(json!({
+        "id":"ipa-ruaccent-homographs", "version":"stale", "sha256":"bad"
+    })));
+    assert_eq!(confirm().uri().path(), "/setup/ipa-dictionaries/confirm");
+    assert_eq!(api.clone().oneshot(confirm()).await.unwrap().status(), StatusCode::CONFLICT);
+    let mut spoof = confirm();
+    spoof.extensions_mut().clear();
+    let mut other = confirm();
+    other.headers_mut().insert("x-speech-window", "other".parse().unwrap());
+    let mut agent = confirm();
+    agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+    for denied in [spoof, other, agent] {
+        assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::PATCH] {
+        let mut wrong = confirm();
+        *wrong.method_mut() = method;
+        assert_eq!(api.clone().oneshot(wrong).await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+    for native in [false, true] {
+        let mut status = AppState::author_dictionary_request(8797, None);
+        if !native { status.extensions_mut().clear(); }
+        let response = api.clone().oneshot(status).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8 << 20).await.unwrap()).unwrap();
+        assert_eq!(body.get("ipaDictionaries").is_some(), native);
+    }
 
     let draft = || AppState::author_ipa_suggestions_request(8797, "book", "line", 0, json!({})).unwrap();
     assert_eq!(draft().uri().path(), "/projects/book/blocks/line/ipa-annotations/suggestions");
