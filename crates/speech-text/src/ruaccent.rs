@@ -9,6 +9,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use ort::session::Session;
 use ort::value::TensorRef;
 
+pub mod v2_text;
+mod v2_stress;
+
 pub use crate::stress::{is_russian, Stressed};
 use crate::stress::{is_vowel, Inference, Rules};
 

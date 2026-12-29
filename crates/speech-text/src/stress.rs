@@ -60,9 +60,9 @@ pub struct WordNote {
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]
-pub struct Stressed {
+pub struct Stressed<W = WordNote> {
     pub text: String,
-    pub words: Vec<WordNote>,
+    pub words: Vec<W>,
 }
 
 pub trait Inference {
@@ -92,7 +92,7 @@ fn read_gz(path: &Path) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn json_gz<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
+pub(crate) fn json_gz<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     serde_json::from_slice(&read_gz(path)?).map_err(|e| format!("{}: {e}", path.display()))
 }
 
