@@ -1,4 +1,9 @@
 import { ApiError, BASE, WINDOW_ID, apiFetch, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import type { Performance } from "./performance/types";
+
+export type ManagedTakeState = { block_id: string; take: number; plan_id: string; recipe_hash: string; managed: boolean; reason?: string };
+export type UnlinkBody = { request_id: string; expected_revision: number; take: number; plan_id: string; recipe_hash: string; confirmed: true };
+export type UnlinkTransport = (pid: string, bid: string, body: UnlinkBody) => Promise<{ unlinked: true; block_id: string; take: number }>;
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -114,6 +119,7 @@ export type UnknownWord = { word: string; count: number; why: "unread" | "no_str
 export type BlockState = "pending" | "ready" | "stale" | "failed" | "skipped";
 export type SpeechProject = {
   kind: "speech"; version: number; name: string; created: number; settings: SpeechSettings;
+  performance?: Performance; reading_revisions?: Record<string, string>; _managed_takes?: ManagedTakeState[];
   cast: Record<string, string>; cast_engines?: Record<string, string>;
   /** A speaker's own sampling, over the project's. */
   cast_params?: Record<string, SpeechParams>; chapters: Chapter[]; dictionary: DictEntry[];
@@ -226,8 +232,9 @@ export const speechApi = {
    * revision is not remembered as the window's own. */
   peek: (pid: string) => globalThis.fetch(`${BASE}/projects/${pid}`, { headers: { "x-speech-window": WINDOW_ID } }).then(coded<SpeechProject>),
   put: (pid: string, project: SpeechProject, base?: number) => {
-    const { status: _status, ...body } = project;
+    const { status: _status, _managed_takes, ...body } = project;
     void _status;
+    void _managed_takes;
     return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
   },
   /** Replaces the chapters and optionally the name; empty text without files clears the project. */
