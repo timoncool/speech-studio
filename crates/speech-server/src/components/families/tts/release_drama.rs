@@ -13,6 +13,19 @@ const FEATURE: &str = "drama-cuda133";
 // CUDA 13 capability alone does not attest the runtime imported by either binary.
 const CUDA_RUNTIME: Option<&str> = None;
 
+#[cfg(windows)]
+impl Snapshot {
+    pub(crate) fn drama_windows_version(&self) -> Result<&'static str> {
+        let selection = self.resolve(Build::Cuda13, &["drama-engine".into()],
+            &Default::default(), Default::default())?;
+        let [choice] = selection.choices() else { anyhow::bail!("drama_dependency") };
+        let [file] = selection.files() else { anyhow::bail!("drama_layout") };
+        ensure!(choice.release_id == ENGINE && file.role == "library"
+            && file.path == "drama-engine/drama_engine.dll", "drama_release");
+        Ok("0.1.3")
+    }
+}
+
 pub(super) fn register(registry: &mut Registry) {
     if registry.host.backend != "cuda13" || registry.host.arch != "x86_64" {
         return;
@@ -139,6 +152,8 @@ mod tests {
             "drama_platform"
         };
         assert_eq!(error.to_string(), reason);
+        #[cfg(windows)]
+        assert_eq!(snapshot.drama_windows_version().unwrap_err().to_string(), reason);
     }
 
     fn host(os: &str, backend: &str) -> Registry {
@@ -163,6 +178,10 @@ mod tests {
             ("linux", "libdrama_engine.so", 32_642_032, "b9beb23321fd63025facb2fa1d90087d3dd03069475aa60ad60c3fb3c97892b4"),
         ] {
             let registry = host(os, "cuda13");
+            let runtime = doc.resolve(&registry.host, &["drama-engine".into()]).unwrap();
+            assert_eq!(runtime.files.len(), 1);
+            assert_eq!(runtime.files[0].role, "library");
+            assert_eq!(runtime.bytes, bytes);
             let plan = doc.resolve(&registry.host, &ids).unwrap();
             assert_eq!(plan.units.len(), 2);
             assert_eq!(plan.units[0].version, "0.1.3");

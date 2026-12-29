@@ -211,6 +211,9 @@ pub fn storage_free_bytes(path: &Path) -> Option<u64> {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentStatus {
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drama_runtime: Option<DramaRuntime>,
     pub id: String,
     pub name: String,
     pub purpose: String,
@@ -606,11 +609,20 @@ fn import_files(
                     claimed = true;
                 }
                 let stage = tx.stage_path(&dest)?;
-                if let Err(e) = adopt_file(src, &stage, copy) {
+                #[cfg(windows)]
+                let adopted = if drama_windows::is_library(f) {
+                    std::fs::copy(src, &stage).map(|_| ())
+                } else {
+                    adopt_file(src, &stage, copy)
+                };
+                #[cfg(not(windows))]
+                let adopted = adopt_file(src, &stage, copy);
+                if let Err(e) = adopted {
                     report.errors.push(format!("{} -> {}: {e}", src.display(), dest.display()));
                     continue;
                 }
                 verify_download(f, &stage, &|| false, &|_| {}, 0, f.size)?;
+                roots.checked(f.dest_rel)?;
                 tx.replace(&dest, &stage)?;
                 if is_program(f) {
                     installation::save_program(&mut tx, roots, f)?;
@@ -1481,6 +1493,12 @@ fn verify_progress(progress: &ProgressCb, f: &FileSpec, done: u64, total: u64) {
 
 fn verify_download(f: &FileSpec, part: &Path, cancel: &dyn Fn() -> bool, progress: &ProgressCb, checked: u64, check_total: u64,
 ) -> Result<(), DlError> {
+    #[cfg(windows)]
+    if drama_windows::is_library(f) {
+        return drama_windows::verify(f, part, cancel, &|n| {
+            verify_progress(progress, f, checked.saturating_add(n), check_total);
+        });
+    }
     let size = std::fs::metadata(part).map_err(installation::io_error)?.len();
     if size != f.size {
         return Err(DlError::new(

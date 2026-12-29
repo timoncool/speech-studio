@@ -3,6 +3,9 @@
 use super::*;
 use storage::Roots;
 
+#[cfg(windows)]
+pub(crate) mod drama_status;
+
 #[path = "storage.rs"]
 pub(crate) mod storage;
 
@@ -70,6 +73,10 @@ pub(super) fn file_installed(repo_root: &Path, f: &FileSpec) -> bool {
 }
 
 pub(crate) fn file_installed_in(roots: &Roots, f: &FileSpec) -> bool {
+    #[cfg(windows)]
+    if drama_windows::is_library(f) {
+        return drama_status::inspect(roots, f).is_pin();
+    }
     match f.extract {
         Extract::None => {
             let Ok(dest) = roots.checked_target(f.dest_rel) else { return false };
@@ -98,8 +105,15 @@ pub(crate) fn status_in(roots: &Roots, c: &Component, system: Option<&Path>) -> 
     let mut missing: Vec<String> = Vec::new();
     let mut bytes_on_disk = 0u64;
     let mut space_needed = 0u64;
+    #[cfg(windows)]
+    let drama_runtime = c.files.iter().find(|f| c.id == "drama3" && drama_windows::is_library(f))
+        .map(|f| drama_status::inspect(roots, f));
     for f in c.files {
-        if file_installed_in(roots, f) {
+        let present = || file_installed_in(roots, f);
+        #[cfg(windows)]
+        let present = || drama_runtime.as_ref().filter(|_| drama_windows::is_library(f))
+            .map_or_else(present, DramaRuntime::is_pin);
+        if present() {
             bytes_on_disk = bytes_on_disk.saturating_add(f.size);
         } else {
             missing.push(f.dest_rel.to_string());
@@ -149,6 +163,8 @@ pub(crate) fn status_in(roots: &Roots, c: &Component, system: Option<&Path>) -> 
         _ => (missing.is_empty(), from_system.then(|| "system".to_string())),
     };
     ComponentStatus {
+        #[cfg(windows)]
+        drama_runtime,
         id: c.id.to_string(),
         name: c.name.to_string(),
         purpose: c.purpose.to_string(),

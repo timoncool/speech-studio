@@ -1,0 +1,127 @@
+use super::*;
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DramaState {
+    Missing,
+    Confirmed,
+    Outdated,
+    Incompatible,
+    Busy,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DramaRuntime {
+    pub state: DramaState,
+    pub current_version: Option<&'static str>,
+    pub expected_version: Option<&'static str>,
+    pub reason: Option<&'static str>,
+    pub can_repair: Option<bool>,
+    pub repair_id: Option<&'static str>,
+    pub ru_ipa: bool,
+    pub zh_pinyin: bool,
+}
+
+impl DramaRuntime {
+    pub(crate) fn is_pin(&self) -> bool {
+        matches!(self.state, DramaState::Confirmed | DramaState::Outdated)
+    }
+}
+
+pub(super) fn inspect(roots: &Roots, f: &FileSpec) -> DramaRuntime {
+    use std::os::windows::fs::OpenOptionsExt;
+    let verify = || -> Result<(), DlError> {
+        let path = roots.checked(f.dest_rel)?;
+        // DELETE access without delete-on-close probes sharing restrictions without renaming.
+        if let Err(error) = File::options().access_mode(0x10000).open(&path) {
+            if matches!(error.raw_os_error(), Some(32 | 33)) {
+                return Err(DlError::new("busy", error.to_string()));
+            }
+            if error.kind() != std::io::ErrorKind::NotFound {
+                return Err(error.into());
+            }
+        }
+        drama_windows::verify(f, &path, &|| false, &|_| {})?;
+        roots.checked(f.dest_rel)?;
+        Ok(())
+    };
+    let state = match verify() {
+        Ok(()) => DramaState::Outdated,
+        Err(e) if e.code == "busy" => DramaState::Busy,
+        Err(e) if e.code == "missing" => DramaState::Missing,
+        Err(_) => DramaState::Incompatible,
+    };
+    DramaRuntime {
+        state, current_version: None, expected_version: None,
+        reason: Some("drama_runtime_unverified"), can_repair: None, repair_id: None,
+        ru_ipa: false, zh_pinyin: false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn staged_substitution_rolls_back_the_library_and_receipt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::new(tmp.path(), &tmp.path().join("models"));
+        let pin = platform::DRAMA_ENGINE;
+        let dll = roots.target(pin.dest_rel);
+        fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        fs::write(&dll, b"old").unwrap();
+        fs::write(roots.record(&pin), b"old record").unwrap();
+        let mut tx = transaction::Transaction::begin(&roots.data, &roots.models).unwrap();
+        let stage = tx.stage_path(&dll).unwrap();
+        fs::write(&stage, b"new").unwrap();
+        tx.replace(&dll, &stage).unwrap();
+        installation::save_program(&mut tx, &roots, &pin).unwrap();
+        fs::write(&stage, b"bad").unwrap();
+        assert!(tx.commit(&|| false, || panic!("substituted stage")).is_err());
+        let reopened = transaction::Transaction::begin(&roots.data, &roots.models).unwrap();
+        assert_eq!(fs::read(dll).unwrap(), b"old");
+        assert_eq!(fs::read(roots.record(&pin)).unwrap(), b"old record");
+        drop(reopened);
+    }
+
+    #[test]
+    fn busy_external_dll_survives_import_and_reopen() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::new(tmp.path(), &tmp.path().join("external"));
+        let pin = platform::DRAMA_ENGINE;
+        let dll = roots.target(pin.dest_rel);
+        let source = tmp.path().join("neighbor");
+        let candidate = source.join("drama-engine/drama_engine.dll");
+        fs::create_dir_all(candidate.parent().unwrap()).unwrap();
+        File::create(&candidate).unwrap().set_len(pin.size).unwrap();
+        fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        fs::write(&dll, b"previous").unwrap();
+        let all = [manifest().into_iter().find(|c| c.id == "drama3").unwrap()];
+        let status = || status_in(&roots, &all[0], None).drama_runtime.unwrap().state;
+        let guard = File::options().read(true).share_mode(1).open(&dll).unwrap();
+        assert_eq!(status(), DramaState::Busy);
+        let report = import_from_dir_in(&roots, &all, &source, Some("drama3"), true, false);
+        assert!(!report.errors.is_empty());
+        assert_eq!(report.files, 0);
+        drop(guard);
+        assert_eq!(status(), DramaState::Incompatible);
+        assert!(import_from_neighbors_in(&roots, &all, &[("neighbor".into(), source)], false).is_empty());
+        assert_eq!(fs::read(&dll).unwrap(), b"previous");
+        assert!(!roots.models.join("drama3").exists());
+    }
+
+    #[test]
+    fn receipt_cannot_hide_same_size_substitution() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = Roots::new(tmp.path(), &tmp.path().join("models"));
+        let pin = platform::DRAMA_ENGINE;
+        let dll = roots.target(pin.dest_rel);
+        fs::create_dir_all(dll.parent().unwrap()).unwrap();
+        File::create(&dll).unwrap().set_len(pin.size).unwrap();
+        write_record(tmp.path(), &pin, &[dll]).unwrap();
+        assert!(!file_installed_in(&roots, &pin));
+    }
+}

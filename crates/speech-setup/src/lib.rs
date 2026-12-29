@@ -32,6 +32,10 @@ extern crate speech_i18n;
 
 pub mod build;
 mod installed;
+#[cfg(windows)]
+mod drama_windows;
+#[cfg(windows)]
+pub use installed::drama_status::{DramaRuntime, DramaState};
 mod selection;
 pub mod voxcpm_runner;
 mod ytdlp;

@@ -337,6 +337,8 @@ fn status_is_read_only_even_with_invalid_engine_and_model_files() {
 
 fn model(id: &str, gb: f64, requirement: Requirement) -> ComponentStatus {
     ComponentStatus {
+        #[cfg(windows)]
+        drama_runtime: None,
         id: id.into(),
         name: id.into(),
         purpose: String::new(),
@@ -423,6 +425,25 @@ fn a_small_card_gets_the_largest_quant_that_fits_and_no_model_it_cannot_hold() {
     fit_to_vram(&mut comps, 0);
     assert_eq!(required(&comps), ["higgs", "gemma", "higgs-engine"]);
     assert!(comps.iter().all(|c| c.fits_vram.is_none()));
+}
+
+#[test]
+#[cfg(windows)]
+fn drama_runtime_is_not_a_full_install_on_a_small_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = manifest();
+    let drama = all.iter().find(|c| c.id == "drama3").unwrap();
+    let mut status = status_for(dir.path(), &dir.path().join("external"), std::slice::from_ref(drama), false);
+    fit_to_vram(&mut status.components, 4 << 30);
+    let component = &status.components[0];
+    assert_eq!(component.fits_vram, Some(false));
+    assert!(!component.installed);
+    assert_eq!(component.bytes_on_disk, 0);
+    assert_eq!(serde_json::to_value(component).unwrap()["dramaRuntime"], json!({
+        "state":"missing", "currentVersion":null, "expectedVersion":null,
+        "reason":"drama_runtime_unverified", "canRepair":null, "repairId":null,
+        "ruIpa":false, "zhPinyin":false
+    }));
 }
 
 #[test]
