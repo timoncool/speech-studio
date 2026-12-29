@@ -1,6 +1,7 @@
 use super::*;
 
 mod pin_gemma;
+mod pin_unsloth;
 #[cfg(test)]
 mod release_llama;
 #[cfg(test)]

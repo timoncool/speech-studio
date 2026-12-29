@@ -740,7 +740,14 @@
                   "file_id": "gemma-q5_0-weights"
                 }
               ],
-              "needs": []
+              "needs": [
+                {
+                  "unit_id": "gemma-q5_0-mmproj",
+                  "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+                  "abi": "gguf-d997c805aafe",
+                  "optional": true
+                }
+              ]
             }
           ]
         }
@@ -814,7 +821,14 @@
                   "file_id": "gemma-q6_k-weights"
                 }
               ],
-              "needs": []
+              "needs": [
+                {
+                  "unit_id": "gemma-q6_k-mmproj",
+                  "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+                  "abi": "gguf-d997c805aafe",
+                  "optional": true
+                }
+              ]
             }
           ]
         }
@@ -888,7 +902,14 @@
                   "file_id": "gemma-q8_0-weights"
                 }
               ],
-              "needs": []
+              "needs": [
+                {
+                  "unit_id": "gemma-q8_0-mmproj",
+                  "release_id": "d997c805aafe035a8024f961c6e1afd6b30d79a5",
+                  "abi": "gguf-d997c805aafe",
+                  "optional": true
+                }
+              ]
             }
           ]
         }
