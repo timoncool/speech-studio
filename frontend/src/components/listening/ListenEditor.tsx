@@ -281,12 +281,14 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const playLine = useCallback((l: ListenLine) => {
     const a = audio.current;
     if (!a) return;
-    seek(l.start);
+    const at = Math.max(0, Math.min(l.start, laneEnd ?? Infinity) - offset);
+    a.currentTime = at;
+    setTime(at + offset);
     if (l.end <= offset || (laneEnd !== undefined && l.start >= laneEnd)) { a.pause(); return; }
     stopAt.current = l.end;
     if (loopRange.current) loopRange.current = [l.start, l.end];
     playAudio(a);
-  }, [seek, offset, laneEnd, playAudio]);
+  }, [offset, laneEnd, playAudio]);
   /** The phrase under the playhead, played round and round until the loop is off. */
   const setLooping = useCallback((on: boolean) => {
     setLoop(on);
