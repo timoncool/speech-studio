@@ -464,7 +464,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     setError(null);
     try {
       const { folder } = await speechApi.exportsToFolder(pid, [...allFiles]);
-      if (current === generation.current) setSaved({ source: previous, folder });
+      if (current === generation.current) setSaved(folder === null ? null : { source: previous, folder });
     } catch (e) {
       if (current === generation.current) setError(errorText(e));
     } finally {
