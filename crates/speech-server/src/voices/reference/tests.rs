@@ -400,6 +400,73 @@ fn failed_second_write_and_intervening_edit_do_not_publish() {
 }
 
 #[test]
+fn staged_pair_substitution_preserves_the_previous_generation() {
+    let (tmp, _) = voice(1.0, 16_000, 1);
+    let dir = tmp.path();
+    library::write_transcript(dir, NAME, "old").unwrap();
+    let previous = prepare_reference(dir, NAME, 2.0, 1).unwrap();
+    let destination = previous.0.parent().unwrap();
+    let key = destination.file_name().unwrap().to_str().unwrap();
+    let before = fs::read(&previous.0).unwrap();
+    for ext in ["txt", "wav"] {
+        let result = super::publish(destination, key, 0.0, Some("new".into()), |dst| {
+            fs::write(dst, &before).map_err(|e| e.to_string())
+        }, || Ok(()), |path, text| {
+            fs::write(path, text)?;
+            let target = path.with_extension(ext);
+            let mut bytes = fs::read(&target)?;
+            *bytes.last_mut().unwrap() ^= 1;
+            fs::write(target, bytes)
+        });
+        assert!(result.is_err(), "{ext}");
+        assert_eq!(fs::read(&previous.0).unwrap(), before);
+        assert_eq!(prepare_reference(dir, NAME, 2.0, 1).unwrap(), previous);
+    }
+}
+
+#[test]
+fn cache_hit_checks_the_open_pair_across_source_verification() {
+    for ext in ["txt", "wav", "json", "swap"] {
+        let (tmp, _) = voice(1.0, 16_000, 1);
+        let dir = tmp.path();
+        library::write_transcript(dir, NAME, "old").unwrap();
+        let previous = prepare_reference(dir, NAME, 2.0, 1).unwrap();
+        let snapshot = super::snapshot::capture_in(dir, NAME, "current").unwrap();
+        let target = match ext {
+            "json" => previous.0.parent().unwrap().join("ready.json"),
+            "swap" => previous.0.clone(),
+            _ => previous.0.with_extension(ext),
+        };
+        let replaced = std::cell::Cell::new(false);
+        let result = super::prepare_snapshot(dir, &snapshot, 2.0, 1, || {
+            let mut bytes = fs::read(&target).unwrap();
+            let change = if ext == "swap" {
+                fs::rename(&target, target.with_extension("old")).map(|()| {
+                    fs::write(&target, bytes).unwrap();
+                })
+            } else {
+                *bytes.last_mut().unwrap() ^= 1;
+                fs::write(&target, bytes)
+            };
+            match change {
+                Ok(()) => replaced.set(true),
+                #[cfg(windows)]
+                Err(e) => assert!(matches!(e.raw_os_error(), Some(5 | 32)), "{e}"),
+                #[cfg(not(windows))]
+                Err(e) => panic!("{e}"),
+            }
+            Ok(())
+        });
+        if replaced.get() {
+            assert!(result.is_err(), "{ext}");
+        } else {
+            assert_eq!(result.unwrap(), previous);
+        }
+        assert_eq!(prepare_reference(dir, NAME, 2.0, 1).unwrap(), previous);
+    }
+}
+
+#[test]
 fn missing_voice_returns_the_original_error_without_creating_a_cache() {
     let dir = tempfile::tempdir().unwrap();
     assert_eq!(
