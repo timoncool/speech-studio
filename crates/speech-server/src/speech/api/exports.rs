@@ -781,7 +781,10 @@ mod tests {
 
     impl Studio {
         fn new() -> Self {
-            let root = tempfile::tempdir().unwrap();
+            Self::in_root(tempfile::tempdir().unwrap())
+        }
+
+        fn in_root(root: tempfile::TempDir) -> Self {
             let state = AppState::new(root.path());
             let exports = state.workspace.join("book1").join("exports");
             fs::create_dir_all(&exports).unwrap();
@@ -923,13 +926,30 @@ mod tests {
     #[tokio::test]
     async fn reveal_success() {
         let studio = Studio::new();
-        let path = studio.exports.join(FILE);
-        let (status, body) = studio.reveal("book1", FILE, move |command| {
+        assert_reveal_success(&studio, FILE, studio.exports.join(FILE)).await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn reveal_with_different_temp_directory_case() {
+        let parent = tempfile::tempdir().unwrap();
+        fs::create_dir(parent.path().join("Temp")).unwrap();
+        let studio = Studio::in_root(tempfile::tempdir_in(parent.path().join("TEMP")).unwrap());
+        assert_reveal_success(&studio, FILE, studio.exports.join(FILE)).await;
+    }
+
+    async fn assert_reveal_success(studio: &Studio, file: &str, path: PathBuf) {
+        let (status, body) = studio.reveal("book1", file, move |command| {
             let args = command.get_args().collect::<Vec<_>>();
             #[cfg(windows)]
             {
                 assert_eq!(command.get_program(), "explorer.exe");
-                assert_eq!(args, [std::ffi::OsStr::new("/select,"), path.as_os_str()]);
+                let canonical = path.canonicalize().unwrap();
+                let expected = match canonical.to_str().unwrap() {
+                    unc if unc.starts_with(r"\\?\UNC\") => unc.replacen(r"\\?\UNC\", r"\\", 1),
+                    drive => drive.trim_start_matches(r"\\?\").to_owned(),
+                };
+                assert_eq!(args, ["/select,", expected.as_str()]);
             }
             #[cfg(target_os = "macos")]
             {
@@ -991,9 +1011,7 @@ mod tests {
         assert_eq!(nested_render["recipe"], nested_recipe_id);
         assert_ne!(nested_render["recipe"], root_recipe_name);
 
-        let (status, reply) = studio.reveal("book1", &nested_id, |_| Ok(())).await;
-        assert_eq!(status, StatusCode::OK, "{reply}");
-        assert_eq!(studio.calls.load(Ordering::SeqCst), 1);
+        assert_reveal_success(&studio, &nested_id, nested_dir.join(FILE)).await;
 
         let destination = studio.root.path().join("saved-from-list.wav");
         let (status, reply) = studio.send(
