@@ -4,6 +4,8 @@ use super::*;
 mod release_llama;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod pin_turn;
 
 impl Registry {
     pub(super) fn register_profiles(&mut self, family: &str) {
