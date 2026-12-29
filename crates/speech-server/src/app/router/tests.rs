@@ -268,6 +268,24 @@ async fn assembled_router_keeps_guards_protocols_methods_and_body_limits() {
             .unwrap()
     };
 
+    let draft = || AppState::author_ipa_suggestions_request(8797, "book", "line", 0, json!({})).unwrap();
+    assert_eq!(draft().uri().path(), "/projects/book/blocks/line/ipa-annotations/suggestions");
+    assert_eq!(api.clone().oneshot(draft()).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let mut spoof = draft();
+    spoof.extensions_mut().clear();
+    let mut other = draft();
+    other.headers_mut().insert("x-speech-window", "other".parse().unwrap());
+    let mut agent = draft();
+    agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+    for denied in [spoof, other, agent] {
+        assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::PATCH] {
+        let mut wrong = draft();
+        *wrong.method_mut() = method;
+        assert_eq!(api.clone().oneshot(wrong).await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
+
     for path in ["/health", "/setup/status", "/mcp/status"] {
         let response = api.clone().oneshot(request(Method::GET, path, Body::empty())).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK, "{path}");

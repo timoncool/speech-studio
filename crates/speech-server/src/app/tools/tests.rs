@@ -461,6 +461,7 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/projects/{pid}/blocks/{bid}/ipa-annotations/suggestions", "only the native author may inspect private drafts for a saved occurrence"),
     ("POST", "/projects/{pid}/duplicate-blocks", "only the native author window may copy private IPA bindings"),
     ("GET", "/projects/{pid}/blocks/{bid}/ipa-annotations", "private pronunciation notes belong to the native author window"),
     ("POST", "/projects/{pid}/blocks/{bid}/ipa-annotations", "only the author may preview or confirm an exact IPA binding"),
@@ -946,6 +947,24 @@ fn book_tools_reach_only_the_public_book_routes() {
     for name in ["book_import_cancel", "cancel_book_import"] {
         assert!(!tools().iter().any(|tool| tool.name == name));
         assert!(!chat_tools().iter().any(|tool| tool["function"]["name"] == name));
+    }
+}
+
+#[tokio::test]
+async fn ipa_drafts_are_not_direct_or_batch_tools() {
+    let pattern = "/projects/{pid}/blocks/{bid}/ipa-annotations/suggestions";
+    let routes: Vec<_> = router_routes().into_iter().filter(|(_, path)| path == pattern).collect();
+    assert_eq!(routes, vec![("POST".to_string(), pattern.to_string())]);
+    let exceptions: Vec<_> = NOT_TOOLS.iter().filter(|(_, path, _)| *path == pattern).collect();
+    assert_eq!(exceptions.len(), 1);
+    assert_eq!(exceptions[0].0, "POST");
+    assert!(!exceptions[0].2.is_empty());
+    let args = json!({"pid":"book","bid":"line","caller":"window","selection":{"start":0,"end":3,"source":"мир"}});
+    for name in ["ipa_suggestions", "project_ipa_suggestions", "/projects/book/blocks/line/ipa-annotations/suggestions"] {
+        assert!(!tools().iter().any(|tool| tool.name == name));
+        assert!(chat_call(name, &args).await.is_err());
+        let nested = batch(&json!({"calls":[{"name":name,"arguments":args}]}), Caller::Agent).await.unwrap();
+        assert!(nested["calls"][0]["error"].as_str().unwrap().starts_with("Unknown tool:"));
     }
 }
 

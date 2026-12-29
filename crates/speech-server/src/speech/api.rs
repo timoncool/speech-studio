@@ -38,12 +38,163 @@ use project_list::summary;
 mod takes;
 mod tracks;
 
+pub(crate) async fn ipa_suggestions(
+    State(state): State<AppState>, AxPath((pid, bid)): AxPath<(String, String)>,
+    axum::Extension(super::acting_api::Expected(expected)): axum::Extension<super::acting_api::Expected>,
+    headers: axum::http::HeaderMap,
+    #[cfg(test)] gate: Option<axum::Extension<std::sync::Arc<dyn Fn() + Send + Sync>>>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Response {
+    use super::{ipa_annotations as notes, storage};
+    use crate::app;
+
+    if app::agent::by_agent(&headers) || app::current_actor() != "window:main" {
+        return refuse(StatusCode::FORBIDDEN, "acting_window_only", "window");
+    }
+    let Some(rev) = expected else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid_revision", "revision");
+    };
+    if !crate::platform::workspace::is_pid(&pid) || bid.trim().is_empty() {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "target");
+    }
+    let bytes = match body {
+        Ok(bytes) => bytes,
+        Err(error) => return refuse(error.status(), "bad_request", "body"),
+    };
+    let request = match notes::suggestions::parse(&bytes) {
+        Ok(request) => request,
+        Err(code) => return refuse(StatusCode::BAD_REQUEST, code, "body"),
+    };
+    let result = tokio::task::spawn_blocking(app::carry(move || {
+        let workspace = &state.workspace;
+        let dir = workspace.join(&pid);
+        let check_revision = || -> Result<(), String> {
+            if project_revision_at(&dir)? != rev { return Err(PROJECT_CHANGED.into()); }
+            Ok(())
+        };
+        if archive::card(workspace, &pid).is_some() { return Err("protected IPA block".into()); }
+        let book = with_snapshot_lock(workspace, &pid, false, |snapshot| {
+            check_revision()?;
+            notes::check_identity(workspace, &pid)?;
+            let path = super::project_path(workspace, &pid);
+            let exists = match snapshot.get(&path) {
+                Some(previous) => previous.is_some(),
+                None => path.try_exists().map_err(|_| "invalid document")?,
+            };
+            if !exists { return Err("missing IPA project".into()); }
+            let book = storage::load_snapshot(workspace, &pid, snapshot)?;
+            check_revision()?;
+            if !notes::target(&book, &bid)?.1 { return Err("protected IPA block".into()); }
+            Ok(book)
+        })?;
+        let reply = notes::suggestions::propose(&pid, &book, &bid, rev, request);
+        #[cfg(test)]
+        if let Some(axum::Extension(gate)) = gate {
+            gate();
+        }
+        with_snapshot_lock(workspace, &pid, false, |_| check_revision())?;
+        reply
+    })).await;
+    match result {
+        Ok(Ok(value)) => ([("x-project-rev", rev.to_string())], Json(value)).into_response(),
+        Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, "revision"),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
+        Ok(Err(e)) => match e.as_str() {
+            "protected IPA block" => refuse(StatusCode::FORBIDDEN, "protected_block", "block"),
+            "missing IPA project" | "missing IPA block" => refuse(StatusCode::NOT_FOUND, "not_found", "target"),
+            "unsupported_language" => refuse(StatusCode::BAD_REQUEST, "unsupported_language", "block"),
+            "limit" | "invalid_selection" | "invalid_stress" | "markup" | "overlap" =>
+                refuse(StatusCode::BAD_REQUEST, "bad_request", &e),
+            _ => refuse(StatusCode::INTERNAL_SERVER_ERROR, "ipa_unavailable", "snapshot"),
+        },
+        Err(_) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "ipa_unavailable", "worker"),
+    }
+}
+
 pub use actions::{ab, auto_cast, check, export_check, fix, fragment, lint, quality, timeline};
 pub use books::{book_chapter, book_preview, cancel_book_import, from_book};
 pub use exports::{export, export_file, export_reveal, export_save_as, exports_list, exports_to_folder, renders, save_export};
 pub use project_input::{create, from_subtitles, replace_text};
 pub use takes::{media_file, media_peaks, own_ref, take_file, take_peaks};
 pub use tracks::{music_studios, tracks_import, tracks_music, tracks_upload};
+
+#[cfg(test)]
+mod suggestion_tests {
+    use super::*;
+    use crate::speech::{preparation, storage};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn exact_snapshot_only() {
+        if !crate::mcp::isolated_test("speech::api::suggestion_tests::exact_snapshot_only") { return; }
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let api = crate::build_router(state.clone());
+        let mut project = crate::speech::from_text("Book", "мука", "Reader");
+        project.settings.lang = "en".into();
+        let block = &mut project.chapters[0].blocks[0];
+        block.id = "line".into();
+        block.lang = "ru".into();
+        block.text = "мука\u{1f600}\r\nмука".into();
+        storage::save(&state.workspace, "book", &project).unwrap();
+        let file = crate::speech::project_path(&state.workspace, "book");
+        let before = std::fs::read(&file).unwrap();
+        let prepared = || {
+            let project = storage::load(&state.workspace, "book").unwrap();
+            let block = project.blocks().next().unwrap();
+            let paths = paths(&state);
+            let opts = preparation::opts(&paths, &project, project.lang_of(block), project.engine_of(block), None, &[], false);
+            serde_json::to_value(preparation::prepare(&block.text, &opts).unwrap()).unwrap()
+        };
+        let original = prepared();
+        let jobs = state.jobs.list(None).await;
+        let request = |rev| AppState::author_ipa_suggestions_request(8797, "book", "line", rev,
+            json!({"selection":{"start":7,"end":11,"source":"мука"}})).unwrap();
+        let response = api.clone().oneshot(request(1)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-project-rev"], "1");
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        let result: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(result["rev"], 1);
+        assert_eq!(result["pieces"][0]["start"], 7);
+        assert_eq!(result["pieces"][0]["options"].as_array().unwrap().len(), 2);
+        for body in [
+            json!({"selection":{"start":6,"end":11,"source":"мука"}}),
+            json!({"selection":{"start":7,"end":11,"source":"мука"},"choices":[
+                {"start":0,"end":4,"source":"мука","vowel":0}
+            ]}),
+            json!({"selection":{"start":7,"end":11,"source":"мука"},"include_local_stress_hints":true}),
+        ] {
+            let invalid = AppState::author_ipa_suggestions_request(8797, "book", "line", 1, body).unwrap();
+            assert_eq!(api.clone().oneshot(invalid).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        let mut absent = request(1);
+        absent.headers_mut().remove("x-project-rev");
+        assert_eq!(api.clone().oneshot(absent).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        let mut duplicate = request(1);
+        duplicate.headers_mut().append("x-project-rev", "1".parse().unwrap());
+        assert_eq!(api.clone().oneshot(duplicate).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(api.clone().oneshot(request(0)).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(before, std::fs::read(file).unwrap());
+        assert_eq!(original, prepared());
+        assert_eq!(jobs, state.jobs.list(None).await);
+
+        let workspace = state.workspace.clone();
+        let mut changed = project;
+        changed.settings.lang = "ru".into();
+        changed.chapters[0].blocks[0].lang = "en".into();
+        let mut racing = request(1);
+        let gate: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
+            storage::save(&workspace, "book", &changed).unwrap();
+        });
+        racing.extensions_mut().insert(gate);
+        let response = api.clone().oneshot(racing).await.unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["error"], PROJECT_CHANGED);
+        assert_eq!(api.oneshot(request(2)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+}
 
 pub fn paths(st: &AppState) -> SpeechPaths {
     SpeechPaths {

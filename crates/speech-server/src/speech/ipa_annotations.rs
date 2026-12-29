@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+pub(super) mod suggestions;
+
 #[cfg(test)]
 mod tests;
 

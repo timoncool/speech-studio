@@ -285,6 +285,15 @@ impl AppState {
         Ok(request)
     }
 
+    /// Native IPC must verify the main author webview before calling this.
+    pub fn author_ipa_suggestions_request(
+        port: u16, pid: &str, bid: &str, revision: u64, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
+        let mut request = Self::author_ipa_request(port, pid, bid, revision, Some(body))?;
+        *request.uri_mut() = format!("{}/suggestions", request.uri().path()).parse().map_err(|_| "invalid_target")?;
+        Ok(request)
+    }
+
     /// Native IPC callers must first verify the main author webview, as for acting settings.
     pub fn author_performance_request(
         port: u16, pid: &str, editor: &str, nonce: Option<&str>, revision: Option<u64>, close: bool,
@@ -655,6 +664,13 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/blocks/{bid}/ipa-annotations",
             get(speech_api::ipa_get).post(speech_api::ipa_post)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/ipa-annotations/suggestions",
+            post(speech_api::ipa_suggestions)
+                .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
         )

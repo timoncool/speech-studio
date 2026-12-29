@@ -68,7 +68,7 @@ pub(crate) use director::{casting_rules, podcast_rules};
 
 pub(crate) mod http {
     pub(crate) use super::duplicate::duplicate_blocks;
-    pub(crate) use super::api::{ipa_get, ipa_post};
+    pub(crate) use super::api::{ipa_get, ipa_post, ipa_suggestions};
     pub(crate) use super::api::{
         ab, auto_cast, book_chapter, book_preview, cancel_book_import, check, create, delete, direct_speech, engines, export, export_check, export_file,
         export_reveal, export_save_as, exports_list, exports_to_folder, fix, fragment, from_book, from_subtitles, get, google_report, history,
