@@ -131,8 +131,19 @@ mod tests {
         assert_eq!(ids.len(), routes.len());
         for row in routes {
             assert!(row["targets"].is_array());
-            for key in ["runningTargetId", "pendingTargetId", "restartRequired"] {
-                assert_eq!(row.get(key), Some(&Value::Null));
+            assert_eq!(row.get("runningTargetId"), Some(&Value::Null));
+            let refused = row["requestedTargetId"].is_string() && row["plannedTargetId"].is_null()
+                && row["targets"].as_array().unwrap().iter().any(|target|
+                    target["targetId"] == row["requestedTargetId"] && target["kind"] != "auto");
+            if row["engine"] == "audio.cpp" && (row["targetReason"].is_string() || refused) {
+                assert_eq!(row.get("pendingTargetId"), row.get("requestedTargetId"));
+                assert!(row["reason"].is_string());
+                if !refused { assert_eq!(row["reason"], row["targetReason"]); }
+                assert_eq!(row["restartRequired"], row["reason"] == "device_selection_unsupported");
+                assert_eq!(row["usable"], false);
+            } else {
+                assert_eq!(row.get("pendingTargetId"), Some(&Value::Null));
+                assert_eq!(row.get("restartRequired"), Some(&Value::Null));
             }
             for target in row["targets"].as_array().unwrap() {
                 assert_ne!(target["state"], "ready");

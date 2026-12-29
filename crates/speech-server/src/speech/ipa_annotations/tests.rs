@@ -27,8 +27,8 @@ fn add(ws: &Path, source: Occurrence) -> Result<String, String> {
     storage::edit_ipa(ws, "book", revision, Change::Create { source, ipa: IPA.into() })
 }
 
-#[test]
-fn second_occurrence_is_private_and_survives_put() {
+#[tokio::test]
+async fn second_occurrence_is_private_and_survives_put() {
     let state_root = tempfile::tempdir().unwrap();
     let state = crate::AppState::new(state_root.path());
     let paths = api::paths(&state);
@@ -136,8 +136,8 @@ fn legacy_and_invalid_documents() {
     );
 }
 
-#[test]
-fn approved_audio_preparation_and_keys_are_unchanged() {
+#[tokio::test]
+async fn approved_audio_preparation_and_keys_are_unchanged() {
     let root = tempfile::tempdir().unwrap();
     let state = crate::AppState::new(root.path());
     let paths = api::paths(&state);

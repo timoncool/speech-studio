@@ -286,6 +286,9 @@ impl Devices {
                 planned = None;
                 let refusal = targets.iter().find(|t| t["targetId"] == *id)
                     .and_then(|t| t["reason"].as_str()).unwrap_or("device_missing");
+                // The CPU fallback may have supplied an implicit request above.
+                // Publish it before pending() takes the snapshot.
+                row["requestedTargetId"] = json!(id);
                 pending(row, refusal);
                 if !targets.iter().any(|t| t["targetId"] == *id) {
                     targets.push(target(id, "unknown", backend, "unavailable", Some("device_missing"), None));

@@ -62,7 +62,9 @@ async fn discovery() {
         assert!(!response.headers().contains_key(NONCE));
     }
     let doc: Value = serde_json::from_str(include_str!("../../../../../contracts/performance-v1/example.json")).unwrap();
-    book.performance = Some(serde_json::from_value(json!({"schema":1,"characters":doc["characters"]})).unwrap());
+    book.performance = Some(serde_json::from_value(json!({
+        "schema":1,"characters":doc["characters"],"styles":doc["styles"]
+    })).unwrap());
     speech::save(&state.workspace, "book", &book).unwrap();
     assert_eq!(send(request("book", "one", Some(&nonce), Some(1), false)).await.unwrap().status(), StatusCode::CONFLICT);
     let response = send(refresh()).await.unwrap();
