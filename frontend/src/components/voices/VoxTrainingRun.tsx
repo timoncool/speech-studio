@@ -5,12 +5,14 @@ import type { VoxDataset, VoxStatus } from "../../lib/voxTraining";
 import { active, cancel, compatible, history, readRun, sameSet, type Run } from "../../lib/voxTrainingRuns";
 import VoxTrainingRecipe, { type Source } from "./VoxTrainingRecipe";
 import { button } from "./VoxTrainingDataset";
+import VoxTrainingCompare from "./VoxTrainingCompare";
 
 type Step = "data" | "recipe" | "results";
 type Props = {
   step: Step; go: (step: Step) => void; set: VoxDataset | null; status: VoxStatus | null; setup: SetupStatus | null;
   blocked: boolean; busy: boolean; onBusy: (value: boolean) => void; refresh: () => void; revision: number;
   onCompare?: (selection: { run_id: string; adapter_id: string }) => void;
+  comparisonBlocked?: boolean;
 };
 const problem = (error: unknown) => error instanceof ApiError ? error.code : "";
 const metrics = ["epoch", "epochs", "row", "rows", "loss_diff", "loss_stop", "loss_total", "eval_total",
@@ -131,12 +133,14 @@ function Attempt({ initial, reload, revision, children }: {
   </article>;
 }
 
-export default function VoxTrainingRun({ step, go, set, status, setup, blocked, busy, onBusy, refresh, revision, onCompare }: Props) {
+export default function VoxTrainingRun({ step, go, set, status, setup, blocked, busy, onBusy, refresh, revision, onCompare, comparisonBlocked = blocked }: Props) {
   const { t, i18n } = useTranslation();
   const [list, setList] = useState<Awaited<ReturnType<typeof history>>>();
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(-1);
   const [chosen, setChosen] = useState<Run>();
+  const [choice, setChoice] = useState<{ run: Run; id: string; revision: number }>();
+  if (choice && (step !== "results" || choice.revision !== revision)) setChoice(undefined);
   const terminal = useCallback((run: Run) => { setChosen(run); refresh(); }, [refresh]);
   const [source, setSource] = useState<Source | null>(null);
   const first = useRef(true);
@@ -200,23 +204,41 @@ export default function VoxTrainingRun({ step, go, set, status, setup, blocked, 
               const version = list?.adapters.find(a => a.adapter_id === id && compatible(run, a));
               if (!version) return <p key={id}>{id} · {t("voxrun.missing")}</p>;
               const warm = version.can_warm_start && run.can_warm_start && profile?.can_warm_start;
+              const canCompare = version.can_compare && profile?.ready && profile.can_compare;
+              const canRender = version.can_render && profile?.ready && profile.can_render;
               return <section key={id} className="space-y-2 border-t border-[var(--color-border)] py-2">
                 <strong>{id} · {t(`voxrun.${version.kind}`)} {version.epoch != null && number(version.epoch)}</strong>
                 <p>{version.profile_id} · {t("voxrun.rank")} {number(version.rank)} · {t("voxrun.alpha")} {number(version.alpha)}</p>
-                <p>{(["can_compare", "can_render", "can_scale", "can_warm_start"] as const).map(k =>
+                <p>{t("voxrun.can_compare")}: {canCompare ? t("voxrun.yes") : t("voxrun.no")} ·
+                  {" "}{t("voxrun.can_render")}: {canRender ? t("voxrun.yes") : t("voxrun.no")}</p>
+                <p>{(["can_scale", "can_warm_start"] as const).map(k =>
                   t(`voxrun.${k}`) + ": " + (version[k] ? t("voxrun.yes") : t("voxrun.no"))).join(" · ")}</p>
-                {version.reason && <p>{t("voxrun.reason", { code: version.reason })}</p>}
+                {!canCompare && <p>
+                  {t("voxcompare.unavailable")} {profile?.reason !== "render_unavailable" && profile?.reason}{" "}
+                  {version.reason !== "render_unavailable" && version.reason}
+                </p>}
+                {!canRender && <p>
+                  {t("voxcompare.noRender")} {version.reason ?? profile?.reason}
+                </p>}
                 {warm && <button className={button} disabled={!canStart} onClick={() => prepare({ run, adapter: version })}>{t("voxrun.warm")}</button>}
-                {onCompare && version.can_compare && profile?.can_compare && <button className={button} disabled={!verified || error !== null || loading}
-                  onClick={() => onCompare({ run_id: run.run_id, adapter_id: id })}>{t("voxrun.can_compare")}</button>}
+                {canCompare && <button className={button}
+                  disabled={!verified || error !== null || loading || busy}
+                  aria-pressed={choice?.id === id}
+                  onClick={() => {
+                    setChoice({ run, id, revision });
+                    onCompare?.({ run_id: run.run_id, adapter_id: id });
+                  }}>{t("voxrun.can_compare")}</button>}
               </section>;
             })}
           </>;
         }}
       </Attempt>}
+      <VoxTrainingCompare key={JSON.stringify([selected?.run_id, revision])}
+        choice={choice?.run.run_id === selected?.run_id ? choice : undefined}
+        status={status} adapters={list?.adapters} blocked={comparisonBlocked || busy || loading || error !== null} />
       <h3>{t("voxrun.history")}</h3>
       {list?.reason && <p>{t("voxrun.reason", { code: list.reason })}</p>}
-      {list?.runs.map(r => <button className={button} key={r.run_id} onClick={() => setChosen(r)}>
+      {list?.runs.map(r => <button className={button} key={r.run_id} onClick={() => { setChoice(undefined); setChosen(r); }}>
         {r.run_id} · {r.dataset_id} · {t(`voxrun.${r.status}`)}
       </button>)}
     </>}

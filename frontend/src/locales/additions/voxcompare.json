@@ -1,0 +1,140 @@
+{
+  "en": {
+    "voxcompare": {
+      "title": "Saved voice trials",
+      "unavailable": "Comparison unavailable.",
+      "noRender": "This version cannot be applied.",
+      "text": "New test line",
+      "device": "Trial device",
+      "start": "Confirm and generate trials",
+      "repeat": "Repeat with the same inputs",
+      "stop": "Cancel trial",
+      "plan": "One line: base (A), selected version (B), then a fresh base process (A2). This does not apply the voice.",
+      "a": "A · Base model",
+      "b": "B · Version {{id}}",
+      "a2": "A2 · Base control",
+      "unpublished": "Not published",
+      "equal": "A and A2: identical PCM samples.",
+      "different": "A and A2: PCM samples differ.",
+      "effect": "The adapter’s effect is unconfirmed.",
+      "network": "Connection lost. Check saved trials before retrying.",
+      "missing": "Recording or input not found.",
+      "changed": "The saved inputs have changed. Refresh the results."
+    }
+  },
+  "ru": {
+    "voxcompare": {
+      "title": "Сохранённые пробы голоса",
+      "unavailable": "Сравнение недоступно.",
+      "noRender": "Эту версию нельзя применить.",
+      "text": "Новая контрольная реплика",
+      "device": "Устройство для пробы",
+      "start": "Подтвердить и создать пробы",
+      "repeat": "Повторить с теми же параметрами",
+      "stop": "Отменить пробу",
+      "plan": "Одна реплика: база (A), выбранная версия (B), затем база в новом процессе (A2). Голос не применяется.",
+      "a": "A · База",
+      "b": "B · Версия {{id}}",
+      "a2": "A2 · Контроль базы",
+      "unpublished": "Не опубликовано",
+      "equal": "A и A2: отсчёты PCM совпадают.",
+      "different": "A и A2: отсчёты PCM различаются.",
+      "effect": "Эффект адаптера не подтверждён.",
+      "network": "Связь потеряна. Перед повтором проверьте сохранённые пробы.",
+      "missing": "Запись или исходные данные не найдены.",
+      "changed": "Исходные данные изменились. Обновите результаты."
+    }
+  },
+  "zh": {
+    "voxcompare": {
+      "title": "已保存的声音试听",
+      "unavailable": "无法比较。",
+      "noRender": "无法应用此版本。",
+      "text": "新的测试语句",
+      "device": "试听设备",
+      "start": "确认并生成试听",
+      "repeat": "使用相同参数重试",
+      "stop": "取消试听",
+      "plan": "同一句话：基础模型 (A)、所选版本 (B)、新进程中的基础模型 (A2)。不会应用此声音。",
+      "a": "A · 基础模型",
+      "b": "B · 版本 {{id}}",
+      "a2": "A2 · 基础模型对照",
+      "unpublished": "尚未发布",
+      "equal": "A 和 A2 的 PCM 采样相同。",
+      "different": "A 和 A2 的 PCM 采样不同。",
+      "effect": "尚未确认适配器的效果。",
+      "network": "连接中断。重试前请检查已保存的试听。",
+      "missing": "找不到录音或输入。",
+      "changed": "已保存的输入发生变化。请刷新结果。"
+    }
+  },
+  "es": {
+    "voxcompare": {
+      "title": "Pruebas de voz guardadas",
+      "unavailable": "Comparación no disponible.",
+      "noRender": "No se puede aplicar esta versión.",
+      "text": "Nueva frase de prueba",
+      "device": "Dispositivo de prueba",
+      "start": "Confirmar y generar pruebas",
+      "repeat": "Repetir con los mismos parámetros",
+      "stop": "Cancelar prueba",
+      "plan": "Una frase: base (A), versión elegida (B) y base en un proceso nuevo (A2). No se aplica la voz.",
+      "a": "A · Modelo base",
+      "b": "B · Versión {{id}}",
+      "a2": "A2 · Control de base",
+      "unpublished": "Sin publicar",
+      "equal": "A y A2: muestras PCM idénticas.",
+      "different": "A y A2: las muestras PCM difieren.",
+      "effect": "El efecto del adaptador no está confirmado.",
+      "network": "Sin conexión. Revisa las pruebas guardadas antes de reintentar.",
+      "missing": "No se encontró la grabación o la entrada.",
+      "changed": "Los datos han cambiado. Actualiza los resultados."
+    }
+  },
+  "pt": {
+    "voxcompare": {
+      "title": "Testes de voz salvos",
+      "unavailable": "Comparação indisponível.",
+      "noRender": "Não é possível aplicar esta versão.",
+      "text": "Nova frase de teste",
+      "device": "Dispositivo de teste",
+      "start": "Confirmar e gerar testes",
+      "repeat": "Repetir com os mesmos parâmetros",
+      "stop": "Cancelar teste",
+      "plan": "Uma frase: base (A), versão escolhida (B) e base em um novo processo (A2). A voz não será aplicada.",
+      "a": "A · Modelo de base",
+      "b": "B · Versão {{id}}",
+      "a2": "A2 · Controle da base",
+      "unpublished": "Não publicado",
+      "equal": "A e A2: amostras PCM idênticas.",
+      "different": "A e A2: as amostras PCM diferem.",
+      "effect": "O efeito do adaptador não foi confirmado.",
+      "network": "Conexão perdida. Confira os testes salvos antes de tentar de novo.",
+      "missing": "Gravação ou entrada não encontrada.",
+      "changed": "Os dados mudaram. Atualize os resultados."
+    }
+  },
+  "fr": {
+    "voxcompare": {
+      "title": "Essais vocaux enregistrés",
+      "unavailable": "Comparaison indisponible.",
+      "noRender": "Impossible d’appliquer cette version.",
+      "text": "Nouvelle phrase de test",
+      "device": "Appareil de test",
+      "start": "Confirmer et générer les essais",
+      "repeat": "Répéter avec les mêmes paramètres",
+      "stop": "Annuler l’essai",
+      "plan": "Une phrase : base (A), version choisie (B), puis base dans un nouveau processus (A2). La voix n’est pas appliquée.",
+      "a": "A · Modèle de base",
+      "b": "B · Version vocale {{id}}",
+      "a2": "A2 · Contrôle de la base",
+      "unpublished": "Non publié",
+      "equal": "A et A2 : échantillons PCM identiques.",
+      "different": "A et A2 : les échantillons PCM diffèrent.",
+      "effect": "L’effet de l’adaptateur n’est pas confirmé.",
+      "network": "Connexion perdue. Vérifiez les essais enregistrés avant de réessayer.",
+      "missing": "Enregistrement ou entrée introuvable.",
+      "changed": "Les données ont changé. Actualisez les résultats."
+    }
+  }
+}

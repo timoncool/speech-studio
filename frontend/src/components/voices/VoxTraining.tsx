@@ -132,6 +132,7 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
         <button className={button} disabled={saving || starting} {...named(t("a11y.close"))} onClick={() => leave(onClose)}><X size={16} /></button>
       </header>
       <VoxTrainingRun step={step} go={setStep} set={selected} status={status && validProfiles(status) ? status : null}
+        comparisonBlocked={dirty || reading || loading || settings || !!failure}
         setup={setup} blocked={dirty || stale || reading || loading || settings || setupFailed || !!failure || !!readError}
         busy={saving || starting || !!pending} onBusy={setStarting} refresh={reload} revision={refresh} />
       {step !== "data" && (failure || setupFailed || stale) && <p role="alert">{stale ? t("voxdata.stale") : t("voxsetup.error")}</p>}
