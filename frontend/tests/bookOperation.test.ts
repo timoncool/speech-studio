@@ -1,16 +1,18 @@
 import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { projectRev, resetProjectRevisions, WINDOW_ID } from "../src/lib/api";
+import { api, projectRev, resetProjectRevisions, WINDOW_ID } from "../src/lib/api";
 import { useBookPreview } from "../src/lib/bookOperation";
 import { speechApi, type BookPreview } from "../src/lib/speech";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
-vi.mock("../src/lib/engines", () => ({ useEngines: () => [] }));
+vi.mock(import("../src/lib/engines"), async importOriginal => ({
+  ...await importOriginal(),
+  useEngines: () => [],
+}));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
-vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
 vi.mock("../src/components/BatchList", () => ({ default: () => null }));
 
@@ -101,6 +103,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -245,6 +248,10 @@ function typeText(input: HTMLInputElement | HTMLTextAreaElement, text: string) {
 }
 
 it("shows the selected filename in ProjectsHome, releases the old tab and opens only the current preview", async () => {
+  vi.spyOn(api, "hwPresets").mockResolvedValue({
+    presets: [], current: "local",
+    hardware: { platform: "windows", gpuName: "", totalVramGb: 0, totalRamGb: 16, hasGpu: false, recommended: "local", reason: "" },
+  });
   request.mockResolvedValueOnce(Response.json({ projects: [] }));
   await act(async () => { root.render(createElement(ProjectsHome, { onOpen: onCreated })); });
   const choose = () => {
