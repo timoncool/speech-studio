@@ -104,7 +104,7 @@ function editor(overrides: Partial<Block>, book: SpeechProject = project([])) {
   const line = block("a", "one", [], overrides);
   const a: BlockActions = {
     patch: vi.fn((change: Partial<Block>) => { Object.assign(line, change); }),
-    setText: vi.fn(), split: vi.fn(), mergeNext: vi.fn(), insertAfter: vi.fn(), move: vi.fn(),
+    setText: vi.fn(), setExpression: vi.fn(), split: vi.fn(), mergeNext: vi.fn(), insertAfter: vi.fn(), move: vi.fn(),
     remove: vi.fn(), synth: vi.fn(), cancel: vi.fn(), play: vi.fn(), ab: vi.fn(), playFrom: vi.fn(),
     select: vi.fn(), stress: vi.fn(), pick: vi.fn(), panel: vi.fn(), focus: vi.fn(), release: vi.fn(),
     ownRef: vi.fn<BlockActions["ownRef"]>(), compare: vi.fn(), fragment: vi.fn(), menu: vi.fn(),

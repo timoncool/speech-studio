@@ -153,7 +153,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   }, []);
   useLayoutEffect(() => {
     if (!confirm && document.activeElement === document.body) {
-      dialog.current?.querySelector("button:enabled")?.focus();
+      dialog.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus();
     }
   }, [busy, confirm, blind, restoring]);
   const initialLang = source.card.lang === "zh" ? "en" : "zh";

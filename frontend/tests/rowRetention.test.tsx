@@ -62,7 +62,7 @@ function advance(ms = 2000) {
 
 function actions() {
   return {
-    focus: vi.fn(), release: vi.fn(), setText: vi.fn(), patch: vi.fn(), select: vi.fn(), synth: vi.fn(),
+    focus: vi.fn(), release: vi.fn(), setText: vi.fn(), setExpression: vi.fn(), patch: vi.fn(), select: vi.fn(), synth: vi.fn(),
     split: vi.fn(), mergeNext: vi.fn(), insertAfter: vi.fn(), move: vi.fn(), remove: vi.fn(), cancel: vi.fn(),
     play: vi.fn(), ab: vi.fn(), playFrom: vi.fn(), stress: vi.fn(), pick: vi.fn(), panel: vi.fn(),
     ownRef: vi.fn(), compare: vi.fn(), fragment: vi.fn(), menu: vi.fn(),

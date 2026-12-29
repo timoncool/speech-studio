@@ -39,8 +39,11 @@ function book(states: ManagedTakeState[] = [link, old]) {
   const blocks = ["a", "b"].map(id => ({ ...emptyBlock(id, "Anna", "one"), active: 1, takes: [take(1), take(2)] }));
   return {
     kind: "speech", version: 1, name: "Book", created: 0, _managed_takes: states,
-    settings: { lang: "en", engine: "higgs", params: { temperature: 1, top_k: 50, top_p: 0.95, seed: 42, steps: 8, speed: 1 },
-      voice: null, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video", qc: { takes: 1, heuristics: [] },
+    settings: { lang: "en", engine: "higgs", params: { temperature: 1, top_k: 50, top_p: 0.95, seed_mode: "dec", seed: 42, max_tokens: 0, steps: 8, speed: 1 },
+      voice: null, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video",
+      qc: { takes: 1, heuristics: [], asr_check: false, strictness: "normal", similarity: false },
+      auto_stress: false, normalize: true, timeline: false, max_stretch: 1, lead_into_silence: false,
+      room_tone: false, breaths: false, continuation: false, tidy_pauses: false, level_pieces: false,
       normalize_off: [], cloud_model: "", cloud_voice: "", cloud_values: {}, lang_voices: {} },
     cast: {}, chapters: [{ id: "c", title: "", blocks }], dictionary: [],
     status: { a: { state: "ready", key: "k1" }, b: { state: "ready", key: "k1" } },

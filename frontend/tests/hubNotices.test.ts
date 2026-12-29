@@ -13,6 +13,7 @@ const ui = vi.hoisted(() => ({
 }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: ui.t, i18n: { language: ui.language } }) }));
 vi.mock("../src/lib/api", () => ({
+  jobProgressVersion: () => 0,
   BASE: "", SELECTION_CHANGED: "selection", WINDOW_ID: "test",
   api: { setupStatus: async () => ({ ready: true }), capabilities: async () => ({ device: "cpu" }) },
 }));
@@ -67,7 +68,7 @@ beforeEach(() => {
   ui.speaking = false;
   useStore.setState(useStore.getInitialState());
   server = {
-    busy: false, items: [item("popup")], news: { enabled: true }, privacyError: null,
+    busy: false, local_only: false, items: [item("popup")], news: { enabled: true }, privacyError: null,
     telemetry: { enabled: true, acknowledged: true, install: null, disabledByEnv: false },
     source: null, fetchedAt: null, lastError: null,
   };
@@ -248,7 +249,7 @@ it("does not revive a failed privacy change on a job transition or reconnect", a
   await render();
   const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
   request.mockResolvedValueOnce(new Response(null, { status: 500 }));
-  await act(async () => savePrivacy({ news: true, telemetry: false }));
+  await act(async () => savePrivacy({ news: true, telemetry: false, local_only: false }));
   expect(warning).toHaveBeenCalled();
   server.busy = false;
   await act(async () => {
@@ -262,7 +263,7 @@ it("does not revive a failed privacy change on a job transition or reconnect", a
   expect(request).toHaveBeenCalledTimes(2);
   server.telemetry.enabled = false;
   request.mockResolvedValueOnce(Response.json(server));
-  await act(async () => savePrivacy({ news: true, telemetry: false }));
+  await act(async () => savePrivacy({ news: true, telemetry: false, local_only: false }));
   expect(popup()).not.toBeNull();
 });
 
@@ -283,7 +284,7 @@ it("makes no notice, media or refresh requests during or after revocation, inclu
   hubChanged();
   const save = deferred();
   let pending!: Promise<void>;
-  await act(async () => { pending = savePrivacy({ news: false, telemetry: false }); });
+  await act(async () => { pending = savePrivacy({ news: false, telemetry: false, local_only: false }); });
   await act(async () => jobs(false));
   await reportNotice("remote", "clicked", "b0");
   expect(hubMediaUrl(first)).toBe("about:blank");
