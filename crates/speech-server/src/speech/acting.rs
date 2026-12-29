@@ -12,6 +12,13 @@ pub(super) use provenance::check_transition;
 #[cfg(test)]
 mod state_tests;
 
+pub(super) enum Transition<'a> {
+    Reset,
+    Carry,
+    Manual(crate::performance::types::SceneTransition, String),
+    Suggest(&'a crate::app::llm::LlmProvider),
+}
+
 fn move_entry<T>(map: &mut BTreeMap<String, T>, from: &str, to: &str) {
     if let Some(value) = map.remove(from) {
         map.insert(to.to_owned(), value);

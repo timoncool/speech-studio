@@ -3,6 +3,11 @@ use crate::performance::{compile, features, scenes, types::*};
 use crate::speech::{acting::{language, raw_take::Reader, style}, api, jobs::acting, project::Block, SpeechPaths, SpeechProject};
 use std::collections::{BTreeMap, BTreeSet};
 use Status::{Inapplicable, Invalid, Stale};
+use crate::speech::{acting::Transition, director, storage};
+
+#[cfg(test)]
+#[path = "../acting/transition_tests.rs"]
+mod transition_tests;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Confirmations {
@@ -120,18 +125,28 @@ fn permitted(
     Ok((0..=end).filter(|i| allowed(*i)).collect())
 }
 
-fn scene_rows(
+fn trajectory(
     paths: &SpeechPaths, book: &SpeechProject, bid: &str, revision: u64,
-) -> Result<Vec<scenes::Row>, Status> {
+) -> Result<scenes::Preview, Status> {
     let doc = book.performance.as_ref().ok_or(Inapplicable)?;
     let chapter = book.chapters.iter().find(|c| c.blocks.iter().any(|b| b.id == bid)).ok_or(Stale)?;
     let scenes: Vec<_> = doc.scenes.iter().flatten().filter(|s| s.chapter == chapter.id).cloned().collect();
-    if scenes.is_empty() { return Ok(Vec::new()); }
+    if scenes.is_empty() { return Ok(scenes::Preview { rows: Vec::new(), cues: Vec::new() }); }
+    let mut ids = BTreeSet::new();
+    if book.chapters.iter().filter(|c| c.id == chapter.id).count() != 1
+        || book.blocks().any(|b| !ids.insert(&b.id))
+    {
+        return Err(Invalid);
+    }
     let roles = doc.characters.as_deref().ok_or(Inapplicable)?;
     let mut blocks = Vec::new();
     let mut project_language = None;
     for (order, block) in chapter.blocks.iter().enumerate() {
-        let role = roles.iter().find(|r| r.speaker == block.speaker).ok_or(Inapplicable)?;
+        // Keep the original ordinal: a hidden line breaks both ramps and adjacency.
+        if block.hidden { continue; }
+        let mut matching = roles.iter().filter(|r| r.speaker == block.speaker);
+        let role = matching.next().ok_or(Inapplicable)?;
+        if matching.next().is_some() { return Err(Invalid); }
         let binding = doc.bindings.iter().flatten().find(|b| b.block_id == block.id).ok_or(Inapplicable)?;
         let choice = selection(book, binding)?;
         let language = &choice.language_plan;
@@ -148,9 +163,185 @@ fn scene_rows(
             manual: None, tempo: None, carry_from_previous_scene: false, focus: choice.focus, review: None,
         });
     }
-    Ok(scenes::preview(scenes::ChapterInput {
+    scenes::preview(scenes::ChapterInput {
         id: &chapter.id, revision, roles, project_language: project_language.as_ref(), blocks: &blocks,
-    }, &scenes)?.rows)
+    }, &scenes)
+}
+
+pub(in crate::speech) struct TransitionPreview {
+    access: Access,
+    revision: u64,
+    before: ScenePlan,
+    after: ScenePlan,
+    original: scenes::Preview,
+    proposed: scenes::Preview,
+    pub affected: Vec<String>,
+    pub losses: Vec<(String, &'static str)>,
+    pub cue: Option<scenes::Cue>,
+}
+
+fn editable(book: &SpeechProject, row: &scenes::Row) -> Result<(), Status> {
+    let block = book.blocks().find(|b| b.id == row.block && !b.hidden).ok_or(Stale)?;
+    let context = acting::context(book, block, std::slice::from_ref(row)).map_err(|_| Stale)?;
+    let binding = context.binding;
+    let engine = crate::engines::get(book.engine_of(block)).ok_or(Inapplicable)?;
+    let language = &row.language;
+    if !std::iter::once(&language.speech_lang).chain(language.segments.iter().map(|s| &s.speech_lang))
+        .all(|lang| crate::engines::supports(&engine, &lang.effective))
+    {
+        return Err(Inapplicable);
+    }
+    if block.pinned.is_some() || block.approved_take.is_some() || block.review == "approved"
+        || binding.mode == Mode::Off || binding.style_rev.is_some()
+        || row.locks.iter().chain(binding.locks.iter().flatten()).any(|lock|
+            matches!(lock.as_str(), "mood" | "style" | "transition" | "intent" | "action"))
+    {
+        return Err(Inapplicable);
+    }
+    Ok(())
+}
+
+impl Access {
+    pub(in crate::speech) fn preview_transition(
+        &self, state: &AppState, headers: &HeaderMap, revision: u64, chapter: &str, role: &str,
+        edit: Transition<'_>,
+    ) -> Result<TransitionPreview, Status> {
+        self.check_block(state, headers, None).map_err(|_| Stale)?;
+        let (pid, bid) = self.target();
+        let paths = api::paths(state);
+        let mut book = acting::read_book(&paths, pid, revision).map_err(|_| Stale)?;
+        let original = trajectory(&paths, &book, bid, revision)?;
+        let row = original.rows.iter().find(|r| r.block == bid && r.chapter == chapter && r.role == role)
+            .ok_or(Inapplicable)?;
+        editable(&book, row)?;
+        let doc = book.performance.as_ref().ok_or(Inapplicable)?;
+        let profile = doc.characters.iter().flatten().find(|r| r.id == role).ok_or(Inapplicable)?;
+        let before = doc.scenes.iter().flatten().find(|s| s.id == row.scene && s.chapter == chapter)
+            .ok_or(Stale)?.clone();
+        if before.changes.iter().any(|c| c.block_id == bid) { return Err(Inapplicable); }
+        let mut after = before.clone();
+        let (mood_id, detail, origin) = match edit {
+            Transition::Reset => (None, None, Origin::User),
+            Transition::Carry => {
+                if before.reset || before.first_block != bid { return Err(Inapplicable); }
+                let previous = original.rows.iter().find(|r| r.order + 1 == row.order).ok_or(Inapplicable)?;
+                let source = original.rows.iter().rev().find(|r| r.scene == previous.scene && r.role == role)
+                    .ok_or(Inapplicable)?;
+                if previous.order - source.order != original.rows.iter()
+                    .filter(|r| source.order < r.order && r.order <= previous.order).count() as u32
+                {
+                    return Err(Inapplicable);
+                }
+                (Some(source.mood.clone().ok_or(Inapplicable)?), None, Origin::User)
+            }
+            Transition::Manual(detail, mood) => (Some(mood), Some(detail), Origin::User),
+            Transition::Suggest(provider) => {
+                let previous = original.rows.iter().find(|r| r.order + 1 == row.order && r.scene == row.scene)
+                    .ok_or(Inapplicable)?;
+                editable(&book, previous)?;
+                if row.step.is_some() || previous.language.speech_lang.effective != row.language.speech_lang.effective
+                    || previous.language.profile != row.language.profile || !row.language.segments.is_empty()
+                    || !previous.language.segments.is_empty()
+                {
+                    return Err(Inapplicable);
+                }
+                let text = |r: &scenes::Row| book.reading_revisions.get(&language::key(&r.reading.selected)).ok_or(Stale);
+                let answer = director::suggest_transition(provider, text(previous)?, text(row)?,
+                    &row.language.speech_lang.effective, &profile.moods.keys().map(String::as_str).collect::<Vec<_>>())
+                    .map_err(|_| Inapplicable)?;
+                (Some(answer.mood), Some(SceneTransition {
+                    id: crate::speech::project::new_id(), block_id: bid.into(), steps: 1,
+                    until_block: Some(bid.into()), action: answer.action, strength: answer.strength, addressee: None,
+                }), Origin::Proposed)
+            }
+        };
+        if let Some(detail) = detail {
+            if detail.block_id != bid { return Err(Invalid); }
+            after.transitions.push(detail.id.clone());
+            after.transition_details.get_or_insert_with(Vec::new).push(detail);
+        }
+        after.changes.push(StateChange {
+            block_id: bid.into(), character_id: role.into(), reset: mood_id.is_none(), mood_id, origin,
+        });
+        let scene = book.performance.iter_mut().flat_map(|d| d.scenes.iter_mut().flatten())
+            .find(|s| **s == before).ok_or(Stale)?;
+        *scene = after.clone();
+        book.validate_performance().map_err(|_| Invalid)?;
+        let proposed = trajectory(&paths, &book, bid, revision)?;
+        let cue = proposed.cues.iter().find(|c| c.current.block == bid).cloned();
+        if let Some(cue) = &cue { editable(&book, &cue.previous)?; }
+        if origin == Origin::Proposed && cue.is_none() { return Err(Inapplicable); }
+        let mut affected = Vec::new();
+        let mut losses = Vec::new();
+        for (old, new) in original.rows.iter().zip(&proposed.rows) {
+            if old == new && new.block != bid { continue; }
+            editable(&book, new)?;
+            if old.step.is_some() && old.step != new.step {
+                losses.push((new.block.clone(), "transition"));
+            }
+            if old.mood.is_some() && old.mood != new.mood {
+                losses.push((new.block.clone(), "mood"));
+            }
+            affected.push(new.block.clone());
+        }
+        self.check_block(state, headers, None).map_err(|_| Stale)?;
+        Ok(TransitionPreview { access: self.clone(), revision, before, after, original, proposed, affected, losses, cue })
+    }
+}
+
+pub(in crate::speech) struct AppliedTransition(TransitionPreview);
+
+impl AppliedTransition {
+    pub(in crate::speech) fn undo(&self, state: &AppState, headers: &HeaderMap) -> Result<(), String> {
+        self.0.publish(state, headers, true)
+    }
+}
+
+impl TransitionPreview {
+    pub(in crate::speech) fn apply(self, state: &AppState, headers: &HeaderMap) -> Result<AppliedTransition, String> {
+        self.publish(state, headers, false)?;
+        Ok(AppliedTransition(self))
+    }
+
+    fn publish(&self, state: &AppState, headers: &HeaderMap, undo: bool) -> Result<(), String> {
+        let (pid, bid) = self.access.target();
+        let revision = self.revision + u64::from(undo);
+        let paths = api::paths(state);
+        self.access.verify(state, headers)?;
+        crate::app::with_exact_project_revision(revision, || storage::try_edit(&state.workspace, pid, |book| {
+            if crate::app::project_revision_at(&state.workspace.join(pid))? != revision {
+                return Err(crate::app::PROJECT_CHANGED.into());
+            }
+            let (from, to, expected, result) = if undo {
+                (&self.after, &self.before, &self.proposed, &self.original)
+            } else {
+                (&self.before, &self.after, &self.original, &self.proposed)
+            };
+            let check = |book: &SpeechProject, preview: &scenes::Preview| {
+                let current = trajectory(&paths, book, bid, self.revision).map_err(|_| "invalid trajectory")?;
+                if current != *preview { return Err("stale trajectory"); }
+                for row in &current.rows {
+                    if self.affected.contains(&row.block) {
+                        editable(book, row).map_err(|_| "protected transition")?;
+                    }
+                }
+                if preview == &self.proposed {
+                    if let Some(cue) = &self.cue {
+                        current.check_cue(cue).map_err(|_| "stale cue")?;
+                        editable(book, &cue.previous).map_err(|_| "protected cue")?;
+                    }
+                }
+                Ok(())
+            };
+            check(book, expected)?;
+            let scene = book.performance.iter_mut().flat_map(|d| d.scenes.iter_mut().flatten())
+                .find(|s| *s == from).ok_or("stale scene")?;
+            *scene = to.clone();
+            book.validate_performance()?;
+            check(book, result)?;
+            self.access.verify(state, headers)
+        }))
+    }
 }
 
 struct Calculation {
@@ -170,7 +361,7 @@ fn assemble(
         return Err(Stale);
     }
     let block = book.blocks().find(|b| b.id == bid && !b.hidden).ok_or(Stale)?;
-    let rows = scene_rows(&paths, book, bid, candidate.expected_revision)?;
+    let rows = trajectory(&paths, book, bid, candidate.expected_revision)?.rows;
     let context = acting::context(book, block, &rows).map_err(|_| Stale)?;
     let binding = context.binding;
     let choice = selection(book, binding)?;
