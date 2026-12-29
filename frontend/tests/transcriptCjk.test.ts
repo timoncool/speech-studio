@@ -155,3 +155,50 @@ it("joins untimed text without creating tokens", () => {
   expect(mergeNext([line("河", []), line("边", [])], 0)[0]).toMatchObject({ text: "河边", words: [] });
   expect(mergeNext([line("Hello", []), line("world", [])], 0)[0].text).toBe("Hello world");
 });
+
+it.each([
+  { prefix: true, note: "你好", word: "world", pair: "你好world", full: "你好world world" },
+  { prefix: false, note: "你好", word: "world", pair: "world你好", full: "world你好world" },
+  { prefix: true, note: "Привет", word: "мир", pair: "Привет мир", full: "Привет мир мир" },
+  { prefix: false, note: "New York", word: "Hello", pair: "Hello New York", full: "Hello New York Hello" },
+])("keeps untimed text in $full across edits and reload", ({ prefix, note, word, pair, full }) => {
+  const plain = { ...line(note, []), id: "plain" };
+  const timed = line(word, [word]);
+  timed.words[0].cut = true;
+  const last = { ...line(word, [word]), id: "last", start: 4, end: 5,
+    words: [{ text: word, start: 4, end: 5, cut: false }] };
+  const rows = prefix ? [plain, timed, last] : [timed, plain, last];
+  const original = structuredClone(rows);
+  const once = mergeNext(rows, 0);
+  expect(render(once[0]).paragraph.textContent).toBe(pair);
+  const twice = mergeNext(JSON.parse(JSON.stringify(once)), 0);
+  const reopened = JSON.parse(JSON.stringify(twice));
+  expect(reopened[0]).toMatchObject({ text: full, words: original.flatMap(row => row.words), speaker: rows[0].speaker });
+  expect(render(reopened[0]).paragraph.textContent).toBe(full);
+  const split = splitLine(reopened, 0, 1);
+  expect(split).toHaveLength(2);
+  expect(mergeNext(structuredClone(split), 0)).toEqual(twice);
+  expect(rows).toEqual(original);
+});
+
+it("keeps search and clicks on timed words only across an untimed gap", () => {
+  const rows = mergeNext(mergeNext([line("河边"), line("说明", []), line("图")], 0), 0);
+  const { paragraph, nodes, onSeek, onSelection } = render(rows[0]);
+  expect(paragraph.textContent).toBe("河边说明图");
+  expect(nodes).toHaveLength(3);
+  expect(nodes[2].className).toContain("warn)_45%");
+  const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(paragraph);
+  paragraph.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+  expect(onSeek).not.toHaveBeenCalled();
+  hit.mockReturnValue(nodes[2]);
+  nodes[2].dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+  expect(onSelection).toHaveBeenCalledWith({ anchor: 2, focus: 2 });
+  expect(onSeek).toHaveBeenCalledWith(rows[0].words[2].start);
+});
+
+it("preserves every occurrence when untimed text repeats a timed word", () => {
+  const once = mergeNext([line("Go", []), line("Go", ["Go"]), line("Go", ["Go"])], 0);
+  const twice = mergeNext(JSON.parse(JSON.stringify(once)), 0);
+  expect(render(twice[0]).paragraph.textContent).toBe("Go Go Go");
+  expect(mergeNext(splitLine(twice, 0, 1), 0)).toEqual(twice);
+});

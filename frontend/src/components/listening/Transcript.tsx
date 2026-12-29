@@ -96,7 +96,7 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
         </div>
       ) : (
         <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[14px] leading-relaxed select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>
-          {parts.length === 0 ? line.text : parts.map(({ before, text }, wi) => {
+          {parts.length === 0 ? line.text : parts.map(({ before, text, after }, wi) => {
             const i = first + wi;
             const sel = selected && i >= selected[0] && i <= selected[1];
             const cls = [
@@ -104,7 +104,7 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
               i === active ? "bg-[var(--color-accent)] text-[var(--color-on-accent)]" : sel ? "bg-[color-mix(in_oklab,var(--color-accent)_28%,transparent)]" : current.has(i) ? "bg-[color-mix(in_oklab,var(--color-warn)_45%,transparent)]" : matches.has(i) ? "bg-[color-mix(in_oklab,var(--color-warn)_20%,transparent)]" : "",
               line.words[wi].cut ? "line-through text-[var(--color-muted)] decoration-[var(--color-warn)] decoration-2" : "",
             ].join(" ");
-            return <span key={wi}>{before}<span data-token={i} className={cls}>{text}</span></span>;
+            return <span key={wi}>{before}<span data-token={i} className={cls}>{text}</span>{after}</span>;
           })}
         </p>
       )}

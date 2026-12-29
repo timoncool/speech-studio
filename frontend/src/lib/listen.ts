@@ -179,28 +179,27 @@ export function separator(left: string, right: string, spaced?: boolean): string
 export function transcriptParts(line: ListenLine) {
   const source = line.text.trim();
   let offset = 0;
-  const parts = line.words.map(word => {
+  const parts: { text: string; before: string; after: string }[] = [];
+  for (const word of line.words) {
     const text = word.text.trim();
-    if (!text || offset < 0) return { text, before: "" };
-    const start = offset;
-    while (offset < source.length && /\s/u.test(source[offset])) offset++;
-    const before = offset > start ? " " : "";
-    offset = source.startsWith(text, offset) ? offset + text.length : -1;
-    return { text, before };
-  });
-  // Only trust source boundaries when the entire sequence matches in order.
-  const aligned = offset === source.length;
+    // Match repeats in reading order. Everything between matches stays outside the timed spans.
+    const start = source.indexOf(text, offset);
+    if (start < 0) return [];
+    parts.push({ text, before: source.slice(offset, start), after: "" });
+    offset = start + text.length;
+  }
+  if (parts.length) parts[parts.length - 1].after = source.slice(offset);
   let previous = "";
   for (const part of parts) {
     if (!part.text) continue;
-    part.before = separator(previous, part.text, aligned ? Boolean(part.before) : undefined);
+    if (!part.before.trim()) part.before = separator(previous, part.text, Boolean(part.before));
     previous = part.text;
   }
   return parts;
 }
 
 function joined(parts: ReturnType<typeof transcriptParts>): string {
-  return parts.map(part => part.before + part.text).join("").trim();
+  return parts.map(part => part.before + part.text + part.after).join("").trim();
 }
 
 function freshId(lines: ListenLine[], suffix: string): string {
@@ -216,10 +215,11 @@ export function splitLine(lines: ListenLine[], line: number, at: number): Listen
   const head = l.words.slice(0, at);
   const tail = l.words.slice(at);
   const parts = transcriptParts(l);
+  if (!parts.length) return lines;
   const first = { ...l, words: head, text: joined(parts.slice(0, at)), end: head[head.length - 1].end };
   const text = joined(parts.slice(at));
   // Each edit clones the project. Only the new line's opaque ID can retain an exceptional seam without changing text or words.
-  const before = parts[at].before;
+  const before = /^\s/u.test(parts[at].before) ? " " : "";
   const suffix = before === separator(first.text, text) ? "" : before ? "-space" : "-tight";
   const second = { ...l, id: freshId(lines, suffix), words: tail, text, start: tail[0].start };
   return [...lines.slice(0, line), first, second, ...lines.slice(line + 1)];
