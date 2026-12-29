@@ -70,7 +70,9 @@ fn conflict() -> Response {
 }
 
 fn unavailable() -> Response {
-    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"result":null,"reason":"unavailable"}))).into_response()
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+        "error":"unavailable", "result":null, "reason":"unavailable"
+    }))).into_response()
 }
 
 fn uuid(raw: &str) -> Result<Uuid, Response> {
@@ -256,11 +258,44 @@ pub(crate) async fn handle(
     Ok(response)
 }
 
+pub(crate) async fn audio_reply(response: Response) -> Result<Vec<u8>, String> {
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 16 * 1024 * 1024).await.map_err(|_| "acting_response")?;
+    if parts.status == StatusCode::NOT_FOUND && bytes.is_empty() {
+        return Err("acting_unavailable".into());
+    }
+    if !parts.status.is_success() {
+        let error: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "acting_response")?;
+        return Err(error["error"].as_str().ok_or("acting_response")?.to_owned());
+    }
+    if parts.status != StatusCode::OK || !parts.headers.get(header::CONTENT_TYPE).is_some_and(|v| v == "audio/wav")
+        || !bytes.starts_with(b"RIFF") || bytes.get(8..12) != Some(b"WAVE".as_slice())
+    {
+        return Err("acting_response".into());
+    }
+    Ok(bytes.to_vec())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use axum::body::{to_bytes, Body};
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn audition_audio_preserves_wav_and_rejects_json_success() {
+        use axum::http::header::CONTENT_TYPE;
+
+        let wav = crate::audio::wavio::encode_wav(&[0.0, 0.25, -0.25], 16000, 1);
+        let response = ([(CONTENT_TYPE, "audio/wav")], wav.clone()).into_response();
+        assert_eq!(audio_reply(response).await.unwrap(), wav);
+        for response in [
+            ([(CONTENT_TYPE, "application/json")], wav).into_response(),
+            ([(CONTENT_TYPE, "audio/wav")], "{}").into_response(),
+        ] {
+            assert_eq!(audio_reply(response).await.unwrap_err(), "acting_response");
+        }
+    }
 
     #[tokio::test]
     async fn leased_router() {
@@ -280,6 +315,7 @@ mod tests {
             "bindings":[{"schema":1,"blockId":block.id,"mode":"off"}]
         })).unwrap());
         crate::speech::save(&workspace, "book", &book).unwrap();
+        app::service::record_port(8797);
         let api = crate::build_router(state.clone());
         let send = |request| api.clone().oneshot(request);
         let open = AppState::author_performance_request(8797, "book", "one", None, Some(1), false).unwrap();
@@ -290,11 +326,23 @@ mod tests {
         let plan = json!({"candidate":{"request_id":id,"expected_revision":1,
             "performance":{"plan_id":"intent","route":"tts_style","variant":"test","budget":1}},
             "block_id":block.id,"role_id":"reader","confirmed":{"language":false,"reading":false,"protected":false}});
-        let review = send(post("plan", plan)).await.unwrap();
+        let review = send(post("plan", plan.clone())).await.unwrap();
         assert_eq!(review.status(), StatusCode::OK);
         let reply: Value = serde_json::from_slice(&to_bytes(review.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(reply["required"]["reading"], true);
         assert_eq!(reply["ready"], false);
+        let native = AppState::author_audition("book", "one", nonce, 1, "plan", plan).await.unwrap();
+        assert_eq!(native, reply);
+        let style = json!({"request_id":Uuid::new_v4().to_string(),"expected_revision":1,"action":"list"});
+        let listed = AppState::author_style_plan("book", "one", nonce, 1, style.clone()).await.unwrap();
+        assert_eq!(listed["roles"][0]["character_id"], "reader");
+        let slice = json!({"request_id":id,"cut":[0,160]});
+        assert_eq!(AppState::author_audition("book", "one", nonce, 1, "audio", slice.clone()).await.unwrap_err(),
+            "invalid_operation");
+        assert_eq!(AppState::author_audition_audio("book", "one", nonce, 1, slice.clone()).await.unwrap_err(),
+            "request_conflict");
+        assert_eq!(AppState::author_audition_audio("book", "two", nonce, 1, slice.clone()).await.unwrap_err(),
+            "acting_window_only");
         for action in ["plan","request","status","cancel","audio","recheck","accept"] {
             for case in ["absent","other","agent","spoof","context","untrusted"] {
                 let mut request = post(action, json!({}));
@@ -338,6 +386,14 @@ mod tests {
         }
         release.send(()).unwrap();
         assert_eq!(state.jobs.wait(&job, 5).await.unwrap()["status"], "done");
+        AppState::author_close_performance("book", "one", nonce).await.unwrap();
+        assert_eq!(AppState::author_style_plan("book", "one", nonce, 1, style).await.unwrap_err(),
+            "acting_window_only");
+        assert_eq!(AppState::author_audition_audio("book", "one", nonce, 1, slice).await.unwrap_err(),
+            "acting_window_only");
+        let status = json!({"request_id":id});
+        assert_eq!(AppState::author_audition("book", "one", nonce, 1, "status", status).await.unwrap_err(),
+            "acting_window_only");
         assert_eq!(app::project_revision_at(&workspace.join("book")).unwrap(), 1);
     }
 }

@@ -324,13 +324,55 @@ impl AppState {
         if !matches!(operation, "plan" | "request" | "status" | "cancel" | "audio" | "recheck" | "accept") {
             return Err("invalid_operation");
         }
+        Self::performance_post(port, pid, editor, nonce, revision, &format!("audition/{operation}"), body)
+    }
+
+    fn performance_post(
+        port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, path: &str, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
         let mut request = Self::author_performance_request(port, pid, editor, Some(nonce), Some(revision), false)?;
         *request.method_mut() = axum::http::Method::POST;
-        *request.uri_mut() = format!("/projects/{pid}/performance/audition/{operation}").parse()
+        *request.uri_mut() = format!("/projects/{pid}/performance/{path}").parse()
             .map_err(|_| "invalid_target")?;
         request.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
         *request.body_mut() = axum::body::Body::from(body.to_string());
         Ok(request)
+    }
+
+    /// Native IPC must verify the main author webview before calling this.
+    pub async fn author_style_plan(
+        pid: &str, editor: &str, nonce: &str, revision: u64, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::performance_post(port, pid, editor, nonce, revision, "style-plan", body)?;
+        let (_, value) = super::performance_reply(request).await?;
+        Ok(value)
+    }
+
+    /// Native IPC must verify the main author webview before calling this.
+    pub async fn author_audition(
+        pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if operation == "audio" {
+            return Err("invalid_operation".into());
+        }
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_audition_request(port, pid, editor, nonce, revision, operation, body)?;
+        let (_, value) = super::performance_reply(request).await?;
+        Ok(value)
+    }
+
+    /// Native IPC must verify the main author webview before calling this.
+    pub async fn author_audition_audio(
+        pid: &str, editor: &str, nonce: &str, revision: u64, body: serde_json::Value,
+    ) -> Result<Vec<u8>, String> {
+        use tower::ServiceExt;
+
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_audition_request(port, pid, editor, nonce, revision, "audio", body)?;
+        let api = super::PERFORMANCE_API.get().ok_or("acting_unavailable")?;
+        let response = api.clone().oneshot(request).await.expect("infallible router");
+        acting_api::audition::audio_reply(response).await
     }
 
     /// Native IPC callers must first verify the main author webview, as for acting settings.
