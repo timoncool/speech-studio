@@ -5,11 +5,11 @@ import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
 import { named } from "../../lib/a11y";
-import { api, ApiError, JobCancelledError, type VoiceEntry } from "../../lib/api";
+import { api, ApiError, JobCancelledError, jobFailure, journalApi, type VoiceEntry } from "../../lib/api";
 import { useEscapeLayer } from "../../lib/escape";
 import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
-import { useStore } from "../../store";
+import { runningProgress, useStore } from "../../store";
 import { errorText, voiceLabel } from "../../lib/voices";
 import TransferDialog from "./TransferDialog";
 import TransferAssistant from "./TransferAssistant";
@@ -137,6 +137,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
+  const [journalError, setJournalError] = useState("");
   const [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const resetButton = useRef<HTMLButtonElement>(null);
@@ -150,15 +151,21 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     dialog.current?.querySelector("button")?.focus();
     return () => { if (previous instanceof HTMLElement) previous.focus(); };
   }, []);
+  useLayoutEffect(() => {
+    if (!confirm && document.activeElement === document.body) {
+      dialog.current?.querySelector("button:enabled")?.focus();
+    }
+  }, [busy, confirm, blind, restoring]);
   const initialLang = source.card.lang === "zh" ? "en" : "zh";
-  const dirty = !!fragment || !!trials.length || lang !== initialLang || text !== samples[lang] ||
+  const edited = !!fragment || lang !== initialLang || text !== samples[lang] ||
     name !== suggestedName(label, lang) || linked || !!variant;
+  const dirty = edited || !!trials.length;
   useLayoutEffect(() => {
     if (restoring) return;
     if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions });
     else drafts.delete(identity);
   }, [dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
-  const close = () => { if (!busy && !confirm) onClose(); };
+  const close = () => { if (busy !== "save" && !confirm) onClose(); };
   useEscapeLayer(close);
 
   function clearTrials() {
@@ -193,48 +200,97 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     setBusy("generate");
     setStatus("");
     setError(null);
+    setJournalError("");
     const kind = "voice_transfer";
     const jobLabel = t("jobs.kind.voice_transfer");
+    const { signal } = controller;
+    let admitted: string | undefined;
+    let reported = false;
+    let tone: "done" | "error" = "done";
+    let message: string = t("bridge.jobDone", { kind: jobLabel });
+    let cancelled = false;
+    let loadingAudio = false;
     try {
       const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
-      if (controller.signal.aborted) return;
-      setJobId(job_id);
-      useStore.getState().setProgress(kind, "", null);
-      const result = (await api.watchJob(job_id, (event) => {
-        if (controller.signal.aborted) return;
-        if (event.type === "progress" || event.type === "running" || event.type === "queued") {
-          useStore.getState().setProgress(event.stage || kind, event.msg || "", event.pct ?? null);
-          if (event.msg) setStatus(event.msg);
-        }
-      }, controller.signal)) as { id: string };
-      if (controller.signal.aborted) return;
-      if (!result || typeof result.id !== "string" || !result.id.trim()) throw new ApiError("invalid_response", "id");
-      const blob = await api.voiceTransferAudio(result.id, "sample", controller.signal);
-      if (controller.signal.aborted) return;
-      setSounds(previous => new Map(previous).set(result.id, blob));
-      const next = { id: result.id, sampleFirst: Math.random() < 0.5, revealed: false };
-      setTrials(previous => [...previous.filter(item => item.id !== result.id), next]);
-      useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null);
-      playSfx("success");
-      setSelected(result.id);
-    } catch (e) {
-      if (controller.signal.aborted) return;
-      if (e instanceof JobCancelledError) {
-        const cancelled = t("jobs.cancelledKind", { kind: jobLabel });
-        useStore.getState().setProgress("done", cancelled, null);
-        setStatus(cancelled);
-      } else {
-        const detail = e instanceof Error ? e.message : String(e);
-        useStore.getState().setProgress("error", t("bridge.jobFailed", { kind: jobLabel, error: detail }), null);
-        playSfx("error");
-        setStatus("");
-        setError({ detail: errorText(e), missingModel: e instanceof ApiError && e.code === "transfer_model_missing" });
+      if (typeof job_id !== "string" || !job_id.trim()) throw new ApiError("invalid_response", "job_id");
+      admitted = job_id;
+      const store = useStore.getState();
+      const terminal = store.terminalJobs.get(job_id);
+      reported = !!terminal;
+      if (terminal?.status === "cancelled") throw new JobCancelledError();
+      if (terminal?.status === "error") throw jobFailure(terminal.error, kind);
+      if (!signal.aborted && !terminal) {
+        setJobId(job_id);
+        store.setProgress(kind, "", null, { id: job_id, phase: "queued" });
       }
+      // The job outlives the dialog. Only preview requests belong to the session.
+      const result = (terminal ? terminal.result : await api.watchJob(job_id, event => {
+        if (event.type === "progress" || event.type === "running" || event.type === "queued") {
+          if (signal.aborted) return;
+          store.setProgress(event.stage || kind, event.msg || "", event.pct ?? null,
+            { id: job_id, phase: event.type === "queued" ? "queued" : "running" });
+          if (event.msg) setStatus(event.msg);
+        } else {
+          reported = useStore.getState().terminalJobs.has(job_id);
+          store.recordTerminal(job_id, event.type, event.result, event.error, kind);
+        }
+      })) as { id: string };
+      if (!result || typeof result.id !== "string" || !result.id.trim()) throw new ApiError("invalid_response", "id");
+      if (!signal.aborted) {
+        setJobId(null);
+        loadingAudio = true;
+        const blob = await api.voiceTransferAudio(result.id, "sample", signal);
+        if (!signal.aborted) {
+          setSounds(previous => new Map(previous).set(result.id, blob));
+          const next = { id: result.id, sampleFirst: Math.random() < 0.5, revealed: false };
+          setTrials(previous => [...previous.filter(item => item.id !== result.id), next]);
+          setSelected(result.id);
+        }
+      }
+    } catch (e) {
+      if (e instanceof JobCancelledError) {
+        cancelled = true;
+        message = t("jobs.cancelledKind", { kind: jobLabel });
+        if (!signal.aborted) setStatus(message);
+      } else if (!(loadingAudio && signal.aborted && e instanceof Error && e.name === "AbortError")) {
+        tone = "error";
+        const detail = e instanceof Error ? e.message : String(e);
+        message = t("bridge.jobFailed", { kind: jobLabel, error: detail });
+        if (!signal.aborted) {
+          setStatus("");
+          setError({ detail: errorText(e), missingModel: e instanceof ApiError && e.code === "transfer_model_missing" });
+        }
+      }
+    }
+    try {
+      if (reported) return;
+      // setProgress normally writes fire-and-forget. Own this write so failure is visible without retrying it.
+      try {
+        await journalApi.write(tone, message);
+      } catch (problem) {
+        const warning = t("voices.transferJournal", { error: errorText(problem) });
+        if (!signal.aborted) setJournalError(warning);
+        message = tone === "error" ? message + " " + warning : warning;
+        tone = "error";
+      }
+      useStore.setState(state => ({
+        activities: [...state.activities, { t: Date.now(), text: message, kind: tone }].slice(-500),
+      }));
+      const store = useStore.getState();
+      const foreground = store.progress.job;
+      const newerTerminal = foreground?.phase === "terminal" && foreground.id !== admitted;
+      const unrelatedWork = !admitted && (runningProgress(store.progress) || foreground?.phase === "queued");
+      if (!unrelatedWork && !(signal.aborted && newerTerminal)) {
+        store.setProgress(tone, message, null, admitted ? { id: admitted, phase: "terminal" } : undefined, true);
+      }
+      if (!cancelled || tone === "error") playSfx(tone === "error" ? "error" : "success");
     } finally {
-      inFlight.current = false;
-      setJobId(null);
-      setStopping(false);
-      setBusy(null);
+      if (!signal.aborted) {
+        inFlight.current = false;
+        setJobId(null);
+        setStopping(false);
+        setBusy(null);
+      }
     }
   };
 
@@ -279,20 +335,24 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   };
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); close(); }}>
-      <div ref={dialog} inert={confirm} role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}
+    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade"
+        onMouseDown={e => { if (e.target === e.currentTarget) e.preventDefault(); }}
+        onClick={e => { e.stopPropagation(); if (!edited && !busy) close(); }}
         onKeyDown={e => {
           if (e.key !== "Tab") return;
-          const controls = e.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio");
+          const layer = confirm ? e.currentTarget.querySelector('[role="alertdialog"]') : dialog.current;
+          if (!layer) return;
+          const controls = layer.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio");
           const first = controls[0], last = controls[controls.length - 1];
-          if (document.activeElement === (e.shiftKey ? first : last)) {
+          if (!first || !layer.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
             e.preventDefault();
-            (e.shiftKey ? last : first).focus();
+            (e.shiftKey ? last : first)?.focus();
           }
         }}>
+      <div ref={dialog} inert={confirm} role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
-          <button type="button" onClick={close} disabled={!!busy} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
+          <button type="button" onClick={close} disabled={busy === "save"} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
         </div>
         {dirty && <div className="flex items-center gap-2 text-[12px]">
           <span>{t("voices.draftWindow")}</span>
@@ -374,6 +434,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
             </button>
           </div>
         )}
+        {journalError && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{journalError}</p>}
         {error && (
           <div className="space-y-2">
             <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error.detail}</p>

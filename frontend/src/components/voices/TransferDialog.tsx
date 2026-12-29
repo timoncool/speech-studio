@@ -28,7 +28,7 @@ export default function TransferDialog({ source, lang, field, secondary, fragmen
     pending.current = null;
     setLoading(false);
     setError("");
-    onChange({ kind, start, end, ...change });
+    onChange({ kind, start, end, draft, ...change });
   }
 
   async function prepare() {

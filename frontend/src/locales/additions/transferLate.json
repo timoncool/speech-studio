@@ -1,0 +1,8 @@
+{
+  "en": { "voices": { "transferJournal": "Could not write to the journal: {{error}}" } },
+  "ru": { "voices": { "transferJournal": "Не удалось записать в журнал: {{error}}" } },
+  "zh": { "voices": { "transferJournal": "无法写入日志：{{error}}" } },
+  "es": { "voices": { "transferJournal": "No se pudo escribir en el registro: {{error}}" } },
+  "fr": { "voices": { "transferJournal": "Impossible d’écrire dans le journal : {{error}}" } },
+  "pt": { "voices": { "transferJournal": "Não foi possível gravar no registro: {{error}}" } }
+}
