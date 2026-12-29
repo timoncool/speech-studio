@@ -7,7 +7,7 @@ import { useEngines } from "../../lib/engines";
 import { activeTake, sameRecording, type Block } from "../../lib/speech";
 import { editTextareaSource, pendingTextareaSource, textareaSourceRange, textareaText } from "../../lib/textareaSource";
 import { checkBoundaries } from "../../lib/performance/ranges";
-import IpaReadingText from "./IpaReadingText";
+import IpaDeliveryPreview from "./IpaDeliveryPreview";
 import BlockVoiceFx from "./BlockVoiceFx";
 import FieldDictation from "../FieldDictation";
 import TagPalette, { type TagPlace } from "./TagPalette";
@@ -156,7 +156,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           </label>
           <FieldDictation area={area} value={text} onChange={setText} targetKey={JSON.stringify([pid, block.id])} disabled={conflict} />
           {selectionError && <p role="alert" className="text-[var(--color-warn)]">{t("speech.wordNoteNone")}</p>}
-          {!conflict && <IpaReadingText key={text} text={text} area={area} onPronounce={setText} />}
+          {!conflict && <IpaDeliveryPreview key={text} text={text} area={area} onPronounce={setText} />}
           <label className="block">{t("speech.direction")}
             <input value={direction} aria-label={t("speech.direction")} placeholder={t("speech.directionHint")}
               onChange={e => setDirection(e.target.value)} className={field} />
