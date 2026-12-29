@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Camera, Crop, Loader2, Pause, Play, RotateCcw, ScanText, Scissors, Sparkles, Star, Trash2, Volume2, X } from "lucide-react";
 import { api, ApiError, JobCancelledError, slot, type RefCandidate, type ReferenceOptions, type ReferenceReceipt, type VoiceAge, type VoiceCard, type VoiceConsent, type VoiceEntry, type VoiceGender } from "../../lib/api";
@@ -87,6 +88,11 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   // Only a user edit creates a draft. An empty draft is an explicit deletion.
   const [draft, setDraft] = useState<string | null>(null);
   const edits = useRef(0);
+  const transcriptArea = useRef<HTMLTextAreaElement>(null);
+  const editTranscript = (value: string) => {
+    edits.current++;
+    setDraft(value);
+  };
   const savedText = voice.transcript ?? "";
   const transcript = draft ?? savedText;
   const textDirty = draft !== null && draft.trim() !== savedText;
@@ -612,7 +618,10 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <label className={label + " mb-0"} htmlFor="ve-text">{t("voices.transcript")} <Hint text={t("voices.transcriptHint")} /></label>
             <span className="text-[10px] text-[var(--color-muted)]">{voice.transcript ? (voice.card.transcript_auto ? t("voices.transcriptAuto") : t("voices.transcriptManual")) : t("voices.transcriptNoneShort")}</span>
           </div>
-          <textarea id="ve-text" readOnly={busy === "rename"} value={transcript} onChange={(e) => { edits.current++; setDraft(e.target.value); }} rows={4} placeholder={t("voices.transcriptHint")} className={`${field} resize-y leading-relaxed`} />
+          <textarea ref={transcriptArea} id="ve-text" readOnly={busy === "rename"} value={transcript} onChange={(e) => editTranscript(e.target.value)} rows={4} placeholder={t("voices.transcriptHint")} className={`${field} resize-y leading-relaxed`} />
+          <FieldDictation area={transcriptArea} value={transcript} onChange={editTranscript} disabled={busy === "rename"}
+            targetKey={JSON.stringify([voice.name, voice.revision, voice.audio_revision, voice.size, voice.original,
+              voice.transcript, voice.card.lang, lang])} />
           <label className={label + " mt-2"} htmlFor="ve-asr">{t("voices.asrLabel")}</label>
           <select id="ve-asr" value={model} disabled={!!busy || searching || card.lang !== undefined}
             onChange={(e) => { setModel(e.target.value); clearPieces(); setError(null); }} className={field}>

@@ -12,6 +12,7 @@ type Props = {
   value: string;
   onChange: (value: string) => void;
   targetKey: string;
+  mcpRedactedSample?: boolean;
   lang?: string;
   disabled?: boolean;
 };
@@ -26,10 +27,12 @@ type Session = {
   cancelled: boolean;
 };
 
-function editable(input: HTMLTextAreaElement) {
+function editable(input: HTMLTextAreaElement, { mcpRedactedSample }: Props) {
   return input instanceof HTMLTextAreaElement && input.isConnected && !input.readOnly &&
     !input.disabled && !input.matches(":disabled") &&
-    !input.closest("[inert],[data-mcp-secret],[data-secret],[aria-disabled=true],[aria-readonly=true]") &&
+    !input.closest("[inert],[data-secret],[aria-disabled=true],[aria-readonly=true]") &&
+    !input.parentElement?.closest("[data-mcp-secret]") &&
+    input.hasAttribute("data-mcp-secret") === !!mcpRedactedSample &&
     ![input.name, input.id, input.autocomplete, input.getAttribute("type"), input.getAttribute("aria-label")]
       .some(label => label && /password|passwd|secret|token|api[-_ ]?key|private[-_ ]?key|^key$|парол|ключ/i.test(label));
 }
@@ -37,7 +40,7 @@ function editable(input: HTMLTextAreaElement) {
 function matches(session: Session, props: Props) {
   const { input, value, start, end } = session;
   return !session.cancelled && !props.disabled && !document.hidden && props.targetKey === session.key &&
-    props.area.current === input && editable(input) && props.value === value &&
+    props.area.current === input && editable(input, props) && props.value === value &&
     input.value === textareaText(value) && input.selectionStart === start && input.selectionEnd === end;
 }
 
@@ -127,7 +130,7 @@ export default function FieldDictation(props: Props) {
       return;
     }
     const input = area.current;
-    if (!input || disabled || document.hidden || composing.current === input || !editable(input)) return;
+    if (!input || disabled || document.hidden || composing.current === input || !editable(input, props)) return;
     const start = input.selectionStart;
     const end = input.selectionEnd;
     let from: number, to: number;

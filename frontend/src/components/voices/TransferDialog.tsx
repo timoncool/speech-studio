@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import type { TransferReference, VoiceEntry } from "../../lib/api";
 import { comparisonClip } from "../../lib/voiceTransfer";
 import { errorText } from "../../lib/voices";
+import FieldDictation from "../FieldDictation";
 
 type Props = {
   source: VoiceEntry;
@@ -21,6 +22,7 @@ export default function TransferDialog({ source, lang, field, secondary, fragmen
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const pending = useRef<AbortController | null>(null);
+  const draftArea = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => () => pending.current?.abort(), []);
 
   function edit(change: Partial<ClipDraft>) {
@@ -73,8 +75,10 @@ export default function TransferDialog({ source, lang, field, secondary, fragmen
         </label>
       </div>
       <label className="block">{t("clipCompare.draft")}
-        <textarea className={field} value={draft ?? ""} onChange={e => edit({ draft: e.target.value })} />
+        <textarea ref={draftArea} className={field} value={draft ?? ""} onChange={e => edit({ draft: e.target.value })} />
       </label>
+      <FieldDictation area={draftArea} value={draft ?? ""} onChange={value => edit({ draft: value })}
+        targetKey={JSON.stringify([source.name, source.revision, source.audio_revision, lang, kind, start, end, reference?.reference_id])} />
       <button type="button" className={secondary} disabled={!valid || loading} onClick={() => void prepare()}>
         {t(loading ? "voices.transferWorking" : "clipCompare.prepare")}
       </button>

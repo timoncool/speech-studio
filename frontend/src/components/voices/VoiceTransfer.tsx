@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import ConfirmDialog from "../ConfirmDialog";
+import FieldDictation from "../FieldDictation";
 import type { ClipDraft, TransferDrafts, Trial } from "./transferDraft";
 import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
@@ -76,6 +77,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const [saved] = useState(() => drafts.get(identity));
   const [lang, setLang] = useState<TransferLanguage>(saved?.lang ?? (source.card.lang === "zh" ? "en" : "zh"));
   const [text, setText] = useState(saved?.text ?? samples[lang]);
+  const sampleArea = useRef<HTMLTextAreaElement>(null);
   const [name, setName] = useState(() => saved?.name ?? suggestedName(label, lang));
   const [selected, setSelected] = useState(saved?.selected ?? null);
   const [trials, setTrials] = useState<Trial[]>(() => saved ? saved.trials : []);
@@ -390,8 +392,10 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         </label>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.designSample")}</span>
-          <textarea data-mcp-secret="" lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={e => editText(e.target.value)} />
+          <textarea ref={sampleArea} data-mcp-secret="" lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={e => editText(e.target.value)} />
         </label>
+        <FieldDictation area={sampleArea} value={text} onChange={editText} targetKey={identity + lang}
+          lang={lang} disabled={!!busy} mcpRedactedSample />
         {!busy && !editingClip && <TransferAssistant key={JSON.stringify([lang, fragment?.reference?.reference_id])}
           text={text} lang={lang} field={field} secondary={secondary} accept={editText}
           seconds={fragment?.reference && (fragment.reference.span.end - fragment.reference.span.start) / fragment.reference.rate} />}

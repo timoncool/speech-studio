@@ -9,6 +9,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import { LANG_CHOICES } from "../speech/langs";
 import { NO_ATTRS, VOICE_ATTRS, describe, type VoiceAttrs } from "../../lib/voiceAttributes";
 import Hint from "../Hint";
+import FieldDictation from "../FieldDictation";
 
 type Candidate = { k: number; seconds: number; seed: number };
 
@@ -19,6 +20,8 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
   const [description, setDescription] = useState("");
   const [attrs, setAttrs] = useState<VoiceAttrs>(NO_ATTRS);
   const [sample, setSample] = useState("");
+  const descriptionArea = useRef<HTMLTextAreaElement>(null);
+  const sampleArea = useRef<HTMLTextAreaElement>(null);
   const [lang, setLang] = useState("auto");
   const [count, setCount] = useState(3);
   const [batch, setBatch] = useState<{ id: string; candidates: Candidate[]; description: string; sample: string; lang: string } | null>(null);
@@ -99,11 +102,13 @@ export default function VoiceDesigner({ onClose, onKept }: { onClose: () => void
           </button>
         </details>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">{t("voices.designDescription")} <Hint text={t("hint.designDescription")} />
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder={t("voices.designDescriptionPlaceholder")} className={`${field} resize-y`} />
+          <textarea ref={descriptionArea} value={description} onChange={(e) => setDescription(e.target.value)} rows={3} placeholder={t("voices.designDescriptionPlaceholder")} className={`${field} resize-y`} />
         </label>
+        <FieldDictation area={descriptionArea} value={description} onChange={setDescription} targetKey="description" />
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">{t("voices.designSample")} <Hint text={t("hint.designSample")} />
-          <textarea value={sample} onChange={(e) => setSample(e.target.value)} rows={2} placeholder={t("voices.designSamplePlaceholder")} className={`${field} resize-y`} />
+          <textarea ref={sampleArea} value={sample} onChange={(e) => setSample(e.target.value)} rows={2} placeholder={t("voices.designSamplePlaceholder")} className={`${field} resize-y`} />
         </label>
+        <FieldDictation area={sampleArea} value={sample} onChange={setSample} targetKey={`sample:${lang}`} lang={lang} />
         <div className="flex flex-wrap items-end gap-3">
           <label className="space-y-1 text-[12px] text-[var(--color-muted)]">{t("speech.lang")}
             <select value={lang} onChange={(e) => setLang(e.target.value)} className={`${field} w-28`}>

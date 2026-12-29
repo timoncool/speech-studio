@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { ArrowDownUp, FileAudio, Pause, Play, RotateCcw, Trash2 } from "lucide-react";
 import { named } from "../../lib/a11y";
@@ -68,6 +69,21 @@ function ClipReader({ row, patch }: { row: VoxClip; patch: (id: string, changes:
     return () => { active = false; release(); };
   }, [id, kind, file, patch]);
   return null;
+}
+
+function ClipTranscript({ row, onChange, disabled }: { row: VoxClip; onChange: (text: string) => void; disabled: boolean }) {
+  const { t } = useTranslation();
+  const area = useRef<HTMLTextAreaElement>(null);
+  const value = row.edit ?? row.original ?? "";
+  return <>
+    <label className="block">
+      <span className="sr-only">{t("voxclips.text", { name: row.file.name })}</span>
+      <textarea ref={area} rows={2} value={value}
+        placeholder={t("voxclips.placeholder")} onChange={event => onChange(event.target.value)}
+        className="block w-full rounded-lg bg-[var(--color-surface-2)] p-2 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" />
+    </label>
+    <FieldDictation area={area} value={value} onChange={onChange} targetKey={row.id} disabled={disabled} />
+  </>;
 }
 
 export default function VoxTrainingClips({ onSubmit, disabled = false, onDirtyChange }: Props) {
@@ -239,9 +255,7 @@ export default function VoxTrainingClips({ onSubmit, disabled = false, onDirtyCh
                   </button>
                 </div>
                 {row.kind === "wav" && !row.excluded && <>
-                  <textarea rows={2} value={row.edit ?? row.original ?? ""} aria-label={t("voxclips.text", { name })}
-                    placeholder={t("voxclips.placeholder")} onChange={event => edit(row.id, { edit: event.target.value })}
-                    className="block w-full rounded-lg bg-[var(--color-surface-2)] p-2 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" />
+                  <ClipTranscript row={row} disabled={busy} onChange={value => edit(row.id, { edit: value })} />
                   {row.edit !== undefined && <button type="button" className={button} onClick={() => edit(row.id, { edit: undefined })}>
                     <RotateCcw size={13} />{t("voxclips.restore")}
                   </button>}

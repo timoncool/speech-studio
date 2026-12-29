@@ -105,6 +105,14 @@ it.each([{ readOnly: true }, { disabled: true }, { name: "apiKey" }, { autoCompl
     expect(ui.network).not.toHaveBeenCalled();
   });
 
+it("does not start dictation on a field redacted from MCP by default", async () => {
+  const ui = await field();
+  ui.input.setAttribute("data-mcp-secret", "");
+  ui.trust();
+  await ui.click();
+  expect(ui.network).not.toHaveBeenCalled();
+});
+
 it("rejects IME composition and split surrogate ranges", async () => {
   const ui = await field();
   ui.trust();
