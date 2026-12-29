@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub(crate) mod capture;
 mod lease;
+pub(super) use lease::PackageTicket;
 mod unlink;
 pub(crate) use unlink::unlink;
 #[derive(Clone, Default)]
