@@ -90,7 +90,7 @@ beforeEach(async () => {
   project.settings.autoplay = false;
   terminal = deferred();
   vi.mocked(followJob).mockImplementation(id => id === "old" ? terminal.promise : new Promise(() => {}));
-  vi.spyOn(api, "jobs").mockResolvedValue({ jobs: [] });
+  vi.spyOn(api, "jobs").mockResolvedValue({ jobs: [], project_job: null });
   vi.spyOn(api, "cancelJob").mockResolvedValue({ status: "cancelling" } as Awaited<ReturnType<typeof api.cancelJob>>);
   vi.spyOn(speechApi, "queue").mockResolvedValue({ queue: [] });
   vi.spyOn(speechApi, "synth").mockResolvedValueOnce({ job_id: "old" }).mockResolvedValue({ job_id: "new" });

@@ -344,16 +344,47 @@ pub(super) async fn acting_unlink(
     }).await
 }
 
+async fn ipa_call<'a, Fut>(
+    pid: &'a str, bid: &'a str, revision: u64, action: Option<Value>, confirmed: bool,
+    author: impl FnOnce(&'a str, &'a str, u64, Option<Value>) -> Fut,
+) -> Result<Value, String>
+where
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let read = action.is_none();
+    match &action {
+        None if !confirmed => {}
+        Some(Value::Object(fields)) if fields.len() == 1
+            && fields.contains_key(if confirmed { "change" } else { "preview" }) => {}
+        _ => return Err("bad_request".into()),
+    }
+    let expected = revision.checked_add(u64::from(confirmed))
+        .filter(|rev| *rev <= 9_007_199_254_740_991).ok_or("invalid_revision")?;
+    let reply = author(pid, bid, revision, action).await?;
+    let valid = if read {
+        reply["pid"] == pid && reply["block_id"] == bid && reply["digest"].is_string()
+            && reply["writable"].is_boolean() && reply["entries"].is_array() && reply["stale"].is_array()
+    } else if confirmed {
+        reply["id"].as_str().is_some_and(|id| !id.is_empty())
+    } else {
+        reply["preview"] == true
+    };
+    if !valid || reply["rev"].as_u64() != Some(expected) {
+        return Err(RESPONSE.into());
+    }
+    Ok(reply)
+}
+
 #[tauri::command]
 pub(super) async fn author_ipa(
     window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
-    pid: String, editor: String, bid: String, revision: u64, action: Option<Value>,
+    pid: String, editor: String, bid: String, revision: u64, action: Option<Value>, confirmed: bool,
 ) -> Result<Value, String> {
     check_window(&window, &shell)?;
     let leases = &shell.leases;
     speech_only(IPA, editor_claim(&window, &shell, IPA, &call_id), |session| async move {
         leases.nonce(&pid, &editor, &session, false).await?;
-        AppState::author_ipa(&pid, &bid, revision, action).await
+        ipa_call(&pid, &bid, revision, action, confirmed, AppState::author_ipa).await
     }).await
 }
 
@@ -435,10 +466,18 @@ pub(super) fn main_bridge_script(port: u16) -> String {
           owners.set(key, owner);
           try {
             const snapshot = await invoke("acting_open", { pid, editor, revision });
+            const previews = new Map();
             const ipa = async (book, bid, rev, action) => {
               if (!module.speechReady() || owners.get(key) !== owner || book !== pid || rev !== revision ||
                   !snapshot.blocks.some(block => block.id === bid)) throw new Error("acting_window_only");
-              return invoke("author_ipa", { pid, editor, bid, revision, action });
+              const confirmed = action?.change !== undefined;
+              if (confirmed && previews.get(bid) !== JSON.stringify(action.change)) throw new Error("bad_request");
+              const preview = action?.preview === undefined ? undefined : JSON.stringify(action.preview);
+              if (action) previews.delete(bid);
+              const reply = await invoke("author_ipa", { pid, editor, bid, revision, action, confirmed });
+              if (!module.speechReady() || owners.get(key) !== owner) throw new Error("acting_window_only");
+              if (preview !== undefined) previews.set(bid, preview);
+              return reply;
             };
             return { ...snapshot, ipa };
           } catch (error) {
@@ -648,7 +687,7 @@ mod tests {
             assert_eq!(speech_only(CLOSE, live, close).await.unwrap_err(), WINDOW_ONLY);
             assert_eq!(leases.nonce("book", "one", "old", false).await.unwrap(), "original");
             let departing = || async { Ok(r#"[0,false,["departure","old"]]"#.into()) };
-            for other in [COMMAND, OPEN, UNLINK] {
+            for other in [COMMAND, OPEN, UNLINK, IPA] {
                 assert_eq!(speech_only(other, departing(), close).await.unwrap_err(), WINDOW_ONLY);
             }
             assert_eq!(speech_only(CLOSE, departing(), close).await.unwrap(), "original");
@@ -716,6 +755,41 @@ mod tests {
     }
 
     #[test]
+    fn ipa_requires_a_fresh_editor_claim_and_confirmed_change() {
+        let id = "4cc00732-5be2-455a-8aea-bfad2a419db2";
+        claim_script(IPA, id).unwrap();
+        let address = || Ok(url("http://127.0.0.1:8797/"));
+        check_editor("main", address(), 8797).unwrap();
+        assert_eq!(check_editor("widget", address(), 8797).unwrap_err(), WINDOW_ONLY);
+        tauri::async_runtime::block_on(async {
+            let active = async { Ok(r#"[0,true,["editor","current"]]"#.into()) };
+            let op = json!({"remove":{"id":"one"}});
+            let change = || json!({"change":op});
+            let response = speech_only(IPA, active, |_| async {
+                ipa_call("book", "line", 3, Some(change()), true, |pid, bid, rev, action| async move {
+                    assert_eq!((pid, bid, rev, action), ("book", "line", 3, Some(change())));
+                    Ok(json!({"rev":4,"id":"one"}))
+                }).await
+            }).await.unwrap();
+            assert_eq!(response["rev"], 4);
+            let replay = async { Ok("[0,true,null]".into()) };
+            assert_eq!(speech_only::<Value, _>(IPA, replay, |_| async {
+                panic!("replayed claim")
+            }).await.unwrap_err(), WINDOW_ONLY);
+            assert_eq!(ipa_call("book", "line", 3, Some(change()), false, |_, _, _, _| async {
+                panic!("unconfirmed write")
+            }).await.unwrap_err(), "bad_request");
+            let preview = json!({"preview":op});
+            assert_eq!(ipa_call("book", "line", 3, Some(preview), false, |_, _, _, _| async {
+                Ok(json!({"preview":true,"rev":2}))
+            }).await.unwrap_err(), RESPONSE);
+            assert_eq!(ipa_call("book", "line", 3, None, false, |_, _, _, _| async {
+                Err("project_changed".into())
+            }).await.unwrap_err(), "project_changed");
+        });
+    }
+
+    #[test]
     fn performance_requires_the_embedded_router_even_with_a_matching_address() {
         check_editor(MAIN_WINDOW, Ok(url("http://127.0.0.1:8797/")), 8797).unwrap();
         tauri::async_runtime::block_on(async {
@@ -730,6 +804,7 @@ mod tests {
             assert_eq!(close.await.unwrap_err(), UNAVAILABLE);
             let unlink = AppState::author_unlink_performance("book", "one", "private", "b17", json!({}));
             assert_eq!(unlink.await.unwrap_err(), UNAVAILABLE);
+            assert_eq!(AppState::author_ipa("book", "b17", 1, None).await.unwrap_err(), UNAVAILABLE);
         });
     }
 
@@ -1000,6 +1075,11 @@ mod tests {
         assert!(script.contains(r#"invoke("acting_close", { pid, editor })"#));
         assert!(script.contains(r#"invoke("acting_unlink", { pid, editor, bid, action })"#));
         assert!(script.contains("connectActing({ read, save, open, close, unlink, restart })"));
+        assert!(script.contains(r#"invoke("author_ipa", { pid, editor, bid, revision, action, confirmed })"#));
+        assert!(script.contains("owners.get(key) !== owner"));
+        assert!(script.contains("previews.get(bid) !== JSON.stringify(action.change)"));
+        assert!(script.contains("previews.delete(bid)"));
+        assert!(!script.contains("__SPEECH_STUDIO_IPA__"));
         for forbidden in [
             "localStorage",
             "sessionStorage",

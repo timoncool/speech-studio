@@ -77,8 +77,8 @@ async function waitPreview() {
   });
 }
 async function mark(start: number, end: number, language = "zh") {
-  const area = document.querySelectorAll("dialog textarea")[1];
-  const select = document.querySelector("dialog select")!;
+  const area = document.querySelectorAll<HTMLTextAreaElement>("dialog textarea")[1];
+  const select = document.querySelector<HTMLSelectElement>("dialog select")!;
   await act(async () => {
     select.value = language;
     select.dispatchEvent(new Event("change", { bubbles: true }));

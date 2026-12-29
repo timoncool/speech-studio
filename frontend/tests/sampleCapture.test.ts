@@ -140,13 +140,15 @@ it.each(["acting_forbidden", "acting_busy", "acting_unavailable"])("requires new
 
 it.each(["start", "stop", "confirm"])("releases only the old owner during %s", async phase => {
   const view = await panel();
-  const pending = Promise.withResolvers<Awaited<ReturnType<typeof view.capture>>>();
-  if (phase === "start") view.capture.mockReturnValueOnce(pending.promise);
+  type CaptureResult = Awaited<ReturnType<typeof view.capture>>;
+  let resolveCapture!: (result: CaptureResult) => void;
+  const pending = new Promise<CaptureResult>(resolve => { resolveCapture = resolve; });
+  if (phase === "start") view.capture.mockReturnValueOnce(pending);
   await start(view);
-  if (phase === "stop") view.capture.mockReturnValueOnce(pending.promise);
+  if (phase === "stop") view.capture.mockReturnValueOnce(pending);
   if (phase !== "start") await click(view.control("stop"));
   if (phase === "confirm") {
-    view.capture.mockReturnValueOnce(pending.promise);
+    view.capture.mockReturnValueOnce(pending);
     await click(view.control("confirm"));
     await click(view.control("save"));
   }
@@ -154,7 +156,7 @@ it.each(["start", "stop", "confirm"])("releases only the old owner during %s", a
   const second = await panel();
   await start(second);
   await act(async () => {
-    pending.resolve(phase === "start" ? { ticket: view.ticket } : phase === "stop"
+    resolveCapture(phase === "start" ? { ticket: view.ticket } : phase === "stop"
       ? { frames: 8, sample_rate: 24000 } : { sample_id: view.ticket, storage: "session" });
   });
   const cancels = [...view.capture.mock.calls, ...second.capture.mock.calls].filter(call => call[3] === "cancel");
