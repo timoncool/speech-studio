@@ -6,7 +6,10 @@ import { setUiScale } from "../src/lib/uiScale";
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
-vi.mock("../src/lib/i18n", () => ({ LANGS: ["en"], DUB_LANGS: [{ code: "en", name: "English" }] }));
+vi.mock("../src/lib/i18n", () => ({
+  default: { language: "en", t: (key: string) => key },
+  LANGS: ["en"], DUB_LANGS: [{ code: "en", name: "English" }],
+}));
 vi.mock("../src/lib/theme", () => ({ THEMES: ["dark"], savedTheme: () => "dark" }));
 vi.mock("../src/lib/voiceGate", () => ({ voiceGateApi: { get: async () => ({ autostart: false }) } }));
 vi.mock("../src/lib/simpleMode", () => ({ useSimpleMode: () => false }));
@@ -34,6 +37,58 @@ const { default: SettingsModal } = await vi.importActual<{ default: ComponentTyp
 function expectClasses(element: Element, ...classes: string[]) {
   expect(Array.from(element.classList)).toEqual(expect.arrayContaining(classes));
 }
+
+it("shows themed download progress and a labelled cloud switch without mandatory motion", async () => {
+  const id = "silero-vad";
+  vi.stubGlobal("__APP_VERSION__", "0.0.0");
+  const selection = { tts_provider: "openrouter", or_tts_autocast: "1" };
+  vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
+    const path = new URL(input, location.href).pathname;
+    if (path === "/engine/capabilities") return Response.json({ selection });
+    if (path === "/engine/openrouter/models") return Response.json({ models: [], refreshed_at: 1 });
+    if (path === "/engine/select") {
+      const { key, value } = JSON.parse(String(init?.body));
+      if (key !== "or_tts_autocast") throw new Error(key);
+      selection.or_tts_autocast = value;
+      return Response.json(selection);
+    }
+    if (path === "/setup/catalogue") return Response.json({ revision: 1, status: "current", can_rollback: false });
+    if (path !== "/setup/status") throw new Error(path);
+    return Response.json({
+      components: [{ id, name: "Silero", installed: false, delivery: "download", size: 1024, bytesOnDisk: 0 }],
+      ready: true, updates: [], downloadPending: 0, gpu: { cards: [], reason: "no_nvidia" },
+      active: { id: "job", ids: [id], status: "downloading", phase: "download", downloaded: 512, total: 1024,
+        speedBps: 0, waitingS: 0, parts: [{ id, done: 512, total: 1024 }], startedAt: 1, updatedAt: 1 },
+    });
+  }));
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  try {
+    const { default: ModelsSection } = await import("../src/components/setup/ModelsSection");
+    await act(async () => { root.render(createElement(ModelsSection)); });
+    const track = container.querySelector('[data-model="silero-vad"] [role="progressbar"]')!;
+    expect(track?.getAttribute("aria-label")).toBe("Silero");
+    expect(track.getAttribute("aria-valuenow")).toBe("50");
+    expectClasses(track, "bg-[var(--color-border)]");
+    expectClasses(track.firstElementChild!, "bg-[var(--color-accent)]", "motion-reduce:transition-none");
+    const toggle = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'))
+      .find(button => document.getElementById(button.getAttribute("aria-labelledby")!)?.textContent === "cloud.autocast");
+    expect(toggle?.getAttribute("aria-checked")).toBe("true");
+    expect(document.getElementById(toggle!.getAttribute("aria-describedby")!)?.textContent).toBe("cloud.autocastHint");
+    expectClasses(toggle!.firstElementChild!, "bg-[var(--color-on-accent)]", "motion-reduce:transition-none");
+    toggle!.focus();
+    expect(document.activeElement).toBe(toggle);
+    await act(async () => { toggle!.click(); });
+    expect(selection.or_tts_autocast).toBe("0");
+    expect(toggle!.getAttribute("aria-checked")).toBe("false");
+    expectClasses(toggle!.firstElementChild!, "bg-[var(--color-muted)]", "motion-reduce:transition-none");
+    expect(document.activeElement).toBe(toggle);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("general settings in a zoomed window", () => {
   let container: HTMLElement;

@@ -143,7 +143,7 @@ export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: s
   return <>
     {renderEditor(model)}
     {model.pendingAutoplay && <button type="button" onClick={model.stopSynth}
-      className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-panel)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
+      className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-surface)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
       {model.t("speech.stop")}
     </button>}
     {model.conflict && <VersionConflict key={`conflict-${pid}`} conflict={model.conflict} onResolve={model.resolveConflict} />}

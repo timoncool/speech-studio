@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
-import { Download, FolderDown, RefreshCw, Undo2, X } from "lucide-react";
+import { Download, FolderDown, RefreshCw, Undo2, Users, X } from "lucide-react";
+import SettingSwitch from "../settings/SettingSwitch";
 import ComponentUpdates from "./ComponentUpdates";
 import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
@@ -238,6 +239,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // Голоса выбранной облачной TTS-модели (пол/возраст/русский) для дропдауна + предупреждения о русском.
   const ttsProvider = slot(cap?.selection, "tts_provider") ?? (selv("or_tts_on") === "1" ? "openrouter" : "local");
   const orTtsModel = slot(cap?.selection, ttsProvider === "google" ? "google_tts_model" : "or_tts_model") ?? "";
+  const autocast = selv("or_tts_autocast") !== "0";
   useEffect(() => {
     let active = true;
     const voices = orTtsModel ? api.openrouterVoices(orTtsModel) : Promise.resolve({voices:[],supportsRussian:null});
@@ -381,8 +383,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         </div>
         {active ? (
           <div className="w-24 shrink-0">
-            <div className="h-1.5 rounded-full bg-white/10 overflow-hidden"><div className="h-full bg-[var(--color-accent)] transition-[width]" style={{ width: `${pct ?? 0}%` }} /></div>
-            <div className="mono text-[10px] text-[var(--color-muted)] text-right mt-0.5">{Math.round(pct ?? 0)}%</div>
+            <div role="progressbar" aria-label={c.name} aria-valuenow={Math.round(pct)}
+              className="h-1.5 rounded-full bg-[var(--color-border)] overflow-hidden">
+              <div className="h-full bg-[var(--color-accent)] transition-[width] motion-reduce:transition-none" style={{ width: `${pct}%` }} />
+            </div>
+            <div className="mono text-[10px] text-[var(--color-muted)] text-right mt-0.5">{Math.round(pct).toLocaleString(i18n.language)}%</div>
           </div>
         ) : (
           <div role="group" aria-label={c.name} className="flex flex-wrap items-center gap-1.5">
@@ -606,15 +611,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <div className={`${orRowCls} space-y-2`}>
             {ttsProvider === "google" ? <GoogleTts model={selv("google_tts_model")} mode={selv("google_tts_mode")} onChange={(key,value)=>{ api.setSelection(key,value).then(loadCap).catch(e=>setErr(String(e))); }} /> : orModelSelect("tts", "or_tts_model", t("providers.pickTtsModel"))}
             {ttsRu === false && <div className="text-[11px] text-[var(--color-warn)]">{t("cloud.ttsNoRussian")}</div>}
-            <div className="flex items-center gap-2">
-              <button onClick={() => setSel("or_tts_autocast", (selv("or_tts_autocast") || "1") !== "0" ? "0" : "1")}
-                role="switch" aria-checked={(selv("or_tts_autocast") || "1") !== "0"} aria-label={t("cloud.autocast")} className={`relative w-9 h-5 rounded-full transition-colors shrink-0 ${(selv("or_tts_autocast") || "1") !== "0" ? "bg-[var(--color-accent)]" : "bg-[var(--color-surface)] border border-[var(--color-border)]"}`}>
-                <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${(selv("or_tts_autocast") || "1") !== "0" ? "left-[18px]" : "left-0.5"}`} />
-              </button>
-              <span className="text-[12px]">{t("cloud.autocast")} <Hint text={t("cloud.autocastHint")} /></span>
+            <div className="@container">
+              <SettingSwitch icon={Users} label={t("cloud.autocast")} hint={t("cloud.autocastHint")} on={autocast}
+                onToggle={() => api.setSelection("or_tts_autocast", autocast ? "0" : "1").catch(setupErr)} />
               <span className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--color-accent)]/20 text-[var(--color-accent)] uppercase tracking-wider">{t("cloud.beta")}</span>
             </div>
-            {(selv("or_tts_autocast") || "1") === "0" && (
+            {!autocast && (
               <select value={selv("or_tts_voice")} onChange={(e) => setSel("or_tts_voice", e.target.value)} className={orSelectCls}>
                 <option value="">{t("cloud.oneVoice")}</option>
                 {orVoices.map((v) => <option key={v.name} value={v.name}>{v.gender === "male" ? "♂" : v.gender === "female" ? "♀" : "•"} {v.name}{v.age === "teen" ? ` · ${t("voice.ageTeen")}` : v.age === "child" ? ` · ${t("voice.ageChild")}` : ""}</option>)}

@@ -18,8 +18,8 @@ export default function SettingSwitch({ icon: Icon, label, hint, tip, on, busy =
         {busy && <Loader2 size={13} className="shrink-0 animate-spin text-[var(--color-muted)]" />}
         <button type="button" role="switch" aria-checked={on} aria-labelledby={labelId} aria-describedby={hintId}
           onClick={onToggle} disabled={disabled}
-          className={`relative w-9 h-5 rounded-full transition-colors shrink-0 disabled:opacity-60 ${on ? "bg-[var(--color-accent)]" : "bg-[var(--color-surface-2)] border border-[var(--color-border)]"}`}>
-          <span className={`absolute top-1/2 -translate-y-1/2 w-4 h-4 rounded-full transition-all ${on ? "left-[18px] bg-[var(--color-on-accent)]" : "left-0.5 bg-[var(--color-muted)]"}`} />
+          className={`relative w-9 h-5 rounded-full transition-colors motion-reduce:transition-none shrink-0 disabled:opacity-60 ${on ? "bg-[var(--color-accent)]" : "bg-[var(--color-surface-2)] border border-[var(--color-border)]"}`}>
+          <span className={`absolute top-1/2 -translate-y-1/2 w-4 h-4 rounded-full transition-all motion-reduce:transition-none ${on ? "left-[18px] bg-[var(--color-on-accent)]" : "left-0.5 bg-[var(--color-muted)]"}`} />
         </button>
       </div>
     </div>

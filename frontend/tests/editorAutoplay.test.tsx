@@ -299,7 +299,15 @@ it.each(["stop", "pid", "manual", "off", "modal", "cancel", "unmount", "foreign"
   if (reason === "manual") act(() => player().play({ id: "b" }));
   if (reason === "off") edit(p => { p.settings.autoplay = false; });
   if (reason === "modal") vi.spyOn(escape, "coveringLayerOpen").mockReturnValue(true);
-  if (reason === "cancel") await act(async () => model.stopSynth());
+  if (reason === "cancel") {
+    const stop = view.container.querySelector<HTMLButtonElement>("button")!;
+    expect(stop.textContent).toBe("speech.stop");
+    expect(stop.classList.contains("bg-[var(--color-surface)]")).toBe(true);
+    stop.focus();
+    expect(document.activeElement).toBe(stop);
+    await act(async () => { stop.click(); });
+    expect(stop.isConnected).toBe(false);
+  }
   if (reason === "unmount") await view.unmount();
   if (reason === "foreign") {
     vi.spyOn(api, "watchJob").mockResolvedValue(undefined);
