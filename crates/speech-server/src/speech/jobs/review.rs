@@ -11,6 +11,7 @@ fn comparison_side<'a>(
         return Err(t!("speech-fragment-edited"));
     }
     let mut block = current.clone();
+    block.params = comparison_params(project, current, side)?;
     block.engine = Some(side.engine.clone());
     if side.voice.is_some() {
         block.voice = side.voice.clone();
@@ -23,6 +24,25 @@ fn comparison_side<'a>(
         }
     }
     Ok((block, batch))
+}
+
+fn comparison_params(project: &SpeechProject, block: &Block, side: &sp::AbSide)
+    -> Result<Option<tts_host::Params>, String>
+{
+    let mut params = project.params_of(block);
+    if let Some(profile) = &side.model_profile {
+        if project.settings.one_voice || side.engine != crate::engines::audio8::ENGINE {
+            return Err("unsupported_mode".into());
+        }
+        profile.checked(Some(&side.engine))?;
+        params.model_profile = Some(profile.clone());
+    } else if params.model_profile.is_some() && side.engine != project.engine_of(block) {
+        if project.settings.one_voice { return Err("unsupported_mode".into()); }
+        params.model_profile = None;
+    } else {
+        return Ok(block.params.clone());
+    }
+    Ok(Some(params))
 }
 
 /// A take of block `id` by each side of a blind comparison: the engine and voice set on a copy of the block, the take

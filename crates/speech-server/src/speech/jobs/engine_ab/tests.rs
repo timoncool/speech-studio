@@ -1,6 +1,30 @@
 use super::*;
 use crate::{audio::wavio::write_mono_f32, engines::{models::DRAMA_TTS, supertonic}};
 
+#[test]
+fn side_profile_overrides_are_isolated_and_reopen() {
+    use sp::model_profile_tests::params;
+    let mut book = sp::from_text("Book", "New phrase.", "Reader");
+    book.settings.engine = crate::engines::audio8::ENGINE.into();
+    book.settings.params = params(1);
+    let mut side = sp::AbSide { engine: book.settings.engine.clone(), ..Default::default() };
+    for seed in [2, 3, 2] {
+        side.model_profile = params(seed).model_profile;
+        let block = &book.chapters[0].blocks[0];
+        let chosen = comparison_params(&book, block, &side).unwrap();
+        assert_eq!(chosen, Some(params(seed)));
+        book.chapters[0].blocks[0].params = chosen;
+        let saved = serde_json::to_value(&book).unwrap();
+        book = serde_json::from_value(saved).unwrap();
+        assert_eq!(book.params_of(&book.chapters[0].blocks[0]), params(seed));
+        assert_eq!(book.settings.params, params(1));
+    }
+    side.engine = DRAMA_TTS.into();
+    assert!(comparison_params(&book, &book.chapters[0].blocks[0], &side).is_err());
+    side.model_profile = None;
+    assert!(comparison_params(&book, &book.chapters[0].blocks[0], &side).unwrap().unwrap().model_profile.is_none());
+}
+
 fn fixture(root: &Path, linked: bool) -> (SpeechPaths, String, [sp::AbSide; 2]) {
     let p = SpeechPaths {
         workspace: root.join("workspace"), repo_root: root.into(),
@@ -32,8 +56,8 @@ fn fixture(root: &Path, linked: bool) -> (SpeechPaths, String, [sp::AbSide; 2]) 
     target.own_ref = Some(sp::OwnRef { file:"own.wav".into(), text:"Own.".into(), whole:true });
     crate::speech::save(&p.workspace, "book", &book).unwrap();
     (p, id, [
-        sp::AbSide { engine:supertonic::ENGINE.into(), voice:Some("F1".into()), take:97 },
-        sp::AbSide { engine:DRAMA_TTS.into(), voice:None, take:98 },
+        sp::AbSide { engine:supertonic::ENGINE.into(), voice:Some("F1".into()), take:97, model_profile: None },
+        sp::AbSide { engine:DRAMA_TTS.into(), voice:None, take:98, model_profile: None },
     ])
 }
 

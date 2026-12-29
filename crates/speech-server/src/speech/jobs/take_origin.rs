@@ -2402,7 +2402,7 @@ mod tests {
         let mut sides = Vec::new();
         for (index, voice) in [None, Some("F1")].into_iter().enumerate() {
             let side = sp::AbSide {
-                take: index as u32 + 1, engine: supertonic::ENGINE.into(), voice: voice.map(str::to_owned),
+                take: index as u32 + 1, engine: supertonic::ENGINE.into(), voice: voice.map(str::to_owned), model_profile: None,
             };
             let b = &project.chapters[0].blocks[0];
             let mut render = b.clone().for_render();
@@ -2453,7 +2453,7 @@ mod tests {
         });
         fs::write(&wav, b"impostor").unwrap();
         File::options().write(true).open(&wav).unwrap().set_modified(stamp).unwrap();
-        let side = sp::AbSide { take: 2, engine: "higgs".into(), voice: Some("Reader".into()) };
+        let side = sp::AbSide { take: 2, engine: "higgs".into(), voice: Some("Reader".into()), model_profile: None };
         let mut take = sp::Take {
             n: 2, source: "ab".into(), engine: side.engine.clone(), voice: "Reader".into(), ..Default::default()
         };
@@ -2472,7 +2472,7 @@ mod tests {
         assert_eq!(super::super::keys_cached(&p, &project)[&b.id], key);
         assert_eq!(sp::status_for(&project, b, &key), "ready");
 
-        let other = sp::AbSide { take: 3, engine: supertonic::ENGINE.into(), voice: Some("F1".into()) };
+        let other = sp::AbSide { take: 3, engine: supertonic::ENGINE.into(), voice: Some("F1".into()), model_profile: None };
         let mut alternate = sp::Take {
             n: 3, source: "ab".into(), engine: other.engine.clone(), voice: "F1".into(), ..Default::default()
         };
@@ -2546,7 +2546,7 @@ mod tests {
             assert_eq!(voice_block(&p, &pid, &id, 1, "synth", &|_| {}).unwrap(), [1]);
             replace(&wav, b"voice A");
             let sides = [2, 3].map(|take| sp::AbSide {
-                engine: "higgs".into(), voice: Some("Reader".into()), take,
+                engine: "higgs".into(), voice: Some("Reader".into()), take, model_profile: None,
             });
             scoped_ab_takes(&p, &pid, &id, &sides, &|_| render()).unwrap();
             crate::speech::storage::try_edit(&p.workspace, &pid, |book| {
@@ -4816,7 +4816,7 @@ mod tests {
         let mut sides = Vec::new();
         for (index, name) in ["F1", "F2"].into_iter().enumerate() {
             let n = index as u32 + 1;
-            let side = sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some(name.into()), take: n };
+            let side = sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some(name.into()), take: n, model_profile: None };
             let mut render = book.clone();
             render.settings.voice.clone_from(&side.voice);
             let block = &book.chapters[0].blocks[0];
@@ -5006,8 +5006,8 @@ mod tests {
         let row = usize::from(continuation);
         let winner = if continuation { "higgs" } else { audio8::ENGINE };
         let sides = vec![
-            sp::AbSide { engine: winner.into(), voice: None, take: 1 },
-            sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some("F1".into()), take: 2 },
+            sp::AbSide { engine: winner.into(), voice: None, take: 1, model_profile: None },
+            sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some("F1".into()), take: 2, model_profile: None },
         ];
         for (index, side) in sides.iter().enumerate() {
             let block = &book.chapters[0].blocks[row];
@@ -5063,7 +5063,7 @@ mod tests {
         let mut sides = Vec::new();
         for (index, name) in ["F1", "F2"].into_iter().enumerate() {
             let n = index as u32 + 1;
-            let side = sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some(name.into()), take: n };
+            let side = sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some(name.into()), take: n, model_profile: None };
             let mut take = sp::Take { n, source: "ab".into(), file: format!("side-{n}.flac"),
                 duration: 1.0, voice: name.into(), ..Default::default() };
             take.comparison = Some(sp::Comparison::rendered("pair", index, &side, &book,
@@ -5147,7 +5147,7 @@ mod tests {
         let block = book.blocks().next().unwrap();
         let key = block_key(&paths, &book, block).unwrap();
         for (n, accept) in [(1, true), (2, false)] {
-            let side = sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some("F1".into()), take: 0 };
+            let side = sp::AbSide { engine: supertonic::ENGINE.into(), voice: Some("F1".into()), take: 0, model_profile: None };
             let (mut copy, mut batch) = comparison_side(&paths, &book, block, &key, &side).unwrap();
             let active = copy.active.take();
             let (side_key, snapshot) = batch.attempt_key(&copy);
@@ -5206,7 +5206,7 @@ mod tests {
             assert_eq!(origin["rates"], json!([1.0]));
             assert_eq!(origin["rate_chars"].as_array().unwrap().len(), 1);
         }
-        let other = sp::AbSide { engine: qwen_tts::ENGINE.into(), voice: Some(qwen_tts::SPEAKERS[0].0.into()), take: 0 };
+        let other = sp::AbSide { engine: qwen_tts::ENGINE.into(), voice: Some(qwen_tts::SPEAKERS[0].0.into()), take: 0, model_profile: None };
         let (copy, _) = comparison_side(&paths, &book, block, &key, &other).unwrap();
         let own = book.engine_of(&copy);
         let voice = local_voice(book.voice_of(&copy).as_deref(), None, None, false).unwrap();

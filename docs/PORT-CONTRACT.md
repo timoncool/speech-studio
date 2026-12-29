@@ -1,3 +1,14 @@
+# Speech model comparison
+
+`POST /projects/{pid}/blocks/{bid}/ab` accepts two `sides`, each with engine,
+optional voice and optional `model_profile` (same route_id, targetId, session
+and request as project params). Omission inherits the effective profile on the
+same engine; other engines do not inherit its private fields. Explicit profiles
+require Audio8 TTS and per-block mode. Invalid routes or missing reference text
+fail the job. Each result side includes effective model_profile (null with
+reason_code=no_profile for built-in mode). A winning decision saves the
+side's parameters on that block; a tie leaves them unchanged.
+
 # Spelling numerals
 
 `POST /text/spell-numerals` spells numbers, dates and degrees in selected blocks.

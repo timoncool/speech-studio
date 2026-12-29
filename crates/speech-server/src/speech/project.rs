@@ -530,6 +530,8 @@ block_fields! {
 pub struct AbSide {
     pub engine: String,
     pub voice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) model_profile: Option<crate::engines::profiles::ProfileSelection>,
     /// The take it made on the block.
     pub take: u32,
 }
@@ -633,6 +635,7 @@ impl Comparison {
     // An edit to a vote alone cannot change which recording a side names.
     fn matches_side(&self, side: &AbSide, take: &Take) -> bool {
         self.side == *side || (self.side.engine == side.engine && self.side.take == side.take
+            && self.side.model_profile == side.model_profile
             && self.side.voice.is_some() && !take.voice.is_empty()
             && side.voice.as_deref() == Some(take.voice.as_str()))
     }

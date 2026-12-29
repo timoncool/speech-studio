@@ -13,6 +13,7 @@ struct Ballot {
     revision: u64,
     block: String,
     sides: Vec<sp::AbSide>,
+    profiles: Vec<crate::engines::profiles::synthesis::Session>,
     proof: String,
     original_key: String,
 }
@@ -30,6 +31,9 @@ pub(in crate::speech) fn decide(
         pending.remove(index).ok_or_else(stale)?
     };
     let verify = |book: &SpeechProject| {
+        for profile in &ballot.profiles {
+            profile.verify().map_err(|_| stale())?;
+        }
         let numbers = [ballot.sides[0].take, ballot.sides[1].take];
         let b = book.blocks().find(|b| b.id == ballot.block).ok_or_else(stale)?;
         if app::project_revision_at(&dir)? != ballot.revision
@@ -50,10 +54,15 @@ pub(in crate::speech) fn decide(
     }
     app::with_exact_project_revision(ballot.revision, || storage::try_edit(&p.workspace, pid, |book| {
         verify(book)?;
+        let params = if let Some(index) = picked {
+            let block = book.blocks().find(|b| b.id == ballot.block).ok_or_else(stale)?;
+            comparison_params(book, block, ballot.sides.get(index).ok_or_else(stale)?)?
+        } else { None };
         let b = book.block_mut(&ballot.block).ok_or_else(stale)?;
         if let Some(index) = picked {
             let side = ballot.sides.get(index).ok_or_else(stale)?;
             b.engine = Some(side.engine.clone());
+            b.params = params;
             if side.voice.is_some() { b.voice.clone_from(&side.voice); }
             if side.voice.is_some() || side.engine != crate::engines::models::DRAMA_TTS {
                 b.match_previous = None;
@@ -101,12 +110,24 @@ pub(super) fn compare_bound(
     let before = initial.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_owned()))?;
 
     let mut transcripts = Vec::new();
+    let mut profiles = Vec::new();
     for side in sides {
         check_cancelled()?;
         let Some(engine) = crate::engines::get(&side.engine).filter(|_| !crate::engines::is_cloud(&side.engine)) else {
             return Err(t!("speech-ab-engine", engine = side.engine.clone()));
         };
         let mut probe = before.clone().for_render();
+        probe.params = comparison_params(&initial, before, side)?;
+        let profile = initial.params_of(&probe).model_profile;
+        let profiled = profile.is_some();
+        if let Some(selection) = profile {
+            if !crate::engines::supports(&engine, initial.lang_of(before)) {
+                return Err("unsupported_language".into());
+            }
+            profiles.push(crate::engines::profiles::synthesis::Session::capture(
+                &p.repo_root, &p.models_root, &side.engine, &selection,
+            )?);
+        }
         probe.engine = Some(side.engine.clone());
         let voice = side.voice.clone().or_else(|| initial.voice_of(&probe));
         if side.voice.is_none() {
@@ -116,6 +137,9 @@ pub(super) fn compare_bound(
                 continue;
             }
             if engine.clone != "none" && before.own_ref.as_ref().is_some_and(|r| !r.file.is_empty()) {
+                if profiled && before.own_ref.as_ref().is_some_and(|r| r.text.trim().is_empty()) {
+                    return Err("reference_text_required".into());
+                }
                 continue;
             }
             if engine.continuation && sp::continuation_source(&initial, &probe)
@@ -125,6 +149,7 @@ pub(super) fn compare_bound(
             }
         }
         let Some(voice) = voice else {
+            if profiled { return Err("reference_required".into()); }
             match side.engine.as_str() {
                 crate::engines::models::DRAMA_TTS => return Err(t!("drama-needs-voice")),
                 crate::engines::qwen_tts::ENGINE_STRESS => return Err(t!("render-qwen-stress-needs-voice")),
@@ -139,9 +164,12 @@ pub(super) fn compare_bound(
         if voice.trim().is_empty() || voice.contains(['/', '\\', ':', '\0'])
             || crate::voices::lookup_audio(&p.voices_dir, &voice)?.is_none()
         { return Err(t!("voice-missing", name = voice)); }
-        if side.engine != VOXCPM && !transcripts.contains(&voice)
+        if side.engine != VOXCPM && (profiled || !transcripts.contains(&voice))
             && crate::voices::read_transcript(&p.voices_dir, &voice).is_none_or(|text| text.trim().is_empty())
-        { transcripts.push(voice); }
+        {
+            if profiled { return Err("reference_text_required".into()); }
+            transcripts.push(voice);
+        }
     }
     for voice in transcripts {
         check_cancelled()?;
@@ -243,6 +271,8 @@ pub(super) fn compare_bound(
             take.comparison = Some(sp::Comparison::rendered(&pair, i, side, fresh, target, &take, item.library));
             voted.push(sp::AbSide { take: take.n, ..side.clone() });
             details.push(json!({"take":take.n,"engine":side.engine,"voice":take.voice,"lang":check.project.lang_of(&probe),
+                "model_profile":check.project.params_of(&probe).model_profile,
+                "reason_code":if check.project.params_of(&probe).model_profile.is_none() { Some("no_profile") } else { None },
                 "params":check.project.params_of(&probe),"seed":take.seed,"temperature":take.temperature,
                 "top_k":take.top_k,"top_p":take.top_p,"check":take.qc}));
             let path = dir.join(&take.file);
@@ -254,11 +284,14 @@ pub(super) fn compare_bound(
         let numbers = [voted[0].take, voted[1].take];
         fresh.block_mut(id).expect("checked block").takes.extend(takes);
         let proof = binding(p, pid, fresh, id, &numbers)?;
+        for profile in &profiles {
+            profile.verify()?;
+        }
         check_cancelled()?;
         let token = format!("engine-{}", uuid::Uuid::new_v4().simple());
         let result = json!({"takes":numbers,"comparison_token":token,"sides":details});
         Ok((result, Ballot { token, project:p.workspace.join(pid), revision:revision + 1,
-            block:id.into(), sides:voted, proof, original_key }))
+            block:id.into(), sides:voted, profiles, proof, original_key }))
     });
     match commit {
         Ok((result, ballot)) => {

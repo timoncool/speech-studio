@@ -1,0 +1,62 @@
+{
+  "en": {
+    "modelSpeech": {
+      "title": "Speech model",
+      "builtin": "Built-in mode",
+      "own": "Custom settings",
+      "inherit": "Inherited settings",
+      "install": "Open model setup",
+      "unsupported": "This model or mode is unavailable. Check the installed version."
+    }
+  },
+  "ru": {
+    "modelSpeech": {
+      "title": "Модель речи",
+      "builtin": "Встроенный режим",
+      "own": "Свои настройки",
+      "inherit": "Унаследованные настройки",
+      "install": "Открыть установку моделей",
+      "unsupported": "Модель или режим недоступны. Проверьте установленную версию."
+    }
+  },
+  "es": {
+    "modelSpeech": {
+      "title": "Modelo de voz",
+      "builtin": "Modo integrado",
+      "own": "Ajustes propios",
+      "inherit": "Ajustes heredados",
+      "install": "Abrir instalación de modelos",
+      "unsupported": "El modelo o modo no está disponible. Comprueba la versión instalada."
+    }
+  },
+  "fr": {
+    "modelSpeech": {
+      "title": "Modèle vocal",
+      "builtin": "Mode intégré",
+      "own": "Réglages personnalisés",
+      "inherit": "Réglages hérités",
+      "install": "Ouvrir l’installation des modèles",
+      "unsupported": "Ce modèle ou mode est indisponible. Vérifiez la version installée."
+    }
+  },
+  "pt": {
+    "modelSpeech": {
+      "title": "Modelo de voz",
+      "builtin": "Modo integrado",
+      "own": "Configurações próprias",
+      "inherit": "Configurações herdadas",
+      "install": "Abrir instalação de modelos",
+      "unsupported": "O modelo ou modo não está disponível. Confira a versão instalada."
+    }
+  },
+  "zh": {
+    "modelSpeech": {
+      "title": "语音模型",
+      "builtin": "内置模式",
+      "own": "自定义设置",
+      "inherit": "继承的设置",
+      "install": "打开模型安装页面",
+      "unsupported": "模型或模式不可用。请检查已安装的版本。"
+    }
+  }
+}

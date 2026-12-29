@@ -1,5 +1,7 @@
 import { ApiError, BASE, WINDOW_ID, apiFetch, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, snapshotRev, type VoiceAge, type VoiceGender } from "./api";
 import type { Performance } from "./performance/types";
+import type { ProfileSelection } from "./modelRoutes";
+import type { VoiceListing } from "./api";
 
 export type ManagedTakeState = { block_id: string; take: number; plan_id: string; recipe_hash: string; managed: boolean; reason?: string };
 export type UnlinkBody = { request_id: string; expected_revision: number; take: number; plan_id: string; recipe_hash: string; confirmed: true };
@@ -90,7 +92,25 @@ export const MARKERS: Record<Marker, string> = { red: "#ff6b6b", amber: "#ffc46b
 export type Chapter = { id: string; title: string; blocks: Block[] };
 export type SeedMode = "fixed" | "random" | "inc" | "dec";
 export type NextSeed = { base: number; mode: "inc" | "dec"; take: number; seed: number };
-export type SpeechParams = { temperature: number; top_k: number; top_p: number; seed_mode: SeedMode; seed: number; max_tokens: number; steps: number; speed: number };
+export type SpeechProfile = ProfileSelection & { targetId?: string };
+export type SpeechParams = { model_profile?: SpeechProfile; temperature: number; top_k: number; top_p: number; seed_mode: SeedMode; seed: number; max_tokens: number; steps: number; speed: number };
+
+export function referenceProblem(listing: VoiceListing, voice: string | null) {
+  const matches = listing.voices.filter(item => item.name === voice);
+  const entry = matches[0];
+  if (matches.length !== 1 || !entry.audio || entry.size <= 0 || entry.card.kind === "preset"
+    || !entry.audio_revision || listing.broken.some(item => item.name === voice)) return "speech.engineNeedsLibraryVoice";
+  if (!entry.transcript?.trim()) return "speech.voiceTranscriptRequired";
+  return null;
+}
+
+export function sameSpeechProfile(a?: SpeechProfile | null, b?: SpeechProfile | null) {
+  if (!a || !b) return a == null && b == null;
+  return a.route_id === b.route_id && a.targetId === b.targetId &&
+    (["session", "request"] as const).every(scope => a[scope] && b[scope] &&
+      Object.keys(a[scope]).length === Object.keys(b[scope]).length &&
+      Object.entries(a[scope]).every(([key, value]) => b[scope][key] === value));
+}
 export type ParamSpec = { key: "temperature" | "top_k" | "top_p" | "max_tokens" | "steps" | "speed"; kind: "float" | "int"; min: number; max: number; step: number; default: number };
 export type EnginePreset = { id: string; name: string; gender: "female" | "male"; native: string; description: string };
 export type EngineCaps = {
@@ -243,7 +263,7 @@ export type ExportProgress = ExportRetry & { part_total: number; part: ExportPar
 
 /** How the voicing sounds by the check of the active takes; `light` by the share of checked takes that passed. */
 /** A side of a blind comparison: an engine, a voice (null — the block's) and the take it made. */
-export type AbSide = { engine: string; voice: string | null; take: number };
+export type AbSide = { engine: string; voice: string | null; take: number; model_profile?: SpeechProfile };
 /** `picked` is the index of the side chosen, null when no difference was heard. */
 export type AbVote = { sides: AbSide[]; picked: number | null };
 type AbResultSide = AbSide & { voice: string; check: QcCheck | null };
@@ -260,6 +280,7 @@ export function confirmedPair(result: unknown, requested: Omit<AbSide, "take">[]
     const input = requested[index];
     if (!input || side?.take !== takes[index] || side.engine !== input.engine || typeof side.voice !== "string"
       || (input.voice !== null && side.voice !== input.voice)
+      || !sameSpeechProfile(input.model_profile, side.model_profile)
       || (side.check !== null && typeof side.check?.passed !== "boolean")) return null;
   }
   return { comparison_token, sides };
@@ -344,7 +365,7 @@ export const speechApi = {
   /** Mends the block's failed take where it went wrong, or voices the block again whole. */
   fix: (pid: string, bid: string) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fix`, {}),
   /** A take of the block by each side's engine and voice, the active take kept; the job's result names the takes. */
-  ab: (pid: string, bid: string, sides: { engine: string; voice: string | null }[]) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/ab`, { sides: sides.map((s) => (s.voice ? s : { engine: s.engine })) }),
+  ab: (pid: string, bid: string, sides: Omit<AbSide, "take">[]) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/ab`, { sides: sides.map(({ engine, voice, model_profile }) => ({ engine, voice: voice || undefined, model_profile })) }),
   quality: (pid: string) => getCoded<QualityReport>(`/projects/${pid}/quality`),
   /** Recognition checks the ready takes now: `ids`, or every one whose words were not checked. */
   check: (pid: string, ids?: string[]) => postCoded<{ job_id: string }>(`/projects/${pid}/check`, ids ? { ids } : {}),

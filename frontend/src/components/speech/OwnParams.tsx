@@ -4,6 +4,7 @@ import type { blockSeed } from "../../lib/blockEdits";
 import { useEngines } from "../../lib/engines";
 import type { ParamSpec, SpeechParams } from "../../lib/speech";
 import Hint from "../Hint";
+import ModelSpeechProfile from "./ModelSpeechProfile";
 
 import { PARAM_LABEL } from "./paramLabel";
 
@@ -64,6 +65,14 @@ export default function OwnParams({ engine, value, inherited, onChange, label, s
         }} className="w-3.5 h-3.5 accent-[var(--color-accent)]" />
         {label} <Hint text={t("hint.ownParams")} />
       </label>
+      {engine === "audio8" && <ModelSpeechProfile inherited={!value} value={params.model_profile}
+        onChange={profile => {
+          if (!value) return;
+          const next = { ...value };
+          if (profile) next.model_profile = profile;
+          else delete next.model_profile;
+          onChange(next);
+        }} />}
       {value && (
         <div className="mt-1 grid grid-cols-2 gap-1.5">
           {specs.map((spec) => {

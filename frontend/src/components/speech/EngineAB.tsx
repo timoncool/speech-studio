@@ -4,13 +4,15 @@ import { Loader2, Pause, Play, Scale, X } from "lucide-react";
 import { confirmedPair, engineOf, speechApi, voiceOf, type AbPair, type Block, type SpeechProject, type Take } from "../../lib/speech";
 import { isCloudEngine, useEngines } from "../../lib/engines";
 import { decide } from "../../lib/directorReview";
-import { ApiError } from "../../lib/api";
+import { api, ApiError, SELECTION_CHANGED } from "../../lib/api";
+import { referenceProblem, sameSpeechProfile, type AbSide } from "../../lib/speech";
+import ModelSpeechProfile from "./ModelSpeechProfile";
 import { followJob } from "../../lib/followJob";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import VoicePicker from "./VoicePicker";
 
-type Side = { engine: string; voice: string | null };
+type Side = Omit<AbSide, "take">;
 
 /** Which take sounds first in the blind comparison: either, by chance. */
 function blindOrder(): number[] {
@@ -25,13 +27,17 @@ type Props = {
 };
 
 export default function EngineAB(props: Props) {
-  return <Comparison key={JSON.stringify([props.pid, props.block.id])} {...props} />;
+  const { project, block } = props;
+  const profile = (project.settings.one_voice ? project.settings.params :
+    block.params ?? project.cast_params?.[block.speaker] ?? project.settings.params).model_profile;
+  return <Comparison key={JSON.stringify([props.pid, block.id, block.text, block.speaker, block.lang, project.settings.lang])}
+    {...props} profile={profile} />;
 }
 
 type Problem = "incompletePair" | "qualityFailed" | "sourceChanged" | "expiredPair" | "playbackFailed" | "voteFailed" | "pairFailed";
 const conflict = (e: unknown) => e instanceof ApiError && ["project_changed", "http_409"].includes(e.code);
 
-function Comparison({ pid, project, block, onReload, onClose }: Props) {
+function Comparison({ pid, project, block, onReload, onClose, profile }: Props & { profile?: Side["model_profile"] }) {
   const { t, i18n } = useTranslation();
   const number = new Intl.NumberFormat(i18n.language).format;
   const engines = useEngines()?.filter(e => !isCloudEngine(e.id) && !e.unavailable) || [];
@@ -42,9 +48,11 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
   const [vote, setVote] = useState<{ picked: number | null; recordings: Take[] } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setProblem] = useState<Problem | null>(null);
+  const [referenceError, setReferenceError] = useState("");
   const locked = useRef(false);
   const controller = useRef(new AbortController());
   const dialog = useRef<HTMLDivElement>(null);
+  const profiled = !!profile || !!sides?.some(side => side.model_profile);
   const [playing, setPlaying] = useState<number | null>(null);
   const audio = useRef<HTMLAudioElement | null>(null);
   const stop = () => { const el = audio.current; audio.current = null; el?.pause(); setPlaying(null); };
@@ -58,6 +66,21 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
       el?.pause();
     };
   }, []);
+  useLayoutEffect(() => {
+    if (!profiled) return;
+    function changed() {
+      controller.current.abort();
+      controller.current = new AbortController();
+      stop();
+      setPair(null);
+      setVote(null);
+      setBusy(false);
+      locked.current = false;
+      setProblem("sourceChanged");
+    }
+    window.addEventListener(SELECTION_CHANGED, changed);
+    return () => window.removeEventListener(SELECTION_CHANGED, changed);
+  }, [profiled]);
   const close = () => { if (!locked.current) { stop(); onClose(); } };
   useEscapeLayer(close, true, true, dialog);
   const name = (id: string) => engines.find((e) => e.id === id)?.name ?? id;
@@ -78,11 +101,13 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
     const library = !!v && !engines.some((x) => x.presets.some((p) => p.id === v));
     return preset || (library && e.clone !== "none") || (!v && !e.needs_voice);
   };
-  const shown: Side[] = sides ?? [{ engine: current, voice: null }, { engine: engines.find((e) => e.id !== current && fits(e.id, null))?.id ?? current, voice: null }];
+  const initial: Side = { engine: current, voice: null, ...(profile && !project.settings.one_voice && { model_profile: profile }) };
+  const shown: Side[] = sides ?? [initial, profile ? initial : { engine: engines.find((e) => e.id !== current && fits(e.id, null))?.id ?? current, voice: null }];
   const unfit = shown.filter((s) => !fits(s.engine, s.voice));
   const setSide = (i: number, change: Partial<Side>) => setSides(shown.map((s, k) => {
     if (k !== i) return s;
     const next = { ...s, ...change };
+    if (change.engine) next.model_profile = change.engine === current ? initial.model_profile : undefined;
     if (change.engine && !fits(next.engine, next.voice)) next.voice = engines.find((e) => e.id === next.engine)?.presets[0]?.id ?? null;
     return next;
   }));
@@ -93,6 +118,7 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
       recordings.some((take, i) => !take.file?.trim() || take.n !== made[i].take || take.voice !== made[i].voice ||
         take.source !== "ab" || !take.comparison?.pair || take.comparison.pair !== recordings[0].comparison?.pair ||
         take.comparison.index !== i || take.comparison.side.engine !== made[i].engine ||
+        !sameSpeechProfile(take.comparison.side.model_profile, shown[i].model_profile) ||
         take.comparison.side.voice !== shown[i].voice || take.comparison.side.take !== take.n)
       ? "incompletePair" : recordings.some(take => take.qc?.passed === false) ? "qualityFailed" : null;
   useLayoutEffect(() => {
@@ -100,23 +126,32 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
       // stop() pauses the preview player (setPlaying), same derived-state reset as the pair discard below.
       // eslint-disable-next-line react-hooks/set-state-in-effect
       stop();
-      // The pair can only be validated after takes render; discarding a stale pair is the derived-state reset.
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setPair(null);
-      // eslint-disable-next-line react-hooks/set-state-in-effect
       setProblem(invalid);
     }
   }, [invalid]);
   const run = async () => {
-    if (locked.current || unfit.length || pair) return;
+    if (locked.current || unfit.length || pair || (profile && project.settings.one_voice)) return;
     locked.current = true;
     const { signal } = controller.current;
     setSides(shown);
     stop();
     setBusy(true);
     setProblem(null);
+    setReferenceError("");
     setVote(null);
     try {
+      if (profiled) {
+        const listing = await api.voices();
+        if (signal.aborted) return;
+        for (const side of shown) {
+          if (!side.model_profile) continue;
+          const issue = !side.voice && block.own_ref?.file
+            ? block.own_ref.text.trim() ? null : "speech.voiceTranscriptRequired"
+            : referenceProblem(listing, side.voice ?? voiceOf(project, block));
+          if (issue) { setReferenceError(t(issue)); return; }
+        }
+      }
       const job = await speechApi.ab(pid, block.id, shown);
       if (signal.aborted) return;
       const result = await followJob(job.job_id, "synth", { signal });
@@ -131,8 +166,7 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
     } catch (e) {
       if (!signal.aborted) setProblem(conflict(e) ? "sourceChanged" : "pairFailed");
     } finally {
-      locked.current = false;
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) { locked.current = false; setBusy(false); }
     }
   };
   const play = (side: number) => {
@@ -177,8 +211,7 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
     } catch {
       if (!signal.aborted) setProblem("sourceChanged");
     } finally {
-      locked.current = false;
-      if (!signal.aborted) setBusy(false);
+      if (!signal.aborted) { locked.current = false; setBusy(false); }
     }
   };
   const tally = useMemo(() => {
@@ -206,18 +239,23 @@ function Comparison({ pid, project, block, onReload, onClose }: Props) {
           <>
             <div className="grid gap-3 sm:grid-cols-2">
               {shown.map((s, i) => (
-                <fieldset disabled={busy} key={i} className="space-y-1.5 rounded-lg border border-[var(--color-border)] p-2.5">
+                <fieldset disabled={busy} key={i} className="min-w-0 wrap-anywhere space-y-1.5 rounded-lg border border-[var(--color-border)] p-2.5">
                   <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("ab.engineN", { n: number(i + 1) })}</legend>
                   <select value={s.engine} onChange={(e) => setSide(i, { engine: e.target.value })} aria-label={t("ab.engineN", { n: number(i + 1) })} className={pick}>
                     {engines.map((e) => <option key={e.id} value={e.id}>{e.name}</option>)}
                   </select>
                   <VoicePicker engine={s.engine} value={s.voice} onChange={(v) => setSide(i, { voice: v })} inherit={t("ab.voiceAsBlock")} label={t("ab.voiceN", { n: number(i + 1) })} className={pick} />
+                  {s.engine === "audio8" && !project.settings.one_voice && <ModelSpeechProfile value={s.model_profile}
+                    lang={block.lang || project.settings.lang} required={!!profile}
+                    onChange={model_profile => setSide(i, { model_profile })} />}
                 </fieldset>
               ))}
             </div>
-            {shown[0].engine === shown[1].engine && shown[0].voice === shown[1].voice && <p className="text-[12px] text-[var(--color-warn)]">{t("ab.same")}</p>}
+            {shown[0].engine === shown[1].engine && shown[0].voice === shown[1].voice && sameSpeechProfile(shown[0].model_profile, shown[1].model_profile) && <p className="text-[12px] text-[var(--color-warn)]">{t("ab.same")}</p>}
+            {referenceError && <p role="alert" className="text-xs text-warn">{referenceError}</p>}
             {unfit.map((s, i) => <p key={i} className="text-[12px] text-[var(--color-warn)]">{t("ab.needsVoice", { engine: name(s.engine) })}</p>)}
-            <button onClick={() => void run()} disabled={busy || !engines.length || unfit.length > 0} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+            {profile && project.settings.one_voice && <p role="alert" className="text-xs text-warn">{t("modelSpeech.unsupported")}</p>}
+            <button onClick={() => void run()} disabled={busy || !engines.length || unfit.length > 0 || !!(profile && project.settings.one_voice)} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
               {busy ? <Loader2 size={14} className="animate-spin" /> : <Scale size={14} />}
               {busy ? t("enginePairUi.waitingBoth") : error === "expiredPair" || error === "sourceChanged" ? t("enginePairUi.refreshPair") : t("ab.make")}
             </button>

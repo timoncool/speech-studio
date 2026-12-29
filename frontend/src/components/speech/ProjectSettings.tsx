@@ -8,6 +8,7 @@ import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { LANG_CHOICES } from "./langs";
 import VoicePicker from "./VoicePicker";
+import ModelSpeechProfile from "./ModelSpeechProfile";
 import { PARAM_LABEL } from "./paramLabel";
 import OpenRouterModelSelect from "../OpenRouterModelSelect";
 import CloudModelPicker from "../cloud/CloudModelPicker";
@@ -85,17 +86,20 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
           <label className={label}>{t("speech.engine")} <Hint text={t("hint.engine")} />
             <select value={s.engine} onChange={(e) => set((p) => {
               p.settings.engine = e.target.value;
-              p.settings.cloud_model = "";
-              p.settings.cloud_voice = "";
-              p.settings.cloud_values = {};
+              delete p.settings.params.model_profile;
+              if (!local || CLOUD_ENGINES.includes(p.settings.engine)) {
+                p.settings.cloud_model = "";
+                p.settings.cloud_voice = "";
+                p.settings.cloud_values = {};
+              }
               const next = engines?.find((en) => en.id === e.target.value);
               for (const spec of next?.params ?? []) p.settings.params[spec.key] = spec.default;
               const before = new Set((engine?.presets ?? []).map((v) => v.id));
               const own = next?.presets ?? [];
               const stale = (v: string | null | undefined) => !!v && before.has(v) && !own.some((o) => o.id === v);
               if (stale(p.settings.voice)) p.settings.voice = null;
-              for (const speaker of Object.keys(p.cast)) if (stale(p.cast[speaker])) delete p.cast[speaker];
-              for (const b of p.chapters.flatMap((c) => c.blocks)) if (stale(b.voice)) b.voice = null;
+              for (const speaker of Object.keys(p.cast)) if (!p.cast_engines?.[speaker] && stale(p.cast[speaker])) delete p.cast[speaker];
+              for (const b of p.chapters.flatMap((c) => c.blocks)) if (!b.engine && !p.cast_engines?.[b.speaker] && stale(b.voice)) b.voice = null;
               for (const l of Object.keys(p.settings.lang_voices ?? {})) if (stale(p.settings.lang_voices?.[l])) p.settings.lang_voices![l] = "";
               if (own.length && (!p.settings.voice || (next?.clone === "none" && !own.some((v) => v.id === p.settings.voice)))) p.settings.voice = own[0].id;
               if (next?.needs_voice && !own.length && !p.settings.voice) p.settings.voice = defaultLibraryVoice(listing, p.settings.lang, next.ref_text_required);
@@ -147,6 +151,11 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
             </div>
           )}
         </div>
+        {s.engine === "audio8" && <ModelSpeechProfile value={s.params.model_profile} lang={s.lang}
+          onChange={profile => set(p => {
+            if (profile) p.settings.params.model_profile = profile;
+            else delete p.settings.params.model_profile;
+          })} />}
         <label className={label}>{t("speech.lang")} <Hint text={t("hint.lang")} />
           <select value={s.lang} onChange={(e) => set((p) => { p.settings.lang = e.target.value; })} className={field}>
             {LANG_CHOICES.map((l) => {

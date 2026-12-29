@@ -49,7 +49,9 @@ export default function EngineSelect({ value, onChange, inherit, inheritEngine, 
       <option value="">{inherit}</option>
       {choices.map((e) => {
         const instead = e.id === value ? undefined : swap(e);
-        const blocked = e.unavailable ?? (e.id !== value && needsLibrary(e) ? t("speech.engineNeedsLibrary") : null);
+        const unsupported = e.id === "audio8" && lang !== "auto" && !!lang && !e.languages.includes(lang);
+        const blocked = e.unavailable ?? (unsupported ? t("speech.langNotByEngine", { engine: e.name })
+          : e.id !== value && needsLibrary(e) ? t("speech.engineNeedsLibrary") : null);
         const note = blocked ?? (instead ? t("speech.engineTakesVoice", { voice: e.presets.find((p) => p.id === instead)?.name ?? instead }) : null);
         return <option key={e.id} value={e.id} disabled={!!blocked} title={note ?? undefined}>{note ? `${e.name} — ${note}` : e.name}</option>;
       })}

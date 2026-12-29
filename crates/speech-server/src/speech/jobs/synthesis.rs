@@ -252,6 +252,9 @@ fn synth_using_bound<E>(
     let mut params = take_params(project.checked_params(b)?, n);
     crate::jobs::check_cancelled()?;
     if let Some(profile) = &params.model_profile {
+        if !crate::engines::get(own).is_some_and(|engine| crate::engines::supports(&engine, project.lang_of(b))) {
+            return Err("unsupported_language".into());
+        }
         let Some(JobSnapshot::Host(host)) = snapshot else { return Err("unsupported_mode".into()) };
         host.prepare_profile(&p.repo_root, profile)?;
     }

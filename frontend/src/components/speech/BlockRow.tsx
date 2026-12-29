@@ -14,6 +14,8 @@ import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
 import type { VariantChoices } from "./VoiceVariants";
 import OwnParams from "./OwnParams";
+import { referenceProblem } from "../../lib/speech";
+import { openSettings } from "../../lib/settingsNav";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
 import DeliveryDialog from "./DeliveryDialog";
@@ -377,6 +379,27 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const dialog = useRef<HTMLDialogElement>(null);
   const caps = useEngines()?.find((e) => e.id === engine);
   const lang = block.lang || projectLang;
+  const profile = engine === "audio8" && (block.params ?? inheritedParams).model_profile;
+  const [refusal, setRefusal] = useState("");
+  const probe = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { probe.current = null; }, [pid, block, lang, voice, profile, rendering]);
+  const trial = async () => {
+    if (rendering) { a.cancel(); return; }
+    if (!profile) { a.synth(state === "ready"); return; }
+    const ticket = Symbol();
+    probe.current = ticket;
+    try {
+      const reason = !caps || caps.unavailable ? "modelSpeech.unsupported"
+        : lang !== "auto" && !caps.languages.includes(lang) ? "speech.langNotByEngine"
+        : block.own_ref?.file ? block.own_ref.text.trim() ? null : "speech.voiceTranscriptRequired"
+        : referenceProblem(await api.voices(), voice);
+      if (ticket !== probe.current) return;
+      setRefusal(reason ? t(reason, { engine: caps?.name }) : "");
+      if (!reason) a.synth(state === "ready");
+    } catch (error) {
+      if (ticket === probe.current) setRefusal(t("voice.catalogFailed", { error: String(error) }));
+    }
+  };
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
   // Focusing the row can move an open side panel here before click. Keep the focused button mounted.
@@ -690,7 +713,10 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={a.locked || rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           {a.restart && !block.hidden && state !== "skipped" && <button onClick={a.restart} disabled={a.locked}
             className={icon} {...named(t("pr036edit.restart"))}><AudioLines size={14} /></button>}
-          <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && (a.locked || state === "skipped")}
+          {profile && refusal && <p role="alert" className="max-w-52 text-xs wrap-anywhere text-warn">{refusal}{" "}
+            <button type="button" className="underline" onClick={() => openSettings("models")}>{t("modelSpeech.install")}</button>
+          </p>}
+          <button onClick={() => void trial()} disabled={!rendering && (a.locked || state === "skipped")}
             className={`${icon} ${rendering ? "text-[var(--color-warn)]" : ""}`}
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
             {rendering ? <Square size={14} /> : <RefreshCw size={14} />}

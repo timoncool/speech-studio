@@ -203,6 +203,7 @@ export function acceptDirectorSnapshot(pid: string, prior: SpeechProject, fresh:
 }
 
 type Doc<T> = {
+  afterEdit?: (project: T) => T;
   beginWrite?: (pid: string) => () => void;
   observeNotice?: (pid: string, notice: ChangeNotice) => void;
   get: (pid: string) => Promise<T>;
@@ -220,6 +221,7 @@ type Doc<T> = {
 };
 
 const SPEECH: Doc<SpeechProject> = {
+  afterEdit: reconcileProfiles,
   beginWrite: beginBookWrite,
   observeNotice(pid, notice) {
     const key = pid.toLowerCase();
@@ -239,6 +241,27 @@ const SPEECH: Doc<SpeechProject> = {
   plan: planProjectMerge, clone: cloneProject,
   readable: book => readableProject(book) && !("ipa_annotations" in book),
 };
+
+// Params are whole overrides. Never attach Audio8's private fields to a different engine.
+function reconcileProfiles(project: SpeechProject) {
+  const { settings, cast_params, cast_engines } = project;
+  if (settings.engine !== "audio8") delete settings.params.model_profile;
+  for (const [role, params] of Object.entries(cast_params ?? {})) {
+    if ((cast_engines?.[role] || settings.engine) !== "audio8" && params.model_profile) {
+      cast_params![role] = { ...params };
+      delete cast_params![role].model_profile;
+    }
+  }
+  for (const chapter of project.chapters) for (const block of chapter.blocks) {
+    const engine = block.engine || cast_engines?.[block.speaker] || settings.engine;
+    const params = block.params ?? cast_params?.[block.speaker] ?? settings.params;
+    if (engine !== "audio8" && params.model_profile) {
+      block.params = { ...params };
+      delete block.params.model_profile;
+    }
+  }
+  return project;
+}
 const LISTEN: Doc<ListenProject> = {
   get: listenApi.get, put: listenApi.put,
   plan: planListening, readable: readableListening, boundary: differentTranscript,
@@ -837,6 +860,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       future.length = 0;
     }
     latest = change(doc.clone ? doc.clone(latest) : structuredClone(latest));
+    if (doc.afterEdit) latest = doc.afterEdit(latest);
     separateNextEdit = separate;
     cancelTimer();
     if (conflict && candidate && lastSaved) {
