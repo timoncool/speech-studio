@@ -20,6 +20,7 @@ import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
+import ModelRouteSettings from "./ModelRouteSettings";
 import DramaRuntimeStatus from "./DramaRuntimeStatus";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import SetupRequirements from "./SetupRequirements";
@@ -177,6 +178,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     return () => window.removeEventListener(OPEN_SETTINGS_EVENT, open);
   }, []);
   const modelPanel = useRef<HTMLDivElement>(null);
+  const queuePanel = useRef<HTMLDivElement>(null);
   const scrolledFor = useRef<string | null>(null);
   // Выбор варианта в дропдаунах поднят СЮДА (а не в локальный useState VariantPicker) — иначе ре-рендер
   // секции ремаунтил пикер и сбрасывал выбор на дефолт. Ключ = ids[0] группы.
@@ -551,7 +553,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   return (
     <div>
       {confirmDownload()}
-      <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
+      <div ref={queuePanel}>
+        <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
+      </div>
+      {tab === "models" && <ModelRouteSettings status={status} setup={setup} queuePanel={queuePanel}
+        disabled={requirementsDisabled || !!capError || !cap || !!asking} />}
       {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}</div>}
       <TinyAsrLanguages setup={setup} status={status} loadCap={loadCap}
         selection={JSON.stringify([cap?.selection, picks, tab])}

@@ -336,6 +336,10 @@ pub(crate) enum Selection {
         mode: String, route_id: String, release_id: String,
         #[serde(rename = "targetId")]
         target: String,
+        #[serde(default)]
+        session: std::collections::BTreeMap<String, profiles::Parameter>,
+        #[serde(default)]
+        request: std::collections::BTreeMap<String, profiles::Parameter>,
     },
     Existing(profiles::packages::Input),
 }
@@ -362,10 +366,12 @@ fn device_error(error: anyhow::Error) -> &'static str {
     }
 }
 
-async fn device_selection(st: AppState, route: String, release: String, target: String,
+async fn device_selection(st: AppState, selection: profiles::ProfileSelection, release: String,
     confirmation: Option<(uuid::Uuid, String)>) -> Result<Value, &'static str>
 {
     use std::time::{Duration, Instant};
+    let route = selection.route_id.clone();
+    let target = selection.target_id.clone().ok_or("target_missing")?;
     let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
     let settings = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
     let sessions = crate::model_storage::sessions(&st.repo_root);
@@ -445,10 +451,8 @@ async fn device_selection(st: AppState, route: String, release: String, target: 
             if !row[field].is_null() && row[field] != result[field] { return Err("generation_changed"); }
             row[field] = result[field].clone();
         }
-        let selection = profiles::ProfileSelection {
-            route_id: route.clone(), session: Default::default(), request: Default::default(),
-            resource: None, target_id: Some(target.clone()),
-        };
+        result["session"] = json!(selection.session);
+        result["request"] = json!(selection.request);
         let profile = profiles::resolve(std::slice::from_ref(&row), &selection, None)
             .map_err(|_| "route_unavailable")?;
         let _mutation = st.downloads.begin_mutation(None).map_err(|_| "busy")?;
@@ -463,7 +467,7 @@ async fn device_selection(st: AppState, route: String, release: String, target: 
             let binding = profiles::packages::Binding {
                 route_id: route.clone(), profile, plan_id: Some(token), inventory: Some(inventory),
             };
-            plan.select_profile(&binding, &st.downloads).map_err(device_error)?;
+            profiles::packages::commit_profile(&st.models_root, &row, &plan, &binding, &st.downloads, &selection)?;
             result["selected"] = true.into();
             token
         } else {
@@ -509,11 +513,14 @@ pub async fn select_model(State(st): State<AppState>,
         Err(reason) => (StatusCode::CONFLICT, Json(json!({"code":reason,"detail":reason}))).into_response(),
     };
     let input = match input {
-        Ok(Json(Selection::Plan { mode, route_id, release_id, target })) => {
+        Ok(Json(Selection::Plan { mode, route_id, release_id, target, session, request })) => {
             if mode != "plan" || route_id.trim().is_empty() || release_id.trim().is_empty() || !valid_target(&target) {
                 return invalid();
             }
-            return reply(device_selection(st, route_id, release_id, target, None).await);
+            let selection = profiles::ProfileSelection {
+                route_id, session, request, target_id: Some(target), resource: None,
+            };
+            return reply(device_selection(st, selection, release_id, None).await);
         }
         Ok(Json(Selection::Existing(input))) => input,
         Err(_) => return invalid(),
@@ -530,8 +537,12 @@ pub async fn select_model(State(st): State<AppState>,
             fields["planId"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()), fields["revision"].as_str())
             else { return invalid() };
         if !valid_target(target) { return invalid(); }
-        return reply(device_selection(st, fields["route_id"].as_str().unwrap().into(),
-            fields["release_id"].as_str().unwrap().into(), target.into(), Some((token, revision.into()))).await);
+        let selection = profiles::ProfileSelection {
+            route_id: fields["route_id"].as_str().unwrap().into(),
+            session: request.session, request: request.request, target_id: Some(target.into()), resource: None,
+        };
+        return reply(device_selection(st, selection, fields["release_id"].as_str().unwrap().into(),
+            Some((token, revision.into()))).await);
     }
     let body = json!(input);
     // Форма 1: {"key":"asr_engine","value":"whisper"} — прямая установка слота (движок/модель/квант ASR

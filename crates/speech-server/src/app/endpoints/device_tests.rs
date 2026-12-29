@@ -106,7 +106,7 @@ async fn legacy_0_6_0_slots_and_components_keep_independent_stages() {
 
 #[tokio::test]
 async fn legacy_profile_plan_confirm_reread_and_rollback() {
-    for backend in ["auto", "cpu"] {
+    for (backend, live) in [("auto", false), ("cpu", false), ("auto", true), ("cpu", true)] {
         let root = tempfile::tempdir().unwrap();
         let state = AppState::new(root.path());
         let models = &state.models_root;
@@ -120,9 +120,21 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
         let app = crate::build_router(state.clone());
         let cpu = target_id("cpu", ());
         let target = target_id(backend, ());
-        let row = audio_route(backend, &target, &cpu);
+        let mut row = audio_route(backend, &target, &cpu);
+        if live {
+            row["running"] = json!(true);
+            row["usable"] = json!(true);
+            row["backend"] = json!("cpu");
+            row["reason"] = Value::Null;
+            row["session_params"] = json!(["incremental_streaming"]);
+            row["request_params"] = json!(["seed"]);
+        }
         let route = row["route_id"].as_str().unwrap();
-        let prepare = json!({"mode":"plan","route_id":route,"release_id":"one","targetId":target});
+        let mut prepare = json!({"mode":"plan","route_id":route,"release_id":"one","targetId":target});
+        if live {
+            prepare["session"] = json!({"incremental_streaming":false});
+            prepare["request"] = json!({"seed":42});
+        }
         TEST_ROUTES.scope(json!({"schema":1,"routes":[row]}), async {
             for path in ["/engine/capabilities", "/setup/status?summary=1"] {
                 let read = call(&app, path, None, StatusCode::OK).await;
@@ -145,8 +157,13 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
                 action:component_sessions::Action::Update, offline:true, digest:catalogue.digest(),
             }).unwrap();
             assert!(package.execute(&state.downloads).unwrap().is_none());
-            let confirm = |plan: &Value| json!({"route_id":route,"release_id":"one","targetId":target,
-                "planId":plan["planId"],"revision":plan["revision"]});
+            let confirm = |plan: &Value| {
+                let mut body = prepare.clone();
+                body.as_object_mut().unwrap().remove("mode");
+                body["planId"] = plan["planId"].clone();
+                body["revision"] = plan["revision"].clone();
+                body
+            };
             let first = call(&app, "/engine/select", Some(&prepare), StatusCode::OK).await;
             let second = call(&app, "/engine/select", Some(&prepare), StatusCode::OK).await;
             assert_ne!(first["planId"], second["planId"]);
@@ -169,7 +186,9 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
             swapped["targetId"] = json!(if backend == "auto" { cpu.clone() } else { target_id("auto", ()) });
             let mut different_release = confirm(&second);
             different_release["release_id"] = json!("two");
-            for invalid in [confirm(&first), stale, swapped, different_release] {
+            let mut different_params = confirm(&second);
+            different_params["request"]["seed"] = json!(43);
+            for invalid in [confirm(&first), stale, swapped, different_release, different_params] {
                 let refused = call(&app, "/engine/select", Some(&invalid), StatusCode::CONFLICT).await;
                 assert!(refused["code"].is_string());
                 assert_eq!(before, fs::read(&index).unwrap());
@@ -189,6 +208,8 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
                 let actual = &read["engine_capabilities"]["routes"][0];
                 assert_eq!(actual["confirmedTargetId"], cpu);
                 assert_eq!(actual["selectedReleaseId"], "one");
+                assert_eq!(actual["session"], prepare["session"]);
+                assert_eq!(actual["request"], prepare["request"]);
             }
             call(&app, "/engine/select", Some(&confirmation), StatusCode::OK).await;
             assert_eq!(committed, fs::read(&index).unwrap());
@@ -198,6 +219,7 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
             let read = call(&app, "/engine/capabilities", None, StatusCode::OK).await;
             let running = &read["engine_capabilities"]["routes"][0];
             assert_eq!(running["runningTargetId"], cpu);
+            assert_eq!(running["runningReleaseId"], "one");
             assert!(running["pendingTargetId"].is_null());
             let busy = call(&app, "/engine/select", Some(&prepare), StatusCode::OK).await;
             assert_eq!(busy["reason"], "busy");

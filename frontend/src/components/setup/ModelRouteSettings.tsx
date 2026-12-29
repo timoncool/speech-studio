@@ -1,0 +1,281 @@
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useTranslation } from "react-i18next";
+import { SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
+import { checks, packagesFor, submitPackage, updateCode, validCandidate, type Release } from "../../lib/componentUpdates";
+import { refreshEngines } from "../../lib/engines";
+import { fmtBytes } from "../../lib/format";
+import { matchRelease, modelRoutes, selectProfile, targetProblem, validRule, validValue,
+  type Fields, type ModelRoute, type Package, type ProfileSelection } from "../../lib/modelRoutes";
+import { queueItems } from "../../lib/setupQueue";
+import type { useSetupStatus } from "../../lib/useSetupStatus";
+import ConfirmDialog from "../ConfirmDialog";
+import Hint from "../Hint";
+
+type Props = {
+  setup: ReturnType<typeof useSetupStatus>; status: SetupStatus; disabled: boolean;
+  queuePanel: RefObject<HTMLDivElement | null>;
+};
+type Action = "install" | "select" | "hold" | "unhold" | "rollback" | "profile";
+type Review = { action: Action; snapshot: string; plan?: Awaited<ReturnType<typeof selectProfile>> };
+const field = "min-w-0 max-w-full rounded-md border border-border bg-surface px-2 py-1 focus-visible:outline-accent";
+const button = "max-w-full rounded-md border border-border px-2 py-1 text-accent hover:border-accent focus-visible:outline-accent disabled:text-muted";
+const scopes = ["session", "request"] as const;
+const parameters = {
+  incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
+  seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
+  return_timestamps: "modelSettings.timestamps",
+} as const;
+
+// Queue ids are opaque. A component name cannot identify the originating route or release.
+const transfers = new Map<string, { id: string; route: string; revision?: string | null; target?: string | null }>();
+
+export default function ModelRouteSettings(props: Props) {
+  const { t, i18n } = useTranslation();
+  const { status, setup } = props;
+  const routes = modelRoutes(status);
+  const [filter, setFilter] = useState({ task: "", language: "", backend: "" });
+  const [pick, setPick] = useState("");
+  const selector = useRef<HTMLSelectElement>(null);
+  const [returning, setReturning] = useState(false);
+  useLayoutEffect(() => {
+    if (returning) selector.current?.focus();
+  }, [returning, pick]);
+  if (!routes?.length) return null;
+  const catalog = setup.catalogue;
+  const groups = catalog && !setup.catalogueErr && catalog.status !== "error" && catalog.check_status
+    && checks.includes(catalog.check_status) && (!catalog.candidate || validCandidate(catalog.candidate))
+    ? packagesFor(status, catalog.digest) : null;
+  const jobs = queueItems(status);
+  const tracked = [...transfers.values()].filter(item => jobs.some(job => item.id === job.id));
+  const visible = routes.filter(r => (!filter.task || r.task === filter.task)
+    && (!filter.language || r.languages?.includes(filter.language))
+    && (!filter.backend || r.planned_backend === filter.backend));
+  const route = visible.find(r => r.route_id === pick);
+  const filters = {
+    task: routes.map(r => r.task),
+    language: routes.flatMap(r => r.languages ? r.languages : []),
+    backend: routes.flatMap(r => r.planned_backend ? [r.planned_backend] : []),
+  };
+  const names = new Intl.DisplayNames(i18n.language, { type: "language" });
+  const problem = route && (targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
+  const loaded = route?.runningReleaseId ?? (route?.running && !route.identity_reason ? route.release_id : null);
+  return <section aria-label={t("modelSettings.title")} className="mb-3 space-y-2 rounded-lg border border-border bg-surface-2 p-3 text-xs wrap-anywhere">
+    <h3 className="font-semibold">{t("modelSettings.title")} <Hint text={t("modelSettings.hint")} /></h3>
+    {tracked.map(item => {
+      const job = jobs.find(j => j.id === item.id)!;
+      const label = job.status === "queued" ? t("queue84.position", { n: job.position!.toLocaleString(i18n.language) })
+        : job.status === "cancelled" ? t("url.cancelled") : job.status === "failed" ? t("queue84.failed")
+        : job.status === "downloading" ? t("setup.downloading") : t(`downloads.${job.status}`);
+      return <div key={item.id} className="flex flex-wrap items-center gap-2">
+        <span role="status">{job.id} · {label}</span>
+        <button type="button" className={button} onClick={() => {
+          setFilter({ task: "", language: "", backend: "" });
+          setPick(item.route);
+          setReturning(true);
+          selector.current?.focus();
+        }}>{t("modelSettings.back")}</button>
+      </div>;
+    })}
+    <div className="flex flex-wrap gap-2">
+      {(["task", "language", "backend"] as const).map(key => <label key={key} className="grid min-w-0 flex-1 basis-28 gap-1">
+        {t(`modelSettings.${key}`)}
+        <select className={field} value={filter[key]} onChange={e => {
+          setFilter({ ...filter, [key]: e.target.value });
+          setReturning(false);
+          setPick("");
+        }}>
+          <option value="">{t("modelSettings.all")}</option>
+          {[...new Set(filters[key])].sort().map(v => <option key={v} value={v}>
+            {key === "language" && /^[a-z]{2,3}$/i.test(v) ? names.of(v) : v}
+          </option>)}
+        </select>
+      </label>)}
+    </div>
+    <select ref={selector} className={field + " w-full"} aria-label={t("modelSettings.title")} value={route?.route_id || ""}
+      onChange={e => { setReturning(false); setPick(e.target.value); }}>
+      <option value="">{t(visible.length ? "modelSettings.choose" : "modelSettings.empty")}</option>
+      {visible.map(r => <option key={r.route_id} value={r.route_id}>
+        {[r.model, r.engine, r.task, r.mode, r.planned_backend].filter(Boolean).join(" · ")}
+      </option>)}
+    </select>
+    {pick && !route && <p role="alert">{t("up08.changed")}</p>}
+    {route && <>
+      <p className="mono text-muted">{route.route_id}</p>
+      <p>{t("modelSettings.requested")}: {[route.requested_backend, route.requested_device, route.requestedTargetId].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
+      <p>{t("modelSettings.planned")}: {[route.planned_backend, route.plannedTargetId].filter(Boolean).join(" · ") || t("queue84.unknown")}</p>
+      <p>{t("up08.running")}: {[route.backend, route.actual_device, route.runningTargetId,
+        loaded || route.runningReason || route.identity_reason].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
+      {route.targets?.map(target => <p key={target.targetId} className="text-muted">
+        {target.kind} · {target.capability} · {target.targetId} · {target.reason || target.state}
+        {target.requiredBytes != null && t("modelSettings.memory", { need: fmtBytes(target.requiredBytes),
+          free: target.availableBytes == null ? t("queue84.unknown") : fmtBytes(target.availableBytes) })}
+      </p>)}
+      {problem && problem !== "not_running" && <p className="text-warn">{t("up08.blocked")} · {problem}</p>}
+      {(problem || !groups || setup.error) && <button type="button" className={button} onClick={() => {
+        void setup.loadCatalogue();
+        window.dispatchEvent(new Event(SELECTION_CHANGED));
+      }}>{t("url.retry")}</button>}
+      {route.packages.map(p => {
+        const key = JSON.stringify([route.route_id, p.unitId, p.release_id, p.variant]);
+        const row = matchRelease(route, p, groups?.get(p.unitId));
+        if (!row) return <p key={key} role="alert">{p.release_id} · {t("up08.changed")}</p>;
+        const transfer = transfers.get(key);
+        const job = transfer && jobs.find(j => j.id === transfer.id);
+        const changed = job && (transfer.revision !== route.revision || transfer.target !== route.plannedTargetId);
+        const waiting = job && !["completed", "cancelled"].includes(job.status);
+        return <div key={key}>
+          {changed && <p role="alert">{t("up08.changed")}</p>}
+          {waiting && <button type="button" className={button} onClick={() => props.queuePanel.current?.querySelector("section")?.focus()}>
+            {t("queue84.title")} · {job.id}
+          </button>}
+          <ReleaseSettings {...props} key={JSON.stringify([route.revision, route.plannedTargetId, p.generation, p.session, p.request])}
+            disabled={!!waiting || props.disabled || !!setup.catalogueBusy} route={route} pkg={p} row={row} transferKey={key} />
+        </div>;
+      })}
+    </>}
+  </section>;
+}
+
+function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey, queuePanel }: Props & {
+  route: ModelRoute; pkg: Package; row: Release; transferKey: string;
+}) {
+  const { t, i18n } = useTranslation();
+  const [values, setValues] = useState<ProfileSelection>(() => ({
+    route_id: route.route_id, session: pkg.session ?? {}, request: pkg.request ?? {},
+  }));
+  const [review, setReview] = useState<Review | null>(null);
+  const [pending, setPending] = useState(false);
+  const [showQueue, setShowQueue] = useState(false);
+  const [error, setError] = useState("");
+  const opener = useRef<HTMLButtonElement | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const snapshot = JSON.stringify([route, row, values, disabled]);
+  const current = useRef("");
+  useLayoutEffect(() => {
+    current.current = snapshot;
+    return () => { current.current = ""; };
+  }, [snapshot]);
+  useLayoutEffect(() => {
+    if (review || pending || !opener.current) return;
+    const source = opener.current;
+    opener.current = null;
+    if (showQueue && queuePanel.current?.querySelector("section")) {
+      queuePanel.current.querySelector("section")!.focus();
+      return;
+    }
+    if (source.isConnected && !source.disabled) source.focus();
+    else root.current?.focus();
+  }, [review, pending, showQueue, queuePanel]);
+
+  const rules = route.profile_params;
+  const invalid = !rules || scopes.some(scope => !rules[scope] || Object.entries(values[scope]).some(([k, v]) =>
+    !Object.hasOwn(parameters, k) || !validValue(rules[scope][k], v)));
+  const busy = disabled || pending || row.busy || pkg.busy;
+  const problem = targetProblem(route) || row.reason;
+  const actionLabel = (action: Action) => action === "profile" ? t("modelSettings.apply") : t(`up08.${action}`);
+  const name = [row.label[i18n.language] || row.label.en, row.version, row.releaseId, row.variant].join(" · ");
+  const size = t("up08.size", { size: fmtBytes(row.downloadBytes) });
+
+  async function run(action: Action, prepare = false) {
+    setPending(true);
+    setError("");
+    setReview(null);
+    try {
+      if (action === "profile") {
+        const receipt = await selectProfile(route, pkg, values, review?.plan);
+        if (prepare) {
+          if (current.current === snapshot) setReview({ action, snapshot, plan: receipt });
+          return;
+        }
+        refreshEngines();
+        window.dispatchEvent(new Event(SELECTION_CHANGED));
+      } else {
+        const result = await submitPackage({ row, action, local: false }, !row.downloadBytes, () => current.current === snapshot);
+        if (!result) throw new Error(t("up08.failed"));
+        if ("id" in result) {
+          transfers.set(transferKey, { id: result.id, route: route.route_id, revision: route.revision, target: route.plannedTargetId });
+        }
+        const settled = await setup.settlePackage(status, result);
+        if (settled) window.dispatchEvent(new Event(SELECTION_CHANGED));
+        else setShowQueue(true);
+      }
+    } catch (e) {
+      if (current.current === snapshot) setError(updateCode(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  const actions: Action[] = [];
+  if (row.actions.includes("install") && !pkg.installed) actions.push("install");
+  const selectRelease = pkg.installed && route.targets && row.actions.includes("select");
+  actions.push(selectRelease ? "select" : "profile");
+  for (const action of row.actions) {
+    if (action === "hold" || action === "unhold"
+      || (action === "rollback" && row.previousReleaseId === row.releaseId)) actions.push(action);
+  }
+  const blocked = {
+    install: !!problem || !status.queue,
+    select: !!problem || row.held,
+    profile: !pkg.installed || !!problem || invalid || route.selectable !== true
+      || ((!!route.targets || row.held) && row.selectedReleaseId !== row.releaseId),
+    rollback: row.held, hold: false, unhold: false,
+  };
+
+  return <div ref={root} tabIndex={-1} className="space-y-2 border-t border-border pt-2">
+    <p className="font-medium">{name}</p>
+    <p>{size} · {row.installedReleaseId ? t("up08.installed") : t("up08.missing")}
+      {pkg.installed && " · " + t("modelSettings.verified")}
+      {row.selectedReleaseId && " · " + t("up08.selected") + ": " + row.selectedReleaseId}
+      {pkg.selected && " · " + t("modelSettings.active")}
+      {row.runningReleaseId && " · " + t("up08.model") + " · " + t("up08.running") + ": " + row.runningReleaseId}
+      {row.held && " · " + t("up08.held")}
+      {row.restartRequired && " · " + t("up08.restart")}
+    </p>
+    {(problem || row.busy || pkg.busy || invalid) && <p className="text-warn">{problem || t(invalid ? "modelSettings.invalid" : "up08.busy")}</p>}
+    {rules && scopes.map(scope => {
+      const entries = Object.entries(rules[scope] || {}).filter(([k, rule]) => Object.hasOwn(parameters, k) && validRule(rule));
+      return entries.length > 0 && <fieldset key={scope} className="flex min-w-0 flex-wrap gap-2" disabled={pending}>
+        <legend className="text-muted">{t(`modelSettings.${scope}`)}</legend>
+        {entries.map(([k, rule]) => {
+          const change = (raw: string) => {
+            const fields: Fields = { ...values[scope] };
+            if (!raw) delete fields[k];
+            else fields[k] = rule.type === "boolean" ? raw === "true" : Number(raw);
+            setValues({ ...values, [scope]: fields });
+          };
+          const value = values[scope][k];
+          return <label key={k} className="grid min-w-0 flex-1 basis-36 gap-1">
+            {t(parameters[k as keyof typeof parameters])}
+            {rule.type === "integer" && !rule.enum
+              ? <input className={field} type="number" min={rule.minimum} max={Math.min(rule.maximum!, Number.MAX_SAFE_INTEGER)}
+                  step={1} placeholder={t("setup.default")} value={value === undefined ? "" : String(value)}
+                  onChange={e => change(e.target.value)} />
+              : <select className={field} value={value === undefined ? "" : String(value)} onChange={e => change(e.target.value)}>
+                  <option value="">{t("setup.default")}</option>
+                  {rule.type === "boolean" ? <>
+                    <option value="true">{t("modelSettings.on")}</option>
+                    <option value="false">{t("modelSettings.off")}</option>
+                  </> : rule.enum!.map(n => <option key={n} value={n}>{n.toLocaleString(i18n.language)}</option>)}
+                </select>}
+          </label>;
+        })}
+      </fieldset>;
+    })}
+    <div className="flex flex-wrap gap-2">
+      {actions.map(action => <button type="button" key={action} className={button} disabled={busy || blocked[action]}
+        onClick={e => {
+          opener.current = e.currentTarget;
+          setError("");
+          setShowQueue(false);
+          if (action === "profile" && route.targets) void run(action, true);
+          else setReview({ action, snapshot });
+        }}>{actionLabel(action)}</button>)}
+    </div>
+    {error && <p role="alert" className="text-warn">{t("up08.failed")} · {error}</p>}
+    {review && <ConfirmDialog title={actionLabel(review.action)} confirmLabel={t("up08.confirm")}
+      disabled={busy || snapshot !== review.snapshot} onCancel={() => setReview(null)} onConfirm={() => run(review.action)}
+      message={snapshot !== review.snapshot ? t("up08.changed") : [name, route.planned_backend, review.plan?.plannedTargetId,
+        review.action === "install" && size, review.plan?.restartRequired && t("up08.restart"),
+        (review.action === "select" || review.action === "rollback") && t("up08.defer")].filter(Boolean).join(" · ")} />}
+  </div>;
+}

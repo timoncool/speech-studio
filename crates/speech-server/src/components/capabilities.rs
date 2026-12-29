@@ -388,6 +388,10 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         let mut row = route("audio.cpp", family, id, task, mode, local_asr && id == selected);
         if let Some(engine) = engines.iter().find(|e| e.id == id) {
             row["needs_voice"] = json!(engine.needs_voice);
+            row["languages"] = json!(engine.languages);
+        } else {
+            row["languages"] = Value::Null;
+            row["languageReason"] = json!("languages_unknown");
         }
         let (choice, build, package) = stage(task);
         let result = (|| -> Check<()> {

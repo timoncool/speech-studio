@@ -21,9 +21,9 @@ pub(crate) struct Route {
     route_id: String,
     release_id: String,
     #[serde(default)]
-    session: Fields,
+    pub(crate) session: Fields,
     #[serde(default)]
-    request: Fields,
+    pub(crate) request: Fields,
     #[serde(rename = "targetId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     #[serde(rename = "planId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
@@ -302,6 +302,22 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
         };
         match result {
             Ok(packages) => {
+                let running = row["route_id"].as_str().ok_or("route_missing")
+                    .and_then(|route| sessions.device_status(route).map_err(|_| "identity_unknown"))
+                    .and_then(|status| {
+                        let first = status.running.first().ok_or("not_running")?;
+                        let candidate = &first.candidate;
+                        if !status.running.iter().all(|run| run.generation == first.generation
+                            && run.candidate.target_id == candidate.target_id)
+                            || candidate.digest != snapshot.digest()
+                            || !packages.iter().any(|p| p["installed"] == true
+                                && p["generation"] == first.generation && p["targetId"] == candidate.target_id
+                                && p["release_id"] == candidate.release_id && p["abi"] == candidate.abi)
+                        { return Err("identity_unknown"); }
+                        Ok(candidate.release_id.clone())
+                    });
+                row["runningReleaseId"] = json!(running.as_ref().ok());
+                row["runningReason"] = json!(running.err());
                 if let Some(selected) = packages.iter().find(|p| p["selected"] == true) {
                     row["selected"] = true.into();
                     row["selectedReleaseId"] = selected["release_id"].clone();
@@ -313,6 +329,8 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
                 row["packages"] = packages.into();
             }
             Err(reason) => {
+                row["runningReleaseId"] = Value::Null;
+                row["runningReason"] = reason.into();
                 row["packages"] = json!([]);
                 row["packageReason"] = reason.into();
             }
@@ -338,9 +356,10 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
         || request.target.as_ref().is_some_and(|target| !row["requestedTargetId"].is_null()
             && row["requestedTargetId"] != *target && row["plannedTargetId"] != *target)
     { return Err("selection_changed"); }
+    let target_id = request.target.clone().or_else(|| row["requestedTargetId"].as_str().map(str::to_owned));
     let selection = ProfileSelection {
         route_id: request.route_id.clone(), session: request.session.clone(), request: request.request.clone(),
-        resource: None, target_id: request.target.clone(),
+        resource: None, target_id,
     };
     let profile = super::resolve(routes, &selection, None).map_err(|reason| match reason {
         "target_missing" => "target_missing",
@@ -371,18 +390,33 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
     if &models::try_load_selection(models_root).map_err(|_| "selection_invalid")? != settings {
         return Err("selection_changed");
     }
-    let path = parameters_path(models_root, &request.route_id, plan.generation());
+    commit_profile(models_root, row, &plan, &binding, downloads, &selection)?;
+    Ok(json!({"route_id":request.route_id,"release_id":request.release_id,"selected":true,
+        "session":selection.session,"request":selection.request,
+        "unitId":id,"variant":choice.variant,"generation":plan.generation(),
+        "targetId":selection.target_id,"revision":row["revision"],"planId":request.plan,
+        "requested_backend":row["requested_backend"],"actual_backend":row["backend"],
+        "requested_device":row["requested_device"],"actual_device":row["actual_device"]}))
+}
+
+pub(crate) fn commit_profile(models_root: &Path, row: &Value, plan: &Plan, binding: &Binding,
+    downloads: &crate::app::Downloads, selection: &ProfileSelection) -> Check<()> {
+    let path = parameters_path(models_root, &selection.route_id, plan.generation());
     let old = read_parameters(&path, row)?;
-    let params = Parameters { session: selection.session, request: selection.request };
+    let params = Parameters { session: selection.session.clone(), request: selection.request.clone() };
     let changed = old.as_ref().map_or(!params.session.is_empty() || !params.request.is_empty(), |p| p != &params);
     // A new generation becomes visible at index publication; for an already
     // selected generation the atomic file replacement is the commit point.
-    let stage = changed && !plan.profile_selected(&request.route_id).map_err(|_| "selection_changed")?;
+    let stage = changed && !plan.profile_selected(&selection.route_id).map_err(|_| "selection_changed")?;
     if stage {
         write_parameters(&path, &params)?;
     }
-    let result = plan.select_profile(&binding, downloads).map_err(|e| match e.to_string().as_str() {
+    let result = plan.select_profile(binding, downloads).map_err(|e| match e.to_string().as_str() {
         "selection_changed" => "selection_changed",
+        "profile_changed" => "selection_changed",
+        "generation_changed" => "generation_changed",
+        "device_missing" | "device_changed" => "device_missing",
+        "confirmation_expired" => "confirmation_expired",
         "digest_changed" => "digest_changed",
         "busy" | "dependency_busy" => "busy",
         "held" => "held",
@@ -400,12 +434,7 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
     if changed && !stage {
         write_parameters(&path, &params)?;
     }
-    Ok(json!({"route_id":request.route_id,"release_id":request.release_id,"selected":true,
-        "session":params.session,"request":params.request,
-        "unitId":id,"variant":choice.variant,"generation":plan.generation(),
-        "targetId":request.target,"revision":row["revision"],"planId":request.plan,
-        "requested_backend":row["requested_backend"],"actual_backend":row["backend"],
-        "requested_device":row["requested_device"],"actual_device":row["actual_device"]}))
+    Ok(())
 }
 
 pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> {
