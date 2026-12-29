@@ -12,6 +12,10 @@ const SAVE: &str = "project_director_annotation_save";
 const DELETE: &str = "project_director_annotation_delete";
 const SIGNAL: &str = "project_director_decision";
 const BASELINE: &str = "0123456789abcdef0123456789abcdef";
+const LIST: &str = "project_director_baselines";
+const CREATE: &str = "project_director_baseline_create";
+const REPLACE: &str = "project_director_baseline_replace";
+const DIFF: &str = "project_director_baseline_compare";
 
 pub(super) fn extend_samples(tool: &Tool, all: &mut Vec<Value>) {
     if tool.name == SAVE {
@@ -196,7 +200,7 @@ fn planning_journals_only_completed_changes_without_targets_or_step_data() {
     let marker = "privateDirectorMarker";
     let args = json!({"name":marker,"id":marker,"path":marker,"remark":marker,"fingerprint":marker,
         "plan":{"kind":"note","text":marker}});
-    assert_eq!(DIRECTOR_WRITES, &[SAVE,DELETE,SIGNAL]);
+    assert_eq!(DIRECTOR_WRITES, &[CREATE,REPLACE,SAVE,DELETE,SIGNAL]);
     for (name, reply) in [
         (SAVE,json!({"revision":1,"annotation":{"id":marker,"plan":args["plan"]}})),
         (DELETE,json!({"revision":1,"id":marker})),
@@ -459,6 +463,54 @@ fn director_routes_and_catalog_match_both_ways() {
         routes.remove(index);
         names.retain(|candidate| candidate.name != name);
     }
+    assert_eq!(routes.len(), 7);
+    assert_eq!(names.len(), 7);
+    for (name, method, action, fields) in [
+        (LIST, "GET", "baselines", vec!["pid","chapter"]),
+        (CREATE, "POST", "baselines", vec!["pid","chapter","name","snapshot","revision"]),
+        (REPLACE, "PUT", "baselines/{id}", vec!["pid","id","chapter","name","snapshot","revision","baseline_revision"]),
+        (DIFF, "POST", "baselines/{id}/compare", vec!["pid","id","chapter","snapshot"]),
+    ] {
+        let tool = registered(name);
+        let schema = (tool.schema)();
+        assert_eq!(schema["required"], json!(fields));
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"].as_object().unwrap().len(), fields.len());
+        for field in fields {
+            let property = &schema["properties"][field];
+            if field.ends_with("revision") {
+                assert_eq!(property["type"], "integer");
+                assert_eq!(property["minimum"], 0);
+            } else {
+                assert_eq!(property["type"], "string");
+            }
+        }
+        assert!(SKILL.contains(&format!("`{name}`")));
+        let hints = annotations(name);
+        let read = matches!(name, LIST | DIFF);
+        assert_eq!(hints["readOnlyHint"], read);
+        assert_eq!(hints["idempotentHint"], read);
+        assert_eq!(hints["destructiveHint"], name == REPLACE);
+        assert_eq!(hints["openWorldHint"], false);
+        let entries: Vec<_> = JOURNAL.iter().copied().filter(|entry| entry.0 == name).collect();
+        if read {
+            assert!(entries.is_empty());
+        } else {
+            assert_eq!(entries, [(name,"update","project")]);
+        }
+        let pattern = format!("/projects/{{pid}}/director/{action}");
+        let file = Path::new("synthetic.wav");
+        let reached = reached_by(tool, file);
+        assert!(!reached.is_empty());
+        assert!(reached.iter().all(|(m, path)| m == method && route_of(&pattern, path)));
+        let serving: Vec<_> = names.iter().filter(|candidate| {
+            reached_by(candidate, file).iter().any(|(m, path)| m == method && route_of(&pattern, path))
+        }).map(|candidate| candidate.name).collect();
+        assert_eq!(serving, [name]);
+        let index = routes.iter().position(|(m, path)| m == method && path == &pattern).unwrap();
+        routes.remove(index);
+        names.retain(|candidate| candidate.name != name);
+    }
     assert_eq!(routes.len(), 3);
     assert_eq!(names.len(), 3);
     for (name, method, action, required, optional) in [
@@ -493,6 +545,155 @@ fn director_routes_and_catalog_match_both_ways() {
         }).map(|candidate| candidate.name).collect();
         assert_eq!(serving, [name]);
     }
+}
+
+#[test]
+fn baseline_calls_keep_versions_snapshots_and_identifiers_separate() {
+    let chapter = "c +?#%&";
+    let label = "Глава +?#%&";
+    for (name, method, suffix, expected) in [
+        (LIST, Method::GET, "?chapter=c%20%2B%3F%23%25%26", Value::Null),
+        (CREATE, Method::POST, "", json!({"chapter":chapter,"name":label,"snapshot":"s1","revision":0})),
+        (DIFF, Method::POST, "/i%20%2B%3F%23%25/compare", json!({"chapter":chapter,"snapshot":"s2"})),
+        (REPLACE, Method::PUT, "/i%20%2B%3F%23%25", json!({
+            "chapter":chapter,"name":label,"snapshot":"s2","revision":3,"baseline_revision":0
+        })),
+    ] {
+        let tool = registered(name);
+        let mut args = if name == LIST { json!({"chapter":chapter}) } else { expected.clone() };
+        args["pid"] = json!("p +");
+        if matches!(name, DIFF | REPLACE) {
+            args["id"] = json!("i +?#%");
+        }
+        let call = (tool.call)(&args).unwrap();
+        assert_eq!(call.method, method);
+        assert_eq!(call.path, format!("/projects/p%20%2B/director/baselines{suffix}"));
+        match call.payload {
+            Payload::None => assert_eq!(name, LIST),
+            Payload::Json(body) if name != LIST => assert_eq!(body, expected),
+            _ => panic!("{name}"),
+        }
+        assert_eq!(tool_step("one", name, &args)["args"], Value::Null);
+        for key in args.as_object().unwrap().keys() {
+            let mut bad = args.clone();
+            bad.as_object_mut().unwrap().remove(key);
+            assert!((tool.call)(&bad).is_err(), "{name}: {key}");
+            let mut invalid = vec![Value::Null, json!(" "), json!(""), json!({})];
+            if key.ends_with("revision") {
+                invalid.extend([json!(-1), json!(1.5), json!("0")]);
+            } else if matches!(key.as_str(), "pid" | "id" | "name") {
+                invalid.extend([json!("."), json!(".."), json!("a/b"), json!("https://invalid"), json!(r"C:\x")]);
+            }
+            for value in invalid {
+                bad[key] = value;
+                assert!((tool.call)(&bad).is_err(), "{name}: {bad}");
+            }
+        }
+        for key in ["id","path","name","revision","baseline_revision","snapshot","api_key","text","token"] {
+            if args.get(key).is_none() {
+                let mut bad = args.clone();
+                bad[key] = json!("PRIVATE");
+                assert!((tool.call)(&bad).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn baseline_projection_keeps_saved_measurements_and_unavailable_sources() {
+    let comparison = json!({
+        "baseline":{"id":BASELINE,"snapshot":"old","baseline_revision":2},
+        "snapshot":"now","revision":4,"moves":[{"before":[0,1],"after":[1,2]}],
+        "blocks":[
+            {"id":"b","kind":"changed","moved":true,
+                "before":{"source":"changed","status":"ready","take":1,"wpm":120,"word_count":2},
+                "after":{"source":"available","status":"ready","take":2,"wpm":null,"reason":"no_timings"}},
+            {"id":"c","kind":"removed","before":{"source":"missing","seconds":1.5},"after":null}
+        ]
+    });
+    assert_eq!(shape(DIFF, &json!({}), tool_result_copy(DIFF, comparison.clone())), comparison);
+}
+
+#[test]
+fn only_completed_baseline_writes_have_an_empty_journal_target() {
+    for name in [CREATE, REPLACE] {
+        let target = |answer: Option<&Value>| completed_target(name, "project", "PRIVATE", answer);
+        let mut reply = json!({"revision":3,"baseline":{"id":BASELINE,"baseline_revision":3,"name":"PRIVATE"}});
+        assert_eq!(target(Some(&reply)), Some(""));
+        assert_eq!(target(None), None);
+        assert_eq!(target(Some(&json!({"error":"baseline_changed","status":409}))), None);
+        reply["reused"] = json!(true);
+        assert_eq!(target(Some(&reply)), None);
+    }
+}
+
+#[tokio::test]
+async fn chapter_baselines_round_trip_through_the_studio() {
+    async fn agent(name: &str, args: &Value) -> Value {
+        let Answer::Json(value) = run_for_agent(registered(name), args).await.unwrap() else {
+            panic!("expected JSON from {name}");
+        };
+        value
+    }
+
+    if !crate::mcp::isolated_test("app::tools::tests::director::chapter_baselines_round_trip_through_the_studio") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(root.path());
+    let pid = "baseline1";
+    let mut book = crate::speech::from_text("Book", "Original.", "Reader");
+    let chapter = book.chapters[0].id.clone();
+    crate::speech::save(&state.workspace, pid, &book).unwrap();
+    let api = crate::build_router(state.clone());
+    let scope = json!({"pid":pid,"chapter":chapter});
+    let path = (registered(LIST).call)(&scope).unwrap().path;
+    let denied = Request::get(&path).header(header::HOST, "127.0.0.1")
+        .header(header::ORIGIN, "https://foreign.invalid").body(Body::empty()).unwrap();
+    assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let read = Request::get(&path).header(header::HOST, "127.0.0.1").body(Body::empty()).unwrap();
+    let response = api.clone().oneshot(read).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let first: Value = serde_json::from_slice(&reply_of(response).await.unwrap().bytes).unwrap();
+    assert_eq!(first["baselines"], json!([]));
+    let create = |list: &Value| json!({"pid":pid,"chapter":chapter,"name":"Глава +?#",
+        "snapshot":list["snapshot"],"revision":list["revision"]});
+    let request = Request::post(format!("/projects/{pid}/director/baselines"))
+        .header(header::HOST, "127.0.0.1").header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(json!({"chapter":chapter,"name":"Глава +?#",
+            "snapshot":first["snapshot"],"revision":first["revision"]}).to_string())).unwrap();
+    let response = api.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let saved: Value = serde_json::from_slice(&reply_of(response).await.unwrap().bytes).unwrap();
+    let id = &saved["baseline"]["id"];
+    assert!(id.is_string());
+    let list = agent(LIST, &scope).await;
+    assert_eq!(list["baselines"][0], saved["baseline"]);
+    let second = agent(CREATE, &create(&list)).await;
+    assert_ne!(second["baseline"]["id"], *id);
+    let mut extra = crate::speech::from_text("Extra", "Inserted.", "Reader");
+    book.chapters[0].blocks.insert(0, extra.chapters[0].blocks.remove(0));
+    crate::speech::save(&state.workspace, pid, &book).unwrap();
+    let current = agent(LIST, &scope).await;
+    assert_eq!(current["baselines"].as_array().unwrap().len(), 2);
+    assert_ne!(current["snapshot"], first["snapshot"]);
+    let compare = json!({"pid":pid,"chapter":chapter,"id":id,"snapshot":current["snapshot"]});
+    let diff = agent(DIFF, &compare).await;
+    assert_eq!(diff["baseline"]["snapshot"], first["snapshot"]);
+    assert_eq!(diff["snapshot"], current["snapshot"]);
+    assert_eq!(diff["blocks"][0]["kind"], "added");
+    assert_eq!(diff["blocks"][1]["kind"], "unchanged");
+    let mut replace = create(&current);
+    replace["id"] = id.clone();
+    replace["baseline_revision"] = saved["baseline"]["baseline_revision"].clone();
+    let updated = agent(REPLACE, &replace).await;
+    assert_eq!(updated["baseline"]["id"], *id);
+    let conflict = respond_with(api.clone(), (registered(REPLACE).call)(&replace).unwrap()).await.unwrap();
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let after = agent(LIST, &scope).await;
+    assert_eq!(after["revision"], updated["revision"]);
+    let entries = after["baselines"].as_array().unwrap();
+    assert!(entries.contains(&updated["baseline"]) && entries.contains(&second["baseline"]));
 }
 
 #[test]

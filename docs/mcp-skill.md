@@ -212,6 +212,24 @@ connected and the address to paste.
   A block's `pause_ms` is the pause after it; a negative one makes the next block interrupt. Inside a block, `[pause 500ms]` and `[rate:0.9]` work with every engine, and a pasted SSML subset turns into them (`<break>`, `<prosody rate>`, `<sub alias>`, `<say-as interpret-as="characters">`; `text_prepare` shows how). While a voicing runs:
   `project_queue`, `project_queue_remove`, `project_queue_clear`; `speech_live_watch` hears the blocks as they are
   voiced (each block's sound as a WAV file). `history_list` lists the takes voiced lately.
+  To track a chapter across edits (local measurements, no synthesis or external calls):
+  1. Call `project_director_baselines` with `{"pid":"book1","chapter":"ch1"}`. Use the top-level
+     snapshot and project revision together, not a saved entry's snapshot. Substitute actual returned
+     values for the examples below.
+  2. To save a new point, call `project_director_baseline_create` with
+     `{"pid":"book1","chapter":"ch1","name":"First pass","snapshot":"s1","revision":7}`.
+     This writes a new ID even for the same name. Both writes advance the project revision.
+  3. After edits, list again. Select by ID, then call `project_director_baseline_compare` with
+     `{"pid":"book1","chapter":"ch1","id":"0123456789abcdef0123456789abcdef","snapshot":"s2"}`.
+     This only reads. Check added, removed, changed, moved and unchanged blocks, including moved flags
+     and move ranges. Report saved before and current after measurements with their coverage and reasons.
+     A missing or changed source means the original take is unavailable; never substitute a new take,
+     recompute the original or treat missing measurements as zero deltas.
+  4. Only if explicitly asked to overwrite that ID after comparison, call `project_director_baseline_replace`
+     with `{"pid":"book1","chapter":"ch1","id":"0123456789abcdef0123456789abcdef","name":"Second pass","snapshot":"s2","revision":10,"baseline_revision":8}`.
+     This discards the previous point. Supply both the current project revision and the selected entry's
+     baseline_revision, even if zero. Never replay a write. On 409 or an uncertain outcome, list again,
+     compare against the fresh snapshot and ask for a new decision.
   To check the montage without changing the project or calling an external service:
   1. Run `project_director_review` with `{"pid":"book1"}` for the book. For a long or truncated report,
      request a smaller part rather than guessing: `{"pid":"book1","chapter":"ch1"}` or

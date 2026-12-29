@@ -12,17 +12,21 @@ const ANNOTATIONS: &str = "project_director_annotations";
 const SAVE: &str = "project_director_annotation_save";
 const DELETE: &str = "project_director_annotation_delete";
 const SIGNAL: &str = "project_director_decision";
+const BASELINES: &str = "project_director_baselines";
+const CREATE: &str = "project_director_baseline_create";
+const REPLACE: &str = "project_director_baseline_replace";
+const DIFF: &str = "project_director_baseline_compare";
 
 pub(super) fn annotations(name: &str) -> Option<Value> {
     let read = match name {
-        REVIEW | PREVIEWS | FILE | PRONUNCIATION | COMPARE | ANNOTATIONS => true,
-        CANDIDATE | DECISION | SAVE | DELETE | SIGNAL => false,
+        REVIEW | PREVIEWS | FILE | PRONUNCIATION | COMPARE | ANNOTATIONS | BASELINES | DIFF => true,
+        CANDIDATE | DECISION | SAVE | DELETE | SIGNAL | CREATE | REPLACE => false,
         _ => return None,
     };
     Some(json!({
         "title": name.replace('_', " "),
         "readOnlyHint": read, "idempotentHint": read,
-        "destructiveHint": matches!(name, DECISION | SAVE | DELETE | SIGNAL), "openWorldHint": name == CANDIDATE
+        "destructiveHint": matches!(name, DECISION | SAVE | DELETE | SIGNAL | REPLACE), "openWorldHint": name == CANDIDATE
     }))
 }
 
@@ -141,8 +145,79 @@ fn revision_schema() -> Value {
     json!({"type":"integer","minimum":0,"maximum":u64::MAX,"description":"Expected project revision, including zero."})
 }
 
-pub(super) fn tools() -> [Tool; 11] {
+fn baseline_schema(fields: &[&str]) -> Value {
+    let mut properties = json!({});
+    for &field in fields {
+        properties[field] = match field {
+            "pid" => pid(),
+            "revision" | "baseline_revision" => json!({"type":"integer","minimum":0,"maximum":u64::MAX}),
+            "name" => json!({"type":"string","minLength":1,"maxLength":120}),
+            _ => json!({"type":"string","minLength":1}),
+        };
+    }
+    strict(properties, fields)
+}
+
+fn baseline_revision(args: &Value, key: &str) -> Result<u64, String> {
+    args[key].as_u64().ok_or_else(|| format!("'{key}' must be an unsigned integer"))
+}
+
+fn baseline_write(args: &Value) -> Result<Value, String> {
+    let name = verbatim(args, "name")?;
+    if name.chars().count() > 120 || name.chars().any(char::is_control)
+        || name.contains(['/', '\\', ':']) || matches!(name.trim(), "." | "..")
+    {
+        return Err("Invalid baseline name".into());
+    }
+    Ok(json!({"chapter":verbatim(args,"chapter")?, "snapshot":verbatim(args,"snapshot")?,
+        "name":name, "revision":baseline_revision(args,"revision")?}))
+}
+
+pub(super) fn tools() -> [Tool; 15] {
     [
+        Tool {
+            name: BASELINES,
+            description: "List chapter baselines by ID. Use the top-level snapshot and project revision for the current chapter, not a saved entry's snapshot.",
+            schema: || baseline_schema(&["pid","chapter"]),
+            call: |args| {
+                only(args, &["chapter"])?;
+                let chapter = verbatim(args, "chapter")?.to_owned();
+                get(director_path(args, "baselines")? + &query(&[("chapter", Some(chapter))]))
+            },
+        },
+        Tool {
+            name: CREATE,
+            description: "Save a new local chapter baseline and advance the project revision. Equal names create distinct IDs. Never replay; on conflict list again and ask.",
+            schema: || baseline_schema(&["pid","chapter","name","snapshot","revision"]),
+            call: |args| {
+                only(args, &["chapter","name","snapshot","revision"])?;
+                post(director_path(args, "baselines")?, baseline_write(args)?)
+            },
+        },
+        Tool {
+            name: REPLACE,
+            description: "Overwrite only the explicitly confirmed ID after comparison. Supply its baseline_revision and the current project revision and snapshot. On conflict list again and ask; never replay.",
+            schema: || baseline_schema(&["pid","id","chapter","name","snapshot","revision","baseline_revision"]),
+            call: |args| {
+                only(args, &["id","chapter","name","snapshot","revision","baseline_revision"])?;
+                let id = segment(&component(args, "id")?);
+                let mut body = baseline_write(args)?;
+                body["baseline_revision"] = baseline_revision(args, "baseline_revision")?.into();
+                send(Method::PUT, director_path(args, &format!("baselines/{id}"))?, body)
+            },
+        },
+        Tool {
+            name: DIFF,
+            description: "Compare a saved ID with the current chapter snapshot without writing. Read block changes, moves and saved measurements; missing or changed source is unavailable, not a zero delta.",
+            schema: || baseline_schema(&["pid","id","chapter","snapshot"]),
+            call: |args| {
+                only(args, &["id","chapter","snapshot"])?;
+                let id = segment(&component(args, "id")?);
+                post(director_path(args, &format!("baselines/{id}/compare"))?, json!({
+                    "chapter":verbatim(args,"chapter")?, "snapshot":verbatim(args,"snapshot")?
+                }))
+            },
+        },
         Tool {
             name: REVIEW,
             description: "Review the local montage: blocks, joins, signals and coverage. Use pid alone for the book, chapter or ids (never both) for parts or a truncated report. Missing rates are not zero. Use the audio snapshot for previews, not the save revision or a signal fingerprint. The server defaults threshold_pct to 20.",

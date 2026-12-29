@@ -3,6 +3,8 @@
 use super::*;
 
 pub(super) const DIRECTOR_WRITES: &[&str] = &[
+    "project_director_baseline_create",
+    "project_director_baseline_replace",
     "project_director_annotation_save",
     "project_director_annotation_delete",
     "project_director_decision",
@@ -16,6 +18,8 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("project_director_annotation_save", "update", "project"),
     ("project_director_annotation_delete", "update", "project"),
     ("project_director_decision", "update", "project"),
+    ("project_director_baseline_create", "update", "project"),
+    ("project_director_baseline_replace", "update", "project"),
     ("project_delete", "delete", "project"),
     ("project_restore", "restore", "project"),
     ("project_track_import", "update", "project"),
@@ -157,6 +161,8 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
                 "project_director_annotation_delete" => present(&reply["id"]),
                 "project_director_decision" => present(&reply["fingerprint"])
                     && matches!(reply["decision"].as_str(), Some("accept" | "fix" | "dismiss")),
+                "project_director_baseline_create" | "project_director_baseline_replace" =>
+                    present(&reply["baseline"]["id"]) && reply["baseline"]["baseline_revision"] == reply["revision"],
                 _ => false,
             };
             if !saved { return None; }

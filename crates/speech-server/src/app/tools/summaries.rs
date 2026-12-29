@@ -194,7 +194,8 @@ pub(super) fn redact(mut value: Value) -> Value {
 }
 
 fn result_scope(name: &str) -> Scope {
-    if DIRECTOR_WRITES.contains(&name) || matches!(name, "project_director_annotations" | "project_director_review") {
+    if DIRECTOR_WRITES.contains(&name) || matches!(name, "project_director_annotations" | "project_director_review"
+        | "project_director_baselines" | "project_director_baseline_compare") {
         Scope::Director
     } else {
         Scope::Result
@@ -422,7 +423,8 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     _ if speech || block => Scope::Speech,
                     "calls" if scope == Scope::Batch => Scope::Batch,
                     "result" if scope == Scope::Batch => batch_result.unwrap_or(Scope::Result),
-                    "annotations" | "annotation" | "plan" | "signals" | "decision" if scope == Scope::Director => Scope::Director,
+                    "annotations" | "annotation" | "plan" | "signals" | "decision" | "baselines" | "baseline"
+                        if scope == Scope::Director => Scope::Director,
                     "invalidids" if scope == Scope::Director => Scope::AnnotationIds,
                     _ => Scope::Result,
                 };
