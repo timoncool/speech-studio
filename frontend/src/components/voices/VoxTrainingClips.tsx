@@ -24,7 +24,7 @@ function ClipReader({ row, patch }: { row: VoxClip; patch: (id: string, changes:
     transcript.arrayBuffer()
       .then(bytes => new TextDecoder("utf-8", { fatal: true }).decode(bytes))
       .then(original => {
-        if (active) patch(id, original.includes("\0") ? { textError: true } : { original });
+        if (active) patch(id, { original });
       }, () => { if (active) patch(id, { textError: true }); });
     return () => { active = false; };
   }, [id, transcript, patch]);

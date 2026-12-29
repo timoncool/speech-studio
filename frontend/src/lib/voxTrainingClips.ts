@@ -63,14 +63,19 @@ export async function hasWaveHeader(file: File) {
   return /^(RIFF|RIFX|RF64|BW64)/.test(signature) && signature.slice(8) === "WAVE";
 }
 
+function submissionText(row: VoxClip) {
+  return (row.edit ?? row.original ?? "").trim();
+}
+
 export function voxClipIssue(row: VoxClip) {
   if (row.kind === "unsupported") return "unsupported";
   if (row.kind === "txt") return row.ambiguous ? "ambiguous" : "orphan";
   if (row.audio === "invalid") return "badAudio";
   if (row.audio !== "checked") return "reading";
   if (row.transcript && row.original === undefined && !row.textError) return "reading";
-  if (row.textError && !row.edit?.trim()) return "badText";
-  if (!(row.edit ?? row.original)?.trim()) return "missing";
+  const text = submissionText(row);
+  if (!/\P{White_Space}/u.test(text)) return row.textError ? "badText" : "missing";
+  if (/[\t\r\n]/.test(text) || text.includes("\0")) return "invalidText";
   return null;
 }
 
@@ -82,7 +87,7 @@ export function checkVoxClips(rows: readonly VoxClip[], consent: boolean) {
     incomplete.length ? "incomplete" : !consent ? "rights" : null;
   const batch: VoxTrainingBatch | null = reason ? null : {
     consent: true,
-    pairs: included.map(row => ({ id: row.id, file: row.file, text: (row.edit ?? row.original)!.trim() })),
+    pairs: included.map(row => ({ id: row.id, file: row.file, text: submissionText(row) })),
   };
   return { included, incomplete, excluded: rows.length - active.length, reason, batch };
 }

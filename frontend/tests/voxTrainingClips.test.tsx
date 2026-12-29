@@ -1,7 +1,7 @@
 import { act } from "react";
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import VoxTrainingClips from "../src/components/voices/VoxTrainingClips";
-import type { VoxTrainingBatch } from "../src/lib/voxTrainingClips";
+import { checkVoxClips, newVoxClip, type VoxTrainingBatch } from "../src/lib/voxTrainingClips";
 import type {} from "../src/locales/additions/voxclips";
 import { mount } from "./support/mounted";
 
@@ -89,6 +89,42 @@ async function editor() {
   const submit = () => button("Submit set");
   return { ...view, host, select, drop, button, rows, fields, boxes, consent, submit, onSubmit, onDirtyChange, render };
 }
+
+it.each(["один\tдва", "one\ntwo", "one\rtwo", "один\0два", "", " \r\n\t ", "\u0085"])(
+  "blocks invalid transcript %j even with consent", text => {
+    const row = { ...newVoxClip(wav("clip")), audio: "checked" as const };
+    for (const clip of [{ ...row, original: text }, { ...row, original: "valid", edit: text }]) {
+      const result = checkVoxClips([clip], true);
+      expect(result.reason).toBe("incomplete");
+      expect(result.batch).toBeNull();
+    }
+  },
+);
+
+it.each(["one\ttwo", "один\nдва", "one\0two"])("keeps invalid TXT %j editable until corrected and confirmed", async original => {
+  const { select, rows, fields, consent, button, submit, onSubmit } = await editor();
+  await select(wav("clip"), txt("clip", original));
+  expect(fields()[0].value).toBe(original);
+  expect(rows()[0].textContent).toContain("Remove line breaks");
+  expect(consent().disabled).toBe(true);
+  await click(button("Exclude"));
+  await click(button("Include again"));
+  await write(fields()[0], "one two");
+  await click(consent());
+  await write(fields()[0], "one\ttwo");
+  expect(consent().checked).toBe(false);
+  expect(submit().disabled).toBe(true);
+  await click(button("Restore original text"));
+  expect(fields()[0].value).toBe(original);
+  await click(submit());
+  await write(fields()[0], "\t Привет,  world! \n");
+  await click(submit());
+  expect(onSubmit).not.toHaveBeenCalled();
+  await click(consent());
+  await click(submit());
+  expect(onSubmit).toHaveBeenCalledOnce();
+  expect(onSubmit.mock.calls[0][0].pairs[0].text).toBe("Привет,  world!");
+});
 
 it("matches", async () => {
   const { host, select, drop, fields, consent, submit, onSubmit, onDirtyChange, button } = await editor();
