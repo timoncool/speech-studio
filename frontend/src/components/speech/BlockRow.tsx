@@ -2,7 +2,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } fro
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
-import { activeTake, cueTime, MARKERS, speechApi, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { activeTake, cueTime, manualStressChoices, MARKERS, speechApi, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { api } from "../../lib/api";
 import { type blockSeed, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
 import type { EditorModel } from "./ProjectEditor";
@@ -383,6 +383,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const dialog = useRef<HTMLDialogElement>(null);
   const caps = useEngines()?.find((e) => e.id === engine);
   const lang = block.lang || projectLang;
+  const canStress = !lang || lang === "ru" || lang === "auto";
   const profile = engine === "audio8" && (block.params ?? inheritedParams).model_profile;
   const [refusal, setRefusal] = useState("");
   const probe = useRef<symbol | null>(null);
@@ -536,7 +537,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         <button onClick={() => a.split(text.current?.selectionStart ?? block.text.length)} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Scissors size={12} />{t("speech.split")}</button>
         <button onClick={a.mergeNext} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Combine size={12} />{t("speech.mergeNext")}</button>
         {insertInPanel && insertAfter}
-        <Tip text={t("speech.stressAllHint")}><button onClick={a.stress} disabled={stressing} className={icon + " inline-flex items-center gap-1 text-[11px]"}>
+        <Tip text={t("speech.stressAllHint")}><button onClick={a.stress} disabled={stressing || !canStress} className={icon + " inline-flex items-center gap-1 text-[11px]"}>
           {stressing ? <Loader2 size={12} className="animate-spin" /> : <SpellCheck size={12} />}{t("speech.stressBlock")}
         </button></Tip>
         <button onClick={() => a.move(-1)} className={icon} {...named(t("speech.moveUp"))}><ArrowUp size={12} /></button>
@@ -651,31 +652,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {ipa.stale.length > 0 && <p className="text-[var(--color-warn)]">{t("fk051.stale")}</p>}
           </div>}
           <CueList text={text} value={block.text} locked={block.review === "approved"} onChange={a.setText} />
-          {doubts.length > 0 && (
-            <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
-              <span className="text-[var(--color-muted)]">{t("speech.stressCheck")}</span>
-              {doubts.map((w) => (
-                <span key={`${w.start}-${w.word}`} title={w.doubt ? t("speech.stressDoubt") : undefined}
-                  className={`inline-flex items-center gap-0.5 rounded-md border px-1 py-0.5 ${w.doubt || w.yo_choice ? "border-[var(--color-warn)]/60" : "border-[var(--color-border)]"}`}>
-                  {w.yo_choice ? (
-                    <>
-                      <button onClick={() => a.pick(w, w.word)} className="px-1 rounded hover:text-[var(--color-accent)]" title={t("speech.stressKeep")}>{w.word}</button>
-                      <span className="text-[var(--color-muted)]">/</span>
-                      <button onClick={() => a.pick(w, w.yo_choice!)} className="px-1 rounded hover:text-[var(--color-accent)]">{w.yo_choice}</button>
-                    </>
-                  ) : (w.variants ?? []).map(([v, p], k) => {
-                    const shown = withCase(w.word, v);
-                    return (
-                      <span key={v} className="inline-flex items-center">
-                        {k > 0 && <span className="text-[var(--color-muted)] px-0.5">/</span>}
-                        <button onClick={() => a.pick(w, shown)} aria-pressed={shown === w.word}
-                          className={`px-1 rounded mono hover:text-[var(--color-accent)] ${shown === w.word ? "text-[var(--color-accent)]" : ""}`}>{shown} <span className="text-[var(--color-muted)] tabnum">{Math.round(p * 100)}%</span></button>
-                      </span>
-                    );
-                  })}
-                </span>
-              ))}
-            </div>
+          {canStress && doubts.length > 0 && (
+            <StressReview doubts={doubts} disabled={stressing || !!a.locked} pick={a.pick} />
           )}
           {take && take.text && take.text !== block.text && (
             <p className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-muted)]">
@@ -738,6 +716,47 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           else text.current?.focus();
         }} />}
     </li>
+  );
+}
+
+export function StressReview({ doubts, disabled, pick }: {
+  doubts: StressWord[];
+  disabled: boolean;
+  pick: BlockActions["pick"];
+}) {
+  const { t, i18n } = useTranslation();
+  const percent = new Intl.NumberFormat(i18n.language, { style: "percent", maximumFractionDigits: 1 });
+  return (
+    <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
+      <span className="text-[var(--color-muted)]">{t("ru2.review")}</span>
+      {doubts.map((w) => (
+        <span key={`${w.start}-${w.word}`} title={w.doubt ? t("speech.stressDoubt") : undefined}
+          className={`inline-flex flex-wrap items-center gap-0.5 rounded-md border px-1 py-0.5 ${w.doubt || w.yo_choice ? "border-[var(--color-warn)]/60" : "border-[var(--color-border)]"}`}>
+          {w.doubt && <span className="text-[var(--color-warn)]">{t("ru2.uncertain")}</span>}
+          {w.yo_choice ? (
+            <>
+              <button type="button" disabled={disabled} onClick={() => pick(w, w.word)} className="px-1 rounded hover:text-[var(--color-accent)]" title={t("speech.stressKeep")}>{w.word}</button>
+              <span className="text-[var(--color-muted)]">/</span>
+              <button type="button" disabled={disabled} onClick={() => pick(w, w.yo_choice!)} className="px-1 rounded hover:text-[var(--color-accent)]">{w.yo_choice}</button>
+            </>
+          ) : !w.variants?.length ? manualStressChoices(w.word).map(choice => (
+            <button type="button" key={choice} aria-pressed={choice === w.word} disabled={disabled}
+              className="px-1 rounded mono hover:text-[var(--color-accent)] focus-visible:outline-2"
+              onClick={() => pick(w, choice)}>{choice}</button>
+          )) : w.variants.map(([v, p], k) => {
+            const shown = withCase(w.word, v);
+            return (
+              <span key={v} className="inline-flex items-center">
+                {k > 0 && <span className="text-[var(--color-muted)] px-0.5">/</span>}
+                <button onClick={() => pick(w, shown)} aria-pressed={shown === w.word}
+                  disabled={disabled}
+                  className={`px-1 rounded mono hover:text-[var(--color-accent)] ${shown === w.word ? "text-[var(--color-accent)]" : ""}`}>{shown} <span className="text-[var(--color-muted)] tabnum">{percent.format(p)}</span></button>
+              </span>
+            );
+          })}
+        </span>
+      ))}
+    </div>
   );
 }
 

@@ -1,0 +1,110 @@
+{
+  "en": {
+    "ru2": {
+      "title": "Russian stress · RUAccent",
+      "version": "Model",
+      "legacy": "Legacy (tiny2 / big_poetry)",
+      "small": "Small",
+      "medium": "Medium",
+      "large": "Large",
+      "bytes": "Total: {{size}} bytes",
+      "unavailable": "Not supported by this engine",
+      "install": "To use Small, install small, stress-small and patch below.",
+      "dictionary": "Use the optional dictionary",
+      "prepositions": "Shift stress to prepositions",
+      "invalid": "Invalid RUAccent setting. Select a valid value.",
+      "review": "Check stress:",
+      "uncertain": "Low confidence"
+    }
+  },
+  "ru": {
+    "ru2": {
+      "title": "Русские ударения · RUAccent",
+      "version": "Модель",
+      "legacy": "Прежняя (tiny2 / big_poetry)",
+      "small": "Малая",
+      "medium": "Средняя",
+      "large": "Большая",
+      "bytes": "{{size}} байт",
+      "unavailable": "Движок не поддерживает",
+      "install": "Для малой модели установите ниже small, stress-small и patch.",
+      "dictionary": "Использовать дополнительный словарь",
+      "prepositions": "Переносить ударение на предлоги",
+      "invalid": "Неверная настройка RUAccent. Выберите допустимое значение.",
+      "review": "Проверьте ударения:",
+      "uncertain": "Низкая уверенность"
+    }
+  },
+  "zh": {
+    "ru2": {
+      "title": "俄语重音 · RUAccent",
+      "version": "模型",
+      "legacy": "旧版（tiny2 / big_poetry）",
+      "small": "小型",
+      "medium": "中型",
+      "large": "大型",
+      "bytes": "{{size}} 字节",
+      "unavailable": "此引擎不支持",
+      "install": "要使用小型模型，请在下方安装 small、stress-small 和 patch。",
+      "dictionary": "使用可选词典",
+      "prepositions": "将重音移至介词",
+      "invalid": "RUAccent 设置无效。请选择有效值。",
+      "review": "检查重音：",
+      "uncertain": "置信度低"
+    }
+  },
+  "es": {
+    "ru2": {
+      "title": "Acentuación rusa · RUAccent",
+      "version": "Modelo",
+      "legacy": "Anterior (tiny2 / big_poetry)",
+      "small": "Pequeño",
+      "medium": "Mediano",
+      "large": "Grande",
+      "bytes": "{{size}} bytes",
+      "unavailable": "Motor no compatible",
+      "install": "Para usar el modelo pequeño, instala small, stress-small y patch a continuación.",
+      "dictionary": "Usar el diccionario opcional",
+      "prepositions": "Desplazar el acento a las preposiciones",
+      "invalid": "Ajuste de RUAccent no válido. Elige un valor válido.",
+      "review": "Revisa los acentos:",
+      "uncertain": "Confianza baja"
+    }
+  },
+  "fr": {
+    "ru2": {
+      "title": "Accentuation russe · RUAccent",
+      "version": "Modèle",
+      "legacy": "Ancien (tiny2 / big_poetry)",
+      "small": "Petit",
+      "medium": "Moyen",
+      "large": "Grand",
+      "bytes": "{{size}} octets",
+      "unavailable": "Non pris en charge par ce moteur",
+      "install": "Pour le petit modèle, installez small, stress-small et patch ci-dessous.",
+      "dictionary": "Utiliser le dictionnaire facultatif",
+      "prepositions": "Déplacer l’accent sur les prépositions",
+      "invalid": "Réglage RUAccent incorrect. Choisissez une valeur valide.",
+      "review": "Accents à vérifier :",
+      "uncertain": "Faible confiance"
+    }
+  },
+  "pt": {
+    "ru2": {
+      "title": "Acentuação russa · RUAccent",
+      "version": "Modelo",
+      "legacy": "Anterior (tiny2 / big_poetry)",
+      "small": "Pequeno",
+      "medium": "Médio",
+      "large": "Grande",
+      "bytes": "{{size}} bytes",
+      "unavailable": "Este motor não é compatível",
+      "install": "Para usar o modelo pequeno, instale small, stress-small e patch abaixo.",
+      "dictionary": "Usar o dicionário opcional",
+      "prepositions": "Deslocar o acento para as preposições",
+      "invalid": "Configuração inválida do RUAccent. Escolha um valor válido.",
+      "review": "Verifique os acentos:",
+      "uncertain": "Baixa confiança"
+    }
+  }
+}

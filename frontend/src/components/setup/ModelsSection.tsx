@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Download, FolderDown, RefreshCw, Undo2, Users, X } from "lucide-react";
 import SettingSwitch from "../settings/SettingSwitch";
 import TinyAsrLanguages from "./TinyAsrLanguages";
+import RuAccentV2 from "./RuAccentV2";
 import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
@@ -420,6 +421,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <div className="text-[12px] font-medium">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
           <div className="text-[11px] text-[var(--color-accent)]">{positionLabel(c.id)}</div>
           <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}</div>
+          {c.id.startsWith("ruaccent") && <div className="text-[11px]">
+            {t("ru2.bytes", { size: c.size.toLocaleString(i18n.language) })} · {t(c.installed ? "setup.installed" : "settings.notInstalled")}
+          </div>}
           {c.id === "voxcpm2" && <VoxCpmStatus installed={c.installed} refreshAfterInstall={c.installed && awaitingInstall} />}
           {runtime && <DramaRuntimeStatus runtime={runtime} component={c} status={status} repairId={repairId}
             disabled={requirementsDisabled || active || !!waiting(c.id) || !!asking}
@@ -732,7 +736,13 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         {rowOf("fish-audio")}
         <FishBatchTool installed={fish.installed} cudaBuild={status.gpu.cudaBuild} capabilities={cap} loadError={capError} />
       </div>}
-      {group(t("settings.roleText"), <>{rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}</>)}
+      {group(t("settings.roleText"), <>
+        {get("ruaccent2-small") && <RuAccentV2 selection={cap?.selection} components={status.components}
+          disabled={requirementsDisabled || !cap || !!capError || !!asking} reload={loadCap} />}
+        {rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}
+        {rowOf("ruaccent2-small")}{rowOf("ruaccent2-stress-small")}{rowOf("ruaccent2-patch")}
+        {rowOf("ruaccent2-dictionary")}{rowOf("ruaccent2-medium")}{rowOf("ruaccent2-large")}{rowOf("ruaccent2-stress-big")}
+      </>)}
       {window.__SPEECH_DICTIONARIES__ && <IpaDictionaryDownload focus={focusId} />}
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}

@@ -196,7 +196,9 @@ export type ExportFormat = "wav" | "flac" | "mp3" | "ogg" | "m4a" | "m4b";
 export type ExportQuality = { sample_rate?: number; bits?: number; kbps?: number };
 export const EXPORT_FORMATS: ExportFormat[] = ["wav", "flac", "mp3", "ogg", "m4a", "m4b"];
 export type StressWord = {
-  start: number; end: number; word: string; source: "manual" | "dictionary" | "model" | "omograph" | "yo";
+  start: number; end: number; word: string;
+  source: "manual" | "dictionary" | "model" | "omograph" | "yo" | "homograph" | "small" | "morph"
+    | "custom" | "clitic" | "ngram" | "case" | "patch" | "skip" | "single" | "prep_shift";
   variants?: [string, number][]; doubt: boolean; yo_choice?: string;
 };
 export type StressResult = { text: string; words: StressWord[]; russian: boolean };
@@ -521,9 +523,17 @@ export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 // readable on both themes: each hue is mixed with the theme's text colour
 export const SPEAKER_TINTS = ["color-mix(in oklab, #4cc2ff 60%, var(--color-text))", "color-mix(in oklab, #f7a8c8 60%, var(--color-text))", "color-mix(in oklab, #7ee0c3 60%, var(--color-text))", "color-mix(in oklab, #ffc46b 60%, var(--color-text))", "color-mix(in oklab, #b8a4ff 60%, var(--color-text))", "color-mix(in oklab, #ff8b6b 60%, var(--color-text))", "color-mix(in oklab, #a5b8ff 60%, var(--color-text))", "color-mix(in oklab, #9be36e 60%, var(--color-text))"];
 
-/** Words of a stress pass a person may want to choose: every homograph (the unsure ones first) and е/ё pairs. */
 export const stressDoubts = (words: StressWord[]) =>
-  words.filter((w) => (w.variants?.length ?? 0) > 1 || !!w.yo_choice).sort((a, b) => Number(b.doubt) - Number(a.doubt) || a.start - b.start);
+  words.filter(w => w.source !== "manual" && w.source !== "custom" &&
+    (w.doubt || (w.variants && w.variants.length > 1) || w.yo_choice))
+    .sort((a, b) => Number(b.doubt) - Number(a.doubt) || a.start - b.start);
+
+export function manualStressChoices(word: string): string[] {
+  const plain = word.replaceAll("+", "");
+  return [word, ...Array.from(plain.matchAll(/[аеёиоуыэюя]/giu), match =>
+    plain.slice(0, match.index) + "+" + plain.slice(match.index)
+  ).filter(choice => choice !== word)];
+}
 
 /** `variant` (lower case, maybe with `+`) in the letter case of `word`. */
 export function withCase(word: string, variant: string): string {

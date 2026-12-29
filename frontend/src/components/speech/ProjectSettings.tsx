@@ -203,6 +203,10 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
           <input type="checkbox" checked={s.auto_stress} onChange={(e) => set((p) => { p.settings.auto_stress = e.target.checked; })} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
           <span>{t("speech.autoStress")} <Hint text={t("speech.autoStressHint")} /></span>
         </label>
+        {(s.lang === "ru" || s.lang === "auto") && (
+          <button type="button" className="ml-6 text-xs underline text-[var(--color-accent-2)]"
+            onClick={() => { onClose(); openSettings("models:ruaccent2-small"); }}>{t("ru2.title")}</button>
+        )}
         {local && <>
 {continuable && (
         <label className="flex items-start gap-2 text-[13px] cursor-pointer">
