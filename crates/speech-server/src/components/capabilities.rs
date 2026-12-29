@@ -296,7 +296,18 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
     collect_paths(root, library, selection, None)
 }
 
+pub(crate) fn recognition(root: &Path, library: &Path, model: &str, generation: &Path) -> Result<Value, String> {
+    let diar = acpp::diar_onnx(generation);
+    let entries = acpp::server_models(generation, None, diar.is_file().then_some(diar.as_path()));
+    let entry = entries.iter().find(|entry| entry.id == model).ok_or("artifact_missing")?;
+    planned_capabilities(root, library, entry)
+}
+
 pub(crate) fn synthesis(root: &Path, library: &Path, entry: &ModelEntry) -> Result<Value, String> {
+    planned_capabilities(root, library, entry)
+}
+
+fn planned_capabilities(root: &Path, library: &Path, entry: &ModelEntry) -> Result<Value, String> {
     let selection = models::try_load_selection(library).map_err(|e| e.to_string())?;
     let mut caps = collect_paths(root, library, &selection, Some(entry));
     if let Some(reason) = caps["reason"].as_str() {
@@ -397,11 +408,12 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             row["available"] = true.into();
             // The current resident may belong to a different session. Probe the bound
             // configuration under the speech gate, not the one being replaced.
-            if planned.is_some() { return Err("not_running"); }
+            let recognition_probe = planned.is_some() && matches!(task, "asr" | "diar");
+            if planned.is_some() && !recognition_probe { return Err("not_running"); }
             let observation = match observations.iter().position(|(key, _)| *key == build) {
                 Some(index) => &observations[index].1,
                 None => {
-                    observations.push((build, observe(root, build, false)));
+                    observations.push((build, observe(root, build, recognition_probe)));
                     &observations.last().unwrap().1
                 }
             };
