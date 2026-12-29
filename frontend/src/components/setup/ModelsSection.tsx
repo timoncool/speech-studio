@@ -3,7 +3,7 @@ import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, RefreshCw, Undo2, Users, X } from "lucide-react";
 import SettingSwitch from "../settings/SettingSwitch";
-import ComponentUpdates from "./ComponentUpdates";
+import TinyAsrLanguages from "./TinyAsrLanguages";
 import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
@@ -543,7 +543,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {confirmDownload()}
       <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
       {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}</div>}
-      <ComponentUpdates setup={setup} status={status} loadCap={loadCap}
+      <TinyAsrLanguages setup={setup} status={status} loadCap={loadCap}
         selection={JSON.stringify([cap?.selection, picks, tab])}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />
       <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">

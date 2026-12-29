@@ -1,0 +1,62 @@
+{
+  "en": {
+    "tinyAsrLanguages": {
+      "title": "TinyASR languages",
+      "search": "Search by language or code",
+      "all": "All packages",
+      "unavailable": "No verified language packs available.",
+      "empty": "No matching languages.",
+      "shared": "Choose a package below. Each group covers all listed languages and shares the engine and voice activity detector."
+    }
+  },
+  "ru": {
+    "tinyAsrLanguages": {
+      "title": "Языки TinyASR",
+      "search": "Поиск по языку или коду",
+      "all": "Все пакеты",
+      "unavailable": "Нет доступных проверенных языковых пакетов.",
+      "empty": "Языки не найдены.",
+      "shared": "Выберите пакет ниже. В него входят все языки группы. Движок и детектор речи общие."
+    }
+  },
+  "fr": {
+    "tinyAsrLanguages": {
+      "title": "Langues de TinyASR",
+      "search": "Rechercher une langue ou un code",
+      "all": "Tous les paquets",
+      "unavailable": "Aucun paquet linguistique vérifié disponible.",
+      "empty": "Aucune langue trouvée.",
+      "shared": "Choisissez un paquet ci-dessous. Il couvre toutes les langues du groupe. Le moteur et le détecteur de parole sont partagés."
+    }
+  },
+  "es": {
+    "tinyAsrLanguages": {
+      "title": "Idiomas de TinyASR",
+      "search": "Buscar por idioma o código",
+      "all": "Todos los paquetes",
+      "unavailable": "No hay paquetes de idiomas verificados disponibles.",
+      "empty": "No se encontraron idiomas.",
+      "shared": "Elige un paquete a continuación. Incluye todos los idiomas del grupo. El motor y el detector de voz se comparten."
+    }
+  },
+  "pt": {
+    "tinyAsrLanguages": {
+      "title": "Idiomas do TinyASR",
+      "search": "Buscar por idioma ou código",
+      "all": "Todos os pacotes",
+      "unavailable": "Nenhum pacote de idiomas verificado disponível.",
+      "empty": "Nenhum idioma encontrado.",
+      "shared": "Escolha um pacote abaixo. Ele inclui todos os idiomas do grupo. O motor e o detector de voz são compartilhados."
+    }
+  },
+  "zh": {
+    "tinyAsrLanguages": {
+      "title": "TinyASR 语言",
+      "search": "按语言或代码搜索",
+      "all": "所有软件包",
+      "unavailable": "暂无可用的已验证语言包。",
+      "empty": "未找到匹配的语言。",
+      "shared": "请在下方选择语言包。每个语言包包含组内所有语言，共用引擎和语音活动检测器。"
+    }
+  }
+}
