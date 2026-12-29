@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import VoxTrainingRun from "./VoxTrainingRun";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { named } from "../../lib/a11y";
@@ -31,6 +32,8 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
   const [generation, setGeneration] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [step, setStep] = useState<"data" | "recipe" | "results">("data");
+  const [starting, setStarting] = useState(false);
   const [pending, setPending] = useState<(() => void) | null>(null);
   const [reading, setReading] = useState(false);
   const [readError, setReadError] = useState("");
@@ -38,7 +41,7 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
   const number = (n: number) => n.toLocaleString(i18n.language);
 
   function leave(action: () => void) {
-    if (saving || pending) return;
+    if (saving || pending || starting) return;
     if (dirty) setPending(() => action);
     else action();
   }
@@ -47,7 +50,7 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
     dialog.current?.focus();
     return () => reader.current?.abort();
   }, []);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (settings) return;
     const controller = new AbortController();
     const { signal } = controller;
@@ -55,28 +58,27 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
       if (!signal.aborted) {
         setStatus(next);
         setFailure("");
-        setSetup(null);
         setSetupFailed(!validProfiles(next));
         if (validProfiles(next) && next.profiles.length) {
           const release = requestSetupDetails();
           api.setupStatus().then(result => {
-            if (!signal.aborted) setSetup(result);
+            if (!signal.aborted) { setSetup(result); setLoading(false); }
           }, () => {
-            if (!signal.aborted) setSetupFailed(true);
+            if (!signal.aborted) { setSetupFailed(true); setLoading(false); }
           });
           release();
-        }
+        } else setLoading(false);
       }
     }, error => {
-      if (!signal.aborted) setFailure(String(error));
-    }).finally(() => { if (!signal.aborted) setLoading(false); });
+      if (!signal.aborted) { setFailure(String(error)); setLoading(false); }
+    });
     return () => controller.abort();
   }, [refresh, settings]);
 
-  function reload() {
+  const reload = useCallback(() => {
     setLoading(true);
     setRefresh(n => n + 1);
-  }
+  }, []);
   function take(set: VoxDataset | null, current = true) {
     if (set && current) {
       const { dataset_id, revision, train_count, holdout_count } = set;
@@ -127,9 +129,13 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
       className="glass-panel w-[min(96vw,850px)] max-h-[94vh] overflow-y-auto rounded-xl p-3 space-y-3 text-sm [overflow-wrap:anywhere]">
       <header className="flex items-center gap-2">
         <h2 id="vox-title" className="grow font-semibold">{t("voxdata.title")}</h2>
-        <button className={button} disabled={saving} {...named(t("a11y.close"))} onClick={() => leave(onClose)}><X size={16} /></button>
+        <button className={button} disabled={saving || starting} {...named(t("a11y.close"))} onClick={() => leave(onClose)}><X size={16} /></button>
       </header>
-      <section className="space-y-2" aria-label={t("voxdata.sets")}>
+      <VoxTrainingRun step={step} go={setStep} set={selected} status={status && validProfiles(status) ? status : null}
+        setup={setup} blocked={dirty || stale || reading || loading || settings || setupFailed || !!failure || !!readError}
+        busy={saving || starting || !!pending} onBusy={setStarting} refresh={reload} revision={refresh} />
+      {step !== "data" && (failure || setupFailed || stale) && <p role="alert">{stale ? t("voxdata.stale") : t("voxsetup.error")}</p>}
+      <section hidden={step !== "data"} className="space-y-2" aria-label={t("voxdata.sets")}>
         <div className="flex flex-wrap gap-2 items-center">
           <h3 className="font-semibold">{t("voxdata.sets")}</h3>
           <button className={button} disabled={saving || loading} onClick={reload}>{failure ? t("voxdata.retry") : t("voxdata.refresh")}</button>
@@ -152,7 +158,7 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
         </>}
         {readError && <p role="alert">{t("voxdata.failure", { reason: readError })}</p>}
         {stale && <p role="alert">{t("voxdata.stale")}</p>}
-        <VoxTrainingDataset key={generation} saved={selected} disabled={reading || !!pending} accessError={!!failure || !!readError}
+        <VoxTrainingDataset key={generation} saved={selected} disabled={reading || !!pending || step !== "data"} accessError={!!failure || !!readError}
           stale={stale} latest={latest?.revision} onDirty={setDirty} onSaving={setSaving}
           onOpen={open} onSaved={set => { take(set); setSaving(false); reload(); }} />
       </section>
