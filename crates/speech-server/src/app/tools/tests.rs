@@ -659,8 +659,49 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
     all
 }
 
+fn inspect_call(tool: &Tool, args: &Value) -> Result<Call, String> {
+    match tool.name {
+        "models_download" => model_request(args, false),
+        "models_cancel_download" => model_request(args, true),
+        _ => (tool.call)(args),
+    }
+}
+
+#[test]
+fn model_queue_calls_preserve_selectors_and_reject_mixtures_across_router_install() {
+    let name = "app::tools::tests::model_queue_calls_preserve_selectors_and_reject_mixtures_across_router_install";
+    if !crate::mcp::isolated_test(name) {
+        return;
+    }
+    assert!(API.get().is_none());
+    check_model_selectors(inspect_call);
+    install(Router::new()
+        .route("/setup/status", axum::routing::get(|| async {
+            Json(json!({"queue":{"revision":1,"items":[{"id":"B","attempt":2,"status":"queued","position":1}]}}))
+        }))
+        .route("/setup/cancel", axum::routing::post(|Json(body): Json<Value>| async move {
+            assert_eq!(body, json!({"id":"B","attempt":2,"action":"cancel"}));
+            Json(json!({"paused":false,"download":{"id":"B","attempt":2,"status":"cancelled"}}))
+        })));
+    check_model_selectors(inspect_call);
+    tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+        tokio::task::spawn_blocking(|| check_model_selectors(|tool, args| (tool.call)(args))).await.unwrap();
+        let cancel = tools().iter().find(|tool| tool.name == "models_cancel_download").unwrap();
+        let args = json!({"id":"B","attempt":2,"action":"cancel"});
+        let Answer::Json(value) = run_tool(cancel, &args, Caller::Agent).await.unwrap() else { panic!("expected JSON") };
+        assert_eq!(value["paused"], false);
+        assert_eq!(value["download"]["id"], args["id"]);
+        assert_eq!(value["download"]["attempt"], args["attempt"]);
+        assert_eq!(value["download"]["status"], "cancelled");
+    });
+}
+
 #[test]
 fn model_queue_calls_preserve_selectors_and_reject_mixtures() {
+    check_model_selectors(inspect_call);
+}
+
+fn check_model_selectors(prepare: fn(&Tool, &Value) -> Result<Call, String>) {
     let tool = |name: &str| tools().iter().find(|tool| tool.name == name).unwrap();
     for (name, path) in [
         ("models_download", "/setup/download"), ("models_cancel_download", "/setup/cancel"),
@@ -673,7 +714,7 @@ fn model_queue_calls_preserve_selectors_and_reject_mixtures() {
             assert!(schema["oneOf"].is_array());
         }
         for args in samples(tool, Path::new(".")) {
-            let call = (tool.call)(&args).unwrap();
+            let call = prepare(tool, &args).unwrap();
             assert_eq!(call.path, path);
             if name.starts_with("models_") && name != "models_status" {
                 assert_eq!(call.method, Method::POST);
@@ -693,11 +734,11 @@ fn model_queue_calls_preserve_selectors_and_reject_mixtures() {
         json!({"path":"private"}), json!(null),
     ] {
         for name in ["models_download","models_cancel_download"] {
-            assert!((tool(name).call)(&args).is_err(), "{name}: {args}");
+            assert!(prepare(tool(name), &args).is_err(), "{name}: {args}");
         }
     }
     for (name, action) in [("models_download","pause"), ("models_cancel_download","retry")] {
-        assert!((tool(name).call)(&json!({"id":"B","attempt":1,"action":action})).is_err());
+        assert!(prepare(tool(name), &json!({"id":"B","attempt":1,"action":action})).is_err());
     }
     for args in [
         json!({"download_id":"B","job_id":"url1"}), json!({"download_id":"B","job_id":"j"}),
@@ -705,7 +746,7 @@ fn model_queue_calls_preserve_selectors_and_reject_mixtures() {
         json!({"download_id":"B","attempt":0}), json!({"download_id":"B","attempt":null}),
         json!({"download_id":" "}), json!({"download_id":"B","fetch_id":"url1"}),
     ] {
-        assert!((tool("studio_wait").call)(&args).is_err(), "{args}");
+        assert!(prepare(tool("studio_wait"), &args).is_err(), "{args}");
     }
 }
 
@@ -863,7 +904,7 @@ const COMPOSITE_ROUTES: &[(&str, &[(&str, &str)])] = &[
 fn reached_by(tool: &Tool, file: &std::path::Path) -> Vec<(String, String)> {
     let mut reached = Vec::new();
     for args in samples(tool, file) {
-        let Ok(call) = (tool.call)(&args) else { continue };
+        let Ok(call) = inspect_call(tool, &args) else { continue };
         if matches!(call.payload, Payload::Window { .. }) {
             continue;
         }

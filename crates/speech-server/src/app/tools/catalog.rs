@@ -54,7 +54,7 @@ fn model_schema(cancel: bool) -> Value {
     schema
 }
 
-fn model_call(args: &Value, cancel: bool) -> Result<Call, String> {
+pub(super) fn model_request(args: &Value, cancel: bool) -> Result<Call, String> {
     let fields = args.as_object().ok_or("Expected a download request object")?;
     let control = fields.len() == 3 && fields.contains_key("id") && fields.contains_key("attempt") && fields.contains_key("action");
     if control {
@@ -74,14 +74,18 @@ fn model_call(args: &Value, cancel: bool) -> Result<Call, String> {
     {
         return Err("Pass only ids, requirement, or id with attempt and action".into());
     }
+    post(if cancel { "/setup/cancel" } else { "/setup/download" }.into(), args.clone())
+}
+
+fn model_call(args: &Value, cancel: bool) -> Result<Call, String> {
+    let call = model_request(args, cancel)?;
     // A legacy cancel handler ignores the body and would pause the wrong download.
-    // execute_tool prepares calls on a blocking thread; catalog inspection has no router.
-    if control && API.get().is_some() {
+    if args.get("id").is_some() {
         let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Cannot check download queue support")?;
         let setup = runtime.block_on(fetch("/setup/status")).map_err(|_| "Cannot read model download status")?;
         queue_items(&setup)?;
     }
-    post(if cancel { "/setup/cancel" } else { "/setup/download" }.into(), args.clone())
+    Ok(call)
 }
 
 pub(super) fn tools() -> &'static [Tool] {
