@@ -5,6 +5,7 @@ import type { TransferReference, VoiceEntry } from "../../lib/api";
 import { comparisonClip } from "../../lib/voiceTransfer";
 import { errorText } from "../../lib/voices";
 import FieldDictation from "../FieldDictation";
+import VoiceTransferArticle from "../shell/VoiceTransferArticle";
 
 type Props = {
   source: VoiceEntry;
@@ -60,6 +61,7 @@ export default function TransferDialog({ source, lang, field, secondary, fragmen
     Number.isSafeInteger(Number(end)) && Number(end) > Number(start);
   return (
     <section className="space-y-2 text-[12px]">
+      <VoiceTransferArticle />
       <p>{t("clipCompare.scope")}</p>
       <select aria-label={t("clipCompare.source")} className={field} value={kind}
         onChange={e => edit({ kind: e.target.value as TransferReference["source"] })}>

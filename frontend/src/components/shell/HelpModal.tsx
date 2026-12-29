@@ -5,6 +5,7 @@ import { DONATE } from "../../lib/links";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import EngineTable from "./EngineTable";
+import VoiceTransferArticle from "./VoiceTransferArticle";
 
 function HelpSection({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -61,6 +62,7 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
         <div role="region" aria-labelledby="help-title" tabIndex={0}
           className="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain focus-visible:-outline-offset-2 p-3 @[420px]:p-5">
           <p className="text-[13px] leading-relaxed text-[var(--color-muted)]">{t("help.intro")}</p>
+          <VoiceTransferArticle />
 
           <HelpSection title={t("help.howTitle")}>
             <ol className="space-y-1.5">

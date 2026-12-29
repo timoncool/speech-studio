@@ -1,0 +1,44 @@
+{
+  "en": {
+    "transferGuide": {
+      "title": "Voice transfer guide",
+      "failed": "The local guide is unavailable in this language.",
+      "retry": "Try opening again"
+    }
+  },
+  "ru": {
+    "transferGuide": {
+      "title": "Как перенести голос",
+      "failed": "Локальная статья на этом языке недоступна.",
+      "retry": "Открыть ещё раз"
+    }
+  },
+  "zh": {
+    "transferGuide": {
+      "title": "声音迁移指南",
+      "failed": "无法打开此语言的本地指南。",
+      "retry": "重新打开"
+    }
+  },
+  "es": {
+    "transferGuide": {
+      "title": "Guía de transferencia de voz",
+      "failed": "La guía local no está disponible en este idioma.",
+      "retry": "Volver a abrir"
+    }
+  },
+  "pt": {
+    "transferGuide": {
+      "title": "Guia de transferência de voz",
+      "failed": "O guia local não está disponível neste idioma.",
+      "retry": "Abrir novamente"
+    }
+  },
+  "fr": {
+    "transferGuide": {
+      "title": "Guide du transfert de voix",
+      "failed": "Le guide local n’est pas disponible dans cette langue.",
+      "retry": "Réessayer d’ouvrir le guide"
+    }
+  }
+}
