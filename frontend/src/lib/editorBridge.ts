@@ -31,6 +31,11 @@ function isId(value: unknown): boolean {
 
 export function publicEditorState(state: Record<string, unknown>): Record<string, unknown> {
   const result = fields(state, ["name", "duration", "selected_words", "time", "playing", "working", "voicing"]);
+  if ((state.kind ?? current?.kind) === "speech" && typeof state.editor_token === "string"
+    && publicText(state.editor_token) && Number.isSafeInteger(state.base_rev) && Number(state.base_rev) >= 0) {
+    result.editor_token = state.editor_token;
+    result.base_rev = state.base_rev;
+  }
   if (Array.isArray(state.selected)) result.selected = state.selected.filter(isId);
   if (Array.isArray(state.blocks)) {
     result.blocks = state.blocks.filter(record).map((block) => {
@@ -130,7 +135,9 @@ export function usePublishEditor(editor: OpenEditor): void {
       pid,
       state: () => latest.current.state(),
       select: (id) => latest.current.select(id),
-      get proposeEdits() { return latest.current.proposeEdits; },
+      get proposeEdits() {
+        return current === published && kind === "speech" && latest.current.pid === pid ? latest.current.proposeEdits : undefined;
+      },
       player: {
         state: () => latest.current.player.state(),
         play: (asked) => latest.current.player.play(asked),

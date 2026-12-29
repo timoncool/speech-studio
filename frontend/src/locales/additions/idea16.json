@@ -1,0 +1,80 @@
+{
+  "en": {
+    "idea16": {
+      "title": "Proposed edits: {{n}} · Blocks: {{blocks}}",
+      "effects": "Existing takes will not be replaced and may become outdated. Undo restores all changes together.",
+      "takes": "Takes: {{n}}",
+      "remove": "Delete",
+      "original": "Original",
+      "recording": "Current take",
+      "changed": "Proposed text",
+      "unavailable": "No exact preview available yet.",
+      "apply": "Apply selected edits"
+    }
+  },
+  "ru": {
+    "idea16": {
+      "title": "Предложено правок: {{n}} · Блоков: {{blocks}}",
+      "effects": "Дубли сохранятся, но могут устареть. Все правки можно отменить одним действием.",
+      "takes": "Дублей: {{n}}",
+      "remove": "Удалить",
+      "original": "Оригинал",
+      "recording": "Текущий дубль",
+      "changed": "После правки",
+      "unavailable": "Точной пробы пока нет.",
+      "apply": "Применить выбранные правки"
+    }
+  },
+  "zh": {
+    "idea16": {
+      "title": "建议修改：{{n}} 处 · 涉及 {{blocks}} 个文本块",
+      "effects": "现有录音不会被替换，但可能不再匹配。可一次撤销所有修改。",
+      "takes": "录音版本：{{n}}",
+      "remove": "删除",
+      "original": "原文",
+      "recording": "当前录音",
+      "changed": "修改后",
+      "unavailable": "暂无与修改内容完全匹配的试听。",
+      "apply": "应用所选修改"
+    }
+  },
+  "es": {
+    "idea16": {
+      "title": "Cambios propuestos: {{n}} · Bloques: {{blocks}}",
+      "effects": "Las tomas se conservarán, pero podrían quedar desactualizadas. Los cambios se deshacen juntos.",
+      "takes": "Tomas: {{n}}",
+      "remove": "Eliminar",
+      "original": "Texto original",
+      "recording": "Toma actual",
+      "changed": "Texto propuesto",
+      "unavailable": "Todavía no hay una muestra exacta.",
+      "apply": "Aplicar los cambios seleccionados"
+    }
+  },
+  "pt": {
+    "idea16": {
+      "title": "Alterações propostas: {{n}} · Blocos: {{blocks}}",
+      "effects": "As tomadas serão mantidas, mas podem ficar desatualizadas. É possível desfazer todas as alterações de uma vez.",
+      "takes": "Tomadas: {{n}}",
+      "remove": "Excluir",
+      "original": "Texto original",
+      "recording": "Tomada atual",
+      "changed": "Texto proposto",
+      "unavailable": "Ainda não há uma amostra exata.",
+      "apply": "Aplicar alterações selecionadas"
+    }
+  },
+  "fr": {
+    "idea16": {
+      "title": "Modifications proposées : {{n}} · Blocs : {{blocks}}",
+      "effects": "Les prises seront conservées mais pourront être obsolètes. Vous pouvez annuler toutes les modifications en une fois.",
+      "takes": "Prises : {{n}}",
+      "remove": "Supprimer",
+      "original": "Texte original",
+      "recording": "Prise actuelle",
+      "changed": "Texte proposé",
+      "unavailable": "Aucun aperçu exact pour le moment.",
+      "apply": "Appliquer la sélection"
+    }
+  }
+}

@@ -31,6 +31,7 @@ import type { TransportBlock } from "./Transport";
 import { RATES } from "./rates";
 import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
+import { useEditProposal } from "../../lib/editProposal";
 import { CLOUD_ENGINE_NAMES, askCloud, askDirector } from "../../lib/cloudConsent";
 import { JOBS_CHANGED, PROJECT_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
 import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type DragOverEvent, type DragPendingEvent, type DragStartEvent, type UniqueIdentifier } from "@dnd-kit/core";
@@ -956,10 +957,17 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     if (castBlocks(speaker).some((b) => b.takes.length > 0)) setRecast({ speaker, to: v });
     else setCast(speaker, v);
   };
+  const proposal = useEditProposal({
+    pid, project, edit, flushStrict, canAssign,
+    ready: () => session.active && !error && !saving && !conflict && !job && !currentBook && !textDialog
+      && latestProject.current === project && isDiagnosticCurrent(),
+  });
   usePublishEditor({
     kind: "speech",
     pid,
+    proposeEdits: proposal.proposeEdits,
     state: () => ({
+      ...proposal.coordinates(),
       name: project?.name ?? null,
       blocks: blocks.map((b) => ({ id: b.id, speaker: b.speaker, text: b.text.slice(0, 160), state: stateOf(b), hidden: b.hidden, takes: b.takes.map((tk) => tk.n), active: activeTake(b)?.n ?? null })),
       selected,
@@ -2844,7 +2852,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
 
   return {
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
-    conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent, proposalDialog: proposal.dialog,
     blockList, locate, pausedBeforeStart, blocks, blockIndex, counts: displayCounts, stateOf, engines, simple, keys, pushActivity,
     job, stoppingJob, jobError: jobError ?? discoveryError ?? queueError,
     setJobError: (message: string | null) => {

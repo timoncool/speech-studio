@@ -32,6 +32,7 @@ import EnrichDialog from "./EnrichDialog";
 import Transport from "./Transport";
 import RecastDialog from "./RecastDialog";
 import EnsembleCast from "./EnsembleCast";
+import EditProposal from "./EditProposal";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockDictation from "./BlockDictation";
 import { createRef, type SyntheticEvent } from "react";
@@ -581,6 +582,7 @@ export function renderEditor(model: EditorModel) {
           onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
       )}
       {previewStatus}
+      {model.proposalDialog && <EditProposal key={model.proposalDialog.plan.plan_id} {...model.proposalDialog} />}
       <div className="relative flex-1 min-h-0 flex">
         <aside id="speech-cast" aria-labelledby="speech-cast-title"
           className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
