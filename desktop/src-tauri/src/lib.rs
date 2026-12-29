@@ -336,13 +336,21 @@ fn talk_key(app: &tauri::AppHandle, pressed: bool) {
 /// does not answer, the studio closes.
 fn confirm_close(app: &tauri::AppHandle) {
     use std::sync::atomic::Ordering;
-    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     let shell = app.state::<Shell>();
     if shell.asking.swap(true, Ordering::SeqCst) {
         return;
     }
     let running = service::jobs_in_progress(shell.port.load(Ordering::SeqCst), Duration::from_secs(2)).unwrap_or(0);
-    let close = running == 0
+    let close = confirm_running_jobs(app, running);
+    shell.asking.store(false, Ordering::SeqCst);
+    if close {
+        app.exit(0);
+    }
+}
+
+fn confirm_running_jobs(app: &tauri::AppHandle, running: usize) -> bool {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    running == 0
         || app
             .dialog()
             .message(speech_server::i18n::text("quit-running", &[("n", running.to_string())]))
@@ -352,11 +360,7 @@ fn confirm_close(app: &tauri::AppHandle) {
                 speech_server::i18n::text("quit-button-close", &[]),
                 speech_server::i18n::text("quit-button-stay", &[]),
             ))
-            .blocking_show();
-    shell.asking.store(false, Ordering::SeqCst);
-    if close {
-        app.exit(0);
-    }
+            .blocking_show()
 }
 
 /// The voice gate's launch-on-login setting and whether it is ready to open Live on an autostart launch (on, with a
@@ -485,6 +489,7 @@ pub fn run() {
             acting_settings::acting_open,
             acting_settings::acting_close,
             acting_settings::acting_unlink,
+            acting_settings::acting_restart,
         ])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use speech_server::AppState;
 use tauri::async_runtime::Mutex;
-use tauri::{State, WebviewWindow};
+use tauri::{Manager, State, WebviewWindow};
 
 use super::Shell;
 
@@ -15,7 +15,8 @@ pub(super) const COMMAND: &str = "acting_settings";
 const OPEN: &str = "acting_open";
 const CLOSE: &str = "acting_close";
 const UNLINK: &str = "acting_unlink";
-const COMMANDS: [&str; 4] = [COMMAND, OPEN, CLOSE, UNLINK];
+const RESTART: &str = "acting_restart";
+const COMMANDS: [&str; 5] = [COMMAND, OPEN, CLOSE, UNLINK, RESTART];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
 const UNAVAILABLE: &str = "acting_unavailable";
@@ -170,6 +171,82 @@ pub(super) async fn author(
     .await
 }
 
+async fn restart_if_ready<Fut: std::future::Future<Output = Result<(String, Snapshot), String>>>(
+    asking: &std::sync::atomic::AtomicBool,
+    mut verify: impl FnMut() -> Fut,
+    confirm: impl FnOnce() -> Result<bool, String>,
+    restart: impl FnOnce() -> Result<(), String>,
+) -> Result<bool, String> {
+    if asking.swap(true, Ordering::SeqCst) {
+        return Err(UNAVAILABLE.into());
+    }
+    let result = async {
+        let before = verify().await?;
+        let snapshot = &before.1;
+        if !snapshot.restart_required || snapshot.current == snapshot.pending
+            || (snapshot.pending.m1 && !snapshot.supported.m1)
+            || (snapshot.pending.m2 && !snapshot.supported.m2)
+        {
+            return Err(RESPONSE.into());
+        }
+        if !confirm()? {
+            return Ok(false);
+        }
+        if verify().await? != before {
+            return Err(UNAVAILABLE.into());
+        }
+        restart()?;
+        Ok(true)
+    }.await;
+    // Keep close and duplicate restart requests out until RunEvent::Exit.
+    if result != Ok(true) {
+        asking.store(false, Ordering::SeqCst);
+    }
+    result
+}
+
+#[tauri::command]
+pub(super) async fn acting_restart(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String, check_id: String,
+) -> Result<bool, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let app = window.app_handle();
+    let mut ids = [call_id, check_id].into_iter();
+    restart_if_ready(&shell.asking, || {
+        let id = ids.next();
+        let window = &window;
+        let shell = &shell;
+        async move {
+            check_window(window, shell)?;
+            let id = id.ok_or(WINDOW_ONLY)?;
+            speech_only(RESTART, editor_claim(window, shell, RESTART, &id), |session| async move {
+                let snapshot = Snapshot::parse(speech_server::service::author_acting_settings(None).await?)?;
+                check_window(window, shell)?;
+                Ok((session, snapshot))
+            }).await
+        }
+    }, || {
+        let running = speech_server::service::jobs_in_progress(
+            shell.port.load(Ordering::SeqCst), Duration::from_secs(2),
+        ).ok_or(UNAVAILABLE)?;
+        Ok(super::confirm_running_jobs(app, running) && app.dialog()
+            .message("Перезапустить Speech Studio для применения настроек актёрского режима?")
+            .parent(&window)
+            .title("Speech Studio")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancel)
+            .blocking_show())
+    }, || {
+        check_window(&window, &shell)?;
+        #[cfg(windows)]
+        if !speech_server::process_group::release_children() {
+            return Err(UNAVAILABLE.into());
+        }
+        app.request_restart();
+        Ok(())
+    }).await
+}
+
 type OwnerSlot = Arc<Mutex<Option<Lease>>>;
 
 #[derive(Default)]
@@ -286,6 +363,10 @@ pub(super) fn main_bridge_script(port: u16) -> String {
       if (!call || call.command !== command) return null;
       delete pending[callId];
       if (!call.departing && call.session !== session) return null;
+      if (command === "acting_restart") {
+        if (!call.clean()) return null;
+        if (call.checkId) pending[call.checkId] = { command, session, clean: call.clean };
+      }
       return [call.departing ? "departure" : "editor", call.session];
     }
   });
@@ -310,7 +391,21 @@ pub(super) fn main_bridge_script(port: u16) -> String {
     }
   };
   const read = () => invoke("acting_settings", {});
-  const save = (settings) => invoke("acting_settings", { settings });
+  let saving = false;
+  let saveFailed = false;
+  let restarting = false;
+  const save = async (settings) => {
+    if (saving || restarting) throw new Error("acting_unavailable");
+    saving = true;
+    saveFailed = true;
+    try {
+      const result = await invoke("acting_settings", { settings });
+      saveFailed = false;
+      return result;
+    } finally {
+      saving = false;
+    }
+  };
   let connecting = false;
   const connect = () => {
     if (connecting) return;
@@ -344,7 +439,26 @@ pub(super) fn main_bridge_script(port: u16) -> String {
           if (!module.speechReady()) throw new Error("acting_window_only");
           return invoke("acting_unlink", { pid, editor, bid, action });
         };
-        module.connectActing({ read, save, open, close, unlink });
+        const restart = async () => {
+          const started = session;
+          const clean = () => !saving && !saveFailed && started === session && window.length === 0 && speechReady() === true &&
+            typeof module.canRestartActing === "function" && module.canRestartActing() === true;
+          if (restarting || !clean()) throw new Error("acting_unavailable");
+          const callId = newId();
+          const checkId = newId();
+          restarting = true;
+          pending[callId] = { command: "acting_restart", session, clean, checkId };
+          try {
+            const accepted = await send("acting_restart", { callId, checkId });
+            if (typeof accepted !== "boolean") throw new Error("acting_response");
+            return accepted;
+          } finally {
+            delete pending[callId];
+            delete pending[checkId];
+            restarting = false;
+          }
+        };
+        module.connectActing({ read, save, open, close, unlink, restart });
         speechReady = module.speechReady;
         module.onSpeechDeparture(() => {
           const departing = session;
@@ -661,6 +775,39 @@ mod tests {
     }
 
     #[test]
+    fn restart_requires_saved_state_confirmation_and_the_same_editor_once() {
+        let asking = std::sync::atomic::AtomicBool::new(false);
+        let calls = Cell::new(0);
+        let saved = ("session".to_owned(), snapshot(modes(false, false), modes(true, false), true));
+        let run = |first, confirmed, second| {
+            let mut checks = [first, second].into_iter();
+            tauri::async_runtime::block_on(restart_if_ready(
+                &asking,
+                || std::future::ready(checks.next().unwrap()),
+                || confirmed,
+                || {
+                    calls.set(calls.get() + 1);
+                    Ok(())
+                },
+            ))
+        };
+        let ready = || Ok(saved.clone());
+        assert_eq!(run(ready(), Ok(false), ready()), Ok(false));
+        assert_eq!(run(Err("acting_write".into()), Ok(true), ready()), Err("acting_write".into()));
+        assert_eq!(run(ready(), Err(UNAVAILABLE.into()), ready()), Err(UNAVAILABLE.into()));
+        let widget = check_editor("widget", Ok(url("http://127.0.0.1:8797/")), 8797);
+        assert_eq!(run(ready(), Ok(true), widget.map(|_| saved.clone())), Err(WINDOW_ONLY.into()));
+        assert!(run(ready(), Ok(true), Ok(("other".into(), saved.1.clone()))).is_err());
+        let mut unchanged = saved.clone();
+        unchanged.1.restart_required = false;
+        assert!(run(Ok(unchanged), Ok(true), ready()).is_err());
+        assert_eq!(calls.get(), 0);
+        assert_eq!(run(ready(), Ok(true), ready()), Ok(true));
+        assert_eq!(run(ready(), Ok(true), ready()), Err(UNAVAILABLE.into()));
+        assert_eq!(calls.get(), 1);
+    }
+
+    #[test]
     fn saved_choice_stays_pending_until_a_separate_restart() {
         let service = RefCell::new(FakeService::new());
 
@@ -785,7 +932,7 @@ mod tests {
         );
         allow_command(&mut authority, 8797);
         let remote = |address: &str| Origin::Remote { url: url(address) };
-        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink"] {
+        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink", "acting_restart"] {
             assert!(authority
                 .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
                 .is_some());
@@ -827,10 +974,12 @@ mod tests {
         assert!(script.contains("connectActing"));
         assert!(script.contains(r#"invoke("acting_settings", {})"#));
         assert!(script.contains(r#"invoke("acting_settings", { settings })"#));
+        assert!(script.contains("module.canRestartActing() === true"));
+        assert!(script.contains(r#"send("acting_restart", { callId, checkId })"#));
         assert!(script.contains(r#"invoke("acting_open", { pid, editor, revision })"#));
         assert!(script.contains(r#"invoke("acting_close", { pid, editor })"#));
         assert!(script.contains(r#"invoke("acting_unlink", { pid, editor, bid, action })"#));
-        assert!(script.contains("connectActing({ read, save, open, close, unlink })"));
+        assert!(script.contains("connectActing({ read, save, open, close, unlink, restart })"));
         for forbidden in [
             "localStorage",
             "sessionStorage",
@@ -864,6 +1013,7 @@ mod tests {
         assert_eq!(commands, [
             "acting_settings::author", "acting_settings::acting_open",
             "acting_settings::acting_close", "acting_settings::acting_unlink",
+            "acting_settings::acting_restart",
         ]);
 
         let (_, widget_fn) = before_run.split_once("fn open_talk_widget(").unwrap();
