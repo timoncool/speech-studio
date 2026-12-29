@@ -8,6 +8,8 @@ import { useEditProposal } from "../src/lib/editProposal";
 import { useSpeechProject } from "../src/lib/useSpeechProject";
 import { speechApi } from "../src/lib/speech";
 import Dialog from "../src/components/speech/EditProposal";
+import BridgeHost from "../src/components/BridgeHost";
+import { startBridge } from "../src/lib/mcpBridge";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key }, DUB_LANGS: [] }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }) }));
@@ -78,6 +80,61 @@ async function setup() {
   return { ...ui, editor, plan, submit, control, writes, click, button, writer: () => writer,
     text: () => book.chapters[0].blocks[1].text, switchTo: (pid: string) => ui.rerender(createElement(Editor, { pid })) };
 }
+
+it("shows one pending plan over the window bridge and refuses replay after a manual decision", async () => {
+  const ui = await setup();
+  await mount(createElement(BridgeHost));
+  const projectFetch = fetch;
+  const replies: string[] = [];
+  let send!: (event: { data: string }) => Promise<void>;
+  vi.stubGlobal("EventSource", class {
+    set onmessage(handler: typeof send) { send = handler; }
+  });
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url).pathname;
+    if (path === "/mcp/window/result") replies.push(String(init.body));
+    else if (path !== "/mcp/window/focus") return projectFetch(url, init);
+    return new Response(null, { status: 204 });
+  });
+  const error = console.error;
+  const warn = console.warn;
+  try {
+    startBridge();
+    await send({ data: JSON.stringify({ window: 4 }) });
+    async function answer(command: string, args = {}) {
+      const id = String(replies.length);
+      await act(async () => { await send({ data: JSON.stringify({ window: 4, id, command, args }) }); });
+      const reply = JSON.parse(replies.at(-1)!);
+      expect(reply.id).toBe(id);
+      return reply;
+    }
+    const { open } = (await answer("editor_state")).result;
+    expect(open).toMatchObject({ kind: "speech", pid: "book", editor_token: ui.plan.editor_token, base_rev: 7 });
+    const submit = () => answer("editor_propose_edits", ui.plan);
+    const receipt = (await submit()).result;
+    expect(receipt).toEqual({ text: JSON.stringify({ plan_id: "p1", status: "pending", count: 2 }) });
+    expect((await submit()).error).toBeTruthy();
+    expect(ui.container.querySelectorAll("dialog")).toHaveLength(1);
+    await act(async () => ui.button("idea16.apply").click());
+    expect(ui.writes).toEqual([]);
+    await ui.click("idea16.apply");
+    expect((await submit()).error).toBeTruthy();
+    expect(ui.writes).toEqual(["7"]);
+    expect(ui.text()).toBe(prefix + "two! two!");
+    await act(async () => ui.writer().edit(draft => {
+      draft.chapters[0].blocks[1].text = "manual";
+      return draft;
+    }));
+    expect((await answer("editor_state")).result.open).not.toHaveProperty("base_rev");
+    expect((await submit()).error).toContain("edit_proposal_unavailable");
+    await act(async () => ui.writer().flushStrict());
+    expect((await submit()).error).toContain("stale_edit_proposal");
+    expect(ui.text()).toBe("manual");
+  } finally {
+    console.error = error;
+    console.warn = warn;
+  }
+});
 
 it("reviews full scalar ranges, refuses synthetic approval, applies once and undoes together", async () => {
   const ui = await setup();

@@ -113,6 +113,17 @@ connected and the address to paste.
   `editor_state` says what is open (its blocks or lines, what is selected and playing), `editor_select` shows the user a
   block or a line. With several windows open: `windows_watch` (the windows and what the studio tells them),
   `window_focus` (which one the ui_* tools work in), `window_command_drop` (give up a command no window answered).
+- **Speech edit review**: `editor_propose_edits` only opens a plan for manual review. Read fresh `editor_state`,
+  check the open Speech pid and use its `editor_token` and `base_rev`. Read the full `project_get` for that pid;
+  require matching `_studio_rev`. Stop if coordinates are missing, revisions differ or text is truncated.
+  While Speech has no ready snapshot, `open.editor_token` and `open.base_rev` are null with
+  `open.reason` set to `edit_proposal_unavailable`. Wait for the editor to be ready and read again.
+  A `stale_edit_proposal` means the available coordinates no longer match; discard that plan.
+  Send only a unique opaque `plan_id`, `editor_token`, `base_rev` and nonempty `edits`. Each edit names
+  `chapter_id`, `block_id`, zero-based Unicode scalar offsets `start`, `end` (exclusive), exact `before` and
+  replacement `after` (empty deletes). Use non-overlapping ranges in the original block.
+  `pending` means displayed, not saved. Wait for the person's decision; never click or press keys to approve.
+  Verify by reading the project again, not by replaying the plan or repeating a write.
 - **The player**, for the user to hear in the window: `player_play` (a block's take, or with `on` everything from that
   block on, voicing what is missing; a Listening line or a moment; `voice` a library voice's sample; with none of
   them it goes on after a pause; `take` plays another take of the block and, while the block plays, switches to it from

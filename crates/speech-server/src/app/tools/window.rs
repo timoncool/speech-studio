@@ -32,7 +32,7 @@ pub(super) const AGENT_HEADER: &str = "x-speech-agent";
 /// was taken at.
 pub(crate) const REV_HEADER: &str = "x-project-rev";
 
-const NO_WINDOW: &str = "The studio's window is not open, so there is nothing on screen to work in. Open Speech Studio (or its address in a browser) and call the tool again; every tool that is not ui_* works without the window.";
+const NO_WINDOW: &str = "The studio's window is not open. Open Speech Studio (or its address in a browser) before using ui_*, editor_* or player_* tools.";
 
 /// Kinds of work a POST starts as a job, by the last part of its route.
 const JOB_ROUTES: &[&str] = &["synth", "export", "resume", "cast", "enrich"];
@@ -204,6 +204,30 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
     let Some(window) = open_windows().last().copied() else {
         return Err(NO_WINDOW.into());
     };
+    let proposal = if command == "editor_propose_edits" {
+        let invalid = "Invalid edit proposal: supply only plan_id, editor_token, base_rev and nonempty edits with exact scalar ranges.";
+        let identifier = |v: &Value| v.as_str().is_some_and(|s| !s.trim().is_empty());
+        let integer = |v: &Value| v.as_u64().filter(|n| *n <= 9007199254740991).ok_or(invalid);
+        let edits = args["edits"].as_array().filter(|list| !list.is_empty()).ok_or(invalid)?;
+        if args.as_object().is_none_or(|fields| fields.len() != 4)
+            || !identifier(&args["plan_id"]) || !identifier(&args["editor_token"]) || redact(args.clone()) != args {
+            return Err(invalid.into());
+        }
+        integer(&args["base_rev"])?;
+        for edit in edits {
+            let start = integer(&edit["start"])?;
+            let end = integer(&edit["end"])?;
+            if edit.as_object().is_none_or(|fields| fields.len() != 6)
+                || !identifier(&edit["chapter_id"]) || !identifier(&edit["block_id"])
+                || start >= end || edit["before"].as_str().ok_or(invalid)?.chars().count() as u64 != end - start
+                || !edit["after"].is_string() || edit["before"] == edit["after"] {
+                return Err(invalid.into());
+            }
+        }
+        Some(json!({"plan_id":args["plan_id"], "status":"pending", "count":edits.len()}))
+    } else {
+        None
+    };
     let id = format!("w{}", bridge().sequence.fetch_add(1, Ordering::Relaxed));
     let (sender, receiver) = tokio::sync::oneshot::channel();
     pending().insert(id.clone(), (window, sender));
@@ -212,7 +236,28 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
         return Err(NO_WINDOW.into());
     }
     match tokio::time::timeout(Duration::from_secs(seconds), receiver).await {
-        Ok(Ok(answer)) => answer.map(redact).map_err(agent_text),
+        Ok(Ok(answer)) => {
+            let mut result = answer.map(redact).map_err(agent_text)?;
+            // The page's public projection omits both coordinates when no snapshot is ready.
+            if command == "editor_state" && result["open"]["kind"] == "speech"
+                && (result["open"]["editor_token"].is_null() || result["open"]["base_rev"].is_null())
+            {
+                let open = &mut result["open"];
+                open["editor_token"] = Value::Null;
+                open["base_rev"] = Value::Null;
+                open["reason"] = json!("edit_proposal_unavailable");
+            }
+            if let Some(expected) = proposal {
+                // The page projects unlisted command replies onto the text field only.
+                let invalid = "Invalid editor_propose_edits acknowledgement";
+                let receipt: Value = serde_json::from_str(result["text"].as_str().ok_or(invalid)?).map_err(|_| invalid)?;
+                if receipt != expected {
+                    return Err(invalid.into());
+                }
+                return Ok(receipt);
+            }
+            Ok(result)
+        }
         Ok(Err(_)) => Err(format!("The window dropped '{command}' without an answer.")),
         Err(_) => {
             pending().remove(&id);
@@ -504,6 +549,32 @@ pub(super) fn tools() -> Vec<Tool> {
             schema: || id_only("id", "the block's or line's id from editor_state"),
             call: |args| window("editor_select", args, 15),
         },
+        Tool {
+            name: "editor_propose_edits",
+            description: "Show a plan for manual review in the open Speech editor. Use fresh editor_state coordinates and complete project_get text at the same _studio_rev. Each nonempty [start,end) counts Unicode scalars in the original block; before must match exactly. A pending receipt is not approval or a save. Never confirm for the person or replay a plan.",
+            schema: || {
+                let mut schema = object(json!({
+                    "plan_id":{"type":"string","minLength":1},
+                    "editor_token":{"type":"string","minLength":1},
+                    "base_rev":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                    "edits":{"type":"array","minItems":1,"items":{
+                        "type":"object","additionalProperties":false,
+                        "required":["chapter_id","block_id","start","end","before","after"],
+                        "properties":{
+                            "chapter_id":{"type":"string","minLength":1},
+                            "block_id":{"type":"string","minLength":1},
+                            "start":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                            "end":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                            "before":{"type":"string","minLength":1},
+                            "after":{"type":"string"}
+                        }
+                    }}
+                }), &["plan_id","editor_token","base_rev","edits"]);
+                schema["additionalProperties"] = json!(false);
+                schema
+            },
+            call: |args| window("editor_propose_edits", args, 15),
+        },
         // ---------------------------------------------------------------- the player, for the user to hear
         Tool {
             name: "player_state",
@@ -586,6 +657,78 @@ mod tests {
             let message = next(receiver).await;
             if message["pid"] == pid || message["project_id"] == pid {
                 return message;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn editor_state_explains_unavailable_speech_coordinates_only() {
+        let _turn = TURN.lock().await;
+        let mut page = events::subscribe();
+        let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
+        open_windows().push(window);
+        let _listening = Listening(window);
+        for open in [
+            json!({"kind":"speech","pid":"book"}),
+            json!({"kind":"speech","pid":"book","editor_token":"fresh","base_rev":0}),
+            json!({"kind":"listening","pid":"audio"}),
+            Value::Null,
+        ] {
+            let asked = tokio::spawn(ask_window("editor_state", json!({}), 5));
+            let id = loop {
+                let event = next(&mut page).await;
+                if event["command"] == "editor_state" && event["window"] == window {
+                    break event["id"].as_str().unwrap().to_owned();
+                }
+            };
+            let answer = WindowAnswer { id, result: json!({"open":open}), error: None };
+            assert_eq!(window_result(Json(answer)).await, StatusCode::NO_CONTENT);
+            let reply = asked.await.unwrap().unwrap();
+            if open["kind"] == "speech" && open["base_rev"].is_null() {
+                assert_eq!(reply["open"], json!({"kind":"speech","pid":"book","editor_token":null,
+                    "base_rev":null,"reason":"edit_proposal_unavailable"}));
+            } else {
+                assert_eq!(reply["open"], open);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn proposal_reaches_only_the_focused_editor_and_returns_a_checked_receipt() {
+        let _turn = TURN.lock().await;
+        let mut page = events::subscribe();
+        let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
+        open_windows().push(window);
+        let _listening = Listening(window);
+        let tool = super::super::tools().iter().find(|tool| tool.name == "editor_propose_edits").unwrap();
+        let plan = json!({"plan_id":"plan1","editor_token":"session1","base_rev":7,
+            "edits":[{"chapter_id":"c","block_id":"b","start":0,"end":1,"before":"𐐀","after":"new"}]});
+        for key in ["apply","pid","action","confirmed"] {
+            let mut bad = plan.clone();
+            bad[key] = json!(true);
+            assert!(ask_window(tool.name, bad, 0).await.unwrap_err().contains("Invalid edit proposal"));
+        }
+        let receipt = json!({"plan_id":"plan1","status":"pending","count":1});
+        for valid in [true, false] {
+            let args = plan.clone();
+            let asked = tokio::spawn(async move { run_tool(tool, &args, Caller::Agent).await });
+            let event = loop {
+                let event = next(&mut page).await;
+                if event["command"] == tool.name {
+                    break event;
+                }
+            };
+            assert_eq!(event["window"], window);
+            assert_eq!(event["args"], plan);
+            let text = if valid { receipt.to_string() } else { plan.to_string() };
+            let answer = WindowAnswer { id: event["id"].as_str().unwrap().into(), result: json!({"text":text}), error: None };
+            assert_eq!(window_result(Json(answer)).await, StatusCode::NO_CONTENT);
+            let reply = asked.await.unwrap();
+            if valid {
+                let Answer::Window(result) = reply.unwrap() else { panic!("expected a window receipt") };
+                assert_eq!(result, receipt);
+            } else {
+                assert!(reply.is_err());
             }
         }
     }
@@ -763,7 +906,7 @@ mod tests {
     #[test]
     fn every_window_tool_asks_the_window_and_no_other_tool_does() {
         const BUILT_IN: &[&str] = &["screenshot", "read_page", "click", "type", "select", "press_key", "scroll", "console"];
-        const APP: &[&str] = &["navigate", "open_settings", "open_help", "notify", "editor_open", "editor_state", "editor_select", "player_state", "player_play", "player_pause", "player_seek", "player_set"];
+        const APP: &[&str] = &["navigate", "open_settings", "open_help", "notify", "editor_open", "editor_state", "editor_select", "editor_propose_edits", "player_state", "player_play", "player_pause", "player_seek", "player_set"];
         for tool in super::super::tools() {
             let windowed = tool.name.starts_with("ui_") || tool.name.starts_with("editor_") || tool.name.starts_with("player_");
             let schema = (tool.schema)();

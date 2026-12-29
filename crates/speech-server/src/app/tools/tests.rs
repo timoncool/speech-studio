@@ -954,6 +954,32 @@ fn the_window_has_words_for_every_journaled_change() {
 }
 
 #[test]
+fn speech_proposal_is_a_closed_non_destructive_window_command() {
+    let name = "editor_propose_edits";
+    let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+    let schema = (tool.schema)();
+    let fields = &schema["properties"];
+    let item = &fields["edits"]["items"];
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(schema["required"], json!(["plan_id","editor_token","base_rev","edits"]));
+    assert_eq!(fields.as_object().unwrap().len(), 4);
+    assert_eq!(fields["edits"]["minItems"], 1);
+    assert_eq!(item["additionalProperties"], false);
+    assert_eq!(item["required"], json!(["chapter_id","block_id","start","end","before","after"]));
+    assert_eq!(item["properties"].as_object().unwrap().len(), 6);
+    for field in [&fields["base_rev"], &item["properties"]["start"], &item["properties"]["end"]] {
+        assert_eq!(field, &json!({"type":"integer","minimum":0,"maximum":9007199254740991u64}));
+    }
+    assert_eq!(annotations(name)["readOnlyHint"], false);
+    assert_eq!(annotations(name)["destructiveHint"], false);
+    assert!(!JOURNAL.iter().any(|entry| entry.0 == name));
+    let section = SKILL.split_once("`editor_propose_edits`").unwrap().1.split("\n- ").next().unwrap();
+    for word in ["editor_state", "project_get", "_studio_rev", "pending", "manual", "truncated"] {
+        assert!(section.contains(word), "{word}");
+    }
+}
+
+#[test]
 fn every_tool_is_in_the_skill() {
     let missing: Vec<&str> = tools()
         .iter()

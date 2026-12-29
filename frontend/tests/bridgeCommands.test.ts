@@ -79,6 +79,10 @@ describe("the window's MCP tools and the page", () => {
     expect(schemaFields(WINDOW_TOOLS, "editor_open")).toEqual(["pid"]);
     expect(schemaFields(WINDOW_TOOLS, "editor_state")).toEqual([]);
     expect(schemaFields(WINDOW_TOOLS, "editor_select")).toEqual(["id"]);
+    expect(schemaFields(WINDOW_TOOLS, "editor_propose_edits")).toEqual(["plan_id", "editor_token", "base_rev", "edits"]);
+    expect(windowTools.filter(tool => tool.command === "editor_propose_edits")).toEqual([
+      { name: "editor_propose_edits", command: "editor_propose_edits" },
+    ]);
   });
 });
 
@@ -93,9 +97,10 @@ it("posts only editor and player fields, never raw legacy objects, actions or th
   };
   const state = vi.fn<OpenEditor["state"]>(() => raw);
   const player = { playing: "b1", take: 2, paused: false, queued: ["b2"], position: 0, volume: 1, rate: 1 };
-  function Editor() {
+  const proposeEdits = vi.fn<NonNullable<OpenEditor["proposeEdits"]>>(() => { throw new Error(marker); });
+  function Editor({ kind = "speech" }: { kind?: OpenEditor["kind"] }) {
     usePublishEditor({
-      kind: "speech", pid: "project", state, select: () => true,
+      kind, pid: "project", state, proposeEdits, select: () => true,
       player: {
         state: () => ({ ...player, ...legacy, queued: ["b2", legacy] }),
         play: vi.fn(), seek: vi.fn(), pause: vi.fn(), set: vi.fn(),
@@ -156,6 +161,29 @@ it("posts only editor and player fields, never raw legacy objects, actions or th
     expect(actions).toContainEqual({ command: "editor_select", args: {} });
     expect(JSON.stringify({ replies, actions })).not.toMatch(/private-wire-329|performance|reading_revisions|records|token|ipa/);
     expect(raw.blocks[0].performance).toBe(legacy.performance);
+    const command = "editor_propose_edits";
+    const coordinates = { editor_token: marker, base_rev: 7 };
+    state.mockReturnValue(coordinates);
+    const edit = { chapter_id: "c", block_id: "b1", start: 0, end: 4, before: "word", after: marker };
+    const plan = { plan_id: "p1", ...coordinates, edits: [edit] };
+    for (const extra of [{ pid: "other" }, { apply: true }, { action: "accept" }, { edits: [{ ...edit, approve: true }] },
+      { edits: [] }, { edits: [{ ...edit, start: 0.5 }] }]) {
+      expect((await answer(command, { ...plan, ...extra })).error).toBeTruthy();
+    }
+    for (const unavailable of [{}, { base_rev: 7 }, { editor_token: marker }, { ...coordinates, base_rev: -1 }]) {
+      state.mockReturnValueOnce(unavailable);
+      expect((await answer(command, plan)).error).toContain("edit_proposal_unavailable");
+    }
+    for (const stale of [{ base_rev: 8 }, { editor_token: "old" }]) {
+      expect((await answer(command, { ...plan, ...stale })).error).toContain("stale_edit_proposal");
+    }
+    expect(proposeEdits).not.toHaveBeenCalled();
+    expect((await answer(command, plan)).error).toContain(command);
+    expect(proposeEdits).toHaveBeenCalledWith(plan);
+    await act(async () => { root.render(createElement(Editor, { kind: "listening" })); });
+    expect((await answer(command, plan)).error).toContain(command);
+    expect(proposeEdits).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify({ replies, actions })).not.toContain(marker);
   } finally {
     await act(async () => { root.unmount(); });
     window.removeEventListener(AGENT_ACTION, listen);

@@ -156,6 +156,44 @@ export default function BridgeHost() {
     return { selected: id, pid: editor.pid };
   });
 
+  useBridgeCommand("editor_propose_edits", (args) => {
+    const command = "editor_propose_edits";
+    takeArgs(command, args, ["plan_id", "editor_token", "base_rev", "edits"]);
+    const invalid = bridgeError("failed", { command, reason: "invalid_edit_proposal" });
+    const plan_id = textArg(command, args, "plan_id");
+    const editor_token = textArg(command, args, "editor_token");
+    const base_rev = numberArg(command, args, "base_rev");
+    if (!plan_id?.trim() || !editor_token?.trim() || base_rev === undefined || !Number.isSafeInteger(base_rev)
+      || base_rev < 0 || !Array.isArray(args.edits) || !args.edits.length) throw invalid;
+    const edits = args.edits.map(item => {
+      if (!item || typeof item !== "object" || Array.isArray(item)) throw invalid;
+      const edit = takeArgs(command, item, ["chapter_id", "block_id", "start", "end", "before", "after"]);
+      const chapter_id = textArg(command, edit, "chapter_id");
+      const block_id = textArg(command, edit, "block_id");
+      const start = numberArg(command, edit, "start");
+      const end = numberArg(command, edit, "end");
+      const before = textArg(command, edit, "before");
+      const after = textArg(command, edit, "after");
+      if (!chapter_id?.trim() || !block_id?.trim() || start === undefined || end === undefined
+        || !Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= end
+        || before === undefined || after === undefined || before === after || Array.from(before).length !== end - start) throw invalid;
+      return { chapter_id, block_id, start, end, before, after };
+    });
+    const editor = openEditor();
+    if (editor?.kind !== "speech") throw bridgeError("no_screen", { command });
+    const state = publicEditorState(editor.state());
+    if (!editor.proposeEdits || state.editor_token === undefined || state.base_rev === undefined) {
+      throw bridgeError("failed", { command, reason: "edit_proposal_unavailable" });
+    }
+    if (state.editor_token !== editor_token || state.base_rev !== base_rev) {
+      throw bridgeError("failed", { command, reason: "stale_edit_proposal" });
+    }
+    const receipt = editor.proposeEdits({ plan_id, editor_token, base_rev, edits });
+    if (receipt.plan_id !== plan_id || receipt.status !== "pending" || receipt.count !== edits.length) throw invalid;
+    // The bridge's default projection only forwards text; send just the verified receipt.
+    return { text: JSON.stringify({ plan_id, status: receipt.status, count: receipt.count }) };
+  });
+
   useBridgeCommand("player_state", (args) => {
     takeArgs("player_state", args, []);
     const editor = openEditor();

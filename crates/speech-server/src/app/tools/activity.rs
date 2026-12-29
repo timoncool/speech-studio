@@ -288,6 +288,10 @@ mod tests {
             journal_call(name, &target, Some(&json!({"job_id": "pending"})));
         }
         journal_call("project_track_upload", &target, Some(&json!({"done": false})));
+        let proposal = json!({"editor_token":marker,"edits":[{"before":marker,"after":marker}]});
+        assert_eq!(journal_target(&proposal), "");
+        assert_eq!(tool_step("1", "editor_propose_edits", &proposal)["args"], Value::Null);
+        journal_call("editor_propose_edits", marker, Some(&json!({"plan_id":marker,"status":"pending","count":1})));
         let reused = atomic::reused_export(
             &json!({"existing": true, "project_id": "p42"}),
             &json!({"dir": "exports", "files": [{"file": "chapter.flac"}]}),
