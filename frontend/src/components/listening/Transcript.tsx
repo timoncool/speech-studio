@@ -43,6 +43,7 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   }, [editing, line.hidden]);
   const color = speakerColor(line.speaker);
   const parts = useMemo(() => transcriptParts(line), [line]);
+  let nextToken = first;
   if (line.hidden) {
     return (
       <li data-mcp-row={`line ${index + 1} hidden: ${line.text.slice(0, 60)}`} className="flex items-center gap-3 px-3 py-1.5 rounded-lg border border-dashed border-[var(--color-border)] text-[12px] text-[var(--color-muted)]">
@@ -96,8 +97,9 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
         </div>
       ) : (
         <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[14px] leading-relaxed select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>
-          {parts.length === 0 ? line.text : parts.map(({ before, text, after }, wi) => {
-            const i = first + wi;
+          {parts.length === 0 ? line.text : parts.map(({ before, text, after, aligned }, wi) => {
+            if (!aligned) return <span key={wi}>{before}{text}{after}</span>;
+            const i = nextToken++;
             const sel = selected && i >= selected[0] && i <= selected[1];
             const cls = [
               "rounded-[3px] cursor-text transition-colors",
@@ -136,9 +138,13 @@ export default function Transcript(props: {
   const firstOf = useMemo(() => {
     const out: number[] = [];
     let n = 0;
-    for (const l of lines) { out.push(n); if (!l.hidden) n += l.words.length; }
+    for (let index = 0; index < lines.length; index++) {
+      out.push(n);
+      while (tokens[n]?.line === index) n++;
+    }
+    out.push(n);
     return out;
-  }, [lines]);
+  }, [lines, tokens]);
   const selected: [number, number] | null = selection ? [Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus)] : null;
   const matchSet = useMemo(() => new Set(matches.flatMap((m) => Array.from({ length: m.end - m.start + 1 }, (_, k) => m.start + k))), [matches]);
   const currentSet = useMemo(() => {
@@ -196,8 +202,8 @@ export default function Transcript(props: {
     >
       {lines.map((l, i) => (props.hiddenSpeakers.has(l.speaker) ? null : (
         <Row key={l.id} line={l} index={i} first={firstOf[i]} speakers={props.speakers}
-          active={activeIndex >= firstOf[i] && activeIndex < firstOf[i] + l.words.length ? activeIndex : -1}
-          selected={selected && selected[1] >= firstOf[i] && selected[0] < firstOf[i] + l.words.length ? selected : null}
+          active={activeIndex >= firstOf[i] && activeIndex < firstOf[i + 1] ? activeIndex : -1}
+          selected={selected && selected[1] >= firstOf[i] && selected[0] < firstOf[i + 1] ? selected : null}
           matches={matchSet} current={currentSet}
           onSeek={props.onSeek} onPlayLine={props.onPlayLine} onSpeaker={props.onSpeaker} onText={props.onText} onHide={props.onHide} onMerge={props.onMerge}
           newSpeakerLabel={props.newSpeakerLabel} canMerge={i + 1 < lines.length && !lines[i + 1].hidden} />

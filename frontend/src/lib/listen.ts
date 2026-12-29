@@ -60,7 +60,10 @@ export function tokensOf(lines: ListenLine[]): Token[] {
   const out: Token[] = [];
   lines.forEach((l, li) => {
     if (l.hidden) return;
-    l.words.forEach((w, wi) => out.push({ line: li, word: wi, index: out.length, text: w.text, start: w.start, end: w.end, cut: w.cut }));
+    const parts = transcriptParts(l);
+    l.words.forEach((w, wi) => {
+      if (parts[wi]?.aligned) out.push({ line: li, word: wi, index: out.length, text: w.text, start: w.start, end: w.end, cut: w.cut });
+    });
   });
   return out;
 }
@@ -149,13 +152,19 @@ export function toggleCut(lines: ListenLine[], tokens: Token[], a: number, b: nu
   const picked = tokens.slice(Math.min(a, b), Math.max(a, b) + 1);
   if (!picked.length) return lines;
   const cut = !picked.every((t) => t.cut);
-  const next = lines.map((l) => ({ ...l, words: [...l.words] }));
+  const next = lines.slice();
+  for (const index of new Set(picked.map(token => token.line))) {
+    const line = lines[index];
+    next[index] = rememberParts({ ...line, words: [...line.words] }, transcriptParts(line));
+  }
   for (const t of picked) next[t.line].words[t.word] = { ...next[t.line].words[t.word], cut };
   return next;
 }
 
 export function restoreAll(lines: ListenLine[]): ListenLine[] {
-  return lines.map((l) => (l.words.some((w) => w.cut) ? { ...l, words: l.words.map((w) => ({ ...w, cut: false })) } : l));
+  return lines.map(l => l.words.some(w => w.cut)
+    ? rememberParts({ ...l, words: l.words.map(w => ({ ...w, cut: false })) }, transcriptParts(l))
+    : l);
 }
 
 /** Seconds marked for removal. */
@@ -176,17 +185,55 @@ export function separator(left: string, right: string, spaced?: boolean): string
   return compactLeft || compactRight ? "" : " ";
 }
 
-export function transcriptParts(line: ListenLine) {
+type TranscriptPart = { text: string; before: string; after: string; aligned: boolean };
+
+// Identical serialized lines can come from opposite merge orders. Never share provenance by ID or value.
+const sourceParts = new WeakMap<ListenWord[], { source: string; parts: TranscriptPart[] }>();
+
+function rememberParts(line: ListenLine, parts: TranscriptPart[]): ListenLine {
+  if (parts.length) sourceParts.set(line.words, { source: line.text, parts });
+  return line;
+}
+
+const wordInterior = /[\p{L}\p{N}\p{M}]/u;
+function insideWord(left: string, right: string): boolean {
+  return !compactEnd.test(left) && !compactStart.test(right)
+    && wordInterior.test(left) && wordInterior.test(right);
+}
+
+export function transcriptParts(line: ListenLine): TranscriptPart[] {
+  const known = sourceParts.get(line.words);
+  if (known?.source === line.text) return known.parts;
   const source = line.text.trim();
+  const words = line.words.map(word => word.text.trim());
+  // Adjacent timed fragments (Go + Go) can form a single lexical word.
+  const complete = words.join("").replace(/\s/g, "") === source.replace(/\s/g, "");
+  const starts: number[] = [];
   let offset = 0;
-  const parts: { text: string; before: string; after: string }[] = [];
-  for (const word of line.words) {
-    const text = word.text.trim();
-    // Match repeats in reading order. Everything between matches stays outside the timed spans.
-    const start = source.indexOf(text, offset);
+  const parts: TranscriptPart[] = [];
+  for (const text of words) {
+    if (!text) return [];
+    let start = source.indexOf(text, offset);
+    while (!complete && start >= 0 && (
+      insideWord(source[start - 1] || "", text[0]) ||
+      insideWord(text[text.length - 1], source[start + text.length] || "")
+    )) start = source.indexOf(text, start + 1);
     if (start < 0) return [];
-    parts.push({ text, before: source.slice(offset, start), after: "" });
+    starts.push(start);
+    parts.push({ text, before: source.slice(offset, start), after: "", aligned: true });
     offset = start + text.length;
+  }
+  // Only positions shared by the leftmost and rightmost ordered alignments are forced.
+  let limit = source.length;
+  for (let i = parts.length - 1; !complete && i >= 0; i--) {
+    const { text } = parts[i];
+    let start = source.lastIndexOf(text, limit - text.length);
+    while (start > starts[i] && (
+      insideWord(source[start - 1] || "", text[0]) ||
+      insideWord(text[text.length - 1], source[start + text.length] || "")
+    )) start = source.lastIndexOf(text, start - 1);
+    parts[i].aligned = start === starts[i];
+    limit = start;
   }
   if (parts.length) parts[parts.length - 1].after = source.slice(offset);
   let previous = "";
@@ -222,6 +269,8 @@ export function splitLine(lines: ListenLine[], line: number, at: number): Listen
   const before = /^\s/u.test(parts[at].before) ? " " : "";
   const suffix = before === separator(first.text, text) ? "" : before ? "-space" : "-tight";
   const second = { ...l, id: freshId(lines, suffix), words: tail, text, start: tail[0].start };
+  rememberParts(first, parts.slice(0, at));
+  rememberParts(second, [{ ...parts[at], before: parts[at].before.trimStart() }, ...parts.slice(at + 1)]);
   return [...lines.slice(0, line), first, second, ...lines.slice(line + 1)];
 }
 
@@ -231,12 +280,26 @@ export function mergeNext(lines: ListenLine[], line: number): ListenLine[] {
   const b = lines[line + 1];
   if (!a || !b) return lines;
   const words = [...a.words, ...b.words];
-  const left = joined(transcriptParts(a)) || a.text.trim();
-  const right = joined(transcriptParts(b)) || b.text.trim();
+  const leftParts = transcriptParts(a);
+  const rightParts = transcriptParts(b);
+  const left = joined(leftParts) || a.text.trim();
+  const right = joined(rightParts) || b.text.trim();
   const seam = /^l\d+-(space|tight)$/.exec(b.id);
   const spaced = seam ? seam[1] === "space" : undefined;
-  const text = left + separator(left, right, spaced) + right;
+  const gap = separator(left, right, spaced);
+  const text = left + gap + right;
   const merged = { ...a, words, text, end: Math.max(a.end, b.end), approx: a.approx || b.approx, flag: null, evidence: null };
+  if (leftParts.length + rightParts.length === words.length) {
+    const parts = [...leftParts, ...rightParts];
+    if (rightParts.length) {
+      const first = rightParts[0];
+      parts[leftParts.length] = { ...first, before: (leftParts.length ? "" : left) + gap + first.before };
+    } else if (leftParts.length) {
+      const last = leftParts[leftParts.length - 1];
+      parts[leftParts.length - 1] = { ...last, after: last.after + gap + right };
+    }
+    rememberParts(merged, parts);
+  }
   return [...lines.slice(0, line), merged, ...lines.slice(line + 2)];
 }
 

@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import Transcript from "../src/components/listening/Transcript";
-import { activeToken, mergeNext, splitLine, tokensOf, type ListenLine } from "../src/lib/listen";
+import { activeToken, mergeNext, splitLine, toggleCut, tokensOf, type ListenLine } from "../src/lib/listen";
 import { findTranscriptWordMatches } from "../src/lib/transcriptFuzzy";
 
 vi.hoisted(() => {
@@ -43,10 +43,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function render(row: ListenLine) {
+function mount(row: ListenLine, query = "图") {
   const lines = [{ ...line("隐藏"), hidden: true, id: "hidden" }, row];
   const tokens = tokensOf(lines);
-  const matches = findTranscriptWordMatches(tokens.map(token => token.text), "图").spans;
+  const matches = findTranscriptWordMatches(tokens.map(token => token.text), query).spans;
   const onSelection = vi.fn();
   const onSeek = vi.fn();
   act(() => root.render(createElement(Transcript, {
@@ -58,10 +58,60 @@ function render(row: ListenLine) {
   })));
   const paragraph = container.querySelector("p")!;
   const nodes = Array.from(paragraph.querySelectorAll<HTMLElement>("[data-token]"));
+  return { paragraph, nodes, onSelection, onSeek };
+}
+
+function render(row: ListenLine) {
+  const { paragraph, nodes, onSelection, onSeek } = mount(row);
   expect(nodes.map(node => Number(node.dataset.token))).toEqual(row.words.map((_, i) => i));
   expect(nodes.map(node => node.textContent)).toEqual(row.words.map(word => word.text));
   return { paragraph, nodes, onSelection, onSeek };
 }
+
+it.each([
+  ["going", "go"], ["дача", "да"], ["图书", "图"], ["Go", "Go"], ["да", "да"], ["图", "图"],
+].flatMap(([note, word]) => [true, false].map(prefix => ({ note, word, prefix }))))(
+  "targets only the timed $word beside $note (prefix: $prefix)", ({ note, word, prefix }) => {
+    const plain = { ...line(note, []), id: "plain" };
+    const timed = line(word, [word]);
+    timed.words[0].cut = true;
+    const merged = mergeNext(prefix ? [plain, timed] : [timed, plain], 0);
+    const { paragraph, nodes, onSelection, onSeek } = mount(merged[0], word);
+    expect(nodes).toHaveLength(1);
+    const node = nodes[0];
+    expect(node.dataset.token).toBe("0");
+    expect(node.textContent).toBe(word);
+    expect(node.className).toContain("line-through");
+    expect(node.className).toContain("warn)_45%");
+    expect(paragraph.textContent).toBe(merged[0].text);
+    expect(node.previousSibling?.textContent ?? "").toBe(prefix ? merged[0].text.slice(0, -word.length) : "");
+    const hit = vi.spyOn(document, "elementFromPoint").mockReturnValue(node.parentElement);
+    paragraph.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    expect(onSeek).not.toHaveBeenCalled();
+    hit.mockReturnValue(node);
+    node.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+    expect(onSelection).toHaveBeenCalledWith({ anchor: 0, focus: 0 });
+    expect(onSeek).toHaveBeenCalledWith(timed.words[0].start);
+    const reopened = mount(JSON.parse(JSON.stringify(merged[0])), word);
+    expect(reopened.paragraph.textContent).toBe(merged[0].text);
+    if (note === word || word === "图") {
+      expect(reopened.nodes).toHaveLength(0);
+      expect(reopened.paragraph.querySelector(".line-through")).toBeNull();
+      hit.mockReturnValue(reopened.paragraph);
+      reopened.paragraph.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      expect(reopened.onSeek).not.toHaveBeenCalled();
+      expect(reopened.onSelection).not.toHaveBeenCalled();
+    } else {
+      expect(reopened.nodes).toHaveLength(1);
+      expect(reopened.nodes[0].previousSibling?.textContent ?? "").toBe(prefix ? note + " " : "");
+      expect(reopened.nodes[0].className).toContain("line-through");
+      expect(reopened.nodes[0].className).toContain("warn)_45%");
+      hit.mockReturnValue(reopened.nodes[0]);
+      reopened.nodes[0].dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0 }));
+      expect(reopened.onSeek).toHaveBeenCalledWith(timed.words[0].start);
+    }
+  },
+);
 
 it("keeps Han tokens adjacent and interactive after a hidden row", () => {
   const row = line("河边的图书馆");
@@ -198,7 +248,17 @@ it("keeps search and clicks on timed words only across an untimed gap", () => {
 
 it("preserves every occurrence when untimed text repeats a timed word", () => {
   const once = mergeNext([line("Go", []), line("Go", ["Go"]), line("Go", ["Go"])], 0);
+  const live = mergeNext(once, 0);
+  const split = splitLine(live, 0, 1);
+  expect(split.map(row => row.text)).toEqual(["Go Go", "Go"]);
+  expect(render(split[0]).nodes[0].previousSibling?.textContent).toBe("Go ");
+  expect(render(mergeNext(split, 0)[0]).nodes[0].previousSibling?.textContent).toBe("Go ");
   const twice = mergeNext(JSON.parse(JSON.stringify(once)), 0);
-  expect(render(twice[0]).paragraph.textContent).toBe("Go Go Go");
+  const { paragraph, nodes } = mount(twice[0], "Go");
+  expect(paragraph.textContent).toBe("Go Go Go");
+  expect(nodes).toHaveLength(1);
+  expect(nodes[0].parentElement?.previousSibling?.textContent).toBe("Go Go");
+  expect(tokensOf(twice).map(token => token.word)).toEqual([1]);
+  expect(toggleCut(twice, tokensOf(twice), 0, 0)[0].words.map(word => word.cut)).toEqual([false, true]);
   expect(mergeNext(splitLine(twice, 0, 1), 0)).toEqual(twice);
 });
