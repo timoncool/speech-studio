@@ -323,9 +323,12 @@ function Read-Inventory($Document) {
         if ($entry.id -ceq 'voice-pack') {
             Assert-Arrays $entry 'members'
             if (!$entry.members.Count) { [void]$errors.Add('missing_contents') }
+            # The voice installer flattens archive paths into one library.
+            $voiceNames = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
             foreach ($part in $entry.members) {
                 Assert-Fields $part 'member size sha256' -Open
                 Assert-Relative $part.member -VoiceMember
+                if (!$voiceNames.Add($part.member.Split('/')[-1])) { throw 'destination_conflict' }
                 if ($part.size -isnot [uint64]) { throw 'bad_member_size' }
                 $hash = $null
                 if (Test-Hash $part.sha256) { $hash = $part.sha256 }

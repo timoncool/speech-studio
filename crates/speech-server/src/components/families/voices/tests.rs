@@ -131,6 +131,79 @@ fn a_user_file_is_not_an_incomplete_official_pair() {
 }
 
 #[tokio::test]
+async fn verified_json_generations_roll_back_without_authorizing_a_voice_archive() {
+    use crate::app::{component_sessions::{Action, Request, Sessions}, Downloads};
+    use crate::jobs::{JobKind, JobMeta, JobQueue};
+
+    let root = tempfile::tempdir().unwrap();
+    let import = tempfile::tempdir().unwrap();
+    let path = "models/voices/voices.json";
+    let library = root.path().join("models/voices");
+    fs::create_dir_all(&library).unwrap();
+    fs::create_dir_all(import.path().join("models/voices")).unwrap();
+    let external = root.path().join("external");
+    fs::write(&external, b"local").unwrap();
+    fs::hard_link(&external, library.join("personal.wav")).unwrap();
+    fs::write(library.join("personal.lab"), b"text").unwrap();
+    let sessions = Sessions::open(root.path());
+    let queue = JobQueue::new().with_sessions(sessions.clone());
+    let downloads = Downloads::open(root.path());
+    let mut generations = Vec::new();
+    for (action, version) in [(Action::Update, "a"), (Action::Update, "b"), (Action::Rollback, "a")] {
+        let mut doc = packages();
+        let mut bytes = serde_json::to_vec(&json!({"version": version})).unwrap();
+        bytes.resize(22, b' ');
+        let file = doc["files"].as_array_mut().unwrap().iter_mut()
+            .find(|f| f["file_id"] == OFFICIAL_UNIT).unwrap();
+        file["bytes"] = json!(bytes.len());
+        file["sha256"] = json!(digest(&bytes));
+        let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+            .find(|u| u["unit_id"] == OFFICIAL_UNIT).unwrap();
+        unit["releases"][0]["release_id"] = json!(version);
+        let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
+        let request = Request {
+            unit_id: OFFICIAL_UNIT.into(), release_id: version.into(), variant: "official".into(),
+            digest: snapshot.digest(), action, offline: true,
+        };
+        sessions.set_fixture(snapshot);
+        let plan = sessions.prepare(request).unwrap();
+        if action == Action::Rollback {
+            assert!(plan.execute(&downloads).unwrap().is_none());
+        } else {
+            let mut empty_zip = [0u8; 22];
+            empty_zip[..4].copy_from_slice(b"PK\x05\x06");
+            fs::write(import.path().join(path), empty_zip).unwrap();
+            assert!(plan.import_from_dir(import.path()).is_err());
+            if version == "b" {
+                let current = sessions.pin().unwrap().acquire(OFFICIAL_UNIT).unwrap();
+                assert_eq!(current.generation(), generations[0]);
+                let data = fs::read(current.lookup(path).unwrap()).unwrap();
+                assert_eq!(serde_json::from_slice::<Value>(&data).unwrap()["version"], "a");
+            }
+            fs::write(import.path().join(path), &bytes).unwrap();
+            plan.import_from_dir(import.path()).unwrap();
+        }
+        let lease = sessions.pin().unwrap().acquire(OFFICIAL_UNIT).unwrap();
+        assert_eq!(lease.generation(), plan.generation());
+        assert_eq!(fs::read(lease.lookup(path).unwrap()).unwrap(), bytes);
+        generations.push(lease.generation().to_owned());
+        let dir = library.clone();
+        let id = queue.enqueue(JobMeta::new(JobKind::VoicesPack, None), Box::new(move |_| {
+            crate::jobs::current_components().unwrap().acquire(OFFICIAL_UNIT).unwrap();
+            crate::voices::record::download_pack(&dir, &|_| panic!("unexpected extraction"))
+        })).await.unwrap();
+        let result = queue.wait(&id, 10).await.unwrap();
+        assert_eq!(result["error"], format!("archive_unverified: {OFFICIAL_UNIT} {}", lease.generation()), "{result}");
+        assert_eq!(fs::read(&external).unwrap(), b"local");
+        assert_eq!(fs::read(library.join("personal.wav")).unwrap(), b"local");
+        assert_eq!(fs::read(library.join("personal.lab")).unwrap(), b"text");
+        assert_eq!(fs::read_dir(&library).unwrap().count(), 2);
+    }
+    assert_ne!(generations[0], generations[1]);
+    assert_eq!(generations[0], generations[2]);
+}
+
+#[tokio::test]
 async fn cancellation_after_staging_does_not_publish() {
     use crate::jobs::{JobKind, JobMeta, JobQueue};
     let queue = JobQueue::new();

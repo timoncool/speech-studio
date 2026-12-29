@@ -467,6 +467,8 @@ try {
         @{change={ $bad.rows[0].files[0].dest_rel='../hidden' }; reason='bad_path'}
         @{change={ $bad.rows[0].files[0].dest_rel='models/.gitattributes/file' }; reason='bad_path'}
         @{change={ $bad.non_filespec[8].members[1].member='../Голос.wav' }; reason='bad_path'}
+        @{change={ $bad.non_filespec[8].members[1].member='VOICE.wav' }; reason='destination_conflict'}
+        @{change={ $bad.non_filespec[8].members[2].member='other/голос.wav' }; reason='destination_conflict'}
     )) {
         $bad = Get-Fixture $inventoryFile
         & $mutation.change
@@ -750,6 +752,14 @@ try {
         @{family='voices';change={ $bad.files[0].path='user/voices.json' };cause='layout_denied'}
         @{family='voices';change={ $bad.files[0].marker=$bad.proofs[0].marker=$null };cause='missing_marker'}
         @{family='voices';change={ $bad.units[0].releases[0].abi='v2' };cause='layout_denied'}
+        @{family='voices';change={
+            $bad.files[0].path='foreign.zip'
+            $bad.files[0].extract='flat'
+            $bad.files[0].contents=$bad.proofs[0].contents=@(
+                @{path='voices.json';role='voices';bytes=9;sha256='a'*64}
+            )
+        };cause='layout_denied'}
+        @{family='voices';change={ $bad.proofs[0].sha256='b'*64 };cause='pin_mismatch'}
         @{family='analysis';change={ $bad.proofs=@() };cause='missing_proof'}
         @{family='analysis';change={ $bad.units[0].releases[0].builds[0].needs=@(@{unit_id='missing';release_id='v1';abi='v1'}) };cause='missing_dependency'}
         @{family='analysis';change={
