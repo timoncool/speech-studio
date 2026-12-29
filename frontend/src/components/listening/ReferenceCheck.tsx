@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { FileCheck2, Loader2, TextCursorInput, X } from "lucide-react";
 import { listenApi, type ListenLine, type ReferenceCheck as Check } from "../../lib/listen";
@@ -13,6 +14,7 @@ export default function ReferenceCheck({ pid, reference, onReference, onAlign, o
   const { t } = useTranslation();
   useEscapeLayer(onClose);
   const [text, setText] = useState(reference);
+  const area = useRef<HTMLTextAreaElement>(null);
   const [result, setResult] = useState<Check | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -42,9 +44,10 @@ export default function ReferenceCheck({ pid, reference, onReference, onAlign, o
           <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("listen.checkHint")}</p>
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={6} placeholder={t("listen.referencePlaceholder")} aria-label={t("listen.reference")}
+        <textarea ref={area} value={text} onChange={(e) => setText(e.target.value)} rows={6} placeholder={t("listen.referencePlaceholder")} aria-label={t("listen.reference")}
           className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] leading-relaxed focus:border-[var(--color-accent)] focus:outline-none resize-y" />
         <div className="flex items-center gap-3">
+          <FieldDictation area={area} value={text} onChange={setText} targetKey={pid} disabled={busy} />
           <button onClick={() => void compare()} disabled={busy || !text.trim()} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy && <Loader2 size={14} className="animate-spin" />}{t("listen.compare")}
           </button>

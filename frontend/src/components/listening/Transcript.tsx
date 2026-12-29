@@ -4,6 +4,7 @@ import { Eye, EyeOff, Merge, Pencil, Play } from "lucide-react";
 import { clock, speakerColor, transcriptParts, type ListenLine, type Token } from "../../lib/listen";
 import { named } from "../../lib/a11y";
 import { Tip } from "../Hint";
+import FieldDictation from "../FieldDictation";
 
 export type Selection = { anchor: number; focus: number } | null;
 
@@ -20,6 +21,7 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   const { t } = useTranslation();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
+  const area = useRef<HTMLTextAreaElement>(null);
   const color = speakerColor(line.speaker);
   const parts = useMemo(() => transcriptParts(line), [line]);
   if (line.hidden) {
@@ -45,13 +47,20 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
         {line.flag && <Tip text={t("listen.flagHint")} className="block"><span className="block text-[10px] text-[var(--color-warn)]">{t(`listen.flag_${line.flag}`)}</span></Tip>}
       </div>
       {editing ? (
-        <textarea autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={t("listen.lineText")}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEditing(false); if (draft.trim() !== line.text) onText(index, draft.trim()); }
-            if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setDraft(line.text); }
-          }}
-          onBlur={() => { setEditing(false); if (draft.trim() && draft.trim() !== line.text) onText(index, draft.trim()); }}
-          className="col-span-2 order-last sm:col-span-1 sm:order-none w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
+        <div className="col-span-2 order-last sm:col-span-1 sm:order-none" onBlur={event => {
+          if (event.currentTarget.contains(event.relatedTarget) || event.target.matches("button:disabled")) return;
+          setEditing(false);
+          if (draft.trim() && draft.trim() !== line.text) onText(index, draft.trim());
+        }}>
+          <textarea ref={area} autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={t("listen.lineText")}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEditing(false); if (draft.trim() !== line.text) onText(index, draft.trim()); }
+              if (e.key === "Escape") { setEditing(false); setDraft(line.text); }
+            }}
+            className="w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
+          <FieldDictation area={area} value={draft} onChange={setDraft} targetKey={JSON.stringify([line.id, line.text])} />
+        </div>
       ) : (
         <p className="col-span-2 order-last sm:col-span-1 sm:order-none text-[14px] leading-relaxed select-none" onDoubleClick={() => { setDraft(line.text); setEditing(true); }}>
           {parts.length === 0 ? line.text : parts.map(({ before, text }, wi) => {

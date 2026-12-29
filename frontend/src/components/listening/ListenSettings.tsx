@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2, X } from "lucide-react";
 import { DENOISE_LEVELS, VAD_DEFAULTS, type ListenEngine, type ListenProject, type VadConfig } from "../../lib/listen";
@@ -20,6 +21,7 @@ export default function ListenSettings({ project, onChange, onClose }: { project
   const { t } = useTranslation();
   useEscapeLayer(onClose);
   const s = project.settings;
+  const promptArea = useRef<HTMLTextAreaElement>(null);
   const set = (patch: Partial<ListenProject["settings"]>) => onChange({ ...project, settings: { ...s, ...patch } });
   const [studioAsr, setStudioAsr] = useState<string | undefined>();
   useEffect(() => {
@@ -72,9 +74,13 @@ export default function ListenSettings({ project, onChange, onClose }: { project
           </label>
         </div>
         {whisper && (
-          <label className={label}>{t("listen.prompt")} <Hint text={t("listen.promptHint")} />
-            <textarea value={s.prompt ?? ""} onChange={(e) => set({ prompt: e.target.value })} rows={2} placeholder={t("listen.promptPlaceholder")} className={`${field} resize-y`} />
-          </label>
+          <div>
+            <label className={label}>{t("listen.prompt")} <Hint text={t("listen.promptHint")} />
+              <textarea ref={promptArea} value={s.prompt ?? ""} onChange={(e) => set({ prompt: e.target.value })} rows={2} placeholder={t("listen.promptPlaceholder")} className={`${field} resize-y`} />
+            </label>
+            <FieldDictation area={promptArea} value={s.prompt ?? ""} onChange={prompt => set({ prompt })}
+              targetKey={JSON.stringify([project.source, project.created])} lang={s.lang} />
+          </div>
         )}
         <div className="flex items-start gap-2">
           <label className={`${check} flex-1`}>

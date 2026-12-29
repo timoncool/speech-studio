@@ -1,4 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createRef, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { api, slot, type Capabilities, type GpuReport, type VoiceEntry } from "../../lib/api";
@@ -43,17 +44,17 @@ export function FishBatchTool({ installed, cudaBuild, capabilities, loadError }:
   );
 }
 
-type Draft = { id: number; text: string; seed: string; voice: string };
+type Draft = { id: number; text: string; seed: string; voice: string; area: RefObject<HTMLTextAreaElement | null> };
 type Recording = { index: number; url: string };
 type Validation = { id: number; reason: "invalidText" | "invalidSeed" | "noTranscript" };
 type BatchStatus =
   | { phase: "idle" | "running" | "done" | "cancelled" }
   | { phase: "failed"; cause: FishBatchError | "networkFailed" };
-const blank = { text: "", seed: "", voice: "" };
+const blank = (id: number): Draft => ({ id, text: "", seed: "", voice: "", area: createRef<HTMLTextAreaElement>() });
 
 function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabilities" | "loadError"> & { cuda: boolean }) {
   const { t } = useTranslation();
-  const [drafts, setDrafts] = useState<Draft[]>([{ id: 0, ...blank }]);
+  const [drafts, setDrafts] = useState<Draft[]>(() => [blank(0)]);
   const nextId = useRef(1);
   const [voices, setVoices] = useState<VoiceEntry[]>([]);
   const [voicesFailed, setVoicesFailed] = useState(false);
@@ -178,9 +179,11 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
         return (
           <fieldset key={row.id} disabled={running} className="space-y-1.5 min-w-0">
             <label className="block">{t("settings.fishBatch.text", { n })}
-              <textarea className={field + " block w-full"} value={row.text} aria-invalid={problem === "invalidText"}
+              <textarea ref={row.area} className={field + " block w-full"} value={row.text} aria-invalid={problem === "invalidText"}
                 onChange={(e) => update(row.id, { text: e.target.value })} />
             </label>
+            <FieldDictation area={row.area} value={row.text} targetKey={String(row.id)} disabled={running}
+              onChange={text => update(row.id, { text })} />
             <div className="flex flex-wrap gap-2 items-end">
               <label className="flex flex-col min-w-0 flex-1">{t("settings.fishBatch.voice", { n })}
                 <select className={field} value={row.voice} aria-invalid={problem === "noTranscript"}
@@ -208,7 +211,7 @@ function FishForm({ capabilities, loadError, cuda }: Pick<FishProps, "capabiliti
       })}
       <div className="flex gap-2 flex-wrap items-center">
         <button type="button" className={button} disabled={running || drafts.length >= 4}
-          onClick={() => setDrafts([...drafts, { id: nextId.current++, ...blank }])}>{t("settings.fishBatch.add")}</button>
+          onClick={() => setDrafts([...drafts, blank(nextId.current++)])}>{t("settings.fishBatch.add")}</button>
         <button type="button" className={button} disabled={running || !cuda || saving || !capabilities || loadError !== null}
           onClick={() => void start()}>{t("settings.fishBatch.start")}</button>
         {running && <button type="button" className={button} onClick={() => {
