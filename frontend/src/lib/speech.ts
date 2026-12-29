@@ -234,7 +234,7 @@ export type ReferenceBindingFailure = "unknown_file";
 export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[]; reference_hints?: ReferenceHint[] };
 
 export const speechApi = {
-  list: () => getCoded<{ projects: ProjectCard[] }>("/projects"),
+  list: (signal?: AbortSignal) => getCoded<{ projects: ProjectCard[] }>("/projects", signal),
   podcast: (body: { topic: string; speakers: { name: string; manner: string }[]; minutes: number; lang: string; name?: string }) => postCoded<{ job_id: string }>("/projects/podcast", body),
   castChapter: (pid: string, chapter: string) => postCoded<{ job_id: string }>(`/projects/${pid}/cast`, { chapter }),
   enrich: (pid: string, ids: string[] | null, mode: "tags" | "punctuation" | "rewrite" = "tags", instruction?: string) => postCoded<{ job_id: string }>(`/projects/${pid}/enrich`, { ...(ids ? { ids } : {}), mode, instruction }),

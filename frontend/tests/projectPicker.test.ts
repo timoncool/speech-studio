@@ -5,9 +5,13 @@ import type { ListenCard } from "../src/lib/listen";
 import { speechApi, type ProjectCard } from "../src/lib/speech";
 import { useRecentProjects } from "../src/lib/useRecentProjects";
 
-vi.mock("../src/lib/api", () => ({ api: {}, ApiError: class extends Error {} }));
+vi.mock("../src/lib/api", () => ({
+  api: {},
+  ApiError: class extends Error {},
+  useSpeechChoice: () => ({ engine: "higgs", blocked: false, mac: false, error: null }),
+}));
 vi.mock("../src/lib/i18n", () => ({ DUB_LANGS: [] }));
-vi.mock("../src/lib/engines", () => ({ useEngines: () => [] }));
+vi.mock("../src/lib/engines", () => ({ useEngines: () => [], isCloudEngine: () => false }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, params?: object) => params ? key + JSON.stringify(params) : key,
@@ -15,7 +19,7 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
-vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null }));
+vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null, SpeechEngineSelect: () => null }));
 vi.mock("../src/components/speech/BookImport", () => ({ default: () => null }));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
@@ -159,7 +163,8 @@ describe("home screens", () => {
         createElement(ListeningHome, { onOpen: openListening })));
     });
     expect(list).toHaveBeenCalledTimes(2);
-    expect(list.mock.calls).toEqual([[], []]);
+    expect(list.mock.calls).toEqual([[expect.any(AbortSignal)], [expect.any(AbortSignal)]]);
+    expect(list.mock.calls[0][0]).not.toBe(list.mock.calls[1][0]);
     expect(container.querySelectorAll("li")).toHaveLength(1);
     await act(async () => { pending.resolve(both); });
     const cards = container.querySelectorAll("li");
