@@ -1,0 +1,86 @@
+{
+  "en": {
+    "modelDeltaHiggs": {
+      "unavailable": "This Higgs version does not expose verified reference settings.",
+      "reference": "Voice reference processing",
+      "auto": "Automatic",
+      "exact": "Exact attention",
+      "full": "Full recomputation",
+      "cache": "Changing modes resets the warmed session and its cache.",
+      "fullHint": "Full mode recomputes the prompt for every chunk. The encoded reference can still be reused.",
+      "retry": "Allow a retry at the token limit",
+      "policy": "Only offline synthesis can retry a chunk once at the token limit. Both attempts share one time limit.",
+      "telemetry": "Actual attempts and time remaining are unavailable."
+    }
+  },
+  "ru": {
+    "modelDeltaHiggs": {
+      "unavailable": "Для этой версии Higgs нет подтверждённых настроек референса.",
+      "reference": "Обработка голосового референса",
+      "auto": "Автоматически",
+      "exact": "Точное внимание",
+      "full": "Полный пересчёт",
+      "cache": "При смене режима сбрасываются прогрев сессии и кэш.",
+      "fullHint": "Полный режим заново обрабатывает контекст каждого фрагмента. Закодированный референс можно использовать повторно.",
+      "retry": "Разрешить повтор при достижении лимита токенов",
+      "policy": "Только при непотоковом синтезе движок может один раз повторить фрагмент при достижении лимита токенов. Время общее для обеих попыток.",
+      "telemetry": "Число попыток и остаток времени недоступны."
+    }
+  },
+  "fr": {
+    "modelDeltaHiggs": {
+      "unavailable": "Cette version de Higgs ne fournit pas de réglages de référence vérifiés.",
+      "reference": "Traitement de la voix de référence",
+      "auto": "Automatique",
+      "exact": "Attention exacte",
+      "full": "Recalcul complet",
+      "cache": "Changer de mode réinitialise la session préchauffée et son cache.",
+      "fullHint": "Le mode complet recalcule le contexte pour chaque segment. La référence encodée reste réutilisable.",
+      "retry": "Autoriser un nouvel essai à la limite de jetons",
+      "policy": "Seule la synthèse hors flux permet de réessayer une fois par segment à la limite de jetons. Le délai est commun aux deux essais.",
+      "telemetry": "Le nombre réel d’essais et le temps restant ne sont pas disponibles."
+    }
+  },
+  "es": {
+    "modelDeltaHiggs": {
+      "unavailable": "Esta versión de Higgs no ofrece ajustes de referencia verificados.",
+      "reference": "Procesamiento de la voz de referencia",
+      "auto": "Automático",
+      "exact": "Atención exacta",
+      "full": "Recálculo completo",
+      "cache": "Al cambiar de modo se reinician la sesión precalentada y la caché.",
+      "fullHint": "El modo completo recalcula el contexto para cada fragmento. Se puede reutilizar la referencia codificada.",
+      "retry": "Permitir un reintento al alcanzar el límite de tokens",
+      "policy": "Solo la síntesis sin transmisión permite repetir una vez cada fragmento al alcanzar el límite de tokens. Ambos intentos comparten el plazo.",
+      "telemetry": "No se dispone del número real de intentos ni del tiempo restante."
+    }
+  },
+  "pt": {
+    "modelDeltaHiggs": {
+      "unavailable": "Esta versão do Higgs não oferece ajustes de referência verificados.",
+      "reference": "Processamento da voz de referência",
+      "auto": "Automático",
+      "exact": "Atenção exata",
+      "full": "Recálculo completo",
+      "cache": "A troca de modo reinicia a sessão pré-aquecida e o cache.",
+      "fullHint": "O modo completo recalcula o contexto de cada trecho. A referência codificada pode ser reutilizada.",
+      "retry": "Permitir nova tentativa ao atingir o limite de tokens",
+      "policy": "Somente a síntese sem transmissão permite repetir cada trecho uma vez ao atingir o limite de tokens. As duas tentativas compartilham o mesmo prazo.",
+      "telemetry": "O número real de tentativas e o tempo restante não estão disponíveis."
+    }
+  },
+  "zh": {
+    "modelDeltaHiggs": {
+      "unavailable": "此版本的 Higgs 未提供已验证的参考音频设置。",
+      "reference": "参考音频处理",
+      "auto": "自动",
+      "exact": "精确注意力",
+      "full": "完整重算",
+      "cache": "切换模式将重置会话预热状态和缓存。",
+      "fullHint": "完整模式会为每个片段重新计算提示上下文，仍可复用已编码的参考音频。",
+      "retry": "达到令牌上限时允许重试",
+      "policy": "仅非流式合成可在达到令牌上限时对每个片段重试一次。两次尝试共用同一时限。",
+      "telemetry": "无法获取实际尝试次数和剩余时间。"
+    }
+  }
+}
