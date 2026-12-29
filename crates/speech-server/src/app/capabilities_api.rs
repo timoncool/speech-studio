@@ -8,6 +8,70 @@ use axum::response::IntoResponse;
 use serde_json::json;
 use serde_json::Value;
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static TEST_ROUTES: Value;
+}
+
+pub(super) fn device_state(row: &mut Value, status: &super::component_sessions::devices::Status) {
+    let intent = &status.requested;
+    let current = &intent.request.requested_target_id;
+    row["requestedTargetId"] = json!(current);
+    row["deviceRevision"] = json!(intent.revision.to_string());
+    if let Some(run) = status.running.first() {
+        row["runningTargetId"] = json!(run.candidate.target_id);
+    }
+    row["pendingTargetId"] = json!(status.pending.then_some(current));
+    row["restartRequired"] = json!(status.restart || row["restartRequired"] == true);
+    let previous = if intent.confirmed.as_ref() == Some(&intent.request) {
+        &intent.previous
+    } else {
+        &intent.confirmed
+    };
+    row["previousTargetId"] = json!(previous.as_ref().map(|request| &request.requested_target_id));
+    row["confirmedTargetId"] = json!(status.planned.as_ref().map(|plan| &plan.candidate.target_id));
+}
+
+pub(super) async fn engine_capabilities(st: &AppState, selection: Value) -> Value {
+    #[cfg(not(test))]
+    let mut caps = crate::components::capabilities::snapshot(st, selection).await;
+    #[cfg(test)]
+    let mut caps = match TEST_ROUTES.try_with(Clone::clone) {
+        Ok(value) => value,
+        Err(_) => crate::components::capabilities::snapshot(st, selection).await,
+    };
+    let root = st.repo_root.clone();
+    let library = st.models_root.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        crate::engines::profiles::packages::publish(&root, &library, &mut caps);
+        let sessions = crate::model_storage::sessions(&root);
+        let requests = sessions.requested_devices()?;
+        if let Some(routes) = caps["routes"].as_array_mut() {
+            for row in routes {
+                let Some(route) = row["route_id"].as_str() else { continue };
+                if requests.contains_key(route) {
+                    let status = sessions.device_status(route)?;
+                    device_state(row, &status);
+                }
+                for field in ["requestedTargetId", "plannedTargetId", "runningTargetId",
+                    "pendingTargetId", "previousTargetId", "confirmedTargetId"] {
+                    anyhow::ensure!(row[field].is_null() || row[field].as_str().is_some_and(super::endpoints::valid_target),
+                        "invalid_device_identity");
+                }
+                if let Some(targets) = row["targets"].as_array() {
+                    anyhow::ensure!(targets.iter().all(|t| t["targetId"].as_str().is_some_and(super::endpoints::valid_target)),
+                        "invalid_device_identity");
+                }
+            }
+        }
+        Ok::<_, anyhow::Error>(caps)
+    }).await;
+    match verified {
+        Ok(Ok(caps)) => caps,
+        _ => json!({"schema":1,"routes":[],"reason":"verification_failed"}),
+    }
+}
+
 pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
     let o = &st.opts;
     let ffmpeg = which_ffmpeg(&st).await;
@@ -38,14 +102,7 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         models::LlmBackend::OpenRouter => models::openrouter_model(&st.models_root, "llm"),
         models::LlmBackend::Agent => String::new(),
     };
-    let engine_capabilities = crate::components::capabilities::snapshot(&st, sel.clone()).await;
-    let root = st.repo_root.clone();
-    let library = st.models_root.clone();
-    let engine_capabilities = tokio::task::spawn_blocking(move || {
-        let mut caps = engine_capabilities;
-        crate::engines::profiles::packages::publish(&root, &library, &mut caps);
-        caps
-    }).await.unwrap_or_else(|_| json!({"schema":1,"routes":[],"reason":"verification_failed"}));
+    let engine_capabilities = engine_capabilities(&st, sel.clone()).await;
     Json(json!({
         "engine_capabilities": engine_capabilities,
         "device": o.device,
@@ -125,13 +182,21 @@ mod tests {
             "tts_provider":"google", "google_tts_model":"private-choice", "asr_engine":"parakeet",
             "asr":"ultra-int8", "tts_backend":"cpu", "asr_backend":"cpu"
         }).to_string()).unwrap();
-        let Json(response) = capabilities(State(state)).await;
+        use tower::ServiceExt;
+        tokio::task::spawn_blocking(hw::local_inventory).await.unwrap();
+        let request = axum::http::Request::get("/engine/capabilities")
+            .header("host", "127.0.0.1:8797").body(axum::body::Body::empty()).unwrap();
+        let response = crate::build_router(state).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let response: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(response["models"]["tts"], "private-choice");
         assert_eq!(response["tts_provider"], "google");
         assert_eq!(response["selection"]["asr"], "ultra-int8");
         assert_eq!(response["modes"], json!(["speech","listening"]));
         let caps = &response["engine_capabilities"];
         assert_eq!(caps["schema"], 1);
+        assert!(caps["reason"].is_null(), "snapshot failed: {}", caps["reason"]);
         assert!(!caps.to_string().contains("private-choice"));
         let routes = caps["routes"].as_array().unwrap();
         let ids: std::collections::HashSet<_> = routes.iter().map(|r| r["route_id"].as_str().unwrap()).collect();

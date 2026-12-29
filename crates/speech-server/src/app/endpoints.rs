@@ -9,6 +9,11 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::AppState;
+use crate::engines::{hw, models, profiles};
+use super::component_sessions::{self, devices};
+
+#[cfg(test)]
+mod device_tests;
 
 // ─── GET /fonts ─────────────────────────────────────────────────────────────
 
@@ -273,20 +278,209 @@ async fn select_higgs(st: AppState, key: String, value: String) -> Response {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Selection {
+    Plan {
+        mode: String, route_id: String, release_id: String,
+        #[serde(rename = "targetId")]
+        target: String,
+    },
+    Existing(profiles::packages::Input),
+}
+
+pub(super) fn valid_target(target: &str) -> bool {
+    target.strip_prefix("t1-").is_some_and(|hex|
+        hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+}
+
+fn device_error(error: anyhow::Error) -> &'static str {
+    match error.to_string().as_str() {
+        "busy" | "dependency_busy" => "busy",
+        "digest_changed" => "digest_changed",
+        "selection_changed" | "profile_changed" => "selection_changed",
+        "generation_changed" => "generation_changed",
+        "device_missing" | "device_changed" => "device_missing",
+        "device_selection_unsupported" => "device_selection_unsupported",
+        "confirmation_expired" => "confirmation_expired",
+        "insufficient_ram" => "insufficient_ram",
+        "insufficient_vram" => "insufficient_vram",
+        "ram_unknown" | "vram_unknown" => "memory_unknown",
+        "held" => "held",
+        _ => "verification_failed",
+    }
+}
+
+async fn device_selection(st: AppState, route: String, release: String, target: String,
+    confirmation: Option<(uuid::Uuid, String)>) -> Result<Value, &'static str>
+{
+    use std::time::{Duration, Instant};
+    let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
+    let settings = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
+    let sessions = crate::model_storage::sessions(&st.repo_root);
+    let digest = sessions.catalogue().digest();
+    let caps = super::capabilities_api::engine_capabilities(&st, settings.clone()).await;
+    tokio::task::spawn_blocking(move || {
+        let mut routes = caps["routes"].as_array().ok_or("route_missing")?.iter()
+            .filter(|row| row["route_id"] == route);
+        let mut row = routes.next().ok_or("route_missing")?.clone();
+        if routes.next().is_some() { return Err("ambiguous_route"); }
+        if !row["revision"].is_string() || confirmation.as_ref().is_some_and(|(_, revision)| row["revision"] != *revision) {
+            return Err("selection_changed");
+        }
+        let targets = row["targets"].as_array().ok_or("target_missing")?;
+        let requested = targets.iter().find(|t| t["targetId"] == target).ok_or("target_missing")?;
+        let automatic = requested["kind"] == "auto";
+        if requested["state"] != "ready" && requested["state"] != "missing" {
+            return Err(if requested["reason"] == "device_selection_unsupported" {
+                "device_selection_unsupported"
+            } else { "target_unavailable" });
+        }
+        let physical = targets.iter().find(|t| t["targetId"] == row["plannedTargetId"]).ok_or("target_missing")?;
+        let planned = physical["targetId"].as_str().ok_or("target_missing")?.to_owned();
+        if !automatic && planned != target { return Err("target_conflict"); }
+        if ["requiredBytes", "availableBytes"].iter().any(|&key|
+            !physical[key].is_null() && physical[key].as_u64().is_none())
+        { return Err("invalid_size"); }
+        let mut packages = row["packages"].as_array().ok_or("packages_absent")?.iter()
+            .filter(|p| p["release_id"] == release && p["targetId"] == planned);
+        let mut result = packages.next().ok_or("package_incompatible")?.clone();
+        if packages.next().is_some() { return Err("ambiguous_release"); }
+        let unit = result["unitId"].as_str().ok_or("missing_unit")?.to_owned();
+        let plan = sessions.prepare(component_sessions::Request {
+            unit_id: unit.clone(), release_id: release.clone(), digest,
+            variant: result["variant"].as_str().ok_or("package_incompatible")?.into(),
+            action: component_sessions::Action::Select, offline: true,
+        }).map_err(device_error)?;
+        if result["generation"] != plan.generation() { return Err("generation_changed"); }
+        let status = json!(plan.status().map_err(device_error)?);
+        result["previousGeneration"] = status["previous"].clone();
+        result["selectedGeneration"] = status["selected"].clone();
+        result["targetId"] = json!(target);
+        result["requestedTargetId"] = json!(target);
+        result["plannedTargetId"] = json!(planned);
+        for field in ["runningTargetId", "pendingTargetId", "previousTargetId", "confirmedTargetId"] {
+            result[field] = row[field].clone();
+        }
+        result["requiredBytes"] = physical["requiredBytes"].clone();
+        result["availableBytes"] = physical["availableBytes"].clone();
+        let blocked = if result["busy"] == true || !status["pending"].is_null() {
+            Some("busy")
+        } else if status["verified"] != true || result["installed"] != true {
+            Some("not_installed")
+        } else if status["selected"] != plan.generation() {
+            Some("not_selected")
+        } else { None };
+        if let Some(reason) = blocked {
+            if confirmation.is_some() { return Err(reason); }
+            result["reason"] = json!(reason);
+            result["planId"] = Value::Null;
+            return Ok(result);
+        }
+        let mut requirements = devices::Requirements::default();
+        if !physical["requiredBytes"].is_null() {
+            let bytes = physical["requiredBytes"].as_u64().ok_or("invalid_size")?;
+            if physical["availableBytes"].as_u64().ok_or("memory_unknown")? < bytes {
+                return Err(if physical["kind"] == "cpu" { "insufficient_ram" } else { "insufficient_vram" });
+            }
+            if physical["kind"] == "cpu" { requirements.ram = bytes; } else { requirements.vram = bytes; }
+        }
+        let ram = if requirements.ram > 0 {
+            let snapshot = hw::snapshot();
+            snapshot.total_ram.checked_sub(snapshot.used_ram)
+        } else { None };
+        let resources = devices::Resources::read(&inventory, &planned, ram).map_err(device_error)?;
+        for field in ["release_id", "protocol", "abi", "generation"] {
+            if !row[field].is_null() && row[field] != result[field] { return Err("generation_changed"); }
+            row[field] = result[field].clone();
+        }
+        let selection = profiles::ProfileSelection {
+            route_id: route.clone(), session: Default::default(), request: Default::default(),
+            resource: None, target_id: Some(target.clone()),
+        };
+        let profile = profiles::resolve(std::slice::from_ref(&row), &selection, None)
+            .map_err(|_| "route_unavailable")?;
+        let _mutation = st.downloads.begin_mutation(None).map_err(|_| "busy")?;
+        let _gate = crate::engines::acpp::try_one_at_a_time(row["planned_backend"].as_str().ok_or("backend_unavailable")?)
+            .ok_or("busy")?;
+        let _lock = models::selection_writes();
+        if models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")? != settings
+            || sessions.catalogue().digest() != digest || !std::sync::Arc::ptr_eq(&inventory, &hw::local_inventory())
+        { return Err("selection_changed"); }
+        let request = devices::Request { route_id: route.clone(), unit, requested_target_id: target, automatic };
+        let token = if let Some((token, _)) = confirmation {
+            let binding = profiles::packages::Binding {
+                route_id: route.clone(), profile, plan_id: Some(token), inventory: Some(inventory),
+            };
+            plan.select_profile(&binding, &st.downloads).map_err(device_error)?;
+            result["selected"] = true.into();
+            token
+        } else {
+            let candidate = devices::Candidate {
+                target_id: planned, release_id: release, digest,
+                abi: result["abi"].as_str().ok_or("package_incompatible")?.into(),
+                expires: Instant::now() + Duration::from_secs(60), requirements,
+                process_slot: row["planned_backend"].as_str().map(str::to_owned), fixed_dll: false,
+            };
+            let revision = if sessions.requested_devices().map_err(device_error)?.get(&route) == Some(&request) {
+                sessions.device_status(&route).map_err(device_error)?.requested.revision
+            } else {
+                sessions.request_device(request).map_err(device_error)?
+            };
+            // The capability revision includes the requested policy, not just the physical card.
+            if row["requestedTargetId"] != result["targetId"] {
+                let refreshed = tokio::runtime::Handle::current().block_on(
+                    crate::components::capabilities::snapshot(&st, settings));
+                let next = refreshed["routes"].as_array().and_then(|routes|
+                    routes.iter().find(|r| r["route_id"] == route)).ok_or("selection_changed")?;
+                if next["requestedTargetId"] != result["targetId"] || next["targets"] != row["targets"]
+                    || next["plannedTargetId"] != row["plannedTargetId"] || !next["revision"].is_string()
+                { return Err("selection_changed"); }
+                row["requestedTargetId"] = next["requestedTargetId"].clone();
+                row["revision"] = next["revision"].clone();
+                result["revision"] = next["revision"].clone();
+            }
+            sessions.prepare_device_plan(&[row], &selection, revision, candidate, |_| Ok(resources))
+                .map_err(device_error)?.plan_id()
+        };
+        result["planId"] = json!(token.to_string());
+        super::capabilities_api::device_state(&mut result, &sessions.device_status(&route).map_err(device_error)?);
+        Ok(result)
+    }).await.map_err(|_| "verification_failed")?
+}
+
 pub async fn select_model(State(st): State<AppState>,
-    input: Result<Json<crate::engines::profiles::packages::Input>, axum::extract::rejection::JsonRejection>) -> Response {
+    input: Result<Json<Selection>, axum::extract::rejection::JsonRejection>) -> Response {
     use crate::engines::profiles::packages::{self, Input};
-    let Ok(Json(input)) = input else {
-        return (StatusCode::BAD_REQUEST, "invalid selection").into_response();
+    let invalid = || (StatusCode::BAD_REQUEST, "invalid selection").into_response();
+    let reply = |result: Result<Value, &'static str>| match result {
+        Ok(receipt) => Json(receipt).into_response(),
+        Err(reason) => (StatusCode::CONFLICT, Json(json!({"code":reason,"detail":reason}))).into_response(),
+    };
+    let input = match input {
+        Ok(Json(Selection::Plan { mode, route_id, release_id, target })) => {
+            if mode != "plan" || route_id.trim().is_empty() || release_id.trim().is_empty() || !valid_target(&target) {
+                return invalid();
+            }
+            return reply(device_selection(st, route_id, release_id, target, None).await);
+        }
+        Ok(Json(Selection::Existing(input))) => input,
+        Err(_) => return invalid(),
     };
     if !input.valid() {
         return (StatusCode::BAD_REQUEST, "invalid selection").into_response();
     }
     if let Input::Route(request) = input {
-        return match packages::select(st, request).await {
-            Ok(receipt) => Json(receipt).into_response(),
-            Err(reason) => (StatusCode::CONFLICT, Json(json!({"code":reason,"detail":reason}))).into_response(),
-        };
+        let fields = json!(&request);
+        if fields["targetId"].is_null() && fields["revision"].is_null() && fields["planId"].is_null() {
+            return reply(packages::select(st, request).await);
+        }
+        let (Some(target), Some(token), Some(revision)) = (fields["targetId"].as_str(),
+            fields["planId"].as_str().and_then(|id| uuid::Uuid::parse_str(id).ok()), fields["revision"].as_str())
+            else { return invalid() };
+        if !valid_target(target) { return invalid(); }
+        return reply(device_selection(st, fields["route_id"].as_str().unwrap().into(),
+            fields["release_id"].as_str().unwrap().into(), target.into(), Some((token, revision.into()))).await);
     }
     let body = json!(input);
     // Форма 1: {"key":"asr_engine","value":"whisper"} — прямая установка слота (движок/модель/квант ASR
@@ -294,8 +488,12 @@ pub async fn select_model(State(st): State<AppState>,
     if let (Some(key), Some(val)) =
         (body.get("key").and_then(Value::as_str), body.get("value").and_then(Value::as_str))
     {
-        if !crate::engines::models::is_selection_key(key) {
-            return (StatusCode::BAD_REQUEST, format!("unknown selection key: {key:?}")).into_response();
+        if key == "gpu_index" && val != "auto" {
+            return invalid();
+        }
+        if matches!(key, "asr" | "asr_engine" | "sep") && (val.contains(['/', '\\', '='])
+            || val.starts_with("GPU-") || uuid::Uuid::parse_str(val).is_ok()) {
+            return invalid();
         }
         if val.trim().is_empty() {
             return (StatusCode::BAD_REQUEST, "empty value").into_response();
@@ -304,7 +502,7 @@ pub async fn select_model(State(st): State<AppState>,
             return select_higgs(st, key.to_owned(), val.to_owned()).await;
         }
         if !crate::engines::models::is_selection_value(key, val) {
-            return (StatusCode::BAD_REQUEST, format!("invalid value for {key}: {val:?}")).into_response();
+            return invalid();
         }
         if let Err(e) = crate::engines::models::set_selection(&st.models_root, key, val) {
             return (StatusCode::INTERNAL_SERVER_ERROR, format!("write selection: {e}")).into_response();
@@ -316,7 +514,7 @@ pub async fn select_model(State(st): State<AppState>,
     let id = body.get("id").and_then(Value::as_str).unwrap_or("");
     let pairs = crate::setup::component_selection(id);
     if pairs.is_empty() {
-        return (StatusCode::BAD_REQUEST, format!("unknown model component: {id:?}")).into_response();
+        return (StatusCode::BAD_REQUEST, "unknown model component").into_response();
     }
     for (engine, variant) in pairs {
         if engine == "tts" {

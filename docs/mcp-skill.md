@@ -36,10 +36,23 @@ connected and the address to paste.
   image.
 - **Models**: `models_status` lists every component with its size and state, `models_download` fetches by id in the
   background (resumable, every file checked against its pinned SHA-256), `models_cancel_download` pauses,
-  `models_import` takes files already on disk. `models_select` accepts either a component `id` or
-  `route_id` and `release_id` from the same capability route and its packages. Pass the published
-  `targetId` when targets exist, and preserve `revision` and `planId` when supplied. Refresh after a
-  device or catalogue change. Selection verifies local files only: selected does not mean running.
+  `models_import` takes files already on disk. `models_select` accepts a component `id` or a route
+  and release. For device selection use the following HTTP contract only when the tool exposes
+  these arguments; never substitute a backend setting, card index, hardware UUID or file list.
+  1. Read `engine_capabilities.routes` from `studio_capabilities` (GET `/engine/capabilities`
+     or `/setup/status`). Inspect `targets[].state` and `targets[].reason`, or `targetReason`
+     and `packageReason` if choices are absent. Auto is a policy, not the physical device.
+  2. POST `/engine/select` with `{"mode":"plan","route_id":"…","release_id":"…","targetId":"…"}`,
+     using one route, its package release and a target from that route. This records the request,
+     not a running device. Review `plannedTargetId`, `closure`, `dependencies`, `missingRoles`,
+     `localBytes`, `downloadBytes`, `requiredBytes`, `availableBytes` (null means unknown),
+     `busy`, `restartRequired`, `selectedGeneration` and `previousGeneration`. Without a
+     `planId`, stop and check `reason`; installation and package selection are separate.
+  3. After approval POST to the same route without `mode`, with exactly `route_id`, `release_id`,
+     `targetId`, `planId` and `revision` from that plan. On 409 check `code` and review afresh.
+     After confirmation or a lost reply, read capabilities again. Compare `requestedTargetId`,
+     `plannedTargetId`, `confirmedTargetId`, `runningTargetId`, `pendingTargetId`,
+     `previousTargetId` and `restartRequired`. Selection alone does not mean running.
   Package installation, pause, cancellation, retry and rollback require the local window. Wait for
   the confirmed queue id and attempt to complete, refresh capabilities, then select explicitly.
   If packages are absent, keep the current selection. `models_remove` frees disk space,

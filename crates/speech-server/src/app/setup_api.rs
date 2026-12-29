@@ -75,7 +75,11 @@ pub(super) fn internal_error(detail: String) -> Response {
 /// место, видеокарта против CUDA 13 и фоновая закачка (active). Читает только диск — безопасно до закачки.
 pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
     match read_status(st.repo_root.clone(), &st.downloads, uri.query() != Some("summary=1")).await {
-        Ok(v) => Json(v).into_response(),
+        Ok(mut v) => {
+            let selection = crate::engines::models::public_selection(&st.models_root);
+            v["engine_capabilities"] = super::capabilities_api::engine_capabilities(&st, selection).await;
+            Json(v).into_response()
+        }
         Err(e) => internal_error(e),
     }
 }
