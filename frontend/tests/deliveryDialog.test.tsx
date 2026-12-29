@@ -64,6 +64,202 @@ const draft = () => document.querySelector<HTMLTextAreaElement>("dialog textarea
 const fx = () => document.querySelector<HTMLSelectElement>("dialog select")!;
 const direction = () => document.querySelector<HTMLInputElement>('dialog input[aria-label="speech.direction"]')!;
 
+it.each([["😀a", 1, 1], ["а\u0301", 0, 1], ["а\u0301", 1, 1]])(
+  "rejects a split grapheme for rate placement in %s at %i..%i", async (text, start, end) => {
+    const { source, patch } = await editor(block("a", text));
+    source.setSelectionRange(start, end);
+    await click("speech.deliveryOpen");
+    await click("[rate:1.25]");
+    expect(document.querySelector("dialog [role=alert]")).not.toBeNull();
+    expect(draft().value).toBe(text);
+    await click("speech.deliveryApply");
+    expect(patch).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["end", "End"])("refuses to guess the deleted occurrence with pending tail %s", async tail => {
+  const { source, patch } = await editor(block("a", "кот\r\nкот\rend"));
+  await enter(source, "кот\n" + tail);
+  source.setSelectionRange(4, 7);
+  await click("speech.deliveryOpen");
+  expect(document.querySelector("dialog [role=alert]")?.textContent).toBe("speech.deliveryConflict");
+  await click("speech.deliveryApply");
+  expect(patch).not.toHaveBeenCalled();
+});
+
+it("rejects a derived sentence insertion point inside a grapheme", async () => {
+  const value = "First. \u0301second";
+  const { source, patch } = await editor(block("a", value));
+  source.setSelectionRange(10, 10);
+  await click("speech.deliveryOpen");
+  await click("<|emotion:happy|>");
+  expect(document.querySelector("dialog [role=alert]")).not.toBeNull();
+  expect(draft().value).toBe(value);
+  await click("speech.deliveryApply");
+  expect(patch).not.toHaveBeenCalled();
+});
+
+it.each(["1.25", "[pause 1s]", "pause", "笑", "ABC"])("rejects markup %s without blocking valid readings", async part => {
+  const text = '[rate:1.25]one [pause 1s]【笑】 <say-as interpret-as="characters">ABC</say-as> two';
+  const { source, patch } = await editor(block("a", text));
+  source.setSelectionRange(text.indexOf(part), text.indexOf(part) + part.length);
+  await click("speech.deliveryOpen");
+  const input = document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!;
+  await enter(input, "wan");
+  await click("voice.preview");
+  expect(document.querySelector("dialog [role=alert]")).not.toBeNull();
+  expect(document.querySelector("dialog ruby")).toBeNull();
+  draft().setSelectionRange(text.indexOf("one"), text.indexOf("one") + 3);
+  await click("voice.preview");
+  expect(document.querySelector("dialog ruby rt")?.textContent).toBe("wan");
+  await click("dict.remove");
+  expect(document.querySelector("dialog ruby")).toBeNull();
+  draft().setSelectionRange(text.indexOf("two"), text.length);
+  await enter(input, "tu");
+  await click("voice.preview");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "too");
+  await click("dict.add");
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: text.replace("two", '<sub alias="too">two</sub>') }]]);
+});
+
+it.each(["**word", "*word", "word*", "word**", "**", "**word**"])(
+  "rejects emphasis delimiter selection %s but accepts the enclosed word", async part => {
+    const text = "**word**";
+    const { source, patch } = await editor(block("a", text));
+    const start = text.indexOf(part);
+    source.setSelectionRange(start, start + part.length);
+    await click("speech.deliveryOpen");
+    await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "wɜːd");
+    await click("voice.preview");
+    expect(document.querySelector("dialog [role=alert]")).not.toBeNull();
+    expect(document.querySelector("dialog ruby")).toBeNull();
+    draft().setSelectionRange(2, 6);
+    await click("voice.preview");
+    await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "spoken");
+    await click("dict.add");
+    await click("speech.deliveryApply");
+    expect(patch.mock.calls).toEqual([[{ text: '**<sub alias="spoken">word</sub>**' }]]);
+  },
+);
+
+it.each(["row", "dialog"])("keeps the untouched separator after a multiline replacement in the %s", async where => {
+  const { source, patch } = await editor(block("a", "cat\r\ndog"));
+  source.value = "cat\ndog";
+  if (where === "dialog") await click("speech.deliveryOpen");
+  const field = where === "dialog" ? draft() : source;
+  await act(async () => {
+    field.setSelectionRange(0, 3);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "one\ntwo\ndog");
+    field.setSelectionRange(7, 7);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  field.setSelectionRange(4, 7);
+  if (where === "row") await click("speech.deliveryOpen");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "tu");
+  await click("voice.preview");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "too");
+  await click("dict.add");
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: 'one\n<sub alias="too">two</sub>\r\ndog' }]]);
+});
+
+it("keeps CRLF on a surviving line sharing a prefix with an inserted line", async () => {
+  const { source, patch } = await editor(block("a", "cat\r\ndog"));
+  await enter(source, "car\ncat\nDog");
+  source.setSelectionRange(4, 7);
+  await click("speech.deliveryOpen");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "kæt");
+  await click("voice.preview");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "kitty");
+  await click("dict.add");
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: 'car\n<sub alias="kitty">cat</sub>\r\nDog' }]]);
+});
+
+it("keeps the surviving line's CR when a pending insertion balances a deletion", async () => {
+  const { source, patch } = await editor(block("a", "a\r\nb\rc\nd"));
+  await enter(source, "A\nnew\nb\nD");
+  source.setSelectionRange(6, 7);
+  await click("speech.deliveryOpen");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "bi");
+  await click("voice.preview");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "bee");
+  await click("dict.add");
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: 'A\r\nnew\n<sub alias="bee">b</sub>\rD' }]]);
+});
+
+it.each(["", "new\n"])("preserves interior CRLF and CR with pending edits and insertion %s", async insertion => {
+  const { source, patch } = await editor(block("a", "a\r\nb\rc"));
+  await enter(source, "A\nb\n" + insertion + "C");
+  source.setSelectionRange(2, 3);
+  await click("speech.deliveryOpen");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "bi");
+  await click("voice.preview");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "bee");
+  await click("dict.add");
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: 'A\r\n<sub alias="bee">b</sub>\r' + insertion + "C" }]]);
+});
+
+it.each(["\r", "\r\n", "\n"])("places sentence tags after the retained separator %j", async separator => {
+  const { source, patch } = await editor(block("a", "first" + separator + "second"));
+  source.value = "first\nsecond";
+  await click("speech.deliveryOpen");
+  await enter(draft(), "first\nsecond!");
+  draft().setSelectionRange(8, 8);
+  await click("<|emotion:happy|>");
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: "first" + separator + "<|emotion:happy|>second!" }]]);
+});
+
+it("applies the pronunciation of an IPA selection to the second occurrence only", async () => {
+  const { source, patch } = await editor(block("a", "😀\r\nзамок\rзамок"));
+  source.value = "😀\nзамок\nзамок";
+  source.setSelectionRange(9, 14);
+  await click("speech.deliveryOpen");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "zɐˈmok");
+  await click("voice.preview");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.say"]')!, "зам+ок");
+  await click("dict.add");
+  expect(patch).not.toHaveBeenCalled();
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: '😀\r\nзамок\r<sub alias="зам+ок">замок</sub>' }]]);
+});
+
+it.each([0, 4])("keeps the surviving line ending after deleting a repeated line at %i", async start => {
+  const { source, patch } = await editor(block("a", "кот\r\nкот\rend"));
+  source.value = "кот\nкот\nend";
+  await click("speech.deliveryOpen");
+  await act(async () => {
+    const field = draft();
+    field.setSelectionRange(start, start + 4);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "кот\nend");
+    field.setSelectionRange(start, start);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: start === 0 ? "кот\rend" : "кот\r\nend" }]]);
+});
+
+it("previews only the second occurrence and keeps literal line endings in the delivery patch", async () => {
+  const { source, patch } = await editor(block("a", "😀\r\nкот\rкот"));
+  source.value = "😀\nкот\nкот";
+  source.setSelectionRange(7, 10);
+  await click("speech.deliveryOpen");
+  await enter(document.querySelector<HTMLInputElement>('dialog input[aria-label="dict.sayPhonemes"]')!, "kot");
+  await click("voice.preview");
+  const ruby = document.querySelector("dialog ruby")!;
+  expect(ruby.previousSibling?.textContent).toBe("😀\r\nкот\r");
+  expect(ruby.querySelector("rt")?.textContent).toBe("kot");
+  expect(draft().value).toBe("😀\nкот\nкот");
+  await click("[rate:1.25]");
+  expect(document.querySelector("dialog ruby")).toBeNull();
+  await click("speech.deliveryApply");
+  expect(patch.mock.calls).toEqual([[{ text: "😀\r\nкот\r[rate:1.25]кот[rate:1]" }]]);
+});
+
 it("applies a selected rate, direction, pause and effect in one reversible row patch", async () => {
   const value = "😀 [rate:0.9]<whisper>one</whisper> two";
   const original = block("a", value);

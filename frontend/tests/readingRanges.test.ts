@@ -1,12 +1,29 @@
 import "./support/initialLanguage";
 import { describe, expect, it } from "vitest";
-import { textareaSourceRange, textareaText } from "../src/lib/textareaSource";
+import { editTextareaSource, textareaSourceRange, textareaText } from "../src/lib/textareaSource";
 import { fromSelection, toSelection, type Focus } from "../src/lib/performance/ranges";
 import { insertReadingRange, readingSelection } from "../src/lib/performance/readingRanges";
 
 const emoji = "\u{1f600}";
 
 describe("textarea UTF-16 positions in the literal source", () => {
+  it("aligns surviving lines when pending edits add or delete interior lines", () => {
+    expect(editTextareaSource("cat\r\ndog", "car\ncat\nDog")).toBe("car\ncat\r\nDog");
+    expect(editTextareaSource("cat\r\ndog", "Cat\nnew\ndog")).toBe("Cat\r\nnew\ndog");
+    expect(editTextareaSource("a\r\nb\rc", "A\nnew\nb\nC")).toBe("A\r\nnew\nb\rC");
+    expect(editTextareaSource("a\r\nold\nb\rc", "A\nb\nC")).toBe("A\r\nb\rC");
+  });
+  it("anchors inserted and removed identical lines to the input caret", () => {
+    const text = "кот\r\nкот\rend";
+    expect(editTextareaSource(text, "кот\nend", 0)).toBe("кот\rend");
+    expect(editTextareaSource(text, "кот\nend", 4)).toBe("кот\r\nend");
+    expect(editTextareaSource(text, "кот\nкот\nкот\nend", 4)).toBe("кот\n" + text);
+  });
+  it("keeps literal breaks around edited pairs and distinct breaks after deletion", () => {
+    expect(editTextareaSource("a\r\n😀\rb", "a\n😁\nb")).toBe("a\r\n😁\rb");
+    expect(textareaText(editTextareaSource("a\rx\nb", "a\n\nb"))).toBe("a\n\nb");
+  });
+
   it("normalizes only CRLF and lone CR, keeping adjacent line breaks distinct", () => {
     const text = "a\r\r\n\n\rb";
     const value = "a\n\n\n\nb";

@@ -10,10 +10,11 @@ function checkRange(start: number, end: number, length: number) {
   }
 }
 
-function checkBoundaries(text: string, start: number, end: number) {
+export function checkBoundaries(text: string, start: number, end: number) {
   if (/\p{Surrogate}/u.test(text)) throw new RangeError("invalid_scalar");
   const segments = graphemes.segment(text);
-  if (segments.containing(start)?.index !== start || (end < text.length && segments.containing(end)?.index !== end)) {
+  if ((start !== text.length && segments.containing(start)?.index !== start)
+    || (end !== text.length && segments.containing(end)?.index !== end)) {
     throw new RangeError("ambiguous_range");
   }
 }
