@@ -6,12 +6,13 @@ export type RangeRequest = Revision & { start: number; end: number; engine: type
 type Preview = RangeRequest & { project_id: string; lines: ListenLine[]; speakers: Record<string, string> };
 type Conflict = { conflict: "project_changed"; current_rev: number; candidate: Preview };
 
+export function recordingKey(project: ListenProject) {
+  return JSON.stringify([project.kind, project.version, project.source, project.created, project.origin,
+    project.duration, project.key, recognitionGeneration(project), project.settings, project.made]);
+}
+
 export function sameRecording(base: ListenProject, current: ListenProject) {
-  return current.kind === base.kind && current.version === base.version && current.source === base.source
-    && current.created === base.created && current.origin === base.origin && current.duration === base.duration
-    && current.key === base.key && recognitionGeneration(current) === recognitionGeneration(base)
-    && JSON.stringify(current.settings) === JSON.stringify(base.settings)
-    && JSON.stringify(current.made) === JSON.stringify(base.made);
+  return recordingKey(base) === recordingKey(current);
 }
 
 export function validConflict(value: unknown, pid: string, request: RangeRequest): value is Conflict {

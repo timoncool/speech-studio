@@ -6,6 +6,7 @@ import i18n from "../src/lib/i18n";
 import { api, resetProjectRevisions } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import { applyTerms, compareTerms } from "../src/lib/compareAsr";
+import type { useListenProject } from "../src/lib/useSpeechProject";
 import { listenApi, tokensOf, VAD_DEFAULTS, type ListenLine, type ListenProject } from "../src/lib/listen";
 
 function line(id: string, start: number, words: string[], speaker = "0"): ListenLine {
@@ -108,6 +109,59 @@ it("compares a bilingual merge, saves just one checked term, then undoes in one 
   expect(writes).toEqual([expected]);
   await click(button(root, i18n.t("speech.undo")));
   expect(writes).toEqual([expected, project()]);
+});
+
+it.each(["pid", "source", "generation", "settings"])("retires reviews and pending jobs across a %s round trip", async scenario => {
+  const { default: CompareAsr } = await import("../src/components/listening/CompareAsr");
+  const base = await listenApi.get("p");
+  const other = structuredClone(base);
+  if (scenario === "source") other.source = "b.wav";
+  if (scenario === "generation") other.recognition_generation = 4;
+  if (scenario === "settings") other.settings.lang = "fr";
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => { listeners.delete(listener); };
+  };
+  const edit = vi.fn();
+  const view = (project: ListenProject) => createElement(CompareAsr, {
+    pid: project === other && scenario === "pid" ? "q" : "p",
+    editor: { project, edit, flushStrict: async () => {}, isDiagnosticCurrent: () => true,
+      diagnosticActivity: { subscribe } } as unknown as ReturnType<typeof useListenProject>,
+    selection: { anchor: 0, focus: 2 }, hidden: new Set<string>(), editedLines: new Set<string>(),
+    onClose: vi.fn(), onApplied: vi.fn(),
+  });
+  const { container, rerender, unmount } = await mount(view(base));
+  const run = () => click(button(container, i18n.t("idea07.run")));
+  await run();
+  expect(listeners.size).toBe(1);
+  await click(container.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+  const corrected = structuredClone(base);
+  corrected.lines[0] = line("first", 0, ["Smith,", "hello"]);
+  await rerender(view(corrected));
+  expect(container.textContent).toContain("Smith,");
+  expect(container.textContent).toContain("Смирнов,");
+  expect(button(container, i18n.t("idea07.apply", { n: "1" })).disabled).toBe(true);
+  expect(document.activeElement).toBe(container.querySelector('[role="alert"]'));
+  async function roundTrip() {
+    await rerender(view(other));
+    expect(listeners.size).toBe(0);
+    expect(container.textContent).not.toContain("Смирнов,");
+    await rerender(view(base));
+    expect(container.querySelector('input[type="checkbox"]')).toBeNull();
+  }
+  await roundTrip();
+  let finish!: (value: typeof answer) => void;
+  vi.mocked(api.watchJob).mockReturnValueOnce(new Promise<typeof answer>(resolve => { finish = resolve; }));
+  await run();
+  await roundTrip();
+  await act(async () => finish(answer));
+  expect(container.textContent).not.toContain("Смирнов,");
+  expect(edit).not.toHaveBeenCalled();
+  await run();
+  expect(listeners.size).toBe(1);
+  await unmount();
+  expect(listeners.size).toBe(0);
 });
 
 it("discards the preview on close and reopen", async () => {

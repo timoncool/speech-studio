@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { recognitionGeneration, snapshotRev } from "../../lib/api";
-import { applyTerms, compareTerms, localEngines, phrase, sameRecording, validConflict, validPreview, type Difference, type RangeRequest } from "../../lib/compareAsr";
+import { applyTerms, compareTerms, localEngines, phrase, recordingKey, sameRecording, validConflict, validPreview, type Difference, type RangeRequest } from "../../lib/compareAsr";
 import { useEscapeLayer } from "../../lib/escape";
 import { followJob } from "../../lib/followJob";
 import { listenApi, tokensOf, type ListenProject } from "../../lib/listen";
@@ -16,12 +16,17 @@ type Props = {
 };
 type Review = { pid: string; base: ListenProject; request: RangeRequest; rows: Difference[]; readOnly: boolean };
 
-export default function CompareAsr({ pid, editor, selection, hidden, editedLines, onClose, onApplied }: Props) {
+export default function CompareAsr(props: Props) {
+  const project = props.editor.project;
+  if (!project) return null;
+  return <RecordingComparison key={JSON.stringify([props.pid, recordingKey(project)])} {...props} />;
+}
+
+function RecordingComparison({ pid, editor, selection, hidden, editedLines, onClose, onApplied }: Props) {
   const { t, i18n } = useTranslation();
   const panel = useRef<HTMLDialogElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
   const current = useRef(editor);
-  const currentPid = useRef(pid);
   const serial = useRef(0);
   const committing = useRef(false);
   const project = editor.project!;
@@ -37,7 +42,8 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
   const [pending, setPending] = useState<number>();
   const [busy, setBusy] = useState(false);
   const [review, setReview] = useState<Review>();
-  const [stale, setStale] = useState(false);
+  const [invalidated, setInvalidated] = useState(false);
+  const stale = invalidated || !!review && (review.readOnly || review.base !== project || !editor.isDiagnosticCurrent());
   const [remote, setRemote] = useState<ListenProject>();
   const [error, setError] = useState("");
   const [choices, setChoices] = useState(new Set<number>());
@@ -48,7 +54,7 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
     const previous = document.activeElement;
     dialog.showModal();
     return () => {
-      serial.current++;
+      serial.current = 0;
       dialog.close();
       if (previous instanceof HTMLElement) previous.focus();
     };
@@ -56,21 +62,15 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
 
   useLayoutEffect(() => {
     current.current = editor;
-    currentPid.current = pid;
+  }, [editor]);
+
+  useLayoutEffect(() => {
     if (!review) return;
-    if (review.pid !== pid || !sameRecording(review.base, project)) {
-      setReview(undefined);
-      setRemote(undefined);
-      setStale(false);
-      setError(t("idea07.invalid"));
-      return;
-    }
-    function invalidate() {
-      if (!committing.current && (editor.project !== review?.base || !editor.isDiagnosticCurrent())) setStale(true);
-    }
-    invalidate();
-    return editor.diagnosticActivity.subscribe(invalidate);
-  }, [editor, review, pid, project, t]);
+    return editor.diagnosticActivity.subscribe(() => {
+      const latest = current.current;
+      if (!committing.current && (latest.project !== review.base || !latest.isDiagnosticCurrent())) setInvalidated(true);
+    });
+  }, [editor.diagnosticActivity, review]);
 
   useEffect(() => { if (error || stale) alert.current?.focus(); }, [error, stale]);
 
@@ -81,7 +81,7 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
     setError("");
     setReview(undefined);
     setRemote(undefined);
-    setStale(false);
+    setInvalidated(false);
     try {
       await editor.flushStrict();
       if (serial.current === ticket) setPending(ticket);
@@ -117,12 +117,12 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
         const changed = await listenApi.checkRangeBase(pid, rev, project, conflict?.current_rev);
         if (serial.current !== ticket) return;
         const latest = current.current.project;
-        if (currentPid.current !== pid || !latest || !sameRecording(project, latest)
+        if (!latest || !sameRecording(project, latest)
           || (conflict && !changed) || (changed && !sameRecording(project, changed))) throw new Error(t("idea07.invalid"));
         setReview({ pid, base: project, request, rows: compareTerms(project, selected, hidden, candidate), readOnly: !!changed });
         setChoices(new Set());
         setRemote(changed || undefined);
-        setStale(!!changed || !editor.isDiagnosticCurrent());
+        setInvalidated(!editor.isDiagnosticCurrent());
       } catch (problem) {
         if (serial.current === ticket) setError(errorText(problem));
       } finally {
@@ -141,19 +141,19 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
     const ticket = ++serial.current;
     const fresh = () => current.current.project === base && current.current.isDiagnosticCurrent()
       && snapshotRev(base) === request.rev && recognitionGeneration(base) === request.recognition_generation;
-    if (!fresh()) return setStale(true);
+    if (!fresh()) return setInvalidated(true);
     setBusy(true);
     setError("");
     try {
       const changed = await listenApi.checkRangeBase(pid, request.rev, base);
       if (ticket !== serial.current) return;
-      if (currentPid.current !== pid || (changed && !sameRecording(base, changed))) {
+      if (changed && !sameRecording(base, changed)) {
         setReview(undefined);
-        setStale(false);
+        setInvalidated(false);
         throw new Error(t("idea07.invalid"));
       }
       if (changed || !fresh()) {
-        setStale(true);
+        setInvalidated(true);
         if (changed) {
           setRemote(changed);
           if (fresh()) editor.reload();
@@ -166,7 +166,7 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
       if (ticket === serial.current) onApplied();
     } catch (problem) {
       if (ticket === serial.current) {
-        if (committing.current) setStale(true);
+        if (committing.current) setInvalidated(true);
         setError(errorText(problem));
       }
     } finally {
