@@ -119,6 +119,19 @@ async fn performance_reply(request: axum::extract::Request) -> Result<(axum::htt
 }
 
 impl AppState {
+    /// Native IPC must verify the main author webview before calling this.
+    pub async fn author_ipa(
+        pid: &str, bid: &str, revision: u64, action: Option<serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_ipa_request(port, pid, bid, revision, action)?;
+        let (_, value) = performance_reply(request).await?;
+        if !value["rev"].is_u64() {
+            return Err("acting_response".into());
+        }
+        Ok(value)
+    }
+
     /// Native main editor only. Keep the second result in the shell, never in the webview.
     pub async fn author_open_performance(
         pid: &str, editor: &str, revision: Option<u64>,
@@ -163,6 +176,56 @@ impl AppState {
         }
         Ok(value)
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn audit384_author_ipa() {
+    use serde_json::json;
+    use tower::ServiceExt;
+
+    if !crate::mcp::isolated_test("app::audit384_author_ipa") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let mut book = crate::speech::from_text("Book", "word word", "Reader");
+    book.chapters[0].blocks[0].id = "line:1".into();
+    crate::speech::save(&state.workspace, "book", &book).unwrap();
+    let path = crate::speech::project_path(&state.workspace, "book");
+    service::record_port(8797);
+    let api = build_router(state);
+    let public = axum::http::Request::get("/projects/book/blocks/line%3A1/ipa-annotations")
+        .header("host", "127.0.0.1:8797")
+        .header("x-speech-window", "main")
+        .header("x-project-rev", "1")
+        .body(axum::body::Body::empty()).unwrap();
+    assert_eq!(api.oneshot(public).await.unwrap().status(), axum::http::StatusCode::FORBIDDEN);
+
+    let author = |revision, action| AppState::author_ipa("book", "line:1", revision, action);
+    let view = author(1, None).await.unwrap();
+    assert_eq!(view["rev"], 1);
+    assert_eq!(view["block_id"], "line:1");
+    assert_eq!(view["entries"], json!([]));
+    let operation = json!({"create":{
+        "source":{"block_id":"line:1","digest":view["digest"],"from":5,"to":9,"expected":"word"},
+        "ipa":"wɜːd"
+    }});
+    let before = std::fs::read(&path).unwrap();
+    let preview = author(1, Some(json!({"preview":operation}))).await.unwrap();
+    assert_eq!(preview, json!({"preview":true,"rev":1}));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+
+    let saved = author(1, Some(json!({"change":operation}))).await.unwrap();
+    assert_eq!(saved["rev"], 2);
+    assert!(saved["id"].as_str().is_some_and(|id| !id.is_empty()));
+    let after = std::fs::read(&path).unwrap();
+    let remove = json!({"change":{"remove":{"id":saved["id"]}}});
+    assert_eq!(author(1, Some(remove)).await.unwrap_err(), PROJECT_CHANGED);
+    assert_eq!(std::fs::read(path).unwrap(), after);
+    let current = author(2, None).await.unwrap();
+    assert_eq!(current["entries"][0]["id"], saved["id"]);
+    assert_eq!(current["entries"][0]["ipa"], "wɜːd");
 }
 
 #[cfg(test)]
