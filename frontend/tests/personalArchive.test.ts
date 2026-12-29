@@ -19,7 +19,7 @@ afterEach(() => vi.unstubAllGlobals());
 it("keeps portable audio independent of editor access and drops late responses after a project switch", async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
-  const http = vi.fn((_url: string, _init: RequestInit) => pending);
+  const http = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() => pending);
   vi.stubGlobal("fetch", http);
   const project = { chapters: [], settings: { loudness: "off" } } as unknown as SpeechProject;
   const dialog = (pid: string) => createElement(ExportDialog, {
@@ -37,9 +37,12 @@ it("keeps portable audio independent of editor access and drops late responses a
   expect(headers.get("x-speech-window")).toBe(WINDOW_ID);
   expect(headers.has("x-acting-editor")).toBe(false);
   expect(headers.has("x-acting-nonce")).toBe(false);
+  expect(pack().disabled).toBe(true);
   await rerender(dialog("next"));
+  expect(pack().disabled).toBe(false);
   await act(async () => { finish(Response.json({ file: "old.speechproj", bytes: 20 })); });
   expect(pack().disabled).toBe(false);
+  expect(http).toHaveBeenCalledTimes(1);
   expect(container.textContent).not.toContain("old.speechproj");
 });
 
