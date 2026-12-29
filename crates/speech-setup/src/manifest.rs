@@ -34,6 +34,42 @@ pub fn manifest() -> Vec<Component> {
             external_url: None,
         },
         Component {
+            id: "mat-tts-v3",
+            name: "Mat-TTS v3 RU INT8 (OpenRAIL)".into(),
+            purpose: "Code: Apache-2.0. Weights: OpenRAIL. No voice impersonation without consent, fraud, disinformation, harassment or illegal use.".into(),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: 481_522_800,
+            files: &[
+                FileSpec { url: "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/config.json", dest_rel: "models/mat-tts-v3/config.json", size: 10_500, sha256: "44b1c4a8a612aa8a4233b3bbf142b34cdedfb294ce44d1dd22a9b7d5d6172aca", extract: Extract::None },
+                FileSpec { url: "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/int8.safetensors", dest_rel: "models/mat-tts-v3/weights/int8.safetensors", size: 426_677_500, sha256: "34a2cb3eb66f345e1b4fc69b32ba193c9c06c156d49bae66ef1cbadfbde70fda", extract: Extract::None },
+                FileSpec { url: "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/vocos_ru.safetensors", dest_rel: "models/mat-tts-v3/weights/vocos_ru.safetensors", size: 54_138_712, sha256: "f4b207c7a7e816cf47f7d1eaaaebaa8c16b7b8fcceb7d1e091f00f8500c3297a", extract: Extract::None },
+                FileSpec { url: "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/voice_prior_gmm.npz", dest_rel: "models/mat-tts-v3/weights/voice_prior_gmm.npz", size: 696_088, sha256: "b04d16b8e8fd19d88f26c994048225a349cf05b0ddf39beb9fe18518e578696e", extract: Extract::None },
+            ],
+            markers: &[
+                Marker { rel: "models/mat-tts-v3/config.json", expect: 10_500 },
+                Marker { rel: "models/mat-tts-v3/weights/int8.safetensors", expect: 426_677_500 },
+                Marker { rel: "models/mat-tts-v3/weights/vocos_ru.safetensors", expect: 54_138_712 },
+                Marker { rel: "models/mat-tts-v3/weights/voice_prior_gmm.npz", expect: 696_088 },
+            ],
+            external_url: None,
+        },
+        Component {
+            id: "mat-tts-v3-campplus",
+            name: "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0)".into(),
+            purpose: "Optional voice cloning for Mat-TTS v3 (Apache-2.0).".into(),
+            requirement: Requirement::Optional,
+            delivery: Delivery::Download,
+            size: 29_292_449,
+            files: &[
+                FileSpec { url: "https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM/resolve/c5e01c6fcffcce160861e7e79782828320192b5c/voxceleb_CAM++_LM.onnx", dest_rel: "models/mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx", size: 29_292_449, sha256: "1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93", extract: Extract::None },
+            ],
+            markers: &[
+                Marker { rel: "models/mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx", expect: 29_292_449 },
+            ],
+            external_url: None,
+        },
+        Component {
             id: "audio8",
             name: "Audio8 TTS (Realistic-Air 0.6B, Q8_0)".into(),
             purpose: t!("setup-comp-audio8-purpose"),

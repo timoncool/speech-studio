@@ -5,6 +5,120 @@ use serde_json::{json, Value};
 use std::{fs, path::Path};
 
 #[test]
+fn mat3_pack_only_ru_int8_and_separate_clone() {
+    let doc = source();
+    let base = resolve(&doc, &["mat-tts-v3"]).unwrap();
+    assert_eq!(base.files().len(), 4);
+    assert_eq!(base.bytes(), 481_522_800);
+    assert_eq!(base.choices().len(), 1);
+    assert_eq!(base.choices()[0].variant, "int8");
+    let clone = resolve(&doc, &["mat-tts-v3-campplus"]).unwrap();
+    assert_eq!(clone.files().len(), 1);
+    assert_eq!(clone.bytes(), 29_292_449);
+    assert_eq!(clone.files()[0].sha256, "1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93");
+    let manifest = speech_setup::manifest();
+    for selection in [&base, &clone] {
+        let choice = &selection.choices()[0];
+        let component = manifest.iter().find(|c| c.id == choice.unit_id).unwrap();
+        assert_eq!(component.requirement, speech_setup::Requirement::Optional);
+        assert_eq!(component.size, selection.bytes());
+        assert_eq!(component.files.len(), selection.files().len());
+        if choice.unit_id == "mat-tts-v3" {
+            assert!(component.purpose.contains("Code: Apache-2.0. Weights: OpenRAIL."));
+            assert!(component.purpose.contains("without consent"));
+        }
+        for file in selection.files() {
+            let pin = component.files.iter().find(|p| p.dest_rel == format!("models/{}", file.path)).unwrap();
+            assert_eq!(pin.url, file.url);
+            assert!(pin.url.contains(&format!("/resolve/{}/", choice.release_id)));
+            assert_eq!(pin.sha256, file.sha256);
+            assert_eq!(Some(pin.size), file.marker_bytes());
+        }
+    }
+}
+
+#[test]
+fn mat3_pack_rejects_other_precisions_missing_prior_and_resnet() {
+    for (id, variant) in [("mat-tts-v3", "bf16"), ("mat-tts-v3", "fp32"),
+        ("mat-tts-v3-campplus", "resnet34")] {
+        let mut doc = source();
+        let unit = doc["units"].as_array_mut().unwrap().iter_mut().find(|u| u["unit_id"] == id).unwrap();
+        unit["releases"][0]["builds"][0]["variant"] = json!(variant);
+        assert!(resolve(&doc, &[id]).is_err());
+    }
+    let mut doc = source();
+    let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+        .find(|u| u["unit_id"] == "mat-tts-v3").unwrap();
+    unit["releases"][0]["builds"][0]["roles"].as_array_mut().unwrap()
+        .retain(|role| role["role"] != "prior");
+    assert!(resolve(&doc, &["mat-tts-v3"]).is_err());
+}
+
+#[test]
+fn mat3_pack_cancel_corruption_lease_and_offline_rollback() {
+    use crate::app::{component_sessions::{Action, Request, Sessions}, Downloads};
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let models = root.join("models");
+    let id = "mat-tts-v3";
+    let mut doc = source();
+    let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+        .find(|unit| unit["unit_id"] == id).unwrap();
+    let releases = unit["releases"].as_array_mut().unwrap();
+    let first = releases[0]["release_id"].as_str().unwrap().to_owned();
+    let mut next = releases[0].clone();
+    next["release_id"] = json!("next");
+    next["version"] = json!("next");
+    next["order"] = json!(2);
+    releases.push(next);
+    for file in doc["files"].as_array_mut().unwrap() {
+        let name = file["path"].as_str().unwrap().to_owned();
+        if !name.starts_with("mat-tts-v3/") { continue; }
+        let path = models.join(&name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name.as_bytes()).unwrap();
+        file["bytes"] = json!(name.len());
+        file["sha256"] = json!(Sha256::digest(name.as_bytes()).iter()
+            .map(|byte| format!("{byte:02x}")).collect::<String>());
+    }
+    let active = models.join("active.json");
+    let settings = br#"{"tts_backend":"cpu","qwen_tts_quant":"Q8_0"}"#;
+    fs::write(&active, settings).unwrap();
+    let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
+    let sessions = Sessions::open(root);
+    sessions.set_fixture(snapshot.clone());
+    let downloads = Downloads::open(root);
+    let plan = |release: &str, action| sessions.prepare(Request {
+        unit_id: id.into(), release_id: release.into(), variant: "int8".into(),
+        digest: snapshot.digest(), action, offline: true,
+    }).unwrap();
+    let consume = || sessions.pin().unwrap().acquire(id).unwrap();
+    let initial = plan(&first, Action::Update);
+    assert!(initial.execute(&downloads).unwrap().is_none());
+    let held = consume();
+    drop(plan("next", Action::Update));
+    assert_eq!(consume().generation(), initial.generation());
+    let update = plan("next", Action::Update);
+    let weights = models.join("mat-tts-v3/weights/int8.safetensors");
+    let original = fs::read(&weights).unwrap();
+    fs::write(&weights, vec![0; original.len()]).unwrap();
+    assert!(update.execute(&downloads).is_err());
+    assert_eq!(consume().generation(), initial.generation());
+    fs::write(weights, original).unwrap();
+    assert_ne!(initial.generation(), update.generation());
+    assert!(update.execute(&downloads).unwrap().is_none());
+    assert_eq!(consume().generation(), initial.generation());
+    drop(held);
+    assert_eq!(consume().generation(), update.generation());
+    assert!(plan(&first, Action::Rollback).execute(&downloads).unwrap().is_none());
+    assert_eq!(consume().generation(), initial.generation());
+    assert_eq!(fs::read(active).unwrap(), settings.as_slice());
+    assert!(downloads.snapshot().unwrap().queue.items.is_empty());
+}
+
+#[test]
 fn ru2_pack_manifest_matches_staged_pins() {
     let doc = source();
     let selection = resolve(&doc, &["ruaccent2-small", "ruaccent2-medium",

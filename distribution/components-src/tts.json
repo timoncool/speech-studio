@@ -1146,6 +1146,61 @@
       "mirrors": []
     },
     {
+      "file_id": "mat-tts-v3-config",
+      "role": "config",
+      "root": "models",
+      "path": "mat-tts-v3/config.json",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/config.json",
+      "bytes": 10500,
+      "sha256": "44b1c4a8a612aa8a4233b3bbf142b34cdedfb294ce44d1dd22a9b7d5d6172aca",
+      "extract": "none",
+      "marker": "mat-tts-v3/config.json"
+    },
+    {
+      "file_id": "mat-tts-v3-weights",
+      "role": "weights",
+      "root": "models",
+      "path": "mat-tts-v3/weights/int8.safetensors",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/int8.safetensors",
+      "bytes": 426677500,
+      "sha256": "34a2cb3eb66f345e1b4fc69b32ba193c9c06c156d49bae66ef1cbadfbde70fda",
+      "extract": "none",
+      "marker": "mat-tts-v3/weights/int8.safetensors"
+    },
+    {
+      "file_id": "mat-tts-v3-vocos",
+      "role": "vocos",
+      "root": "models",
+      "path": "mat-tts-v3/weights/vocos_ru.safetensors",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/vocos_ru.safetensors",
+      "bytes": 54138712,
+      "sha256": "f4b207c7a7e816cf47f7d1eaaaebaa8c16b7b8fcceb7d1e091f00f8500c3297a",
+      "extract": "none",
+      "marker": "mat-tts-v3/weights/vocos_ru.safetensors"
+    },
+    {
+      "file_id": "mat-tts-v3-prior",
+      "role": "prior",
+      "root": "models",
+      "path": "mat-tts-v3/weights/voice_prior_gmm.npz",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/voice_prior_gmm.npz",
+      "bytes": 696088,
+      "sha256": "b04d16b8e8fd19d88f26c994048225a349cf05b0ddf39beb9fe18518e578696e",
+      "extract": "none",
+      "marker": "mat-tts-v3/weights/voice_prior_gmm.npz"
+    },
+    {
+      "file_id": "mat-tts-v3-campplus",
+      "role": "campplus",
+      "root": "models",
+      "path": "mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx",
+      "url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM/resolve/c5e01c6fcffcce160861e7e79782828320192b5c/voxceleb_CAM++_LM.onnx",
+      "bytes": 29292449,
+      "sha256": "1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93",
+      "extract": "none",
+      "marker": "mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx"
+    },
+    {
       "file_id": "voxcpm2-training-q8-weights",
       "url": "https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf",
       "bytes": 2814248320,
@@ -1558,6 +1613,41 @@
     }
   ],
   "proofs": [
+    {
+      "file_id": "mat-tts-v3-config",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/config.json",
+      "bytes": 10500,
+      "sha256": "44b1c4a8a612aa8a4233b3bbf142b34cdedfb294ce44d1dd22a9b7d5d6172aca",
+      "marker": "mat-tts-v3/config.json"
+    },
+    {
+      "file_id": "mat-tts-v3-weights",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/int8.safetensors",
+      "bytes": 426677500,
+      "sha256": "34a2cb3eb66f345e1b4fc69b32ba193c9c06c156d49bae66ef1cbadfbde70fda",
+      "marker": "mat-tts-v3/weights/int8.safetensors"
+    },
+    {
+      "file_id": "mat-tts-v3-vocos",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/vocos_ru.safetensors",
+      "bytes": 54138712,
+      "sha256": "f4b207c7a7e816cf47f7d1eaaaebaa8c16b7b8fcceb7d1e091f00f8500c3297a",
+      "marker": "mat-tts-v3/weights/vocos_ru.safetensors"
+    },
+    {
+      "file_id": "mat-tts-v3-prior",
+      "url": "https://huggingface.co/matreek/mat-tts-v3/resolve/221edba97e34718eef57f7ed257f6c8002f7acfe/weights/voice_prior_gmm.npz",
+      "bytes": 696088,
+      "sha256": "b04d16b8e8fd19d88f26c994048225a349cf05b0ddf39beb9fe18518e578696e",
+      "marker": "mat-tts-v3/weights/voice_prior_gmm.npz"
+    },
+    {
+      "file_id": "mat-tts-v3-campplus",
+      "url": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-campplus-LM/resolve/c5e01c6fcffcce160861e7e79782828320192b5c/voxceleb_CAM++_LM.onnx",
+      "bytes": 29292449,
+      "sha256": "1068e4ac3a76bb9c769e6816ef30bf89363f6e966f1d938210cb8ed4038f8e93",
+      "marker": "mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx"
+    },
     {
       "file_id": "qwen3-tts-codec-codec",
       "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-tokenizer-12hz-Q8_0.gguf",
@@ -3636,6 +3726,90 @@
       ]
     },
     {
+      "unit_id": "mat-tts-v3",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Mat-TTS v3 RU INT8 · Code: Apache-2.0. Weights: OpenRAIL. No voice impersonation without consent, fraud, disinformation, harassment or illegal use.",
+        "ru": "Mat-TTS v3 RU INT8 · Код: Apache-2.0. Веса: OpenRAIL. Запрещены имитация голоса без согласия, мошенничество, дезинформация, травля и незаконное использование.",
+        "zh": "Mat-TTS v3 RU INT8 · 代码：Apache-2.0。权重：OpenRAIL。禁止未经同意模仿他人声音、欺诈、传播虚假信息、骚扰或非法使用。",
+        "es": "Mat-TTS v3 RU INT8 · Código: Apache-2.0. Pesos: OpenRAIL. Se prohíben la imitación de voz sin consentimiento, el fraude, la desinformación, el acoso y el uso ilegal.",
+        "pt": "Mat-TTS v3 RU INT8 · Código: Apache-2.0. Pesos: OpenRAIL. É proibido imitar vozes sem consentimento, cometer fraude, desinformar, assediar ou usar ilegalmente.",
+        "fr": "Mat-TTS v3 RU INT8 · Code : Apache-2.0. Poids : OpenRAIL. Imitation de voix sans consentement, fraude, désinformation, harcèlement et usage illégal interdits."
+      },
+      "releases": [
+        {
+          "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
+          "version": "3.0",
+          "order": 1,
+          "protocol": "mat-tts-v3",
+          "abi": "safetensors",
+          "builds": [
+            {
+              "variant": "int8",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "config",
+                  "file_id": "mat-tts-v3-config"
+                },
+                {
+                  "role": "weights",
+                  "file_id": "mat-tts-v3-weights"
+                },
+                {
+                  "role": "vocos",
+                  "file_id": "mat-tts-v3-vocos"
+                },
+                {
+                  "role": "prior",
+                  "file_id": "mat-tts-v3-prior"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "mat-tts-v3-campplus",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Voice cloning",
+        "ru": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Клонирование голоса",
+        "zh": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · 声音克隆",
+        "es": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Clonación de voz",
+        "pt": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Clonagem de voz",
+        "fr": "Mat-TTS v3 RU · WeSpeaker CAM++ LM (Apache-2.0) · Clonage vocal"
+      },
+      "releases": [
+        {
+          "release_id": "c5e01c6fcffcce160861e7e79782828320192b5c",
+          "version": "CAM++ LM c5e01c6",
+          "order": 1,
+          "protocol": "wespeaker-campplus-lm",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "campplus",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "campplus",
+                  "file_id": "mat-tts-v3-campplus"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "unit_id": "voxcpm2-training-q8",
       "kind": "model",
       "family": "tts",
@@ -5221,6 +5395,56 @@
     }
   ],
   "bindings": [
+    {
+      "platform": "all",
+      "id": "mat-tts-v3",
+      "dest_rel": "models/mat-tts-v3/config.json",
+      "alias": "mat-tts-v3",
+      "unit_id": "mat-tts-v3",
+      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
+      "variant": "int8",
+      "file_id": "mat-tts-v3-config"
+    },
+    {
+      "platform": "all",
+      "id": "mat-tts-v3",
+      "dest_rel": "models/mat-tts-v3/weights/int8.safetensors",
+      "alias": "mat-tts-v3",
+      "unit_id": "mat-tts-v3",
+      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
+      "variant": "int8",
+      "file_id": "mat-tts-v3-weights"
+    },
+    {
+      "platform": "all",
+      "id": "mat-tts-v3",
+      "dest_rel": "models/mat-tts-v3/weights/vocos_ru.safetensors",
+      "alias": "mat-tts-v3",
+      "unit_id": "mat-tts-v3",
+      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
+      "variant": "int8",
+      "file_id": "mat-tts-v3-vocos"
+    },
+    {
+      "platform": "all",
+      "id": "mat-tts-v3",
+      "dest_rel": "models/mat-tts-v3/weights/voice_prior_gmm.npz",
+      "alias": "mat-tts-v3",
+      "unit_id": "mat-tts-v3",
+      "release_id": "221edba97e34718eef57f7ed257f6c8002f7acfe",
+      "variant": "int8",
+      "file_id": "mat-tts-v3-prior"
+    },
+    {
+      "platform": "all",
+      "id": "mat-tts-v3-campplus",
+      "dest_rel": "models/mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx",
+      "alias": "mat-tts-v3-campplus",
+      "unit_id": "mat-tts-v3-campplus",
+      "release_id": "c5e01c6fcffcce160861e7e79782828320192b5c",
+      "variant": "campplus",
+      "file_id": "mat-tts-v3-campplus"
+    },
     {
       "platform": "windows",
       "id": "qwen3-tts-engine",

@@ -11,6 +11,15 @@ mod tests;
 type Model = (&'static str, &'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 
 const MODELS: &[Model] = &[
+    ("mat-tts-v3", "mat-tts-v3", "safetensors", "int8", &[
+            ("config", "mat-tts-v3/config.json"),
+            ("weights", "mat-tts-v3/weights/int8.safetensors"),
+            ("vocos", "mat-tts-v3/weights/vocos_ru.safetensors"),
+            ("prior", "mat-tts-v3/weights/voice_prior_gmm.npz"),
+    ]),
+    ("mat-tts-v3-campplus", "wespeaker-campplus-lm", "onnx", "campplus", &[
+            ("campplus", "mat-tts-v3-campplus/voxceleb_CAM++_LM.onnx"),
+    ]),
     ("ruaccent2-dictionary", "ruaccent2", "onnx", "dictionary", &[
             ("accents", "ruaccent2/dictionary/accents.json.gz"),
     ]),
