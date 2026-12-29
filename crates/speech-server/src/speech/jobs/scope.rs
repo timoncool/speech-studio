@@ -1218,11 +1218,6 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
     }
     crate::jobs::check_cancelled()?;
     let done = made.len() + checked_count;
-    if !made.is_empty() {
-        if let Err(e) = report_speed(p, pid, &made) {
-            tracing::warn!("hub: the voicing speed of project {pid} was not reported: {e}");
-        }
-    }
     if checking && !made.is_empty() {
         qc_failed.extend(finish_series(p, pid, &mut made, progress, &mut series, scope, &bindings, &modes)?);
     }
@@ -1401,23 +1396,6 @@ fn check_series(
         }
     }
     result.map(|(_, failed)| failed)
-}
-
-/// The speed of the card the voicing ran on: the seconds of speech the local engines made in this job and the seconds
-/// they took, the job queue running one job at a time. Cloud engines run on no card of this computer.
-fn report_speed(p: &SpeechPaths, pid: &str, made: &BTreeMap<String, Vec<u32>>) -> Result<(), String> {
-    let project = crate::speech::load(&p.workspace, pid)?;
-    let (mut media, mut work) = (0.0f64, 0.0f64);
-    for b in project.blocks().filter(|b| made.contains_key(&b.id) && !crate::engines::is_cloud(project.engine_of(b))) {
-        for take in b.takes.iter().filter(|t| made[&b.id].contains(&t.n)) {
-            media += take.duration;
-            work += take.synth_secs;
-        }
-    }
-    if media > 0.0 && work > 0.0 {
-        crate::app::hub_worked(crate::jobs::JobKind::Synth.as_str(), media, std::time::Duration::from_secs_f64(work));
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -249,6 +249,7 @@ fn synth_using_bound<E>(
 ) -> Result<LocalRender, String> {
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
+    let mut params = take_params(project.checked_params(b)?, n);
     let manifest = crate::engines::get(own);
     let presets: Vec<&str> = manifest.as_ref().map(|m| m.presets.iter().map(|p| p.id).collect()).unwrap_or_default();
     let voice = project.voice_of(b);
@@ -372,7 +373,6 @@ fn synth_using_bound<E>(
     let mut ignored = stx::Ignored::default();
     let (mut secs, mut retried, mut flawed) = (0.0, Vec::<String>::new(), Vec::<String>::new());
     let fresh = seed_for(&b.id, n);
-    let mut params = take_params(project.params_of(b), n);
     let base_speed = params.speed.max(1e-6);
     let mut native_speed;
     if let Some(seed) = REPEAT_SEED.with(|s| s.get()) {
@@ -453,7 +453,7 @@ fn synth_using_bound<E>(
                             words.host_reference.observe(reference.witnessed_audio(s.reference_digest.as_deref()));
                         }
                         words.sent_local(own, req.text, rate, req.instruct);
-                        if (k == 0 && j == 0) || seed == 0 {
+                        if phrase_number == 1 {
                             seed = s.seed;
                             temperature = s.temperature;
                         }
@@ -769,8 +769,7 @@ fn at_rate(samples: &[f32], rate: f64) -> Result<Vec<f32>, String> {
 }
 
 /// Параметры дубля `n`: при сиде «+1» / «−1» сид сдвигается на номер дубля и дальше фиксирован.
-fn take_params(base: &tts_host::Params, n: u32) -> tts_host::Params {
-    let mut p = base.clone();
+fn take_params(mut p: tts_host::Params, n: u32) -> tts_host::Params {
     let range = tts_host::SEED_RANGE;
     let shift = u64::from(n.saturating_sub(1)) % range;
     match p.seed_mode.as_str() {
@@ -779,6 +778,21 @@ fn take_params(base: &tts_host::Params, n: u32) -> tts_host::Params {
         _ => {}
     }
     p
+}
+
+pub(super) fn next_seed(project: &SpeechProject, b: &Block) -> Option<Value> {
+    let params = project.params_of(b);
+    if !matches!(params.seed_mode.as_str(), "inc" | "dec") {
+        return None;
+    }
+    let engine = crate::engines::get(project.engine_of(b))?;
+    if !engine.deterministic_seed || !engine.seed_modes.contains(&params.seed_mode.as_str()) {
+        return None;
+    }
+    let take = last_attempt(b, 1).ok()?;
+    let base = params.seed;
+    let next = take_params(params, take);
+    Some(json!({ "base": base, "mode": next.seed_mode, "take": take, "seed": next.seed }))
 }
 
 /// A dictionary rule tried by ear: the phrase as written (no dictionaries) and with this one rule, in the voice asked or

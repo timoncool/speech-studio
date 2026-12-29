@@ -28,64 +28,7 @@ fn comparison_side<'a>(
 /// A take of block `id` by each side of a blind comparison: the engine and voice set on a copy of the block, the take
 /// kept beside the others and the active one left as it was; the answer is the take of each side in order.
 pub fn ab_takes(p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], progress: &dyn Fn(Value)) -> Result<Value, String> {
-    if sides.len() != 2 {
-        return Err(t!("speech-ab-two"));
-    }
-    let mut made = Vec::new();
-    let initial = crate::speech::load(&p.workspace, pid)?;
-    let before = initial.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-    let original_key = block_key(p, &initial, before)?;
-    for (i, side) in sides.iter().enumerate() {
-        if crate::engines::is_cloud(&side.engine) || crate::engines::get(&side.engine).is_none() {
-            return Err(t!("speech-ab-engine", engine = side.engine.clone()));
-        }
-        if crate::jobs::current().is_some_and(|c| c.is_cancelled()) {
-            return Err(crate::jobs::CANCELLED.to_string());
-        }
-        progress(json!({ "type": "progress", "stage": "speech_ab", "msg": t!("speech-ab-side", n = (i + 1) as i64), "pct": (i * 50) as i64 }));
-        let project = crate::speech::load(&p.workspace, pid)?;
-        let (mut b, mut batch) = comparison_side(p, &project, before, &original_key, side)?;
-        let active = b.active.take();
-        let (key, snapshot) = batch.attempt_key(&b);
-        let snapshot = snapshot?;
-        b.active = active;
-        // the number seeds and caches the synthesis; the take it makes is numbered under the commit lock, where a
-        // recording imported meanwhile is numbered too
-        let attempt = last_attempt(&b, 1)?;
-        let (samples, _, mut take) = if crate::engines::is_cloud(project.engine_of(&b)) {
-            synth_block(p, pid, &project, &b, attempt)
-        } else {
-            let entries: Vec<_> = batch.compiled.slots.iter().map(|slot| slot.entry.clone()).collect();
-            synth_local(p, pid, &project, &b, attempt, &entries, None, snapshot.as_ref())
-        }?;
-        let n = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
-            let (current, mut batch) = comparison_side(p, fresh, before, &original_key, side)?;
-            if let Some(selected) = &snapshot {
-                if fresh.voice_of(&current) != project.voice_of(&b) {
-                    return Err(t!("render-model-changed"));
-                }
-                selected.verify(fresh.engine_of(&current), render_preset(fresh, &current), &take.engine)?;
-            }
-            if batch.key_with_active(&current, None, None).0 != key {
-                return Err(t!("speech-fragment-edited"));
-            }
-            drop(batch);
-            let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-            let n = last_attempt(block, 1)?;
-            let file = format!("{}-{n}.flac", b.id);
-            let path = takes_dir(p, pid).join(&file);
-            write_flac(&samples, &path)?;
-            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            take.n = n;
-            take.file = file;
-            take.key = key;
-            take.source = "ab".into();
-            block.takes.push(take);
-            Ok(n)
-        })?;
-        made.push(n);
-    }
-    Ok(json!({ "takes": made }))
+    scoped_ab_takes(p, pid, id, sides, progress)
 }
 
 fn mark_checked(p: &SpeechPaths, pid: &str, checked: &[String], failed: &[String]) -> Result<(), String> {
@@ -1286,6 +1229,11 @@ mod ab_model_tests {
             fs::write(dir.join(format!("{quant}.gguf")), b"marker").unwrap();
         }
         fs::write(p.models_root.join("active.json"), A).unwrap();
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        for name in ["First", "Original"] {
+            fs::write(p.voices_dir.join(format!("{name}.wav")), b"reference").unwrap();
+            fs::write(p.voices_dir.join(format!("{name}.txt")), "Transcript").unwrap();
+        }
         let pid = sp::new_id();
         let mut project = sp::from_text("Book", "Hello.", "N");
         project.settings.engine = crate::engines::supertonic::ENGINE.into();
@@ -1337,9 +1285,9 @@ mod ab_model_tests {
         if conflict {
             assert!(result.is_err(), "{result:?}");
             assert!(!dir.join(format!("{id}-9.flac")).exists());
-            assert_eq!(block.takes.len(), 2);
+            assert_eq!(block.takes.len(), 1);
         } else {
-            assert_eq!(result.unwrap(), json!({"takes":[8,9]}));
+            assert_eq!(result.unwrap()["takes"], json!([8,9]));
             assert_eq!(block.takes.len(), 3);
         }
         assert_eq!(fs::read_dir(&dir).unwrap().count(), block.takes.len());

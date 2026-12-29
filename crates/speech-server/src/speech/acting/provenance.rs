@@ -29,13 +29,123 @@ impl SpeechProject {
         &self, block_id: &str, number: u32,
     ) -> Result<(&TakePerformance, &PerformancePlan), String> {
         self.validate_performance()?;
-        let doc = self.performance.as_ref().ok_or("missing performance")?;
-        let entry = doc.takes.iter().flatten().find(|t| t.block_id == block_id && t.take == number)
-            .ok_or("missing recorded performance")?;
-        let plan = doc.plans.iter().flatten()
-            .find(|p| p.id == entry.plan_id && p.snapshot.block_id == block_id)
-            .ok_or("missing recorded plan")?;
-        Ok((entry, plan))
+        self.recorded_plans().find(|(entry, _)| entry.block_id == block_id && entry.take == number)
+            .ok_or_else(|| "missing recorded performance".into())
+    }
+
+    // Document validation has already checked the plan and block foreign keys.
+    fn recorded_plans(&self) -> impl Iterator<Item = (&TakePerformance, &PerformancePlan)> {
+        let plans: HashMap<_, _> = self.performance.iter().flat_map(|doc| doc.plans.iter().flatten())
+            .map(|plan| ((&plan.snapshot.block_id, &plan.id), plan)).collect();
+        self.performance.iter().flat_map(|doc| doc.takes.iter().flatten())
+            .map(move |entry| (entry, plans[&(&entry.block_id, &entry.plan_id)]))
+    }
+
+    pub(in crate::speech) fn managed_takes(&self) -> Vec<serde_json::Value> {
+        let Some(doc) = &self.performance else { return Vec::new() };
+        let bindings: HashMap<_, _> = doc.bindings.iter().flatten().map(|b| (&b.block_id, b)).collect();
+        let available: HashSet<_> = doc.samples.iter().flatten()
+            .filter(|s| s.consent && s.availability == Availability::Available).map(|s| &s.id).collect();
+        self.recorded_plans().map(|(entry, plan)| {
+            let managed = entry.reproducible && entry.qc != crate::performance::types::Qc::Unavailable
+                && bindings.get(&entry.block_id).is_some_and(|binding| {
+                    binding.reading.as_ref() == Some(&plan.snapshot.reading)
+                        && plan.snapshot.reading.approved && plan.check_current_binding(binding).is_ok()
+                        && plan.sample.as_ref().is_none_or(|sample| {
+                            binding.sample.as_ref() == Some(sample) && available.contains(&sample.id)
+                        })
+                });
+            let mut row = serde_json::json!({
+                "block_id": entry.block_id, "take": entry.take, "plan_id": entry.plan_id,
+                "recipe_hash": entry.recipe_hash, "managed": managed,
+            });
+            if !managed {
+                row["reason"] = "listen_only".into();
+            }
+            row
+        }).collect()
+    }
+
+    // parse_put drops server-issued provenance and reset_moved_checks clears copied blocks.
+    // Neither normalization may conceal a claim on a recorded take.
+    pub(in crate::speech) fn check_submitted_recordings(&self, body: &serde_json::Value) -> Result<(), String> {
+        use serde_json::Value;
+        let Some(doc) = &self.performance else { return Ok(()) };
+        let keys: HashSet<_> = doc.takes.iter().flatten().map(|t| (t.block_id.as_str(), t.take)).collect();
+        if keys.is_empty() { return Ok(()) }
+        let mut recorded = HashMap::new();
+        let mut files = HashSet::new();
+        for block in self.blocks() {
+            for take in &block.takes {
+                let key = (block.id.as_str(), take.n);
+                if keys.contains(&key) {
+                    recorded.insert(key, take);
+                    if !take.file.is_empty() {
+                        files.insert(take.file.to_lowercase());
+                    }
+                }
+            }
+        }
+        for chapter in body["chapters"].as_array().into_iter().flatten() {
+            for block in chapter["blocks"].as_array().into_iter().flatten() {
+                let Some(id) = block["id"].as_str() else { continue };
+                for take in block["takes"].as_array().into_iter().flatten() {
+                    let Some(n) = take["n"].as_u64().and_then(|n| u32::try_from(n).ok()) else { continue };
+                    if let Some(prior) = recorded.get(&(id, n)) {
+                        let original = serde_json::to_value(prior).map_err(|e| e.to_string())?;
+                        for field in ["origin", "comparison", "key_recording", "metadata_recording",
+                            "recording_rename", "qc", "pending_recording", "alignment_trial", "matched_audio"]
+                        {
+                            if take.get(field).is_some_and(|value| value != &original[field]) {
+                                return Err("cannot change recorded provenance".into());
+                            }
+                        }
+                    } else if take.get("file").and_then(Value::as_str).is_some_and(|file| files.contains(&file.to_lowercase())) {
+                        return Err("cannot adopt a recorded file".into());
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(in crate::speech) fn check_editor_history(&self, next: &SpeechProject) -> Result<(), String> {
+        use crate::speech::project::approved_number;
+        let old: HashMap<_, _> = self.blocks().map(|b| (&b.id, b)).collect();
+        let updated: HashMap<_, _> = next.blocks().map(|b| (&b.id, b)).collect();
+        let mut protected = HashSet::new();
+        for (entry, _) in self.recorded_plans() {
+            let before = old[&entry.block_id];
+            let after = updated.get(&entry.block_id).ok_or("cannot remove recorded block")?;
+            let number = entry.take;
+            let recorded = before.takes.iter().find(|t| t.n == number).ok_or("missing recording")?;
+            let mut matching = after.takes.iter().filter(|t| t.n == number);
+            if matching.next() != Some(recorded) || matching.next().is_some() {
+                return Err("cannot edit a recorded performance".into());
+            }
+            for (prior, submitted) in [(before.active, after.active), (before.pinned, after.pinned),
+                (approved_number(before), approved_number(after))]
+            {
+                if (prior == Some(number)) != (submitted == Some(number)) {
+                    return Err("cannot change a recorded performance selection".into());
+                }
+            }
+            if !recorded.file.is_empty() {
+                protected.insert(recorded.file.to_lowercase());
+            }
+        }
+        for block in next.blocks() {
+            for take in &block.takes {
+                if take.source != "managed" && (protected.is_empty() || !protected.contains(&take.file.to_lowercase())) {
+                    continue;
+                }
+                let prior = old.get(&block.id).and_then(|b| b.takes.iter().find(|t| t.n == take.n));
+                if prior.is_none_or(|t| t.file != take.file || t.source != take.source) {
+                    return Err("cannot adopt a managed recording".into());
+                }
+            }
+        }
+        Ok(())
     }
 }
 

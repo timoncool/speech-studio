@@ -12,6 +12,7 @@ pub(super) fn same_recording(block: &Block, expected: &Take) -> bool {
 
 pub(super) fn same_selection(block: &Block, before: &Block) -> bool {
     block.id == before.id && block.text == before.text && block.own_ref == before.own_ref
+        && block.seed_override == before.seed_override
         && block.active == before.active && block.pinned == before.pinned
         && block.review == before.review && block.approved_take == before.approved_take
         && block.approved_take_inferred == before.approved_take_inferred
@@ -111,12 +112,15 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         }
     }
     let pauses = stx::written_pause(&old.text);
+    let attempt = last_attempt(b, 1)?;
+    let capture = crate::app::hub::device::Capture::begin(!crate::engines::is_cloud(project.engine_of(b)));
+    let mut produced = BTreeMap::new();
     let (out, mut take) = if plan.whole || plan.edits.is_empty() {
         if speech_selection(p, &project, &[id.to_string()])?.render.is_empty() {
             return Err(t!("speech-block-silent"));
         }
-        let attempt = last_attempt(b, 1)?;
         let (samples, _, take) = repair_synth(p, pid, &project, b, attempt, None, higgs)?;
+        produced.insert(0, (take.duration, take.synth_secs));
         (samples, take)
     } else {
         let mut pieces = std::collections::BTreeMap::new();
@@ -136,6 +140,7 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
                 if *sentence + 1 == plan.sentences.len() && pauses.trailing_s > 0.0 {
                     piece.extend(std::iter::repeat_n(0.0, (SR as f64 * pauses.trailing_s) as usize));
                 }
+                produced.insert(*sentence, (voiced.duration, voiced.synth_secs));
                 pieces.insert(*sentence, piece);
             }
         }
@@ -155,11 +160,13 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         take.tidy_pauses = None;
         (out, take)
     };
+    let measured = capture.finish();
     take.comparison = sp::voted_comparison(&project, b).cloned();
     let pending = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
         let current = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
         let key = prepared_identity(p, fresh, current, higgs)?.into_selected();
         if !fragment_on_same_take(current, &key, &b.text, &old) || !same_selection(current, b)
+            || last_attempt(current, 1)? != attempt
             || current.error != b.error || context != RepairContext::capture(p, pid, fresh, current, &old)? {
             return Err(t!("speech-fragment-edited"));
         }
@@ -171,11 +178,10 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
         };
         verify_higgs(higgs, fresh, current)?;
         let block = fresh.block_mut(id).ok_or_else(|| t!("speech-no-block", id = id.to_string()))?;
-        let n = last_attempt(block, 1)?;
         let file = format!("{id}-{}.flac", sp::new_id());
         let path = takes_dir(p, pid).join(&file);
         write_flac(&out, &path)?;
-        take.n = n;
+        take.n = attempt;
         take.file = file;
         take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
         take.key = key;
@@ -187,6 +193,10 @@ pub fn fix_take(p: &SpeechPaths, pid: &str, id: &str, progress: &dyn Fn(Value)) 
     })?;
     let (pending, audio) = pending;
     let (n, kept, passed) = check_repair(p, pid, b, &old, &pending, &context, &audio, higgs, progress)?;
+    if let Some(measured) = measured.filter(|_| passed && kept == Some(n)) {
+        let (media, seconds) = produced.values().fold((0.0, 0.0), |(m, s), (duration, work)| (m + duration, s + work));
+        measured.accept(media, seconds);
+    }
     let mode = if plan.whole || plan.edits.is_empty() { "whole" } else { "patch" };
     let sentences: Vec<usize> = plan.edits.iter().filter_map(|e| if let crate::speech::take_fix::Edit::Revoice { sentence, .. } = e { Some(sentence + 1) } else { None }).collect();
     let cuts = plan.edits.iter().filter(|e| matches!(e, crate::speech::take_fix::Edit::Cut { .. })).count();
@@ -685,6 +695,7 @@ fn revoice_with(
     // attempt (the take itself gets its number under the commit lock)
     let attempt = last_attempt(&b, 1)?;
     verify_higgs(higgs, &project, &one)?;
+    let capture = crate::app::hub::device::Capture::begin(!crate::engines::is_cloud(engine));
     let (samples, _, mut voiced) = if let Some(timing) = timing {
         OwnTiming::check_voice(&project, &one)?;
         if project.engine_of(&one) != timing.render.engine || project.voice_of(&one) != timing.voice {
@@ -695,6 +706,7 @@ fn revoice_with(
     } else {
         synth(&project, &one, attempt, higgs)?
     };
+    let measured = capture.finish();
     if let Some(timing) = timing {
         let reference = b.own_ref.as_ref().ok_or_else(|| t!("speech-fragment-stale"))?;
         if voiced.voice != format!("ref:{}", reference.file) || (higgs.is_none() && voiced.engine != engine_tag(p, &project, engine)) {
@@ -776,6 +788,7 @@ fn revoice_with(
         }
         let current_key = prepared_identity(p, fresh, block, higgs)?.into_selected();
         if !fragment_on_same_take(block, &current_key, &origin_text, &old) || !same_selection(block, &b)
+            || last_attempt(block, 1)? != attempt
             || block.error != b.error || context != RepairContext::capture(p, pid, fresh, block, &old)?
             || take_audio(&path)? != audio {
             return Err(t!("speech-fragment-edited"));
@@ -825,6 +838,9 @@ fn revoice_with(
         }
     };
     let (n, kept, passed) = check_repair_with(p, pid, &b, &old, &pending, &context, &audio, higgs, timing, check)?;
+    if let Some(measured) = measured.filter(|_| passed && kept == Some(n)) {
+        measured.accept(voiced.duration, voiced.synth_secs);
+    }
     let mut result = json!({
         "mode": "fragment", "take": n, "active": kept, "adopted": kept == Some(n),
         "passed": passed, "from": a, "to": z,
@@ -1545,6 +1561,10 @@ mod repair {
         blocks[0].start = Some(1.0);
         blocks[0].end = Some(8.0);
         blocks.push(Block { id: "next".into(), start: Some(9.0), end: Some(10.0), text: "Next.".into(), ..Default::default() });
+        if change == "append" {
+            blocks[0].params = Some(tts_host::Params { seed_mode: "inc".into(), ..Default::default() });
+            blocks[0].seed_override = Some(Some(8));
+        }
         let key = block_key(&p, &project, &project.chapters[0].blocks[0]).unwrap();
         let b = &mut project.chapters[0].blocks[0];
         let id = b.id.clone();
@@ -1580,6 +1600,13 @@ mod repair {
                 }
                 if action == "neighbor" {
                     crate::speech::edit(&p.workspace, pid, |project| project.chapters[0].blocks[1].start = Some(9.5))?;
+                }
+                if action == "append" {
+                    std::fs::copy(&path, dir.join("concurrent.wav")).unwrap();
+                    crate::speech::edit(&p.workspace, pid, |project| {
+                        let b = project.block_mut(&id).unwrap();
+                        b.takes.push(Take { n: 2, seed: 9, file: "concurrent.wav".into(), ..old.clone() });
+                    })?;
                 }
                 let mut piece = samples[..SR as usize / 2].to_vec();
                 piece.extend(std::iter::repeat_n(0.0, SR as usize));
@@ -1665,7 +1692,13 @@ mod repair {
             assert_eq!(b.approved_take_inferred, change == "pin");
         } else {
             assert!(result.is_err(), "{change}");
-            if change == "select" {
+            if change == "append" {
+                assert_eq!(b.active, Some(1));
+                assert_eq!(b.takes.len(), 2);
+                assert_eq!(b.takes[1].file, "concurrent.wav");
+                assert_eq!(b.takes[1].seed, 9);
+                assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            } else if change == "select" {
                 assert_eq!((b.active, b.pinned), (Some(2), Some(2)));
                 assert_eq!(b.takes[1].cut, Some([0.4, 2.4]));
             } else {
@@ -1696,7 +1729,7 @@ mod repair {
 
     #[test]
     fn concurrent_changes_do_not_get_rolled_back() {
-        for change in ["delete", "edit", "approve", "select"] {
+        for change in ["delete", "edit", "approve", "select", "append"] {
             exercise(change);
         }
     }

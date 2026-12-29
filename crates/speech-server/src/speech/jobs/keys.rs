@@ -91,10 +91,10 @@ pub(crate) enum JobSnapshot {
 impl JobSnapshot {
     fn capture(p: &SpeechPaths, project: &SpeechProject, b: &Block, inputs: &mut VoxInputs) -> Result<Option<Self>, String> {
         let own = project.engine_of(b);
-        project.params_of(b).checked_for(Some(own))?;
+        let params = project.checked_params(b)?;
         if own != VOXCPM {
             let selected = tts_host::RenderSnapshot::capture_for_render(&p.models_root, own, render_preset(project, b))?;
-            if let Some(profile) = &project.params_of(b).model_profile {
+            if let Some(profile) = &params.model_profile {
                 selected.as_ref().ok_or_else(|| t!("render-model-changed"))?.select_profile(profile)?;
             }
             return Ok(selected.map(Self::Host));
@@ -243,7 +243,7 @@ impl<'a> KeyBatch<'a> {
     fn identity_with_active(&mut self, b: &Block, active: Option<&Take>, cache: Option<(&BlockKeys, &mut BlockKeys)>) -> (KeyIdentity, bool) {
         let (p, project) = (self.paths, self.project);
         let own = project.engine_of(b);
-        if let Err(reason) = project.params_of(b).checked_for(Some(own)) {
+        if let Err(reason) = project.checked_params(b) {
             tracing::warn!("invalid synthesis parameters: {reason}");
             return (KeyIdentity { render: invalid_key(b), legacy: None }, false);
         }
@@ -514,8 +514,8 @@ fn legacy_take_matches(project: &SpeechProject, b: &Block, take: &Take, engine: 
         Some(r) => take.voice == format!("ref:{}", r.file),
         None => take.voice == preset.or(voice).unwrap_or_default(),
     };
-    let params = project.params_of(b);
-    if !voice_matches || (params.seed_mode != "random" && take.seed != take_params(params, take.n).seed) {
+    let params = take_params(project.params_of(b), take.n);
+    if !voice_matches || (params.seed_mode != "random" && take.seed != params.seed) {
         return false;
     }
     if own == supertonic::ENGINE {
@@ -575,7 +575,7 @@ pub(crate) fn keys_with_higgs(
     }
     let mut keys = BTreeMap::new();
     for b in project.blocks() {
-        project.params_of(b).checked_for(Some(project.engine_of(b)))?;
+        project.checked_params(b)?;
         keys.insert(b.id.clone(), batch.key(b, None));
     }
     *higgs = batch.engines.remove("higgs");
@@ -590,7 +590,7 @@ fn prepared_identity(
     p: &SpeechPaths, project: &SpeechProject, b: &Block, higgs: Option<&tts_host::RenderSnapshot>,
 ) -> Result<KeyIdentity, String> {
     verify_higgs(higgs, project, b)?;
-    project.params_of(b).checked_for(Some(project.engine_of(b)))?;
+    project.checked_params(b)?;
     let mut batch = KeyBatch::prepared(p, project, higgs)?;
     if project.engine_of(b) == VOXCPM {
         batch.vox.source(p)?;
@@ -990,16 +990,21 @@ mod batch_tests {
         let legacy = blake3::hash(format!(
             "speech-key-v1\x1fHello.\x1f\x1fAnna|4|{SECOND}|{hash}\x1f{engine}\x1f1.000|50|0.950|random|12.0\x1fauto\x1f"
         ).as_bytes()).to_hex()[..20].to_string();
-        let modern = blake3::hash(format!(
+        let previous = blake3::hash(format!(
             "speech-key-v2\x1fHello.\x1f\x1fAnna|4|{SECOND}.000000100|{hash}\x1f{engine}\x1f1|50|0.95|0|random|12\x1fauto\x1f"
         ).as_bytes()).to_hex()[..20].to_string();
+        let signature = crate::voices::VoiceGeneration::read(&p.voices_dir, "Anna").unwrap().unwrap().signature();
+        let current = blake3::hash(format!(
+            "speech-key-v2\x1fHello.\x1f\x1f{signature}\x1f{engine}\x1f1|50|0.95|0|random|12\x1fauto\x1f"
+        ).as_bytes()).to_hex()[..20].to_string();
+        assert_ne!(current, previous);
         for (index, b) in project.chapters[0].blocks.iter_mut().enumerate() {
             let file = format!("{index}.flac");
             fs::write(dir.join(&file), b"test").unwrap();
             let take = Take {
                 n: 1, file, text: b.text.clone(), spoken_text: Some(b.text.clone()), spoken_lang: Some("auto".into()),
                 engine: engine.clone(), voice: "Anna".into(), seed: 777, temperature: 1.0, top_k: 50, top_p: 0.95,
-                key: if index == 0 { legacy.clone() } else { modern.clone() },
+                key: if index == 0 { legacy.clone() } else { previous.clone() },
                 created: SECOND + 1, source: "synth".into(), native_speed: 1.0, ..Default::default()
             };
             b.takes = vec![take.clone(), Take { n: 2, created: SECOND, ..take }];
@@ -1029,7 +1034,8 @@ mod batch_tests {
         let first = &project.chapters[0].blocks[0];
         let initial = check(&project, ["ready", "ready"]);
         assert_eq!(initial[&first.id], legacy);
-        assert_eq!(key_for_text(&p, &project, first, &first.text), modern);
+        assert_eq!(initial[&project.chapters[0].blocks[1].id], previous);
+        assert_eq!(key_for_text(&p, &project, first, &first.text), current);
         let reopened = crate::speech::load(&p.workspace, &pid).unwrap();
         assert_eq!(check(&reopened, ["ready", "ready"]), initial);
         for change in 0..11 {

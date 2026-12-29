@@ -23,7 +23,7 @@ const PENDING: &str = "save.pending";
 #[cfg(test)]
 mod dictionary_lifecycle_tests;
 #[cfg(test)]
-mod performance_tests;
+pub(super) mod performance_tests;
 
 fn dictionary_file(dir: &Path) -> PathBuf {
     dir.join(DICTIONARY_FILE)
@@ -164,7 +164,7 @@ type Previous = Option<(Vec<u8>, fs::Metadata)>;
 
 #[derive(Default)]
 pub(super) struct Recovery {
-    pending: bool,
+    pub(super) pending: bool,
     defer_cleanup: bool,
     files: Vec<(PathBuf, Previous)>,
     document_error: std::cell::OnceCell<String>,
@@ -487,8 +487,7 @@ fn validate_loaded_document(dir: &Path, project: &mut SpeechProject) -> Result<(
     }
     let validation = if project.performance.is_some() {
         project.attached_root = dir.parent().and_then(Path::parent).map(Path::to_path_buf);
-        dir.file_name().and_then(|id| id.to_str()).ok_or_else(|| "missing project id".to_string())
-            .and_then(|pid| project.validate_performance_pid(pid))
+        validate_plan_origin(dir, project)
     } else {
         Ok(())
     };
@@ -898,20 +897,10 @@ fn check_samples(
             continue;
         }
         let (declared, wav) = incoming.remove(&sample.id).ok_or("missing sample audio")?;
-        if declared != sample || sample.rev != 1 || sample.storage != Storage::Project
-            || sample.availability != Availability::Available || !sample.consent
-            || sample.transcript.as_ref().is_some_and(|t| !t.confirmed)
-            || sample.segments.iter().any(|s| !s.confirmed)
-        {
+        if declared != sample || !sample.consent {
             return Err("invalid sample revision, storage or consent".into());
         }
-        for token in [sample.id.as_str(), sample.asset_id.as_deref().ok_or("missing asset")?] {
-            if token.is_empty() || token.len() > 128 || token.to_ascii_lowercase().starts_with("session")
-                || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-            {
-                return Err("invalid local sample identifier".into());
-            }
-        }
+        check_sample_metadata(sample)?;
         if let Some(reading) = &sample.reading {
             let bound = updated.performance.iter().flat_map(|d| d.bindings.iter().flatten())
                 .any(|b| b.sample.as_ref().is_some_and(|s| s.id == sample.id)
@@ -928,21 +917,45 @@ fn check_samples(
     Ok(())
 }
 
-fn check_wav(sample: &PerformanceSample, wav: &[u8]) -> Result<(), String> {
+pub(super) fn check_sample_id(token: &str) -> Result<(), String> {
+    if token.is_empty() || token.len() > 128 || token.to_ascii_lowercase().starts_with("session")
+        || !token.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err("invalid local sample identifier".into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_sample_metadata(sample: &PerformanceSample) -> Result<(), String> {
+    if sample.rev != 1 || sample.storage != Storage::Project
+        || sample.availability != Availability::Available
+        || sample.transcript.as_ref().is_some_and(|t| !t.confirmed)
+        || sample.segments.iter().any(|s| !s.confirmed)
+    {
+        return Err("invalid sample revision, storage or consent".into());
+    }
+    check_sample_id(&sample.id)?;
+    check_sample_id(sample.asset_id.as_deref().ok_or("missing asset")?)
+}
+
+pub(super) fn check_wav(sample: &PerformanceSample, wav: &[u8]) -> Result<(), String> {
+    use sha2::{Digest, Sha256};
     let mut reader = hound::WavReader::new(std::io::Cursor::new(wav)).map_err(|e| e.to_string())?;
     let spec = reader.spec();
     let audio = &sample.audio;
     if audio.format != "pcm_s16le_mono" || spec.sample_format != hound::SampleFormat::Int
         || spec.bits_per_sample != 16 || spec.channels != 1 || spec.sample_rate != audio.sample_rate
-        || audio.from >= audio.to || reader.duration() != audio.to - audio.from
+        || audio.from >= audio.to || audio.to > reader.duration()
     {
         return Err("sample format or range mismatch".into());
     }
-    let mut pcm = Vec::new();
+    let mut pcm = Sha256::new();
+    pcm.update(b"pcm_s16le_mono\0");
+    pcm.update(spec.sample_rate.to_le_bytes());
     for value in reader.samples::<i16>() {
-        pcm.extend_from_slice(&value.map_err(|e| e.to_string())?.to_le_bytes());
+        pcm.update(value.map_err(|e| e.to_string())?.to_le_bytes());
     }
-    if sha256(&pcm) != audio.hash {
+    if crate::voices::checked_zip::digest_hex(pcm) != audio.hash {
         return Err("decoded sample hash mismatch".into());
     }
     Ok(())
@@ -955,11 +968,56 @@ enum Media<'a> {
     Delete(&'a PerformanceSample),
 }
 
-fn operation_id(dir: &Path, sample: &PerformanceSample) -> Result<String, String> {
+pub(super) fn operation_id(dir: &Path, sample: &PerformanceSample) -> Result<String, String> {
     let pid = dir.file_name().and_then(|name| name.to_str()).ok_or("missing project id")?;
     let identity = serde_json::to_vec(&(pid, &sample.id, sample.rev, &sample.audio))
         .map_err(|e| e.to_string())?;
     Ok(sha256(&identity))
+}
+
+// Local evidence binds foreign recipes to the exact takes that crossed the
+// import boundary. It is never read from, or copied into, an archive.
+fn history_digest(pid: &str, project: &SpeechProject) -> Result<Option<String>, String> {
+    let Some(doc) = &project.performance else { return Ok(None) };
+    let mut history = std::collections::BTreeMap::new();
+    for plan in doc.plans.iter().flatten().filter(|p| p.snapshot.project_id != pid) {
+        history.insert(&plan.id, (plan, std::collections::BTreeSet::new()));
+    }
+    if history.is_empty() { return Ok(None); }
+    for entry in doc.takes.iter().flatten() {
+        if let Some((_, takes)) = history.get_mut(&entry.plan_id) {
+            takes.insert((&entry.block_id, entry.take, &entry.recipe_hash));
+        }
+    }
+    if history.values().any(|(_, takes)| takes.is_empty()) {
+        return Err("performance: plan belongs to a different project".into());
+    }
+    let bytes = serde_json::to_vec(&(pid, history)).map_err(|e| e.to_string())?;
+    Ok(Some(sha256(&bytes)))
+}
+
+fn validate_plan_origin(dir: &Path, project: &SpeechProject) -> Result<(), String> {
+    let pid = dir.file_name().and_then(|s| s.to_str()).ok_or("missing project id")?;
+    if let Some(expected) = history_digest(pid, project)? {
+        if read_optional(&dir.join("performance-history.sha256"))?.as_deref() != Some(expected.as_bytes()) {
+            return Err("performance: plan belongs to a different project".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn stage_history(
+    dir: &Path, pid: &str, project: &SpeechProject, writes: &[(&PerformanceSample, &[u8])],
+) -> Result<(), String> {
+    if project.performance.iter().flat_map(|d| d.plans.iter().flatten())
+        .any(|plan| plan.snapshot.project_id == pid)
+    {
+        return Err("imported plan claims destination project".into());
+    }
+    if let Some(hash) = history_digest(pid, project)? {
+        publish_new(&dir.join("performance-history.sha256"), hash.as_bytes())?;
+    }
+    publish_media(dir, project, Media::Add(writes), || Ok(()))
 }
 
 fn publish_media(
@@ -1077,11 +1135,12 @@ fn save_snapshot(
         Some(previous) => previous.is_some(),
         None => present(&document)?,
     };
+    let mut history_check = Ok(());
     let (recordings, selections, suspended, legacy) = if exists {
         crate::app::project_revision_at(&workspace.join(pid))?;
         let stored = load_snapshot(workspace, pid, snapshot)?;
         if !matches!(media, Media::Delete(_)) {
-            super::acting::check_transition(&stored, project, false, &HashSet::new())?;
+            history_check = super::acting::check_transition(&stored, project, false, &HashSet::new());
             if let Some(previous) = stored.performance.as_ref().and_then(|d| d.samples.as_ref()) {
                 protect_samples(&workspace.join(pid), previous, project)?;
             }
@@ -1114,15 +1173,17 @@ fn save_snapshot(
         (HashMap::new(), None, Vec::new(), false)
     };
     project.validate_provisional_transitions(selections.as_ref())?;
-    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media)
+    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media, history_check)
+        .map(|_| ())
 }
 
 fn save_locked(
     workspace: &Path, pid: &str, project: &SpeechProject,
     previous: &Recordings, snapshot: &Recovery, origin: WriteOrigin,
     suspended: Vec<BlockBinding>, legacy: bool, media: Media<'_>,
-) -> Result<(), String> {
-    project.validate_performance_pid(pid)?;
+    history_check: Result<(), String>,
+) -> Result<SpeechProject, String> {
+    validate_plan_origin(&workspace.join(pid), project)?;
     for sample in samples(project) {
         if sample.storage == Storage::Session
             || (sample.storage == Storage::Parameters && sample.availability == Availability::Available)
@@ -1131,12 +1192,24 @@ fn save_locked(
         }
     }
     let mut thin = project.clone();
+    for block in thin.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {
+        if block.params.is_none() {
+            block.seed_override = None;
+        }
+    }
     thin.suspended_language_blocks.clear();
     check_recordings(&mut thin, previous, origin)?;
     super::project::freeze_selected_sources(&mut thin);
+    // Report the broken binding or recording before the broader identity conflict.
+    // Both checks still precede every write, including media publication.
+    let transition = thin.transition_error.take();
     super::validation::validate_book(&thin)?;
     let dir = workspace.join(pid);
     validate_snapshot(&dir, &thin)?;
+    if let Some(error) = transition {
+        return Err(error);
+    }
+    history_check?;
     if !suspended.is_empty() {
         // A global dictionary conflict affects the active view, not the
         // author's stored segment choices. Never replace a new reading or plan.
@@ -1163,7 +1236,7 @@ fn save_locked(
         thin.clone().refresh_loaded_plans()?;
     }
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
-    thin.dictionary = Vec::new();
+    let dictionary = std::mem::take(&mut thin.dictionary);
     let text = serde_json::to_string_pretty(&thin).map_err(|e| e.to_string())?;
     crate::app::save_with_revision(&dir, || {
         if legacy && thin.performance.as_ref().is_some_and(|doc| !doc.is_empty()) {
@@ -1201,7 +1274,9 @@ fn save_locked(
             }
             Ok(())
         })
-    })
+    })?;
+    thin.dictionary = dictionary;
+    Ok(thin)
 }
 
 pub fn edit<R>(workspace: &Path, pid: &str, change: impl FnOnce(&mut SpeechProject) -> R) -> Result<R, String> {
@@ -1525,6 +1600,14 @@ pub(crate) fn try_edit<R>(
     pid: &str,
     change: impl FnOnce(&mut SpeechProject) -> Result<R, String>,
 ) -> Result<R, String> {
+    edit_snapshot(workspace, pid, change).map(|(result, _)| result)
+}
+
+pub(super) fn edit_snapshot<R>(
+    workspace: &Path,
+    pid: &str,
+    change: impl FnOnce(&mut SpeechProject) -> Result<R, String>,
+) -> Result<(R, SpeechProject), String> {
     with_write_snapshot(workspace, pid, |snapshot| {
         // Keep only fingerprints, never private sample or reading content. A replay
         // is recognized only while the same project still has the committed result.
@@ -1536,7 +1619,7 @@ pub(crate) fn try_edit<R>(
         type ApprovalUndo = (u32, Digest, Option<[f64; 2]>);
         static APPROVAL_UNDO: LazyLock<Mutex<HashMap<PathBuf, HashMap<String, ApprovalUndo>>>> =
             LazyLock::new(Default::default);
-        crate::app::project_revision_at(&workspace.join(pid))?;
+        let revision = crate::app::project_revision_at(&workspace.join(pid))?;
         let mut project = load_snapshot(workspace, pid, snapshot)?;
         let mut suspended = std::mem::take(&mut project.suspended_languages);
         project.suspended_language_blocks.clear();
@@ -1677,7 +1760,14 @@ pub(crate) fn try_edit<R>(
         if let Some(previous) = old_samples {
             protect_samples(&workspace.join(pid), &previous, &project)?;
         }
-        save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None)?;
+        let publish = || save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None, Ok(()));
+        let mut saved = if project.editor_update && !legacy {
+            crate::app::RequestContext::with_exact_revision(revision, publish)?
+        } else {
+            publish()?
+        };
+        // Suspended language choices are persisted but not part of the editor view.
+        saved.performance = project.performance.take();
         {
             let mut cache = APPROVAL_UNDO.lock().unwrap_or_else(|e| e.into_inner());
             if corrections.is_empty() {
@@ -1707,7 +1797,7 @@ pub(crate) fn try_edit<R>(
                 }
             }
         }
-        Ok(out)
+        Ok((out, saved))
     })
 }
 
@@ -1715,6 +1805,33 @@ pub(crate) fn try_edit<R>(
 pub(super) mod tests {
     use super::*;
     use crate::speech::project as sp;
+
+    #[test]
+    fn editor_snapshot_returns_the_committed_legacy_approval_and_dictionary() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let mut book = sp::from_text("Book", "замок", "A");
+        book.dictionary.push(entry("one"));
+        let block = &mut book.chapters[0].blocks[0];
+        block.takes.push(sp::Take { n: 1, file: "one.wav".into(), ..Default::default() });
+        block.active = Some(1);
+        block.review = "approved".into();
+        save(ws, "book", &book).unwrap();
+        let rules = dictionary_file(&ws.join("book"));
+        let before = fs::read(&rules).unwrap();
+        let (_, saved) = edit_snapshot(ws, "book", |project| {
+            project.editor_update = true;
+            let block = &mut project.chapters[0].blocks[0];
+            block.approved_take = None;
+            block.approved_take_inferred = false;
+            block.note = "note".into();
+            Ok(())
+        }).unwrap();
+        assert_eq!(saved.chapters[0].blocks[0].approved_take, Some(1));
+        assert_eq!(serde_json::to_value(saved).unwrap(), serde_json::to_value(load(ws, "book").unwrap()).unwrap());
+        assert_eq!(fs::read(rules).unwrap(), before);
+        assert_eq!(crate::app::project_revision_at(&ws.join("book")).unwrap(), 2);
+    }
 
     #[test]
     fn incompatible_pending_snapshot_is_not_published_or_cleaned() {

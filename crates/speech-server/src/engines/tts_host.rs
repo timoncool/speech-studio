@@ -1582,6 +1582,7 @@ struct Attempt {
     base: Duration,
     previous: Option<Warm>,
     server: OnceLock<Weak<()>>,
+    observed: OnceLock<Option<&'static str>>,
     cold: std::sync::atomic::AtomicBool,
     stopped: std::sync::atomic::AtomicBool,
 }
@@ -1597,7 +1598,7 @@ impl Attempt {
             single_shot: crate::jobs::current().is_some_and(|job| job.probe),
             now: Arc::new(Instant::now), owner: None, started: OnceLock::new(), base,
             cold: std::sync::atomic::AtomicBool::new(previous.is_none()),
-            previous, server: OnceLock::new(), stopped: Default::default(),
+            previous, server: OnceLock::new(), observed: OnceLock::new(), stopped: Default::default(),
         }
     }
 
@@ -1658,6 +1659,14 @@ pub(super) fn controlled() -> bool {
 
 pub(super) fn single_shot() -> bool {
     ATTEMPT.with(|slot| slot.get().is_some_and(|attempt| attempt.single_shot))
+}
+
+pub(super) fn observe_session(server: &Arc<acpp_server::Server>, model: &str) {
+    ATTEMPT.with(|slot| {
+        if let Some(attempt) = slot.get() {
+            let _ = attempt.observed.set(crate::app::hub::device::observed(server, model));
+        }
+    });
 }
 
 pub(super) fn server_session(weights: Option<&Arc<()>>) -> Result<(), String> {
@@ -2098,6 +2107,20 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         let live = if probe { None } else { req.live.clone() };
         let ran = run_guarded(engine, call, timing.clone(), live, operation, attempt > 0);
         let elapsed = timing.elapsed();
+        if ran.is_ok() && matches!(operation, Operation::Block { .. }) {
+            use crate::app::hub::device::{self, Model};
+            let model = match &engine.0.engine {
+                Voice::Higgs(_) => Model::Higgs,
+                Voice::Drama(_) => Model::Drama,
+                Voice::Supertonic(_) => Model::Supertonic,
+                Voice::Audio8(_) => Model::Audio8,
+                Voice::Voxcpm(_) => Model::Voxcpm,
+                Voice::Qwen(_) if matches!(&engine.0.key,
+                    HostKey::Model(self::Model { talker: Talker::Qwen { stress: true, .. }, .. })) => Model::QwenStress,
+                Voice::Qwen(_) => Model::Qwen,
+            };
+            device::phrase(model, timing.observed.get().copied().flatten());
+        }
         let cold = timing.cold.load(std::sync::atomic::Ordering::Acquire);
         tracing::info!(engine = %pace_key, cold, ?elapsed, timeout = ?timing.timeout(), "voicing attempt");
         let ran = ran.and_then(|made| {

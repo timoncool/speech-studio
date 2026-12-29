@@ -209,18 +209,30 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
             return Err("no text blocks in files or marked text".into());
         }
 
-        // edit записывает проект при любом результате замыкания, поэтому все отказы должны произойти до него.
-        crate::speech::edit(&p.workspace, &pid, |project| {
-            if let Some(name) = name {
-                project.name = name.to_string();
+        // Проверяем историю и заменяем главы под одной блокировкой актуальной книги.
+        crate::speech::storage::edit_snapshot(&p.workspace, &pid, |project| {
+            if project.blocks().any(|block| sp::approved_number(block).is_some()) {
+                return Err("cannot replace approved recordings".into());
             }
-            project.chapters = chapters;
-            shown(&p, project)
-        })
+            let existing: std::collections::HashSet<_> = project.blocks().map(|b| &b.id).collect();
+            if chapters.iter().flat_map(|c| &c.blocks).any(|b| existing.contains(&b.id)) {
+                return Err("replacement requires new block IDs".into());
+            }
+            let mut replacement = project.clone();
+            if let Some(name) = name {
+                replacement.name = name.to_string();
+            }
+            replacement.replace_text_chapters(chapters);
+            crate::speech::acting::check_transition(project, &replacement, false, &Default::default())?;
+            *project = replacement;
+            Ok(())
+        }).map(|(_, project)| shown(&p, &project))
     }))
     .await);
     match res {
         Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+        Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
         Err(r) => r,
     }

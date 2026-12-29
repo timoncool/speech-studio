@@ -47,7 +47,7 @@ fn migration_preserves_effective_dictionary_and_prior_attempt() {
     assert_eq!(load(ws, "book").unwrap().dictionary, next.dictionary);
 }
 
-fn recording(ws: &Path, pid: &str) -> (SpeechProject, Vec<u8>, PathBuf) {
+pub(in crate::speech) fn recording(ws: &Path, pid: &str) -> (SpeechProject, Vec<u8>, PathBuf) {
     let mut doc: Value = serde_json::from_str(include_str!("../../../../../contracts/performance-v1/example.json")).unwrap();
     doc.as_object_mut().unwrap().remove("scenes");
     let text = "Same line twice";
@@ -69,8 +69,11 @@ fn recording(ws: &Path, pid: &str) -> (SpeechProject, Vec<u8>, PathBuf) {
     doc["bindings"][0]["focus"] = json!([]);
     doc["bindings"][0]["reading"] = doc["plans"][0]["snapshot"]["reading"].clone();
     doc["samples"][0]["reading"]["digest"] = json!(hash);
-    doc["samples"][0]["audio"]["hash"] = json!(sha256(&[0; 48000]));
-    let wav = crate::audio::wavio::encode_wav(&[0.0; 24000], 24000, 1);
+    let mut identity = b"pcm_s16le_mono\0".to_vec();
+    identity.extend(24000u32.to_le_bytes());
+    identity.extend([0; 48096]);
+    doc["samples"][0]["audio"]["hash"] = json!(sha256(&identity));
+    let wav = crate::audio::wavio::encode_wav(&[0.0; 24048], 24000, 1);
     let mut book: SpeechProject = serde_json::from_value(json!({
         "kind":"speech","cast":{"A":"shared"},
         "chapters":[{"id":"chapter-1","blocks":[{

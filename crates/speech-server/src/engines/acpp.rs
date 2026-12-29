@@ -511,6 +511,7 @@ pub(super) fn speech_session(server: &Arc<Server>, model: &str) -> Result<(), St
     if !tts_host::controlled() {
         return Ok(());
     }
+    tts_host::observe_session(server, model);
     let mut weights = WEIGHTS.lock().unwrap_or_else(|p| p.into_inner());
     weights.retain(|entry| entry.server.strong_count() != 0);
     let target = Arc::downgrade(server);

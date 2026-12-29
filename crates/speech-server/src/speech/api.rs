@@ -4,7 +4,7 @@
 pub(crate) use super::naming::safe_file;
 
 use super::say::archive::{self, Scope};
-use super::storage::with_project_lock;
+use super::storage::with_snapshot_lock;
 use crate::app::{joined, project_revision_at, refuse, PROJECT_CHANGED};
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
@@ -60,6 +60,12 @@ fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
     let mut value = sp::with_status(&thin, &keys);
+    if crate::app::current_actor() != "agent" {
+        let managed = project.managed_takes();
+        if !managed.is_empty() {
+            value["_managed_takes"] = Value::Array(managed);
+        }
+    }
     match silent {
         Ok(ids) => {
             for id in ids {
@@ -189,16 +195,17 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
     }
     let p = paths(&st);
     let id = pid.clone();
-    let res = joined(tokio::task::spawn_blocking(move || {
-        read_snapshot(&p.workspace, &id, |v, _| {
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+        read_document(&p.workspace, &id, false, |text, _, snapshot| {
+            let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
             if v.get("kind").and_then(Value::as_str) != Some(sp::KIND) {
                 return Ok(Some((v, None)));
             }
-            let mut project: SpeechProject = serde_json::from_value(v).map_err(|e| e.to_string())?;
-            crate::speech::attach_dictionary(&p.workspace, &id, &mut project)?;
+            let mut project: SpeechProject = serde_json::from_str(text).map_err(|e| e.to_string())?;
+            super::storage::attach_verified_dictionary(&p.workspace.join(&id), &mut project, snapshot)?;
             Ok(Some((Value::Null, Some(project))))
         }).map(|snapshot| snapshot.map(|(raw, project)| project.map_or(raw, |project| shown(&p, &project))))
-    })
+    }))
     .await);
     match res {
         Ok(Ok(Some(v))) => Json(v).into_response(),
@@ -239,6 +246,7 @@ pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut S
     sp::reset_moved_checks(&mut project, was);
     project.kind = sp::KIND.into();
     speech_jobs::reconcile_comparison_names(p, &mut project)?;
+    was.check_editor_history(&project)?;
     *was = project;
     Ok(())
 }
@@ -246,17 +254,30 @@ pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut S
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
     let p = paths(&st);
-    let parsed = match parse_put(body) {
-        Ok(project) => project,
-        Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_project", e.to_string()),
-    };
+    let has_performance = body.get("performance").is_some();
+    let has_revisions = body.get("reading_revisions").is_some();
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         // То же критическое сечение, что и у правки проекта (включая PUT /projects/{pid}/dictionary): иначе
         // автосохранение окна, прочитавшее проект до записи словаря, вернуло бы старый словарь поверх нового.
-        crate::speech::storage::try_edit(&p.workspace, &pid, |was| {
-            apply_put(&p, parsed, was)?;
-            Ok(was.clone())
-        }).map(|project| shown(&p, &project))
+        super::storage::edit_snapshot(&p.workspace, &pid, |was| {
+            was.check_submitted_recordings(&body)?;
+            let mut parsed = parse_put(body).map_err(|e| e.to_string())?;
+            if (has_performance && (parsed.performance.is_none() || parsed.performance != was.performance))
+                || (has_revisions && parsed.reading_revisions != was.reading_revisions)
+            {
+                return Err("performance and reading revisions are read-only".into());
+            }
+            if !has_performance {
+                parsed.performance.clone_from(&was.performance);
+            }
+            if !has_revisions {
+                parsed.reading_revisions.clone_from(&was.reading_revisions);
+            }
+            if was.performance.is_some() && !parsed.dictionary.is_empty() && parsed.dictionary != was.dictionary {
+                return Err("use the project dictionary route".into());
+            }
+            apply_put(&p, parsed, was)
+        }).map(|(_, project)| shown(&p, &project))
     }))
     .await);
     match res {
@@ -291,8 +312,11 @@ pub async fn delete(
         Ok(reservation) => reservation,
         Err(error) => return archive::target_error_response(error),
     };
-    let res = joined(tokio::task::spawn_blocking(move || {
-        AppState::with_import_writer(&workspace, &id, || with_project_lock(&workspace, &id, || {
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+        AppState::with_import_writer(&workspace, &id, || with_snapshot_lock(&workspace, &id, false, |snapshot| {
+            if snapshot.pending {
+                return Err(format!("{PROJECT_CHANGED}: incomplete project snapshot"));
+            }
             let dir = workspace.join(&id);
             let document = dir.join("project.json");
             if !document.try_exists().map_err(|e| format!("{}: {e}", document.display()))? {
@@ -320,7 +344,7 @@ pub async fn delete(
                 Err(error) => Ok((None, Some(error))),
             }
         }))
-    }).await);
+    })).await);
     match res {
         Ok(Ok((Some(()), None))) => {
             let by = crate::app::current_actor();
@@ -347,8 +371,11 @@ pub async fn restore(
         return refuse(StatusCode::BAD_REQUEST, "bad_request", format!("bad project id {pid}"));
     }
     let id = pid.clone();
-    let res = joined(tokio::task::spawn_blocking(move || {
-        AppState::with_import_writer(&st.workspace, &id, || with_project_lock(&st.workspace, &id, || {
+    let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+        AppState::with_import_writer(&st.workspace, &id, || with_snapshot_lock(&st.workspace, &id, false, |snapshot| {
+            if snapshot.pending {
+                return Err(format!("{PROJECT_CHANGED}: incomplete project snapshot"));
+            }
             let dir = st.workspace.join(&id);
             let mut bin_failed = false;
             let restored = AppState::restore_with_revision_checked(&dir, || {
@@ -366,7 +393,7 @@ pub async fn restore(
             };
             Ok((restored, bin_failed, pin_error))
         }))
-    }).await);
+    })).await);
     match res {
         Ok(Ok((Ok(()), _, None))) => {
             let by = crate::app::current_actor();
@@ -948,6 +975,110 @@ mod route_tests {
         req
     }
 
+    #[tokio::test]
+    async fn editor_put_preserves_recorded_identity_and_exposes_only_the_current_binding() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let pid = sp::new_id();
+        let dir = state.workspace.join(&pid);
+        let route = format!("/projects/{pid}");
+        let text = "Снова та же фраза.";
+        let hash = crate::performance::types::digest(text);
+        let mut doc: Value = serde_json::from_str(include_str!("../../../../contracts/performance-v1/example.json")).unwrap();
+        doc.as_object_mut().unwrap().remove("scenes");
+        let plan = &mut doc["plans"][0];
+        plan["snapshot"]["projectId"] = json!(pid);
+        for field in ["original", "selected"] {
+            plan["snapshot"]["reading"][field]["digest"] = json!(hash);
+        }
+        plan["snapshot"]["reading"]["preparedDigest"] = json!(hash);
+        for stage in ["sn", "nu", "ue"] {
+            let map = &mut plan["rangeMap"][stage];
+            map["srcHash"] = json!(hash);
+            map["dstHash"] = json!(hash);
+            for side in ["src", "dst"] {
+                map["steps"][0][side] = json!([0, text.chars().count()]);
+            }
+        }
+        doc["samples"][0]["reading"]["digest"] = json!(hash);
+        doc["bindings"][0]["focus"] = json!([]);
+        doc["bindings"][0]["reading"] = doc["plans"][0]["snapshot"]["reading"].clone();
+        let book: SpeechProject = serde_json::from_value(json!({
+            "kind":"speech", "performance":doc, "reading_revisions":{"b17@1":text},
+            "chapters":[{"id":"chapter-1","blocks":[
+                {"id":"b17","speaker":"A","text":text,"active":1,"pinned":1,"review":"fix",
+                 "takes":[{"n":1,"file":"one.wav","source":"managed","text":text,"duration":1.0}]},
+                {"id":"b18","speaker":"A","text":text,"active":1,
+                 "takes":[{"n":1,"file":"two.wav","text":text,"duration":1.0}]}
+            ]}]
+        })).unwrap();
+        crate::speech::save(&state.workspace, &pid, &book).unwrap();
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        let wav = dir.join("takes/one.wav");
+        fs::write(&wav, b"RIFF-recorded").unwrap();
+        let app = crate::build_router(state.clone());
+        let mut events = crate::app::subscribe_project_events();
+        let (status, original) = send(&app, window_request("GET", &route, "one", Value::Null)).await;
+        assert_eq!(status, StatusCode::OK, "{original}");
+        let row = &original["_managed_takes"][0];
+        assert_eq!(row["block_id"], "b17");
+        assert_eq!(row["managed"], true);
+        assert_eq!(row["recipe_hash"], doc["takes"][0]["recipeHash"]);
+        let mut agent = request("GET", &route, Value::Null);
+        agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+        let (status, projected) = send(&app, agent).await;
+        assert_eq!(status, StatusCode::OK, "{projected}");
+        assert!(projected.get("_managed_takes").is_none());
+        let document = dir.join("project.json");
+        let before = fs::read(&document).unwrap();
+        let put = |rev, body| window_request("PUT", &format!("{route}?rev={rev}"), "one", body);
+        for (path, value) in [
+            ("/performance", Value::Null), ("/performance", json!({"schema":1})),
+            ("/performance/schema", json!(2)), ("/reading_revisions", json!({})),
+            ("/reading_revisions", Value::Null), ("/reading_revisions/b17@1", json!("other")),
+            ("/chapters/0/blocks/0/active", Value::Null), ("/chapters/0/blocks/0/pinned", Value::Null),
+            ("/chapters/0/blocks/0/review", json!("approved")), ("/chapters/0/blocks/0/id", json!("new")),
+            ("/chapters/0/blocks/0/takes", json!([])), ("/chapters/0/blocks/0/takes/0/file", json!("other.wav")),
+            ("/chapters/0/blocks/0/takes/0/source", json!("own")), ("/chapters/0/blocks/1/takes/0/file", json!("ONE.wav")),
+        ] {
+            let mut body = original.clone();
+            body["_managed_takes"] = json!([]);
+            *body.pointer_mut(path).unwrap() = value;
+            assert_eq!(send(&app, put(1, body)).await.0, StatusCode::BAD_REQUEST, "{path}");
+        }
+        let mut trimmed = original.clone();
+        trimmed["chapters"][0]["blocks"][0]["takes"][0]["cut"] = json!([0.1,0.9]);
+        assert_eq!(send(&app, put(1, trimmed)).await.0, StatusCode::BAD_REQUEST);
+        let replace = window_request("POST", &format!("{route}/text?rev=1"), "two", json!({"text":"other"}));
+        assert_eq!(send(&app, replace).await.0, StatusCode::BAD_REQUEST);
+        assert_eq!(fs::read(&document).unwrap(), before);
+        assert!(changes(&mut events, &pid).is_empty());
+        let mut body = original.clone();
+        body.as_object_mut().unwrap().remove("reading_revisions");
+        body["chapters"][0]["blocks"][1]["takes"][0]["cut"] = json!([0.1,0.9]);
+        let (status, mut updated) = send(&app, put(1, body)).await;
+        assert_eq!(status, StatusCode::OK, "{updated}");
+        assert_eq!(updated["reading_revisions"]["b17@1"], text);
+        assert_eq!(send(&app, put(1, original)).await.0, StatusCode::CONFLICT);
+        updated.as_object_mut().unwrap().remove("performance");
+        updated.as_object_mut().unwrap().remove("reading_revisions");
+        updated["chapters"][0]["blocks"][0]["text"] = json!("Новая версия.");
+        let response = app.clone().oneshot(put(2, updated)).await.unwrap();
+        assert_eq!(response.headers()["x-project-rev"], "3");
+        let (status, answer) = direct(response).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["_managed_takes"][0]["managed"], false);
+        assert_eq!(answer["_managed_takes"][0]["reason"], "listen_only");
+        assert_eq!(answer, send(&app, request("GET", &route, Value::Null)).await.1);
+        let saved = crate::speech::load(&state.workspace, &pid).unwrap();
+        assert_eq!(saved.acting_history("b17", 1).unwrap(), book.acting_history("b17", 1).unwrap());
+        assert_eq!(saved.reading_revisions["b17@1"].as_bytes(), text.as_bytes());
+        assert_eq!(fs::read(wav).unwrap(), b"RIFF-recorded");
+        assert!(!fs::read_to_string(document).unwrap().contains("_managed_takes"));
+        assert_eq!(changes(&mut events, &pid).len(), 2);
+    }
+
     fn changes(page: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {
         let mut changes = Vec::new();
         while !page.is_empty() {
@@ -977,6 +1108,46 @@ mod route_tests {
                 assert_eq!(error["error"], "bad_scope");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn text_and_lifecycle_check_the_exact_window_revision_before_moving_files() {
+        let root = tempfile::tempdir().unwrap();
+        let pid = saved_project(root.path());
+        let state = AppState::new(root.path());
+        let dir = state.workspace.join(&pid);
+        let app = crate::build_router(state).layer(axum::Extension(TestBin {
+            delete: move_to_bin, restore: return_from_bin,
+        }));
+        let path = format!("/projects/{pid}");
+        let (_, legacy) = send(&app, window_request("GET", &path, "two", Value::Null)).await;
+        assert!(legacy.get("performance").is_none() && legacy.get("_managed_takes").is_none());
+        let put = window_request("PUT", &format!("{path}?rev=1"), "one", legacy.clone());
+        assert_eq!(send(&app, put).await.0, StatusCode::OK);
+        let mut events = crate::app::subscribe_project_events();
+        let before = std::fs::read(dir.join("project.json")).unwrap();
+        let replace = || window_request("POST", &format!("{path}/text?rev=1"), "one", json!({"text":"late"}));
+        let delete = |rev| window_request("DELETE", &format!("{path}?rev={rev}"), "one", Value::Null);
+        let restore = |rev| window_request("POST", &format!("{path}/restore?rev={rev}"), "two", Value::Null);
+        let late = || window_request("PUT", &format!("{path}?rev=1"), "two", legacy.clone());
+        for rejected in [late(), replace(), delete(1)] {
+            assert_eq!(send(&app, rejected).await.0, StatusCode::CONFLICT);
+        }
+        assert_eq!(std::fs::read(dir.join("project.json")).unwrap(), before);
+        assert!(changes(&mut events, &pid).is_empty());
+        assert_eq!(send(&app, delete(2)).await.0, StatusCode::OK);
+        assert_eq!(changes(&mut events, &pid).len(), 2);
+        for rejected in [late(), replace(), restore(1)] {
+            assert_eq!(send(&app, rejected).await.0, StatusCode::CONFLICT);
+            assert!(!dir.exists());
+        }
+        assert!(changes(&mut events, &pid).is_empty());
+        let response = app.clone().oneshot(restore(2)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["x-project-rev"], "3");
+        assert_eq!(std::fs::read(dir.join("project.json")).unwrap(), before);
+        assert_eq!(std::fs::read(dir.join("takes/saved.wav")).unwrap(), b"RIFF");
+        assert_eq!(changes(&mut events, &pid).len(), 2);
     }
 
     #[tokio::test]

@@ -296,6 +296,15 @@ pub(crate) async fn compare(State(state): State<AppState>, Path(pid): Path<Strin
 pub(crate) async fn compare_decision(State(state): State<AppState>, Path(pid): Path<String>, Json(body): Json<Decision>) -> Reply {
     let p = paths(&state);
     joined(tokio::task::spawn_blocking(app::carry(move || {
+        if body.comparison_token.starts_with("engine-") {
+            let picked = match body.choice {
+                Choice::A => Some(0),
+                Choice::B => Some(1),
+                Choice::Tie | Choice::Close => None,
+            };
+            return jobs::engine_ab::decide(&p, &pid, &body.comparison_token, picked, matches!(body.choice, Choice::Close))
+                .map(Json).map_err(failed);
+        }
         let entry = {
             let mut entries = PREVIEWS.lock().map_err(failed)?;
             let index = entries.iter().position(|e| e.project == p.workspace.join(&pid)

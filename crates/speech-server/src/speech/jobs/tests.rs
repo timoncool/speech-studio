@@ -2,6 +2,151 @@
 #[cfg(test)]
 mod tests {
     #[test]
+    fn seed_base_drives_cached_keys_and_confirmed_next_attempt() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, _) = manual_choice_tests::fixture(root.path());
+        let mut project = crate::speech::load(&p.workspace, &pid).unwrap();
+        project.settings.params.seed = 19;
+        let key = |project: &SpeechProject| {
+            let b = &project.chapters[0].blocks[0];
+            let cached = keys_cached(&p, project);
+            let render = block_identity(&p, project, b).unwrap().into_render();
+            assert_eq!(cached["line"], render);
+            render
+        };
+        let max = tts_host::SEED_RANGE - 1;
+        for (mode, base, seed) in [("inc", max - 1, 0), ("dec", 1, max)] {
+            let b = project.block_mut("line").unwrap();
+            b.params = Some(tts_host::Params { seed_mode: mode.into(), seed: 7, ..Default::default() });
+            b.seed_override = Some(Some(base));
+            let original = key(&project);
+            let view = sp::with_status(&project, &keys_cached(&p, &project));
+            assert_eq!(view["status"]["line"]["next_seed"], json!({
+                "base": base, "mode": mode, "take": 3, "seed": seed
+            }));
+            project.settings.params.seed = base;
+            assert_eq!(key(&project), original);
+            project.block_mut("line").unwrap().seed_override = Some(Some(0));
+            assert_ne!(key(&project), original);
+            project.block_mut("line").unwrap().seed_override = Some(None);
+            assert_eq!(key(&project), original);
+            project.settings.params.seed = 17;
+            assert_ne!(key(&project), original);
+            project.block_mut("line").unwrap().seed_override = None;
+            let legacy = key(&project);
+            project.block_mut("line").unwrap().seed_override = Some(Some(7));
+            assert_eq!(key(&project), legacy);
+        }
+        project.block_mut("line").unwrap().params.as_mut().unwrap().seed_mode = "random".into();
+        let random = key(&project);
+        project.block_mut("line").unwrap().seed_override = Some(Some(0));
+        assert_eq!(key(&project), random);
+        let view = sp::with_status(&project, &keys_cached(&p, &project));
+        assert!(view["status"]["line"].get("next_seed").is_none());
+        project.block_mut("line").unwrap().engine = Some("google".into());
+        let b = &project.chapters[0].blocks[0];
+        assert!(block_identity(&p, &project, b).unwrap_err().contains("seed_override"));
+        assert!(keys_cached(&p, &project)["line"].starts_with('!'));
+    }
+
+    #[test]
+    fn retry_uses_the_admitted_base_and_persists_the_host_seed() {
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, scope) = manual_choice_tests::fixture(root.path());
+        crate::speech::edit(&p.workspace, &pid, |project| {
+            project.settings.auto_stress = false;
+            project.settings.params.seed = 1;
+            let b = project.block_mut("line").unwrap();
+            b.params = Some(tts_host::Params { seed_mode: "dec".into(), seed: 77, ..Default::default() });
+            b.seed_override = Some(None);
+            b.takes[0].seed = 1234;
+        }).unwrap();
+        let project = crate::speech::load(&p.workspace, &pid).unwrap();
+        let b = &project.chapters[0].blocks[0];
+        let key = block_identity(&p, &project, b).unwrap().into_render();
+        let mut series = BTreeMap::from([(b.id.clone(), RenderSeries {
+            block: b.clone(), key: key.clone(), higgs: plan_higgs(&p, &project, b),
+        })]);
+        let render = |mode: &'static str, seed: u64, actual: u64, spoken: Option<&'static str>| {
+            let (p, pid, project) = (p.clone(), pid.clone(), project.clone());
+            render_snapshot_tests::RENDER.set(Some(Box::new(move |selected, n| {
+                let b = &project.chapters[0].blocks[0];
+                let snapshot = JobSnapshot::Host(selected.clone());
+                let mut phrases = 0;
+                let (samples, ignored, take, _) = synth_local_using(
+                    &p, &pid, &project, b, n, &[], spoken, Some(&snapshot),
+                    |_| Ok(()), |_, _| panic!("no reference"), |_, req, _| {
+                        assert_eq!((req.params.seed_mode.as_str(), req.params.seed), (mode, seed));
+                        phrases += 1;
+                        Ok(tts_host::Synth {
+                            samples: vec![0.1; 4800], sr: SR as i32,
+                            seed: if phrases == 1 { actual } else { 42 }, temperature: 1.0,
+                            seconds: 0.2, defects: Vec::new(), flawed: None, reference_digest: None,
+                        })
+                    }, |_, _| Ok(selected.tag()), |samples| fit_to_cue(&project, b, samples),
+                )?;
+                if spoken.is_some() {
+                    assert_eq!(phrases, 2);
+                    assert_eq!(take.seed, 0, "a later phrase must not replace a real zero seed");
+                }
+                Ok((samples, ignored, take))
+            })));
+        };
+        render("dec", tts_host::SEED_RANGE - 1, 33, None);
+        let again = retry_failed_series(&project, &scope, &[b.id.clone()], &mut series, |id, series| {
+            render_series(&p, &pid, id, 1, "retry", &|_| {}, Some(&scope), series)
+        }).unwrap();
+        assert_eq!(again.made["line"], [3]);
+        let repeat = Scope { seed: Some(0), ..scope.clone() };
+        let _repeat = ScopedSeed::enter(&repeat);
+        render("fixed", 0, 0, Some("[pause 50ms] First. [pause 50ms] Second."));
+        assert_eq!(voice_block_in_scope(&p, &pid, "line", 1, "synth", &|_| {}, Some(&repeat)).unwrap(), [4]);
+        let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+        let block = &saved.chapters[0].blocks[0];
+        assert_eq!(block.takes[..2], b.takes);
+        assert_eq!((block.takes[2].source.as_str(), block.takes[2].seed), ("retry", 33));
+        assert_eq!(block.takes[2].key, key);
+        assert_eq!(block.takes[3].seed, 0);
+        assert_eq!(block.seed_override, Some(None));
+    }
+
+    #[test]
+    fn concurrent_seed_edit_discards_a_retry_before_publication() {
+        use std::{cell::Cell, rc::Rc};
+        for change_project in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (p, pid, scope) = manual_choice_tests::fixture(root.path());
+            crate::speech::edit(&p.workspace, &pid, |project| {
+                project.settings.params.seed = 12;
+                let b = project.block_mut("line").unwrap();
+                b.params = Some(tts_host::Params { seed_mode: "inc".into(), ..Default::default() });
+                b.seed_override = Some(None);
+            }).unwrap();
+            let before = crate::speech::load(&p.workspace, &pid).unwrap();
+            let calls = Rc::new(Cell::new(0));
+            let (workspace, id) = (p.workspace.clone(), pid.clone());
+            manual_choice_tests::mock_render(&calls, move || {
+                crate::speech::edit(&workspace, &id, |project| {
+                    if change_project {
+                        project.settings.params.seed = 13;
+                    } else {
+                        project.block_mut("line").unwrap().seed_override = Some(Some(12));
+                    }
+                }).unwrap();
+            });
+            let made = voice_block_in_scope(&p, &pid, "line", 1, "retry", &|_| {}, Some(&scope)).unwrap();
+            assert_eq!(calls.get(), 1);
+            assert!(made.is_empty());
+            let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+            let b = &saved.chapters[0].blocks[0];
+            assert_eq!(b.active, Some(1));
+            assert_eq!(b.takes, before.chapters[0].blocks[0].takes);
+            assert_eq!(saved.settings.params.seed, if change_project { 13 } else { 12 });
+            assert_eq!(b.seed_override, if change_project { Some(None) } else { Some(Some(12)) });
+        }
+    }
+
+    #[test]
     fn admitted_voice_reaches_phrases_and_rejects_changed_generation() {
         use std::fs;
         let root = tempfile::tempdir().unwrap();

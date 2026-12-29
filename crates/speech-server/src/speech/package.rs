@@ -19,11 +19,14 @@ pub const FORMAT: &str = "speechproj";
 pub const VERSION: u32 = 3;
 
 mod media;
+mod performance;
 mod portable;
 mod stage;
 
 #[cfg(test)]
 mod boundary_tests;
+#[cfg(test)]
+mod performance_tests;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct EngineNeed {
@@ -253,8 +256,17 @@ pub fn voices_of(project: &SpeechProject) -> Vec<String> {
 
 /// Собрать `.speechproj` проекта в его папку экспорта; ответ — имя файла и размер.
 pub fn pack(p: &SpeechPaths, pid: &str, with_audio: bool) -> Result<(String, u64), String> {
-    let project = crate::speech::load(&p.workspace, pid)?;
-    pack_project(p, pid, project, with_audio, false)
+    pack_reviewed(p, pid, with_audio, None)
+}
+
+pub(super) fn pack_reviewed(
+    p: &SpeechPaths, pid: &str, with_audio: bool, review: Option<(u64, &BTreeSet<String>)>,
+) -> Result<(String, u64), String> {
+    let project = match review {
+        Some((revision, _)) => super::storage::with_writer(&p.workspace, pid, revision, |book| Ok(book.clone()))?,
+        None => crate::speech::load(&p.workspace, pid)?,
+    };
+    export_project(p, pid, project, with_audio, false, review)
 }
 
 // A file name (even an agent-generated one) is not evidence about its current bytes.
@@ -309,8 +321,16 @@ fn validate_pending(project: &SpeechProject, with_audio: bool, declared: &BTreeM
     Ok(())
 }
 
-fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_audio: bool, agent: bool) -> Result<(String, u64), String> {
+fn pack_project(p: &SpeechPaths, pid: &str, project: SpeechProject, with_audio: bool, agent: bool) -> Result<(String, u64), String> {
+    export_project(p, pid, project, with_audio, agent, None)
+}
+
+fn export_project(
+    p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_audio: bool, agent: bool,
+    review: Option<(u64, &BTreeSet<String>)>,
+) -> Result<(String, u64), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    performance::export(&p.workspace.join(pid), &mut project, with_audio, review.map(|(_, ids)| ids), &mut files)?;
     if !with_audio {
         for c in &mut project.chapters {
             for b in &mut c.blocks {
@@ -416,7 +436,12 @@ fn pack_project(p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_aud
     }
     drop(check);
     let name = format!("{}.speechproj", crate::speech::jobs::file_stem(&project.name, None));
-    tmp.persist(dir.join(&name)).map_err(|e| format!("{name}: {e}"))?;
+    let publish = || tmp.persist(dir.join(&name)).map_err(|e| format!("{name}: {e}"));
+    if let Some((revision, _)) = review {
+        super::storage::with_writer(&p.workspace, pid, revision, |_| publish())?;
+    } else {
+        publish()?;
+    }
     Ok((name, length))
 }
 
@@ -426,7 +451,31 @@ pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), St
 }
 
 pub fn unpack_reader<R: Read + Seek>(p: &SpeechPaths, reader: R) -> Result<(String, Vec<String>), String> {
-    let prepared = stage::prepare_import(p, reader)?;
+    unpack_reviewed(p, reader, None)
+}
+
+pub(super) fn unpack_reviewed<R: Read + Seek>(
+    p: &SpeechPaths, mut reader: R, review: Option<(&str, &BTreeSet<String>)>,
+) -> Result<(String, Vec<String>), String> {
+    let prepared = if let Some((expected, ids)) = review {
+        // Parse exactly the bytes reviewed, even if the original reader changes between seeks.
+        let mut snapshot = tempfile::tempfile().map_err(|e| e.to_string())?;
+        reader.rewind().map_err(|e| e.to_string())?;
+        let mut digest = Sha256::new();
+        let mut buffer = [0; 16384];
+        loop {
+            let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            digest.update(&buffer[..n]);
+            snapshot.write_all(&buffer[..n]).map_err(|e| e.to_string())?;
+        }
+        if digest_hex(digest) != expected {
+            return Err(performance::conflict());
+        }
+        stage::prepare_reviewed(p, snapshot, Some(ids))?
+    } else {
+        stage::prepare_import(p, reader)?
+    };
     stage::publish_prepared(p, prepared)
 }
 

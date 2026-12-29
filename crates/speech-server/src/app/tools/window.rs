@@ -231,10 +231,12 @@ pub(super) fn window(command: &'static str, args: &Value, seconds: u64) -> Resul
 /// The request's author: a window of the page by its mark, an agent through the MCP tools, or
 /// another program calling the API.
 fn actor_of(headers: &HeaderMap) -> String {
+    if headers.contains_key(AGENT_HEADER) {
+        return "agent".into();
+    }
     let mark = headers.get(WINDOW_HEADER).and_then(|value| value.to_str().ok()).filter(|mark| !mark.is_empty() && mark.len() <= 64 && mark.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'));
     match mark {
         Some(mark) => format!("window:{mark}"),
-        None if headers.contains_key(AGENT_HEADER) => "agent".into(),
         None => "api".into(),
     }
 }
@@ -324,7 +326,9 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     };
     let document = whole_project || dictionary || listening.is_some();
     let pid = pid.or(listening);
-    let expected = if document && matches!(method, Method::GET | Method::PUT) {
+    let lifecycle = pid.is_some() && ((method == Method::DELETE && depth == 2)
+        || (method == Method::POST && matches!(parts.as_slice(), ["projects", _, "restore"])));
+    let expected = if lifecycle || (document && matches!(method, Method::GET | Method::PUT | Method::POST)) {
         match requested_revision(&request) {
             Ok(value) => value,
             Err(response) => return response,
@@ -357,7 +361,7 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     if outcome.conflicted() {
         return conflict();
     }
-    if document && response.status().is_success() {
+    if (document || lifecycle) && response.status().is_success() {
         let shown = if let Some((dir, before)) = before {
             match snapshot(dir).await {
                 Ok(after) if after == before => Some(before),
@@ -1247,6 +1251,9 @@ mod tests {
         assert_eq!(ignored.status(), StatusCode::OK);
         assert!(!ignored.headers().contains_key(REV_HEADER));
         let text = send(&router, Method::POST, "/projects/invalidrev/text?rev=bad", &[(REV_HEADER, "-1")]).await;
+        assert_error(text, StatusCode::BAD_REQUEST, "invalid_revision").await;
+        assert!(!folder.path().join("invalidrev").exists());
+        let text = send(&router, Method::POST, "/projects/invalidrev/text?rev=0", &[]).await;
         assert_eq!(text.headers()[REV_HEADER], "1");
     }
 

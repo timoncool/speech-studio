@@ -415,6 +415,7 @@ mod tests {
         edited.note = "Проверено".into();
         edited.direction = "  шёпотом  ".into();
         edited.review = "approved".into();
+        edited.approved_take = Some(7);
         edited.voice = Some("Voice".into());
         edited.own_ref = Some(sp::OwnRef { file: "ref.wav".into(), text: "Да.".into(), whole: true });
         edited.takes.push(sp::Take { n: 7, file: "take.wav".into(), duration: 1.5, text: "Без имени.".into(), ..Default::default() });

@@ -101,17 +101,19 @@ fn check_features(features: &BTreeMap<String, Feature>) -> Result<(), String> {
 
 fn check_stored_plan(plan: &PerformancePlan, sample: Option<&PerformanceSample>, retained: bool) -> Result<(), Status> {
     if plan.route != Route::VoiceConversion || !retained
-        || sample.is_none_or(|source| source.availability == Availability::Available)
+        || sample.is_none_or(|source| source.availability == Availability::Available && source.consent)
     {
         return plan.check(sample);
     }
-    // The conversion records consent at render time, not a grant to reuse a deleted sample.
+    // Render-time consent is part of the frozen recipe. It is not a new grant
+    // to use a deleted recording or a recording imported without consent.
     let vc = plan.conversion.as_ref().ok_or(Status::Invalid)?;
     let source = sample.ok_or(Status::Invalid)?;
     let snap = &plan.snapshot;
     let link = &snap.transition;
     let map = &plan.range_map;
-    if source.purpose != Purpose::Line || source.id != vc.sample_id || source.rev != vc.sample_rev
+    if (source.availability == Availability::Available && source.transcript.as_ref().is_none_or(|t| !t.confirmed))
+        || source.purpose != Purpose::Line || source.id != vc.sample_id || source.rev != vc.sample_rev
         || source.audio != vc.input || source.storage != vc.storage
         || source.reading.as_ref() != Some(&snap.reading.selected)
         || (source.sample_lang != snap.language_plan.speech_lang.effective && source.segments.is_empty())
@@ -127,7 +129,8 @@ fn check_stored_plan(plan: &PerformancePlan, sample: Option<&PerformanceSample>,
         || link.source != Source::Library || link.mode != LinkMode::Off || link.previous.is_some()
         || snap.reference_mode != Requested::Auto || plan.reference_policy.is_some()
         || (plan.voice_kind == VoiceKind::Clone && matches!(plan.engine.as_str(), "qwen3-tts" | "qwen3-tts-ru"))
-        || !plan.commands.is_empty() || vc.target.from >= vc.target.to || vc.target.hash == vc.input.hash
+        || !plan.commands.is_empty() || vc.target.from >= vc.target.to || vc.target.sample_rate == 0
+        || vc.target.hash == vc.input.hash
     {
         return Err(Status::Invalid);
     }
@@ -495,15 +498,17 @@ impl SpeechProject {
     pub(in crate::speech) fn reconcile_selection(&mut self, before: Option<SelectionInputs>) {
         let Some(before) = before else { return };
         let Some(doc) = &self.performance else { return };
-        // Leave ambiguous or foreign input intact for the normal validation error.
+        // Imported, recorded plans keep their original project ID. Only live
+        // plans participate in selection; storage verifies the history receipt.
         let Some(prior) = before.plans.values().next() else { return };
         let mut ids = HashSet::new();
-        if self.validate_performance_pid(&prior.snapshot.project_id).is_err()
-            || doc.plans.iter().flatten().any(|plan| !ids.insert(&plan.id))
-        {
+        let retained: HashSet<_> = doc.takes.iter().flatten().map(|t| &t.plan_id).collect();
+        if doc.plans.iter().flatten().any(|plan| {
+            !ids.insert(&plan.id) || (!retained.contains(&plan.id)
+                && plan.snapshot.project_id != prior.snapshot.project_id)
+        }) {
             return;
         }
-        let retained: HashSet<_> = doc.takes.iter().flatten().map(|t| &t.plan_id).collect();
         let blocks: HashMap<_, _> = self.blocks().map(|b| (&b.id, b)).collect();
         let continuations = std::cell::OnceCell::new();
         let limit = self.continuation_limit();
@@ -537,7 +542,7 @@ impl SpeechProject {
         }
     }
 
-    fn remove_current_plans(&mut self, stale: &HashSet<String>) {
+    pub(in crate::speech) fn remove_current_plans(&mut self, stale: &HashSet<String>) {
         if stale.is_empty() { return; }
         let doc = self.performance.as_mut().unwrap();
         let plans = doc.plans.as_mut().unwrap();

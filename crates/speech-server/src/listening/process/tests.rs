@@ -112,7 +112,15 @@ async fn preview_only_even_if_http_adds_keep_actions() {
         assert!(error.contains(reason), "{error}");
         calls.push(json!({"name":"listen_process","arguments":args}));
         args.as_object_mut().unwrap().remove("pid");
-        http(&router, "/listen/recording1/process", Some(args), StatusCode::BAD_REQUEST).await;
+        let status = if args["operation"] == "region_keep" {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        let response = http(&router, "/listen/recording1/process", Some(args), status).await;
+        if status == StatusCode::FORBIDDEN {
+            assert_eq!(serde_json::from_slice::<Value>(&response).unwrap()["error"], "window_only");
+        }
     }
     let batch = call("studio_batch", json!({"calls":calls,"keep_going":true})).await.unwrap();
     let results = batch["calls"].as_array().unwrap();

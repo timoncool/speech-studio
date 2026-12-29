@@ -149,6 +149,12 @@ fn stage_resources(
 pub(super) fn prepare_import<R: Read + Seek>(
     p: &SpeechPaths, reader: R,
 ) -> Result<PreparedImport, String> {
+    prepare_reviewed(p, reader, None)
+}
+
+pub(super) fn prepare_reviewed<R: Read + Seek>(
+    p: &SpeechPaths, reader: R, selected: Option<&BTreeSet<String>>,
+) -> Result<PreparedImport, String> {
     let mut archive = CheckedZip::package(reader)?;
     if !archive.names().contains("manifest.json") {
         return Err(t!("speechproj-not-a-package"));
@@ -207,8 +213,15 @@ pub(super) fn prepare_import<R: Read + Seek>(
         }
     }
     validate_pending(&project, manifest.with_audio, &declared)?;
+    if !manifest.with_audio && project.performance.is_some()
+        && project.blocks().any(|b| !b.takes.is_empty() || b.active.is_some() || b.pinned.is_some() || b.approved_take.is_some())
+    {
+        return Err("performance take without audio".into());
+    }
     let resources = media::resources(&project, manifest.with_audio, manifest.version)?;
     let mut expected: BTreeSet<&str> = resources.keys().map(String::as_str).collect();
+    let recordings = performance::attachments(&project, selected)?;
+    expected.extend(recordings.iter().map(String::as_str));
     expected.insert("project.json");
     if !manifest.voices.is_empty() {
         expected.insert("voices.zip");
@@ -264,6 +277,7 @@ pub(super) fn prepare_import<R: Read + Seek>(
     }
 
     media::prepare(&project_root, &resources, &mut archive, &declared)?;
+    performance::import(&project_root, &pid, &mut project, &mut archive, &declared, selected)?;
     let resources = stage_resources(resources, &project_root)?;
     write_private_project(project_stage.path(), &pid, &project)?;
     let destination = archive_import::Destination::capture(p, &project_root, prepared_voices)?;

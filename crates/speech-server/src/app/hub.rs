@@ -1,5 +1,8 @@
 //! Studio Hub in Speech Studio: independent opt-ins for anonymous statistics and external news.
 
+pub(crate) mod device;
+#[cfg(test)]
+mod device_tests;
 mod privacy;
 mod reports;
 #[cfg(test)]
@@ -7,7 +10,7 @@ mod notice_tests;
 #[cfg(test)]
 mod report_tests;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
@@ -15,7 +18,7 @@ use axum::body::{to_bytes, Body};
 use axum::extract::{Json, Request};
 use axum::http::{header, Method, StatusCode};
 use axum::middleware::{from_fn, Next};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 #[cfg(test)]
 use axum::routing::post;
 use serde_json::{json, Value};
@@ -34,16 +37,9 @@ fn client() -> Option<&'static studio_hub_client::Hub> {
     controller().map(|controller| &controller.hub)
 }
 
-/// The models folder, whose active.json says what a job ran on.
-static MODELS: OnceLock<PathBuf> = OnceLock::new();
-/// The projects folder, whose project says which engines voiced it.
-static WORKSPACE: OnceLock<PathBuf> = OnceLock::new();
-
 /// Starts the hub once, inside the tokio runtime of the server; a state file that cannot be read leaves the studio
 /// without it, said once.
-pub fn start(repo_root: &Path, workspace: &Path) {
-    let _ = MODELS.set(crate::app::models_root(repo_root));
-    let _ = WORKSPACE.set(workspace.to_path_buf());
+pub fn start(repo_root: &Path, _workspace: &Path) {
     HUB.get_or_init(|| {
         let gpu = crate::engines::hw::gpu_report();
         let name = gpu.name.clone().unwrap_or_default().to_ascii_lowercase();
@@ -82,7 +78,7 @@ pub fn start(repo_root: &Path, workspace: &Path) {
                 vram_gb: studio_hub_client::Gpu::vram_bucket(crate::engines::hw::snapshot().total_vram),
                 backend: if gpu.cuda13_ok { "cuda" } else { "cpu" }.into(),
                 compute: gpu.compute.clone(),
-                active: Some(if gpu.cuda13_ok { "cuda" } else { "cpu" }.to_string()),
+                active: None,
             },
             ui_lang: "en".into(),
             urls: Vec::new(),
@@ -90,11 +86,6 @@ pub fn start(repo_root: &Path, workspace: &Path) {
         match studio_hub_client::Hub::new(config) {
             Ok(hub) => {
                 let controller = StudioHub::open(hub, repo_root);
-                if let Some(root) = MODELS.get() {
-                    if let Some(backend) = chosen_backend(root) {
-                        controller.hub.computes_on(backend);
-                    }
-                }
                 controller.start();
                 crate::UPDATE_ACCESS.set(|| self::controller()?.update_permit()).expect("single Hub");
                 let activity = controller.clone();
@@ -194,53 +185,8 @@ pub fn setup_failed(code: &str, ids: &[String], detail: &str) {
     }
 }
 
-/// Work that had the engine to itself (the job queue runs one job at a time): the seconds of sound it made and the
-/// seconds the engine took, for the speed of each class of card.
-pub(crate) fn worked(kind: &str, media_secs: f64, work: std::time::Duration) {
-    let set = (kind == "synth").then(synth_set).flatten();
-    worked_on(kind, set.as_deref().unwrap_or(""), media_secs, work);
-}
-
-/// The voicing model the studio's settings put together, without the `tts:` stage prefix the hub's set name forbids
-/// (`:` is not in a set name); None when the models folder is unknown.
-fn synth_set() -> Option<String> {
-    let root = MODELS.get()?.as_path();
-    let picked = models_in_use(root, &["tts"]);
-    let name = picked.first()?.strip_prefix("tts:")?;
-    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || "._+-".contains(c))).then(|| name.to_string())
-}
-
-/// The same work counted for the model set it ran on (`set`: a ready-made set's name, empty for one put together by
-/// hand): the totals as [`worked`], and the seconds of this set beside them, so the hub compares sets on one card.
-pub(crate) fn worked_on(kind: &str, set: &str, media_secs: f64, work: std::time::Duration) {
-    let Some(controller) = controller() else { return };
-    let named = (!set.is_empty()).then(|| set);
-    controller.hub.worked_on(kind, named, media_secs, work);
-    controller.recorded();
-}
-
-/// The backend the engine said it computes on, as its own log names it ("CUDA0", "Vulkan0", "CPU"): kept for the day
-/// as the backend alone, so the hub tells a card that computes from one whose backend did not load.
-pub(crate) fn computes_on(backend: &str) {
-    if let Some(hub) = client() {
-        hub.computes_on(backend);
-    }
-}
-
-/// The voicing backend the settings choose now, counted for the day when the studio is up and the choice changed.
-pub fn note_backend() {
-    let Some(root) = MODELS.get() else { return };
-    if let Some(backend) = chosen_backend(root) {
-        computes_on(backend);
-    }
-}
-
-/// The backend the studio's voicing engines run on now, as the settings' `tts_backend` choice names it: the card's CUDA
-/// build, Vulkan, or the processor. None when the choice names a build the computer cannot run.
-fn chosen_backend(root: &Path) -> Option<&'static str> {
-    let build = crate::engines::acpp::build_for(crate::engines::models::server_choice(root, "tts_backend")).ok()?;
-    Some(crate::engines::acpp::backend_key(build.backend()))
-}
+/// Settings changes are not evidence that the engine did work.
+pub fn note_backend() {}
 
 fn setup_failure(code: &str, ids: &[String], detail: &str) -> String {
     let host = detail.split("://").nth(1).map(|rest| rest.split(['/', ':', ' ', ')']).next().unwrap_or("")).unwrap_or("");
@@ -251,8 +197,7 @@ fn setup_failure(code: &str, ids: &[String], detail: &str) -> String {
 /// a failure keeps its reason, which the hub client scrubs, and finished work names the models it ran on.
 pub(crate) fn job_ended(completion: &JobCompletion) {
     if let Some(controller) = controller() {
-        record_job(Some(&controller.hub), completion);
-        if completion.kind != JobKind::Frame {
+        if device::deliver(completion, |receipt| record_job(Some(&controller.hub), completion, &receipt)).is_some() {
             controller.recorded();
         }
     }
@@ -270,80 +215,24 @@ fn completion_counter(kind: JobKind, status: JobStatus) -> Option<String> {
     Some(format!("{}_{outcome}", kind.as_str()))
 }
 
-fn record_job(hub: Option<&studio_hub_client::Hub>, completion: &JobCompletion) {
+fn record_job(hub: Option<&studio_hub_client::Hub>, completion: &JobCompletion, work: &device::Work) {
     let Some(hub) = hub else { return };
     let (kind, status) = (completion.kind, completion.status);
     let Some(counter) = completion_counter(kind, status) else { return };
-    let (error, pid) = (completion.error.as_deref(), completion.pid.as_deref());
+    let error = completion.error.as_deref();
     hub.count(&counter, 1);
     match status {
         JobStatus::Done => {
-            if let Some(models) = completion.actual_models() {
-                if !models.is_empty() {
-                    hub.used_models(None, &models, 1);
-                }
-                return;
+            if let Some(models) = completion.actual_models().filter(|models| !models.is_empty()) {
+                hub.used_models(None, &models, 1);
             }
-            let stages: &[&str] = match kind {
-                JobKind::Analyze => &["asr", "llm", "vision", "sep"],
-                JobKind::Retranslate => &["llm"],
-                JobKind::DubAudio => &["tts"],
-                JobKind::Render => &["tts", "sep"],
-                JobKind::VoiceTranscript => &["asr"],
-                JobKind::VoiceClean => &["sep"],
-                JobKind::VoiceDesign => &["tts"],
-                JobKind::Synth => &["tts"],
-                _ => &[],
-            };
-            match (kind, pid.and_then(voiced_by)) {
-                (JobKind::Synth, Some(engines)) => hub.used_models(None, &engines, 1),
-                _ => match MODELS.get() {
-                    Some(root) if !stages.is_empty() => hub.used_models(None, &models_in_use(root, stages), 1),
-                    _ => {}
-                },
+            if kind == JobKind::Synth {
+                work.report(hub);
             }
         }
         JobStatus::Cancelled => {}
         _ => hub.failed(kind.as_str(), &crate::i18n::in_english(error.unwrap_or(""))),
     }
-}
-
-/// The engines a project's blocks are voiced by, each as `tts:<engine>`: a project, a character and a block each pick
-/// their own, so the studio's own choice of Higgs says nothing of them.
-fn voiced_by(pid: &str) -> Option<Vec<String>> {
-    let project = crate::speech::load(WORKSPACE.get()?, pid).ok()?;
-    let engines: std::collections::BTreeSet<String> = project.blocks().map(|b| format!("tts:{}", project.engine_of(b))).collect();
-    (!engines.is_empty()).then(|| engines.into_iter().collect())
-}
-
-/// What these stages run on now, each as `stage:model`: Dub has no named sets, its choice per stage is the set.
-fn models_in_use(mroot: &Path, stages: &[&str]) -> Vec<String> {
-    use crate::engines::models;
-    use crate::engines::models::LlmBackend;
-    let sel = models::load_selection(mroot);
-    let slot = |key: &str| sel.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|value| !value.is_empty()).unwrap_or("default").to_string();
-    stages
-        .iter()
-        .map(|&stage| match stage {
-            "tts" => match models::tts_provider(mroot) {
-                "local" => format!("tts:higgs-{}", slot("tts")),
-                provider => format!("tts:{provider}:{}", models::tts_model(mroot)),
-            },
-            "asr" if models::openrouter_asr_on(mroot) => format!("asr:openrouter:{}", slot("or_asr")),
-            "asr" if slot("asr_engine") == "whisper" => "asr:crisperwhisper-turbo".to_string(),
-            "asr" if slot("asr_engine") == "nemotron" => "asr:nemotron-3.5-int8".to_string(),
-            "asr" if slot("asr_engine") == "gigaam" => format!("asr:gigaam-{}", if slot("asr") == "multilingual" { "multilingual-v2" } else { "v4" }),
-            "asr" if slot("asr_engine").starts_with("gguf-") => format!("asr:{}", slot("asr_engine")),
-            "asr" => format!("asr:parakeet-{}", slot("asr")),
-            "sep" => format!("sep:roformer-{}", slot("sep")),
-            stage => match models::llm_backend(mroot, stage) {
-                LlmBackend::Local => format!("{stage}:gemma-{}", slot("mt")),
-                LlmBackend::Server => format!("{stage}:server"),
-                LlmBackend::OpenRouter => format!("{stage}:openrouter:{}", models::openrouter_model(mroot, stage)),
-                LlmBackend::Agent => format!("{stage}:agent"),
-            },
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -370,7 +259,7 @@ mod tests {
 
     #[tokio::test]
     async fn missing_hub_completion_observer_keeps_job_results() {
-        let queue = crate::jobs::JobQueue::with_completion_observer(|completion| record_job(None, completion));
+        let queue = crate::jobs::JobQueue::with_completion_observer(|completion| record_job(None, completion, &Default::default()));
         for expected in [Ok(serde_json::json!({"done":true})), Err("job error".to_string())] {
             let answer = expected.clone();
             let (_, result) = queue
@@ -383,12 +272,12 @@ mod tests {
 
     #[test]
     fn a_job_names_only_the_stages_it_ran() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("active.json"), r#"{"tts_provider":"local","tts":"q8_0","llm_provider":"local","mt":"e4b","sep":"fv6"}"#).unwrap();
-        let retranslate = models_in_use(dir.path(), &["llm"]);
-        assert_eq!(retranslate, ["llm:gemma-e4b"]);
-        let render = models_in_use(dir.path(), &["tts", "sep"]);
-        assert_eq!(render, ["tts:higgs-q8_0", "sep:roformer-fv6"]);
+        let completion = JobCompletion {
+            job_id: "job".into(), kind: JobKind::Render, status: JobStatus::Done,
+            error: None, pid: Some("book".into()),
+        };
+        assert_eq!(completion.actual_models(), None);
+        assert!(device::take(&completion).is_none());
     }
 }
 
@@ -427,7 +316,7 @@ mod loopback_tests {
 
     #[tokio::test]
     async fn actual_voice_record_job_counts_only_confirmed_models() {
-        run_isolated([("voice", "2")]).await;
+        run_isolated([("voice", "1")]).await;
     }
 
     async fn run_isolated<const N: usize>(cases: [(&str, &str); N]) {
@@ -460,12 +349,10 @@ mod loopback_tests {
     async fn check_voice_accounting(root: &Path) -> usize {
         let controller = open(root, "127.0.0.1:1".parse().unwrap());
         choose(&controller, true, false).await;
-        MODELS.set(root.to_owned()).unwrap();
         let active = root.join("active.json");
         std::fs::write(&active, r#"{"asr_engine":"nemotron"}"#).unwrap();
-        let actual = models_in_use(root, &["asr"]);
         let queue = crate::jobs::JobQueue::with_completion_observer(move |completion| {
-            record_job(Some(&controller.hub), completion);
+            record_job(Some(&controller.hub), completion, &Default::default());
         });
         for answer in [
             Ok(json!({"asr":{"id":"nemotron"}, "transcript":"PrivateText"})),
@@ -496,9 +383,9 @@ mod loopback_tests {
         assert_eq!(total("voice_transcript_done"), 4);
         assert_eq!(total("voice_transcript_failed"), 1);
         let sets: Vec<_> = days.values().flat_map(|day| day["model_sets"].as_array().unwrap()).collect();
-        for keys in [actual, models_in_use(root, &["asr"])] {
-            assert!(sets.iter().any(|set| set["components"] == json!(keys) && set["count"] == 1));
-        }
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0]["components"], json!(["asr:nemotron-3.5-int8"]));
+        assert_eq!(sets[0]["count"], 1);
         sets.len()
     }
 

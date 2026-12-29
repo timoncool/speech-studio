@@ -77,7 +77,7 @@ fn voice_norm(project: &SpeechProject, voice: Option<&str>) -> crate::audio::fla
         for (t, q, syl) in b.takes.iter().filter_map(|t| {
             t.qc.as_ref().map(|q| (t, q, q.syllables.unwrap_or_else(|| crate::audio::flags::syllables(t.spoken_text.as_deref().unwrap_or(&t.text)))))
         }) {
-            let same = if crate::engines::is_cloud(take_engine(project, b, t)) {
+            let same = if t.source == "ab" || crate::engines::is_cloud(take_engine(project, b, t)) {
                 (!t.voice.is_empty()).then_some(t.voice.as_str()) == voice
             } else {
                 local.as_deref() == voice
@@ -906,11 +906,23 @@ fn portion_len(plan: &[TakePlan]) -> usize {
 }
 
 fn similarity_voice(project: &SpeechProject, item: &TakePlan) -> Option<String> {
-    let engine = project.engine_of(item.block);
-    if !project.settings.qc.similarity || item.take.source == "own" || crate::engines::is_cloud(engine) {
+    similarity_target(project, item.block, item.take)
+}
+
+fn similarity_target(project: &SpeechProject, block: &Block, take: &Take) -> Option<String> {
+    let engine = if take.source == "ab" { take_engine(project, block, take) } else { project.engine_of(block) };
+    if !project.settings.qc.similarity || take.source == "own" || crate::engines::is_cloud(engine) {
         return None;
     }
-    project.voice_of(item.block).filter(|v| preset_of(engine, Some(v)).is_none())
+    if take.source == "ab" {
+        let voice = &take.voice;
+        if voice.is_empty() || voice.starts_with("ref:") || take.matched_audio.is_some()
+            || matches!(&take.origin, Some(sp::TakeOrigin::Rendered { voice: sp::VoiceOrigin::Continuation { .. }, .. }))
+            || preset_of(engine, Some(voice)).is_some()
+        { return None; }
+        return Some(voice.clone());
+    }
+    project.voice_of(block).filter(|v| preset_of(engine, Some(v)).is_none())
 }
 
 pub(super) fn check_recording(
@@ -1492,7 +1504,10 @@ fn run_checks(
                     if engine != project.engine_of(b) {
                         return Err(format!("{id}: block changed during check").into());
                     }
-                    let voice = if crate::engines::is_cloud(engine) {
+                    let voice = if input.retained.take.source == "ab" {
+                        let name = &input.retained.take.voice;
+                        (!name.is_empty()).then(|| name.clone())
+                    } else if crate::engines::is_cloud(engine) {
                         // Inherited provider settings can change without a project edit.
                         let provider = CloudVoice::resolve(p, &fresh.project, engine)?;
                         if snapshot.batch.engines.get(engine) != Some(&provider.tag(&fresh.project, engine)) {
@@ -1695,12 +1710,16 @@ fn publish_checks(
         if planned.is_some() && batch.block_reference(pid, block)?.as_ref() != group[0].block_reference {
             return Err(changed());
         }
-        let mut references = group.iter().filter_map(|input| input.reference.as_ref());
-        if let Some(reference) = references.next() {
-            if references.any(|other| other != reference)
-                || fresh.voice_of(block).as_deref() != Some(reference.voice.as_str())
-                || SimilarityReference::read(p, &reference.voice)?.0 != *reference
-            {
+        // Two takes of the same block can represent different A/B library voices.
+        let mut checked = BTreeMap::new();
+        for input in group {
+            let Some(reference) = &input.reference else { continue };
+            if similarity_target(fresh, block, input.retained.take).as_deref() != Some(reference.voice.as_str()) {
+                return Err(changed());
+            }
+            if let Some(previous) = checked.insert(&reference.voice, reference) {
+                if previous != reference { return Err(changed()); }
+            } else if SimilarityReference::read(p, &reference.voice)?.0 != *reference {
                 return Err(changed());
             }
         }
@@ -2236,10 +2255,12 @@ mod checks {
         let (_, hit) = planned.embedding(&p, &mut refs, |_| panic!("unchanged")).unwrap();
         assert_eq!(hit, &[1.0]);
         replace(b"bbbb");
-        assert_eq!(block_key(&p, &book, block).unwrap(), key);
+        let updated = block_key(&p, &book, block).unwrap();
+        assert_ne!(updated, key);
         let checks = [(1, crate::audio::qc::Check { similarity: Some(1.0), ..Default::default() })];
-        let publish = |input: &CheckInput| save_checks(&p, "test", block, &key, std::slice::from_ref(input), &checks, || Ok(()));
-        assert_eq!(publish(&input).unwrap_err(), format!("{}: block changed during check", block.id));
+        let publish = |input: &CheckInput, current: &str| save_checks(&p, "test", block, current, std::slice::from_ref(input), &checks, || Ok(()));
+        assert_eq!(publish(&input, &key).unwrap_err(), format!("{}: block changed during check", block.id));
+        assert_eq!(publish(&input, &updated).unwrap_err(), format!("{}: block changed during check", block.id));
         assert!(crate::speech::load(&p.workspace, "test").unwrap().chapters[0].blocks[0].takes[0].qc.is_none());
         assert!(planned.embedding(&p, &mut refs, |_| panic!("stale embedding")).is_err());
         let next = SimilarityReference::read(&p, "Anna").unwrap().0;
@@ -2249,7 +2270,51 @@ mod checks {
         }).unwrap();
         assert_eq!(vector, &[0.5]);
         input.reference = Some(second);
-        publish(&input).unwrap();
+        publish(&input, &updated).unwrap();
+    }
+
+    #[test]
+    fn ab_similarity_publication_binds_each_side_to_its_own_recording() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let (p, _) = cloud_order_tests::fixture(root.path());
+        fs::create_dir_all(&p.voices_dir).unwrap();
+        let mut book = sp::from_text("Book", "Hello.", "N");
+        book.settings.voice = Some("Narrator".into());
+        book.settings.one_voice = true;
+        book.settings.qc.similarity = true;
+        let b = &mut book.chapters[0].blocks[0];
+        for (n, voice) in [(1, "First"), (2, "Second")] {
+            fs::write(p.voices_dir.join(format!("{voice}.wav")), voice).unwrap();
+            b.takes.push(Take {
+                n, source: "ab".into(), engine: "higgs".into(), voice: voice.into(),
+                file: format!("{n}.wav"), duration: 1.0, text: b.text.clone(), ..Default::default()
+            });
+        }
+        crate::speech::save(&p.workspace, "pair", &book).unwrap();
+        let book = crate::speech::load(&p.workspace, "pair").unwrap();
+        let b = &book.chapters[0].blocks[0];
+        let key = block_key(&p, &book, b).unwrap();
+        let mut inputs = b.takes.iter().map(|take| {
+            let voice = similarity_target(&book, b, take).unwrap();
+            assert_eq!(voice, take.voice);
+            let mut input = CheckInput::prepare(take, takes_dir(&p, "pair").join(&take.file), false, read).unwrap();
+            input.reference = Some(SimilarityReference::read(&p, &voice).unwrap().0);
+            input
+        }).collect::<Vec<_>>();
+        let checks = [1, 2].map(|n| (n, crate::audio::qc::Check { similarity: Some(0.9), ..Default::default() }));
+        let publish = |group: &[CheckInput]| save_checks(&p, "pair", b, &key, group, &checks, || Ok(()));
+        let (a, rest) = inputs.split_at_mut(1);
+        std::mem::swap(&mut a[0].reference, &mut rest[0].reference);
+        assert!(publish(&inputs).is_err());
+        let (a, rest) = inputs.split_at_mut(1);
+        std::mem::swap(&mut a[0].reference, &mut rest[0].reference);
+        fs::write(p.voices_dir.join("Second.wav"), "broken").unwrap();
+        assert!(publish(&inputs).is_err());
+        fs::write(p.voices_dir.join("Second.wav"), "Second").unwrap();
+        publish(&inputs).unwrap();
+        let saved = crate::speech::load(&p.workspace, "pair").unwrap();
+        assert!(saved.chapters[0].blocks[0].takes.iter().all(|t| t.qc.as_ref().unwrap().similarity == Some(0.9)));
     }
 
     #[test]

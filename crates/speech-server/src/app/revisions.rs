@@ -318,6 +318,14 @@ impl std::fmt::Display for RestoreError {
     }
 }
 
+fn check_lifecycle_revision(current: u64) -> Result<(), String> {
+    if context::save_origin().expected.is_some_and(|base| base != current) {
+        context::record_conflict();
+        return Err(format!("{PROJECT_CHANGED}: project is at revision {current}"));
+    }
+    Ok(())
+}
+
 impl super::AppState {
     pub(crate) fn delete_with_revision(dir: &Path, delete: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let _import = import_guard(dir)?;
@@ -325,6 +333,7 @@ impl super::AppState {
         let _moving = files.state.lifecycle.try_write().map_err(|_| format!("{PROJECT_CHANGED}: project is busy"))?;
         let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
         let current = saves.observe(&files)?;
+        check_lifecycle_revision(current)?;
         let document = dir.join("project.json");
         // Keep only the identity: a live file handle can prevent moving the directory on Windows.
         let Some((_, original)) = open_regular_file(&document)? else {
@@ -346,6 +355,9 @@ impl super::AppState {
             return Err(format!("{}: project was not deleted", document.display()));
         }
         saves.reset(current);
+        if result.is_ok() {
+            context::record_save(current);
+        }
         result
     }
 
@@ -373,6 +385,7 @@ impl super::AppState {
         }
         let disk = files.current()?;
         let floor = saves.rev.max(deleted.unwrap_or(0)).max(disk);
+        check_lifecycle_revision(floor)?;
         next(floor)?;
         // Only an explicit restore may finish Finder's Put Back or an interrupted return.
         // A reader cannot tell either from the interval just before deletion.
@@ -396,6 +409,7 @@ impl super::AppState {
         }
         files.floor()?.release(protected)?;
         saves.reset(rev);
+        context::record_save(rev);
         Ok(())
     }
 }

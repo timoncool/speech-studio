@@ -318,6 +318,7 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    pub(crate) accounting: crate::app::hub::device::Accounting,
     pub(crate) components: std::sync::Mutex<Option<JobSnapshot>>,
     sessions: Option<Arc<Sessions>>,
     pub(crate) probe: bool,
@@ -348,6 +349,7 @@ impl JobCtl {
     fn new(store: Option<(PathBuf, String)>, probe: bool) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            accounting: Default::default(),
             components: Default::default(),
             sessions: None,
             probe,
@@ -878,7 +880,9 @@ impl JobQueue {
                         }
                         _ => None,
                     };
-                    notify_completion(observer.as_ref(), completion, models);
+                    ctl.accounting.complete(completion, || {
+                        notify_completion(observer.as_ref(), completion, models);
+                    });
                 }
                 let drop_frame = if let Some(sender) = sender {
                     let delivered = if cancelled {

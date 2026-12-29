@@ -13,7 +13,7 @@ mod events;
 mod google_speech;
 mod guard;
 pub(crate) use guard::local_origin;
-mod hub;
+pub(crate) mod hub;
 mod journal;
 mod listening;
 mod listening_to_speech;
@@ -83,7 +83,6 @@ pub use state::AppState;
 
 pub(crate) use downloads::Downloads;
 pub use hub::flush_on_exit as flush_hub_on_exit;
-pub(crate) use hub::worked as hub_worked;
 pub(crate) use url_import::Fetches;
 
 mod http;

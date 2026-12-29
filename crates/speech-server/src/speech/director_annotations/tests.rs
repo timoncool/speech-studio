@@ -59,9 +59,10 @@ async fn plan_before_recording_survives_put_update_delete_reopen() {
     let annotations: Vec<_> = loaded.director.annotations.iter().map(Annotation::response).collect();
     assert_eq!(json!(annotations),json!([saved["annotation"]]));
     let copy = loaded.clone().agent_package_copy().unwrap();
-    assert_eq!(copy.director,loaded.director);
+    assert!(copy.director.is_empty());
+    assert_eq!(load(&p.workspace,pid).unwrap().director,loaded.director);
     for id in ["", "  ", id] {
-        let mut invalid = copy.clone();
+        let mut invalid = loaded.clone();
         let mut duplicate = invalid.director.annotations[0].clone();
         duplicate.id = id.into();
         invalid.director.annotations.push(duplicate);
@@ -575,6 +576,19 @@ async fn retained_word_count_binds_both_sides_and_approved_references() {
     crate::speech::edit(&p.workspace,pid,|b| b.chapters[0].blocks[0].hidden = false).unwrap();
     let shifted = review().await;
     assert_eq!(shifted["blocks"][0]["seconds"],first["blocks"][0]["seconds"]);
+    assert_eq!(shifted["blocks"][0]["word_count"],3);
+    for (id,kind) in comparisons {
+        let old = signal(&unchanged,id,kind);
+        let moved = signal(&shifted,id,kind);
+        assert_eq!(old["fingerprint"],moved["fingerprint"]);
+        assert_eq!(old["decision"],moved["decision"]);
+    }
+    // A word ending on the cut survives any absolute offset. Move it one frame beyond the cut.
+    crate::speech::edit(&p.workspace,pid,|b| {
+        b.chapters[0].blocks[1].takes[0].qc.as_mut().unwrap().timed[2].2 = 0.8 + 1.0 / jobs::SR as f64;
+    }).unwrap();
+    let shifted = review().await;
+    assert_eq!(shifted["blocks"][0]["seconds"],first["blocks"][0]["seconds"]);
     assert_eq!(shifted["blocks"][0]["word_count"],2);
     for (id,kind) in comparisons {
         let old = signal(&unchanged,id,kind);
@@ -593,8 +607,11 @@ async fn decisions_survive_an_earlier_offset_but_not_a_local_pause_change() {
     let pid = &project::new_id();
     let mut book = review_montage::fixture(&p, pid, 3);
     book.settings.tidy_pauses = false;
+    book.settings.timeline = true;
     let blocks = &mut book.chapters[0].blocks;
     blocks[0].speaker = "Intro".into();
+    blocks[0].start = Some(0.0);
+    blocks[0].end = Some(1.0);
     let take = &mut blocks[1].takes[0];
     take.duration = 3.0;
     take.qc.as_mut().unwrap().timed = vec![("Two".into(),0.1,0.3),("words".into(),1.4,1.8)];
@@ -616,12 +633,15 @@ async fn decisions_survive_an_earlier_offset_but_not_a_local_pause_change() {
             "fingerprint":signal(&first,id,kind)["fingerprint"],"decision":"accept"});
         revision = send(&app,pid,"POST","decisions",body,200).await["revision"].clone();
     }
-    write_clip("0.wav",101);
-    crate::speech::edit(&p.workspace,pid,|b| b.chapters[0].blocks[0].takes[0].duration = 101.0).unwrap();
+    crate::speech::edit(&p.workspace,pid,|b| {
+        let intro = &mut b.chapters[0].blocks[0];
+        intro.start = Some(100.0);
+        intro.end = Some(101.0);
+    }).unwrap();
     let shifted = review().await;
     assert_ne!(first["snapshot"],shifted["snapshot"]);
-    assert_eq!(shifted["blocks"][0]["start"].as_u64().unwrap() - first["blocks"][0]["start"].as_u64().unwrap(),
-        100 * jobs::SR as u64);
+    assert_eq!(shifted["blocks"][0]["start"].as_u64().unwrap(),
+        first["blocks"][0]["start"].as_u64().unwrap() + 100 * jobs::SR as u64);
     crate::speech::edit(&p.workspace,pid,|b| {
         b.chapters[0].blocks[1].takes[0].qc.as_mut().unwrap().timed[1].1 = 1.5;
     }).unwrap();

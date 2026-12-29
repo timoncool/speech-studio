@@ -99,7 +99,7 @@ fn model_conflict(error: &str) -> bool {
         }).collect()
     });
     use crate::engines::qwen_tts::{ENGINE, ENGINE_STRESS};
-    CONFLICTS.iter().any(|message| message == error)
+    error == "voice_source_changed" || CONFLICTS.iter().any(|message| message == error)
         || [ENGINE, ENGINE_STRESS].iter().any(|id| {
             ["server configuration does not match ", "quantisation changed from ", "missing from the server catalogue"]
                 .iter().any(|reason| error.contains(&format!("{id}: {reason}")))
@@ -924,6 +924,7 @@ fn render_series(
             }
             None => render_local_attempt(p, pid, &project, b, attempt, &entries, selected),
         };
+        let capture = crate::app::hub::device::Capture::begin(local);
         let result = with_dispatch(p, pid, scope, || match &snapshot {
             Err(error) => Err(error.clone()),
             Ok(None) if !local => {
@@ -974,6 +975,7 @@ fn render_series(
                 _ => generate(selected.as_ref()),
             },
         });
+        let measured = capture.finish();
         let result = result.map_err(|e| {
             if selection.is_some() && project.engine_of(b) == "higgs" && e.contains(".gguf")
                 && (e.contains(&p.models_root.display().to_string())
@@ -987,6 +989,7 @@ fn render_series(
                 e
             }
         });
+        let speed = result.as_ref().ok().map(|(_, _, take)| (take.duration, take.synth_secs));
         let stalled = result.as_ref().err().filter(|e| e.starts_with(crate::jobs::ENGINE_STUCK)).cloned();
         if let Err(e) = &result {
             if e == DISCARDED {
@@ -1205,6 +1208,9 @@ fn render_series(
         match kept {
             Err(e) if e == DISCARDED => return superseded(made),
             Ok(Ok((n, ignored, next))) => {
+                if let (Some(measured), Some((media, work))) = (measured, speed) {
+                    measured.accept(media, work);
+                }
                 made.push(n);
                 progress(json!({ "type": "progress", "stage": "speech_block_done", "block": id, "ignored": ignored }));
                 let Some(block) = next else { return Ok(made) };
@@ -2112,13 +2118,15 @@ mod queued_selection_tests {
         }).unwrap();
         let first = checked(&p, &pid, scope);
         let next = checked(&p, &pid, Scope { ids: Some(vec!["next".into()]), ..Default::default() });
-        let weights = p.models_root.join("higgs-q8_0/q8_0.gguf");
-        fs::remove_file(&weights).unwrap();
+        // A freshly written GGUF is a different generation, even with identical bytes.
+        let weights = p.models_root.join("higgs-q8_0");
+        let offline = root.path().join("offline");
+        fs::rename(&weights, &offline).unwrap();
         let project_id = pid.clone();
         PREPARE.set(Some(Box::new(move || {
             assert_eq!(try_queue(&project_id, &next), Some(1));
             PREPARE.set(Some(Box::new(move || {
-                fs::write(weights, b"marker").unwrap();
+                fs::rename(offline, weights).unwrap();
                 Ok(())
             })));
             Ok(())
@@ -2915,12 +2923,13 @@ mod queued_selection_tests {
                 if ev["stage"] == "speech_block_done" && calls.get() == 1 {
                     assert_eq!(try_queue(&pid, &scope), Some(1));
                     assert_eq!(try_queue(&pid, &local), Some(2));
-                    let path = p.models_root.join("higgs-q8_0/q8_0.gguf");
-                    fs::remove_file(&path).unwrap();
+                    let path = p.models_root.join("higgs-q8_0");
+                    let offline = root.path().join("offline");
+                    fs::rename(&path, &offline).unwrap();
                     let refusal = send_checked_batch(&p, &pid, &execution, || panic!("paid dispatch")).unwrap_err();
                     assert!(refusal.starts_with(QUEUED_UNAVAILABLE));
                     PREPARE.set(Some(Box::new(move || {
-                        fs::write(path, b"marker").unwrap();
+                        fs::rename(offline, path).unwrap();
                         Ok(())
                     })));
                     mock_render(&calls, || {});

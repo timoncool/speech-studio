@@ -209,7 +209,10 @@ fn comparison_input<'a>(
         }
     }
     let post_key = batch.key_with_active(&block, None, None).0;
-    let explicit_reference = side.voice.is_some() && (project.settings.one_voice || block.own_ref.is_some());
+    let explicit_reference = side.voice.is_some();
+    if explicit_reference || side.engine != crate::engines::models::DRAMA_TTS {
+        block.match_previous = None;
+    }
     if project.settings.one_voice || explicit_reference {
         let view = render.insert(project.clone());
         if view.settings.one_voice {
@@ -254,6 +257,7 @@ impl KeyBatch<'_> {
     // Keep the normal scoped preparation (including voice-specific rules),
     // replacing only the name in the tag with the identity of the recording.
     fn comparison_voice(&mut self, block: &Block) -> Result<Option<(String, String, String)>, String> {
+        if block.match_previous.is_some() { return Ok(None); }
         self.library_inputs(block, |revision| revision.to_owned())
     }
 
@@ -386,144 +390,17 @@ pub(super) fn reconcile_comparison_names(p: &SpeechPaths, project: &mut SpeechPr
 pub(super) fn scoped_ab_takes(
     p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
-    compare_with(p, pid, id, sides, progress, |voice, lang| {
+    engine_ab::compare_bound(p, pid, id, sides, progress, |voice, lang| {
         let paths = crate::voices::VoicePaths {
             repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone(),
         };
         crate::voices::transcribe_in(&paths, voice, lang, progress).map(|_| ())
-    }, synth_local_captured)
+    }, synth_captured_bound)
 }
 
-fn compare_with(
-    p: &SpeechPaths, pid: &str, id: &str, sides: &[sp::AbSide], progress: &dyn Fn(Value),
-    mut transcribe: impl FnMut(&str, &str) -> Result<(), String>,
-    mut synthesize: impl FnMut(&SpeechPaths, &str, &SpeechProject, &Block, u32, &[crate::text::pron_dict::Entry],
-        Option<&str>, Option<&JobSnapshot>) -> Result<LocalRender, String>,
-) -> Result<Value, String> {
-    let _references = take_origin::ReferenceJob::default();
-    if sides.len() != 2 {
-        return Err(t!("speech-ab-two"));
-    }
-    let initial = crate::speech::load(&p.workspace, pid)?;
-    let before = initial.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_owned()))?;
-    // Either transcript may also belong to the original block. Admit both
-    // before deriving any of the keys compared at publication.
-    for side in sides {
-        crate::jobs::check_cancelled()?;
-        let Some(engine) = crate::engines::get(&side.engine).filter(|_| !crate::engines::is_cloud(&side.engine)) else {
-            return Err(t!("speech-ab-engine", engine = side.engine.clone()));
-        };
-        let mut probe = before.clone().for_render();
-        probe.engine = Some(side.engine.clone());
-        if side.voice.is_some() {
-            probe.voice.clone_from(&side.voice);
-        }
-        let Some(voice) = side.voice.clone().or_else(|| initial.voice_of(&probe)) else { continue };
-        if side.engine == VOXCPM || engine.clone == "none" || engine.presets.iter().any(|preset| preset.id == voice) {
-            continue;
-        }
-        let explicit = side.voice.is_some() && (initial.settings.one_voice || probe.own_ref.is_some());
-        if !explicit {
-            if probe.own_ref.as_ref().is_some_and(|r| !r.file.is_empty()) {
-                continue;
-            }
-            let limit = reference_limit_for(p, &side.engine);
-            if engine.continuation && sp::continuation_source(&initial, &probe)
-                .is_some_and(|(_, take)| take.duration > 0.5 && take.duration <= limit + 0.5)
-            {
-                continue;
-            }
-        }
-        let Some(audio) = crate::voices::lookup_audio(&p.voices_dir, &voice)? else { continue };
-        if crate::voices::read_transcript(&p.voices_dir, &voice).is_none_or(|text| text.trim().is_empty()) {
-            drop(audio);
-            transcribe(&voice, initial.lang_of(before))?;
-        }
-    }
-    let original_key = block_key(p, &initial, before)?;
-    let pair = sp::new_id();
-    let mut made = Vec::new();
-    for (i, side) in sides.iter().enumerate() {
-        crate::jobs::check_cancelled()?;
-        progress(json!({ "type": "progress", "stage": "speech_ab", "msg": t!("speech-ab-side", n = (i + 1) as i64), "pct": (i * 50) as i64 }));
-        let loaded = crate::speech::load(&p.workspace, pid)?;
-        if loaded.settings.one_voice != initial.settings.one_voice {
-            return Err(t!("speech-fragment-edited"));
-        }
-        let mut render = None;
-        let (block, mut batch, post_key) = comparison_input(p, &loaded, before, &original_key, side, &mut render)?;
-        let project = batch.project;
-        let (identity, snapshot) = batch.attempt_identity(&block);
-        let snapshot = snapshot?;
-        // A legacy compatibility match is valid for playback, not for
-        // assigning the key of a newly rendered side.
-        let key = identity.into_render();
-        // This is an admission check, independent of whether the host can
-        // attest the reference that reached its winning synthesis attempt.
-        let library = batch.comparison_voice(&block)?;
-        let attempt = last_attempt(&block, 1)?;
-        let entries: Vec<_> = batch.compiled.slots.iter().map(|slot| slot.entry.clone()).collect();
-        let mut run = || {
-            #[cfg(test)]
-            if let Some(JobSnapshot::Host(selected)) = &snapshot {
-                if let Some(render) = render_snapshot_tests::RENDER.take() {
-                    let captured = library.as_ref().map(|(name, _, _)| crate::voices::RenderVoice::capture(&p.voices_dir, name)).transpose()?;
-                    let (samples, ignored, take) = render(selected, attempt)?;
-                    return Ok((samples, ignored, take, captured.map(|voice| voice.recording_revision().to_owned())));
-                }
-            }
-            synthesize(p, pid, project, &block, attempt, &entries, None, snapshot.as_ref())
-        };
-        let (samples, _, mut take, captured) = run()?;
-        if captured.as_deref() != library.as_ref().map(|(_, _, revision)| revision.as_str()) {
-            return Err(t!("speech-fragment-edited"));
-        }
-        take.key_recording = captured.and_then(|revision| sp::retake_recording(project, &block, revision));
-        let n = crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
-            if fresh.settings.one_voice != initial.settings.one_voice {
-                return Err(t!("speech-fragment-edited"));
-            }
-            let mut render = None;
-            let (probe, mut check, current_post) = comparison_input(p, fresh, before, &original_key, side, &mut render)?;
-            let current = check.project;
-            if current.voice_of(&probe) != project.voice_of(&block) {
-                return Err(t!("render-model-changed"));
-            }
-            if let Some(selected) = &snapshot {
-                selected.verify(current.engine_of(&probe), render_preset(current, &probe), &take.engine)?;
-            }
-            if current_post != post_key || check.key_with_active(&probe, None, None).0 != key {
-                return Err(t!("speech-fragment-edited"));
-            }
-            if check.comparison_voice(&probe)? != library {
-                return Err(t!("speech-fragment-edited"));
-            }
-            if let Some(sp::TakeOrigin::Rendered { voice: sp::VoiceOrigin::Library { audio_revision, .. }, .. }) = &take.origin {
-                if library.as_ref().is_none_or(|(_, _, revision)| revision != audio_revision) {
-                    return Err(t!("speech-fragment-edited"));
-                }
-            }
-            drop(check);
-            let target = fresh.blocks().find(|b| b.id == id).ok_or_else(|| t!("speech-no-block", id = id.to_owned()))?;
-            let n = last_attempt(target, 1)?;
-            let file = format!("{id}-{n}.flac");
-            let path = takes_dir(p, pid).join(&file);
-            write_flac(&samples, &path)?;
-            take.bytes = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
-            take.n = n;
-            take.file = file;
-            take.key = key;
-            take.source = "ab".into();
-            take.comparison = Some(sp::Comparison::rendered(
-                &pair, i, side, fresh, target, &take, library,
-            ));
-            fresh.block_mut(id).expect("checked comparison block").takes.push(take);
-            Ok(n)
-        })?;
-        made.push(n);
-    }
-    Ok(json!({ "takes": made }))
-}
+pub(super) mod engine_ab;
+#[cfg(test)]
+use engine_ab::compare_with;
 
 include!("jobs/export.rs");
 #[cfg(test)]

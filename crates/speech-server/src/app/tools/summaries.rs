@@ -288,6 +288,20 @@ fn project_text(text: &mut String, scope: Scope, depth: usize, envelope: bool) -
     } else {
         return false;
     };
+    // A template token is not a serialized object. Keep looking after it:
+    // a real envelope later in the same string must still be sanitized.
+    let mut start = start;
+    if !envelope {
+        while let Some(rest) = text[start..].strip_prefix('{') {
+            let Some((key, _)) = rest.split_once('}') else { break };
+            if key.is_empty() || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+                break;
+            }
+            let end = start + key.len() + 2;
+            let Some(next) = text[end..].find('{') else { return false };
+            start = end + next;
+        }
+    }
     let body = &text[start..];
     match serde_json::from_str::<Value>(body) {
         Ok(mut decoded) if !envelope || decoded.is_object() || decoded.is_array() => {
@@ -783,4 +797,12 @@ mod tests {
         assert_eq!(takes[1], json!({"n": 8, "source": "own-fragment", "duration": 1.0}));
         assert_eq!(clean["history"][0][0], json!({"n": 9, "source": "own-fragment", "duration": 0.5}));
     }
+}
+
+
+#[test]
+fn template_token_does_not_hide_an_embedded_private_result() {
+    let mut body = String::from(r#"Say {name} "hello" {"source":"own","text":"secret"}"#);
+    assert!(project_text(&mut body, Scope::Result, 0, false));
+    assert!(!body.contains("secret"));
 }

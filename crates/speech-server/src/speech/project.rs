@@ -409,6 +409,9 @@ macro_rules! block_fields {
             pub own_ref: Option<OwnRef>,
             #[serde(skip)]
             pub(crate) own_ref_cleared: bool,
+            /// Absent keeps the legacy params.seed; null follows the project's base.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub seed_override: Option<Option<u64>>,
             $( $(#[$attr])* pub $field: $ty, )*
         }
 
@@ -417,6 +420,7 @@ macro_rules! block_fields {
             fn eq(&self, other: &Self) -> bool {
                 self.id == other.id && self.speaker == other.speaker
                     && self.voice == other.voice && self.own_ref == other.own_ref
+                    && self.seed_override == other.seed_override
                     $( && self.$field == other.$field )*
             }
         }
@@ -431,15 +435,25 @@ macro_rules! block_fields {
                     voice: Option<String>,
                     #[serde(deserialize_with = "types::present")]
                     own_ref: Option<Option<OwnRef>>,
+                    #[serde(deserialize_with = "types::present")]
+                    seed_override: Option<Option<u64>>,
                     $( $field: $ty, )*
                 }
-                let Input { id, speaker, voice, own_ref, $( $field, )* } = Input::deserialize(input)?;
-                Ok(Self {
+                let Input { id, speaker, voice, own_ref, seed_override, $( $field, )* } = Input::deserialize(input)?;
+                if seed_override.flatten().is_some_and(|seed| seed >= crate::engines::tts_host::SEED_RANGE) {
+                    return Err(serde::de::Error::custom("seed_override must be in 0..=2147483647"));
+                }
+                let mut block = Self {
                     id, speaker, voice,
                     own_ref_cleared: matches!(own_ref, Some(None)),
                     own_ref: own_ref.flatten(),
+                    seed_override,
                     $( $field, )*
-                })
+                };
+                if block.params.is_none() {
+                    block.seed_override = None;
+                }
+                Ok(block)
             }
         }
     };
@@ -720,7 +734,10 @@ pub(super) fn voted_comparison<'a>(project: &SpeechProject, block: &'a Block) ->
 
 pub(super) fn comparison_replaces_reference(project: &SpeechProject, block: &Block) -> bool {
     voted_comparison(project, block).is_some_and(|choice| {
-        choice.side.voice.is_some() && (choice.one_voice || block.own_ref.is_some())
+        // Explicit library sides bypass continuation even for a matching speaker.
+        // Old inherited continuations have no library recording revision.
+        choice.side.voice.is_some() && (choice.one_voice || block.own_ref.is_some()
+            || (project.settings.continuation && choice.recording_revision.is_some()))
     })
 }
 
@@ -1445,11 +1462,39 @@ impl SpeechProject {
 
     /// The sampling the block is voiced with: its own, else its speaker's, else the project's; with one voice the
     /// project's.
-    pub fn params_of<'a>(&'a self, b: &'a Block) -> &'a crate::engines::tts_host::Params {
+    pub fn params_of(&self, b: &Block) -> Params {
         if self.settings.one_voice {
-            return &self.settings.params;
+            return self.settings.params.clone();
         }
-        b.params.as_ref().or_else(|| self.cast_params.get(&b.speaker)).unwrap_or(&self.settings.params)
+        let Some(mut params) = b.params.clone() else {
+            return self.cast_params.get(&b.speaker).unwrap_or(&self.settings.params).clone();
+        };
+        if let Some(base) = b.seed_override {
+            params.seed = base.unwrap_or(self.settings.params.seed);
+        }
+        params
+    }
+
+    fn check_seed_override(b: &Block, engine: &str) -> Result<(), String> {
+        if let Some(seed) = b.seed_override.flatten() {
+            if seed >= crate::engines::tts_host::SEED_RANGE {
+                return Err(format!("block {}: invalid seed_override {seed}", b.id));
+            }
+            if !crate::engines::get(engine).is_some_and(|m| m.deterministic_seed) {
+                return Err(format!("block {}: {engine} does not support seed_override", b.id));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn checked_params(&self, b: &Block) -> Result<Params, String> {
+        let engine = self.engine_of(b);
+        if b.params.is_some() && !self.settings.one_voice {
+            Self::check_seed_override(b, engine)?;
+        }
+        let params = self.params_of(b);
+        params.checked_for(Some(engine))?;
+        Ok(params)
     }
 
     /// The voice effect the block sounds through: its own, else its speaker's; `None` — none.
@@ -1564,7 +1609,9 @@ impl SpeechProject {
                     return Err(format!("block {} lang {:?} is not a language code such as en", b.id, b.lang));
                 }
                 if let Some(params) = &b.params {
-                    params.checked_for(Some(self.block_engine(b))).map_err(|e| format!("block {}: {e}", b.id))?;
+                    let engine = self.block_engine(b);
+                    params.checked_for(Some(engine)).map_err(|e| format!("block {}: {e}", b.id))?;
+                    Self::check_seed_override(b, engine)?;
                 }
                 if let Some(profile) = &self.params_of(b).model_profile {
                     profile.checked(Some(self.engine_of(b)))?;
@@ -3049,6 +3096,11 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
             let state = status_for(project, b, &key);
             let mut entry = json!({ "state": state, "key": key });
             if state != "skipped" {
+                if !key.is_empty() && !key.starts_with('!') {
+                    if let Some(next) = super::jobs::next_seed(project, b) {
+                        entry["next_seed"] = next;
+                    }
+                }
                 if let Some(fit) = forecast_with_next(project, b, || starts.as_ref()?.get(b.id.as_str()).copied()) {
                     entry["fit"] = json!(fit);
                 }
@@ -3725,6 +3777,47 @@ mod tests {
         assert_ne!(key(&project, &block), plain);
         project.settings.one_voice = true;
         assert_eq!(key(&project, &block), plain);
+    }
+
+    #[test]
+    fn block_seed_override_preserves_presence_and_requires_a_supported_base() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid = new_id();
+        let mut book = from_lines("Book", "Hello.", "Reader");
+        book.settings.engine = "higgs".into();
+        book.settings.params.seed = 81;
+        let mut data = serde_json::to_value(&book.chapters[0].blocks[0]).unwrap();
+        data["params"] = json!({"seed": 17, "seed_mode": "inc", "temperature": 0.7});
+        for (value, expected) in [
+            (None, 17), (Some(Value::Null), 81), (Some(json!(0)), 0),
+            (Some(json!(2147483647)), 2147483647),
+        ] {
+            if let Some(value) = &value {
+                data["seed_override"] = value.clone();
+            }
+            book.chapters[0].blocks[0] = serde_json::from_value(data.clone()).unwrap();
+            crate::speech::save(dir.path(), &pid, &book).unwrap();
+            let saved = crate::speech::load(dir.path(), &pid).unwrap();
+            let b = &saved.chapters[0].blocks[0];
+            assert_eq!(serde_json::to_value(b).unwrap().get("seed_override"), value.as_ref());
+            assert_eq!(b.params.as_ref().unwrap().seed, 17);
+            let params = saved.params_of(b);
+            assert_eq!((params.seed, params.seed_mode.as_str(), params.temperature), (expected, "inc", 0.7));
+        }
+        for invalid in [json!(-1), json!(2147483648u64), json!(0.5), json!("1"), json!(true), json!({})] {
+            data["seed_override"] = invalid;
+            assert!(serde_json::from_value::<Block>(data.clone()).is_err());
+        }
+        let block = &mut book.chapters[0].blocks[0];
+        block.engine = Some("google".into());
+        assert!(crate::speech::save(dir.path(), &pid, &book).unwrap_err().contains("seed_override"));
+        book.chapters[0].blocks[0].engine = None;
+        book.chapters[0].blocks[0].params = None;
+        crate::speech::save(dir.path(), &pid, &book).unwrap();
+        let disk = std::fs::read(dir.path().join(pid).join("project.json")).unwrap();
+        let saved: Value = serde_json::from_slice(&disk).unwrap();
+        assert!(saved["chapters"][0]["blocks"][0].get("seed_override").is_none());
+        assert_eq!(serde_json::from_value::<Block>(json!({"seed_override": 0})).unwrap().seed_override, None);
     }
 
     #[test]

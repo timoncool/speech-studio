@@ -83,15 +83,29 @@ pub(super) async fn receive(request: Request) -> Result<File, Response> {
             tempfile::tempfile()
         }).await)?.map_err(io_error)?;
         let mut file = BufWriter::with_capacity(CHUNK, tokio::fs::File::from_std(file));
-        let mut size = 0u64;
-        while let Some(chunk) = field.chunk().await.map_err(bad_request)? {
-            size = size.checked_add(chunk.len() as u64).ok_or_else(|| bad_request("file size overflow"))?;
-            file.write_all(&chunk).await.map_err(io_error)?;
-            #[cfg(test)]
-            if let Some(probe) = &probe {
-                probe.written(chunk.len());
+        let written = async {
+            let mut size = 0u64;
+            while let Some(chunk) = field.chunk().await.map_err(bad_request)? {
+                size = size.checked_add(chunk.len() as u64).ok_or_else(|| bad_request("file size overflow"))?;
+                file.write_all(&chunk).await.map_err(io_error)?;
+                #[cfg(test)]
+                if let Some(probe) = &probe {
+                    probe.written(chunk.len());
+                }
             }
-        }
+            file.flush().await.map_err(io_error)?;
+            Ok::<_, Response>(size)
+        }.await;
+        // A failed multipart read can leave a Tokio write in flight. Drain
+        // that operation before returning, including on a malformed upload.
+        let mut file = file.into_inner();
+        let size = match written {
+            Ok(size) => size,
+            Err(error) => {
+                drop(file.into_std().await);
+                return Err(error);
+            }
+        };
         drop(field);
         if multipart.next_field().await.map_err(bad_request)?.is_some() {
             return Err(bad_request("expected only one file"));
@@ -100,8 +114,6 @@ pub(super) async fn receive(request: Request) -> Result<File, Response> {
         if size == 0 {
             return Err(bad_request("empty file"));
         }
-        file.flush().await.map_err(io_error)?;
-        let mut file = file.into_inner();
         #[cfg(test)]
         if probe.as_ref().is_some_and(|probe| probe.truncate) {
             file.set_len(0).await.map_err(io_error)?;
@@ -117,8 +129,22 @@ pub(super) async fn receive(request: Request) -> Result<File, Response> {
         }
         Ok(file)
     };
-    let ((), file) = tokio::try_join!(feed, save)?;
-    Ok(file)
+    // A failed feed closes the parser channel. Wait for its consumer rather
+    // than detaching a blocking tempfile open or write. A parser refusal can
+    // still return immediately without waiting for more network data.
+    tokio::pin!(feed, save);
+    tokio::select! {
+        received = &mut feed => {
+            let file = save.await;
+            received?;
+            file
+        }
+        saved = &mut save => {
+            let file = saved?;
+            feed.await?;
+            Ok(file)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -282,6 +308,25 @@ mod tests {
             assert_eq!(reply["error"], "bad_request");
             upload.check(0, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn disconnected_while_spooling_releases_the_file_before_reply() {
+        let upload = Upload::new(Stats::default());
+        let probe = upload.probe.clone();
+        let body = Body::from_stream(async_stream::stream! {
+            yield Ok(Bytes::from_static(START));
+            yield Ok(Bytes::from(vec![1; CHUNK * 4]));
+            while probe.written.load(Relaxed) == 0 {
+                tokio::task::yield_now().await;
+            }
+            yield Err(io::Error::other("disconnected"));
+        });
+        let (status, reply) = tokio::time::timeout(std::time::Duration::from_secs(10), upload.send(body))
+            .await.expect("multipart writer did not release its upload");
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+        assert_eq!(reply["error"], "bad_request");
+        upload.check(0, 0);
     }
 
     #[tokio::test]

@@ -2231,7 +2231,8 @@ mod tests {
             assert_eq!(super::super::keys_cached(&p, &restored)[&id] == key, state == "ready");
             let live = super::super::preparation::VoiceTag::read(&p.voices_dir, Some("B")).current;
             let (label, revision) = sp::voice_evidence(&live, "higgs", "B");
-            assert_eq!(label, tag);
+            assert_eq!(label == tag, state == "ready");
+            assert_eq!(label, crate::speech::preparation::VoiceTag::read(&p.voices_dir, Some("B")).current);
             assert_eq!(revision.unwrap().unwrap(), voices::audio_revision(&audio).unwrap());
             assert_eq!(editor_key(&restored, b), original);
             let direct = if state == "ready" {
@@ -2459,7 +2460,8 @@ mod tests {
         let b = &project.chapters[0].blocks[0];
         let revision = voices::audio_revision(&wav).unwrap();
         take.key = block_key(&p, &project, &b.clone().for_render()).unwrap();
-        assert_eq!(take.key, key);
+        assert_ne!(take.key, key);
+        let side_key = take.key.clone();
         take.comparison = Some(sp::Comparison::rendered("pair", 0, &side, &project, b, &take,
             Some(("Reader".into(), "inputs".into(), revision.clone()))));
         project.chapters[0].blocks[0].takes.push(take);
@@ -2485,7 +2487,7 @@ mod tests {
         File::options().write(true).open(&wav).unwrap().set_modified(stamp).unwrap();
         let b = &project.chapters[0].blocks[0];
         assert!(sp::voted_comparison(&project, b).is_some());
-        assert_eq!(block_key(&p, &project, b).unwrap(), key);
+        assert_eq!(block_key(&p, &project, b).unwrap(), side_key);
         fs::write(&wav, b"original").unwrap();
         File::options().write(true).open(&wav).unwrap().set_modified(stamp).unwrap();
         let original = voices::audio_revision(&wav).unwrap();
@@ -2814,6 +2816,11 @@ mod tests {
             fs::write(dir.join("first.flac"), b"source").unwrap();
             let b = &mut project.chapters[0].blocks[1];
             b.own_ref = own.then(|| sp::OwnRef { file: "own.wav".into(), whole: true, ..Default::default() });
+            if own {
+                let refs = p.workspace.join(&pid).join("refs");
+                fs::create_dir_all(&refs).unwrap();
+                crate::audio::wavio::write_mono_f32(&refs.join("own.wav"), &[0.1; 24000], 24000).unwrap();
+            }
             let id = b.id.clone();
             crate::speech::save(&p.workspace, &pid, &project).unwrap();
             let mut sides = [Some("Reader".to_owned()), None].map(|voice| sp::AbSide {
@@ -2846,9 +2853,9 @@ mod tests {
                 assert_eq!(picked.own_ref, project.chapters[0].blocks[1].own_ref);
                 assert_eq!(picked.active, Some(side.take));
                 let key = block_key(&p, &actual, picked).unwrap();
-                assert_eq!(picked.takes[index].key, key);
+                assert_eq!(picked.takes[index].key, key, "{single}/{own}/{index}");
                 assert_eq!(super::super::judged_takes(picked, &[side.take], &key).count(), 1);
-                assert_eq!(sp::comparison_replaces_reference(&actual, picked), (single || own) && index == 0);
+                assert_eq!(sp::comparison_replaces_reference(&actual, picked), index == 0);
                 let ordinary = picked.clone().for_render();
                 assert!(!sp::comparison_replaces_reference(&actual, &ordinary));
                 assert_eq!(ordinary.own_ref, project.chapters[0].blocks[1].own_ref);
@@ -2858,14 +2865,14 @@ mod tests {
                 let initial = editor_key(&project, &project.chapters[0].blocks[1]);
                 assert_eq!(editor_key(&actual, picked), initial);
                 assert_eq!(editor_key(&actual, &ordinary), initial);
-                assert_eq!(block_key(&p, &actual, &ordinary).unwrap() == key, !((single || own) && index == 0));
+                assert_eq!(block_key(&p, &actual, &ordinary).unwrap() == key, index != 0);
                 assert!(!sp::active_approved(picked));
                 assert!(export_check(&p, &pid, &actual).is_empty(), "{single}/{own}/{index}");
                 if own {
                     actual.block_mut(&id).unwrap().own_ref.as_mut().unwrap().file = "changed.wav".into();
                 } else {
                     actual.chapters[0].blocks[0].takes[0].file = "changed.flac".into();
-                    if single && index == 0 {
+                    if index == 0 {
                         let first = &mut actual.chapters[0].blocks[0];
                         first.takes.push(sp::Take {
                             n: 2, file: "retake.flac".into(), duration: 1.0, ..Default::default()
@@ -2981,12 +2988,14 @@ mod tests {
             let sides = [0, 1].map(|_| sp::AbSide {
                 engine: "higgs".into(), voice: Some("A".into()), ..Default::default()
             });
-            fs::write(root.path().join("A.wav"), b"original").unwrap();
-            voices::write_card(root.path(), "A", &VoiceCard { rotate, ..Default::default() }).unwrap();
+            fs::create_dir_all(&p.voices_dir).unwrap();
+            fs::write(p.voices_dir.join("A.wav"), b"original").unwrap();
+            voices::write_transcript(&p.voices_dir, "A", "Original.").unwrap();
+            voices::write_card(&p.voices_dir, "A", &VoiceCard { rotate, ..Default::default() }).unwrap();
             let cuts = Rc::new(Cell::new(0));
             let pieces = Rc::new(RefCell::new(Vec::new()));
             let result = scoped_ab_takes(&p, &pid, &id, &sides, &|_| {
-                let dir = root.path().to_owned();
+                let dir = p.voices_dir.clone();
                 let cuts = cuts.clone();
                 let pieces = pieces.clone();
                 RENDER.set(Some(Box::new(move |snapshot, n| {
@@ -3688,13 +3697,14 @@ mod tests {
                 write(0.2);
             }
             let actual = audio_revision(&audio).unwrap();
-            let (_, _, take, recording) = synth_local_using(
-                &paths, &sp::new_id(), &project, block, 1, &[], Some(&block.text), None,
+            let pid = sp::new_id();
+            let result = synth_local_using(
+                &paths, &pid, &project, block, 1, &[], Some(&block.text), None,
                 |_| Ok(()), |_, _| panic!("unexpected preparation"),
                 |_, req, _| {
                     let input = req.ref_wav.unwrap();
                     let reference_digest = attested.then(|| audio_revision(input)).transpose()?;
-                    write(0.1);
+                    if replace { write(0.1); }
                     Ok(tts_host::Synth {
                         samples: vec![0.2; 4800], sr: SR as i32, seed: 1, temperature: req.params.temperature,
                         defects: Vec::new(), seconds: 0.1, flawed: None, reference_digest,
@@ -3702,10 +3712,18 @@ mod tests {
                 },
                 |_, _| panic!("unexpected snapshot"),
                 |samples| fit_to_cue(&project, block, samples),
-            ).unwrap();
+            );
             assert_eq!(audio_revision(&audio).unwrap(), admitted);
-            assert_eq!(recording.as_ref(), Some(&actual));
             assert_eq!(actual != admitted, replace);
+            if replace {
+                assert_eq!(result.unwrap_err(), "voice_source_changed");
+                assert!(!paths.workspace.join(&pid).join("project.json").exists());
+                let dir = super::super::takes_dir(&paths, &pid);
+                assert!(!dir.exists() || fs::read_dir(dir).unwrap().next().is_none());
+                continue;
+            }
+            let (_, _, take, recording) = result.unwrap();
+            assert_eq!(recording.as_ref(), Some(&actual));
             let Some(TakeOrigin::Rendered { voice, .. }) = take.origin else { panic!("missing render") };
             if attested {
                 assert!(matches!(voice, VoiceOrigin::Library {
@@ -5133,11 +5151,12 @@ mod tests {
             let (mut copy, mut batch) = comparison_side(&paths, &book, block, &key, &side).unwrap();
             let active = copy.active.take();
             let (side_key, snapshot) = batch.attempt_key(&copy);
-            assert!(snapshot.unwrap().is_none());
+            let snapshot = snapshot.unwrap().expect("fixed Supertonic snapshot");
+            snapshot.verify(supertonic::ENGINE, Some("F1".into()), &snapshot.tag()).unwrap();
             copy.active = active;
             let mut speeds = Vec::new();
             let (samples, _, mut take, recording) = synth_local_using(
-                &paths, &pid, &book, &copy, n, &[], Some(&copy.text), None,
+                &paths, &pid, &book, &copy, n, &[], Some(&copy.text), Some(&snapshot),
                 |preset| {
                     assert_eq!(preset, Some("F1"));
                     Ok(())
@@ -5153,7 +5172,10 @@ mod tests {
                         reference_digest: None,
                     })
                 },
-                |_, _| panic!("unexpected snapshot"),
+                |_, preset| {
+                    assert_eq!(preset, Some("F1"));
+                    Ok(snapshot.tag())
+                },
                 |samples| {
                     let first = samples.len() == 4800;
                     let needed = if first { 1.5 } else if accept { 1.0 } else { 1.8 };

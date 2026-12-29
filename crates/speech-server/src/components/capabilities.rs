@@ -139,6 +139,7 @@ fn observe(root: &Path, build: Build, allow_live_probe: bool) -> Check<Observati
     {
         return Err("generation_changed");
     }
+    crate::app::hub::device::observe(&server, &health, &models);
     Ok(Observation { config: config.clone(), health, models })
 }
 

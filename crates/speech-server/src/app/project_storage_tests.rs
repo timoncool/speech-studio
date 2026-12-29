@@ -666,6 +666,33 @@ async fn assert_conflict_at(ws: &Path, id: &str, base: u64, save: impl FnOnce() 
 }
 
 #[tokio::test]
+async fn lifecycle_never_grants_same_author_undo_over_a_newer_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let id = pid();
+    let ws = root.path();
+    let dir = ws.join(&id);
+    let bin = dir.with_extension("bin");
+    saved_project(Kind::Speech, ws, &id);
+    let window = || RequestContext::new("window:one".into(), Some(1)).document(1, true);
+    window().run(async { Kind::Speech.save(ws, &id, "new", true) }).await.unwrap();
+    let before = contents(&dir);
+    let stale = window();
+    let outcome = stale.outcome();
+    let error = stale.run(async {
+        AppState::delete_with_revision(&dir, || panic!("stale delete reached bin"))
+    }).await.unwrap_err();
+    assert!(error.starts_with(revisions::PROJECT_CHANGED) && outcome.conflicted());
+    assert_eq!(contents(&dir), before);
+    AppState::delete_with_revision(&dir, || fs::rename(&dir, &bin).map_err(|e| e.to_string())).unwrap();
+    let error = window().run(async {
+        AppState::restore_with_revision(&dir, || panic!("stale restore reached bin"))
+    }).await.unwrap_err();
+    assert!(error.starts_with(revisions::PROJECT_CHANGED));
+    assert!(!dir.exists());
+    assert_eq!(contents(&bin), before);
+}
+
+#[tokio::test]
 async fn revision_conflicts_keep_the_saved_bytes_and_emit_no_second_change() {
     let root = tempfile::tempdir().unwrap();
     for kind in [Kind::Speech, Kind::Listening] {

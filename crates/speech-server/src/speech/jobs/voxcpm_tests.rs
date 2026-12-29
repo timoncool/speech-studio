@@ -152,7 +152,7 @@ fn rule_preview_rejects_changed_reference_before_writing() {
     });
     let result = try_rule(&p, &pid, "кот", rule, None, &|_| {});
     assert!(called.get());
-    assert_eq!(result.unwrap_err(), t!("render-model-changed"));
+    assert_eq!(result.unwrap_err(), "voice_source_changed");
     assert!(!p.workspace.join(pid).join("tries").exists());
 }
 
@@ -229,6 +229,7 @@ fn cancelled_or_changed_input_never_publishes() {
         assert!(called.get(), "{change}: {result:?}");
         match change {
             "cancel" => assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED),
+            "audio" | "transcript" => assert_eq!(result.unwrap_err(), "voice_source_changed"),
             "text" => assert!(result.unwrap().is_empty()),
             _ => assert!(result.is_err(), "{change}: {result:?}"),
         }
