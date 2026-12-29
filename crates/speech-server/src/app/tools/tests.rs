@@ -470,6 +470,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/projects/{pid}/performance/capture/cancel", "only the owning author may cancel a private recording"),
     ("POST", "/projects/{pid}/performance/capture/confirm", "only the owning author may confirm a private recording"),
     ("DELETE", "/projects/{pid}/performance/capture/{sample_id}", "only the owning author may delete a private recording"),
+    ("POST", "/projects/{pid}/blocks/{bid}/performance/prosody", "only the leased author window may audition, reveal or discard its blind pause pair"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/reading/preview", "only the owning author may inspect a private reading"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/reading", "only the owning author may confirm or undo a reading"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/unlink", "only the author may detach an accepted performance"),

@@ -16,6 +16,11 @@ pub(super) struct Inputs {
 
 impl Inputs {
     pub fn read(p: &SpeechPaths, pid: &str) -> Result<Self, String> {
+        Self::read_until(p, pid, || Ok(()))
+    }
+
+    pub fn read_until(p: &SpeechPaths, pid: &str, check: impl Fn() -> Result<(), String>) -> Result<Self, String> {
+        check()?;
         let project = super::load(&p.workspace, pid)?;
         let (selected, problems) = jobs::export_selection(p, pid, &project, None)?;
         let selected: HashSet<_> = selected.iter().map(|b| &b.id).collect();
@@ -26,6 +31,7 @@ impl Inputs {
         hash.update(digest(&json!([pid, project.settings, project.cast_fx, project.tracks])).as_bytes());
         for chapter in &project.chapters {
             for b in &chapter.blocks {
+                check()?;
                 let state = if selected.contains(&b.id) {
                     problems.get(b.id.as_str()).copied().unwrap_or("ready")
                 } else { "skipped" };
@@ -67,6 +73,7 @@ pub(super) struct Row {
     pub words: Vec<(String, f64, f64)>,
     pub fingerprint: String,
     pub cut_previous: bool,
+    pub measured_pause: std::sync::Mutex<Option<Value>>,
 }
 
 impl Row {
@@ -94,6 +101,7 @@ pub(super) fn build(p: &SpeechPaths, pid: &str, input: &Inputs) -> Result<Vec<Ro
                 approved: project::active_approved(b), take: b.active, status: input.status[i].clone(),
                 at: 0, end: 0, len: 0, words: Vec::new(), fingerprint: input.hashes[i].clone(),
                 cut_previous: b.cut_previous,
+                measured_pause: Default::default(),
             };
             if matches!(row.status.as_str(), "ready" | "duration" | "modified") {
                 let clip = jobs::render_block(p, pid, work.path(), &mut placer, b)?;
@@ -131,6 +139,15 @@ pub(super) fn windows(
         if end - start > 30 * SR as usize { return Err("preview gap exceeds 30 seconds".into()); }
         windows.push((start, vec![0.0; end - start]));
     }
+    mix_windows(p, pid, input, rows, work, &mut windows, |_, _| Ok(()))?;
+    Ok(windows.into_iter().map(|(_, mix)| mix).collect())
+}
+
+pub(super) fn mix_windows(
+    p: &SpeechPaths, pid: &str, input: &Inputs, rows: &[Row], work: &Path,
+    windows: &mut [(usize, Vec<f32>)],
+    mut inspect: impl FnMut(&Row, &mut Vec<f32>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut placer = Placer::new(&input.project, SR);
     for (row, b) in rows.iter().zip(input.project.blocks()) {
         if !row.audible() { continue; }
@@ -146,7 +163,8 @@ pub(super) fn windows(
             let original = samples.clone();
             jobs::cut_tail(&mut samples, 0, &original, row.end - row.at);
         }
-        for (start, mix) in &mut windows {
+        inspect(row, &mut samples)?;
+        for (start, mix) in windows.iter_mut() {
             let from = row.at.max(*start);
             let to = (row.at + samples.len()).min(*start + mix.len());
             for k in from..to {
@@ -154,7 +172,7 @@ pub(super) fn windows(
             }
         }
     }
-    Ok(windows.into_iter().map(|(_, mix)| mix).collect())
+    Ok(())
 }
 
 #[cfg(test)]

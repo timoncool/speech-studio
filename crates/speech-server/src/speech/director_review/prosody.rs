@@ -2,6 +2,16 @@ use super::*;
 use crate::performance::{features, prosody_qc, types::AudioSlice};
 use crate::speech::jobs::{self, director_timing};
 
+mod preview;
+
+fn remember(row: &Row, revision: &Value, observation: &Value, source: String) -> Result<(), Response> {
+    *row.measured_pause.lock().map_err(failed)? =
+        observation["timing"]["pauses"].is_array().then(|| json!({
+            "revision":revision, "observation":observation, "source":source
+        }));
+    Ok(())
+}
+
 fn speech_edges(row: &Row, pcm: &[f32], sound: &crate::audio::flags::Features) -> Result<[usize; 2], features::Missing> {
     if row.status == "modified" || row.take.is_none() { return Err(features::Missing::Unverified); }
     features::admit_native_pcm(pcm)?;
@@ -14,6 +24,8 @@ pub(super) fn attach(
     p: &SpeechPaths, pid: &str, input: &Inputs, rows: &[Row], selected: &[bool], report: &mut Value,
 ) -> Result<(), Response> {
     let book = &input.project;
+    let revision = report["revision"].clone();
+    let mut audio_hashes = vec![String::new(); rows.len()];
     let work = tempfile::tempdir().map_err(failed)?;
     let mut placer = jobs::Placer::new(book, SR);
     let mut output = report["blocks"].as_array_mut().expect("review blocks").iter_mut();
@@ -54,6 +66,7 @@ pub(super) fn attach(
         let mut hash = blake3::Hasher::new();
         for sample in pcm { hash.update(&sample.to_le_bytes()); }
         let audio_hash = hash.finalize().to_hex().to_string();
+        audio_hashes[i] = audio_hash.clone();
         let mut observation = json!({"kind":"observation","version":features::VERSION,
             "take_fingerprint":row.fingerprint,
             "sample_rate":SR,"start":row.at,"end":row.end});
@@ -114,6 +127,7 @@ pub(super) fn attach(
         }
         let fingerprint = digest(observation);
         observation["fingerprint"] = json!(fingerprint);
+        remember(&rows[i], &revision, observation, digest(&json!([audio_hashes[i],dictionary])))?;
     }
     if dictionary != crate::text::pron_dict::compiled_with_global(&p.repo_root, &book.dictionary)
         .map_err(failed)?.content_key() { return Err(stale()); }

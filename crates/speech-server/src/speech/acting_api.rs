@@ -8,6 +8,7 @@ use uuid::Uuid;
 
 pub(crate) mod capture;
 mod lease;
+pub(crate) mod prosody_cancel;
 pub(super) use lease::PackageTicket;
 pub(crate) mod reading;
 mod unlink;
@@ -15,6 +16,7 @@ pub(crate) use unlink::unlink;
 #[derive(Clone, Default)]
 pub(crate) struct Leases {
     sessions: lease::Leases,
+    gaps: prosody_cancel::Gaps,
     readings: reading::History,
     pub(crate) captures: capture::Captures,
 }
@@ -150,6 +152,7 @@ pub(crate) async fn close(
     let (owner, nonce) = credentials(&headers, pid)?;
     let nonce = nonce.ok_or_else(denied)?;
     state.acting_leases.close(&owner, nonce)?;
+    state.acting_leases.gaps.forget(nonce)?;
     state.acting_leases.readings.forget(nonce)?;
     Ok(StatusCode::NO_CONTENT)
 }
