@@ -32,6 +32,9 @@ import Hint from "../Hint";
 import { takenFromLabel } from "../../lib/programs";
 import HiggsModel from "./HiggsModel";
 import { FishBatchTool } from "./AudioTools";
+import VoxTrainingComponents from "./VoxTrainingComponents";
+import { voxStatus } from "../../lib/voxTraining";
+import { trainingSnapshot, validProfiles } from "../../lib/voxTrainingSetup";
 
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
@@ -227,7 +230,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   useLayoutEffect(() => {
     if (part !== "models" || !focusId || tab !== "models") return;
     if (scrolledFor.current === focusId) return;
-    const target = modelPanel.current?.querySelector<HTMLElement>(`[data-model="${focusId}"]`);
+    if (!modelPanel.current) return;
+    const target = Array.from(modelPanel.current.querySelectorAll<HTMLElement>("[data-model]")).find(el => el.dataset.model === focusId);
     if (!target) return;
     target.scrollIntoView({ block: "nearest" });
     if (focusId === "drama3") target.focus({ preventScroll: true });
@@ -256,7 +260,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     return () => { active = false; };
   }, [orTtsModel]);
   const setupErr = (e: unknown) => setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : e instanceof Error ? e.message : String(e));
-  const [asking, setAsking] = useState<{ ids: string[]; group?: string } | null>(null);
+  const [asking, setAsking] = useState<{ ids: string[]; group?: string; training?: string } | null>(null);
   const opener = useRef<{ button: HTMLButtonElement; card: HTMLElement | null } | null>(null);
   const live = queueItems(status).filter(job => job.status === "queued" || job.status === "downloading");
   const waiting = (id: string) => live.find(job => !job.requirement && job.ids.includes(id));
@@ -268,10 +272,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const addLabel = live.length ? t("queue84.add") : t("setup.downloadOne");
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
-  const dl = (button: HTMLButtonElement, id: string, group?: string) => {
+  const [profileRevision, setProfileRevision] = useState(0);
+  const dl = (button: HTMLButtonElement, id: string, group?: string, training?: string) => {
     if (legacyBusy || starting.current || waiting(id)) return;
     opener.current = { button, card: button.closest("[data-model]") };
-    setAsking({ ids: [id], group });
+    setAsking({ ids: [id], group, training });
   };
   useLayoutEffect(() => {
     if (asking || pending || !opener.current) return;
@@ -280,7 +285,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     if (button.isConnected && !button.disabled) button.focus();
     else (card?.querySelector<HTMLElement>("select:not(:disabled)") ?? card)?.focus();
   }, [asking, pending]);
-  const startDownload = async (target: string[] | string, confirmed?: string) => {
+  const startDownload = async (target: string[] | string, confirmed?: string, training?: string) => {
     setAsking(null);
     if (starting.current || legacyBusy || (!queueSupported(status) && cachedStatus()?.active?.status === "downloading")) return;
     if (typeof target === "string" ? live.some(job => job.requirement === target) : target.some(waiting)) {
@@ -293,11 +298,28 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     setErr(null);
     let started = false;
     try {
+      if (training && typeof target !== "string") {
+        const [profiles, current] = await Promise.all([voxStatus(AbortSignal.timeout(15000)), refreshStatus()]);
+        const component = current.components.find(c => c.id === target[0]);
+        if (current.active?.status === "downloading" || queueItems(current).some(j => j.status === "queued" || j.status === "downloading")) {
+          setErr(t("downloads.errBusy"));
+          return;
+        }
+        if (!validProfiles(profiles) || trainingSnapshot(profiles, current) !== training ||
+            !component || component.delivery !== "download" || component.fitsVram === false ||
+            (current.freeBytes != null && current.freeBytes < component.spaceNeeded) ||
+            cachedStatus() !== current || !modelPanel.current?.isConnected) {
+          setErr(t("synthesisSetup.changed"));
+          return;
+        }
+      }
       if (typeof target === "string") await api.setupRequirement(target, confirmed);
       else await api.setupDownload(target);
       started = true;
     } catch (e) {
-      if (e instanceof SetupError && (e.code === "requirement_changed" || e.code === "requirement_blocked")) {
+      if (training) {
+        setErr(e instanceof SetupError ? errText(e.code) : t("voxsetup.error"));
+      } else if (e instanceof SetupError && (e.code === "requirement_changed" || e.code === "requirement_blocked")) {
         setErr(t("synthesisSetup.changed"));
       } else setupErr(e);
     } finally {
@@ -309,6 +331,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         }
       } catch (e) { setupErr(e); }
       starting.current = false;
+      if (training) setProfileRevision(n => n + 1);
       setPending(false);
     }
   };
@@ -316,7 +339,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     if (!asking || !status) return null;
     const stale = asking.group && picks[asking.group] && picks[asking.group] !== asking.ids[0];
     const comps = asking.ids.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
-    if (legacyBusy || stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))) {
+    if (legacyBusy || stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))
+        || (asking.training && (statusErr !== null || downloading || live.length || tab !== "models"))) {
       setAsking(null);
       return null;
     }
@@ -331,7 +355,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     ].filter(Boolean).join(" ");
     return <ConfirmDialog title={t("settings.dlTitle", { name: comps.map((c) => c.name).join(", ") })} message={message} confirmLabel={addLabel}
       disabled={!fits || legacyBusy || comps.some(c => waiting(c.id) || c.delivery !== "download" || ((!c.installed || c.id === "drama3") && exceedsVram(c)))}
-      onConfirm={() => startDownload(asking.ids)} onCancel={() => setAsking(null)} />;
+      onConfirm={() => startDownload(asking.ids, undefined, asking.training)} onCancel={() => setAsking(null)} />;
   };
   useChanged(SETTINGS_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });
   useChanged(SELECTION_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });
@@ -372,12 +396,15 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     </div>
   );
 
-  if (!status) return <div className="mono text-[11px] text-[var(--color-muted)]">{statusErr ?? "…"}</div>;
+  if (!status) return statusErr ? <div role="alert">{t("setup.catalogError")}{" "}
+    <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
+  </div> : <div className="mono text-[11px] text-[var(--color-muted)]">…</div>;
   const byId = Object.fromEntries(status.components.map((c) => [c.id, c]));
   const get = (id: string) => byId[id] as SetupComponent | undefined;
 
   // строка одного компонента (кнопка скачать/докачать + прогресс)
-  const rowView = (c: SetupComponent) => {
+  const visible = new Set<string>();
+  const rowView = (c: SetupComponent, training?: string) => {
     const pct = partPct(c.id);
     const active = pct != null;
     const runtime = c.id === "drama3" ? c.dramaRuntime : null;
@@ -386,7 +413,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       ? runtime.repairId : null;
     const runtimeBusy = !!runtime && (runtime.state === "busy" || !!(runtime.repairId && waiting(runtime.repairId)));
     return (
-      <div key={c.id} tabIndex={-1} data-model={c.id} className={`flex flex-wrap items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
+      <div key={c.id} tabIndex={-1} data-model={c.id} data-settings-part={c.id} className={`flex flex-wrap items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.installed ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
         <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
           <div className="text-[12px] font-medium">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
@@ -409,10 +436,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         ) : (
           <div role="group" aria-label={c.name} className="flex flex-wrap items-center gap-1.5">
             <RemoveComponent c={c} disabled={runtimeBusy || !!prog || !!waiting(c.id)} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
-            {!runtimeBusy && !repairId && browseBtn(c.id)}
-            {c.fitsVram === false && (!c.installed || c.id === "drama3")
+            {!training && !runtimeBusy && !repairId && browseBtn(c.id)}
+            {training && c.delivery !== "download" ? <span>{t(c.delivery === "bundled" ? "setup.bundled" : "setup.external")}</span>
+            : c.fitsVram === false && (!c.installed || c.id === "drama3" || training)
               ? <span className="text-[11px] text-[var(--color-warn)]">{t("setup.noVramShort")}</span>
-              : <button onClick={e => dl(e.currentTarget, c.id)} disabled={runtimeBusy || pending || legacyBusy || !!waiting(c.id) || c.delivery !== "download"}
+              : <button onClick={e => dl(e.currentTarget, c.id, undefined, training)} disabled={runtimeBusy || pending || legacyBusy || !!waiting(c.id) || c.delivery !== "download" || (!!training && (downloading || live.length > 0))}
                   aria-label={(c.installed ? t("settings.redownload") : addLabel) + ": " + c.name}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
                   {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}{c.installed ? t("settings.redownload") : addLabel}
@@ -463,6 +491,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     const pick = shownVariant(ids, variants);
     const c = get(pick);
     if (!c) return null;
+    visible.add(c.id);
     const quant = (v: SetupComponent) => i18n?.[v.id] ? t(i18n[v.id].label) : (v.name.match(/\b(q\d[\w]*|int8|fp32|f16|large-v3-turbo|large-v3|tiny|base|small|medium)\b/i)?.[1] ?? v.name);
     const hint = i18n?.[c.id] ? t(i18n[c.id].hint) : "";
     const pct = partPct(c.id);
@@ -516,7 +545,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     </div>
   );
 
-  const rowOf = (id: string) => { const c = get(id); return c ? rowView(c) : null; };
+  const rowOf = (id: string) => {
+    const c = get(id);
+    if (!c) return null;
+    visible.add(id);
+    return rowView(c);
+  };
 
   // Тумблер движка «локально | OpenRouter» — тот же вид, что переключатель Parakeet|Whisper в группе ASR.
   const orRowCls = "px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]";
@@ -565,7 +599,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       </div>
       {tab === "models" && <ModelRouteSettings status={status} setup={setup} queuePanel={queuePanel}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />}
-      {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}{" "}
+      {statusErr && (!get("voxcpm2") || ttsProvider !== "local") && <div role="alert" className="text-[var(--color-warn)]">{t("setup.catalogError")}{" "}
         <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
       </div>}
       <TinyAsrLanguages setup={setup} status={status} loadCap={loadCap}
@@ -789,6 +823,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           );
         })}
       </>)}
+      {status !== initialStatus && !statusErr && <VoxTrainingComponents revision={profileRevision} setup={status} visible={visible}
+        row={rowView} focus={focusId} refresh={() => { refreshStatus().catch(setupErr); }} />}
       </div>)}
     </div>
   );

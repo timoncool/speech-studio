@@ -1,0 +1,92 @@
+{
+  "en": {
+    "voxsetup": {
+      "title": "Voice training components",
+      "absent": "No verified package available",
+      "version": "Version or checksum mismatch",
+      "busy": "Training service busy",
+      "unverified": "Training readiness not confirmed",
+      "device": "No compatible device available",
+      "ready": "Ready to train",
+      "compare": "Preview available",
+      "noCompare": "Preview unavailable",
+      "open": "Manage {{name}}",
+      "error": "Could not verify training components. Refresh to retry."
+    }
+  },
+  "ru": {
+    "voxsetup": {
+      "title": "Компоненты обучения голоса",
+      "absent": "Нет проверенного пакета",
+      "version": "Не совпадает версия или контрольная сумма",
+      "busy": "Служба обучения занята",
+      "unverified": "Готовность к обучению не подтверждена",
+      "device": "Нет доступного совместимого устройства",
+      "ready": "Можно обучать",
+      "compare": "Проба доступна",
+      "noCompare": "Проба недоступна",
+      "open": "Настроить {{name}}",
+      "error": "Не удалось проверить компоненты обучения. Обновите данные."
+    }
+  },
+  "zh": {
+    "voxsetup": {
+      "title": "声音训练组件",
+      "absent": "没有已验证的软件包",
+      "version": "版本或校验和不匹配",
+      "busy": "训练服务正忙",
+      "unverified": "尚未确认能否训练",
+      "device": "没有可用的兼容设备",
+      "ready": "可以训练",
+      "compare": "可以试听",
+      "noCompare": "无法试听",
+      "open": "管理 {{name}}",
+      "error": "无法验证训练组件。请刷新后重试。"
+    }
+  },
+  "es": {
+    "voxsetup": {
+      "title": "Componentes de entrenamiento de voz",
+      "absent": "No hay ningún paquete verificado",
+      "version": "La versión o la suma de comprobación no coincide",
+      "busy": "Servicio de entrenamiento ocupado",
+      "unverified": "No se ha confirmado si se puede entrenar",
+      "device": "No hay dispositivos compatibles disponibles",
+      "ready": "Listo para entrenar",
+      "compare": "Prueba de voz disponible",
+      "noCompare": "Prueba de voz no disponible",
+      "open": "Gestionar {{name}}",
+      "error": "No se pudieron verificar los componentes de entrenamiento. Actualiza para volver a intentarlo."
+    }
+  },
+  "pt": {
+    "voxsetup": {
+      "title": "Componentes de treinamento de voz",
+      "absent": "Nenhum pacote verificado disponível",
+      "version": "Versão ou soma de verificação incorreta",
+      "busy": "Serviço de treinamento ocupado",
+      "unverified": "Disponibilidade do treinamento não confirmada",
+      "device": "Nenhum dispositivo compatível disponível",
+      "ready": "Pronto para treinar",
+      "compare": "Prévia disponível",
+      "noCompare": "Prévia indisponível",
+      "open": "Gerenciar {{name}}",
+      "error": "Não foi possível verificar os componentes de treinamento. Atualize para tentar novamente."
+    }
+  },
+  "fr": {
+    "voxsetup": {
+      "title": "Composants d’entraînement vocal",
+      "absent": "Aucun paquet vérifié disponible",
+      "version": "Version ou somme de contrôle incorrecte",
+      "busy": "Service d’entraînement occupé",
+      "unverified": "Disponibilité de l’entraînement non confirmée",
+      "device": "Aucun appareil compatible disponible",
+      "ready": "Prêt pour l’entraînement",
+      "compare": "Écoute disponible",
+      "noCompare": "Écoute indisponible",
+      "open": "Gérer {{name}}",
+      "error": "Impossible de vérifier les composants d’entraînement. Actualisez pour réessayer."
+    }
+  }
+}

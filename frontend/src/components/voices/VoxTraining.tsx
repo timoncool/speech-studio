@@ -6,13 +6,26 @@ import { useEscapeLayer } from "../../lib/escape";
 import { readDataset, voxStatus, type VoxDataset, type VoxStatus } from "../../lib/voxTraining";
 import ConfirmDialog from "../ConfirmDialog";
 import VoxTrainingDataset, { button } from "./VoxTrainingDataset";
+import { api, requestSetupDetails, type SetupStatus } from "../../lib/api";
+import { openSettings } from "../../lib/settingsNav";
+import { validProfiles } from "../../lib/voxTrainingSetup";
+import { useStore } from "../../store";
+import { VoxSummary } from "../setup/VoxTrainingComponents";
 
 export default function VoxTraining({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDivElement>(null);
   const [status, setStatus] = useState<VoxStatus | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [setup, setSetup] = useState<SetupStatus | null>(null);
+  const [setupFailed, setSetupFailed] = useState(false);
+  const settings = useStore(state => state.overlay === "settings");
+  const [covered, setCovered] = useState(settings);
   const [loading, setLoading] = useState(true);
+  if (covered !== settings) {
+    setCovered(settings);
+    if (!settings) setLoading(true);
+  }
   const [failure, setFailure] = useState("");
   const [selected, setSelected] = useState<VoxDataset | null>(null);
   const [generation, setGeneration] = useState(0);
@@ -35,18 +48,30 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
     return () => reader.current?.abort();
   }, []);
   useEffect(() => {
+    if (settings) return;
     const controller = new AbortController();
     const { signal } = controller;
     voxStatus(signal).then(next => {
       if (!signal.aborted) {
         setStatus(next);
         setFailure("");
+        setSetup(null);
+        setSetupFailed(!validProfiles(next));
+        if (validProfiles(next) && next.profiles.length) {
+          const release = requestSetupDetails();
+          api.setupStatus().then(result => {
+            if (!signal.aborted) setSetup(result);
+          }, () => {
+            if (!signal.aborted) setSetupFailed(true);
+          });
+          release();
+        }
       }
     }, error => {
       if (!signal.aborted) setFailure(String(error));
     }).finally(() => { if (!signal.aborted) setLoading(false); });
     return () => controller.abort();
-  }, [refresh]);
+  }, [refresh, settings]);
 
   function reload() {
     setLoading(true);
@@ -113,7 +138,10 @@ export default function VoxTraining({ onClose }: { onClose: () => void }) {
         {(loading || reading) && <p role="status">{t("voxdata.loading")}</p>}
         {failure && <p role="alert">{t("voxdata.failure", { reason: failure })}</p>}
         {status && <>
-          {!status.profiles.some(p => p.ready && p.can_train) && <p>{t("voxdata.unavailable")}</p>}
+          {!loading && !failure && !settings && (!status.profiles.length ? <p>{t("voxdata.unavailable")}</p>
+            : setupFailed ? <p role="alert">{t("voxsetup.error")}</p>
+            : setup ? <VoxSummary status={status} setup={setup} navigate={openSettings} />
+            : <p role="status">{t("voxdata.loading")}</p>)}
           {!status.datasets.length && !failure && !loading && <p>{t("voxdata.empty")}</p>}
           <div className="flex flex-wrap gap-2 max-h-40 overflow-y-auto">
             {status.datasets.map(s => <button key={s.dataset_id} className={button} disabled={saving}
