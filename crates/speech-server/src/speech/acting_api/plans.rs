@@ -149,6 +149,11 @@ fn trajectory(
         if matching.next().is_some() { return Err(Invalid); }
         let binding = doc.bindings.iter().flatten().find(|b| b.block_id == block.id).ok_or(Inapplicable)?;
         let choice = selection(book, binding)?;
+        if choice.original.id != block.id || choice.original.digest != digest(&block.text)
+            || choice.selected.digest != digest(&choice.text)
+        {
+            return Err(Stale);
+        }
         let language = &choice.language_plan;
         language.check_block_language(&book.settings.lang, role.speech_lang.as_deref(), &block.lang)
             .map_err(|_| Stale)?;
@@ -183,6 +188,12 @@ pub(in crate::speech) struct TransitionPreview {
 fn editable(book: &SpeechProject, row: &scenes::Row) -> Result<(), Status> {
     let block = book.blocks().find(|b| b.id == row.block && !b.hidden).ok_or(Stale)?;
     let context = acting::context(book, block, std::slice::from_ref(row)).map_err(|_| Stale)?;
+    if context.style != row.style.as_ref()
+        || context.style.is_some_and(|key| !book.performance.iter().flat_map(|d| d.styles.iter().flatten())
+            .any(|style| style.purpose == Purpose::Style && format!("{}@{}", style.id, style.rev) == *key))
+    {
+        return Err(Inapplicable);
+    }
     let binding = context.binding;
     let engine = crate::engines::get(book.engine_of(block)).ok_or(Inapplicable)?;
     let language = &row.language;
@@ -197,6 +208,27 @@ fn editable(book: &SpeechProject, row: &scenes::Row) -> Result<(), Status> {
             matches!(lock.as_str(), "mood" | "style" | "transition" | "intent" | "action"))
     {
         return Err(Inapplicable);
+    }
+    Ok(())
+}
+
+fn uninterrupted(rows: &[scenes::Row], start: u32, end: u32) -> bool {
+    start <= end && end - start == rows.iter().filter(|r| start < r.order && r.order <= end).count() as u32
+}
+
+fn check_affected(
+    book: &SpeechProject, preview: &scenes::Preview, affected: &[String],
+) -> Result<(), Status> {
+    for row in &preview.rows {
+        if affected.contains(&row.block) {
+            editable(book, row)?;
+        }
+    }
+    // Each step can have a different preceding speaker, even within a single ramp.
+    for cue in &preview.cues {
+        if affected.contains(&cue.current.block) {
+            editable(book, &cue.previous)?;
+        }
     }
     Ok(())
 }
@@ -227,14 +259,22 @@ impl Access {
                 let previous = original.rows.iter().find(|r| r.order + 1 == row.order).ok_or(Inapplicable)?;
                 let source = original.rows.iter().rev().find(|r| r.scene == previous.scene && r.role == role)
                     .ok_or(Inapplicable)?;
-                if previous.order - source.order != original.rows.iter()
-                    .filter(|r| source.order < r.order && r.order <= previous.order).count() as u32
-                {
+                editable(&book, source)?;
+                if !uninterrupted(&original.rows, source.order, previous.order) {
                     return Err(Inapplicable);
                 }
                 (Some(source.mood.clone().ok_or(Inapplicable)?), None, Origin::User)
             }
-            Transition::Manual(detail, mood) => (Some(mood), Some(detail), Origin::User),
+            Transition::Manual(detail, mood) => {
+                if let Some(until) = &detail.until_block {
+                    let end = original.rows.iter().find(|r| r.scene == row.scene && &r.block == until)
+                        .ok_or(Inapplicable)?;
+                    if !uninterrupted(&original.rows, row.order, end.order) {
+                        return Err(Inapplicable);
+                    }
+                }
+                (Some(mood), Some(detail), Origin::User)
+            }
             Transition::Suggest(provider) => {
                 let previous = original.rows.iter().find(|r| r.order + 1 == row.order && r.scene == row.scene)
                     .ok_or(Inapplicable)?;
@@ -269,13 +309,11 @@ impl Access {
         book.validate_performance().map_err(|_| Invalid)?;
         let proposed = trajectory(&paths, &book, bid, revision)?;
         let cue = proposed.cues.iter().find(|c| c.current.block == bid).cloned();
-        if let Some(cue) = &cue { editable(&book, &cue.previous)?; }
         if origin == Origin::Proposed && cue.is_none() { return Err(Inapplicable); }
         let mut affected = Vec::new();
         let mut losses = Vec::new();
         for (old, new) in original.rows.iter().zip(&proposed.rows) {
             if old == new && new.block != bid { continue; }
-            editable(&book, new)?;
             if old.step.is_some() && old.step != new.step {
                 losses.push((new.block.clone(), "transition"));
             }
@@ -284,6 +322,8 @@ impl Access {
             }
             affected.push(new.block.clone());
         }
+        check_affected(&book, &original, &affected)?;
+        check_affected(&book, &proposed, &affected)?;
         self.check_block(state, headers, None).map_err(|_| Stale)?;
         Ok(TransitionPreview { access: self.clone(), revision, before, after, original, proposed, affected, losses, cue })
     }
@@ -320,15 +360,10 @@ impl TransitionPreview {
             let check = |book: &SpeechProject, preview: &scenes::Preview| {
                 let current = trajectory(&paths, book, bid, self.revision).map_err(|_| "invalid trajectory")?;
                 if current != *preview { return Err("stale trajectory"); }
-                for row in &current.rows {
-                    if self.affected.contains(&row.block) {
-                        editable(book, row).map_err(|_| "protected transition")?;
-                    }
-                }
+                check_affected(book, &current, &self.affected).map_err(|_| "protected transition")?;
                 if preview == &self.proposed {
                     if let Some(cue) = &self.cue {
                         current.check_cue(cue).map_err(|_| "stale cue")?;
-                        editable(book, &cue.previous).map_err(|_| "protected cue")?;
                     }
                 }
                 Ok(())

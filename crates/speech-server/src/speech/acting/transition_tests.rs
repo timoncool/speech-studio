@@ -59,6 +59,10 @@ async fn transition_preview_apply_carry_reset_and_exact_undo() {
         let state = AppState::new(root.path());
         let mut book = fixture(&state);
         let paths = api::paths(&state);
+        assert_eq!(book.chapters[0].title, book.chapters[1].title);
+        let mut changed = book.clone();
+        changed.chapters[1].blocks[0].text.push('!');
+        assert_eq!(trajectory(&paths, &changed, "b1", 1), Err(Stale));
         book.chapters[1].blocks.swap(1, 2);
         assert_eq!(trajectory(&paths, &book, "b1", 1).unwrap().rows[2].block, "b1");
         book.chapters[1].blocks.swap(1, 2);
@@ -79,10 +83,22 @@ async fn transition_preview_apply_carry_reset_and_exact_undo() {
         let before = disk();
         assert!(inspect(1, "b5", "a", Transition::Reset).is_err());
         assert!(inspect(1, "b1", "unknown", manual()).is_err());
+        assert!(inspect(1, "b1", "b", manual()).is_err());
+        let target = Access::bind(&state, &headers, "book".into(), 1, "b1".into(), Some("a".into())).unwrap();
+        assert!(target.preview_transition(&state, &headers, 1, &book.chapters[0].id, "a", manual()).is_err());
+        let Transition::Manual(mut across_hidden, mood) = manual() else { unreachable!() };
+        across_hidden.block_id = "b4".into();
+        across_hidden.until_block = Some("b6".into());
+        assert!(inspect(1, "b4", "a", Transition::Manual(across_hidden, mood)).is_err());
         let cancelled = inspect(1, "b1", "a", manual()).unwrap();
         assert_eq!(cancelled.affected, ["b1", "b3"]);
         assert_eq!(cancelled.cue.as_ref().unwrap().previous.block, "b0");
+        assert_eq!(cancelled.cue.as_ref().unwrap().previous.role, "b");
+        assert_eq!(cancelled.cue.as_ref().unwrap().current.role, "a");
         drop(cancelled);
+        let mut other = headers.clone();
+        other.insert("x-acting-editor", "other".parse().unwrap());
+        assert!(inspect(1, "b1", "a", manual()).unwrap().apply(&state, &other).is_err());
         assert_eq!(disk(), before);
         let stale = inspect(1, "b1", "a", manual()).unwrap();
         let applied = inspect(1, "b1", "a", manual()).unwrap().apply(&state, &headers).unwrap();
@@ -98,6 +114,7 @@ async fn transition_preview_apply_carry_reset_and_exact_undo() {
         let carried = carry.apply(&state, &headers).unwrap();
         let current = disk();
         assert!(applied.undo(&state, &headers).is_err());
+        assert!(carried.undo(&state, &other).is_err());
         assert_eq!(disk(), current);
         carried.undo(&state, &headers).unwrap();
         assert_eq!(disk().0, saved.0);
@@ -112,6 +129,13 @@ async fn transition_preview_apply_carry_reset_and_exact_undo() {
         speech::save(&workspace, "book", &protected).unwrap();
         let saved = disk();
         assert!(inspect(5, "b3", "a", Transition::Reset).is_err());
+        assert_eq!(disk(), saved);
+        let mut locked_context = book;
+        locked_context.performance.as_mut().unwrap().bindings.as_mut().unwrap().iter_mut()
+            .find(|binding| binding.block_id == "b2").unwrap().locks = Some(vec!["transition".into()]);
+        speech::save(&workspace, "book", &locked_context).unwrap();
+        let saved = disk();
+        assert!(matches!(inspect(saved.1, "b1", "a", manual()), Err(Inapplicable)));
         assert_eq!(disk(), saved);
     }).await;
 }
