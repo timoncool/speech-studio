@@ -116,21 +116,23 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   }, [apply, fail]);
 
   // The catalogue revision is read once when the section opens; a failure is shown, not retried in a loop.
-  const loadCatalogue = useCallback(async (notice: CatalogueError | null = null) => {
+  const loadCatalogue = useCallback((notice: CatalogueError | null = null) => {
     const ticket = ++catalogueOrder.current;
-    try {
-      const state = await getCodedPolled<SetupCatalogue>("/setup/catalogue");
+    return getCodedPolled<SetupCatalogue>("/setup/catalogue").then((state) => {
       if (ticket !== catalogueOrder.current) return;
       setCatalogue(state);
       setCatalogueErr(notice);
-    } catch (error) {
+    }).catch((error: unknown) => {
       if (ticket === catalogueOrder.current) {
         setCatalogue(null);
         setCatalogueErr({ op: "load", message: updateCode(error) });
       }
-    }
+    });
   }, []);
-  useEffect(() => { loadCatalogue(); }, [loadCatalogue]);
+  useEffect(() => {
+    void loadCatalogue();
+    return () => { catalogueOrder.current++; };
+  }, [loadCatalogue]);
 
   // A refresh or a rollback changes which component versions the downloads follow, so the setup status is
   // re-read right after — the update marks below light up at once.

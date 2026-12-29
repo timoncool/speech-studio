@@ -776,25 +776,28 @@ export function usePresetInventory() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const generation = useRef(0);
-  const load = useCallback(async () => {
+  const fetchInventory = useCallback(() => {
     const request = ++generation.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await api.hwPresets();
+    return api.hwPresets().then((next) => {
       if (request !== generation.current) return;
       setData(next);
       return next;
-    } catch (e) {
+    }).catch((e: unknown) => {
       if (request === generation.current) setError(String(e));
-    } finally {
+      return undefined;
+    }).finally(() => {
       if (request === generation.current) setLoading(false);
-    }
+    });
   }, []);
+  const load = useCallback(() => {
+    setLoading(true);
+    setError(null);
+    return fetchInventory();
+  }, [fetchInventory]);
   useEffect(() => {
-    void load();
+    void fetchInventory();
     return () => { generation.current++; };
-  }, [load]);
+  }, [fetchInventory]);
   return { data, loading, error, load, mac: data?.hardware.platform === "macos-arm64" };
 }
 const selectionChanged = <T,>(answer: T): T => {

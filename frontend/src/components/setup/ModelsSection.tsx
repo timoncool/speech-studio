@@ -416,9 +416,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     variants.find(v => !exceedsVram(v))?.id ?? variants[0]?.id ?? "";
   const qwenPick = shownVariant(qwenIds, qwenIds.map(get).filter(Boolean) as SetupComponent[]);
   const quant = qwenPick === "qwen3-tts-q8_0" ? "Q8_0" : "Q4_K_M";
-  const requirementsProps = {
-    status, start: startDownload, disabled: legacyBusy || pending || statusErr !== null || status === initialStatus,
-  };
+  const requirementsDisabled = legacyBusy || pending || statusErr !== null || status === initialStatus;
+  const requirementsProps = { status, start: startDownload, disabled: requirementsDisabled };
   const activeQuant = selv("qwen_tts_quant") || "Q4_K_M";
   const activateQwen = async (id: string) => {
     if (starting.current || legacyBusy) return;
@@ -541,7 +540,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}</div>}
       <ComponentUpdates setup={setup} status={status} loadCap={loadCap}
         selection={JSON.stringify([cap?.selection, picks, tab])}
-        disabled={requirementsProps.disabled || !!capError || !cap || !!asking} />
+        disabled={requirementsDisabled || !!capError || !cap || !!asking} />
       <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
         {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
