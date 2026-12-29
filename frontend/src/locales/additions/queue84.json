@@ -1,0 +1,74 @@
+{
+  "en": {
+    "queue84": {
+      "title": "Download queue",
+      "attempt": "Attempt {{n}}",
+      "position": "Waiting · position {{n}}",
+      "remove": "Remove from queue",
+      "stop": "Stop and keep partial files",
+      "failed": "Action failed. Check the current queue.",
+      "unknown": "Total size unknown",
+      "add": "Add to queue"
+    }
+  },
+  "ru": {
+    "queue84": {
+      "title": "Очередь загрузок",
+      "attempt": "Попытка {{n}}",
+      "position": "Ожидает · место {{n}}",
+      "remove": "Снять с очереди",
+      "stop": "Прервать и сохранить скачанные части",
+      "failed": "Действие не выполнено. Проверьте состояние очереди.",
+      "unknown": "Общий размер неизвестен",
+      "add": "В очередь"
+    }
+  },
+  "fr": {
+    "queue84": {
+      "title": "File des téléchargements",
+      "attempt": "Tentative {{n}}",
+      "position": "En attente · rang {{n}}",
+      "remove": "Retirer de la file",
+      "stop": "Arrêter et conserver les fichiers partiels",
+      "failed": "Échec de l’action. Vérifiez la file actuelle.",
+      "unknown": "Taille totale inconnue",
+      "add": "Ajouter à la file"
+    }
+  },
+  "es": {
+    "queue84": {
+      "title": "Cola de descargas",
+      "attempt": "Intento {{n}}",
+      "position": "En espera · posición {{n}}",
+      "remove": "Quitar de la cola",
+      "stop": "Detener y conservar los archivos parciales",
+      "failed": "La acción falló. Revisa la cola actual.",
+      "unknown": "Tamaño total desconocido",
+      "add": "Añadir a la cola"
+    }
+  },
+  "pt": {
+    "queue84": {
+      "title": "Fila de downloads",
+      "attempt": "Tentativa {{n}}",
+      "position": "Aguardando · posição {{n}}",
+      "remove": "Retirar da fila",
+      "stop": "Parar e manter os arquivos parciais",
+      "failed": "A ação falhou. Confira a fila atual.",
+      "unknown": "Tamanho total desconhecido",
+      "add": "Adicionar à fila"
+    }
+  },
+  "zh": {
+    "queue84": {
+      "title": "下载队列",
+      "attempt": "第 {{n}} 次尝试",
+      "position": "等待中 · 排在第 {{n}} 位",
+      "remove": "移出队列",
+      "stop": "停止并保留已下载的部分",
+      "failed": "操作失败。请检查当前队列。",
+      "unknown": "总大小未知",
+      "add": "加入队列"
+    }
+  }
+}

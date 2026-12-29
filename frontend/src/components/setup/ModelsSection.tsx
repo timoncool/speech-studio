@@ -17,7 +17,8 @@ import YtDlpTool from "../YtDlpTool";
 import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
-import DownloadProgress from "../DownloadProgress";
+import DownloadQueuePanel from "./DownloadQueuePanel";
+import { queueItems, queueSupported } from "../../lib/setupQueue";
 import SetupRequirements from "./SetupRequirements";
 import RemoveComponent from "../RemoveComponent";
 import ConfirmDialog from "../ConfirmDialog";
@@ -150,7 +151,7 @@ function VoxCpmStatus({ installed, refreshAfterInstall }: { installed: boolean; 
 }
 
 export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
   // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
@@ -202,9 +203,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, initialStatus);
   const voxInstalled = status?.components.find(c => c.id === "voxcpm2")?.installed;
   const [awaitingInstall, setAwaitingInstall] = useState(voxInstalled === false);
-  useLayoutEffect(() => {
-    if (voxInstalled === false) setAwaitingInstall(true);
-  }, [voxInstalled]);
+  if (voxInstalled === false && !awaitingInstall) setAwaitingInstall(true);
   // Settlement and import publish status before invalidating engines, even while the row is unmounted.
   useLayoutEffect(() => subscribeEngines(() => {
     if (cachedStatus()?.components.some(c => c.id === "voxcpm2" && c.installed)) setAwaitingInstall(false);
@@ -244,18 +243,38 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     return () => { active = false; };
   }, [orTtsModel]);
   const setupErr = (e: unknown) => setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : e instanceof Error ? e.message : String(e));
-  const [asking, setAsking] = useState<{ ids: string[]; pick: string } | null>(null);
+  const [asking, setAsking] = useState<{ ids: string[]; group?: string } | null>(null);
+  const opener = useRef<{ button: HTMLButtonElement; card: HTMLElement | null } | null>(null);
+  const live = queueItems(status).filter(job => job.status === "queued" || job.status === "downloading");
+  const waiting = (id: string) => live.find(job => !job.requirement && job.ids.includes(id));
+  const positionLabel = (id: string) => {
+    const position = waiting(id)?.position;
+    return position && t("queue84.position", { n: position.toLocaleString(i18n.language) });
+  };
+  const legacyBusy = downloading && !queueSupported(status);
+  const addLabel = live.length ? t("queue84.add") : t("setup.downloadOne");
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
-  const dl = (ids: string[]) => {
-    if (!downloading && !starting.current) setAsking({ ids, pick: qwenPick });
+  const dl = (button: HTMLButtonElement, id: string, group?: string) => {
+    if (legacyBusy || starting.current || waiting(id)) return;
+    opener.current = { button, card: button.closest("[data-model]") };
+    setAsking({ ids: [id], group });
   };
-  useEffect(() => {
-    if (downloading) setAsking(null);
-  }, [downloading]);
+  useLayoutEffect(() => {
+    if (asking || pending || !opener.current) return;
+    const { button, card } = opener.current;
+    opener.current = null;
+    if (button.isConnected && !button.disabled) button.focus();
+    else (card?.querySelector<HTMLElement>("select:not(:disabled)") ?? card)?.focus();
+  }, [asking, pending]);
   const startDownload = async (target: string[] | string, confirmed?: string) => {
     setAsking(null);
-    if (starting.current || downloading || cachedStatus()?.active?.status === "downloading") return;
+    if (starting.current || legacyBusy || (!queueSupported(status) && cachedStatus()?.active?.status === "downloading")) return;
+    if (typeof target === "string" ? live.some(job => job.requirement === target) : target.some(waiting)) {
+      setErr(t("queue84.failed"));
+      await refreshStatus().catch(setupErr);
+      return;
+    }
     starting.current = true;
     setPending(true);
     setErr(null);
@@ -282,9 +301,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   };
   const confirmDownload = () => {
     if (!asking || !status) return null;
-    const stale = asking.pick !== qwenPick && asking.ids.some(id => id.startsWith("qwen3-tts"));
+    const stale = asking.group && picks[asking.group] && picks[asking.group] !== asking.ids[0];
     const comps = asking.ids.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
-    if (stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))) {
+    if (legacyBusy || stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))) {
       setAsking(null);
       return null;
     }
@@ -297,10 +316,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       status.freeBytes != null ? t(fits ? "settings.dlFree" : "settings.dlNoSpace", { free: fmtBytes(status.freeBytes) }) : "",
       vram ? t("settings.dlVram", { vram: fmtBytes(vram) }) : "",
     ].filter(Boolean).join(" ");
-    return <ConfirmDialog title={t("settings.dlTitle", { name: comps.map((c) => c.name).join(", ") })} message={message} confirmLabel={t("setup.downloadOne")}
-      disabled={!fits} onConfirm={() => startDownload(asking.ids)} onCancel={() => setAsking(null)} />;
+    return <ConfirmDialog title={t("settings.dlTitle", { name: comps.map((c) => c.name).join(", ") })} message={message} confirmLabel={addLabel}
+      disabled={!fits || legacyBusy || comps.some(c => waiting(c.id) || c.delivery !== "download" || (!c.installed && exceedsVram(c)))}
+      onConfirm={() => startDownload(asking.ids)} onCancel={() => setAsking(null)} />;
   };
-  const pause = () => { api.setupCancel().then(() => refreshStatus()).catch(setupErr); };
   useChanged(SETTINGS_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });
   useChanged(SELECTION_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });
   const browseId = async (id: string) => {
@@ -312,7 +331,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     } catch (e) { setupErr(e); }
   };
   const browseBtn = (id: string) => (
-    <button onClick={() => browseId(id)} disabled={!!prog} title={t("settings.browseFolder")}
+    <button onClick={() => browseId(id)} disabled={!!prog || !!waiting(id)} title={t("settings.browseFolder")}
+      aria-label={t("settings.browseFolder") + ": " + get(id)?.name}
       className="shrink-0 inline-flex items-center px-1.5 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] disabled:opacity-40">
       <FolderDown size={12} />
     </button>
@@ -348,10 +368,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     const pct = partPct(c.id);
     const active = pct != null;
     return (
-      <div key={c.id} data-model={c.id} className={`flex items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
+      <div key={c.id} tabIndex={-1} data-model={c.id} className={`flex flex-wrap items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.installed ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
-        <div className="min-w-0 flex-1">
-          <div className="text-[12px] font-medium truncate">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
+        <div className="min-w-0 flex-1 basis-40 [overflow-wrap:anywhere]">
+          <div className="text-[12px] font-medium">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
+          <div className="text-[11px] text-[var(--color-accent)]">{positionLabel(c.id)}</div>
           <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}</div>
           {c.id === "voxcpm2" && <VoxCpmStatus installed={c.installed} refreshAfterInstall={c.installed && awaitingInstall} />}
           {c.takenFrom && <div className="text-[10px] text-[var(--color-accent)]">{takenFromLabel(t, c.takenFrom)}</div>}
@@ -362,14 +383,15 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             <div className="mono text-[10px] text-[var(--color-muted)] text-right mt-0.5">{Math.round(pct ?? 0)}%</div>
           </div>
         ) : (
-          <div className="flex items-center gap-1.5 shrink-0">
-            <RemoveComponent c={c} disabled={!!prog} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
+          <div role="group" aria-label={c.name} className="flex flex-wrap items-center gap-1.5">
+            <RemoveComponent c={c} disabled={!!prog || !!waiting(c.id)} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
             {browseBtn(c.id)}
             {c.fitsVram === false && !c.installed
               ? <span className="text-[11px] text-[var(--color-warn)]">{t("setup.noVramShort")}</span>
-              : <button onClick={() => dl([c.id])} disabled={!!prog}
+              : <button onClick={e => dl(e.currentTarget, c.id)} disabled={pending || legacyBusy || !!waiting(c.id) || c.delivery !== "download"}
+                  aria-label={(c.installed ? t("settings.redownload") : addLabel) + ": " + c.name}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
-                  {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}{c.installed ? t("settings.redownload") : t("setup.downloadOne")}
+                  {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}{c.installed ? t("settings.redownload") : addLabel}
                 </button>}
           </div>
         )}
@@ -393,11 +415,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const qwenPick = shownVariant(qwenIds, qwenIds.map(get).filter(Boolean) as SetupComponent[]);
   const quant = qwenPick === "qwen3-tts-q8_0" ? "Q8_0" : "Q4_K_M";
   const requirementsProps = {
-    status, start: startDownload, disabled: downloading || pending || statusErr !== null || status === initialStatus,
+    status, start: startDownload, disabled: legacyBusy || pending || statusErr !== null || status === initialStatus,
   };
   const activeQuant = selv("qwen_tts_quant") || "Q4_K_M";
   const activateQwen = async (id: string) => {
-    if (starting.current || downloading) return;
+    if (starting.current || legacyBusy) return;
     starting.current = true;
     setPending(true);
     setErr(null);
@@ -423,36 +445,41 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     const pct = partPct(c.id);
     const active = pct != null;
     return (
-      <div data-model={c.id} className={`px-2.5 py-2 rounded-lg border bg-[var(--color-surface-2)] ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"}`}>
-        <div className="flex items-center gap-2.5">
-          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${variants.some((v) => v.installed) ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
-          <div className="min-w-0 flex-1">
-            <div className="text-[12px] font-medium truncate">{base} {hint && <Hint text={hint} />}</div>
-            <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}{c.installed ? "" : ` · ${t("settings.notInstalled")}`}</div>
+      <div data-model={c.id} tabIndex={-1} className={`@container min-w-0 px-2.5 py-2 rounded-lg border bg-[var(--color-surface-2)] ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"}`}>
+        <div className="grid grid-cols-1 items-center gap-2 @min-[34rem]:grid-cols-[minmax(0,1fr)_minmax(0,38%)_auto]">
+          <div className="min-w-0 [overflow-wrap:anywhere]">
+            <div className="text-[12px] font-medium [overflow-wrap:anywhere]">{base} · {quant(c)} {hint && <Hint text={hint} />}</div>
+            <div className="mono text-[10px] text-[var(--color-muted)] [overflow-wrap:anywhere]">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")} · {t(c.installed ? "setup.installed" : "settings.notInstalled")}</div>
+            {exceedsVram(c) && !c.installed && <div className="text-[11px] text-[var(--color-warn)]">{t("setup.noVram")}</div>}
+            <div className="text-[11px] text-[var(--color-accent)]">{positionLabel(c.id)}</div>
           </div>
-          <select value={pick} disabled={ids === qwenIds && (pending || downloading)} onChange={(e) => {
-              if (ids === qwenIds && (starting.current || downloading)) return;
+          <select aria-label={base} value={pick} disabled={ids === qwenIds && (pending || legacyBusy)} onChange={(e) => {
+              if (ids === qwenIds && (starting.current || legacyBusy)) return;
               const id = e.target.value;
+              if (ids === qwenIds) setAsking(null);
               setPicks((p) => ({ ...p, [ids[0]]: id }));
               const sv = get(id);
               // установлен -> активируем сразу; не установлен -> активируется автоматически после скачки
               if (sv?.installed && ids === qwenIds) void activateQwen(id);
               else if (sv?.installed) api.selectModel(id).then(loadCap).catch((er) => setErr(er instanceof Error ? er.message : String(er)));
             }}
-            className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none">
-            {variants.map((v) => <option key={v.id} value={v.id} disabled={exceedsVram(v) && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""} · {fmtBytes(v.size)}{v.vram ? ` / ${fmtBytes(v.vram)} VRAM` : ""}{exceedsVram(v) ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
+            className="w-full min-w-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:outline-2 focus:outline-[var(--color-accent)]">
+            {variants.map((v) => <option key={v.id} value={v.id} disabled={exceedsVram(v) && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""}{exceedsVram(v) ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
           </select>
           {active ? (
             <span className="mono text-[11px] text-[var(--color-accent)] w-10 text-right">{Math.round(pct ?? 0)}%</span>
           ) : (
-            <>
-              <RemoveComponent c={c} disabled={!!prog} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
+            <div role="group" aria-label={c.name} className="flex flex-wrap items-center gap-1.5">
+              <RemoveComponent c={c} disabled={!!prog || !!waiting(c.id)} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
               {browseBtn(c.id)}
-              <button onClick={() => dl([c.id])} disabled={!!prog || (exceedsVram(c) && !c.installed)} title={exceedsVram(c) && !c.installed ? t("setup.noVram") : c.installed ? t("settings.redownload") : t("setup.downloadOne")}
+              <button onClick={e => dl(e.currentTarget, c.id, ids[0])}
+                disabled={pending || legacyBusy || !!waiting(c.id) || c.delivery !== "download" || (exceedsVram(c) && !c.installed)}
+                aria-label={(c.installed ? t("settings.redownload") : addLabel) + ": " + c.name}
+                title={exceedsVram(c) && !c.installed ? t("setup.noVram") : c.installed ? t("settings.redownload") : addLabel}
                 className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
                 {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}
               </button>
-            </>
+            </div>
           )}
         </div>
       </div>
@@ -508,6 +535,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   return (
     <div>
       {confirmDownload()}
+      <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
+      {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}</div>}
       {/* The signed catalogue channel: its revision and state, an update check and a rollback when one exists. */}
       <div className="mb-3 px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
         <div className="flex items-center gap-2.5">
@@ -596,10 +625,6 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             </select>
             <span className="block mt-1 text-[11px] text-[var(--color-muted)]">{t("downloads.gpuCardHint")}</span>
           </label>
-        )}
-        {status.active && status.active.status !== "completed" && (
-          <DownloadProgress job={status.active} onPause={pause} onResume={startDownload}
-            onResumeRequirement={startDownload} />
         )}
       </div>
       {err && (

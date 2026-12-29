@@ -1,0 +1,128 @@
+{
+  "en": {
+    "renderplay": {
+      "pause": "Pause",
+      "resume": "Resume",
+      "restart": "From the start",
+      "seek": "Playback position",
+      "speed": "Playback speed",
+      "unknown": "Duration unknown",
+      "remember": "Remember my place",
+      "checking": "Checking the file…",
+      "storage": "Could not read or save your place.",
+      "missing": "The file is missing.",
+      "changed": "The file was replaced. Select it again.",
+      "busy": "Import in progress. Try again later.",
+      "temporary": "Playback temporarily unavailable. Try again.",
+      "denied": "Access denied.",
+      "codec": "Cannot decode this audio.",
+      "blocked": "Playback blocked by the browser.",
+      "invalid": "Could not verify this recording."
+    }
+  },
+  "ru": {
+    "renderplay": {
+      "pause": "Приостановить",
+      "resume": "Продолжить",
+      "restart": "С начала",
+      "seek": "Позиция воспроизведения",
+      "speed": "Скорость воспроизведения",
+      "unknown": "Длительность неизвестна",
+      "remember": "Запомнить позицию",
+      "checking": "Проверяем файл…",
+      "storage": "Не удалось прочитать или сохранить позицию.",
+      "missing": "Файл не найден.",
+      "changed": "Файл заменён. Выберите его заново.",
+      "busy": "Идёт импорт. Повторите позже.",
+      "temporary": "Воспроизведение временно недоступно. Повторите попытку.",
+      "denied": "Нет доступа к файлу.",
+      "codec": "Не удалось декодировать звук.",
+      "blocked": "Браузер запретил воспроизведение.",
+      "invalid": "Не удалось проверить запись."
+    }
+  },
+  "zh": {
+    "renderplay": {
+      "pause": "暂停",
+      "resume": "继续播放",
+      "restart": "从头播放",
+      "seek": "播放位置",
+      "speed": "播放速度",
+      "unknown": "时长未知",
+      "remember": "记住播放位置",
+      "checking": "正在检查文件…",
+      "storage": "无法读取或保存播放位置。",
+      "missing": "找不到文件。",
+      "changed": "文件已被替换，请重新选择。",
+      "busy": "正在导入，请稍后重试。",
+      "temporary": "暂时无法播放，请重试。",
+      "denied": "无权访问文件。",
+      "codec": "无法解码此音频。",
+      "blocked": "浏览器阻止了播放。",
+      "invalid": "无法验证此录音。"
+    }
+  },
+  "es": {
+    "renderplay": {
+      "pause": "Pausar",
+      "resume": "Continuar",
+      "restart": "Desde el principio",
+      "seek": "Posición de reproducción",
+      "speed": "Velocidad de reproducción",
+      "unknown": "Duración desconocida",
+      "remember": "Recordar mi posición",
+      "checking": "Verificando el archivo…",
+      "storage": "No se pudo leer o guardar la posición.",
+      "missing": "No se encontró el archivo.",
+      "changed": "El archivo se ha reemplazado. Vuelve a seleccionarlo.",
+      "busy": "Importación en curso. Inténtalo más tarde.",
+      "temporary": "Reproducción temporalmente no disponible. Inténtalo de nuevo.",
+      "denied": "Acceso denegado.",
+      "codec": "No se puede decodificar el audio.",
+      "blocked": "El navegador bloqueó la reproducción.",
+      "invalid": "No se pudo verificar la grabación."
+    }
+  },
+  "pt": {
+    "renderplay": {
+      "pause": "Pausar",
+      "resume": "Continuar",
+      "restart": "Do início",
+      "seek": "Posição da reprodução",
+      "speed": "Velocidade de reprodução",
+      "unknown": "Duração desconhecida",
+      "remember": "Lembrar minha posição",
+      "checking": "Verificando o arquivo…",
+      "storage": "Não foi possível ler ou salvar a posição.",
+      "missing": "Arquivo não encontrado.",
+      "changed": "O arquivo foi substituído. Selecione-o novamente.",
+      "busy": "Importação em andamento. Tente mais tarde.",
+      "temporary": "Reprodução temporariamente indisponível. Tente novamente.",
+      "denied": "Acesso negado.",
+      "codec": "Não foi possível decodificar o áudio.",
+      "blocked": "O navegador bloqueou a reprodução.",
+      "invalid": "Não foi possível verificar a gravação."
+    }
+  },
+  "fr": {
+    "renderplay": {
+      "pause": "Mettre en pause",
+      "resume": "Reprendre",
+      "restart": "Depuis le début",
+      "seek": "Position de lecture",
+      "speed": "Vitesse de lecture",
+      "unknown": "Durée inconnue",
+      "remember": "Mémoriser ma position",
+      "checking": "Vérification du fichier…",
+      "storage": "Impossible de lire ou d’enregistrer la position.",
+      "missing": "Fichier introuvable.",
+      "changed": "Le fichier a été remplacé. Sélectionnez-le à nouveau.",
+      "busy": "Importation en cours. Réessayez plus tard.",
+      "temporary": "Lecture temporairement indisponible. Réessayez.",
+      "denied": "Accès refusé.",
+      "codec": "Impossible de décoder le son.",
+      "blocked": "Le navigateur a bloqué la lecture.",
+      "invalid": "Impossible de vérifier l’enregistrement."
+    }
+  }
+}

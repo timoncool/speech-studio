@@ -32,6 +32,8 @@ import CompareAsr from "./CompareAsr";
 import { Captions } from "lucide-react";
 import Hint, { Tip } from "../Hint";
 import SpeakerBoundary from "./SpeakerBoundary";
+import ProcessPreview from "./ProcessPreview";
+import { snapshotRev } from "../../lib/api";
 
 
 /** A recording and its transcript: playback, recognition, speakers, editing, cutting by text, exports. */
@@ -127,7 +129,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | "speakers" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | "speakers" | "process" | null>(null);
   const [editedLines, setEditedLines] = useState(new Set<string>());
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -341,7 +343,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog === "bounds" || dialog === "compare" || dialog === "speakers") return;
+      if (dialog === "bounds" || dialog === "compare" || dialog === "speakers" || dialog === "process") return;
       const typing = typingIn(e.target) || (e.target instanceof HTMLSelectElement);
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); setTimeout(() => searchBox.current?.focus(), 0); }
       else if (typing) return;
@@ -378,6 +380,10 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const shown = lines.filter((l) => !l.hidden).length;
   const flagged = lines.filter((l) => l.hidden && l.flag).length;
   const selCount = selection ? Math.abs(selection.focus - selection.anchor) + 1 : 0;
+  const first = selection && tokens[Math.min(selection.anchor, selection.focus)];
+  const last = selection && tokens[Math.max(selection.anchor, selection.focus)];
+  const limit = duration > 0 && project.duration > 0 ? Math.min(duration, project.duration) : duration || project.duration;
+  const rev = snapshotRev(project);
   const selCut = selection ? tokens.slice(Math.min(selection.anchor, selection.focus), Math.max(selection.anchor, selection.focus) + 1).every((x) => x.cut) : false;
   const speakerLines = (k: string) => lines.filter((l) => l.speaker === k && !l.hidden).length;
 
@@ -404,6 +410,9 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           <button onClick={() => setDialog("export")} disabled={!shown} className={`${bar} max-md:hidden`}><Download size={13} />{t("listen.export")}</button>
           <button onClick={() => setDialog("check")} disabled={!shown} className={`${bar} max-md:hidden`}><FileCheck2 size={13} />{t("listen.check")}</button>
           <button onClick={() => setDialog("bounds")} disabled={!!busy} className={bar}><Captions size={13} />{t("idea08.title")}</button>
+          <button onClick={() => setDialog("process")} disabled={!!busy || !!conflict || saving || rev === undefined} className={bar}>
+            <AudioLines size={13} />{t("listenProcess.title")}
+          </button>
           <button onClick={() => setDialog("speakers")} disabled={!!busy || lines.length === 0} className={bar}><Users size={13} />{t("idea09.title")}</button>
           <Tip text={t("listen.statsHint")}><button onClick={() => setDialog("stats")} disabled={!shown} className={`${bar} max-md:hidden`}><ChartPie size={13} />{t("listen.stats")}</button></Tip>
           <button onClick={() => void toSpeech()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}><AudioLines size={13} />{t("listen.toSpeech")}</button>
@@ -502,6 +511,10 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       )}
 
       {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)} />}
+      {dialog === "process" && <ProcessPreview pid={pid} project={project} rev={conflict ? undefined : rev}
+        key={JSON.stringify([selection, first?.start, last?.end])}
+        initial={first && last ? { start: first.start, end: last.end } : null}
+        time={time} limit={limit} onClose={() => setDialog(null)} />}
       {dialog === "export" && <ListenExport pid={pid} onClose={() => setDialog(null)} />}
       {dialog === "bounds" && <SubtitleBounds pid={pid} editor={{ ...editor, edit, undo, redo }} onClose={() => setDialog(null)} />}
       {dialog === "speakers" && <SpeakerBoundary pid={pid} editor={{ ...editor, edit, undo, redo }} hiddenSpeakers={hiddenSpeakers}

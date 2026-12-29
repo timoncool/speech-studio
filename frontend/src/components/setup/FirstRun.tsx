@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Trans, useTranslation } from "react-i18next";
 import { motion } from "motion/react";
 import { Check, Download, ExternalLink, FolderDown, Loader2, X } from "lucide-react";
@@ -10,7 +10,8 @@ import { useDownloadErrorText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import { HubPrivacyChoices } from "../settings/PrivacySection";
 import GpuNotice from "../GpuNotice";
-import DownloadProgress from "../DownloadProgress";
+import DownloadQueuePanel from "./DownloadQueuePanel";
+import { queueItems, queueSupported } from "../../lib/setupQueue";
 import ModelsFolder from "../ModelsFolder";
 import OpenRouterKey from "../OpenRouterKey";
 import HubTelemetryPreview from "../HubTelemetryPreview";
@@ -69,7 +70,7 @@ function needs(id: string, s: SetupStatus): string[] {
 // ── «Первый запуск»: панель автозакачки компонентов (модели/движки/системные библиотеки) ──
 // По умолчанию отмечено всё недостающее скачиваемое, кроме опциональных квантов (их качают вручную).
 const preselect = (s: SetupStatus) =>
-  new Set(s.components.filter((c) => c.delivery === "download" && !c.installed && c.requirement !== "optional").map((c) => c.id));
+  new Set(s.components.filter((c) => c.delivery === "download" && !c.installed && c.fitsVram !== false && c.requirement !== "optional").map((c) => c.id));
 
 /** Обязательные компоненты, без которых «Первый запуск» не пускает дальше, — по именам, для подсказки. */
 
@@ -88,7 +89,7 @@ export default function FirstRun() {
   // Закачка идёт фоном на сервере: прогресс — опросом статуса, переживает перезагрузку окна и приложения.
   const onSettled = (job: DownloadJob, s: SetupStatus) => {
     if (job.status === "completed") useStore.getState().pushActivity(s.ready ? t("setup.ready") : t("setup.owed", { list: owedNames(s) }), "done");
-    if (job.status === "completed" && s.ready) { setStage("ready"); playSfx("success"); }   // всё скачано -> сразу на стартовый экран
+    if (job.status === "completed" && s.ready && !queueItems(s).some(item => item.status === "downloading" || item.status === "queued")) { setStage("ready"); playSfx("success"); }
     else if (job.status === "failed") useStore.getState().pushActivity(`${errText(job.errorCode)} · ${job.error ?? ""}`, "error");
   };
   const { status, error: statusErr, refresh, adopt, downloading: busy } = useSetupStatus(onSettled);
@@ -96,6 +97,12 @@ export default function FirstRun() {
   const sel = picked ?? (status ? preselect(status) : new Set<string>());
   const setSel = (f: (prev: Set<string>) => Set<string>) => setPicked(f(sel));
   const active = status?.active ?? null;
+  const starting = useRef(false);
+  const [pending, setPending] = useState(false);
+  const blocked = pending || (busy && !queueSupported(status));
+  const live = queueItems(status).filter(job => job.status === "queued" || job.status === "downloading");
+  const waiting = (id: string) => live.some(job => !job.requirement && job.ids.includes(id));
+  const addLabel = live.length ? t("queue84.add") : t("setup.downloadOne");
   const partPct = (id: string): number | null => {
     if (!busy || !active) return null;
     const p = active.parts.find((x) => x.id === id);
@@ -103,23 +110,33 @@ export default function FirstRun() {
   };
 
   async function download(ids: string[]) {
-    if (ids.length === 0 || busy) return;
+    if (!ids.length || starting.current || blocked || ids.some(waiting)) return;
+    starting.current = true;
+    setPending(true);
     setErr(null);
     try {
       await api.setupDownload(ids);
-      await refresh();
     } catch (e) {
       const msg = e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : String(e);
       setErr(msg); useStore.getState().pushActivity(msg, "error");
+    } finally {
+      try {
+        await refresh();
+      } catch (e) {
+        setErr(previous => [previous, String(e)].filter(Boolean).join(" · "));
+      }
+      starting.current = false;
+      setPending(false);
     }
   }
-  const pause = () => { api.setupCancel().then(() => refresh()).catch((e) => setErr(String(e))); };
 
   const toggle = (id: string) => setSel((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   // what Download fetches: the models chosen, what they run on and the service parts this computer needs anyway
   const fetchIds = new Set<string>(sel);
-  if (status) for (const id of sel) needs(id, status).forEach((x) => fetchIds.add(x));
-  const selectedComps = status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed) : [];
+  if (status) for (const id of sel) {
+    if (!waiting(id)) needs(id, status).forEach((x) => fetchIds.add(x));
+  }
+  const selectedComps = status ? status.components.filter((c) => fetchIds.has(c.id) && c.delivery === "download" && !c.installed && !waiting(c.id)) : [];
   const serviceComps = selectedComps.filter((c) => isService(c.id));
   const selectedBytes = selectedComps.reduce((a, c) => a + Math.max(0, c.size - c.bytesOnDisk), 0);
   const selectedSpace = selectedComps.reduce((a, c) => a + c.spaceNeeded, 0);
@@ -180,7 +197,7 @@ export default function FirstRun() {
         {status && (
           <div className="mt-4 space-y-2">
             <GpuNotice gpu={status.gpu} driverUrl={status.components.find((c) => c.delivery === "external")?.externalUrl} />
-            {active && active.status !== "completed" && <DownloadProgress job={active} onPause={pause} onResume={(ids) => { download(ids); }} />}
+            <DownloadQueuePanel status={status} refresh={refresh} onResume={download} />
             <ModelsFolder status={status} need={selectedSpace} />
           </div>
         )}
@@ -210,7 +227,7 @@ export default function FirstRun() {
                   <div className="space-y-0.5">
                     {members.every((m) => m.requirement === "optional" && !m.installed) && (
                       <label className="flex items-center gap-2.5 rounded-lg px-2 py-1.5 cursor-pointer hover:bg-[var(--color-surface-2)]">
-                        <input type="radio" name={`grp-${group}`} checked={members.every((m) => !sel.has(m.id))} onChange={() => pickOne(null, group)} disabled={busy}
+                        <input type="radio" name={`grp-${group}`} checked={members.every((m) => !sel.has(m.id))} onChange={() => pickOne(null, group)} disabled={blocked}
                           className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
                         <span className="text-[13px] text-[var(--color-muted)]">{t("setup.notNeeded")}</span>
                       </label>
@@ -223,7 +240,7 @@ export default function FirstRun() {
                         <label key={c.id} className={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 ${c.installed ? "" : "cursor-pointer hover:bg-[var(--color-surface-2)]"} ${checked && !c.installed ? "bg-[color-mix(in_oklab,var(--color-accent)_8%,transparent)]" : ""}`}>
                           {c.installed
                             ? <span className="w-4 h-4 shrink-0 grid place-items-center text-[var(--color-accent)]"><Check size={15} strokeWidth={3} /></span>
-                            : <input type="radio" name={`grp-${group}`} checked={checked} onChange={() => pickOne(c.id, group)} disabled={busy || c.fitsVram === false} className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />}
+                            : <input type="radio" name={`grp-${group}`} checked={checked} onChange={() => pickOne(c.id, group)} disabled={blocked || waiting(c.id) || c.delivery !== "download" || c.fitsVram === false} className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />}
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
                               <span className="text-[13px] truncate">{c.name}</span>
@@ -253,7 +270,7 @@ export default function FirstRun() {
               <div key={c.id} className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-3">
                 <div className="flex items-center gap-3">
                   {canPick ? (
-                    <input type="checkbox" checked={sel.has(c.id)} onChange={() => toggle(c.id)} disabled={busy} aria-label={c.name}
+                    <input type="checkbox" checked={sel.has(c.id)} onChange={() => toggle(c.id)} disabled={blocked || waiting(c.id) || c.fitsVram === false} aria-label={c.name}
                       className="w-4 h-4 accent-[var(--color-accent)] shrink-0" />
                   ) : (
                     <span className={`w-4 h-4 shrink-0 grid place-items-center rounded ${c.installed ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>
@@ -266,6 +283,7 @@ export default function FirstRun() {
                       <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wide ${c.requirement === "required" ? "bg-[color-mix(in_oklab,var(--color-accent)_16%,transparent)] text-[var(--color-accent)]" : "bg-[var(--color-surface-2)] text-[var(--color-muted)]"}`}>{reqLabel(c.requirement)}</span>
                     </div>
                     <div className="text-[12px] text-[var(--color-muted)] break-words">{c.purpose}</div>
+                    {canPick && c.fitsVram === false && <div className="text-[11px] text-[var(--color-warn)]">{t("setup.noVram")}</div>}
                     {c.delivery === "external" && c.detail && <div className="mono text-[10.5px] text-[var(--color-muted)] break-words">{c.detail}</div>}
                     {pct != null && (
                       <div className="mt-1.5 h-1.5 rounded-full bg-[var(--color-surface-2)] overflow-hidden">
@@ -285,9 +303,9 @@ export default function FirstRun() {
                     ) : (
                       <div className="flex flex-col items-end gap-1">
                         <span className="mono text-[11px] text-[var(--color-muted)]">{fmtBytes(c.size)}</span>
-                        <button onClick={() => download([c.id])} disabled={busy} aria-label={`${t("setup.downloadOne")}: ${c.name}`}
+                        <button onClick={() => download([c.id])} disabled={blocked || waiting(c.id) || c.fitsVram === false || (status?.freeBytes != null && c.spaceNeeded > status.freeBytes)} aria-label={`${addLabel}: ${c.name}`}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
-                          <Download size={12} />{t("setup.downloadOne")}</button>
+                          <Download size={12} />{addLabel}</button>
                       </div>
                     )}
                   </div>
@@ -305,11 +323,11 @@ export default function FirstRun() {
         )}
 
         <div className="mt-6 flex items-center gap-3">
-          {status && !status.ready && (
-            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={busy || selectedComps.length === 0 || noSpace} title={noSpace ? t("downloads.noSpace", { need: fmtBytes(selectedSpace), free: fmtBytes(status.freeBytes ?? 0) }) : undefined}
+          {status && (!status.ready || selectedComps.length > 0) && (
+            <button onClick={() => download(selectedComps.map((c) => c.id))} disabled={blocked || selectedComps.length === 0 || noSpace || selectedComps.some(c => c.fitsVram === false)} title={noSpace ? t("downloads.noSpace", { need: fmtBytes(selectedSpace), free: fmtBytes(status.freeBytes ?? 0) }) : undefined}
               className="inline-flex items-center gap-2 px-4 py-2.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-sm font-semibold disabled:opacity-40 hover:brightness-105">
-              {busy ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-              {t("setup.download")} {selectedBytes > 0 && <span className="opacity-80">· {fmtBytes(selectedBytes)}</span>}
+              {pending ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
+              {live.length ? addLabel : t("setup.download")} {selectedBytes > 0 && <span className="opacity-80">· {fmtBytes(selectedBytes)}</span>}
             </button>
           )}
           {!busy && (
