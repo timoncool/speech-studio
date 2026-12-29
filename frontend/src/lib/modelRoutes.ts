@@ -1,5 +1,6 @@
 import { ApiError, postCoded, type SetupStatus } from "./api";
 import type { Release } from "./componentUpdates";
+import type { FunctionComponent } from "react";
 
 export type Fields = Record<string, boolean | number>;
 export type ProfileSelection = { route_id: string; session: Fields; request: Fields };
@@ -16,6 +17,7 @@ export type Package = Partial<ProfileSelection> & {
   package: null | Pick<Release, "unitId" | "releaseId" | "variant" | "digest"> & { action: string; offline: boolean };
 };
 export type ModelRoute = {
+  profile_slug?: string; profile_stage?: ProfileStage; usable?: boolean; schema?: number;
   route_id: string; model: string; engine: string; mode: string; task: string; languages?: string[] | null;
   requested_backend: string | null; planned_backend: string | null; backend: string | null;
   requested_device: string | null; actual_device: string | null; running: boolean;
@@ -29,6 +31,95 @@ export type ModelRoute = {
 
 const id = (value: unknown): value is string => typeof value === "string" && !!value.trim();
 const size = (n: number) => Number.isSafeInteger(n) && n >= 0;
+
+const stages = ["tts", "asr", "live", "ops", "vc", "duplex"] as const;
+export type ProfileStage = typeof stages[number];
+export const parameters = {
+  incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
+  seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
+  return_timestamps: "modelSettings.timestamps",
+} as const;
+type Parameter = keyof typeof parameters;
+export type ProfileProps = Readonly<{
+  route_id: string; release_id: string; stage: ProfileStage; allowed: boolean;
+  session: Readonly<Partial<Record<Parameter, boolean | number>>>;
+  request: Readonly<Partial<Record<Parameter, boolean | number>>>;
+  rules: Readonly<Record<Scope, Readonly<Partial<Record<Parameter, Rule>>>>>;
+  onChange: (scope: Scope, key: Parameter, value: boolean | number | undefined) => boolean;
+}>;
+export type ProfileModule = {
+  readonly identity: Readonly<{ slug: string; stages: readonly ProfileStage[] }>;
+  readonly Renderer: FunctionComponent<ProfileProps>;
+};
+
+export function buildProfileRegistry(files: Record<string, ProfileModule>) {
+  const registry = new Map<string, ProfileModule>();
+  for (const [path, mod] of Object.entries(files)) {
+    const slug = /^\.\.\/components\/profiles\/([a-z][a-z0-9_]*)\.tsx$/.exec(path)?.[1];
+    const declared = mod?.identity?.stages;
+    if (!slug || slug !== mod?.identity?.slug || registry.has(slug)
+      || !Array.isArray(declared) || !declared.length || !declared.every(stage => stages.includes(stage))
+      || new Set(declared).size !== declared.length || typeof mod.Renderer !== "function"
+      || Object.keys(mod).some(key => key !== "identity" && key !== "Renderer")) {
+      throw new Error(`Invalid profile registration: ${path}`);
+    }
+    registry.set(slug, Object.freeze({
+      identity: Object.freeze({ slug, stages: Object.freeze([...declared]) }), Renderer: mod.Renderer,
+    }));
+  }
+  return (slug: string) => registry.get(slug);
+}
+
+export const profileRegistry = buildProfileRegistry(
+  import.meta.glob<ProfileModule>("../components/profiles/*.tsx", { eager: true }),
+);
+
+function profileRules(route: ModelRoute) {
+  const rules: ModelRoute["profile_params"] = { session: {}, request: {} };
+  const { profile_stage: stage, task, mode } = route;
+  function include(scope: Scope, key: Parameter, type: Rule["type"]) {
+    const rule = route.profile_params?.[scope]?.[key];
+    if (rule?.type === type && validRule(rule)) rules[scope][key] = rule;
+  }
+  if (task === "tts" && stage === "tts" && mode === "streaming") {
+    include("session", "incremental_streaming", "boolean");
+    include("request", "stream_chunk_frames", "integer");
+    include("request", "seed", "integer");
+  }
+  if (task === "asr" && stage === "live" && mode === "streaming") include("session", "gigaam_asr.future_context_ms", "integer");
+  if (task === "asr" && stage === "asr" && mode !== "streaming") include("request", "return_timestamps", "boolean");
+  return rules;
+}
+
+export type ProfileBinding = Readonly<{
+  Renderer: ProfileModule["Renderer"]; stage: ProfileStage; route_id: string; release_id: string;
+  rules: ModelRoute["profile_params"];
+}>;
+
+export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
+  registry = profileRegistry): ProfileBinding | null {
+  const { profile_slug: slug, task, mode } = route;
+  const expected = task === "clon" ? "tts" : task === "diar" ? "asr"
+    : task === "turn" || (task === "asr" && mode === "streaming") ? "live" : task;
+  if (!slug || !stage || route.profile_stage !== stage || expected !== stage
+    || (stage === "duplex" && mode !== "streaming")
+    || (route.schema !== undefined && route.schema !== 1)
+    || [route.profile_params?.session, route.profile_params?.request].some(
+      fields => !fields || typeof fields !== "object" || Array.isArray(fields))
+    || !routes.includes(route) || !route.packages.includes(pkg) || pkg.route_id !== route.route_id
+    || routes.filter(r => r.route_id === route.route_id).length !== 1
+    || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
+    || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage).length !== 1
+    || route.selectable !== true || route.running !== true || route.usable !== true
+    || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
+    || route.reason || route.packageReason || route.identity_reason || targetProblem(route)
+    || !pkg.installed || !id(pkg.release_id) || pkg.release_id !== route.release_id
+    || !id(pkg.generation) || pkg.generation !== route.generation
+    || (route.runningReleaseId != null && route.runningReleaseId !== pkg.release_id)) return null;
+  const mod = registry(slug);
+  if (!mod || mod.identity.slug !== slug || !mod.identity.stages.includes(stage)) return null;
+  return { Renderer: mod.Renderer, stage, route_id: route.route_id, release_id: pkg.release_id, rules: profileRules(route) };
+}
 export function modelRoutes(status: SetupStatus) {
   const caps = (status as SetupStatus & { engine_capabilities?: { schema: number; routes: ModelRoute[] } }).engine_capabilities;
   if (caps?.schema !== 1 || !Array.isArray(caps.routes)) return null;

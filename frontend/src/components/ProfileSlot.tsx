@@ -1,0 +1,38 @@
+import { useLayoutEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import { validValue, type ProfileBinding,
+  type ProfileProps, type ProfileSelection } from "../lib/modelRoutes";
+
+type Props = {
+  binding: ProfileBinding | null;
+  values: ProfileSelection; allowed: boolean;
+  onChange: (values: ProfileSelection) => void;
+};
+
+export default function ProfileSlot({ binding, values, allowed, onChange }: Props) {
+  const { t } = useTranslation();
+  const current = useRef<ProfileProps["onChange"] | null>(null);
+  const change: ProfileProps["onChange"] = (scope, key, value) => {
+    if (!binding || !allowed || current.current !== change || (scope !== "session" && scope !== "request")
+      || !Object.hasOwn(binding.rules[scope], key)
+      || (value !== undefined && !validValue(binding.rules[scope][key], value))) return false;
+    const fields = { ...values[scope] };
+    if (value === undefined) delete fields[key];
+    else fields[key] = value;
+    onChange({ ...values, [scope]: fields });
+    return true;
+  };
+  useLayoutEffect(() => {
+    current.current = change;
+    return () => { current.current = null; };
+  });
+  if (!binding || values.route_id !== binding.route_id) {
+    return <p role="status" className="text-warn">{t("speech.engineUnavailable")}</p>;
+  }
+  const { Renderer, stage, route_id, release_id, rules } = binding;
+  return <fieldset className="min-w-0 space-y-2 wrap-anywhere" disabled={!allowed} aria-label={t("modelSettings.title")}>
+    <Renderer stage={stage} route_id={route_id} release_id={release_id}
+      allowed={allowed} rules={structuredClone(rules)} session={{ ...values.session }} request={{ ...values.request }}
+      onChange={change} />
+  </fieldset>;
+}

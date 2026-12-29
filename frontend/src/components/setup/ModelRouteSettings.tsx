@@ -4,14 +4,17 @@ import { SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
 import { checks, packagesFor, submitPackage, updateCode, validCandidate, type Release } from "../../lib/componentUpdates";
 import { refreshEngines } from "../../lib/engines";
 import { fmtBytes } from "../../lib/format";
-import { matchRelease, modelRoutes, selectProfile, targetProblem, validRule, validValue,
+import { matchRelease, modelRoutes, parameters, resolveProfile, selectProfile, targetProblem, validRule, validValue,
+  type profileRegistry, type ProfileBinding,
   type Fields, type ModelRoute, type Package, type ProfileSelection } from "../../lib/modelRoutes";
 import { queueItems } from "../../lib/setupQueue";
 import type { useSetupStatus } from "../../lib/useSetupStatus";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
+import ProfileSlot from "../ProfileSlot";
 
 type Props = {
+  registry?: typeof profileRegistry;
   setup: ReturnType<typeof useSetupStatus>; status: SetupStatus; disabled: boolean;
   queuePanel: RefObject<HTMLDivElement | null>;
 };
@@ -20,11 +23,6 @@ type Review = { action: Action; snapshot: string; plan?: Awaited<ReturnType<type
 const field = "min-w-0 max-w-full rounded-md border border-border bg-surface px-2 py-1 focus-visible:outline-accent";
 const button = "max-w-full rounded-md border border-border px-2 py-1 text-accent hover:border-accent focus-visible:outline-accent disabled:text-muted";
 const scopes = ["session", "request"] as const;
-const parameters = {
-  incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
-  seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
-  return_timestamps: "modelSettings.timestamps",
-} as const;
 
 // Queue ids are opaque. A component name cannot identify the originating route or release.
 const transfers = new Map<string, { id: string; route: string; revision?: string | null; target?: string | null }>();
@@ -51,6 +49,7 @@ export default function ModelRouteSettings(props: Props) {
     && (!filter.language || r.languages?.includes(filter.language))
     && (!filter.backend || r.planned_backend === filter.backend));
   const route = visible.find(r => r.route_id === pick);
+  const custom = route && (route.profile_slug !== undefined || route.profile_stage !== undefined || route.task === "duplex");
   const filters = {
     task: routes.map(r => r.task),
     language: routes.flatMap(r => r.languages ? r.languages : []),
@@ -115,6 +114,7 @@ export default function ModelRouteSettings(props: Props) {
         void setup.loadCatalogue();
         window.dispatchEvent(new Event(SELECTION_CHANGED));
       }}>{t("url.retry")}</button>}
+      {custom && !route.packages.length && <p role="status" className="text-warn">{t("speech.engineUnavailable")}</p>}
       {route.packages.map(p => {
         const key = JSON.stringify([route.route_id, p.unitId, p.release_id, p.variant]);
         const row = matchRelease(route, p, groups?.get(p.unitId));
@@ -123,12 +123,14 @@ export default function ModelRouteSettings(props: Props) {
         const job = transfer && jobs.find(j => j.id === transfer.id);
         const changed = job && (transfer.revision !== route.revision || transfer.target !== route.plannedTargetId);
         const waiting = job && !["completed", "cancelled"].includes(job.status);
+        const binding = custom ? resolveProfile(routes, route, p, route.profile_stage, props.registry) : undefined;
         return <div key={key}>
           {changed && <p role="alert">{t("up08.changed")}</p>}
           {waiting && <button type="button" className={button} onClick={() => props.queuePanel.current?.querySelector("section")?.focus()}>
             {t("queue84.title")} · {job.id}
           </button>}
-          <ReleaseSettings {...props} key={JSON.stringify([route.revision, route.plannedTargetId, p.generation, p.session, p.request])}
+          <ReleaseSettings {...props} binding={binding} key={JSON.stringify([route.revision, route.plannedTargetId,
+            p.generation, p.session, p.request, custom, route.profile_slug, route.profile_stage, binding?.rules])}
             disabled={!!waiting || props.disabled || !!setup.catalogueBusy} route={route} pkg={p} row={row} transferKey={key} />
         </div>;
       })}
@@ -136,7 +138,8 @@ export default function ModelRouteSettings(props: Props) {
   </section>;
 }
 
-function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey, queuePanel }: Props & {
+function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey, queuePanel, binding }: Props & {
+  binding: ProfileBinding | null | undefined;
   route: ModelRoute; pkg: Package; row: Release; transferKey: string;
 }) {
   const { t, i18n } = useTranslation();
@@ -167,7 +170,7 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
     else root.current?.focus();
   }, [review, pending, showQueue, queuePanel]);
 
-  const rules = route.profile_params;
+  const rules = binding ? binding.rules : route.profile_params;
   const invalid = !rules || scopes.some(scope => !rules[scope] || Object.entries(values[scope]).some(([k, v]) =>
     !Object.hasOwn(parameters, k) || !validValue(rules[scope][k], v)));
   const busy = disabled || pending || row.busy || pkg.busy;
@@ -216,7 +219,7 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
   const blocked = {
     install: !!problem || !status.queue,
     select: !!problem || row.held,
-    profile: !pkg.installed || !!problem || invalid || route.selectable !== true
+    profile: binding === null || !pkg.installed || !!problem || invalid || route.selectable !== true
       || ((!!route.targets || row.held) && row.selectedReleaseId !== row.releaseId),
     rollback: row.held, hold: false, unhold: false,
   };
@@ -232,7 +235,9 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
       {row.restartRequired && " · " + t("up08.restart")}
     </p>
     {(problem || row.busy || pkg.busy || invalid) && <p className="text-warn">{problem || t(invalid ? "modelSettings.invalid" : "up08.busy")}</p>}
-    {rules && scopes.map(scope => {
+    {binding !== undefined ? <ProfileSlot binding={invalid ? null : binding} values={values}
+      allowed={!busy && !blocked.profile && !selectRelease && !review} onChange={setValues} />
+      : rules && scopes.map(scope => {
       const entries = Object.entries(rules[scope] || {}).filter(([k, rule]) => Object.hasOwn(parameters, k) && validRule(rule));
       return entries.length > 0 && <fieldset key={scope} className="flex min-w-0 flex-wrap gap-2" disabled={pending}>
         <legend className="text-muted">{t(`modelSettings.${scope}`)}</legend>
