@@ -29,7 +29,11 @@ struct PrivatePcm {
 
 impl PrivatePcm {
     fn append(&mut self, samples: &[f32], rate: u32, failed: bool) {
-        self.failed |= failed || (self.rate != 0 && self.rate != rate);
+        self.failed |= failed || rate == 0 || (self.rate != 0 && self.rate != rate)
+            || samples.iter().any(|value| !value.is_finite());
+        if self.failed {
+            return;
+        }
         self.rate = rate;
         self.samples.extend_from_slice(samples);
     }
@@ -74,6 +78,10 @@ impl Drop for SampleCapture {
         if self.active && stop_matching(None, Some(&self.pcm)).is_err() {
             tracing::warn!("private capture stop failed");
         }
+        let mut pcm = self.pcm.lock().unwrap_or_else(|p| p.into_inner());
+        pcm.samples.fill(0.0);
+        pcm.samples.clear();
+        pcm.failed = true;
     }
 }
 
@@ -619,7 +627,9 @@ fn stop_matching(path: Option<&Path>, owner: Option<&Arc<Mutex<PrivatePcm>>>) ->
 fn finalize(st: RecState) -> Result<PathBuf, String> {
     st.stop_tx.send(()).map_err(|e| e.to_string())?;
     let result = st.finalized.recv().map_err(|e| e.to_string())?;
-    peak_cell().store(0, Ordering::Relaxed);
+    if st.private.is_none() {
+        peak_cell().store(0, Ordering::Relaxed);
+    }
     result?;
     if let Some(pcm) = st.private {
         if pcm.lock().map_err(|_| "pcm poisoned")?.failed {
@@ -1409,6 +1419,19 @@ pub(crate) static CAPTURE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::con
 pub(crate) mod tests {
     use super::*;
     use dub_llm::test_http::{serve, Reply};
+
+    #[tokio::test]
+    async fn cancellation_discards_tail_and_rejects_stale_owner() {
+        let _serial = CAPTURE_TEST.lock().await;
+        let start = || SampleCapture::start(Input::Synthetic(vec![0.25], vec![0.5], false)).unwrap();
+        let capture = start();
+        let stale = capture.pcm.clone();
+        capture.cancel().unwrap();
+        assert!(stale.lock().unwrap().samples.is_empty());
+        let next = start();
+        assert!(stop_matching(None, Some(&stale)).is_err());
+        assert_eq!(next.finish().unwrap(), (vec![0.25, 0.5], 16000));
+    }
 
     #[tokio::test]
     async fn private_stream_excludes_legacy_owners_and_late_taps() {

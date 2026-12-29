@@ -14,6 +14,20 @@ enum Phase {
     Closed,
 }
 
+impl Phase {
+    fn discard(self) -> Result<(), String> {
+        match self {
+            Self::Recording(capture) => capture.cancel(),
+            Self::Ready(mut samples, _) => {
+                samples.fill(0.0);
+                Ok(())
+            }
+            Self::Form => Ok(()),
+            Self::Closed => Err("request_conflict".into()),
+        }
+    }
+}
+
 pub(crate) struct Draft {
     id: Uuid,
     access: Access,
@@ -73,8 +87,10 @@ impl Draft {
             revoked.await;
             if let Some(phase) = phase.upgrade() {
                 let old = std::mem::replace(&mut *phase.lock().expect("capture"), Phase::Closed);
-                if let Phase::Recording(capture) = old {
-                    tokio::task::spawn_blocking(move || drop(capture)).await.expect("capture close");
+                if !matches!(old, Phase::Closed) {
+                    if tokio::task::spawn_blocking(move || old.discard()).await.expect("capture close").is_err() {
+                        tracing::warn!("revoked capture stop failed");
+                    }
                 }
             }
         }));
@@ -85,10 +101,14 @@ impl Draft {
         &mut self, state: &AppState, headers: &HeaderMap, id: Uuid, purpose: Purpose,
     ) -> Result<AudioSlice, String> {
         self.authorize(state, headers, id, purpose)?;
-        if !matches!(*self.phase.lock().expect("capture"), Phase::Recording(_)) {
-            return Err("request_conflict".into());
-        }
-        let Phase::Recording(capture) = self.take() else { return Err("acting_forbidden".into()) };
+        let capture = {
+            let mut phase = self.phase.lock().expect("capture");
+            if !matches!(*phase, Phase::Recording(_)) {
+                return Err("request_conflict".into());
+            }
+            let Phase::Recording(capture) = std::mem::replace(&mut *phase, Phase::Closed) else { unreachable!() };
+            capture
+        };
         let (samples, sample_rate) = capture.finish()?;
         let mut hash = Sha256::new();
         hash.update(b"pcm_s16le_mono\0");
@@ -111,11 +131,7 @@ impl Draft {
         &mut self, state: &AppState, headers: &HeaderMap, id: Uuid, purpose: Purpose,
     ) -> Result<(), String> {
         self.authorize(state, headers, id, purpose)?;
-        match self.take() {
-            Phase::Recording(capture) => capture.cancel(),
-            Phase::Closed => Err("request_conflict".into()),
-            _ => Ok(()),
-        }
+        self.take().discard()
     }
 
     // Only the confirmed interval can leave the draft, never the unselected recording.
@@ -132,18 +148,22 @@ impl Draft {
             return Err("invalid sample consent".into());
         }
         let audio = &sample.audio;
-        {
-            let phase = self.phase.lock().expect("capture");
+        let mut samples = {
+            let mut phase = self.phase.lock().expect("capture");
             let Phase::Ready(_, original) = &*phase else { return Err("request_conflict".into()) };
             if audio.hash != original.hash || audio.format != original.format
                 || audio.sample_rate != original.sample_rate || audio.to > original.to
             {
                 return Err("invalid sample range".into());
             }
-        }
-        let Phase::Ready(samples, _) = self.take() else { return Err("acting_forbidden".into()) };
-        self.current(state, headers)?;
-        consume(&samples[audio.from as usize..audio.to as usize], audio.sample_rate, self.storage)
+            let Phase::Ready(samples, _) = std::mem::replace(&mut *phase, Phase::Closed) else { unreachable!() };
+            samples
+        };
+        let result = self.current(state, headers).and_then(|()| {
+            consume(&samples[audio.from as usize..audio.to as usize], audio.sample_rate, self.storage)
+        });
+        samples.fill(0.0);
+        result
     }
 }
 
@@ -152,7 +172,10 @@ impl Drop for Draft {
         if let Some(watcher) = self.watcher.take() {
             watcher.abort();
         }
-        self.take();
+        let phase = self.take();
+        if !matches!(phase, Phase::Closed) && phase.discard().is_err() {
+            tracing::warn!("private draft stop failed");
+        }
     }
 }
 
