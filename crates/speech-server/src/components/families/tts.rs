@@ -3,6 +3,7 @@ use speech_setup::voxcpm_runner::{self, MODEL, MODEL_ID, MODEL_REVISION};
 use crate::components::packages::Snapshot;
 
 mod release_drama;
+mod release_qwen;
 
 #[cfg(test)]
 mod tests;
@@ -81,6 +82,9 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             file("weights", Root::Models, MODEL.dest_rel.strip_prefix("models/").unwrap(), Extract::None, &[]));
     }
     for &(owner, protocol, abi, variant, roles) in MODELS {
+        if protocol == "qwentts" && !release_qwen::native_supported(&registry.host, build) {
+            continue;
+        }
         registry.owners.push(Some(owner));
         registry.host.adapters.push(Adapter {
             kind: Kind::Model, family: "tts".into(), protocol: protocol.into(),
@@ -89,18 +93,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
         });
     }
     registry.register_profiles("tts");
-    if cfg!(target_os = "macos") {
-        return;
-    }
-    let key = match build {
-        Build::Cuda12 => "qwen3-tts-cuda12",
-        Build::Cuda13 => "qwen3-tts-cuda13",
-        _ => return,
-    };
-    for owner in ["qwen3-tts-cuda", key] {
-        registry.register(Some(owner), Kind::Engine, "tts", "qwen3-tts", "ggml", "cuda",
-            file("module", Root::Models, CUDA.strip_prefix("models/").unwrap(), Extract::None, &[]));
-    }
+    release_qwen::register_module(registry, build);
 }
 
 impl Snapshot {
