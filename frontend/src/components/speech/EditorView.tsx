@@ -340,7 +340,8 @@ export function renderEditor(model: EditorModel) {
   const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
   const menuPresent = menuIds().filter((id) => blockIndex.has(id));
   const zoom = menu ? currentUiZoom() : 1;
-  const canApprove = menuPresent.some(id => reviewableTake(blocks[blockIndex.get(id)!]));
+  const assignMenu = menuPresent.length > 0 && menuPresent.every(model.canAssign);
+  const canApprove = assignMenu && menuPresent.some(id => reviewableTake(blocks[blockIndex.get(id)!]));
   const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
   const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
   // React also bubbles portal events through main. Only its DOM subtree
@@ -548,7 +549,7 @@ export function renderEditor(model: EditorModel) {
         <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center gap-2 pr-2">
           <SelectionToolbar key={pid} count={countText(selected.length)} emotions={emotions} setEmotion={setEmotion}
             onApprove={() => markReview(selected, "approved")}
-            onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job}
+            onVoice={() => void runSynth({ ids: selected, force: true })} busy={!!job || !selected.every(model.canAssign)}
             onStress={() => void stressBlocks(selected)}
             onHideShow={() => edit((p) => {
               const all = blockList(p).filter((b) => selected.includes(b.id));
@@ -796,7 +797,12 @@ export function renderEditor(model: EditorModel) {
         <EnrichDialog changes={enriched.changes} refused={enriched.refused} mode={enriched.mode} onClose={() => setEnriched(null)}
           onApply={(kept) => { edit((p) => { for (const b of blockList(p)) { const c = kept.find((x) => x.id === b.id); if (c && b.text === c.before) b.text = c.after; } return p; }); setEnriched(null); }} />
       )}
-      {history && <HistoryDialog pid={pid} level={project.settings.loudness} onClose={() => setHistory(false)} onRepeat={(block, seed) => { setHistory(false); void runSynth({ ids: [block], force: true, seed }); }} />}
+      {history && <HistoryDialog key={`history-${pid}`} pid={pid} level={project.settings.loudness} onClose={() => setHistory(false)}
+        access={model.historyAccess} canAssign={model.canAssign} onRepeat={row => {
+          if (model.historyAccess(row) || !model.canAssign(row.block)) return;
+          setHistory(false);
+          void runSynth({ ids: [row.block], force: true, seed: row.seed });
+        }} />}
       {dictionary && <DictionaryDialog pid={pid} project={project} onSaved={onDictionarySaved} onClose={() => setDictionary(false)} />}
       {recast && (
         <RecastDialog speaker={recast.speaker} from={project.cast[recast.speaker] ?? null} to={recast.to} blocks={castBlocks(recast.speaker)} engine={project.settings.engine}
@@ -810,15 +816,15 @@ export function renderEditor(model: EditorModel) {
       )}
       {settings && <ProjectSettings project={project} onChange={editEngine} onClose={() => setSettings(false)} />}
       {(() => {
-        const target = fragment ? blocks.find((b) => b.id === fragment) : null;
+        const target = fragment && model.canAssign(fragment) ? blocks.find((b) => b.id === fragment) : null;
         return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
           onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
       })()}
       {textDialog && <ProjectTextDialog blocked={!!model.conflict} hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
         onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
-      {comparing && blockList(project).some((b) => b.id === comparing) && (
+      {comparing && model.canAssign(comparing) && blockList(project).some((b) => b.id === comparing) && (
         <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
-          onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) patchReviewedBlock(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
+          onPick={(change) => actions(blocks[blockIndex.get(comparing)!]).patch(change)} />
       )}
       {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload}
         flushStrict={flushStrict} strictness={project.settings.qc.strictness}
@@ -856,7 +862,7 @@ export function renderEditor(model: EditorModel) {
             <button role="menuitem" disabled={!activeTake(menuTarget) && playing !== menuTarget.id} className={menuItem} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
               <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
             </button>
-            <button role="menuitem" className={menuItem} disabled={!menuPresent.length} onClick={() => { setMenu(null); void runSynth({ ids: menuPresent, force: true }); }}>
+            <button role="menuitem" className={menuItem} disabled={!assignMenu} onClick={() => { setMenu(null); void runSynth({ ids: menuPresent, force: true }); }}>
               <Sparkles size={13} />{t("speech.voiceBlock")}
             </button>
             <div className="my-1 border-t border-[var(--color-border)]" />
@@ -873,7 +879,7 @@ export function renderEditor(model: EditorModel) {
             <button role="menuitem" className={menuItem} disabled={!canApprove} onClick={() => { setMenu(null); markReview(menuPresent, "approved"); }}>
               <Check size={13} />{t("review.approveSelected")}
             </button>
-            <button role="menuitem" className={menuItem} disabled={!menuPresent.length} onClick={() => { setMenu(null); markReview(menuPresent, "fix"); }}>
+            <button role="menuitem" className={menuItem} disabled={!assignMenu} onClick={() => { setMenu(null); markReview(menuPresent, "fix"); }}>
               <Wrench size={13} />{t("speech.menuFix")}
             </button>
             <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={!menuPresent.length || blocks.length <= menuPresent.length}

@@ -10,8 +10,28 @@ import { Tip } from "../Hint";
 
 type Sort = "created" | "duration" | "rtf";
 
+export type TakeAccess = { reason: string; managed?: boolean; open?: (button: HTMLButtonElement) => void };
+
+export function TakeProtection({ access, n }: { access: TakeAccess; n: number }) {
+  const { t } = useTranslation();
+  return <div className="text-[11px] text-[var(--color-muted)]">
+    <span>{t("fk019.take", { n })} · {access.reason}</span>
+    {access.managed && <>
+      <button type="button" data-author-unlink="" disabled={!access.open}
+        onClick={event => access.open?.(event.currentTarget)}
+        className="mx-1 rounded border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-50">
+        {t("fk019.detach")}
+      </button>
+      {!access.open && <span>{t("fk019.noLease")}</span>}
+    </>}
+  </div>;
+}
+
 /** Every take of the project with the parameters it was made with; play one or voice its block again with the same seed. */
-export default function HistoryDialog({ pid, level, onRepeat, onClose }: { pid: string; /** The project's loudness preset: takes play as loud as the export. */ level: string; onRepeat: (block: string, seed: number) => void; onClose: () => void }) {
+export default function HistoryDialog({ pid, level, access, canAssign, onRepeat, onClose }: {
+  pid: string; level: string; access: (row: HistoryTake) => TakeAccess | null;
+  canAssign: (id: string) => boolean; onRepeat: (row: HistoryTake) => void; onClose: () => void;
+}) {
   const { t, i18n } = useTranslation();
   useEscapeLayer(onClose);
   const engines = useEngines();
@@ -69,6 +89,7 @@ export default function HistoryDialog({ pid, level, onRepeat, onClose }: { pid: 
               <tbody>
                 {rows.map((r) => {
                   const key = `${r.block}-${r.n}`;
+                  const protection = access(r);
                   return (
                     <tr key={key} className={`border-t border-[var(--color-border)] ${r.active ? "" : "opacity-80"}`}>
                       <td className="px-2 py-1"><button onClick={() => play(r)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(playing === key ? t("speech.stopPlaying") : t("speech.play"))}>{playing === key ? <Pause size={13} /> : <Play size={13} />}</button></td>
@@ -79,7 +100,12 @@ export default function HistoryDialog({ pid, level, onRepeat, onClose }: { pid: 
                       <td className="px-2 py-1 text-right tabnum"><Tip text={t("history.rtfHint")} className="inline">×{r.rtf > 0 ? (1 / r.rtf).toFixed(1) : "—"}</Tip></td>
                       <td className="px-2 py-1 text-right tabnum">{r.first_ms != null ? t("history.ms", { ms: r.first_ms }) : "—"}</td>
                       <td className="px-2 py-1 text-right tabnum text-[var(--color-muted)]">{new Date(r.created * 1000).toLocaleString(i18n.language, { dateStyle: "short", timeStyle: "short" })}</td>
-                      <td className="px-2 py-1"><button onClick={() => onRepeat(r.block, r.seed)} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-accent)]" {...named(t("history.repeat"))}><RotateCcw size={13} /></button></td>
+                      <td className="px-2 py-1">
+                        {protection && <TakeProtection access={protection} n={r.n} />}
+                        <button disabled={!!protection || !canAssign(r.block)}
+                          onClick={() => { if (!access(r) && canAssign(r.block)) onRepeat(r); }}
+                          className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-accent)] disabled:opacity-40" {...named(t("history.repeat"))}><RotateCcw size={13} /></button>
+                      </td>
                     </tr>
                   );
                 })}

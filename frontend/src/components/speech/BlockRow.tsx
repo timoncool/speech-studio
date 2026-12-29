@@ -25,6 +25,7 @@ import { cues, spans, withoutCue, type Cue } from "../../lib/prosody";
 import { wordAt, wordTimes } from "../../lib/readAlong";
 import Hint, { Tip } from "../Hint";
 import { DictateButton } from "./BlockDictation";
+import { TakeProtection, type TakeAccess } from "./HistoryDialog";
 
 /** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
  * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
@@ -99,6 +100,9 @@ const STATE_DOT: Record<BlockState | "rendering", string> = {
 };
 
 export type BlockActions = {
+  locked?: boolean;
+  takeAccess?: (n: number) => TakeAccess | null;
+  history?: () => void;
   setText: (text: string) => void;
   patch: (change: Partial<Block>) => void;
   split: (at: number) => void;
@@ -335,6 +339,10 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     if (focused.current && !focused.current.isConnected) defer(block.id);
   });
   const take = activeTake(block);
+  const protectedTakes = block.takes.flatMap(item => {
+    const access = a.takeAccess?.(item.n);
+    return access ? [<TakeProtection key={item.n} n={item.n} access={access} />] : [];
+  });
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
   const [delivery, setDelivery] = useState<{ value: string; from: number; to: number } | null>(null);
@@ -395,12 +403,15 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </button>
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.takes")} <Hint text={t("hint.takes")} />
           <div className="mt-1 flex items-center gap-1">
-            <select value={block.active ?? ""} onChange={(e) => a.patch({ active: e.target.value ? Number(e.target.value) : null })} disabled={!block.takes.length} aria-label={t("speech.takes")}
+            <select value={block.active ?? ""} onChange={(e) => {
+              const active = e.target.value ? Number(e.target.value) : null;
+              if (!a.locked && (active === null || !a.takeAccess?.(active))) a.patch({ active });
+            }} disabled={a.locked || !block.takes.length} aria-label={t("speech.takes")}
               className="flex-1 min-w-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
               {!block.takes.length && <option value="">—</option>}
-              {[...block.takes].reverse().map((tk) => <option key={tk.n} value={tk.n}>#{tk.n} · {tk.duration.toFixed(1)}{t("settings.sec")}{tk.qc ? ` · ${t("speech.takeWer", { wer: Math.round(tk.qc.wer * 100) })}` : ""}{tk.n === block.pinned ? ` · ${t("speech.pinned")}` : ""}</option>)}
+              {[...block.takes].reverse().map((tk) => <option key={tk.n} value={tk.n} disabled={!!a.takeAccess?.(tk.n)}>#{tk.n} · {tk.duration.toFixed(1)}{t("settings.sec")}{tk.qc ? ` · ${t("speech.takeWer", { wer: Math.round(tk.qc.wer * 100) })}` : ""}{tk.n === block.pinned ? ` · ${t("speech.pinned")}` : ""}</option>)}
             </select>
-            <button onClick={() => a.patch({ pinned: block.pinned === block.active ? null : block.active })} disabled={block.active == null} aria-pressed={block.pinned != null && block.pinned === block.active}
+            <button onClick={() => a.patch({ pinned: block.pinned === block.active ? null : block.active })} disabled={a.locked || block.active == null} aria-pressed={block.pinned != null && block.pinned === block.active}
               className={`p-1 rounded-md ${block.pinned != null && block.pinned === block.active ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"} hover:text-[var(--color-text)] disabled:opacity-30`} {...named(t("speech.pinTake"))}><Pin size={13} /></button>
           </div>
         </label>
@@ -410,9 +421,13 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           </div>
         )}
         {block.takes.length > 1 && take && <TakeCompare block={block} active={take.n} playingTake={playingTake} onAB={a.ab} />}
+        {protectedTakes.length > 0 && <div className="col-span-full space-y-1">
+          {protectedTakes}
+          <button type="button" onClick={a.history} className={icon + " text-[11px]"}>{t("history.open")}</button>
+        </div>}
         {!simple && (
           <div className="col-span-full">
-            <Tip text={t("ab.hint")}><button onClick={a.compare} disabled={!block.text.trim()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Scale size={13} />{t("ab.open")}</button></Tip>
+            <Tip text={t("ab.hint")}><button onClick={a.compare} disabled={a.locked || !block.text.trim()} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Scale size={13} />{t("ab.open")}</button></Tip>
           </div>
         )}
       </div>
@@ -433,18 +448,18 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         <input readOnly value={block.direction} placeholder={t("speech.directionHint")}
           className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] text-[var(--color-text)]" />
       </label>
-      {caps?.direction && take && <RetakeNote take={take} busy={rendering} onRun={(note) => { a.patch({ direction: [take.direction.trim(), note].filter(Boolean).join("; ") }); a.synth(true); }} />}
+      {caps?.direction && take && <RetakeNote take={take} busy={rendering || !!a.locked} onRun={(note) => { a.patch({ direction: [take.direction.trim(), note].filter(Boolean).join("; ") }); a.synth(true); }} />}
       {!simple && <>
       <div role="radiogroup" aria-label={t("review.title")} className="flex flex-wrap items-center gap-1 text-[11px]">
         <span className="text-[var(--color-muted)] mr-1">{t("review.title")} <Hint text={t("hint.review")} /></span>
         {(["", "approved", "fix"] as const).map((r) => (
-          <button key={r || "none"} role="radio" aria-checked={(block.review ?? "") === r} onClick={() => a.patch({ review: r })}
+          <button key={r || "none"} disabled={a.locked} role="radio" aria-checked={(block.review ?? "") === r} onClick={() => a.patch({ review: r })}
             className={`px-2 py-0.5 rounded-md border ${(block.review ?? "") === r ? "border-[var(--color-accent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{t(r ? `review.${r}` : "review.none")}</button>
         ))}
       </div>
       <WordNoteField block={block} a={a} text={text} />
       <OwnRefField block={block} a={a} />
-      {take && (
+      {take && !a.locked && (
         <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
           <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{take.cut ? t("speech.takeEdgesSet", { n: take.n, a: take.cut[0].toFixed(1), z: take.cut[1].toFixed(1) }) : t("speech.takeEdges", { n: take.n })} <Hint text={t("hint.takeEdges")} /></summary>
           <div className="mt-2">
@@ -637,8 +652,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           {!insertInPanel && insertAfter}
           <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
-          {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
-          <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && state === "skipped"}
+          {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={a.locked || rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
+          <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && (a.locked || state === "skipped")}
             className={`${icon} ${rendering ? "text-[var(--color-warn)]" : ""}`}
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
             {rendering ? <Square size={14} /> : <RefreshCw size={14} />}
@@ -696,7 +711,7 @@ function OwnRefField({ block, a }: { block: Block; a: BlockActions }) {
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
         </button>
         <label className="flex items-center gap-1.5 text-[11px]">
-          <input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("hint.ownRefKeepHint")} />
+          <input type="checkbox" disabled={a.locked} checked={keep} onChange={(e) => setKeep(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefKeep")} <Hint text={t("hint.ownRefKeepHint")} />
         </label>
         <label className="flex items-center gap-1.5 text-[11px]">
           <input type="checkbox" checked={whole} onChange={(e) => setWhole(e.target.checked)} className="accent-[var(--color-accent)]" />{t("speech.ownRefWhole")} <Hint text={t("hint.ownRefWhole")} />

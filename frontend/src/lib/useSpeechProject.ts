@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, isObsoleteSnapshot, projectRev, snapshotRev } from "./api";
-import { speechApi, type SpeechProject } from "./speech";
+import { managedTakeState, sameRecording, speechApi, type ManagedTakeState, type SpeechProject, type UnlinkTransport } from "./speech";
 import { cloneProject, patchReviewedBlock } from "./blockEdits";
 import { numeralPlan, numeralSnapshot } from "./numerals";
 import { planProjectMerge } from "./projectMerge";
@@ -243,7 +243,7 @@ const LISTEN: Doc<ListenProject> = {
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  const { recovery, editor, batch, batchReady, advanceSnapshot } = useEditedProject(pid, SPEECH);
+  const { recovery, editor, batch, batchReady, advanceSnapshot, replaceCurrent } = useEditedProject(pid, SPEECH);
   const project = editor.project;
   const { isBusy } = recovery.diagnosticActivity;
   useLayoutEffect(() => trackBookReads(pid, isBusy), [pid, isBusy]);
@@ -294,7 +294,46 @@ export function useSpeechProject(pid: string) {
       throw problem;
     }
   }
-  return { ...editor, ...recovery, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
+  const unlinking = useRef(false);
+  async function unlinkManaged(expected: ManagedTakeState, requestId: string, transport: UnlinkTransport): Promise<void> {
+    const changed = () => new Error(i18n.t("speech.changedElsewhere"));
+    if (!project || unlinking.current || !recovery.isDiagnosticCurrent() || !requestId.trim()) throw changed();
+    const revision = snapshotRev(project);
+    const { block_id, take, plan_id, recipe_hash } = expected;
+    const state = managedTakeState(project, block_id, take);
+    const recording = (book: SpeechProject) => {
+      const blocks = book.chapters.flatMap(chapter => chapter.blocks.filter(block => block.id === block_id));
+      if (blocks.length !== 1) return;
+      const matches = blocks[0].takes.filter(item => item.n === take);
+      if (matches.length === 1) return matches[0];
+    };
+    const original = recording(project);
+    const reads = bookReads.get(pid.toLowerCase());
+    const source = sources.get(project);
+    if (revision === undefined || !state?.managed || !equalJson(state, expected) || !original
+      || source?.pid !== pid || source.contents !== JSON.stringify(project) || !reads || reads.noticeRev > revision
+      || snapshotRev(reads.highest) !== revision || reads.pending || bookWrites.has(pid.toLowerCase())) throw changed();
+    unlinking.current = true;
+    try {
+      await replaceCurrent(project, async () => {
+        const result = await transport(pid, block_id, {
+          request_id: requestId, expected_revision: revision, take, plan_id, recipe_hash, confirmed: true,
+        });
+        if (result.unlinked !== true || result.block_id !== block_id || result.take !== take) throw changed();
+        const sequence = reads.sequence + 1;
+        const fresh = await speechApi.get(pid);
+        const next = snapshotRev(fresh);
+        if (next === undefined || next <= revision || next < reads.noticeRev || next !== snapshotRev(reads.highest)
+          || reads.sequence !== sequence || reads.pending || sources.get(fresh)?.pid !== pid
+          || !Array.isArray(fresh._managed_takes) || managedTakeState(fresh, block_id, take) !== null
+          || !sameRecording(original, recording(fresh))) throw changed();
+        return fresh;
+      });
+    } finally {
+      unlinking.current = false;
+    }
+  }
+  return { ...editor, ...recovery, unlinkManaged, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
@@ -313,6 +352,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   return {
     trackJob: editor.trackJob,
     advanceSnapshot: editor.advanceSnapshot,
+    replaceCurrent: editor.replaceCurrent,
     batch: editor.batch,
     batchReady: !!current?.batchReady,
     editor: {
@@ -764,9 +804,10 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     clearHistory();
   }
 
-  async function replace(request: () => Promise<T>): Promise<T> {
+  async function replace(request: () => Promise<T>, expected?: T): Promise<T> {
     batchGeneration++;
-    await settle();
+    if (expected === undefined) await settle();
+    else if (!isDiagnosticCurrent(expected)) throw new Error(i18n.t("speech.changedElsewhere"));
     if (!active || replacing || conflict || !latest || latest !== lastSaved) throw new Error(i18n.t("speech.changedElsewhere"));
     const before = latest;
     const generation = ++epoch;
@@ -862,6 +903,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   return {
     mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    replaceCurrent: (expected: T, request: () => Promise<T>) => replace(request, expected),
     advanceSnapshot(prior: T, fresh: T, updateHistory: (entry: T) => T) {
       // The GET already superseded prior in the shared cache; its revision must still match our own base.
       if (isBusy() || mergePending || prior !== lastSaved || baseRev === undefined || snapshotRev(prior) !== baseRev

@@ -44,6 +44,7 @@ const MESSAGES = {
   not_text: () => "That element does not take text.",
   not_list: () => "That element is not a list; use ui_click on its options.",
   person_only: () => "Only the person turns the microphone on, with their own click in the window; ask them to.",
+  author_only: () => "Only the author can detach a take in the editor.",
   no_option: (a: BridgeArgs) => `No such option; the list has ${a.options}.`,
   hidden: () => "The studio's window is hidden - minimised or covered by other windows - so it draws nothing to copy. Ask the user to bring it to the front, or use ui_read_page, which works either way.",
   no_screen: (a: BridgeArgs) => `The window cannot do "${a.command}" on the screen it shows now; open the screen it belongs to first (editor_open for a project's editor).`,
@@ -556,6 +557,7 @@ const builtIn: Record<string, Handler> = {
   async click(args) {
     takeArgs("ui_click", args, ["ref", "text"]);
     const element = find(args);
+    if (element.closest("[data-author-unlink]")) throw bridgeError("author_only");
     if (element.closest("[data-person-only]")) throw bridgeError("person_only");
     // named before the click: a play button of a row is renamed by its own click
     const name = label(element) || element.tagName.toLowerCase();
@@ -573,6 +575,7 @@ const builtIn: Record<string, Handler> = {
     takeArgs("ui_type", args, ["ref", "text", "value", "submit"]);
     if (typeof args.value !== "string") throw bridgeError("missing", { command: "ui_type", field: "value" });
     const element = find(args);
+    if (element.closest("[data-author-unlink]")) throw bridgeError("author_only");
     announce("type", { text: label(element) });
     element.scrollIntoView({ block: "center" });
     flash(element);
@@ -603,6 +606,7 @@ const builtIn: Record<string, Handler> = {
     takeArgs("ui_press_key", args, ["key"]);
     if (typeof args.key !== "string" || !args.key.trim()) throw bridgeError("missing", { command: "ui_press_key", field: "key" });
     const target = (document.activeElement as HTMLElement | null) ?? document.body;
+    if (target.closest("[data-author-unlink]")) throw bridgeError("author_only");
     const combo = args.key;
     // Ctrl+K, Shift+Tab: modifiers before the key, joined by +
     const parts = combo.split("+").map((part) => part.trim()).filter(Boolean);

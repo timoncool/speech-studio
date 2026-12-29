@@ -1,0 +1,80 @@
+{
+  "en": {
+    "fk019": {
+      "take": "Take {{n}}",
+      "managed": "Linked to a performance. Listen only.",
+      "historical": "Past performance take. Listen only.",
+      "unknown": "Refresh the project to check this take.",
+      "detach": "Detach from performance",
+      "noLease": "Only the active author can detach a take.",
+      "confirm": "Detach take {{n}} from the performance? Its audio and history will be kept. You can then edit the take independently.",
+      "failed": "Could not verify detachment. Refresh the project and check the take.",
+      "blocked": "The selection contains protected takes. Select editable blocks only."
+    }
+  },
+  "ru": {
+    "fk019": {
+      "take": "Дубль {{n}}",
+      "managed": "Связан с исполнением. Только прослушивание.",
+      "historical": "Дубль из истории исполнения. Только прослушивание.",
+      "unknown": "Обновите проект для проверки дубля.",
+      "detach": "Отсоединить от исполнения",
+      "noLease": "Отсоединить дубль может только автор с правом редактирования.",
+      "confirm": "Отсоединить дубль {{n}} от исполнения? Звук и история сохранятся. Дубль можно будет редактировать отдельно.",
+      "failed": "Не удалось подтвердить отсоединение. Обновите проект и проверьте дубль.",
+      "blocked": "В выборке есть защищённые дубли. Выберите только доступные для правки блоки."
+    }
+  },
+  "fr": {
+    "fk019": {
+      "take": "Prise {{n}}",
+      "managed": "Liée à une interprétation. Écoute seule.",
+      "historical": "Ancienne prise de l’interprétation. Écoute seule.",
+      "unknown": "Actualisez le projet pour vérifier la prise.",
+      "detach": "Détacher de l’interprétation",
+      "noLease": "Seul l’auteur actif peut détacher une prise.",
+      "confirm": "Détacher la prise {{n}} de l’interprétation ? Le son et l’historique seront conservés. Vous pourrez modifier la prise séparément.",
+      "failed": "Détachement non confirmé. Actualisez le projet et vérifiez la prise.",
+      "blocked": "La sélection contient des prises protégées. Sélectionnez uniquement des blocs modifiables."
+    }
+  },
+  "es": {
+    "fk019": {
+      "take": "Toma {{n}}",
+      "managed": "Vinculada a una interpretación. Solo escucha.",
+      "historical": "Toma anterior de la interpretación. Solo escucha.",
+      "unknown": "Actualiza el proyecto para comprobar la toma.",
+      "detach": "Desvincular de la interpretación",
+      "noLease": "Solo el autor activo puede desvincular una toma.",
+      "confirm": "¿Desvincular la toma {{n}} de la interpretación? Se conservarán el audio y el historial. Podrás editar la toma por separado.",
+      "failed": "No se pudo confirmar la desvinculación. Actualiza el proyecto y comprueba la toma.",
+      "blocked": "Hay tomas protegidas en la selección. Selecciona solo bloques editables."
+    }
+  },
+  "pt": {
+    "fk019": {
+      "take": "Tomada {{n}}",
+      "managed": "Vinculada a uma interpretação. Apenas para ouvir.",
+      "historical": "Tomada anterior da interpretação. Apenas para ouvir.",
+      "unknown": "Atualize o projeto para verificar a tomada.",
+      "detach": "Desvincular da interpretação",
+      "noLease": "Somente o autor ativo pode desvincular uma tomada.",
+      "confirm": "Desvincular a tomada {{n}} da interpretação? O áudio e o histórico serão mantidos. Você poderá editar a tomada separadamente.",
+      "failed": "Não foi possível confirmar a desvinculação. Atualize o projeto e verifique a tomada.",
+      "blocked": "A seleção contém tomadas protegidas. Selecione apenas blocos editáveis."
+    }
+  },
+  "zh": {
+    "fk019": {
+      "take": "第 {{n}} 次录音",
+      "managed": "已关联表演，仅可试听。",
+      "historical": "表演历史录音，仅可试听。",
+      "unknown": "请刷新项目以检查录音。",
+      "detach": "解除与表演的关联",
+      "noLease": "只有当前拥有编辑权限的作者才能解除关联。",
+      "confirm": "解除第 {{n}} 次录音与表演的关联？音频和历史记录将保留，之后可以单独编辑此录音。",
+      "failed": "无法确认是否已解除关联。请刷新项目并检查录音。",
+      "blocked": "所选内容包含受保护的录音。请仅选择可编辑的文本块。"
+    }
+  }
+}

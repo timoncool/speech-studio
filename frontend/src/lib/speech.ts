@@ -5,6 +5,18 @@ export type ManagedTakeState = { block_id: string; take: number; plan_id: string
 export type UnlinkBody = { request_id: string; expected_revision: number; take: number; plan_id: string; recipe_hash: string; confirmed: true };
 export type UnlinkTransport = (pid: string, bid: string, body: UnlinkBody) => Promise<{ unlinked: true; block_id: string; take: number }>;
 
+// A missing projection on a performance book is not proof that the take is free.
+export function managedTakeState(project: SpeechProject, blockId: string, take: number): ManagedTakeState | null | undefined {
+  if (!Array.isArray(project._managed_takes)) return project.performance || project._managed_takes !== undefined ? undefined : null;
+  let result: ManagedTakeState | null = null;
+  for (const entry of project._managed_takes) {
+    if (entry.block_id !== blockId || entry.take !== take) continue;
+    if (result || typeof entry.managed !== "boolean" || !entry.plan_id?.trim() || !entry.recipe_hash?.trim()) return undefined;
+    result = entry;
+  }
+  return result;
+}
+
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
   source: string; synth_secs: number; retried: string[];

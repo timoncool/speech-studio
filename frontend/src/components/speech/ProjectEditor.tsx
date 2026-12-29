@@ -11,6 +11,9 @@ import { numeralBlocks } from "../../lib/numerals";
 import { savedProjectAction } from "../../lib/savedProjectAction";
 import { useBookPreview } from "../../lib/bookOperation";
 import VersionConflict from "../VersionConflict";
+import ConfirmDialog from "../ConfirmDialog";
+import { managedTakeState, type HistoryTake, type ManagedTakeState, type UnlinkTransport } from "../../lib/speech";
+import type { TakeAccess } from "./HistoryDialog";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
@@ -133,15 +136,20 @@ function useWide(): boolean {
   }, () => window.matchMedia(WIDE).matches);
 }
 
-export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
-  const model = useEditorModel(pid, onBack);
+export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: string; onBack: () => void; unlinkTransport?: UnlinkTransport }) {
+  const model = useEditorModel(pid, onBack, unlinkTransport);
   return <>
     {renderEditor(model)}
     {model.pendingAutoplay && <button type="button" onClick={model.stopSynth}
       className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-panel)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
       {model.t("speech.stop")}
     </button>}
-    {model.conflict && <VersionConflict key={pid} conflict={model.conflict} onResolve={model.resolveConflict} />}
+    {model.conflict && <VersionConflict key={`conflict-${pid}`} conflict={model.conflict} onResolve={model.resolveConflict} />}
+    {model.unlinkDialog && <div data-author-unlink="">
+      <ConfirmDialog danger title={model.t("fk019.detach")} confirmLabel={model.t("fk019.detach")}
+        message={model.unlinkDialog.disabled ? model.t("speech.changedElsewhere") : model.t("fk019.confirm", { n: model.unlinkDialog.take })}
+        disabled={model.unlinkDialog.disabled} onConfirm={model.unlinkDialog.confirm} onCancel={model.unlinkDialog.cancel} />
+    </div>}
   </>;
 }
 
@@ -194,10 +202,10 @@ async function jobRead<T>(owner: AbortSignal, read: (signal: AbortSignal) => Pro
   }
 }
 
-function useEditorModel(pid: string, onBack: () => void) {
+function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: UnlinkTransport) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, clearHistory, replace, conflict, resolveConflict,
-    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling } = useSpeechProject(pid);
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged } = useSpeechProject(pid);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
   type BookChoice = { session: PlaybackSession; file: File };
@@ -450,6 +458,69 @@ function useEditorModel(pid: string, onBack: () => void) {
   const blocks = useMemo(() => (project ? blockList(project) : []), [project]);
   // id -> flat index, so the block list does not do blocks.indexOf(b) per row (O(n^2) on 5000+ block books)
   const blockIndex = useMemo(() => new Map(blocks.map((b, i) => [b.id, i])), [blocks]);
+  const lease = useMemo(() => ({ pid, transport: unlinkTransport }), [pid, unlinkTransport]);
+  const liveLease = useRef(lease);
+  useLayoutEffect(() => { liveLease.current = lease; }, [lease]);
+  const [unlink, setUnlink] = useState<{
+    lease: typeof lease; book: SpeechProject; expected: ManagedTakeState; opener: HTMLButtonElement;
+  } | null>(null);
+  const submitted = useRef<typeof unlink>(null);
+  const closeUnlink = () => {
+    setUnlink(null);
+    if (unlink?.opener.isConnected) unlink.opener.focus();
+  };
+  const unlinkDialog = unlink && unlink.lease.pid === pid && {
+    take: unlink.expected.take,
+    disabled: unlink.lease !== lease || unlink.book !== project || !isDiagnosticCurrent(),
+    cancel: closeUnlink,
+    confirm: async () => {
+      if (submitted.current === unlink) return;
+      if (!session.active || unlink.lease !== liveLease.current || !unlink.lease.transport
+        || unlink.book !== latestProject.current || !isDiagnosticCurrent()) throw new Error(t("speech.changedElsewhere"));
+      submitted.current = unlink;
+      try {
+        await unlinkManaged(unlink.expected, crypto.randomUUID(), unlink.lease.transport);
+      } catch {
+        if (session.active) setJobError(t("fk019.failed"));
+      } finally {
+        if (session.active) closeUnlink();
+      }
+    },
+  };
+  useLayoutEffect(() => {
+    if (unlink && unlink.lease.pid !== pid) setUnlink(null);
+  }, [pid, unlink]);
+  const takeAccess = (id: string, n: number): TakeAccess | null => {
+    if (!project) return { reason: t("fk019.unknown") };
+    if (!project.performance && project._managed_takes === undefined) return null;
+    const state = managedTakeState(project, id, n);
+    if (state === undefined || ((project.performance || project._managed_takes?.length) && !isDiagnosticCurrent())) {
+      return { reason: t("fk019.unknown") };
+    }
+    if (!state) return null;
+    if (!state.managed) return { reason: t("fk019.historical") };
+    return {
+      reason: t("fk019.managed"), managed: true,
+      open: lease.transport ? opener => {
+        if (!session.active || liveLease.current !== lease || !isDiagnosticCurrent() || latestProject.current !== project) return;
+        setUnlink({ lease, book: project, expected: { ...state }, opener });
+      } : undefined,
+    };
+  };
+  const locked = (b: Block) => [b.active, b.pinned, b.approved_take].some(n => n != null && takeAccess(b.id, n) !== null)
+    || (!!project?.performance && (!Array.isArray(project._managed_takes) || !isDiagnosticCurrent()));
+  const canAssign = (id: string) => {
+    const index = blockIndex.get(id);
+    return index !== undefined && !locked(blocks[index]);
+  };
+  const historyAccess = (row: HistoryTake) => {
+    const index = blockIndex.get(row.block);
+    const b = index === undefined ? undefined : blocks[index];
+    if (row.pid !== pid || !b || !b.takes.some(item => item.n === row.n && item.file === row.file && item.created === row.created)) {
+      return { reason: t("fk019.unknown") };
+    }
+    return takeAccess(row.block, row.n);
+  };
   const selected = selectedIds.filter((id) => blockIndex.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
@@ -529,7 +600,7 @@ function useEditorModel(pid: string, onBack: () => void) {
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
-      if (bookDialog.current) return;
+      if (bookDialog.current || document.querySelector("[data-author-unlink] [role=alertdialog]")) return;
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); return; }
       if (typingIn(e.target)) return;
       if (matches(e, "undo")) { e.preventDefault(); undo(); }
@@ -1347,6 +1418,17 @@ function useEditorModel(pid: string, onBack: () => void) {
     }
   }, [pid, session, t]);
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
+    const allowed = () => {
+      if (!project) return false;
+      if (!project.performance && !project._managed_takes?.length) {
+        return !latestProject.current?.performance && !latestProject.current?._managed_takes?.length;
+      }
+      const ids = scope.ids ? new Set(scope.ids) : null;
+      const start = scope.from ? blockIndex.get(scope.from) : 0;
+      return latestProject.current === project && start !== undefined && isDiagnosticCurrent()
+        && !blocks.some((b, index) => index >= start && (!ids || ids.has(b.id)) && locked(b));
+    };
+    if (!allowed()) { setJobError(t("fk019.blocked")); return; }
     // Playback intent belongs to the click, even if another submission is still pending.
     const autoplayRevision = playing || queue.length || audio.current ? null : listenRevision.current;
     const epoch = submissionEpoch.current;
@@ -1435,6 +1517,7 @@ function useEditorModel(pid: string, onBack: () => void) {
       if (!currentRun() || !latestProject.current) return;
       // Only recordings made after dispatch can be results of this synthesis.
       const editorAtStart = latestProject.current;
+      if (!allowed()) throw new Error(t("fk019.blocked"));
       const submittedAt = Date.now();
       submission.dispatch = {
         at: submittedAt, version: jobProgressVersion(),
@@ -2608,7 +2691,7 @@ function useEditorModel(pid: string, onBack: () => void) {
   };
   const markReview = (ids: string[], review: "approved" | "fix") => {
     const chosen = new Set(chosenIds(ids));
-    if (!chosen.size) return;
+    if (!chosen.size || !session.active || [...chosen].some(id => !canAssign(id))) return;
     edit((p) => {
       if (menu && !locate(p, menu.id)) return p;
       for (const b of blockList(p)) {
@@ -2630,6 +2713,9 @@ function useEditorModel(pid: string, onBack: () => void) {
     setPanel(next);
   };
   const actions = (b: Block): BlockActions => ({
+    takeAccess: n => takeAccess(b.id, n),
+    locked: locked(b),
+    history: () => setHistory(true),
     menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
@@ -2645,14 +2731,26 @@ function useEditorModel(pid: string, onBack: () => void) {
       retention.cancel(b.id);
       releaseRow(b.id);
     },
-    ownRef: async (file, whole, keep) => { await flushStrict(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
+    ownRef: async (file, whole, keep) => {
+      await flushStrict();
+      if (keep && (!session.active || latestProject.current !== project || locked(b))) throw new Error(t("fk019.blocked"));
+      await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); });
+      reload();
+    },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
-    fragment: () => void afterSave("fragment", () => setFragment(b.id)),
+    fragment: () => { if (!locked(b)) void afterSave("fragment", () => setFragment(b.id)); },
     patch: (change) => {
+      if (!session.active) return;
+      if (["active", "pinned", "review", "approved_take", "takes", "ab"].some(key => Object.hasOwn(change, key))) {
+        if (latestProject.current !== project || locked(b)
+          || [change.active, change.pinned, change.approved_take].some(n => n != null && takeAccess(b.id, n))) return;
+        if (change.takes && b.takes.some(item => takeAccess(b.id, item.n)
+          && JSON.stringify(change.takes!.filter(next => next.n === item.n)) !== JSON.stringify([item]))) return;
+      }
       touchBlock(b.id);
       edit((p) => { const at = locate(p, b.id); if (at) patchFromRow(p.chapters[at[0]].blocks[at[1]], b, change); return p; });
     },
-    compare: () => void afterSave("compare", () => setComparing(b.id)),
+    compare: () => { if (!locked(b)) void afterSave("compare", () => setComparing(b.id)); },
     split: (pos) => {
       const canSplit = (src: Block) => src.text === b.text && src.review !== "approved"
         && src.pinned == null && src.start == null && src.end == null;
@@ -2757,7 +2855,7 @@ function useEditorModel(pid: string, onBack: () => void) {
     }, queueOpen, setQueueOpen, editQueued,
     settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
     searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
-    history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
+    history, setHistory, historyAccess, canAssign, unlinkDialog, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
     textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
     castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
     recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
