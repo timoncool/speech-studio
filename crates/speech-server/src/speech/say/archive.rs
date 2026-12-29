@@ -36,6 +36,7 @@ const MARKER_KEYS: [&str; 11] = [
 ];
 
 mod policy;
+pub(crate) mod retention;
 pub(in crate::speech) use policy::live_block;
 
 #[cfg(test)]
@@ -88,6 +89,7 @@ enum Status {
 
 #[derive(Clone)]
 struct Marker {
+    ownership: Option<retention::Ownership>,
     version: u8,
     origin: String,
     session: String,
@@ -104,6 +106,8 @@ struct Marker {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct MarkerFile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership: Option<retention::Ownership>,
     version: u8,
     origin: String,
     session: String,
@@ -160,11 +164,14 @@ impl Marker {
         let object = value.as_object().ok_or("Live marker is not an object")?;
         let has_metadata = METADATA_KEYS.iter().any(|key| object.contains_key(*key));
         if has_metadata {
-            if !exact_keys(object, &MARKER_KEYS) {
+            if !exact_keys(object, &MARKER_KEYS) && !(object.len() == MARKER_KEYS.len() + 1
+                && object.get("ownership").is_some_and(Value::is_object)
+                && MARKER_KEYS.iter().all(|key| object.contains_key(*key))) {
                 return Err("invalid Live marker fields".into());
             }
-            let file: MarkerFile = serde_json::from_value(value).map_err(|error| error.to_string())?;
+            let file: MarkerFile = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
             Ok(Self {
+                ownership: file.ownership,
                 version: file.version,
                 origin: file.origin,
                 session: file.session,
@@ -183,6 +190,7 @@ impl Marker {
             }
             let legacy: LegacyMarker = serde_json::from_value(value).map_err(|error| error.to_string())?;
             Ok(Self {
+                ownership: None,
                 version: legacy.version,
                 origin: legacy.origin,
                 session: legacy.session.clone(),
@@ -233,17 +241,21 @@ impl Marker {
             Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.to_string()),
         };
-        if !meta.is_file() || meta.len() > 4096 || !fs::symlink_metadata(workspace.join(pid)).map_err(|e| e.to_string())?.is_dir() {
+        if !meta.is_file() || meta.len() > 1024 * 1024 || !fs::symlink_metadata(workspace.join(pid)).map_err(|e| e.to_string())?.is_dir() {
             return Err("invalid Live marker path or size".into());
         }
         let bytes = fs::read(&path).map_err(|e| e.to_string())?;
         let marker = Self::parse(&bytes)?;
+        if bytes.len() > 4096 && marker.ownership.is_none() {
+            return Err("invalid Live marker size".into());
+        }
         marker.validate(pid)?;
         Ok(Some(marker))
     }
 
-    fn write(&self, workspace: &Path) -> Result<(), String> {
+    fn encoded(&self) -> Result<Vec<u8>, String> {
         let file = MarkerFile {
+            ownership: self.ownership.clone(),
             version: self.version,
             origin: self.origin.clone(),
             session: self.session.clone(),
@@ -256,8 +268,11 @@ impl Marker {
             revision: self.revision.clone(),
             generation: self.generation.clone(),
         };
-        let bytes = serde_json::to_vec(&file).map_err(|e| e.to_string())?;
-        write_atomic(&workspace.join(&self.session).join(FILE), &bytes)
+        serde_json::to_vec(&file).map_err(|e| e.to_string())
+    }
+
+    fn write(&self, workspace: &Path) -> Result<(), String> {
+        write_atomic(&workspace.join(&self.session).join(FILE), &self.encoded()?)
     }
 }
 
@@ -308,6 +323,11 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
     speech::validate(project)?;
     let selection = policy::read(workspace).map_err(|error| format!("Live archive policy: {error}"))?;
     let marker = Marker {
+        ownership: if selection.retention == policy::Retention::Keep {
+            None
+        } else {
+            Some(retention::Ownership::new(workspace)?)
+        },
         version: 1,
         origin: "say".into(),
         session: pid.into(),
@@ -328,6 +348,7 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
             Err(e) => Err(format!("{error}; {}: {e}", dir.display())),
         };
     }
+    let tracking = retention::track(&dir, &marker);
     if let Err(error) = speech::save(workspace, pid, project) {
         let cleanup = with_project_lock(workspace, pid, || {
             let saved = Marker::read(workspace, pid)?.ok_or("missing Live marker")?;
@@ -343,7 +364,7 @@ pub(super) fn create(workspace: &Path, pid: &str, project: &sp::SpeechProject) -
         };
     }
     let playback = policy::init_session(workspace, pid, marker.generation);
-    Ok(Arc::new(Activity { created_at: marker.created_at, outcome: Mutex::new(Status::Ended), playback }))
+    Ok(Arc::new(Activity { created_at: marker.created_at, outcome: Mutex::new(Status::Ended), playback, tracking }))
 }
 
 pub(super) fn playback_state(workspace: &Path, pid: &str) -> Result<Option<Arc<played::Session>>, String> {
@@ -356,6 +377,7 @@ pub(super) fn playback_state(workspace: &Path, pid: &str) -> Result<Option<Arc<p
 // Each accepted batch owns a reference from the session lock through enqueue and
 // its terminal job observer. Removing the input session alone cannot end playback.
 pub(super) struct Activity {
+    tracking: Option<retention::Tracking>,
     created_at: u64,
     outcome: Mutex<Status>,
     pub(super) playback: Arc<played::Session>,
@@ -401,8 +423,23 @@ impl Activity {
             marker.ended_at = Some(ended_at);
             marker.expires_at = expires_at;
             marker.revision = next_revision(&marker.revision)?;
-            marker.write(workspace)?;
+            if let Some(tracking) = &self.tracking {
+                marker.ownership = tracking.finish(workspace, &marker, &self.playback);
+            }
+            let mut encoded = marker.encoded()?;
+            if encoded.len() > 1024 * 1024 {
+                tracing::warn!("Live retention: inventory too large");
+                marker.ownership = None;
+                encoded = marker.encoded()?;
+            }
+            write_atomic(&workspace.join(pid).join(FILE), &encoded)?;
             reservation.commit();
+            if self.tracking.is_some() && marker.ownership.is_some() {
+                match retention::seal(workspace, pid, &encoded) {
+                    Ok(()) => retention::WAKE.notify_one(),
+                    Err(_) => tracing::warn!("Live retention: unsealed"),
+                }
+            }
             Ok(true)
         })
     }
@@ -738,9 +775,9 @@ pub(crate) async fn archive_lease(
     let workspace = st.workspace;
     match op {
         LeaseOp::Acquire { kind } => {
-            match policy::acquire(&workspace, &pid, &marker.generation, &window, kind) {
+            match retention::acquire(&workspace, &marker, &window, kind) {
                 Ok(lease) => Json(json!({ "lease": lease })).into_response(),
-                Err(policy::ReserveError::Busy) => target_error_response(TargetError::Busy),
+                Err(error) => target_error_response(error),
             }
         }
         LeaseOp::Renew { lease: token } => {
@@ -751,7 +788,12 @@ pub(crate) async fn archive_lease(
         }
         LeaseOp::Release { lease: token } => {
             match policy::release(&workspace, &pid, &marker.generation, &window, &token) {
-                Ok(()) => Json(json!({ "ok": true })).into_response(),
+                Ok(()) => {
+                    if let Err(error) = retention::released(&workspace, &marker, &token) {
+                        return target_error_response(error);
+                    }
+                    Json(json!({ "ok": true })).into_response()
+                }
                 Err(policy::LeaseError::NotFound) => target_error_response(TargetError::NoLive),
             }
         }

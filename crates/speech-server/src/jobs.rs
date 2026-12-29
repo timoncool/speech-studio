@@ -655,9 +655,24 @@ struct Job {
 
 #[derive(Default)]
 struct Inner {
+    retiring: Arc<std::sync::Mutex<HashSet<String>>>,
     jobs: HashMap<String, Job>,
     queue: VecDeque<String>,
     running: Option<String>,
+}
+
+pub(crate) struct Retirement {
+    ids: Arc<std::sync::Mutex<HashSet<String>>>,
+    pid: String,
+    pub(crate) committed: bool,
+}
+
+impl Drop for Retirement {
+    fn drop(&mut self) {
+        if !self.committed {
+            self.ids.lock().unwrap().remove(&self.pid);
+        }
+    }
 }
 
 impl Inner {
@@ -771,6 +786,22 @@ pub struct JobQueue {
 }
 
 impl JobQueue {
+    pub(crate) async fn reserve_retirement(&self, pid: &str) -> Option<Retirement> {
+        let inner = self.inner.lock().await;
+        let matches = |id: &str| id.eq_ignore_ascii_case(pid);
+        if inner.jobs.values().any(|job| !job.status.terminal() && job.pid.as_deref().is_some_and(matches))
+            || inner.running.as_ref().is_some_and(|id| !inner.jobs.contains_key(id))
+        {
+            return None;
+        }
+        let pid = pid.to_ascii_lowercase();
+        let ids = inner.retiring.clone();
+        if !ids.lock().unwrap().insert(pid.clone()) {
+            return None;
+        }
+        Some(Retirement { ids, pid, committed: false })
+    }
+
     /// Создать очередь и запустить единственный воркер.
     pub fn new() -> Self {
         Self::start(None, || None)
@@ -946,6 +977,9 @@ impl JobQueue {
     ) -> Result<String, EnqueueError> {
         let mut g = self.inner.lock().await;
         g.prune();
+        if meta.pid.as_ref().is_some_and(|pid| g.retiring.lock().unwrap().contains(&pid.to_ascii_lowercase())) {
+            return Err(EnqueueError::Store("say_archive_busy".into()));
+        }
         if let (Some(pid), Some(class)) = (meta.pid.as_deref(), meta.kind.class()) {
             if let Some((job_id, kind)) = g.conflict(pid, class) {
                 return Err(EnqueueError::Conflict { job_id, kind });

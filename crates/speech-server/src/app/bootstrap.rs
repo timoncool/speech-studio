@@ -187,7 +187,11 @@ pub async fn serve(state: AppState, listener: std::net::TcpListener) -> anyhow::
             tracing::info!("model {id} taken from {app}, not downloaded");
         }
     });
-    axum::serve(listener, build_router(state)).await?;
+    let retention = crate::speech::live_retention(state.workspace.clone(), state.jobs.clone());
+    tokio::select! {
+        result = async { axum::serve(listener, build_router(state)).await } => result?,
+        () = retention => anyhow::bail!("Live retention stopped"),
+    }
     Ok(())
 }
 

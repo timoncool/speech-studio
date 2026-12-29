@@ -38,6 +38,7 @@ mod project;
 mod read_along;
 mod roles;
 mod say;
+pub(crate) use say::archive::retention::run as live_retention;
 mod take_fix;
 mod text;
 mod tracks;

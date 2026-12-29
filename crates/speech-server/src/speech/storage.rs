@@ -1208,6 +1208,11 @@ pub(super) fn save_snapshot(
     workspace: &Path, pid: &str, project: &SpeechProject, snapshot: &Recovery, media: Media<'_>,
 ) -> Result<(), String> {
     // Unlike try_edit, direct saves can arrive with a stale in-memory copy.
+    if workspace.join(format!(".live-retired-{pid}")).try_exists().map_err(|e| e.to_string())?
+        && !present(&workspace.join(pid).join(PROJECT_FILE))?
+    {
+        return Err(format!("{}: Live session retired", crate::app::PROJECT_CHANGED));
+    }
     let document = path(workspace, pid);
     let exists = match snapshot.get(&document) {
         Some(previous) => previous.is_some(),
@@ -1284,6 +1289,7 @@ fn save_locked(
         }
     }
     thin.suspended_language_blocks.clear();
+    let internal = origin == WriteOrigin::Internal;
     check_recordings(&mut thin, previous, origin)?;
     super::project::freeze_selected_sources(&mut thin);
     // Report the broken binding or recording before the broader identity conflict.
@@ -1338,6 +1344,7 @@ fn save_locked(
     }
     let text = serde_json::to_string_pretty(&Stored { book: &thin, ipa_annotations: thin.ipa_annotations.as_ref() })
         .map_err(|e| e.to_string())?;
+    let tracking = super::say::archive::retention::before_save(&dir);
     crate::app::save_with_revision(&dir, || {
         if legacy && thin.performance.as_ref().is_some_and(|doc| !doc.is_empty()) {
             backup_legacy(&dir, snapshot)?;
@@ -1375,6 +1382,9 @@ fn save_locked(
             Ok(())
         })
     })?;
+    if let Some(tracking) = tracking {
+        tracking.saved(&dir, &thin, text.as_bytes(), internal && dictionary.is_empty());
+    }
     thin.dictionary = dictionary;
     Ok(thin)
 }
