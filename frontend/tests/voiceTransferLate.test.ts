@@ -12,10 +12,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function setup() {
+async function setup(keep?: () => Promise<Response>) {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("fetch", async (url: string) => {
     const path = new URL(url, location.href).pathname;
+    if (path === "/voices/transfer/keep" && keep) return keep();
     if (path === "/settings/ui-lang" || path === "/journal") return Response.json({});
     throw new Error(path);
   });
@@ -25,9 +26,10 @@ async function setup() {
   const { useStore } = await import("../src/store");
   const drafts: TransferDrafts = new Map();
   const onClose = vi.fn();
+  const onKept = vi.fn();
   const screen = (name = "A") => createElement(VoiceTransfer, {
     source: { name, revision: "1", card: { lang: "zh", variant_of: "" } } as VoiceEntry,
-    drafts, onClose, onKept: vi.fn(),
+    drafts, onClose, onKept,
   });
   const view = await mount(screen());
   const { container } = view;
@@ -35,17 +37,55 @@ async function setup() {
     [...container.querySelectorAll("button")].reverse().find(button => button.textContent === text)!.click();
   });
   const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
-  await act(async () => {
+  const edit = (value: string) => act(async () => {
     const field = container.querySelector("textarea")!;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "edited");
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
     field.dispatchEvent(new Event("input", { bubbles: true }));
   });
+  await edit("edited");
   const start = vi.spyOn(api, "voiceTransfer");
   const watch = vi.spyOn(api, "watchJob");
   const audio = vi.spyOn(api, "voiceTransferAudio").mockResolvedValue(new Blob(["wave"]));
   const journal = vi.spyOn(journalApi, "write");
-  return { ...view, screen, click, escape, drafts, onClose, start, watch, audio, journal, useStore, t: i18n.t.bind(i18n) };
+  return { ...view, screen, click, escape, edit, drafts, onClose, onKept, start, watch, audio, journal, useStore, t: i18n.t.bind(i18n) };
 }
+
+it("keeps the new draft editable when an older keep returns transfer_gone after a successful keep", async () => {
+  let finishOld!: (response: Response) => void;
+  const keep = vi.fn<() => Promise<Response>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockResolvedValueOnce(Response.json({ voice: { name: "Saved" } }));
+  const { start, watch, click, edit, rerender, screen, container, drafts, onKept, t } = await setup(keep);
+  start.mockResolvedValueOnce({ job_id: "first" }).mockResolvedValueOnce({ job_id: "second" })
+    .mockResolvedValueOnce({ job_id: "third" });
+  watch.mockResolvedValueOnce({ id: "old" }).mockResolvedValueOnce({ id: "saved" })
+    .mockResolvedValueOnce({ id: "current" });
+  await click(t("voices.transferGenerate"));
+  await click(t("voices.designKeep"));
+  expect(keep).toHaveBeenCalledOnce();
+  expect(container.querySelector("textarea")!.disabled).toBe(true);
+  await rerender(null);
+  await rerender(screen());
+  await edit("second sample");
+  await click(t("voices.transferGenerate"));
+  await click(t("voices.designKeep"));
+  expect(keep).toHaveBeenCalledTimes(2);
+  expect(onKept).toHaveBeenCalledWith("Saved");
+  expect(drafts.size).toBe(0);
+
+  await rerender(null);
+  await rerender(screen());
+  await edit("new draft");
+  await click(t("voices.transferGenerate"));
+  await act(async () => finishOld(Response.json({ error: "transfer_gone", detail: "expired" }, { status: 410 })));
+  expect(onKept).toHaveBeenCalledOnce();
+  expect([...drafts.values()]).toMatchObject([{ text: "new draft", selected: "current" }]);
+  expect(container.querySelector("textarea")!.value).toBe("new draft");
+  expect(container.querySelector("textarea")!.disabled).toBe(false);
+  expect(container.querySelector("audio")).not.toBeNull();
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect([...container.querySelectorAll("button")].find(button => button.textContent === t("voices.designKeep"))?.disabled).toBe(false);
+});
 
 it("follows late admission once without adopting it on reopen", async () => {
   const { start, watch, audio, click, escape, onClose, screen, rerender, container, t, journal } = await setup();
