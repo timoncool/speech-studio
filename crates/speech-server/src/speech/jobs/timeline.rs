@@ -137,7 +137,8 @@ pub(super) fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize
 /// предыдущую реплику, укорачивает её.
 #[cfg(test)]
 fn timeline(project: &SpeechProject) -> Vec<Value> {
-    timeline_with(project, project.blocks().filter(|b| !b.hidden && !sp::silent_for(project, b)), None)
+    let blocks = project.blocks().filter(|b| !b.hidden && !sp::silent_for(project, b)).collect();
+    timeline_with(project, blocks, None, &pace_forecast::Rates::default())
 }
 
 pub(super) fn output_silence(p: &SpeechPaths, project: &SpeechProject) -> Result<std::collections::HashSet<String>, String> {
@@ -162,7 +163,9 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
             measured.insert(b.id.clone(), legacy_take_secs(&path).map_err(|e| format!("{}: {e}", path.display()))?);
         }
     }
-    Ok(timeline_with(project, audible(), Some(&measured)))
+    let blocks: Vec<_> = audible().collect();
+    let rates = pace_forecast::Rates::collect(p, pid, project, &blocks)?;
+    Ok(timeline_with(project, blocks, Some(&measured), &rates))
 }
 
 /// The audio a take's length was measured from: its file and the metadata that change when the file is rewritten.
@@ -209,7 +212,10 @@ fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
     Ok(crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64)
 }
 
-fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'a Block>, measured: Option<&BTreeMap<String, f64>>) -> Vec<Value> {
+fn timeline_with<'a>(
+    project: &'a SpeechProject, blocks: Vec<&'a Block>, measured: Option<&BTreeMap<String, f64>>,
+    rates: &pace_forecast::Rates,
+) -> Vec<Value> {
     // Two distinct export frames can have the same millisecond label.
     let display = |frame: usize| (frame as f64 * 1000.0 / SR as f64).round() / 1000.0;
     let mut placer = Placer::new(project, SR);
@@ -217,9 +223,13 @@ fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'
     let mut before_previous = None;
     let mut previous_interval = None;
     let mut rows: Vec<Value> = Vec::new();
-    for b in blocks {
+    let mut cues = blocks.iter().filter_map(|b| b.start).peekable();
+    for &b in &blocks {
+        if b.start.is_some() {
+            cues.next();
+        }
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-        let lang = match project.lang_of(b) { "auto" => if crate::engines::stress::is_russian(&b.text, "auto") { "ru" } else { "en" }, own => own };
+        let mut forecast = None;
         let secs = take.map(|t| match t.cut {
             Some([a, z]) => export_sample(z).saturating_sub(export_sample(a)) as f64 / SR as f64,
             None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
@@ -260,7 +270,11 @@ fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'
                 tidy + written
             }),
             None => t.duration,
-        }).unwrap_or_else(|| dub_core::fit::estimate(&crate::speech::text::visible(&b.text), dub_core::fit::table_cps(lang)));
+        }).unwrap_or_else(|| {
+            let (seconds, estimate) = rates.forecast(project, b, cues.peek().copied());
+            forecast = Some(estimate);
+            seconds
+        });
         let length = export_sample(secs);
         let start = placer.place(b, take.map(|t| t.fit_lead).unwrap_or(0.0), length);
         let end = start + length;
@@ -275,10 +289,14 @@ fn timeline_with<'a>(project: &'a SpeechProject, blocks: impl Iterator<Item = &'
         previous_interval = Some((start, end));
         before_previous = furthest;
         let prev = rows.last().and_then(|r| r["block"].as_str().map(str::to_string));
-        rows.push(json!({
+        let mut row = json!({
             "block": b.id, "speaker": b.speaker, "start": display(start), "end": display(end), "voiced": take.is_some(), "overlap": overlap, "cut_previous": b.cut_previous,
             "prev": prev, "take": take.map(|t| t.file.clone()), "take_secs": take.map(|t| t.duration), "cut": take.and_then(|t| t.cut), "mix": b.mix,
-        }));
+        });
+        if let Some(estimate) = forecast {
+            row["forecast"] = estimate;
+        }
+        rows.push(row);
         if furthest.is_none_or(|(_, e)| end >= e) {
             furthest = Some((b.id.as_str(), end));
         }

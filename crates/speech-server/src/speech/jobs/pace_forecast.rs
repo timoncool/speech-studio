@@ -1,4 +1,26 @@
 use std::collections::{HashMap, HashSet};
+use super::{sp, stx, Block, SpeechPaths, SpeechProject};
+use serde_json::{json, Value};
+
+fn language<'a>(project: &'a SpeechProject, block: &'a Block) -> &'a str {
+    match project.lang_of(block) {
+        "auto" if crate::engines::stress::is_russian(&block.text, "auto") => "ru",
+        "auto" => "en",
+        lang => lang,
+    }
+}
+
+fn group(project: &SpeechProject, block: &Block, voice: &str) -> String {
+    format!("{}\0{}\0{voice}", project.engine_of(block), language(project, block))
+}
+
+fn pace(project: &SpeechProject, block: &Block) -> f64 {
+    if crate::engines::get(project.engine_of(block)).is_some_and(|m| m.params.iter().any(|p| p.key == "speed")) {
+        super::tts_host::pace_of(project.params_of(block).speed)
+    } else {
+        1.0
+    }
+}
 
 const MIN_SAMPLES: usize = 3;
 
@@ -9,6 +31,78 @@ pub(super) struct Rates {
 }
 
 impl Rates {
+    pub(super) fn collect(
+        paths: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&Block],
+    ) -> Result<Self, String> {
+        let mut rates = Self::default();
+        let ids: HashSet<_> = blocks.iter().filter(|b| b.active.is_some()).map(|b| b.id.as_str()).collect();
+        if ids.len() < MIN_SAMPLES || ids.len() == blocks.len() {
+            return Ok(rates);
+        }
+        let keys = super::selected_keys(paths, project, &ids)?;
+        let dir = super::takes_dir(paths, pid);
+        for &block in blocks {
+            let Some(take) = block.takes.iter().find(|t| Some(t.n) == block.active) else { continue };
+            let key = &keys[&block.id];
+            if take.key != *key || sp::status_for(project, block, key) != "ready"
+                || take.cut.is_some() || take.qc.as_ref().is_some_and(|qc| !qc.ok())
+                || take.voice.is_empty() || project.voice_of(block).as_deref() != Some(take.voice.as_str())
+                || take.engine.split(':').next() != Some(project.engine_of(block))
+                || block.own_ref.is_some() || block.match_previous.is_some()
+                || matches!(take.source.as_str(), "own" | "own-fragment")
+            {
+                continue;
+            }
+            let path = dir.join(&take.file);
+            let meta = match path.metadata() {
+                Ok(meta) => meta,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("{}: {e}", path.display())),
+            };
+            if !meta.is_file() || meta.len() == 0 || (take.bytes > 0 && take.bytes != meta.len()) {
+                continue;
+            }
+            let qc = take.qc.as_ref();
+            let syllables = qc.and_then(|q| q.syllables)
+                .unwrap_or_else(|| crate::audio::flags::syllables(take.spoken_text.as_deref().unwrap_or(&take.text)));
+            let pauses = super::checked_pauses(take, &take.text);
+            let words = match qc.and_then(|q| q.speech_secs) {
+                Some(seconds) => seconds - qc.and_then(|q| q.inserted_inner_s).unwrap_or(pauses.inserted_inner_s),
+                None => take.duration - pauses.inserted_s,
+            };
+            // Cue fitting speeds the whole recording; native speed changes only speech.
+            let seconds = words * super::fit_pace(take) * take.native_speed / pace(project, block);
+            rates.insert(group(project, block, &take.voice), block.id.clone(), take.file.to_lowercase(), seconds, syllables);
+        }
+        Ok(rates)
+    }
+
+    pub(super) fn forecast(&self, project: &SpeechProject, block: &Block, next: Option<f64>) -> (f64, Value) {
+        let pauses = stx::written_pause(&block.text).inserted_s;
+        let speed = pace(project, block);
+        let estimate = project.voice_of(block)
+            .filter(|_| block.own_ref.is_none() && block.match_previous.is_none())
+            .and_then(|voice| self.estimate(
+                &group(project, block, &voice), &block.id, crate::audio::flags::syllables(&block.text), 0.0,
+            ));
+        let (seconds, mut forecast) = match estimate {
+            Some((words, samples, spread)) => (words * speed + pauses,
+                json!({"source": "voice", "samples": samples, "spread": spread * speed})),
+            None => {
+                let cps = dub_core::fit::table_cps(language(project, block));
+                let words = dub_core::fit::estimate(&stx::visible(&block.text), cps);
+                (words * speed + pauses, json!({"source": "table", "samples": 0}))
+            }
+        };
+        forecast["seconds"] = json!(seconds);
+        if let (true, Some(start), Some(end)) = (project.settings.timeline, block.start, block.end) {
+            let available = (end.min(next.unwrap_or(end)) - start).max(0.0);
+            forecast["available"] = json!(available);
+            forecast["overflow"] = json!(seconds > available);
+        }
+        (seconds, forecast)
+    }
+
     pub(super) fn insert(&mut self, group: String, block: String, recording: String, seconds: f64, syllables: usize) {
         if syllables == 0 || !seconds.is_finite() || seconds <= 0.0 || !self.recordings.insert(recording) {
             return;

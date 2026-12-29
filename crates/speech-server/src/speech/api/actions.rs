@@ -230,6 +230,83 @@ mod tests {
     use super::*;
     use axum::extract::Query;
 
+    #[tokio::test]
+    async fn verify29_pace_timeline_forecasts_only_from_comparable_takes() {
+        use axum::body::{to_bytes, Body};
+        use axum::http::Request;
+        use tower::ServiceExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let paths = test_paths(root.path());
+        let pid = sp::new_id();
+        let dir = paths.workspace.join(&pid).join("takes");
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut project = sp::from_lines("Book", &["Mama mama mama."; 9].join("\n"), "N");
+        project.settings.engine = "supertonic".into();
+        project.settings.lang = "en".into();
+        project.settings.timeline = true;
+        project.settings.one_voice = false;
+        project.settings.lead_into_silence = false;
+        for (i, b) in project.chapters[0].blocks.iter_mut().enumerate() {
+            b.voice = Some(if i % 2 == 0 { "F1" } else { "F2" }.into());
+            if i < 8 {
+                b.start = Some(i as f64 * 2.0);
+                b.end = Some(i as f64 * 2.0 + 2.0);
+            }
+        }
+        project.chapters[0].blocks[8].voice = Some("F3".into());
+        let keys = speech_jobs::keys_checked(&paths, &project).unwrap();
+        for (i, duration) in [1.0, 3.0, 1.1, 3.1, 0.9, 2.9].into_iter().enumerate() {
+            let b = &mut project.chapters[0].blocks[i];
+            let file = format!("{i}.wav");
+            let path = dir.join(&file);
+            crate::audio::wavio::write_mono_f32(&path, &vec![0.1; (duration * 24000.0) as usize], 24000).unwrap();
+            b.active = Some(1);
+            b.takes.push(sp::Take {
+                n: 1, file, duration, bytes: path.metadata().unwrap().len(), text: b.text.clone(),
+                voice: b.voice.clone().unwrap(), engine: project.settings.engine.clone(),
+                key: keys[&b.id].clone(), source: "synth".into(), fit_stretch: 1.0, native_speed: 1.0,
+                ..Default::default()
+            });
+        }
+        let app = crate::build_router(AppState::new(root.path()));
+        let get = || {
+            let request = Request::get(format!("/projects/{pid}/timeline"))
+                .header("host", "127.0.0.1:8797").body(Body::empty()).unwrap();
+            let router = app.clone();
+            async move {
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+                assert_eq!(status, StatusCode::OK, "{body}");
+                body["blocks"].as_array().unwrap().clone()
+            }
+        };
+        crate::speech::save(&paths.workspace, &pid, &project).unwrap();
+        let rows = get().await;
+        assert_eq!(rows.len(), 9);
+        assert!(rows[..6].iter().all(|row| row.get("forecast").is_none()));
+        for (i, seconds, overflow) in [(6, 1.0, false), (7, 3.0, true)] {
+            let forecast = &rows[i]["forecast"];
+            assert_eq!(forecast["source"], "voice", "{forecast}");
+            assert_eq!(forecast["samples"], 3);
+            assert_eq!(forecast["seconds"], seconds);
+            assert!((forecast["spread"].as_f64().unwrap() - 0.1).abs() < 1e-8);
+            assert_eq!(forecast["available"], 2.0);
+            assert_eq!(forecast["overflow"], overflow);
+            assert_eq!(rows[i]["end"].as_f64().unwrap() - rows[i]["start"].as_f64().unwrap(), seconds);
+        }
+        let table = dub_core::fit::estimate("Mama mama mama.", dub_core::fit::table_cps("en"));
+        assert_eq!(rows[8]["forecast"], json!({"source":"table","seconds":table,"samples":0}));
+
+        project.chapters[0].blocks[1].text = "Changed.".into();
+        crate::speech::save(&paths.workspace, &pid, &project).unwrap();
+        let rows = get().await;
+        assert_eq!(rows[6]["forecast"]["source"], "voice");
+        assert_eq!(rows[7]["forecast"]["source"], "table");
+        assert!(rows[7]["forecast"].get("spread").is_none());
+    }
+
     fn test_paths(root: &std::path::Path) -> SpeechPaths {
         SpeechPaths {
             repo_root: root.into(),
