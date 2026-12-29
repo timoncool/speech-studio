@@ -197,7 +197,18 @@ it("Live matrix, draft and viewport", async () => {
   await select(style, "matrix");
   expect(talkPrefs().style).toBe("matrix");
   expect(button(talk.style_matrix).getAttribute("aria-checked")).toBe("true");
-  expect(button(talk.history).getAttribute("aria-pressed")).toBe("true");
+  expect(calls("/listen/record/live").some((request) => request.method === "GET")).toBe(true);
+  const current = button(i18n.t("talkArchive.current"));
+  const archive = button(i18n.t("talkArchive.archive"));
+  expect(current.getAttribute("aria-pressed")).toBe("false");
+  await click(current);
+  expect(current.getAttribute("aria-pressed")).toBe("true");
+  expect(archive.getAttribute("aria-pressed")).toBe("false");
+  expect(find(`aside[aria-label="${i18n.t("talkArchive.current")}"] ol`).textContent).toContain(talk.empty);
+  await key(button(a11y.close), "Escape");
+  expect(document.querySelector("aside")).toBeNull();
+  expect(document.activeElement).toBe(current);
+  expect(current.getAttribute("aria-pressed")).toBe("false");
   expect(button(talk.widget).isConnected).toBe(true);
   expect(button(talk.micOff).isConnected).toBe(true);
   expect(button(talk.silence).disabled).toBe(true);
@@ -212,7 +223,7 @@ it("Live matrix, draft and viewport", async () => {
   await click(find('input[type="checkbox"]'));
   expect(calls("/speech/say/voice").filter((r) => r.method === "POST")).toHaveLength(1);
   expect(dialog.querySelectorAll('input[type="number"]').length).toBeGreaterThan(5);
-  const last = Array.from(dialog.querySelectorAll("select")).at(-1)!;
+  const last = find<HTMLOptionElement>('[role="dialog"] option[value="smart_turn"]').closest("select")!;
   act(() => last.focus());
   viewport(1440, 900, 150);
   expect(parseFloat(dialog.style.width) * 1.5).toBeLessThanOrEqual(1440);
