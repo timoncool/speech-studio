@@ -4,8 +4,10 @@ use serde_json::{json, Value};
 
 
 pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &str, only: Option<&str>) -> Result<Value, String> {
-    let project = crate::listening::load(ws, pid)?;
     let dir = crate::listening::project_dir(ws, pid);
+    let document = dir.join("project.json");
+    let project_input = crate::voices::RenderInput::open(&document)?;
+    let project = crate::listening::load(ws, pid)?;
     let clean = dir.join("work").join("vocals16.wav");
     let pick_wav = if clean.is_file() {
         clean
@@ -18,6 +20,8 @@ pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &st
     let src = crate::listening::source_path(ws, pid, &project)?;
     let stems_vocals = dir.join("work").join("stems").join("vocals.wav");
     let cut_from = if stems_vocals.is_file() { stems_vocals } else { src };
+    let prepared = crate::voices::RenderInput::open(&pick_wav)?;
+    let recording = crate::voices::RenderInput::open(&cut_from)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&pick_wav)?;
     let sel = crate::engines::models::load_selection(models_root);
     let max_len = sel
@@ -56,6 +60,9 @@ pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &st
             .map_err(|e| e.to_string())?
             .into_temp_path();
         crate::audio::media::keep_audio_ranges(&cut_from, &tmp, &[(best.start, best.end)])?;
+        recording.verify(&cut_from)?;
+        prepared.verify(&pick_wav)?;
+        project_input.verify(&document)?;
         let mut card = crate::voices::guess_card(name);
         card.source = "listening".into();
         card.transcript_auto = true;
@@ -64,8 +71,6 @@ pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &st
         } else if crate::engines::stress::is_russian(&best.text, "auto") {
             card.lang = "ru".into();
         }
-        let voice = crate::voices::import_audio(voices_dir, &crate::voices::sanitize(name), &tmp, card)?;
-        crate::voices::write_transcript(voices_dir, &voice, best.text.trim())?;
         let local: Vec<crate::voices::ref_pick::Word> = words
             .iter()
             .filter(|w| w.start >= best.start - 1e-6 && w.end <= best.end + 1e-6)
@@ -75,7 +80,9 @@ pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &st
                 end: w.end - best.start,
             })
             .collect();
-        crate::voices::write_words(voices_dir, &voice, &local)?;
+        let voice = crate::voices::import_listening_reference(
+            voices_dir, &crate::voices::sanitize(name), &tmp, &card, best.text.trim(), &local,
+        )?;
         made.push(json!({ "speaker": key, "voice": voice, "seconds": best.duration }));
     }
     Ok(json!({ "made": made, "skipped": skipped }))

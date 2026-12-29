@@ -114,7 +114,7 @@ struct SampleQuery {
 }
 
 enum Sample {
-    Live { path: PathBuf, _lock: std::fs::File },
+    Recording { audio: super::snapshot::FrozenAudio, _lock: std::fs::File },
     Profile { path: PathBuf, _work: tempfile::TempDir },
 }
 
@@ -132,7 +132,8 @@ pub(crate) async fn sample_response(
         Ok(Ok(sample)) => {
             // ServeFile открывает дескриптор до возврата ответа. Дальше ни замок, ни путь уже не нужны.
             let path = match &sample {
-                Sample::Live { path, .. } | Sample::Profile { path, .. } => path,
+                Sample::Recording { audio, .. } => &audio.path,
+                Sample::Profile { path, .. } => path,
             };
             crate::app::serve_file_range(path, req, None).await
         }
@@ -220,60 +221,45 @@ fn prepare_sample(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing(&name)),
         Err(e) => return Err(bad(e.to_string())),
     };
-    let (guard, path) = sample_source(&dir, &name, original).map_err(|response| {
+    let (guard, _) = sample_source(&dir, &name, original).map_err(|response| {
         if required.is_some() && response.status() == StatusCode::NOT_FOUND {
             refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED)
         } else {
             response
         }
     })?;
-    if let Some(required) = required.as_ref().filter(|_| query.profile.as_deref() != Some("1")) {
-        let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
-        let source = work.path().join("source").with_extension(path.extension().expect("audio extension"));
-        let input = super::RenderInput::open(&path).map_err(bad)?;
-        let mut file = input.file().try_clone().map_err(|e| bad(e.to_string()))?;
-        let mut snapshot = std::fs::File::create(&source).map_err(|e| bad(e.to_string()))?;
-        std::io::copy(&mut file, &mut snapshot).map_err(|e| bad(e.to_string()))?;
-        input.verify(&path).map_err(bad)?;
-        if &lib::audio_revision(&source).map_err(bad)? != required {
-            return Err(refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED));
-        }
-        return Ok(Sample::Profile { path: source, _work: work });
-    }
-    if query.profile.as_deref() != Some("1") {
-        if let Some(expected) = expected {
-            if lib::audio_revision(&path).map_err(bad)? != expected {
-                return Err(bad(lib::CHANGED));
-            }
-        }
-        return Ok(Sample::Live { path, _lock: guard });
-    }
-
-    let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
-    let source = work.path().join("source").with_extension(path.extension().expect("audio extension"));
-    let length = std::fs::copy(&path, &source).map_err(|e| bad(e.to_string()))?;
-    drop(guard);
-    let revision = lib::audio_revision(&source).map_err(bad)?;
-    if required.as_ref().is_some_and(|value| value != &revision) {
+    let source = if original { "original" } else { "current" };
+    let voice = super::snapshot::capture_in(&dir, &name, source).map_err(bad)?;
+    if required.as_ref().is_some_and(|value| value != &voice.audio_revision) {
         return Err(refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED));
     }
-    if expected.is_some_and(|value| value != revision) {
+    if expected.is_some_and(|value| value != voice.audio_revision) {
         return Err(bad(lib::CHANGED));
     }
-    if length == 0 {
+    let audio = voice.freeze_audio().map_err(bad)?;
+    if query.profile.as_deref() != Some("1") {
+        if !super::snapshot::same_snapshot_in(&dir, &voice).map_err(bad)? {
+            return Err(bad(lib::CHANGED));
+        }
+        return Ok(Sample::Recording { audio, _lock: guard });
+    }
+    drop(guard);
+    let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
+    if audio.path.metadata().map_err(|e| bad(e.to_string()))?.len() == 0 {
         return Err(bad(t!("voice-ref-invalid")));
     }
     let window = work.path().join("window.wav");
-    slice(&source, &window, 0.0, SECONDS as f64, RATE).map_err(bad)?;
+    slice(&audio.path, &window, 0.0, SECONDS as f64, RATE).map_err(bad)?;
+    audio.verify().map_err(bad)?;
     let (samples, rate) = wavio::read_mono_f32_head(&window, RATE as usize * SECONDS).map_err(bad)?;
     if rate != RATE || samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
         return Err(bad(t!("voice-ref-invalid")));
     }
     std::fs::write(&window, wavio::encode_wav(&samples, RATE as i32, 1)).map_err(|e| bad(e.to_string()))?;
-    let (_guard, current) = sample_source(&dir, &name, original).map_err(|response| {
+    let (_guard, _) = sample_source(&dir, &name, original).map_err(|response| {
         if response.status() == StatusCode::NOT_FOUND { bad(lib::CHANGED) } else { response }
     })?;
-    if lib::audio_revision(&current).map_err(bad)? != revision {
+    if !super::snapshot::same_snapshot_in(&dir, &voice).map_err(bad)? {
         return Err(bad(lib::CHANGED));
     }
     Ok(Sample::Profile { path: window, _work: work })
@@ -2414,6 +2400,22 @@ mod tests {
         for query in ["name=A", "name=A&original=1", "name=A&profile=1", "name=A&original=1&profile=1"] {
             assert_eq!(recording(tmp.path(), query, None).await.status(), StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn preview_body_never_reads_an_equal_length_overwrite_after_validation() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("A.wav");
+        let before = wavio::encode_wav(&[0.2; 800], 8000, 1);
+        let after = wavio::encode_wav(&[-0.2; 800], 8000, 1);
+        assert_eq!(before.len(), after.len());
+        std::fs::write(&path, &before).unwrap();
+        let query = format!("name=A&rev={}", lib::audio_revision(&path).unwrap());
+        let response = recording(tmp.path(), &query, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        std::fs::write(&path, after).unwrap();
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        assert!(body.as_ref() == before);
     }
 
     #[tokio::test]

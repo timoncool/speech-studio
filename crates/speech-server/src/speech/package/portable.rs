@@ -63,30 +63,29 @@ pub(super) fn visit(project: &mut SpeechProject, mut apply: impl FnMut(&mut Stri
     }
 }
 
-pub(super) fn library_names(p: &SpeechPaths, project: &SpeechProject) -> Result<Vec<String>, String> {
+pub(super) fn library_names(
+    p: &SpeechPaths, project: &SpeechProject,
+) -> Result<(Vec<String>, Vec<voices::VoiceGeneration>), String> {
     let mut names = BTreeSet::new();
+    let mut generations = Vec::new();
     for name in voices_of(project) {
-        let Some(_audio) = voices::lookup_audio(&p.voices_dir, &name)? else {
+        let Some(voice) = voices::VoiceGeneration::read(&p.voices_dir, &name)? else {
             continue;
         };
-        let path = p.voices_dir.join(format!("{name}.json"));
-        if path.try_exists().map_err(|e| e.to_string())? {
-            let file = fs::File::open(&path).map_err(|e| e.to_string())?;
-            let card: voices::VoiceCard = serde_json::from_reader(BufReader::new(file))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
-            if card.kind == "preset" {
-                continue;
-            }
-            if !card.variant_of.is_empty() {
-                if !library_voice("", &card.variant_of) || voices::lookup_audio(&p.voices_dir, &card.variant_of)?.is_none() {
-                    return Err(format!("{name}: missing variant parent {}", card.variant_of));
-                }
-                names.insert(card.variant_of);
-            }
+        let card = voice.card();
+        if card.kind == "preset" {
+            continue;
         }
+        if !card.variant_of.is_empty() {
+            if !library_voice("", &card.variant_of) {
+                return Err(format!("{name}: missing variant parent {}", card.variant_of));
+            }
+            names.insert(card.variant_of.clone());
+        }
+        generations.push(voice);
         names.insert(name);
     }
-    Ok(names.into_iter().collect())
+    Ok((names.into_iter().collect(), generations))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -253,7 +252,7 @@ pub(super) fn verify(p: &SpeechPaths, project: &SpeechProject, manifest: &Manife
         if names.len() != manifest.voices.len() || manifest.voices.iter().any(|v| !names.contains(v)) {
             return Err("voice archive does not match manifest".into());
         }
-        if manifest.version >= 3 && names.into_iter().collect::<Vec<_>>() != library_names(&source, project)? {
+        if manifest.version >= 3 && names.into_iter().collect::<Vec<_>>() != library_names(&source, project)?.0 {
             return Err("voice archive does not match project".into());
         }
     }

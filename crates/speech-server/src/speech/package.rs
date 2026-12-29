@@ -339,7 +339,11 @@ fn export_project(
     portable::validate_references(&project)?;
     super::validate(&project)?;
     let resources = media::resources(&project, with_audio, VERSION)?;
-    let voices = portable::library_names(p, &project)?;
+    let (voices, generations) = portable::library_names(p, &project)?;
+    let mut readers = Vec::new();
+    for voice in &generations {
+        readers.extend(voice.publication(&p.voices_dir)?);
+    }
     if agent && (with_audio || !voices.is_empty() || !voices_of(&project).is_empty() || !resources.is_empty()) {
         return Err("unverified resources in agent package".into());
     }
@@ -367,6 +371,10 @@ fn export_project(
         voices,
         assets,
     };
+    for voice in &generations {
+        voice.verify(&p.voices_dir)?;
+    }
+    drop(readers);
     if manifest.engines.len() > MAX_IDENTITIES || manifest.voices.len() > MAX_IDENTITIES
         || manifest.voices.iter().any(|name| name.encode_utf16().count() > 255) {
         return Err(t!("speechproj-not-a-package"));

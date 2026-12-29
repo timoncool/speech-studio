@@ -245,6 +245,10 @@ impl VoiceGeneration {
         &self.0.audio_revision
     }
 
+    pub(crate) fn card(&self) -> &VoiceCard {
+        &self.0.card
+    }
+
     pub(crate) fn transcript(&self) -> Option<&str> {
         self.0.transcript.as_deref()
     }
@@ -1051,6 +1055,28 @@ pub(crate) fn import_audio(
 ) -> Result<ImportedVoice, String> {
     let namespace = library::namespace_access(dir)?;
     let name = library::import_audio(dir, base, src, card)?;
+    Ok(ImportedVoice { name, _namespace: namespace })
+}
+
+pub(crate) fn import_listening_reference(
+    dir: &std::path::Path, base: &str, src: &std::path::Path, card: &VoiceCard,
+    text: &str, words: &[ref_pick::Word],
+) -> Result<ImportedVoice, String> {
+    let namespace = library::namespace_access(dir)?;
+    let name = namespace::allocate(dir, base, &library::occupied_names(dir)?.0)?;
+    let work = tempfile::tempdir_in(dir.join(library::WORK)).map_err(|e| e.to_string())?;
+    let stage = work.path();
+    library::normalize_reference(src, &stage.join(format!("{name}.wav")))?;
+    library::write_card(stage, &name, card)?;
+    library::write_transcript(stage, &name, text)?;
+    library::write_words(stage, &name, words)?;
+    let files = ["json", "txt", "words.json", "wav"].into_iter().map(|ext| {
+        let file = std::fs::File::open(stage.join(format!("{name}.{ext}"))).map_err(|e| e.to_string())?;
+        let size = file.metadata().map_err(|e| e.to_string())?.len();
+        Ok((ext, file, size))
+    });
+    let import = library::prepare_import(dir, &name, files)?;
+    library::commit_imports(dir, vec![import], |_| Ok(()))?;
     Ok(ImportedVoice { name, _namespace: namespace })
 }
 

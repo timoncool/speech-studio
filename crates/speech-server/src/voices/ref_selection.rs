@@ -17,6 +17,7 @@ pub(super) fn convert(audio: &Path, wav: &Path) -> Result<u32, String> {
 
 struct Selection {
     reference: Reference,
+    revision: String,
     target_revision: String,
     duration: f64,
     max_len: f64,
@@ -153,7 +154,17 @@ fn prepare(
     p: &VoicePaths, name: &str, source: &str, expected: Option<&str>, convert: Convert,
 ) -> Result<Preparation, String> {
     let dir = &p.voices_dir;
-    let Some(reference) = Reference::capture(dir, name, source == "original", expected)? else {
+    if source == "original" && expected.is_none() && lib::original_path(dir, name).is_none() {
+        return Ok(Preparation::Missing);
+    }
+    let versions = Versions::capture(dir, name, source)
+        .map_err(|error| if expected.is_some() { lib::CHANGED.to_owned() } else { error })?;
+    let revision = versions.revision(name, source)?;
+    if expected.is_some_and(|value| value != revision) {
+        return Err(lib::CHANGED.into());
+    }
+    let bundle = versions.bundle_revision(name, source)?;
+    let Some(reference) = Reference::capture(dir, name, source == "original", Some(&bundle))? else {
         return Ok(Preparation::Missing);
     };
     let max_len = reference_limit(p);
@@ -165,6 +176,7 @@ fn prepare(
         Err(error) if decode_error(&error) => {
             let _guard = read_lock(dir, name)?;
             reference.verify(dir, name)?;
+            versions.verify(dir, name, source == "original")?;
             return Ok(Preparation::Undecodable(error));
         }
         Err(error) => return Err(error),
@@ -175,12 +187,10 @@ fn prepare(
     }
     let duration = samples.len() as f64 / sr as f64;
     let candidates = windows(&reference.words, &samples, sr, output_rate, max_len);
-    let versions = Versions::capture(dir, name, source).map_err(|_| lib::CHANGED)?;
-    if versions.revision(name, source)? != reference.revision {
-        return Err(lib::CHANGED.into());
-    }
+    let _guard = read_lock(dir, name)?;
+    versions.verify(dir, name, source == "original")?;
     Ok(Preparation::Ready(Selection {
-        reference, target_revision: versions.current, duration, max_len, output_rate, candidates,
+        reference, revision, target_revision: versions.current, duration, max_len, output_rate, candidates,
     }))
 }
 
@@ -208,7 +218,7 @@ fn select_with(p: &VoicePaths, name: &str, source: &str, convert: Convert) -> Re
             Preparation::Ready(selection) => selection,
         };
         let response = json!({
-            "name": name, "source": actual, "revision": selection.reference.revision,
+            "name": name, "source": actual, "revision": selection.revision,
             "target_revision": selection.target_revision,
             "audio_revision": lib::audio_revision(&selection.reference.audio)?,
             "duration": selection.duration, "max_len": selection.max_len, "candidates": selection.candidates,
@@ -258,6 +268,7 @@ fn source_revision(dir: &Path, name: &str) -> Result<String, String> {
 
 pub(super) struct Versions {
     current: String,
+    parent: Option<(String, String)>,
     original: Option<String>,
 }
 
@@ -268,7 +279,9 @@ impl Versions {
     }
 
     fn capture_locked(dir: &Path, name: &str, source: &str) -> Result<Self, String> {
-        let current = source_revision(dir, name)?;
+        let voice = super::snapshot::capture_in(dir, name, "current")?;
+        let current = voice.revision.clone();
+        let parent = voice.parent.as_ref().map(|p| (p.name.clone(), p.revision.clone()));
         let original = if source != "current" && lib::original_path(dir, name).is_some() {
             match source_revision(&dir.join(".originals"), name) {
                 Ok(revision) => Some(revision),
@@ -284,10 +297,20 @@ impl Versions {
         if source == "original" && original.is_none() {
             return Err(t!("voice-ref-invalid"));
         }
-        Ok(Self { current, original })
+        Ok(Self { current, parent, original })
     }
 
     pub(super) fn revision(&self, name: &str, source: &str) -> Result<String, String> {
+        let bundle = self.bundle_revision(name, source)?;
+        let Some((parent, revision)) = &self.parent else { return Ok(bundle) };
+        let mut digest = blake3::Hasher::new();
+        digest.update(bundle.as_bytes());
+        digest.update(parent.as_bytes());
+        digest.update(revision.as_bytes());
+        Ok(digest.finalize().to_hex().to_string())
+    }
+
+    fn bundle_revision(&self, name: &str, source: &str) -> Result<String, String> {
         let mut digest = blake3::Hasher::new();
         digest.update(b"voice-reference\0");
         digest.update(name.as_bytes());
@@ -301,31 +324,28 @@ impl Versions {
     }
 
     fn verify(&self, dir: &Path, name: &str, original: bool) -> Result<(), String> {
-        if source_revision(dir, name).as_ref().ok() != Some(&self.current) {
+        let source = if original { "original" } else { "current" };
+        let live = Self::capture_locked(dir, name, source).map_err(|_| lib::CHANGED)?;
+        if live.revision(name, source)? != self.revision(name, source)? {
             return Err(lib::CHANGED.into());
-        }
-        if original {
-            let expected = self.original.as_ref().ok_or(lib::CHANGED)?;
-            if source_revision(&dir.join(".originals"), name).as_ref().ok() != Some(expected) {
-                return Err(lib::CHANGED.into());
-            }
         }
         Ok(())
     }
 
     fn freeze_original(&self, dir: &Path, name: &str, to: &Path) -> Result<std::path::PathBuf, String> {
         let expected = self.original.as_ref().ok_or(lib::CHANGED)?;
-        let originals = dir.join(".originals");
-        let words = reference_words(&originals, name)?;
+        let voice = super::snapshot::capture_in(dir, name, "original")?;
+        if voice.revision != *expected {
+            return Err(lib::CHANGED.into());
+        }
         let source = lib::original_path(dir, name).ok_or(lib::CHANGED)?;
         let audio = to.join(source.file_name().expect("original audio"));
-        let digest = lib::audio_revision(&source)?;
         std::fs::copy(&source, &audio).map_err(|e| e.to_string())?;
-        lib::write_card(to, name, &lib::read_card(&originals, name)?)?;
-        if let Some(words) = words {
-            lib::write_words(to, name, &words)?;
+        lib::write_card(to, name, &voice.card)?;
+        if let Some(words) = &voice.words {
+            lib::write_words(to, name, words)?;
         }
-        if lib::audio_revision(&audio)? != digest || lib::voice_revision(&originals, name)? != *expected {
+        if lib::audio_revision(&audio)? != voice.audio_revision || !super::snapshot::same_snapshot_in(dir, &voice)? {
             return Err(lib::CHANGED.into());
         }
         Ok(audio)
@@ -683,6 +703,10 @@ fn save_candidate(
     let _target = choice.keep_as.map(|target| lib::lock(dir, target)).transpose()?;
     let _visible = lib::published(dir, target)?;
     let versions = Versions::capture_locked(dir, name, choice.source).map_err(|_| lib::CHANGED)?;
+    let _parent = versions.parent.as_ref().map(|(parent, _)| read_lock(dir, parent)).transpose()?;
+    if _parent.is_some() {
+        versions.verify(dir, name, choice.source == "original")?;
+    }
     if versions.revision(name, choice.source)? != choice.expected {
         return Err(lib::CHANGED.into());
     }
@@ -1484,6 +1508,27 @@ pub(super) mod tests {
         assert_eq!(saved, lib::versioned(dir, "B").unwrap());
         assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
         assert!(!dir.join(".originals").exists());
+    }
+
+    #[test]
+    fn applying_a_variant_rejects_equal_length_parent_replacement_during_cut() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let parent = dir.join("P.wav");
+        fs::copy(dir.join("A.wav"), &parent).unwrap();
+        lib::write_card(dir, "A", &lib::VoiceCard {
+            variant_of: "P".into(), variant: "soft".into(), ..Default::default()
+        }).unwrap();
+        let before = lib::voice_revision(dir, "A").unwrap();
+        let found = selected(&p, "current");
+        let result = apply(&p, "A", choice(&found, None), convert_wav, |src, dst, start, end| {
+            cut_wav(src, dst, start, end)?;
+            wavio::write_mono_f32(&parent, &vec![0.4; 48_000], 16_000)?;
+            assert_eq!(fs::metadata(src).unwrap().len(), fs::metadata(&parent).unwrap().len());
+            Ok(())
+        });
+        assert_eq!(result.unwrap_err(), lib::CHANGED);
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), before);
     }
 
     #[test]
