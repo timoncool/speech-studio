@@ -9,6 +9,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import HeardDiff from "./HeardDiff";
+import ReferenceBleed from "./ReferenceBleed";
 import RecognitionAdvisory, { type DiagnosticActivity } from "./RecognitionAdvisory";
 import { Tip } from "../Hint";
 
@@ -55,7 +56,10 @@ export default function QualityReport(props: QualityReportProps) {
 
 function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStatus, diagnosticActivity, isDiagnosticCurrent, flushStrict, strictness }: QualityReportProps) {
   const { t, i18n } = useTranslation();
-  const [r, setR] = useState<Report | null>(null);
+  const [snapshot, setSnapshot] = useState<{ report: Report; blocks: Block[] } | null>(null);
+  const r = snapshot?.report;
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const initialBlocks = useRef(blocks);
   const [error, setError] = useState<string | null>(null);
   const [phase, setPhase] = useState<"idle" | "saving" | "saved" | "recheck" | "check" | "fix">("idle");
   const checking = phase !== "idle";
@@ -65,7 +69,13 @@ function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStat
   const loadVersion = useRef(0);
   useLayoutEffect(() => {
     mounted.current = true;
-    return () => { mounted.current = false; loadVersion.current++; };
+    const opener = document.activeElement;
+    closeButton.current?.focus();
+    return () => {
+      mounted.current = false;
+      loadVersion.current++;
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
   const [fixing, setFixing] = useState<string | null>(null);
   const [fixed, setFixed] = useState<Record<string, string>>({});
@@ -83,12 +93,12 @@ function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStat
   const load = async () => {
     const version = ++loadVersion.current;
     const report = await speechApi.quality(pid);
-    if (version === loadVersion.current) setR(report);
+    if (version === loadVersion.current) setSnapshot({ report, blocks });
   };
   useEffect(() => {
     const version = ++loadVersion.current;
     speechApi.quality(pid).then(
-      report => { if (version === loadVersion.current) setR(report); },
+      report => { if (version === loadVersion.current) setSnapshot({ report, blocks: initialBlocks.current }); },
       (e: unknown) => { if (version === loadVersion.current) setError(errorText(e)); },
     );
   }, [pid]);
@@ -177,7 +187,7 @@ function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStat
         className="w-[min(94vw,720px)] max-h-[86vh] flex flex-col rounded-xl glass-panel anim-pop overflow-hidden">
         <div className="flex items-center gap-2 px-4 py-3 border-b border-[var(--color-border)]">
           <h2 id="quality-title" className="font-semibold">{t("quality.title")}</h2>
-          <button onClick={onClose} disabled={checking} className="ml-auto p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
+          <button ref={closeButton} onClick={onClose} disabled={checking} className="ml-auto p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error} {r && t("speech.recheckBookPrevious")}</p>}
@@ -246,6 +256,12 @@ function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStat
                   </li>
                 ))}
               </ul>
+              {!!r.reference_hints?.length && !checking && snapshot && (
+                <ReferenceBleed pid={pid} hints={r.reference_hints} original={snapshot.blocks} blocks={blocks}
+                  status={diagnosticStatus} invalid={!!error || (!!invalidatedStatus && diagnosticStatus === invalidatedStatus)}
+                  activity={diagnosticActivity} isCurrent={isDiagnosticCurrent}
+                  onJump={(id) => { onJump(id); onClose(); }} />
+              )}
               <RecognitionAdvisory key={pid} blocks={blocks}
                 status={checking || diagnosticStatus === invalidatedStatus ? undefined : diagnosticStatus}
                 activity={diagnosticActivity} isCurrent={isDiagnosticCurrent}

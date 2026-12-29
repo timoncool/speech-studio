@@ -1,0 +1,74 @@
+{
+  "en": {
+    "idea02": {
+      "title": "Extra speech to review",
+      "jump": "Go to block {{block}}, take {{take}}",
+      "possible": "The extra speech may come from the reference. Compare by ear.",
+      "listen": "Listen to this passage. The source is uncertain.",
+      "take": "Play take excerpt",
+      "reference": "Play reference excerpt",
+      "stop": "Stop",
+      "unavailable": "Comparison unavailable. Run the check again."
+    }
+  },
+  "ru": {
+    "idea02": {
+      "title": "Лишняя речь: проверить на слух",
+      "jump": "Перейти к блоку {{block}}, дубль {{take}}",
+      "possible": "В дубль могла попасть речь из образца. Сравните на слух.",
+      "listen": "Прослушайте этот фрагмент. Источник добавки неясен.",
+      "take": "Фрагмент дубля",
+      "reference": "Фрагмент образца",
+      "stop": "Остановить",
+      "unavailable": "Сравнение недоступно. Запустите проверку заново."
+    }
+  },
+  "zh": {
+    "idea02": {
+      "title": "需要复听的多余语音",
+      "jump": "转到第 {{block}} 段，第 {{take}} 次录音",
+      "possible": "多余的语音可能来自参考录音。请试听对比。",
+      "listen": "请听这段录音。多余语音的来源尚不明确。",
+      "take": "播放配音片段",
+      "reference": "播放参考录音片段",
+      "stop": "停止",
+      "unavailable": "无法对比。请重新运行检查。"
+    }
+  },
+  "es": {
+    "idea02": {
+      "title": "Voz adicional para revisar",
+      "jump": "Ir al bloque {{block}}, toma {{take}}",
+      "possible": "La voz adicional podría proceder de la muestra. Compara los fragmentos de oído.",
+      "listen": "Escucha este pasaje. El origen no está claro.",
+      "take": "Reproducir fragmento de la toma",
+      "reference": "Reproducir fragmento de la muestra",
+      "stop": "Detener",
+      "unavailable": "Comparación no disponible. Vuelve a ejecutar la comprobación."
+    }
+  },
+  "pt": {
+    "idea02": {
+      "title": "Fala extra para revisar",
+      "jump": "Ir para o bloco {{block}}, tomada {{take}}",
+      "possible": "A fala extra pode vir da amostra. Compare os trechos de ouvido.",
+      "listen": "Ouça este trecho. A origem é incerta.",
+      "take": "Ouvir trecho da tomada",
+      "reference": "Ouvir trecho da amostra",
+      "stop": "Parar",
+      "unavailable": "Comparação indisponível. Execute a verificação novamente."
+    }
+  },
+  "fr": {
+    "idea02": {
+      "title": "Paroles en trop à vérifier",
+      "jump": "Aller au bloc {{block}}, prise {{take}}",
+      "possible": "Les paroles en trop pourraient provenir de l’échantillon. Comparez à l’oreille.",
+      "listen": "Écoutez ce passage. Son origine est incertaine.",
+      "take": "Écouter l’extrait de la prise",
+      "reference": "Écouter l’extrait de l’échantillon",
+      "stop": "Arrêter",
+      "unavailable": "Comparaison indisponible. Relancez la vérification."
+    }
+  }
+}
