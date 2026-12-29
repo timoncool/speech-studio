@@ -3,6 +3,91 @@ use super::*;
 mod director;
 
 #[tokio::test]
+async fn mcp_assistant_respects_profile_and_recipient_on_the_shared_router() {
+    use axum::{body::{to_bytes, Body}, http::Request, Router};
+    use dub_llm::test_http::{serve, Reply};
+    use tower::ServiceExt;
+
+    async fn rpc(api: &Router, profile: &str, method: &str, params: Value) -> Value {
+        let body = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params});
+        let request = Request::post(format!("/mcp?profile={profile}"))
+            .header("host", "127.0.0.1")
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string())).unwrap();
+        let response = api.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        serde_json::from_slice(&to_bytes(response.into_body(), 4 << 20).await.unwrap()).unwrap()
+    }
+
+    if !crate::mcp::isolated_test("app::tools::tests::mcp_assistant_respects_profile_and_recipient_on_the_shared_router") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let mut state = crate::AppState::new(root.path());
+    state.models_root = root.path().join("test-models");
+    std::fs::create_dir(&state.models_root).unwrap();
+    let settings = state.models_root.join("active.json");
+    std::fs::write(&settings, r#"{"assistant":"agent"}"#).unwrap();
+    let api = crate::build_router(state);
+    let call = |name: &str, args: Value| rpc(&api, "full", "tools/call", json!({"name":name,"arguments":args}));
+    let messages = json!([{"role":"user","content":"Private question"}]);
+    let agent = json!({"assistant":"agent","messages":messages,"seconds":5});
+    for (profile, visible) in [("full", true), ("live", false)] {
+        let list = rpc(&api, profile, "tools/list", json!({})).await;
+        let listed = list["result"]["tools"].as_array().unwrap();
+        for name in ["assistant_models", "assistant_chat", "assistant_requests_wait", "assistant_request_answer"] {
+            assert_eq!(listed.iter().any(|tool| tool["name"] == name), visible, "{profile}: {name}");
+        }
+    }
+    let denied = rpc(&api, "live", "tools/call", json!({"name":"assistant_chat","arguments":agent})).await;
+    assert_eq!(denied["error"]["code"], -32602);
+    let catalog = call("assistant_models", json!({})).await;
+    let models = &catalog["result"]["structuredContent"];
+    assert_eq!(models["assistant"], "agent", "{catalog}");
+    assert_eq!(models["agent_connected"], true);
+    assert_eq!(models["agent_polling"], false);
+    let (chat, ()) = tokio::join!(call("assistant_chat", agent.clone()), async {
+        let waiting = call("assistant_requests_wait", json!({"seconds":2})).await;
+        let id = &waiting["result"]["structuredContent"]["requests"][0]["id"];
+        assert!(id.is_string(), "{waiting}");
+        let invalid = call("assistant_request_answer", json!({"request_id":id,"answer":false})).await;
+        assert_eq!(invalid["result"]["isError"], true, "{invalid}");
+        let answered = call("assistant_request_answer", json!({"request_id":id,"answer":"Hello"})).await;
+        assert_eq!(answered["result"]["isError"], false, "{answered}");
+    });
+    let stream = &chat["result"]["structuredContent"];
+    assert_eq!(stream["ended"], true, "{chat}");
+    assert!(stream["events"].as_array().unwrap().iter().any(|event| event["text"] == "Hello"));
+
+    let server = serve(vec![
+        Reply::json(200, r#"{"data":[{"id":"chat"}]}"#),
+        Reply::bytes(200, "text/event-stream",
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"Local\"}}]}\n\ndata: [DONE]\n\n".to_vec()),
+    ]);
+    std::fs::write(&settings, json!({"assistant":"server","srv_url":server.base()}).to_string()).unwrap();
+    let catalog = call("assistant_models", json!({})).await;
+    let models = &catalog["result"]["structuredContent"];
+    assert_eq!(models["assistant"], "server", "{catalog}");
+    let local = json!({"assistant":"server","messages":messages,"model":models["models"][0]["id"],
+        "server_id":models["server_id"]});
+    let stale = call("assistant_chat", agent).await;
+    assert_eq!(stale["result"]["isError"], true);
+    assert!(stale["result"]["content"][0]["text"].as_str().unwrap().contains("assistant_changed"));
+    assert_eq!(server.count(), 1);
+    let chat = call("assistant_chat", local.clone()).await;
+    let stream = &chat["result"]["structuredContent"];
+    assert_eq!(stream["events"][0]["text"], "Local", "{chat}");
+    assert_eq!(stream["events"][1], json!({"type":"done","cost":0.0}));
+    let other = serve(vec![Reply::json(400, "{}")]);
+    std::fs::write(&settings, json!({"assistant":"server","srv_url":other.base()}).to_string()).unwrap();
+    let stale = call("assistant_chat", local).await;
+    assert_eq!(stale["result"]["isError"], true);
+    assert!(stale["result"]["content"][0]["text"].as_str().unwrap().contains("assistant_changed"));
+    assert_eq!(server.count(), 2);
+    assert_eq!(other.count(), 0);
+}
+
+#[tokio::test]
 async fn transfer_job_uses_the_same_id_for_direct_status_and_batch_cancel() {
     use crate::jobs::{JobKind, JobMeta};
 

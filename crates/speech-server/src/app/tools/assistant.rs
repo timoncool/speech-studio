@@ -165,8 +165,9 @@ pub(super) fn answer_question(args: &Value) -> Result<Value, String> {
     let id = text(args, "request_id")?;
     let answer = match args.get("answer") {
         Some(Value::String(text)) => text.clone(),
-        Some(value) if !value.is_null() => value.to_string(),
-        _ => return Err("'answer' is required".into()),
+        Some(value @ Value::Object(_)) => value.to_string(),
+        Some(_) => return Err("'answer' must be a string or an object".into()),
+        None => return Err("'answer' is required".into()),
     };
     let found = {
         let mut waiting = QUESTIONS.lock().unwrap_or_else(|p| p.into_inner());
