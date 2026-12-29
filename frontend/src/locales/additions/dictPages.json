@@ -1,0 +1,26 @@
+{
+  "en": { "dict": {
+    "pages": "Dictionary pages", "firstPage": "First", "previousPage": "Previous",
+    "nextPage": "Next", "lastPage": "Last", "pageStatus": "Page {{page}} of {{pages}} · Rules: {{total}}"
+  }},
+  "ru": { "dict": {
+    "pages": "Страницы словаря", "firstPage": "Первая", "previousPage": "Предыдущая",
+    "nextPage": "Следующая", "lastPage": "Последняя", "pageStatus": "Страница {{page}} из {{pages}} · Правил: {{total}}"
+  }},
+  "fr": { "dict": {
+    "pages": "Pages du dictionnaire", "firstPage": "Première", "previousPage": "Précédente",
+    "nextPage": "Suivante", "lastPage": "Dernière", "pageStatus": "Page {{page}} sur {{pages}} · Règles : {{total}}"
+  }},
+  "es": { "dict": {
+    "pages": "Páginas del diccionario", "firstPage": "Primera", "previousPage": "Anterior",
+    "nextPage": "Siguiente", "lastPage": "Última", "pageStatus": "Página {{page}} de {{pages}} · Reglas: {{total}}"
+  }},
+  "zh": { "dict": {
+    "pages": "词典分页", "firstPage": "首页", "previousPage": "上一页",
+    "nextPage": "下一页", "lastPage": "末页", "pageStatus": "第 {{page}} 页，共 {{pages}} 页 · 共 {{total}} 条规则"
+  }},
+  "pt": { "dict": {
+    "pages": "Páginas do dicionário", "firstPage": "Primeira", "previousPage": "Anterior",
+    "nextPage": "Próxima", "lastPage": "Última", "pageStatus": "Página {{page}} de {{pages}} · Regras: {{total}}"
+  }}
+}

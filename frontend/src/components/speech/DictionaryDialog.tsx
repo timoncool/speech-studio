@@ -9,6 +9,7 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { deferredSave } from "../../lib/deferredSave";
+import { dictionaryPage, PAGE_SIZE } from "../../lib/dictionaryPages";
 import { PROJECT_CHANGED, isMine, useChanged } from "../../lib/mcpBridge";
 import VoicePicker from "./VoicePicker";
 import { LANG_CHOICES } from "./langs";
@@ -214,7 +215,9 @@ export default function DictionaryDialog(props: DictionaryProps) {
 }
 
 function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const [requested, setPage] = useState(1);
+  const scroller = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("project");
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
@@ -273,6 +276,7 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
     const j = i + dir;
     if (i < 0 || j < 0 || j >= list.length) return list;
     [list[i], list[j]] = [list[j], list[i]];
+    setPage(Math.floor(j / PAGE_SIZE) + 1);
     return list;
   });
   const add = (find = "", say = "", target: Tab = tab) => {
@@ -281,6 +285,9 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
     setEntries((list) => [e, ...list], target);
     setOpen(e.id);
     setFilter("");
+    setReviewShown("all");
+    setPage(1);
+    if (scroller.current) scroller.current.scrollTop = 0;
   };
   const shown = useMemo(() => {
     if (!entries) return [];
@@ -288,6 +295,12 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
     const byText = q ? entries.filter((e) => e.find.toLowerCase().includes(q) || e.say.toLowerCase().includes(q)) : entries;
     return reviewShown === "all" ? byText : byText.filter((e) => (e.review || "none") === reviewShown);
   }, [entries, filter, reviewShown]);
+  const { page, pages, offset, rows } = dictionaryPage(shown, requested);
+  if (entries && requested !== page) setPage(page);
+  const filtered = !!filter.trim() || reviewShown !== "all";
+  useEffect(() => {
+    if (scroller.current) scroller.current.scrollTop = 0;
+  }, [page, tab, filter, reviewShown]);
 
   const importFile = (f: File) => {
     if (!ready || importing.current || closing.current) return;
@@ -311,7 +324,7 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
   };
 
   const tabBtn = (id: Tab, label: string, n: number) => (
-    <button role="tab" aria-selected={tab === id} onClick={() => setTab(id)}
+    <button role="tab" aria-selected={tab === id} onClick={() => { setTab(id); setPage(1); }}
       className={`px-3 py-1.5 rounded-md text-[12px] font-medium border transition-colors ${tab === id ? "border-[var(--color-accent)] bg-[color-mix(in_oklab,var(--color-accent)_14%,transparent)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
       {label} <span className="tabnum text-[var(--color-muted)]">{n}</span>
     </button>
@@ -337,11 +350,23 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
           <Tip text={t("dict.unknownHint")}><button onClick={() => void findUnknown()} disabled={looking} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40" title={t("dict.unknownHint")}>
             {looking ? <Loader2 size={13} className="animate-spin" /> : <SearchCheck size={13} />}{t("dict.unknown")}
           </button></Tip>
-          <select value={reviewShown} onChange={(e) => setReviewShown(e.target.value as typeof reviewShown)} aria-label={t("dict.reviewShow")} className={`${field} ml-auto w-40`}>
+          <select value={reviewShown} onChange={(e) => { setReviewShown(e.target.value as typeof reviewShown); setPage(1); }} aria-label={t("dict.reviewShow")} className={`${field} ml-auto w-40`}>
             {entries && (["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`dict.reviewShow_${r}`, { n: r === "all" ? entries.length : entries.filter((e) => (e.review || "none") === r).length })}</option>)}
           </select>
-          <input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder={t("dict.search")} aria-label={t("dict.search")} className={`${field} w-48`} />
+          <input value={filter} onChange={(e) => { setFilter(e.target.value); setPage(1); }} placeholder={t("dict.search")} aria-label={t("dict.search")} className={`${field} w-48`} />
         </div>
+        {pages > 1 && (
+          <nav aria-label={t("dict.pages")} className="flex flex-wrap items-center justify-center gap-2 px-5 pb-2 text-[12px]">
+            <button className={field} disabled={page === 1} onClick={() => setPage(1)}>{t("dict.firstPage")}</button>
+            <button className={field} disabled={page === 1} onClick={() => setPage(page - 1)}>{t("dict.previousPage")}</button>
+            <span role="status" className="tabnum">{t("dict.pageStatus", {
+              page: page.toLocaleString(i18n?.language), pages: pages.toLocaleString(i18n?.language),
+              total: shown.length.toLocaleString(i18n?.language),
+            })}</span>
+            <button className={field} disabled={page === pages} onClick={() => setPage(page + 1)}>{t("dict.nextPage")}</button>
+            <button className={field} disabled={page === pages} onClick={() => setPage(pages)}>{t("dict.lastPage")}</button>
+          </nav>
+        )}
         {(error || importError || local.error || studio.error) && (
           <div role="alert" className="mx-5 mb-2 px-3 py-2 rounded-lg border border-[var(--color-warn)]/40 text-[12px] text-[var(--color-warn)] break-words">
             {error && <p>{error}</p>}
@@ -352,12 +377,12 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
           </div>
         )}
         <div className="flex-1 min-h-0 flex">
-          <div className="flex-1 min-w-0 overflow-y-auto px-5 pb-4">
+          <div ref={scroller} className="flex-1 min-w-0 overflow-y-auto px-5 pb-4">
             <p className="text-[11px] text-[var(--color-muted)] mb-2">{t(tab === "project" ? "dict.projectHint" : "dict.globalHint")}</p>
             {selected.loading && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]"><Loader2 size={14} className="animate-spin inline mr-1" />{t("dict.loading")}</p>}
-            {ready && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filter ? t("dict.nothingFound") : t("dict.empty")}</p>}
-            <ol className="space-y-1">
-              {shown.map((e, i) => {
+            {ready && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filtered ? t("dict.nothingFound") : t("dict.empty")}</p>}
+            <ol start={offset + 1} className="space-y-1">
+              {rows.map((e, i) => {
                 const n = counts[e.id] ?? 0;
                 const expanded = open === e.id;
                 return (
@@ -374,8 +399,8 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
                       <button onClick={() => patch(e.id, { review: e.review === "approved" ? "fix" : e.review === "fix" ? "" : "approved" })}
                         className={`p-1 rounded ${e.review === "approved" ? "text-[var(--color-accent)]" : e.review === "fix" ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}
                         {...named(t(`dict.review_${e.review || "none"}`))}>{e.review === "approved" ? <CheckCircle2 size={13} /> : e.review === "fix" ? <AlertTriangle size={13} /> : <Circle size={13} />}</button>
-                      <button onClick={() => move(e.id, -1)} disabled={i === 0 || !!filter} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("dict.up"))}><ArrowUp size={12} /></button>
-                      <button onClick={() => move(e.id, 1)} disabled={i === shown.length - 1 || !!filter} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("dict.down"))}><ArrowDown size={12} /></button>
+                      <button onClick={() => move(e.id, -1)} disabled={offset + i === 0 || filtered} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("dict.up"))}><ArrowUp size={12} /></button>
+                      <button onClick={() => move(e.id, 1)} disabled={offset + i === shown.length - 1 || filtered} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("dict.down"))}><ArrowDown size={12} /></button>
                       <button onClick={() => setOpen(expanded ? null : e.id)} aria-expanded={expanded} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("dict.more"))}><ChevronDown size={13} className={expanded ? "rotate-180" : ""} /></button>
                       <button onClick={() => setEntries((list) => list.filter((x) => x.id !== e.id))} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-warn)]" {...named(t("dict.remove"))}><Trash2 size={12} /></button>
                     </div>
