@@ -70,6 +70,8 @@ pub(crate) mod capture {
     }
 }
 mod lease;
+pub(crate) mod audition;
+mod render;
 mod plans;
 pub(crate) use plans::style_plan;
 pub(crate) mod prosody_cancel;
@@ -83,6 +85,7 @@ pub(crate) struct Leases {
     gaps: prosody_cancel::Gaps,
     readings: reading::History,
     styles: plans::StyleHistory,
+    auditions: audition::History,
     pub(crate) captures: capture::Captures,
 }
 
@@ -220,5 +223,6 @@ pub(crate) async fn close(
     state.acting_leases.gaps.forget(nonce)?;
     state.acting_leases.readings.forget(nonce)?;
     state.acting_leases.styles.forget(nonce)?;
+    state.acting_leases.auditions.forget(nonce).await;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -318,6 +318,22 @@ impl AppState {
     }
 
     /// Native IPC callers must first verify the main author webview, as for acting settings.
+    pub fn author_audition_request(
+        port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !matches!(operation, "plan" | "request" | "status" | "cancel" | "audio" | "recheck" | "accept") {
+            return Err("invalid_operation");
+        }
+        let mut request = Self::author_performance_request(port, pid, editor, Some(nonce), Some(revision), false)?;
+        *request.method_mut() = axum::http::Method::POST;
+        *request.uri_mut() = format!("/projects/{pid}/performance/audition/{operation}").parse()
+            .map_err(|_| "invalid_target")?;
+        request.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+        *request.body_mut() = axum::body::Body::from(body.to_string());
+        Ok(request)
+    }
+
+    /// Native IPC callers must first verify the main author webview, as for acting settings.
     pub fn author_performance_request(
         port: u16, pid: &str, editor: &str, nonce: Option<&str>, revision: Option<u64>, close: bool,
     ) -> Result<axum::extract::Request, &'static str> {
@@ -361,6 +377,15 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
         return super::refuse(StatusCode::BAD_REQUEST, "bad_request", "query");
     }
     request.extensions_mut().insert(acting_api::Expected(expected));
+    if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| {
+        route.as_str() == "/projects/{pid}/performance/audition/request"
+    }) {
+        // Disconnecting between spending the ticket and recording the queue ID
+        // must not leave a replay with neither a ticket nor a receipt.
+        return match super::joined(tokio::spawn(tools::track(request, next)).await) {
+            Ok(response) | Err(response) => response,
+        };
+    }
     tools::track(request, next).await
 }
 
@@ -678,9 +703,12 @@ pub fn build_router(state: AppState) -> Router {
         .route("/journal", get(journal::read).post(journal::write).delete(journal::clear))
         .route("/journal/{id}", axum::routing::delete(journal::remove))
         .route("/jobs", get(jobs_list))
-        .route("/jobs/{job_id}", get(job_get))
-        .route("/jobs/{job_id}/cancel", post(job_cancel))
-        .route("/jobs/{job_id}/events", get(job_events))
+        .route("/jobs/{job_id}", get(job_get)
+            .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::audition::public_job)))
+        .route("/jobs/{job_id}/cancel", post(job_cancel)
+            .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::audition::public_job)))
+        .route("/jobs/{job_id}/events", get(job_events)
+            .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::audition::public_job)))
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(track_request))
@@ -706,6 +734,62 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/performance",
             get(acting_api::discover).delete(acting_api::close)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/plan",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/request",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/status",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/cancel",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/audio",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/recheck",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/audition/accept",
+            post(acting_api::audition::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),

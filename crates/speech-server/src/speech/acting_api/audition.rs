@@ -1,0 +1,343 @@
+use super::*;
+use crate::performance::types::Candidate;
+use axum::extract::MatchedPath;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tokio::sync::Mutex;
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    candidate: Candidate,
+    block_id: String,
+    role_id: String,
+    confirmed: plans::Confirmations,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Command {
+    request_id: String,
+    #[serde(default)]
+    accepted_losses: Option<Vec<String>>,
+    #[serde(default)]
+    cut: Option<[usize; 2]>,
+    #[serde(default)]
+    confirmation: Option<String>,
+}
+
+struct Intent {
+    payload: blake3::Hash,
+    revision: u64,
+    reply: Value,
+    preview: Option<plans::Preview>,
+    role: String,
+    job: Option<String>,
+    result: Arc<std::sync::OnceLock<render::Published>>,
+    confirmation: Option<Uuid>,
+    accepted: Option<Uuid>,
+}
+
+type Entries = HashMap<Uuid, (Uuid, Arc<Mutex<Intent>>)>;
+
+#[derive(Clone, Default)]
+pub(super) struct History {
+    entries: Arc<Mutex<Entries>>,
+    private_jobs: Arc<Mutex<HashSet<String>>>,
+}
+
+impl History {
+    pub(super) async fn forget(&self, nonce: Uuid) {
+        self.entries.lock().await.retain(|_, (lease, _)| *lease != nonce);
+    }
+}
+
+pub(crate) async fn public_job(
+    State(state): State<AppState>, Path(id): Path<String>, request: Request, next: axum::middleware::Next,
+) -> Response {
+    if state.acting_leases.auditions.private_jobs.lock().await.contains(&id) {
+        return denied();
+    }
+    next.run(request).await
+}
+
+fn bad() -> Response {
+    app::refuse(StatusCode::BAD_REQUEST, "invalid_audition", "request")
+}
+
+fn conflict() -> Response {
+    app::refuse(StatusCode::CONFLICT, "request_conflict", "audition")
+}
+
+fn unavailable() -> Response {
+    (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"result":null,"reason":"unavailable"}))).into_response()
+}
+
+fn uuid(raw: &str) -> Result<Uuid, Response> {
+    Uuid::parse_str(raw).ok().filter(|id| !id.is_nil() && id.to_string() == raw).ok_or_else(bad)
+}
+
+pub(crate) async fn handle(
+    State(state): State<AppState>, Path(pid): Path<String>, route: MatchedPath,
+    Extension(Expected(expected)): Extension<Expected>, headers: HeaderMap, body: axum::body::Bytes,
+) -> Result<Response, Response> {
+    let (owner, nonce) = credentials(&headers, pid.clone())?;
+    let nonce = nonce.ok_or_else(denied)?;
+    let leases = state.acting_leases.clone();
+    leases.verify(&owner, nonce)?;
+    if state.acting.current().m2 { return Err(denied()); }
+    let revision = expected.ok_or_else(bad)?;
+    let operation = route.as_str().rsplit('/').next().ok_or_else(bad)?;
+    let mut response = if operation == "plan" {
+        let plan: Plan = serde_json::from_slice(&body).map_err(|_| bad())?;
+        let id = uuid(&plan.candidate.request_id)?;
+        if plan.candidate.expected_revision != revision || plan.candidate.performance.budget != 1
+            || plan.candidate.check == Some(false)
+        {
+            return Err(bad());
+        }
+        let payload = serde_json::to_vec(&plan).map_err(|_| bad())?;
+        let digest = blake3::hash(&payload);
+        let existing = leases.auditions.entries.lock().await.get(&id).cloned();
+        if let Some((lease, intent)) = existing {
+            if lease != nonce { return Err(denied()); }
+            let intent = intent.lock().await;
+            if intent.payload != digest { return Err(conflict()); }
+            snapshot(&state, &pid, Some(revision))?;
+            Json(intent.reply.clone()).into_response()
+        } else {
+            let copy = state.clone();
+            let review = app::joined(tokio::task::spawn_blocking(app::carry(move || {
+                let preview = plans::preview(&copy, &headers, &pid, &plan.block_id, &plan.role_id,
+                    &plan.candidate, &plan.confirmed).map_err(|_| conflict())?;
+                Ok::<_, Response>((preview, plan.role_id))
+            })).await)??;
+            let (preview, role) = review;
+            if !preview.ready() {
+                Json(json!({"ready":false,"required":preview.required})).into_response()
+            } else {
+                let (constraints, losses) = preview.diagnostics().ok_or_else(unavailable)?;
+                let keys = preview.keys().ok_or_else(unavailable)?;
+                let reply = json!({"ready":true,"request_id":id.to_string(),"losses":losses,
+                    "constraints":constraints,"render_key":keys.render_key,"target_key":keys.target_key});
+                let mut entries = leases.auditions.entries.lock().await;
+                if entries.contains_key(&id) { return Err(conflict()); }
+                let mut lifetime = lease::Ticket::begin(&state, owner.clone(), nonce, revision,
+                    "audition_plan", id, &payload).map_err(|_| denied())?.ok_or_else(conflict)?;
+                let intent = Intent {
+                    payload: digest, revision, reply: reply.clone(), preview: Some(preview), role, job: None,
+                    result: Arc::default(), confirmation: None, accepted: None,
+                };
+                entries.insert(id, (nonce, Arc::new(Mutex::new(intent))));
+                let history = leases.auditions.clone();
+                tokio::spawn(async move {
+                    lifetime.revoked().await;
+                    history.entries.lock().await.remove(&id);
+                });
+                Json(reply).into_response()
+            }
+        }
+    } else {
+        let command: Command = serde_json::from_slice(&body).map_err(|_| bad())?;
+        let id = uuid(&command.request_id)?;
+        if command.accepted_losses.is_some() != (operation == "request")
+            || command.cut.is_some() != (operation == "audio")
+            || command.confirmation.is_some() != (operation == "accept")
+        {
+            return Err(bad());
+        }
+        let (lease, entry) = leases.auditions.entries.lock().await.get(&id).cloned().ok_or_else(conflict)?;
+        if lease != nonce { return Err(denied()); }
+        let mut intent = entry.lock_owned().await;
+        leases.verify(&owner, nonce)?;
+        if operation == "request" {
+            let losses = command.accepted_losses.ok_or_else(bad)?;
+            if revision != intent.revision || intent.reply["losses"] != json!(losses) {
+                return Err(conflict());
+            }
+            if intent.job.is_none() {
+                let preview = intent.preview.take().ok_or_else(conflict)?;
+                let copy = state.clone();
+                let (recipe, mut ticket) = app::joined(tokio::task::spawn_blocking(app::carry(move || {
+                    preview.render(&copy, &headers, &losses)
+                })).await)?.map_err(|_| unavailable())?;
+                let mut lifetime = lease::Ticket::begin(&state, owner.clone(), nonce, revision,
+                    "audition_request", id, intent.payload.as_bytes()).map_err(|_| denied())?.ok_or_else(conflict)?;
+                let (meta, work) = ticket.spend().map_err(|_| conflict())?;
+                let result = intent.result.clone();
+                let paths = crate::speech::api::paths(&state);
+                // The generic cancellation route must never see an unclassified queued probe.
+                let private_jobs = leases.auditions.private_jobs.clone();
+                let mut private = private_jobs.lock().await;
+                let job = state.jobs.enqueue(meta, Box::new(move |progress| {
+                    let answer = work(progress).map_err(|_| "audition_failed".to_string())?;
+                    let published = render::Published::capture(&paths, recipe, &answer)
+                        .map_err(|_| "audition_unavailable".to_string())?;
+                    result.set(published).map_err(|_| "duplicate_audition")?;
+                    Ok(Value::Null)
+                })).await.map_err(|_| conflict())?;
+                private.insert(job.clone());
+                drop(private);
+                intent.job = Some(job.clone());
+                let queue = state.jobs.clone();
+                tokio::spawn(async move {
+                    lifetime.revoked().await;
+                    match queue.cancel(&job).await {
+                        Ok(_) | Err(crate::jobs::CancelError::Finished | crate::jobs::CancelError::NotFound) => (),
+                    }
+                    private_jobs.lock().await.remove(&job);
+                });
+            }
+            Json(json!({"request_id":command.request_id,"submitted":true})).into_response()
+        } else {
+            let job = intent.job.as_ref().ok_or_else(conflict)?;
+            let status = state.jobs.snapshot(job).await.ok_or_else(unavailable)?;
+            let done = status["status"] == "done";
+            let published_revision = intent.revision.checked_add(1).ok_or_else(conflict)?;
+            match operation {
+                "status" | "cancel" => {
+                    if revision != intent.revision && !(done && revision == published_revision) {
+                        return Err(changed());
+                    }
+                    let current = if done { published_revision } else { intent.revision };
+                    snapshot(&state, &pid, Some(current))?;
+                    let report = if operation == "cancel" {
+                        state.jobs.cancel(job).await.map_err(|_| conflict())?
+                    } else { status };
+                    Json(json!({"status":report["status"],"rev":current,
+                        "take":intent.result.get().filter(|_| done).map(|p| p.number)})).into_response()
+                }
+                "audio" | "recheck" | "accept" if done && revision == published_revision => {
+                    let owner = owner.clone();
+                    let action = operation.to_owned();
+                    let confirmation = command.confirmation.as_deref().map(uuid).transpose()?;
+                    app::joined(tokio::task::spawn_blocking(app::carry(move || {
+                        if let Some(token) = confirmation {
+                            if intent.accepted == Some(token) {
+                                snapshot(&state, &pid, revision.checked_add(1))?;
+                                return Ok(Json(json!({"accepted":true})).into_response());
+                            }
+                            if intent.confirmation.take() != Some(token) { return Err(conflict()); }
+                        } else if action == "recheck" {
+                            intent.confirmation = None;
+                        }
+                        let published = intent.result.get().ok_or_else(unavailable)?;
+                        let access = capture::Access::bind(&state, &headers, pid, revision,
+                            published.block().to_owned(), Some(intent.role.clone())).map_err(|_| denied())?;
+                        let checked = match published.inspect(&state, &headers, &access, revision, command.cut) {
+                            Ok(checked) => checked,
+                            Err(_) => {
+                                intent.confirmation = None;
+                                return Err(unavailable());
+                            }
+                        };
+                        if let Some(wav) = checked.wav {
+                            return Ok(([(header::CONTENT_TYPE,"audio/wav")], wav).into_response());
+                        }
+                        if let Some(token) = confirmation {
+                            let ticket = lease::Ticket::begin(&state, owner, nonce, revision, "audition_accept",
+                                token, id.as_bytes()).map_err(|_| denied())?.ok_or_else(conflict)?;
+                            published.accept(&state, revision, ticket, checked.held).map_err(|_| conflict())?;
+                            intent.accepted = Some(token);
+                            Ok(Json(json!({"accepted":true})).into_response())
+                        } else {
+                            let token = Uuid::new_v4();
+                            intent.confirmation = Some(token);
+                            Ok(Json(json!({"confirmation":token.to_string()})).into_response())
+                        }
+                    })).await)??
+                }
+                _ => return Err(conflict()),
+            }
+        }
+    };
+    leases.verify(&owner, nonce)?;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::{to_bytes, Body};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn leased_router() {
+        if !crate::mcp::isolated_test("speech::acting_api::audition::tests::leased_router") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let state = AppState::new(root.path());
+        let mut book = crate::speech::from_text("book", "Hello.", "A");
+        let block = book.chapters[0].blocks[0].clone();
+        book.performance = Some(serde_json::from_value(json!({
+            "schema":1,"characters":[{"id":"reader","speaker":block.speaker,"traits":[],
+                "moods":{},"locks":[],"overrides":{},"calibrations":[]}],
+            "bindings":[{"schema":1,"blockId":block.id,"mode":"off"}]
+        })).unwrap());
+        crate::speech::save(&workspace, "book", &book).unwrap();
+        let api = crate::build_router(state.clone());
+        let send = |request| api.clone().oneshot(request);
+        let open = AppState::author_performance_request(8797, "book", "one", None, Some(1), false).unwrap();
+        let response = send(open).await.unwrap();
+        let nonce = response.headers()[NONCE].to_str().unwrap();
+        let post = |action, body| AppState::author_audition_request(8797, "book", "one", nonce, 1, action, body).unwrap();
+        let id = Uuid::new_v4().to_string();
+        let plan = json!({"candidate":{"request_id":id,"expected_revision":1,
+            "performance":{"plan_id":"intent","route":"tts_style","variant":"test","budget":1}},
+            "block_id":block.id,"role_id":"reader","confirmed":{"language":false,"reading":false,"protected":false}});
+        let review = send(post("plan", plan)).await.unwrap();
+        assert_eq!(review.status(), StatusCode::OK);
+        let reply: Value = serde_json::from_slice(&to_bytes(review.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(reply["required"]["reading"], true);
+        assert_eq!(reply["ready"], false);
+        for action in ["plan","request","status","cancel","audio","recheck","accept"] {
+            for case in ["absent","other","agent","spoof","context","untrusted"] {
+                let mut request = post(action, json!({}));
+                match case {
+                    "absent" => { request.headers_mut().remove(NONCE); }
+                    "other" => { request.headers_mut().insert("x-acting-editor", "two".parse().unwrap()); }
+                    "agent" => { request.headers_mut().insert("x-speech-agent", "1".parse().unwrap()); }
+                    "spoof" => { request.headers_mut().insert("x-speech-window", "live".parse().unwrap()); }
+                    "untrusted" => request.extensions_mut().clear(),
+                    _ => (),
+                }
+                let actor = if case == "context" { "agent" } else { "studio" };
+                let answer = app::RequestContext::new(actor.into(), None).run(send(request)).await.unwrap();
+                assert_eq!(answer.status(), StatusCode::FORBIDDEN, "{action} {case}");
+            }
+        }
+        let forged = json!({"request_id":id,"passed":true,"confirmation":Uuid::new_v4().to_string()});
+        assert_eq!(send(post("accept", forged)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        for _ in 0..2 {
+            let request = post("request", json!({"request_id":id,"accepted_losses":[]}));
+            assert_eq!(send(request).await.unwrap().status(), StatusCode::CONFLICT);
+        }
+        assert!(state.jobs.list(Some("book")).await.is_empty());
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let job = state.jobs.enqueue(crate::jobs::JobMeta::probe(Some("book")), Box::new(move |_| {
+            wait.recv_timeout(std::time::Duration::from_secs(10)).map_err(|e| e.to_string())?;
+            crate::jobs::check_cancelled()?;
+            Ok(Value::Null)
+        })).await.unwrap();
+        state.acting_leases.auditions.private_jobs.lock().await.insert(job.clone());
+        let call = json!({"name":"job_cancel","arguments":{"job_id":job}});
+        for params in [call.clone(), json!({"name":"studio_batch","arguments":{"calls":[call]}})] {
+            let request = axum::http::Request::post("/mcp?profile=full").header("host","localhost")
+                .header("content-type","application/json")
+                .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params}).to_string())).unwrap();
+            let answer = send(request).await.unwrap();
+            let result: Value = serde_json::from_slice(&to_bytes(answer.into_body(), 65536).await.unwrap()).unwrap();
+            assert!(result["result"]["isError"] == true
+                || result["result"]["structuredContent"]["calls"][0]["error"].is_string(), "{result}");
+            assert!(!result.to_string().contains(nonce));
+        }
+        release.send(()).unwrap();
+        assert_eq!(state.jobs.wait(&job, 5).await.unwrap()["status"], "done");
+        assert_eq!(app::project_revision_at(&workspace.join("book")).unwrap(), 1);
+    }
+}

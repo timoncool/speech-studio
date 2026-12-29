@@ -14,7 +14,8 @@ use crate::speech::{acting::Transition, director, storage};
 #[path = "../acting/transition_tests.rs"]
 mod transition_tests;
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Confirmations {
     pub language: bool,
     pub reading: bool,
@@ -33,7 +34,67 @@ struct Prepared {
     candidate: Candidate,
 }
 
+pub(super) struct Recipe {
+    pub candidate: Candidate,
+    pub plan: PerformancePlan,
+    pub keys: compile::Keys,
+    artifacts: BTreeMap<String, String>,
+}
+
+impl Recipe {
+    pub(super) fn current(
+        &self, state: &AppState, headers: &HeaderMap, access: &Access, book: &SpeechProject, revision: u64,
+    ) -> Result<(), Status> {
+        let (pid, bid) = access.target();
+        let paths = api::paths(state);
+        let block = book.blocks().find(|b| b.id == bid && !b.hidden).ok_or(Stale)?;
+        let rows = trajectory(&paths, book, bid, revision)?.rows;
+        let context = acting::context(book, block, &rows).map_err(|_| Stale)?;
+        let choice = selection(book, context.binding)?;
+        if book.settings.auto_stress && crate::engines::stress::installed(&paths.repo_root) {
+            return Err(Inapplicable);
+        }
+        if let Some(key) = context.style {
+            let doc = book.performance.as_ref().ok_or(Stale)?;
+            style_inputs(state, headers, access, doc, style::revision(doc, key).map_err(|_| Stale)?)?;
+        }
+        let reading = choice.prepare(&paths, book, block)?;
+        // Publication adds a take and advances the revision, so the original whole-book
+        // snapshot cannot be used to verify external inputs after the job finishes.
+        let mut candidate = self.candidate.clone();
+        candidate.expected_revision = revision;
+        let fresh = acting::Inputs::preview(&paths, pid, bid, &candidate, reading, &rows, book)
+            .map_err(|_| Stale)?;
+        let old = &self.plan.snapshot;
+        if fresh.snapshot.dictionary_hash != old.dictionary_hash
+            || fresh.snapshot.voice_fingerprint != old.voice_fingerprint
+            || fresh.snapshot.references != old.references || fresh.snapshot.reading != old.reading
+            || fresh.snapshot.language_plan != old.language_plan || fresh.snapshot.selected != old.selected
+            || fresh.artifacts != self.artifacts || fresh.adapter_version != self.plan.adapter_version
+        {
+            return Err(Stale);
+        }
+        Ok(())
+    }
+}
+
 impl Preview {
+    pub(super) fn render(
+        self, state: &AppState, headers: &HeaderMap, losses: &[String],
+    ) -> Result<(Recipe, acting::Ticket), String> {
+        let prepared = self.prepared.as_ref().ok_or("incomplete plan")?;
+        let (pid, bid) = prepared.access.target();
+        self.recheck(state, headers, pid, bid, &prepared.candidate).map_err(|_| "stale plan")?;
+        let Prepared { access, calculation, candidate } = self.prepared.ok_or("incomplete plan")?;
+        let Calculation { inputs, rows, plan, keys } = calculation;
+        let recipe = Recipe {
+            candidate, plan: plan.clone(), artifacts: inputs.artifacts.clone(),
+            keys: compile::Keys { render_key: keys.render_key.clone(), target_key: keys.target_key.clone() },
+        };
+        let ticket = inputs.ticket(state.clone(), headers.clone(), access, plan, rows, keys, losses)?;
+        Ok((recipe, ticket))
+    }
+
     pub(super) fn ready(&self) -> bool {
         self.prepared.is_some()
     }
