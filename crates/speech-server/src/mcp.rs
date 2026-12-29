@@ -406,7 +406,7 @@ async fn handle_request(root: Option<profiles::Root>, query: Option<&str>, heade
 }
 
 /// What an agent is told when it connects.
-const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. Before writing text for an engine read studio_guide: tags (each engine reads its own), podcast, audiobook. To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
+const INSTRUCTIONS: &str = "You drive Speech Studio on this computer: it voices text (Speech) and recognises speech and checks a voicing (Listening). Every tool runs the same code as a control of the studio, through the routes its window calls, and every change to projects, recordings, voices, models, keys and settings is written into its activity journal. Start with studio_status. Long work - voicing, export, recognition, downloads and link fetches - is a job: start it, then studio_wait with its job_id instead of polling. Look ids up instead of guessing them: voices_list, models_status, projects_list, url_fetches_list. Files on this computer are passed by path, and a sound a tool answers comes back as a file path. Read studio_guide before writing: tags, higgs, stress, ipa, podcast, audiobook. For troubleshooting and voice transfer start at studio://guide/index-en (also ru, es, fr, pt, zh; Russian voiceover FAQ fallback: RU-only). To work in front of the user, use the ui_* tools (ui_navigate opens speech or listening), editor_* for the open project and player_* to play it to the user; they need the window open, the rest works without it. studio_batch runs several tools in one call. The whole guide is the resource studio://skill (prompt 'studio'); prompts write_podcast and make_audiobook start those tasks.";
 
 #[cfg(test)]
 pub(crate) static LARGE_BODY_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -1126,6 +1126,31 @@ mod tests {
             assert!(has_prompt("studio"));
             assert!(has_resource("studio://presets"));
             assert!(has_resource(&format!("studio://skill/{id}")));
+            for item in resources["result"]["resources"].as_array().unwrap() {
+                let uri = item["uri"].as_str().unwrap();
+                let read = profile_request(&path, "resources/read", json!({"uri":uri}), true, ok).await;
+                let content = &read["result"]["contents"][0];
+                assert_eq!(content["uri"], uri, "{id}: {read}");
+                assert_eq!(content["mimeType"], item["mimeType"], "{uri}");
+                let text = content["text"].as_str().unwrap();
+                assert!(!text.trim().is_empty(), "{uri}");
+                if let Some(topic) = uri.strip_prefix(guides::GUIDE_URI) {
+                    assert_eq!(text, guides::guide(topic).unwrap());
+                    if id == "full" {
+                        let args = json!({"name":"studio_guide","arguments":{"topic":topic}});
+                        let call = profile_request(&path, "tools/call", args, true, ok).await;
+                        assert_eq!(call["result"]["content"][0]["text"], text, "{topic}");
+                    }
+                }
+            }
+            if id == "full" {
+                for (topic, _) in guides::TOPICS {
+                    assert!(has_resource(&format!("{}{topic}", guides::GUIDE_URI)), "{topic}");
+                }
+            }
+            let unknown = json!({"uri":"studio://guide/voice-transfer-unknown"});
+            let denied = profile_request(&path, "resources/read", unknown, true, ok).await;
+            assert_eq!(denied["error"]["code"], -32002);
             assert_eq!(has_resource("studio://guide/tags"), matches!(id, "full" | "audiobook" | "podcast"));
             for (task, prompt) in [("podcast", "write_podcast"), ("audiobook", "make_audiobook")] {
                 let enabled = id == "full" || id == task;

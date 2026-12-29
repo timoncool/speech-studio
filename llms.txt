@@ -14,6 +14,8 @@ For an agent given this repository: install the studio from the latest release, 
 
 ## Docs
 
+- Offline MCP help: use `resources/list` for your profile. In full, start with `studio://guide/index-en` or `studio_guide` with topic `index-en`. The index and `studio://guide/voice-transfer-en` support suffixes en, ru, es, fr, pt, zh. Only `studio://guide/russian-voiceover-faq` is RU-only (fallback: RU). The author reviews and saves transfers in the window.
+
 - [Agent skill](https://raw.githubusercontent.com/timoncool/speech-studio/main/docs/mcp-skill.md): every tool by area and the ground rules (the same text the server serves as `studio://skill`)
 - [README](https://github.com/timoncool/speech-studio#readme): what the studio does, what it needs, how it works
 - [Latest release](https://github.com/timoncool/speech-studio/releases/latest): the installer and the portable archive

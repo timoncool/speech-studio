@@ -1059,11 +1059,57 @@ fn every_tool_is_in_the_skill() {
 }
 
 #[test]
+fn local_indexes_link_to_their_language_and_registered_actions() {
+    let languages = [
+        ("en", "Choose a sample"),
+        ("ru", "Выберите образец"),
+        ("es", "Elige una muestra"),
+        ("fr", "Choisir un extrait"),
+        ("pt", "Escolha uma amostra"),
+        ("zh", "选择样本"),
+    ];
+    for (lang, heading) in languages {
+        let index = guides::guide(&format!("index-{lang}")).unwrap();
+        let transfer = format!("voice-transfer-{lang}");
+        let article = guides::guide(&transfer).unwrap();
+        assert!(article.contains(heading) && article.contains("WeSpeaker") && article.contains("240"), "{lang}");
+        assert!(index.contains("RU-only; fallback: RU"));
+        for target in index.split("](").skip(1) {
+            let uri = target.split_once(')').unwrap().0;
+            assert!(uri.starts_with(guides::GUIDE_URI) && resource(uri).is_some(), "{lang}: {uri}");
+        }
+        for (topic, _) in guides::TOPICS {
+            if topic.starts_with("voice-transfer-") {
+                assert_eq!(index.contains(&format!("(studio://guide/{topic})")), *topic == transfer);
+            } else if *topic != format!("index-{lang}") {
+                assert!(index.contains(&format!("(studio://guide/{topic})")), "{lang}: {topic}");
+            }
+        }
+        for action in ["job_get", "studio_wait", "job_cancel"] {
+            assert!(index.contains(&format!("`{action}`")), "{lang}: {action}");
+        }
+    }
+    let faq = guides::guide("russian-voiceover-faq").unwrap();
+    for term in ["RU-only; fallback: RU", "ударение", "IPA", "Higgs", "project_quality"] {
+        assert!(faq.contains(term), "{term}");
+    }
+}
+
+#[test]
 fn every_guide_reads_and_every_prompt_takes_its_arguments() {
     for (topic, _) in guides::TOPICS {
         let (mime, text) = resource(&format!("{}{topic}", guides::GUIDE_URI)).unwrap_or_else(|| panic!("no guide {topic}"));
         assert_eq!(mime, "text/plain");
         assert!(text.len() > 300, "{topic}: {text}");
+        for private in ["PRIVATE-", ":\\", "C:/", "D:/", "/Users/", "/home/", "mailto:", "Bearer ", "listen_proof"] {
+            assert!(!text.contains(private), "{topic}: {private}");
+        }
+        if !matches!(*topic, "tags" | "podcast" | "audiobook") {
+            assert!(!text.contains('@') && !text.replace("studio://guide/", "").contains("://"), "{topic}");
+            for name in text.split('`').skip(1).step_by(2) {
+                assert!(tools().iter().any(|tool| tool.name == name), "{topic}: {name}");
+            }
+        }
     }
     let tags = guides::guide("tags").unwrap();
     assert!(

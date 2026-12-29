@@ -28,8 +28,13 @@ connected and the address to paste.
   within a minute with how far the work got - call it again. `jobs_list` (`pid` narrows it), `job_get`, `job_cancel`,
   `job_events` (every stage and percent of a job in order, for some seconds).
 - **Several calls at once**: `studio_batch` runs a list of tools in order in one call and answers each one's result.
-- **Guides before writing**: `studio_guide` with `tags`, `podcast` or `audiobook` (the same texts are the resources
-  `studio://guide/<topic>`); prompts `write_podcast` and `make_audiobook` start those tasks with their guides.
+- **Local help**: check `resources/list` for the current profile. In full, read `studio://guide/index-en`
+  or call `studio_guide` with `{"topic":"index-en"}`. Use the same suffix (en, ru, es, fr, pt, zh)
+  for the action index and the author’s transfer instructions (e.g. `studio://guide/voice-transfer-en`).
+  Only `studio://guide/russian-voiceover-faq` is RU-only (fallback: RU). Other topics: `tags`,
+  `higgs`, `stress`, `ipa`, `troubleshooting`, `podcast`, `audiobook`. Prompts `write_podcast`
+  and `make_audiobook` include their guides. On a read error check the listed URI and retry explicitly;
+  do not fetch a web copy or submit a transfer.
 - **Files come back as paths**: a tool that answers sound (`voice_sample`, `project_take_file`, `project_export_file`,
   `listen_audio`, `openai_api_speech`...) writes it into the studio's `agent-files` folder and answers its path, type
   and size; the folder keeps a file for a day, so copy what you keep longer. A picture (`voice_photo_get`) comes as an
