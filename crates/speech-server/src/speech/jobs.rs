@@ -69,6 +69,7 @@ mod take_origin;
 mod model_profile_keys;
 pub(super) mod alignment;
 pub(super) mod director_candidate;
+pub(super) mod director_timing;
 mod export_sources;
 mod reference_bleed;
 mod pace_forecast;

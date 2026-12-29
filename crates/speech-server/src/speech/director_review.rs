@@ -8,6 +8,7 @@ use std::{collections::{HashMap, HashSet}, path::PathBuf, sync::{Arc, LazyLock, 
 #[cfg(test)]
 mod tests;
 pub(super) mod compare;
+mod prosody;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -316,7 +317,7 @@ fn analyze(p: &SpeechPaths, pid: &str, body: Review, expected: Option<(&str, &st
         let (rows, pace) = measured_rows(p, pid, &input)?;
         let audio = JoinAudio::new(&rows);
         current(p, pid, &input.snapshot)?;
-        *slot = Some(Cache { snapshot: input.snapshot, rows, pace, audio, files: HashMap::new() });
+        *slot = Some(Cache { snapshot: input.snapshot.clone(), rows, pace, audio, files: HashMap::new() });
     }
     let cache = slot.as_ref().unwrap();
     if let Some((_, fingerprint)) = expected {
@@ -328,6 +329,10 @@ fn analyze(p: &SpeechPaths, pid: &str, body: Review, expected: Option<(&str, &st
     }
     let contexts = super::director_annotations::contexts(&input.project, &cache.rows, &selected, p, pid).map_err(failed)?;
     let mut value = report(cache, &selected, revision, body.threshold_pct, &input.project, &contexts);
+    if expected.is_none() {
+        prosody::attach(p, pid, &input, &cache.rows, &selected, &mut value)?;
+        current(p, pid, &cache.snapshot)?;
+    }
     let lines = input.project.blocks().zip(&selected).filter(|(_, selected)| **selected);
     for (row, (block, _)) in value["blocks"].as_array_mut().expect("review blocks").iter_mut().zip(lines) {
         if input.project.engine_of(block) != crate::engines::models::DRAMA_TTS { continue; }
