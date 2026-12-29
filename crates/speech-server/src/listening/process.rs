@@ -1,6 +1,7 @@
 use super::{jobs::region, storage, ListenPaths};
 use crate::app::{joined, refuse, PROJECT_CHANGED};
 use crate::audio::media;
+use crate::engines::profiles::{slots, ProfileSelection};
 use crate::{jobs, AppState};
 use axum::body::Bytes;
 use axum::extract::{Path as AxPath, State};
@@ -13,6 +14,44 @@ use std::path::{Path, PathBuf};
 pub(crate) mod preview;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod slot_tests;
+
+struct Adapter {
+    encode: fn(&Path, &preview::PreviewInfo) -> Result<Vec<f32>, String>,
+    decode: fn(Vec<f32>, &preview::PreviewInfo, &Path) -> Result<preview::Output, String>,
+}
+
+macro_rules! operation_slots {
+    ($($module:ident => $slug:literal),+) => {
+        $(#[cfg(speech_profile = $slug)] mod $module;)+
+
+        fn adapter(operation: &str) -> Option<Adapter> {
+            match operation {
+                $(#[cfg(speech_profile = $slug)]
+                $slug => Some(Adapter { encode: $module::encode, decode: $module::decode }),)+
+                _ => None,
+            }
+        }
+    };
+}
+
+operation_slots! {
+    sidon => "sidon", overtone => "overtone", deformer => "deformer", beat => "beat"
+}
+
+struct Operation {
+    adapter: Adapter,
+    bound: slots::Bound<'static, slots::Ops>,
+    state: AppState,
+}
+
+async fn probe(state: &AppState) -> Result<Value, String> {
+    let models = state.models_root.clone();
+    let selection = tokio::task::spawn_blocking(move || crate::engines::models::try_load_selection(&models))
+        .await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    Ok(crate::components::capabilities::snapshot(state, selection).await)
+}
 
 pub(crate) const MAX_REV: u64 = 9_007_199_254_740_991;
 
@@ -28,7 +67,9 @@ pub(crate) struct Request {
 
 impl Request {
     pub(crate) fn validate(&self) -> Result<(), String> {
-        if self.operation != "isolate_speech" || self.model != "roformer" {
+        if !(self.operation == "isolate_speech" && self.model == "roformer")
+            && (adapter(&self.operation).is_none() || self.model.trim().is_empty())
+        {
             return Err("unsupported preview operation or model".into());
         }
         if self.rev > MAX_REV || !self.start.is_finite() || !self.end.is_finite()
@@ -71,7 +112,26 @@ impl Request {
         })
     }
 
-    fn run(self, paths: ListenPaths, pid: String, source: preview::Source, progress: jobs::ProgressFn) -> Result<Value, String> {
+    async fn bind(&self, state: &AppState) -> Result<Option<Operation>, String> {
+        if self.operation == "isolate_speech" {
+            return Ok(None);
+        }
+        let adapter = adapter(&self.operation).ok_or("unsupported operation")?;
+        let caps = probe(state).await?;
+        let routes = caps["routes"].as_array().ok_or("routes_missing")?;
+        let row = routes.iter().find(|row| row["route_id"] == self.model).ok_or("route_missing")?;
+        let selection = ProfileSelection {
+            route_id: self.model.clone(), request: Default::default(), session: Default::default(),
+            resource: None, target_id: row["requestedTargetId"].as_str()
+                .or_else(|| row["plannedTargetId"].as_str()).map(str::to_owned),
+        };
+        let bound = slots::resolve::<slots::Ops>(&self.operation, routes, &selection, None)?
+            .ok_or("operation unavailable")?;
+        Ok(Some(Operation { adapter, bound, state: state.clone() }))
+    }
+
+    fn run(self, paths: ListenPaths, pid: String, source: preview::Source, progress: jobs::ProgressFn,
+        operation: Option<Operation>) -> Result<Value, String> {
         jobs::check_cancelled()?;
         let work = tempfile::tempdir().map_err(|e| e.to_string())?;
         let decoded = work.path().join("decoded.wav");
@@ -79,8 +139,21 @@ impl Request {
         let output = tempfile::tempdir().map_err(|e| e.to_string())?;
         let track = output.path().join("0.wav");
         let input = source.copy_into(work.path())?;
+        if let Some(Operation { adapter, bound, state }) = operation {
+            let rate = media::audio_rate(&input)?;
+            media::extract_audio(&input, &decoded, rate, 2)?;
+            let info = self.select(&pid, &decoded, &selected)?;
+            let samples = (adapter.encode)(&selected, &info)?;
+            jobs::check_cancelled()?;
+            let caps = tokio::runtime::Handle::current().block_on(probe(&state))?;
+            let routes = caps["routes"].as_array().ok_or("routes_missing")?;
+            let processed = bound.run(routes, samples, &jobs::cancelled)?;
+            let result = (adapter.decode)(processed, &info, output.path())?;
+            jobs::check_cancelled()?;
+            return preview::publish_output(source, info, output, result);
+        }
         #[cfg(test)]
-        if let Some(separator) = tests::separator(&paths.workspace) {
+        if let Some(separator) = tests::separator(&paths.workspace).or_else(|| slot_tests::separator(&paths.workspace)) {
             let info = self.select(&pid, &input, &selected)?;
             separator(&selected, &track)?;
             return preview::publish(source, info, output, 1);
@@ -246,6 +319,10 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
     if let Err(e) = request.validate() {
         return bad(e);
     }
+    let operation = match request.bind(&state).await {
+        Ok(operation) => operation,
+        Err(e) => return bad(e),
+    };
     let paths = super::api::paths(&state);
     let root = paths.workspace.clone();
     let owner = pid.clone();
@@ -259,13 +336,14 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
     };
     let meta = jobs::JobMeta::new(jobs::JobKind::Separate, Some(&pid));
     let job: jobs::JobFn = Box::new(move |progress| {
-        request.run(paths, pid, source, progress).map_err(|error| {
+        let extension = operation.is_some();
+        request.run(paths, pid, source, progress, operation).map_err(|error| {
             if matches!(error.as_str(), PROJECT_CHANGED | jobs::CANCELLED | "separator unavailable"
                 | "range exceeds source" | "empty or invalid sample range" | "preview dimensions mismatch") {
                 return error;
             }
             tracing::warn!("Listening preview: {error}");
-            "speech isolation failed".to_owned()
+            if extension { "operation unavailable" } else { "speech isolation failed" }.to_owned()
         })
     });
     match state.jobs.enqueue(meta, job).await {

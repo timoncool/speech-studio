@@ -3,11 +3,14 @@ import type { ListenProject } from "./listen";
 import { validateRegions, type Region, type RegionResult } from "./regionEffect";
 
 export type Interval = { start: number; end: number };
+export const operationSlots = ["sidon", "overtone", "deformer", "beat"] as const;
+export type OperationSlot = { operation: typeof operationSlots[number]; model: string };
 export type Preview = Interval & {
-  details?: RegionResult;
   project_id: string; rev: number; preview_id: string; expires_at_ms: number; rate: number;
-  tracks: { index: number; frames: number }[];
-};
+} & (
+  | { tracks: { index: number; frames: number }[]; markers?: never; details?: RegionResult }
+  | { tracks: []; markers: number[]; details?: never }
+);
 
 export function currentBase(project: ListenProject, rev: number) {
   return snapshotRev(project) === rev && !isObsoleteSnapshot(project);
@@ -34,6 +37,7 @@ async function processJob(pid: string, body: object, signal: AbortSignal, onCanc
 export async function keepRegion(project: ListenProject, preview: Preview, signal: AbortSignal, onCancelError: (error: unknown) => void) {
   const { project_id: pid, rev, preview_id } = preview;
   requireLive(preview);
+  if (preview.markers || preview.tracks.length !== 1) throw new Error("invalid_preview");
   if (!preview.details || !currentBase(project, rev)) throw new Error("project_changed");
   const result = await processJob(pid, { operation: "region_keep", rev, preview_id }, signal, onCancelError) as { project_id: string };
   signal.throwIfAborted();
@@ -44,12 +48,14 @@ export async function keepRegion(project: ListenProject, preview: Preview, signa
 }
 
 export async function processSelection(pid: string, project: ListenProject, rev: number, range: Interval,
-  signal: AbortSignal, onCancelError: (error: unknown) => void, regions?: Region[]): Promise<Preview> {
+  signal: AbortSignal, onCancelError: (error: unknown) => void, regions?: Region[], slot?: OperationSlot): Promise<Preview> {
   const { start, end } = range;
   if (!currentBase(project, rev)) throw new Error("project_changed");
+  if (slot && (regions || !operationSlots.includes(slot.operation) || !slot.model.trim())) throw new Error("invalid_preview");
   const result = await processJob(pid, regions ? { operation: "region_preview", rev, start, end, regions } : {
-    operation: "isolate_speech", model: "roformer", rev, start, end,
+    operation: slot ? slot.operation : "isolate_speech", model: slot ? slot.model : "roformer", rev, start, end,
   }, signal, onCancelError) as Preview;
+  signal.throwIfAborted();
   if (!currentBase(project, rev) || result?.project_id !== pid || result.rev !== rev) throw new Error("project_changed");
   const { rate, tracks } = result;
   const first = Math.round(start * rate);
@@ -58,11 +64,20 @@ export async function processSelection(pid: string, project: ListenProject, rev:
       Math.abs(result.start - first / rate) > 1e-9 || Math.abs(result.end - last / rate) > 1e-9 ||
       !Number.isFinite(result.start) || !Number.isFinite(result.end) ||
       typeof result.preview_id !== "string" || !/^[a-f0-9]{32}$/.test(result.preview_id) ||
-      !Number.isSafeInteger(result.expires_at_ms) || !Array.isArray(tracks) || !tracks.length ||
+      !Number.isSafeInteger(result.expires_at_ms) || !Array.isArray(tracks) || "details" in result ||
+      !Number.isSafeInteger(last - first) ||
       tracks.some((track, index) => track?.index !== index || track.frames !== last - first)) {
     throw new Error("invalid_preview");
   }
   requireLive(result);
+  if ("markers" in result) {
+    const markers = result.markers;
+    if (!slot || tracks.length || !Array.isArray(markers) || !markers.length ||
+        markers.some((frame, index) => !Number.isSafeInteger(frame) || frame < 0 || frame >= last - first ||
+          (index > 0 && frame <= markers[index - 1]))) throw new Error("invalid_preview");
+    return result;
+  }
+  if (!tracks.length) throw new Error("invalid_preview");
   if (regions) {
     if (tracks.length !== 1) throw new Error("invalid_preview");
     return { ...result, details: validateRegions(result as Preview & RegionResult, regions) };
@@ -72,12 +87,14 @@ export async function processSelection(pid: string, project: ListenProject, rev:
 
 export async function previewAudio(result: Preview, index: number, signal: AbortSignal) {
   requireLive(result);
+  if (result.markers || !result.tracks.some(track => track.index === index)) throw new Error("invalid_preview");
   const response = await apiFetch(`${BASE}/listen/${result.project_id}/process/${result.preview_id}/${index}`,
     { signal, cache: "no-store" });
   if (response.status === 409) throw new Error("project_changed");
   if (response.status === 410) throw new Error("expired");
   if (!response.ok) return coded<never>(response);
   const audio = await response.blob();
+  signal.throwIfAborted();
   requireLive(result);
   return audio;
 }

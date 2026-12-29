@@ -125,7 +125,8 @@ impl Source {
     }
 
     fn verify(&self, pid: &str, rev: u64) -> Result<(), String> {
-        let current = Self::capture(&self.root, pid, rev, 0.0).map_err(|_| PROJECT_CHANGED)?;
+        let current = Self::capture(&self.root, pid, rev, 0.0)
+            .map_err(|e| if e == jobs::CANCELLED { jobs::CANCELLED } else { PROJECT_CHANGED })?;
         if *self != current {
             return Err(PROJECT_CHANGED.into());
         }
@@ -175,9 +176,33 @@ impl Drop for Cleanup {
 }
 
 pub(super) fn publish(
-    source: Source, mut info: PreviewInfo, directory: tempfile::TempDir, count: usize,
+    source: Source, info: PreviewInfo, directory: tempfile::TempDir, count: usize,
 ) -> Result<Value, String> {
-    if count == 0 || info.frames == 0 || info.rate == 0 {
+    publish_output(source, info, directory, Output::Tracks(count))
+}
+
+pub(super) enum Output {
+    Tracks(usize),
+    #[allow(dead_code)]
+    Markers(Vec<u32>),
+}
+
+pub(super) fn publish_output(
+    source: Source, mut info: PreviewInfo, directory: tempfile::TempDir, output: Output,
+) -> Result<Value, String> {
+    let count = match &output {
+        Output::Tracks(0) => return Err("empty preview".into()),
+        Output::Tracks(n) => *n,
+        Output::Markers(frames) => {
+            if frames.is_empty() || frames.iter().any(|&f| f >= info.frames)
+                || frames.windows(2).any(|pair| pair[0] >= pair[1])
+            {
+                return Err("invalid preview markers".into());
+            }
+            0
+        }
+    };
+    if info.frames == 0 || info.rate == 0 {
         return Err("empty preview".into());
     }
     plain(directory.path(), true)?;
@@ -195,11 +220,14 @@ pub(super) fn publish(
     let id = uuid::Uuid::new_v4().simple().to_string();
     let deadline = Instant::now() + TTL;
     info.expires_at_ms = now_ms()? + TTL.as_millis() as u64;
-    let result = json!({
+    let mut result = json!({
         "preview_id":id,"project_id":info.project_id,"rev":info.rev,"start":info.start,"end":info.end,
         "rate":info.rate,"expires_at_ms":info.expires_at_ms,
         "tracks":(0..count).map(|index| json!({"index":index,"frames":info.frames})).collect::<Vec<_>>()
     });
+    if let Output::Markers(frames) = output {
+        result["markers"] = json!(frames);
+    }
     let entry = Arc::new(Entry { source, info, directory, tracks, deadline });
     let ctl = jobs::current().ok_or("preview requires a job")?;
     ctl.commit_preview(|| {
@@ -260,6 +288,7 @@ pub(super) fn audio(root: &Path, pid: &str, id: &str, index: usize) -> Result<Ve
         return Err(MISSING.into());
     }
     entry.source.verify(pid, lease.info.rev)?;
+    lookup(root, pid, id)?;
     Ok(bytes)
 }
 
@@ -286,6 +315,40 @@ mod tests {
         let meta = jobs::JobMeta::new(jobs::JobKind::Separate, Some(PID));
         let id = queue.enqueue(meta, Box::new(move |_| publish(source, info, directory, count))).await.unwrap();
         (queue.wait(&id, 10).await.unwrap(), path)
+    }
+
+    #[tokio::test]
+    async fn cancel_during_read_prevents_even_a_marker_commit() {
+        struct Gate(Option<tokio::sync::oneshot::Sender<()>>, std::sync::mpsc::Receiver<()>);
+        impl Write for Gate {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if let Some(ready) = self.0.take() {
+                    ready.send(()).unwrap();
+                    self.1.recv_timeout(Duration::from_secs(10)).unwrap();
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let (_, rev) = fixture(ws);
+        let (source, info, directory) = staged(ws, rev);
+        let queue = jobs::JobQueue::new();
+        let meta = jobs::JobMeta::new(jobs::JobKind::Separate, Some(PID));
+        let (ready, reading) = tokio::sync::oneshot::channel();
+        let (resume, wait) = std::sync::mpsc::channel();
+        let job = queue.enqueue(meta, Box::new(move |_| {
+            assert_eq!(Stamp::copy(&source.path, Gate(Some(ready), wait)).err().unwrap(), jobs::CANCELLED);
+            publish_output(source, info, directory, Output::Markers(vec![1]))
+        })).await.unwrap();
+        reading.await.unwrap();
+        queue.cancel(&job).await.unwrap();
+        resume.send(()).unwrap();
+        let done = queue.wait(&job, 10).await.unwrap();
+        assert_eq!(done["status"], "cancelled");
+        assert!(done["result"].is_null());
+        assert!(!PREVIEWS.lock().unwrap().values().any(|entry| entry.source.root == ws));
     }
 
     #[tokio::test]
@@ -336,6 +399,34 @@ mod tests {
         release.send(()).unwrap();
         assert_eq!(queue.wait(&job, 10).await.unwrap()["result"], result);
         assert!(resolve(ws, PID, result["preview_id"].as_str().unwrap(), rev).is_ok());
+    }
+
+    #[tokio::test]
+    async fn marker_expiry_rejects_new_leases_and_releases_staging_after_the_last_reader() {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let (_, rev) = fixture(ws);
+        let (source, mut info, directory) = staged(ws, rev);
+        info.operation = "beat".into();
+        fs::remove_file(directory.path().join("0.wav")).unwrap();
+        let path = directory.path().to_owned();
+        let queue = jobs::JobQueue::new();
+        let meta = jobs::JobMeta::new(jobs::JobKind::Separate, Some(PID));
+        let before = now_ms().unwrap();
+        let job = queue.enqueue(meta, Box::new(move |_| {
+            publish_output(source, info, directory, Output::Markers(vec![0]))
+        })).await.unwrap();
+        let done = queue.wait(&job, 10).await.unwrap();
+        let id = done["result"]["preview_id"].as_str().unwrap();
+        let lease = resolve(ws, PID, id, rev).unwrap();
+        let expires = lease.info.expires_at_ms;
+        assert!((before + 86_400_000..=now_ms().unwrap() + 86_400_000).contains(&expires));
+        assert!(lookup_at(ws, PID, id, expires - 1).is_ok());
+        assert_eq!(lookup_at(ws, PID, id, expires).err().unwrap(), EXPIRED);
+        assert_eq!(resolve(ws, PID, id, rev).err().unwrap(), EXPIRED);
+        assert!(path.exists());
+        drop(lease);
+        assert!(!path.exists());
     }
 
     #[tokio::test]

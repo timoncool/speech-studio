@@ -1,10 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
-import { ApiError, JobCancelledError } from "../../lib/api";
+import { api, ApiError, JobCancelledError, requestSetupDetails } from "../../lib/api";
+import { modelRoutes, profileRegistry, resolveProfile, type ProfileBinding } from "../../lib/modelRoutes";
+import ProfileSlot from "../ProfileSlot";
 import { useEscapeLayer } from "../../lib/escape";
 import { listenApi, type ListenProject } from "../../lib/listen";
-import { currentBase, keepRegion, previewAudio, processSelection, type Interval, type Preview } from "../../lib/listenProcess";
+import { currentBase, keepRegion, previewAudio, processSelection, operationSlots, type OperationSlot, type Interval, type Preview } from "../../lib/listenProcess";
 import RegionEffect from "./RegionEffect";
 import type { Region } from "../../lib/regionEffect";
 import { errorText } from "../../lib/voices";
@@ -25,6 +27,29 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
   const [start, setStart] = useState(initial ? String(initial.start) : "");
   const [end, setEnd] = useState(initial ? String(Math.min(initial.end, limit)) : "");
   const [cursor, setCursor] = useState(time);
+  const [options, setOptions] = useState<(OperationSlot & { binding: ProfileBinding; name: string })[]>([]);
+  const [model, setModel] = useState("");
+  const [probeFailed, setProbeFailed] = useState(false);
+  const slot = options.find(option => option.model === model);
+  useEffect(() => {
+    if (onCopy || !operationSlots.some(slug => profileRegistry(slug)?.identity.stages.includes("ops"))) return;
+    let live = true;
+    const release = requestSetupDetails();
+    void api.setupStatus().then(status => {
+      if (!live) return;
+      const routes = modelRoutes(status);
+      if (!routes) throw new Error("invalid_preview");
+      setOptions(routes.flatMap(route => {
+        const operation = operationSlots.find(slug => slug === route.profile_slug);
+        if (!operation) return [];
+        return route.packages.flatMap(pkg => {
+          const binding = resolveProfile(routes, route, pkg, "ops");
+          return binding ? [{ operation, model: route.route_id, binding, name: route.model }] : [];
+        });
+      }));
+    }).catch(() => { if (live) setProbeFailed(true); });
+    return () => { live = false; release(); };
+  }, [onCopy]);
   useEscapeLayer(onClose);
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -76,13 +101,23 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
           className="block w-full accent-accent" />
       </label>
       {bounds}
-      {valid && <Comparison key={JSON.stringify(range)} pid={pid} project={project} rev={rev} range={range} />}
+      {probeFailed && <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>}
+      {options.length > 0 && <label className="flex flex-wrap items-center gap-2">{t("modelSettings.title")}
+        <select className="max-w-full bg-surface-2 p-1" value={model} onChange={e => setModel(e.target.value)}>
+          <option value="">{t("listenProcess.run")}</option>
+          {options.map(option => <option key={option.model} value={option.model}>{option.name}</option>)}
+        </select>
+      </label>}
+      {slot && <ProfileSlot binding={slot.binding} values={{ route_id: slot.model, session: {}, request: {} }}
+        allowed={false} onChange={() => { throw new Error("invalid_preview"); }} />}
+      {valid && <Comparison key={JSON.stringify([range, model])} pid={pid} project={project} rev={rev} range={range} slot={slot} />}
       </>}
     </>}
   </dialog>;
 }
 
-function Comparison({ pid, project, rev, range, regions, onCopy }: {
+function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
+  slot?: OperationSlot;
   pid: string; project: ListenProject; rev: number; range: Interval; regions?: Region[]; onCopy?: (pid: string) => void;
 }) {
   const { t, i18n } = useTranslation();
@@ -132,6 +167,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
       setPreview(null);
       setFailure(code === "expired" || code === "http_410" ? t("listenProcess.expired") : t("speech.changedElsewhere"));
     } else if (code === "separator unavailable") setFailure(t("listenProcess.missing"));
+    else if (code === "operation unavailable") setFailure(t("speech.engineUnavailable"));
     else if (code === "invalid_preview") setFailure(t("listenProcess.invalidResult"));
     else if (error instanceof JobCancelledError) setFailure(t("listenProcess.cancelled"));
     else setFailure(errorText(error));
@@ -151,7 +187,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
     try {
       const result = await processSelection(pid, project, rev, range, controller.signal, error => {
         if (attempt === generation.current) fail(error);
-      }, regions);
+      }, regions, slot);
       if (controller.signal.aborted) return;
       setPreview(result);
     } catch (error) {
@@ -283,12 +319,21 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
       setWorking(false);
       setFailure(t("listenProcess.cancelled"));
     }}>{t("listenProcess.cancel")}</button> :
-      <button disabled={regions?.length === 0} className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold disabled:opacity-40" onClick={() => void run()}>{regions ? t("idea10.preview") : t("listenProcess.run")}</button>}
+      <button disabled={regions?.length === 0} className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold disabled:opacity-40" onClick={() => void run()}>{regions || slot ? t("idea10.preview") : t("listenProcess.run")}</button>}
     <input className="block w-full accent-accent" aria-label={t("listenProcess.position")} type="range" min={0} max={length}
       step="any" value={position} onChange={e => { stop(); offset.current = e.target.valueAsNumber; setPosition(offset.current); }} />
     {row(-1, t("listenProcess.original"))}
     {preview && <>
       <p className="text-muted">{t("listenProcess.until", { date: new Date(preview.expires_at_ms).toLocaleString(i18n.language) })}</p>
+      {preview.markers && <ol className="flex flex-wrap gap-2 tabnum">
+        {preview.markers.map(frame => <li key={frame}>
+          <button className={button} onClick={() => {
+            stop();
+            offset.current = frame / preview.rate;
+            setPosition(offset.current);
+          }}>{(preview.start + frame / preview.rate).toLocaleString(i18n.language, { maximumFractionDigits: 6 })}</button>
+        </li>)}
+      </ol>}
       {preview.tracks.map(({ index }) => row(index, regions ? t("idea10.result") : t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
       {preview.details?.regions.map(({ start, end }, index) => {
         const frames = Math.round(end * preview.rate) - Math.round(start * preview.rate);
