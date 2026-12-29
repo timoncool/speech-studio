@@ -225,7 +225,7 @@ struct Reservation {
 
 #[derive(Default)]
 pub(super) struct Registry {
-    proposals: Map<String, Assignment>,
+    pub(super) proposals: Map<String, Assignment>,
     pub(super) plans: Map<String, Assignment>,
     active: Map<Uuid, Reservation>,
     fixed: Map<String, Assignment>,
@@ -245,6 +245,16 @@ impl Assignment {
     fn conflicts(&self, other: &Self) -> bool {
         self.request.route_id == other.request.route_id ||
             self.candidate.process_slot.is_some() && self.candidate.process_slot == other.candidate.process_slot
+    }
+
+    pub(super) fn check_profile(&self, live: &Live, models_root: &std::path::Path, digest: [u8; 32],
+        plan_id: Uuid, profile: &ProfileSnapshot) -> Result<()> {
+        ensure!(self.token == plan_id, "selection_changed");
+        ensure!(self.profile() == Some(profile), "profile_changed");
+        let (key, expected) = self.stage.as_ref().context("profile_changed")?;
+        ensure!(models::stage_binding(models_root, key)? == *expected, "selection_changed");
+        ensure!(self.candidate.digest == digest, "digest_changed");
+        self.check(live)
     }
 
     fn check(&self, live: &Live) -> Result<()> {
@@ -422,12 +432,7 @@ impl Sessions {
         let digest = self.catalogue().digest();
         self.access(|live| {
             let plan = live.devices.proposals.get(route).context("selection_changed")?;
-            ensure!(plan.token == plan_id, "selection_changed");
-            ensure!(plan.profile() == Some(&profile), "profile_changed");
-            let (key, expected) = plan.stage.as_ref().context("profile_changed")?;
-            ensure!(models::stage_binding(&self.models, key)? == *expected, "selection_changed");
-            ensure!(plan.candidate.digest == digest, "digest_changed");
-            plan.check(live)?;
+            plan.check_profile(live, &self.models, digest, plan_id, &profile)?;
             let plan = live.devices.proposals.remove(route).context("selection_changed")?;
             live.devices.plans.insert(route.into(), plan.clone());
             Ok(plan)

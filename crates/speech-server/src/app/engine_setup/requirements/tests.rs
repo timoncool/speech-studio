@@ -315,3 +315,24 @@ fn serialized_setup_status_uses_the_voicing_backend_and_existing_component_snaps
     assert_eq!(std::fs::read(models.join("active.json")).unwrap().as_slice(), selection);
     assert!(!models.join(".setup-download.json").exists());
 }
+
+#[test]
+fn selection_forms_cannot_mix_with_package_or_device_fields() {
+    use crate::engines::profiles::packages::Input;
+    let valid = |body| serde_json::from_value::<Input>(body).is_ok_and(|input| input.valid());
+    assert!(valid(json!({"id":"higgs"})));
+    assert!(valid(json!({"key":"asr_engine","value":"whisper"})));
+    assert!(valid(json!({"route_id":"r","release_id":"one"})));
+    for bad in [
+        json!({"id":"higgs","route_id":"r","release_id":"one"}),
+        json!({"key":"asr_engine","value":"whisper","targetId":"t"}),
+        json!({"route_id":"r","release_id":"one","targetId":null}),
+        json!({"route_id":"r","release_id":"one","path":"private"}),
+        json!({"route_id":"r","release_id":"one","url":"private"}),
+        json!({"route_id":"r","release_id":" "}),
+        json!({"route_id":"r","release_id":"one","adapter":"x"}),
+        json!({"key":"release_id","value":"one"}),
+    ] {
+        assert!(!valid(bad));
+    }
+}

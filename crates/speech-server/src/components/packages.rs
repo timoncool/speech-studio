@@ -149,6 +149,7 @@ impl Selection {
         let mut staged = STAGED.lock().expect("package staging pins");
         let mut count = 0;
         let mut bytes = 0;
+        let mut seen = std::collections::BTreeSet::new();
         for (choice, build) in self.choices.iter().zip(&self.builds) {
             let owner = super::families::direct_consumer(&choice.unit_id).map(|p| p.0).unwrap_or(&choice.unit_id);
             ensure!(!manifest.iter().any(|c| c.id == owner && (c.external_url.is_some() || c.delivery != Delivery::Download)),
@@ -157,10 +158,12 @@ impl Selection {
             for role in &build.roles {
                 let file = self.files.iter().find(|f| f.file_id == role.file_id)
                     .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
-                if reused.contains_key(&file.root.destination(&file.path)) {
+                if !seen.insert(&file.file_id) || reused.contains_key(&file.root.destination(&file.path)) {
                     continue;
                 }
-                ensure!(build.roles.len() == 1 || choice.unit_id == "drama3", "missing_consumer");
+                ensure!(build.roles.len() == 1 || matches!(choice.unit_id.as_str(),
+                    "drama3" | "higgs" | "higgs-q6_k" | "higgs-q4_k_m" | "crisperwhisper-turbo"
+                    | "supertonic3" | "sortformer"), "missing_consumer");
                 count += 1;
                 bytes += file.bytes;
                 let id: &str = if build.roles.len() == 1 { owner } else { &file.file_id };
@@ -190,6 +193,8 @@ impl Selection {
                         markers: Box::leak(markers.into_boxed_slice()),
                     }
                 });
+                ensure!(entry.id == id && entry.files[0].sha256 == file.sha256 && entry.size == file.bytes,
+                    "generation_changed");
                 ids.push(id.to_string());
                 components.push(entry.clone());
             }

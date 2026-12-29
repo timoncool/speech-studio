@@ -105,6 +105,8 @@ impl Receipt {
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct Index {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
+    profiles: Map<String, String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
     devices: Map<String, devices::Intent>,
     installed: Map<String, Receipt>,
     selected: Map<String, String>,
@@ -243,7 +245,12 @@ impl Sessions {
             #[cfg(test)] fixture: Mutex::new(None) })
     }
 
-    fn catalogue(&self) -> Snapshot {
+    #[cfg(test)]
+    pub(crate) fn set_fixture(&self, snapshot: Snapshot) {
+        *self.fixture.lock().unwrap() = Some(snapshot);
+    }
+
+    pub(crate) fn catalogue(&self) -> Snapshot {
         #[cfg(test)]
         if let Some(doc) = self.fixture.lock().unwrap().clone() { return doc; }
         Snapshot::current()
@@ -304,16 +311,42 @@ impl Sessions {
     }
 
     fn apply(&self, receipt: &Receipt, intent: Option<&Intent>, startup: bool) -> Result<()> {
+        self.apply_bound(receipt, intent, startup, None)
+    }
+
+    fn apply_bound(&self, receipt: &Receipt, intent: Option<&Intent>, startup: bool,
+        profile: Option<&crate::engines::profiles::packages::Binding>) -> Result<()> {
         let _permit = self.permit()?;
         self.verify(receipt)?;
         self.access(|live| {
             let mut index = live.index.clone();
             let id = &receipt.unit;
             let key = &receipt.key;
+            let mut proposal = None;
             ensure!(index.installed.get(key) == Some(receipt), "not_installed");
             ensure!(!live.removing.iter().flatten().any(|u| receipt.units.contains_key(u)), "busy");
             if let Some(intent) = intent {
                 let action = intent.request.action;
+                if let Some(binding) = profile {
+                    ensure!(binding.inventory.as_ref().is_none_or(|inventory|
+                        Arc::ptr_eq(inventory, &crate::engines::hw::local_inventory())), "selection_changed");
+                    ensure!(action == Action::Select && self.catalogue().digest() == intent.request.digest, "digest_changed");
+                    ensure!(index.revisions.get(id).copied().unwrap_or_default() == intent.revision, "selection_changed");
+                    ensure!(!index.pending.contains_key(id), "busy");
+                    if let Some(plan_id) = binding.plan_id {
+                        let requested = live.devices.proposals.get(&binding.route_id);
+                        let plan = requested.or_else(|| live.devices.plans.get(&binding.route_id))
+                            .context("selection_changed")?;
+                        plan.check_profile(live, &self.models, intent.request.digest, plan_id, &binding.profile)?;
+                        ensure!(plan.generation == *key, "generation_changed");
+                        proposal = requested.cloned();
+                    }
+                    if proposal.is_none() && index.selected.get(id) == Some(key)
+                        && index.profiles.get(&binding.route_id) == Some(key) {
+                        return Ok(());
+                    }
+                    ensure!(!index.held.contains(id) || index.selected.get(id) == Some(key), "held");
+                }
                 if action == Action::Install || action == Action::Repair { return Ok(()); }
                 let revision = index.revisions.entry(id.clone()).or_default();
                 if *revision != intent.revision {
@@ -338,6 +371,10 @@ impl Sessions {
             ensure!(!conflict, "dependency_busy");
             let busy = live.users.keys().chain(&live.resident).any(|old|
                 index.installed.get(old).is_none_or(|r| receipt.conflicts(r)));
+            if let Some(binding) = profile {
+                ensure!(!busy && (!receipt.restart || index.selected.get(id) == Some(key)), "busy");
+                index.profiles.insert(binding.route_id.clone(), key.clone());
+            }
             if index.selected.get(id) != Some(key) && (busy || (receipt.restart && !startup)) {
                 index.pending.insert(id.clone(), key.clone());
             } else {
@@ -348,7 +385,13 @@ impl Sessions {
                     }
                 }
             }
-            self.publish(live, index)
+            self.publish(live, index)?;
+            if let Some(plan) = proposal {
+                let route = &plan.request.route_id;
+                live.devices.proposals.remove(route);
+                live.devices.plans.insert(route.clone(), plan);
+            }
+            Ok(())
         })
     }
 
@@ -384,6 +427,28 @@ fn verify_file(path: &Path, member: &Member) -> Result<()> {
 }
 
 impl Plan {
+    pub(crate) fn selection(&self) -> &Selection { &self.selection }
+
+    pub(crate) fn generation(&self) -> &str { &self.receipt.key }
+
+    pub(crate) fn select_profile(&self, binding: &crate::engines::profiles::packages::Binding,
+        downloads: &super::Downloads) -> Result<()> {
+        use super::downloads::DownloadStatus;
+        let queue = downloads.snapshot().map_err(|_| anyhow::anyhow!("busy"))?.queue;
+        if let Some(job) = queue.items.iter().rev().find(|job| job.ids.iter().any(|id|
+            self.receipt.units.contains_key(id) || self.selection.files().iter().any(|f| &f.file_id == id)))
+        {
+            ensure!(!matches!(job.status, DownloadStatus::Paused | DownloadStatus::Interrupted
+                | DownloadStatus::Downloading | DownloadStatus::Queued), "busy");
+        }
+        self.owner.apply_bound(&self.receipt, Some(&self.intent), false, Some(binding))
+    }
+
+    pub(crate) fn profile_selected(&self, route: &str) -> Result<bool> {
+        self.owner.access(|live| Ok(live.index.selected.get(&self.receipt.unit) == Some(&self.receipt.key)
+            && live.index.profiles.get(route) == Some(&self.receipt.key)))
+    }
+
     pub(super) fn token(&self) -> Result<String, DlError> {
         serde_json::to_string(&self.intent).map(|s| format!("generation:{s}"))
             .map_err(|_| DlError::new("invalid_request", "Invalid generation request"))
@@ -402,6 +467,20 @@ impl Plan {
     }
 
     fn reusable(&self) -> Result<Map<String, PathBuf>> {
+        if crate::engines::profiles::packages::base_unit(&self.receipt.unit)
+            && self.selection.files().iter().all(|f| f.extract == Extract::None)
+        {
+            let mut sources = Map::new();
+            for file in &self.receipt.files {
+                let path = speech_setup::MoveWriter::generation_source(&self.owner.root, &self.owner.models, &file.path)?;
+                if path.try_exists()? && std::fs::metadata(&path)?.len() == file.bytes
+                    && speech_setup::sha256_file(&path, &|| false)?.as_ref() == Some(&file.sha256)
+                {
+                    sources.insert(file.path.clone(), path);
+                }
+            }
+            return Ok(sources);
+        }
         if self.receipt.unit != "drama3" {
             return Ok(Map::new());
         }
@@ -409,7 +488,12 @@ impl Plan {
         self.selection.drama_sources(&self.owner.root, &self.owner.models, selected.as_deref())
     }
 
-    pub(super) fn transfer(&self) -> Result<speech_setup::TransferPlan, DlError> {
+    pub(crate) fn local_bytes(&self) -> Result<u64> {
+        let sources = self.reusable()?;
+        Ok(self.receipt.files.iter().filter(|f| sources.contains_key(&f.path)).map(|f| f.bytes).sum())
+    }
+
+    pub(crate) fn transfer(&self) -> Result<speech_setup::TransferPlan, DlError> {
         let root = &self.owner.root;
         self.reusable().and_then(|sources| {
             if sources.is_empty() {
@@ -453,7 +537,7 @@ impl Plan {
         if !installed || action == Action::Repair {
             ensure!(matches!(action, Action::Install | Action::Update | Action::Repair), "not_installed");
             let _permit = self.owner.permit()?;
-            if self.receipt.unit == "drama3" {
+            if self.receipt.unit == "drama3" || crate::engines::profiles::packages::base_unit(&self.receipt.unit) {
                 let sources = self.reusable()?;
                 if sources.len() != self.receipt.files.len() {
                     ensure!(!self.intent.request.offline, "offline_missing");

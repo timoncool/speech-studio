@@ -1,0 +1,416 @@
+use super::{ProfileSelection, ProfileSnapshot};
+use crate::app::component_sessions::{Action, Plan, Request, Sessions};
+use crate::components::packages::Snapshot;
+use crate::engines::{acpp, hw, models, qwen_tts};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{path::Path, sync::Arc};
+
+#[derive(Deserialize, Serialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum Input {
+    Component { id: String },
+    Slot { key: String, value: String },
+    Route(Route),
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Route {
+    route_id: String,
+    release_id: String,
+    #[serde(rename = "targetId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    target: Option<String>,
+    #[serde(rename = "planId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    plan: Option<String>,
+    #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
+    revision: Option<String>,
+}
+
+fn present<'de, T: Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
+impl Input {
+    pub(crate) fn valid(&self) -> bool {
+        match self {
+            Self::Component { id } => !id.trim().is_empty(),
+            Self::Slot { key, value } => models::is_selection_key(key) && !value.trim().is_empty(),
+            Self::Route(r) => !r.route_id.trim().is_empty() && !r.release_id.trim().is_empty()
+                && r.target.as_ref().is_none_or(|s| !s.trim().is_empty())
+                && r.revision.as_ref().is_none_or(|s| !s.trim().is_empty())
+                && r.plan.as_ref().is_none_or(|s| uuid::Uuid::parse_str(s).is_ok()),
+        }
+    }
+}
+
+pub(crate) struct Binding {
+    pub route_id: String,
+    pub profile: ProfileSnapshot,
+    pub plan_id: Option<uuid::Uuid>,
+    pub inventory: Option<Arc<hw::LocalInventory>>,
+}
+
+type Check<T> = Result<T, &'static str>;
+
+pub(crate) fn base_unit(id: &str) -> bool {
+    matches!(id, "audio8" | "higgs" | "higgs-q6_k" | "higgs-q4_k_m" | "supertonic3"
+        | "qwen3-tts" | "qwen3-tts-q8_0" | "crisperwhisper-turbo" | "parakeet"
+        | "asr-gguf-nemotron" | "asr-gguf-gigaam-v4" | "asr-gguf-gigaam-multilingual"
+        | "smart-turn" | "sortformer")
+}
+
+fn owner(row: &Value, models_root: &Path, settings: &Value) -> Check<&'static str> {
+    use acpp::*;
+    if !super::registered(row) { return Err("unsupported_mode"); }
+    let model = row["model"].as_str().ok_or("route_missing")?;
+    let id = match model {
+        AUDIO8 => "audio8",
+        SUPERTONIC => "supertonic3",
+        SMART_TURN => "smart-turn",
+        DIAR if std::env::var_os("SPEECH_STUDIO_SORTFORMER").is_none() => "sortformer",
+        CRISPERWHISPER if std::env::var_os("SPEECH_STUDIO_CRISPERWHISPER").is_none() => "crisperwhisper-turbo",
+        HIGGS if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none()
+            && settings.get("higgs_model").is_none_or(|v| v == "none") => {
+            let quant = models::resolve_tts(models_root, settings).1;
+            if settings.get("tts").is_some_and(|v| v != &quant) { return Err("quant_changed"); }
+            match quant.as_str() {
+                "q8_0" => "higgs",
+                "q6_k" => "higgs-q6_k",
+                "q4_k_m" => "higgs-q4_k_m",
+                _ => return Err("quant_changed"),
+            }
+        }
+        qwen_tts::ENGINE => {
+            let quant = models::qwen_quant(models_root);
+            if settings.get("qwen_tts_quant").is_some_and(|v| v != &quant) { return Err("quant_changed"); }
+            match quant.as_str() {
+                "Q4_K_M" => "qwen3-tts",
+                "Q8_0" => "qwen3-tts-q8_0",
+                _ => return Err("quant_changed"),
+            }
+        }
+        _ => SERVER_ASR.into_iter().find(|id| *id == model || live_id(id) == Some(model))
+            .and_then(dub_tcpp::model).map(|m| m.component).ok_or("unsupported_model")?,
+    };
+    if !base_unit(id) { return Err("unsupported_model"); }
+    Ok(id)
+}
+
+fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
+    release_id: Option<&str>) -> Check<Vec<Plan>>
+{
+    let unit = snapshot.units().ok_or("packages_absent")?.iter()
+        .find(|u| u.unit_id == id).ok_or("missing_unit")?;
+    let family = match id {
+        "smart-turn" | "sortformer" | "parakeet" => "analysis",
+        "qwen3-tts" | "qwen3-tts-q8_0" | "supertonic3" => "tts",
+        _ => "audio",
+    };
+    if unit.family != family { return Err("unsupported_family"); }
+    let mut plans = Vec::new();
+    for release in unit.releases.iter().filter(|r| release_id.is_none_or(|s| s == r.release_id)) {
+        let variants: std::collections::BTreeSet<_> = release.builds.iter().map(|b| &b.variant).collect();
+        for variant in variants {
+            let request = Request { unit_id: id.into(), release_id: release.release_id.clone(),
+                variant: variant.clone(), digest: snapshot.digest(), action: Action::Select, offline: true };
+            let plan = match sessions.prepare(request) {
+                Ok(plan) => plan,
+                Err(e) if e.to_string() == "digest_changed" => return Err("digest_changed"),
+                Err(_) => continue,
+            };
+            let selection = plan.selection();
+            if selection.builds().iter().any(|b| b.backend != "any" && row["planned_backend"] != b.backend
+                && !(row["planned_backend"] == "cuda" && row["targets"].as_array().is_some_and(|targets|
+                    targets.iter().any(|t| t["targetId"] == row["plannedTargetId"] && t["build"] == b.backend))))
+            { continue; }
+            if selection.choices().iter().any(|c| c.unit_id != id &&
+                !(id.starts_with("qwen3-tts") && c.unit_id == "qwen3-tts-codec"))
+            { continue; }
+            if id.starts_with("qwen3-tts") && !selection.choices().iter().any(|c| c.unit_id == "qwen3-tts-codec")
+            { continue; }
+            plans.push(plan);
+        }
+    }
+    if plans.is_empty() { return Err("package_incompatible"); }
+    Ok(plans)
+}
+
+fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_root: &Path,
+    settings: &Value) -> Check<Vec<Value>>
+{
+    let id = owner(row, models_root, settings)?;
+    let digest: String = snapshot.digest().iter().map(|b| format!("{b:02x}")).collect();
+    let mut result = Vec::new();
+    for plan in plans(sessions, snapshot, id, row, None)? {
+        let selection = plan.selection();
+        let choice = selection.choices().iter().find(|c| c.unit_id == id).ok_or("missing_unit")?;
+        let status = json!(plan.status().map_err(|_| "verification_failed")?);
+        let installed = status["verified"] == true;
+        let local = if installed { selection.bytes() } else { plan.local_bytes().map_err(|_| "verification_failed")? };
+        let selected = plan.profile_selected(row["route_id"].as_str().ok_or("route_missing")?)
+            .map_err(|_| "selection_changed")?;
+        let files: Vec<_> = selection.files().iter().map(|f| json!({
+            "fileId":f.file_id,"role":f.role,"bytes":f.bytes
+        })).collect();
+        let dependencies: Vec<_> = selection.choices().iter().filter(|c| c.unit_id != id)
+            .map(|c| json!({"unitId":c.unit_id,"releaseId":c.release_id,"variant":c.variant})).collect();
+        result.push(json!({
+            "unitId":id,"family":choice.family,"release_id":choice.release_id,"variant":choice.variant,
+            "protocol":choice.protocol,"abi":choice.abi,"generation":status["available"],
+            "files":files,"dependencies":dependencies,"localBytes":local,"downloadBytes":selection.bytes()-local,
+            "installed":installed,"selected":selected,"held":status["held"],"restartRequired":status["restart_required"],
+            "busy":status["in_use"].as_array().is_some_and(|keys| !keys.is_empty()) || !status["pending"].is_null(),
+            "package":(!installed).then(|| json!({"unitId":id,"releaseId":choice.release_id,
+                "variant":choice.variant,"digest":digest,"action":"install","offline":local == selection.bytes()}))
+        }));
+    }
+    Ok(result)
+}
+
+pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
+    let sessions = crate::model_storage::sessions(root);
+    let snapshot = sessions.catalogue();
+    let settings = models::try_load_selection(models_root).map_err(|_| "selection_invalid");
+    let Some(routes) = caps["routes"].as_array_mut() else { return };
+    for row in routes {
+        let result = if snapshot.units().is_none() { Err("packages_absent") } else {
+            settings.as_ref().map_err(|e| *e).and_then(|s| describe(row, &sessions, &snapshot, models_root, s))
+        };
+        match result {
+            Ok(packages) => {
+                if let Some(selected) = packages.iter().find(|p| p["selected"] == true) {
+                    row["selected"] = true.into();
+                    row["selectedReleaseId"] = selected["release_id"].clone();
+                }
+                row["packages"] = packages.into();
+            }
+            Err(reason) => {
+                row["packages"] = json!([]);
+                row["packageReason"] = reason.into();
+            }
+        }
+    }
+}
+
+fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_root: &Path, routes: &[Value], request: &Route,
+    settings: &Value, snapshot: &Snapshot, inventory: Option<Arc<hw::LocalInventory>>) -> Check<Value>
+{
+    let row = routes.iter().find(|r| r["route_id"] == request.route_id).ok_or("route_missing")?;
+    let id = owner(row, models_root, settings)?;
+    let mut candidates = plans(sessions, snapshot, id, row, Some(&request.release_id))?;
+    if candidates.len() != 1 { return Err("ambiguous_release"); }
+    let plan = candidates.remove(0);
+    let choice = plan.selection().choices().iter().find(|c| c.unit_id == id).ok_or("missing_unit")?;
+    if (!row["release_id"].is_null() && row["release_id"] != choice.release_id)
+        || (!row["generation"].is_null() && row["generation"] != plan.generation())
+        || (!row["abi"].is_null() && row["abi"] != choice.abi)
+        || (!row["protocol"].is_null() && row["protocol"] != choice.protocol)
+    { return Err("generation_changed"); }
+    if request.revision.as_ref().is_some_and(|rev| row["revision"] != *rev)
+        || request.target.as_ref().is_some_and(|target| !row["requestedTargetId"].is_null()
+            && row["requestedTargetId"] != *target && row["plannedTargetId"] != *target)
+    { return Err("selection_changed"); }
+    let selection = ProfileSelection {
+        route_id: request.route_id.clone(), session: Default::default(), request: Default::default(),
+        resource: None, target_id: request.target.clone(),
+    };
+    let profile = super::resolve(routes, &selection, None).map_err(|reason| match reason {
+        "target_missing" => "target_missing",
+        "target_conflict" => "target_conflict",
+        "busy" => "busy",
+        "artifact_missing" => "artifact_missing",
+        "generation_changed" => "generation_changed",
+        "package_unknown" => "package_unknown",
+        _ => "route_unavailable",
+    })?;
+    if let Some(target) = row["targets"].as_array().and_then(|targets|
+        targets.iter().find(|t| t["targetId"] == row["plannedTargetId"]))
+    {
+        if let Some(required) = target["requiredBytes"].as_u64() {
+            if target["availableBytes"].as_u64().ok_or("memory_unknown")? < required {
+                return Err(if target["kind"] == "cpu" { "insufficient_ram" } else { "insufficient_vram" });
+            }
+        }
+    }
+    let plan_id = request.plan.as_deref().map(uuid::Uuid::parse_str).transpose().map_err(|_| "selection_changed")?;
+    let binding = Binding { route_id: request.route_id.clone(), profile, plan_id, inventory };
+    let _mutation = downloads.begin_mutation(None).map_err(|_| "busy")?;
+    let _gate = acpp::try_one_at_a_time(row["planned_backend"].as_str().ok_or("backend_unavailable")?).ok_or("busy")?;
+    let _lock = models::selection_writes();
+    if &models::try_load_selection(models_root).map_err(|_| "selection_invalid")? != settings {
+        return Err("selection_changed");
+    }
+    plan.select_profile(&binding, downloads).map_err(|e| match e.to_string().as_str() {
+        "selection_changed" => "selection_changed",
+        "digest_changed" => "digest_changed",
+        "busy" | "dependency_busy" => "busy",
+        "held" => "held",
+        _ => "verification_failed",
+    })?;
+    Ok(json!({"route_id":request.route_id,"release_id":request.release_id,"selected":true,
+        "unitId":id,"variant":choice.variant,"generation":plan.generation(),
+        "targetId":request.target,"revision":row["revision"],"planId":request.plan,
+        "requested_backend":row["requested_backend"],"actual_backend":row["backend"],
+        "requested_device":row["requested_device"],"actual_device":row["actual_device"]}))
+}
+
+pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> {
+    let sessions = crate::model_storage::sessions(&st.repo_root);
+    let snapshot = sessions.catalogue();
+    if snapshot.units().is_none() { return Err("packages_absent"); }
+    let settings = models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")?;
+    let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
+    let caps = crate::components::capabilities::snapshot(&st, settings.clone()).await;
+    tokio::task::spawn_blocking(move || {
+        activate(&sessions, &st.downloads, &st.models_root, caps["routes"].as_array().ok_or("route_missing")?,
+            &request, &settings, &snapshot, Some(inventory))
+    }).await.map_err(|_| "verification_failed")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::components::capabilities;
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    fn fixture() -> Snapshot {
+        let sha: String = Sha256::digest(b"abc").iter().map(|b| format!("{b:02x}")).collect();
+        let doc = json!({"format":1,"files":[{
+            "file_id":"sample","role":"weights","root":"models","bytes":3,"sha256":sha,
+            "path":format!("audio8/{}",speech_engines::audio8::GGUF),"extract":"none",
+            "url":"https://example.invalid/sample"
+        }],"units":[{
+            "unit_id":"audio8","kind":"model","family":"audio",
+            "label":{"en":"Test","ru":"Test","zh":"Test","es":"Test","fr":"Test","pt":"Test"},
+            "releases":[{"release_id":"one","version":"1","order":1,"protocol":"audio8","abi":"gguf",
+                "builds":[{"os":"any","arch":"any","backend":"any","variant":"q8_0",
+                    "roles":[{"role":"weights","file_id":"sample"}]}]}]
+        }]});
+        Snapshot::fixture(speech_setup::package_catalogue::parse(&serde_json::to_vec(&doc).unwrap()).unwrap())
+    }
+
+    fn route() -> Value {
+        let mut row = capabilities::route("audio.cpp", "audio8_tts", acpp::AUDIO8, "tts",
+            acpp_server::Mode::Streaming, false);
+        row["planned_backend"] = json!("cpu");
+        row["requested_backend"] = json!("cpu");
+        row["installed"] = json!(true);
+        row["available"] = json!(true);
+        row["reason"] = json!("not_running");
+        row["route_id"] = super::super::route_id(&row).into();
+        row
+    }
+
+    #[test]
+    fn absent_catalogue_does_not_offer_install_or_change_legacy_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        fs::create_dir(&models).unwrap();
+        let previous = br#"{"tts":"q6_k"}"#;
+        fs::write(models.join("active.json"), previous).unwrap();
+        let mut caps = json!({"routes":[route()]});
+        publish(root.path(), &models, &mut caps);
+        assert_eq!(caps["routes"][0]["packageReason"], "packages_absent");
+        assert_eq!(caps["routes"][0]["packages"], json!([]));
+        assert_eq!(fs::read(models.join("active.json")).unwrap(), previous);
+    }
+
+    #[tokio::test]
+    async fn staged_queue_receipt_is_verified_before_atomic_profile_selection() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let models = root.join("models");
+        assert_eq!(crate::app::models_root(root), models);
+        fs::create_dir(&models).unwrap();
+        let sessions = crate::model_storage::sessions(root);
+        let snapshot = fixture();
+        sessions.set_fixture(snapshot.clone());
+        let downloads = crate::app::Downloads::open(root);
+        let row = route();
+        let settings = json!({});
+        let choose = |row: &Value, request: &Route| activate(&sessions, &downloads, &models,
+            std::slice::from_ref(row), request, &settings, &snapshot, None);
+        let mut request: Route = serde_json::from_value(json!({
+            "route_id":row["route_id"],"release_id":"one"
+        })).unwrap();
+        assert!(choose(&row, &request).is_err());
+        assert!(downloads.snapshot().unwrap().queue.items.is_empty());
+        let before = describe(&row, &sessions, &snapshot, &models, &settings).unwrap();
+        assert_eq!(before[0]["downloadBytes"], 3);
+        assert!(!before[0].to_string().contains("example.invalid"));
+        let mut target = before[0]["package"].clone();
+        target["digest"] = json!(snapshot.digest());
+        let plan = sessions.prepare(serde_json::from_value(target).unwrap()).unwrap();
+        let transfer = plan.transfer().unwrap();
+        let path = root.join(transfer.pins()[0].dest_rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, b"abc").unwrap();
+        let job = plan.execute(&downloads).unwrap().unwrap();
+        let done = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let state = downloads.snapshot().unwrap();
+                let item = state.queue.items.iter().find(|j| j.id == job.id && j.attempt == job.attempt).unwrap();
+                let status = json!(item.status);
+                if status != "queued" && status != "downloading" { break json!(item); }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await.unwrap();
+        assert_eq!(done["status"], "completed", "{done}");
+        let ready = describe(&row, &sessions, &snapshot, &models, &settings).unwrap();
+        assert_eq!(ready[0]["localBytes"], 3);
+        assert_eq!(ready[0]["selected"], false);
+        for status in ["paused", "cancelled"] {
+            let mut stopped = done.clone();
+            stopped["status"] = json!(status);
+            fs::write(models.join(".setup-download.json"), json!({"active":stopped}).to_string()).unwrap();
+            let restored = crate::app::Downloads::open(root);
+            assert_eq!(json!(restored.snapshot().unwrap().queue.items[0].status), status);
+            if status == "paused" {
+                assert_eq!(activate(&sessions, &restored, &models, std::slice::from_ref(&row),
+                    &request, &settings, &snapshot, None).unwrap_err(), "busy");
+            }
+            assert!(!plan.profile_selected(&request.route_id).unwrap());
+        }
+        let receipt = choose(&row, &request).unwrap();
+        assert_eq!(receipt["selected"], true);
+        assert!(receipt["actual_backend"].is_null());
+        let index = models.join(".speech-generations/index.json");
+        let bytes = fs::read(&index).unwrap();
+        assert_eq!(choose(&row, &request).unwrap(), receipt);
+        let mut changed = row.clone();
+        changed["targets"] = json!([
+            {"targetId":"first","backend":"cpu","state":"ready","kind":"cpu"},
+            {"targetId":"second","backend":"cpu","state":"ready","kind":"cpu"}
+        ]);
+        changed["plannedTargetId"] = json!("second");
+        changed["revision"] = json!("new");
+        assert!(choose(&changed, &request).is_err());
+        request.target = Some("first".into());
+        assert!(choose(&changed, &request).is_err());
+        request.target = Some("second".into());
+        request.revision = Some("old".into());
+        assert!(choose(&changed, &request).is_err());
+        request.revision = Some("new".into());
+        assert_eq!(choose(&changed, &request).unwrap()["targetId"], "second");
+        changed["targets"][1]["requiredBytes"] = json!(10);
+        changed["targets"][1]["availableBytes"] = json!(9);
+        assert_eq!(choose(&changed, &request).unwrap_err(), "insufficient_ram");
+        changed["targets"][1]["availableBytes"] = json!(10);
+        changed["generation"] = json!("replaced");
+        assert_eq!(choose(&changed, &request).unwrap_err(), "generation_changed");
+        changed["generation"] = Value::Null;
+        request.plan = Some(uuid::Uuid::new_v4().to_string());
+        assert_eq!(choose(&changed, &request).unwrap_err(), "selection_changed");
+        request.plan = None;
+        let file = models.join(".speech-generations").join(ready[0]["generation"].as_str().unwrap())
+            .join("models/audio8").join(speech_engines::audio8::GGUF);
+        fs::write(&file, b"bad").unwrap();
+        assert!(choose(&changed, &request).is_err());
+        fs::remove_file(file).unwrap();
+        assert!(choose(&changed, &request).is_err());
+        assert_eq!(fs::read(index).unwrap(), bytes);
+        assert!(!models.join("active.json").exists());
+    }
+}
