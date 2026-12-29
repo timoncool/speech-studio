@@ -75,14 +75,15 @@ function ClipTranscript({ row, onChange, disabled }: { row: VoxClip; onChange: (
   const { t } = useTranslation();
   const area = useRef<HTMLTextAreaElement>(null);
   const value = row.edit ?? row.original ?? "";
+  const { transcript } = row;
+  const targetKey = JSON.stringify([row.id, transcript?.name, transcript?.size, transcript?.lastModified,
+    row.original, row.textError]);
   return <>
-    <label className="block">
-      <span className="sr-only">{t("voxclips.text", { name: row.file.name })}</span>
-      <textarea ref={area} rows={2} value={value}
-        placeholder={t("voxclips.placeholder")} onChange={event => onChange(event.target.value)}
-        className="block w-full rounded-lg bg-[var(--color-surface-2)] p-2 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" />
-    </label>
-    <FieldDictation area={area} value={value} onChange={onChange} targetKey={row.id} disabled={disabled} />
+    <textarea ref={area} rows={2} value={value} aria-label={t("voxclips.text", { name: row.file.name })}
+      placeholder={t("voxclips.placeholder")} onChange={event => onChange(event.target.value)}
+      className="block w-full rounded-lg bg-[var(--color-surface-2)] p-2 focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]" />
+    <FieldDictation area={area} value={value} onChange={onChange} targetKey={targetKey}
+      clipFilename={row.file.name} disabled={disabled} />
   </>;
 }
 

@@ -137,7 +137,7 @@ it("keeps transfer text redacted, requires a human and enforces the sample limit
   expect(network).toHaveBeenCalledTimes(4);
 });
 
-it.each(["secretary.wav", "token.wav"])("dictates into the labelled training transcript for %s", async name => {
+it.each(["last.wav", "secretary.wav", "token.wav"])("dictates into the labelled training transcript for %s", async name => {
   const { calls } = recorder();
   const submit = vi.fn();
   const { container } = await mount(<VoxTrainingClips onSubmit={submit} />);
@@ -150,10 +150,63 @@ it.each(["secretary.wav", "token.wav"])("dictates into the labelled training tra
   await click(mic);
   await click(mic);
   expect(input.value).toBe("новое");
-  expect(input.closest("label")?.textContent).toContain(name);
+  expect(input.getAttribute("aria-label")).toContain(name);
   expect(container.textContent).toContain("voxclips.restore");
   expect(calls).toEqual(["start", "finish"]);
   expect(submit).not.toHaveBeenCalled();
+});
+
+it.each(["pairing", "read"])("cancels pending training dictation on TXT %s under a local draft", async stage => {
+  const { network, calls, insert } = recorder();
+  const { container } = await mount(<VoxTrainingClips onSubmit={vi.fn()} />);
+  const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const select = (files: File[]) => act(async () => {
+    Object.defineProperty(picker, "files", { configurable: true, value: files });
+    picker.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  const wav = new File([], "clip.wav");
+  const txt = new File(["original"], "clip.txt");
+  let finishRead!: (bytes: ArrayBuffer) => void;
+  const read = vi.spyOn(txt, "arrayBuffer").mockReturnValue(new Promise(resolve => { finishRead = resolve; }));
+  await select(stage === "pairing" ? [wav] : [wav, txt]);
+  const input = container.querySelector("textarea")!;
+  await act(async () => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "local draft");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const mic = container.querySelector<HTMLButtonElement>('button[aria-label="fieldDictation.start"]')!;
+  await click(mic);
+  let finishRecognition!: (response: Response) => void;
+  network.mockReturnValueOnce(new Promise(resolve => { finishRecognition = resolve; }));
+  await click(mic);
+  expect(mic.disabled).toBe(true);
+  expect(calls).toEqual(["start"]);
+  if (stage === "pairing") {
+    await select([txt]);
+    expect(calls).toEqual(["start", "cancel"]);
+  }
+  expect(read).toHaveBeenCalledOnce();
+  await act(async () => finishRead(new TextEncoder().encode("original").buffer));
+  expect(calls).toEqual(["start", "cancel"]);
+  await act(async () => finishRecognition(reply({ text: "late", final: true })));
+  expect(container.querySelector("textarea")).toBe(input);
+  expect(input.value).toBe("local draft");
+  expect(insert).not.toHaveBeenCalled();
+  await click(Array.from(container.querySelectorAll("button")).find(button => button.textContent === "voxclips.restore")!);
+  expect(input.value).toBe("original");
+});
+
+it("still blocks credential labels outside the training filename", async () => {
+  const { network } = recorder();
+  const { container } = await mount(<VoxTrainingClips onSubmit={vi.fn()} />);
+  const picker = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(picker, "files", { configurable: true, value: [new File([], "token.wav")] });
+  await act(async () => { picker.dispatchEvent(new Event("change", { bubbles: true })); });
+  const input = container.querySelector("textarea")!;
+  input.setAttribute("aria-label", "API key token.wav");
+  await click(container.querySelector<HTMLButtonElement>('button[aria-label="fieldDictation.start"]')!);
+  expect(network).not.toHaveBeenCalled();
 });
 
 it.each([["old", "updated"], [null, ""]] as const)(

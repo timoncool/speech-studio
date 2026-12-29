@@ -13,6 +13,7 @@ type Props = {
   onChange: (value: string) => void;
   targetKey: string;
   mcpRedactedSample?: boolean;
+  clipFilename?: string;
   lang?: string;
   disabled?: boolean;
 };
@@ -27,13 +28,16 @@ type Session = {
   cancelled: boolean;
 };
 
-function editable(input: HTMLTextAreaElement, { mcpRedactedSample }: Props) {
-  return input instanceof HTMLTextAreaElement && input.isConnected && !input.readOnly &&
+function editable(input: HTMLTextAreaElement, { mcpRedactedSample, clipFilename }: Props) {
+  if (!(input instanceof HTMLTextAreaElement)) return false;
+  const ariaLabel = input.getAttribute("aria-label");
+  const fieldLabel = clipFilename ? ariaLabel?.replace(clipFilename, "") : ariaLabel;
+  return input.isConnected && !input.readOnly &&
     !input.disabled && !input.matches(":disabled") &&
     !input.closest("[inert],[data-secret],[aria-disabled=true],[aria-readonly=true]") &&
     !input.parentElement?.closest("[data-mcp-secret]") &&
     input.hasAttribute("data-mcp-secret") === !!mcpRedactedSample &&
-    ![input.name, input.id, input.autocomplete, input.getAttribute("type"), input.getAttribute("aria-label")]
+    ![input.name, input.id, input.autocomplete, input.getAttribute("type"), fieldLabel]
       .some(label => label && /password|passwd|secret|token|api[-_ ]?key|private[-_ ]?key|^key$|парол|ключ/i.test(label));
 }
 
