@@ -8,6 +8,14 @@ const ORT_PATH: &str = "ORT_DYLIB_PATH";
 const CHILD_ROOT: &str = "SPEECH_TEST_ORT_UPGRADE_ROOT";
 
 fn isolated(prepare: impl FnOnce(&Path) -> Option<PathBuf>, check: impl FnOnce(&Path, Option<PathBuf>)) {
+    isolated_with_restart(prepare, check, false);
+}
+
+fn isolated_with_restart(
+    prepare: impl FnOnce(&Path) -> Option<PathBuf>,
+    check: impl FnOnce(&Path, Option<PathBuf>),
+    restart_required: bool,
+) {
     if let Some(root) = env::var_os(CHILD_ROOT) {
         let root = Path::new(&root);
         let inherited = env::var_os(ORT_PATH).map(PathBuf::from);
@@ -33,8 +41,9 @@ fn isolated(prepare: impl FnOnce(&Path) -> Option<PathBuf>, check: impl FnOnce(&
     };
     let output = child.output().unwrap();
     assert!(output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"), "{output:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(stderr.contains("ONNX Runtime: restart_required"), restart_required, "{stderr}");
     if first_run {
-        let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(&format!("ONNX Runtime ({ORT_LIBRARY}) not found")), "{stderr}");
     }
 }
@@ -50,12 +59,6 @@ fn selected() -> PathBuf {
 
 fn cpu(root: &Path) -> PathBuf {
     ort_candidates(&root.join("models")).pop().unwrap()
-}
-
-fn preferred(root: &Path) -> PathBuf {
-    let candidates = ort_candidates(&root.join("models"));
-    let build = if speech_sys::hw::gpu_report().cuda13_ok { candidates.first() } else { candidates.last() };
-    build.unwrap().clone()
 }
 
 fn old_cpu(root: &Path) -> PathBuf {
@@ -117,16 +120,92 @@ fn windows_case_and_separator_variants_match() {
     );
 }
 
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[test]
+fn both_builds_without_providers_use_cpu() {
+    check_incomplete_pair(None);
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[test]
+fn both_builds_without_cuda_provider_use_cpu() {
+    check_incomplete_pair(Some("shared"));
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[test]
+fn both_builds_without_shared_provider_use_cpu() {
+    check_incomplete_pair(Some("cuda"));
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+fn check_incomplete_pair(provider: Option<&str>) {
+    isolated(
+        |root| {
+            let builds = ort_candidates(&root.join("models"));
+            install(&builds[0]);
+            install(&cpu(root));
+            if let Some(name) = provider {
+                install_provider(&builds[0], name);
+            }
+            Some(old_cpu(root))
+        },
+        |root, _| {
+            assert_eq!(selected(), cpu(root));
+            point_ort(root);
+            assert_eq!(selected(), cpu(root));
+        },
+    );
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+fn install_provider(gpu: &Path, name: &str) {
+    let file = if cfg!(windows) {
+        format!("onnxruntime_providers_{name}.dll")
+    } else {
+        format!("libonnxruntime_providers_{name}.so")
+    };
+    install(&gpu.with_file_name(file));
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[test]
+fn installed_gpu_library_stays_pinned_when_cpu_is_downloaded() {
+    isolated_with_restart(
+        |root| {
+            install(&ort_candidates(&root.join("models"))[0]);
+            None
+        },
+        |root, _| {
+            let gpu = &ort_candidates(&root.join("models"))[0];
+            assert_eq!(selected(), *gpu);
+            install(&cpu(root));
+            point_ort(root);
+            assert_eq!(selected(), *gpu);
+        },
+        true,
+    );
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
 #[test]
 fn both_builds_follow_the_device_choice() {
     isolated(
         |root| {
-            for candidate in ort_candidates(&root.join("models")) {
-                install(&candidate);
-            }
+            let builds = ort_candidates(&root.join("models"));
+            install(&builds[0]);
+            install_provider(&builds[0], "shared");
+            install_provider(&builds[0], "cuda");
+            install(&cpu(root));
             Some(old_cpu(root))
         },
-        |root, _| assert_eq!(selected(), preferred(root)),
+        |root, _| {
+            let builds = ort_candidates(&root.join("models"));
+            let expected = if speech_sys::hw::gpu_report().cuda13_ok { &builds[0] } else { &builds[1] };
+            assert_eq!(selected(), *expected);
+            point_ort(root);
+            assert_eq!(selected(), *expected);
+        },
     );
 }
 
@@ -136,19 +215,28 @@ fn unset_without_a_runtime_tracks_the_first_download() {
         |_| None,
         |root, inherited| {
             assert_eq!(inherited, None);
-            let pending = preferred(root);
+            let pending = cpu(root);
             assert_eq!(selected(), pending);
             assert!(!pending.exists());
             point_ort(root);
             assert_eq!(selected(), pending);
 
-            let candidates = ort_candidates(&root.join("models"));
-            let downloaded = match candidates.as_slice() {
-                [only] => only,
-                [gpu, cpu] if *gpu == pending => cpu,
-                [gpu, _] => gpu,
-                other => panic!("unexpected runtime candidates: {other:?}"),
-            };
+            install(&pending);
+            point_ort(root);
+            assert_eq!(selected(), pending);
+            assert!(selected().is_file());
+        },
+    );
+}
+
+#[cfg(all(any(windows, target_os = "linux"), target_arch = "x86_64"))]
+#[test]
+fn first_download_can_replace_the_missing_cpu_with_the_only_gpu_library() {
+    isolated(
+        |_| None,
+        |root, _| {
+            assert_eq!(selected(), cpu(root));
+            let downloaded = &ort_candidates(&root.join("models"))[0];
             install(downloaded);
             point_ort(root);
             assert_eq!(selected(), *downloaded);
@@ -161,7 +249,7 @@ fn waits_for_this_installation_then_picks_the_downloaded_cpu() {
     isolated(
         |root| Some(old_cpu(root)),
         |root, _| {
-            assert_eq!(selected(), preferred(root));
+            assert_eq!(selected(), cpu(root));
             assert!(!selected().exists());
             install(&cpu(root));
             point_ort(root);
@@ -238,6 +326,8 @@ fn unset_selects_the_installed_cpu() {
         },
         |root, inherited| {
             assert_eq!(inherited, None);
+            assert_eq!(selected(), cpu(root));
+            point_ort(root);
             assert_eq!(selected(), cpu(root));
         },
     );
