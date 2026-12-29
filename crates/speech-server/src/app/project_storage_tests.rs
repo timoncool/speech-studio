@@ -287,6 +287,106 @@ fn with_late_writer(kind: Kind, ws: &Path, id: &str, exercise: impl FnOnce(&dyn 
 }
 
 #[tokio::test]
+async fn editor_puts_in_flight_across_delete_and_restore_leave_list_and_get_consistent() {
+    use axum::body::{to_bytes, Body};
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let request = |method: &str, path: &str, body| {
+        Request::builder().method(method).uri(path)
+            .header("host", "127.0.0.1:8797")
+            .header("content-type", "application/json")
+            .header("x-speech-window", "editor")
+            .body(body).unwrap()
+    };
+    async fn decode(response: axum::response::Response) -> Value {
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let id = pid();
+        let dir = state.workspace.join(&id);
+        let mut original = saved_project(kind, &state.workspace, &id);
+        let mut edits = kind.load(&state.workspace, &id).unwrap();
+        edits["name"] = json!("late");
+        let app = state.router_with_test_bin();
+        let path = format!("/projects/{id}");
+        let editor = match kind {
+            Kind::Speech => path.clone(),
+            Kind::Listening => format!("/listen/{id}"),
+        };
+        let send = |method: &str, uri: &str| app.clone().oneshot(request(method, uri, Body::empty()));
+        // Body extraction starts after the middleware observes the revision. Neither
+        // PUT supplies a client revision, so only that observation fences the restore.
+        let pause_put = || {
+            let (started, ready) = tokio::sync::oneshot::channel();
+            let (resume, release) = tokio::sync::oneshot::channel();
+            let data = edits.to_string();
+            let body = Body::from_stream(futures_util::stream::once(async move {
+                started.send(()).unwrap();
+                release.await.unwrap();
+                Ok::<_, std::io::Error>(data)
+            }));
+            let result = tokio::spawn(app.clone().oneshot(request("PUT", &editor, body)));
+            (ready, resume, result)
+        };
+        let (first, resume_deleted, deleted) = pause_put();
+        let (second, resume_restored, restored) = pause_put();
+        first.await.unwrap();
+        second.await.unwrap();
+        assert_eq!(send("DELETE", &path).await.unwrap().status(), StatusCode::OK);
+        resume_deleted.send(()).unwrap();
+        let rejected = deleted.await.unwrap().unwrap();
+        assert_eq!(rejected.status(), StatusCode::CONFLICT, "{kind:?}");
+        assert_eq!(decode(rejected).await["error"], "project_changed");
+        assert!(!dir.try_exists().unwrap());
+        assert_eq!(contents(&dir.with_extension("bin")), original);
+        assert_eq!(decode(send("GET", "/projects").await.unwrap()).await, json!({"projects":[]}));
+
+        let (restore, list, get) = tokio::join!(
+            send("POST", &format!("{path}/restore")),
+            send("GET", "/projects"),
+            send("GET", &editor),
+        );
+        let restore = restore.unwrap();
+        assert_eq!(restore.status(), StatusCode::OK);
+        assert_eq!(restore.headers()["x-project-rev"], "2");
+        resume_restored.send(()).unwrap();
+        let rejected = restored.await.unwrap().unwrap();
+        assert_eq!(rejected.status(), StatusCode::CONFLICT, "{kind:?}");
+        assert_eq!(decode(rejected).await["error"], "project_changed");
+        original.insert(".project.rev".into(), b"2".to_vec());
+        assert_eq!(contents(&dir), original);
+
+        let fresh = send("GET", &editor).await.unwrap();
+        assert_eq!(fresh.status(), StatusCode::OK);
+        assert_eq!(fresh.headers()["x-project-rev"], "2");
+        let document = decode(fresh).await;
+        assert_eq!(document["name"], "original");
+        let cards = decode(send("GET", "/projects").await.unwrap()).await;
+        assert!(cards.get("errors").is_none());
+        assert_eq!(cards["projects"].as_array().unwrap().len(), 1);
+        let card = &cards["projects"][0];
+        assert_eq!(card["pid"], id);
+        assert_eq!(card["kind"], document["kind"]);
+        assert_eq!(card["name"], document["name"]);
+        let during = decode(list.unwrap()).await;
+        assert!(during == json!({"projects":[]}) || during == cards, "{during}");
+        let during = get.unwrap();
+        if during.status() == StatusCode::OK {
+            assert_eq!(during.headers()["x-project-rev"], "2");
+            assert_eq!(decode(during).await, document);
+        } else {
+            assert_eq!(during.status(), StatusCode::CONFLICT);
+            assert_eq!(decode(during).await["error"], "project_changed");
+        }
+    }
+}
+
+#[tokio::test]
 async fn late_storage_writes_leave_the_destination_free_for_explicit_restore_and_retry() {
     for kind in [Kind::Speech, Kind::Listening] {
         let root = tempfile::tempdir().unwrap();

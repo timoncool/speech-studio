@@ -986,6 +986,14 @@ mod route_tests {
         std::fs::rename(dir.with_extension("bin"), dir).map_err(|e| e.to_string())
     }
 
+    impl AppState {
+        pub(crate) fn router_with_test_bin(self) -> Router {
+            crate::build_router(self).layer(axum::Extension(TestBin {
+                delete: move_to_bin, restore: return_from_bin,
+            }))
+        }
+    }
+
     fn window_request(method: &str, path: &str, window: &str, body: Value) -> Request<Body> {
         let mut req = request(method, path, body);
         req.headers_mut().insert("x-speech-window", window.parse().unwrap());
