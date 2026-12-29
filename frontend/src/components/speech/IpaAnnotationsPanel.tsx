@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { ipaClient, type AuthorIpaRequest, type IpaTarget, type IpaView } from "../../lib/ipaAnnotations";
+import { ipaClient, type AuthorIpaRequest, type AuthorIpaSuggestionsRequest, type IpaTarget, type IpaView } from "../../lib/ipaAnnotations";
+import IpaSuggestions from "./IpaSuggestions";
 import type { Focus } from "../../lib/performance/ranges";
 import IpaReadingText from "./IpaReadingText";
 
@@ -8,6 +9,7 @@ export type IpaAnnotationsProps = {
   target: IpaTarget;
   selection: Focus | null;
   request: AuthorIpaRequest;
+  suggest?: AuthorIpaSuggestionsRequest;
   onChanged: (target: IpaTarget, revision: number) => void;
   readOnly?: boolean;
 };
@@ -26,10 +28,10 @@ export default function IpaAnnotationsPanel(props: IpaAnnotationsProps) {
       return next;
     });
   }
-  return <Session key={JSON.stringify([key, rev, text])} {...props} draft={drafts.get(key)} update={update} />;
+  return <Session key={JSON.stringify([key, rev, text, props.target.lang, !!props.readOnly])} {...props} draft={drafts.get(key)} update={update} />;
 }
 
-function Session({ target, selection, request, onChanged, readOnly, draft, update }: IpaAnnotationsProps & {
+function Session({ target, selection, request, suggest, onChanged, readOnly, draft, update }: IpaAnnotationsProps & {
   draft?: Draft; update: (value: Draft | undefined) => void;
 }) {
   const { t } = useTranslation();
@@ -59,6 +61,20 @@ function Session({ target, selection, request, onChanged, readOnly, draft, updat
   const editing = draft ?? (selection && { ipa: match?.ipa ?? "", focus: selection, origin: target, id: match?.id });
   const moved = editing && (editing.origin.text !== text || editing.origin.rev !== rev);
   const writable = view?.writable && !readOnly && !saved;
+
+  async function confirmSuggestion(checked: Preview) {
+    const token = generation.current;
+    setBusy(true);
+    setPreview(null);
+    try {
+      const revision = await checked.change();
+      if (generation.current !== token) return;
+      setSaved(true);
+      onChanged(target, revision);
+    } finally {
+      if (generation.current === token) setBusy(false);
+    }
+  }
 
   function edit(next: Draft | undefined) {
     setPreview(null);
@@ -125,6 +141,9 @@ function Session({ target, selection, request, onChanged, readOnly, draft, updat
           <button type="button" onClick={() => edit(undefined)}>{t("ipaRead.cancel")}</button>
         </> : <span>{t("ipaRead.select")}</span>}
       </fieldset>}
+      {writable && view && selection && suggest && (!target.lang || target.lang === "ru") &&
+        <IpaSuggestions key={JSON.stringify(selection)} view={view} selection={selection} request={request}
+          suggest={suggest} busy={busy} confirm={confirmSuggestion} />}
     </section>
   );
 }

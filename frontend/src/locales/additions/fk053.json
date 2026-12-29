@@ -1,0 +1,122 @@
+{
+  "en": {
+    "ipaSuggest": {
+      "open": "Suggest IPA for selection",
+      "choose": "Choose one reading to preview. After saving, request new drafts for the remaining words.",
+      "protected": "Author’s reading protected",
+      "conflict": "Conflicting readings: choose explicitly",
+      "stress": "Specify stress",
+      "manual": "No suggestion available",
+      "vowel": "Stressed vowel in {{word}}",
+      "unset": "Not specified",
+      "draft": "Draft",
+      "author": "Author’s choice",
+      "lexical": "Lexicon",
+      "context": "Context",
+      "acute": "Acute accent",
+      "yo": "Letter ё",
+      "parsed_plus": "Plus sign",
+      "drama3": "Drama 3 preview"
+    }
+  },
+  "ru": {
+    "ipaSuggest": {
+      "open": "Предложить IPA для выделения",
+      "choose": "Выберите одно чтение для проверки. После сохранения запросите черновики для остальных слов заново.",
+      "protected": "Авторское чтение защищено",
+      "conflict": "Варианты расходятся: выберите чтение",
+      "stress": "Уточните ударение",
+      "manual": "Нет подходящего варианта",
+      "vowel": "Ударная гласная в слове «{{word}}»",
+      "unset": "Не указана",
+      "draft": "Черновик",
+      "author": "Выбор автора",
+      "lexical": "Словарь",
+      "context": "Контекст",
+      "acute": "Знак ударения",
+      "yo": "Буква ё",
+      "parsed_plus": "Знак плюса",
+      "drama3": "Проба Drama 3"
+    }
+  },
+  "zh": {
+    "ipaSuggest": {
+      "open": "为所选文本提供国际音标建议",
+      "choose": "请选择一种读音进行预览。保存后，请重新获取其余词语的读音草稿。",
+      "protected": "作者的读音已受保护",
+      "conflict": "读音有冲突，请手动选择",
+      "stress": "请指定重音",
+      "manual": "暂无建议",
+      "vowel": "“{{word}}”中的重读元音",
+      "unset": "未指定",
+      "draft": "草稿",
+      "author": "作者选择",
+      "lexical": "词典",
+      "context": "上下文",
+      "acute": "重音符号",
+      "yo": "字母 ё",
+      "parsed_plus": "加号",
+      "drama3": "Drama 3 预览"
+    }
+  },
+  "es": {
+    "ipaSuggest": {
+      "open": "Sugerir AFI para la selección",
+      "choose": "Elige una lectura para revisarla. Tras guardar, vuelve a pedir borradores para las demás palabras.",
+      "protected": "Lectura del autor protegida",
+      "conflict": "Lecturas en conflicto: elige una",
+      "stress": "Indica el acento",
+      "manual": "No hay sugerencias",
+      "vowel": "Vocal tónica de «{{word}}»",
+      "unset": "Sin especificar",
+      "draft": "Borrador",
+      "author": "Elección del autor",
+      "lexical": "Léxico",
+      "context": "Contexto",
+      "acute": "Acento agudo",
+      "yo": "Letra ё",
+      "parsed_plus": "Signo más",
+      "drama3": "Vista previa de Drama 3"
+    }
+  },
+  "pt": {
+    "ipaSuggest": {
+      "open": "Sugerir AFI para a seleção",
+      "choose": "Escolha uma leitura para conferir. Depois de salvar, solicite novos rascunhos para as demais palavras.",
+      "protected": "Leitura do autor protegida",
+      "conflict": "Leituras divergentes: escolha uma",
+      "stress": "Indique a sílaba tônica",
+      "manual": "Nenhuma sugestão disponível",
+      "vowel": "Vogal tônica de “{{word}}”",
+      "unset": "Não especificada",
+      "draft": "Rascunho",
+      "author": "Escolha do autor",
+      "lexical": "Léxico",
+      "context": "Contexto",
+      "acute": "Acento agudo",
+      "yo": "Letra ё",
+      "parsed_plus": "Sinal de mais",
+      "drama3": "Prévia do Drama 3"
+    }
+  },
+  "fr": {
+    "ipaSuggest": {
+      "open": "Proposer une transcription API de la sélection",
+      "choose": "Choisissez une lecture à vérifier. Après enregistrement, redemandez des propositions pour les autres mots.",
+      "protected": "Lecture de l’auteur protégée",
+      "conflict": "Lectures divergentes : choisissez-en une",
+      "stress": "Précisez l’accent tonique",
+      "manual": "Aucune proposition disponible",
+      "vowel": "Voyelle accentuée de « {{word}} »",
+      "unset": "Non précisée",
+      "draft": "Brouillon",
+      "author": "Choix de l’auteur",
+      "lexical": "Lexique",
+      "context": "Selon le contexte",
+      "acute": "Accent aigu",
+      "yo": "Lettre ё",
+      "parsed_plus": "Signe plus",
+      "drama3": "Aperçu de Drama 3"
+    }
+  }
+}

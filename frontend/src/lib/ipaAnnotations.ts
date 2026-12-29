@@ -1,7 +1,7 @@
 import { fromSelection, toSelection, type Focus } from "./performance/ranges";
 import { textareaSourceRange } from "./textareaSource";
 
-export type IpaTarget = { pid: string; block_id: string; rev: number; text: string };
+export type IpaTarget = { pid: string; block_id: string; rev: number; text: string; lang?: string };
 type Source = Focus & { block_id: string; digest: string };
 type Note = { source: Source; id: string; ipa: string; stale: boolean };
 export type IpaView = IpaTarget & { digest: string; writable: boolean; entries: Note[]; stale: Note[] };
@@ -11,6 +11,47 @@ type Operation = { create: Binding } | { rebind: Binding & { id: string } };
 // The server requires an in-process AuthorWindow extension, not browser headers.
 export type AuthorIpaRequest = (pid: string, bid: string, revision: number,
   action?: { preview: Operation } | { change: Operation }) => Promise<unknown>;
+
+type Span = { start: number; end: number; source: string };
+export type StressChoice = Span & { vowel: number };
+export type AuthorIpaSuggestionsRequest = (pid: string, bid: string, revision: number,
+  body: { selection: Span; choices: StressChoice[] }) => Promise<unknown>;
+const origins = ["author", "lexical", "context", "acute", "yo", "parsed_plus", "drama3"] as const;
+const classes = ["proposal", "context_option", "lexical_option", "manual", "needs_stress", "conflict", "protected", "gap"] as const;
+export type IpaPiece = Span & {
+  class: typeof classes[number];
+  reason: string | null;
+  vowels: { vowel: number; start: number }[];
+  options: { origin: typeof origins[number]; ipa: string; vowel: number; draft?: boolean }[];
+};
+
+export async function ipaSuggestions(request: AuthorIpaSuggestionsRequest, view: IpaView, focus: Focus, choices: StressChoice[]) {
+  check(view.writable);
+  toSelection(view.text, focus);
+  const selection = { start: focus.from, end: focus.to, source: focus.expected };
+  const reply = await request(view.pid, view.block_id, view.rev, { selection, choices }) as {
+    rev: number; selection: Span; pieces: IpaPiece[];
+  };
+  check(reply?.rev === view.rev && reply.selection?.start === focus.from && reply.selection.end === focus.to &&
+    reply.selection.source === focus.expected && Array.isArray(reply.pieces));
+  let cursor = focus.from;
+  for (const piece of reply.pieces) {
+    const { start, end, source, options, vowels } = piece;
+    check(start === cursor && end <= focus.to && classes.includes(piece.class) &&
+      Array.isArray(options) && Array.isArray(vowels));
+    toSelection(view.text, { from: start, to: end, expected: source });
+    if (piece.class === "protected" || piece.class === "gap") check(!options.length && !vowels.length);
+    if (view.entries.some(note => note.source.from < end && note.source.to > start)) check(piece.class === "protected");
+    vowels.forEach((v, index) => check(v.vowel === index && Number.isInteger(v.start) && v.start >= start && v.start < end));
+    for (const option of options) {
+      check(origins.includes(option.origin) && typeof option.ipa === "string" && option.ipa.trim() &&
+        (option.origin !== "drama3" || option.draft === true));
+    }
+    cursor = end;
+  }
+  check(cursor === focus.to);
+  return reply.pieces;
+}
 
 export function ipaSelection(text: string, value: string, start: number, end: number) {
   return fromSelection(text, ...textareaSourceRange(text, value, start, end));
