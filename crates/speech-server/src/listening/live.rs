@@ -12,8 +12,19 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use crate::app::Localize;
+use crate::app::component_sessions::{JobSnapshot, Sessions};
 use crate::audio::wavio::to_16k;
 use crate::engines::{acpp, asr::LiveStop};
+
+#[cfg(test)]
+mod move_tests;
+
+struct Worker {
+    handle: Option<std::thread::JoinHandle<()>>,
+    snapshot: JobSnapshot,
+}
+
+static JOINED: std::sync::Condvar = std::sync::Condvar::new();
 
 /// A pause this long after speech ends the utterance.
 const PAUSE_SECS: f64 = 0.7;
@@ -66,7 +77,7 @@ struct Live {
     engine: String,
     lang: String,
     stop: Arc<LiveStop>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    worker: Option<Worker>,
 }
 
 fn live() -> &'static Mutex<Option<Live>> {
@@ -80,13 +91,29 @@ fn with<R>(f: impl FnOnce(&mut Live) -> R) -> Option<R> {
 
 /// Starts recognising the recording that has just started, in `lang`.
 pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> Result<(), String> {
-    let choice = crate::app::recognition::choice_of(repo_root, models_root, lang, &t!("listen-live-name"), engine)?;
-    if !crate::engines::vad::installed(models_root) {
-        return Err(t!("listen-live-no-vad"));
+    start_with(repo_root, models_root, lang, || {
+        let choice = crate::app::recognition::choice_of(repo_root, models_root, lang, &t!("listen-live-name"), engine)?;
+        if !crate::engines::vad::installed(models_root) {
+            return Err(t!("listen-live-no-vad"));
+        }
+        let lease = live_lease(models_root)?;
+        Ok((choice.label(), move |stop| run(choice, repo_root, models_root, lang, stop, 0.0, lease)))
+    })
+}
+
+type Started = Result<std::thread::JoinHandle<()>, String>;
+
+fn start_with<F>(root: &Path, models: &Path, lang: &str, prepare: impl FnOnce() -> Result<(String, F), String>) -> Result<(), String>
+where F: FnOnce(Arc<LiveStop>) -> Started {
+    let snapshot = Sessions::pin_live(root, models).map_err(|e| e.to_string())?;
+    let (engine, spawn) = prepare()?;
+    let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
+    if slot.is_some() {
+        return Err("busy".into());
     }
-    let lease = live_lease(models_root)?;
     let stop = Arc::new(LiveStop::default());
-    *live().lock().unwrap_or_else(|p| p.into_inner()) = Some(Live {
+    let handle = spawn(stop.clone())?;
+    *slot = Some(Live {
         lines: Vec::new(),
         partial: None,
         draft: None,
@@ -98,36 +125,65 @@ pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> 
         echo: Default::default(),
         words: Default::default(), duplex_secs: 0.0, turn_error: None,
         zero: std::time::Instant::now(),
-        engine: choice.label(),
+        engine,
         lang: lang.to_string(),
-        stop: stop.clone(),
-        worker: None,
+        stop,
+        worker: Some(Worker { handle: Some(handle), snapshot }),
     });
-    run(choice, repo_root, models_root, lang, stop, 0.0, lease);
     Ok(())
 }
 
 /// The recogniser of the running conversation is changed while the microphone goes on recording: the next phrase is
 /// heard by `engine`, what was heard stays. Answers the new recogniser's name.
 pub fn switch(repo_root: &Path, models_root: &Path, engine: &str) -> Result<String, String> {
-    let lang = with(|l| l.lang.clone()).ok_or_else(|| t!("listen-live-not-running"))?;
-    let choice = crate::app::recognition::choice_of(repo_root, models_root, &lang, &t!("listen-live-name"), engine)?;
-    let lease = live_lease(models_root)?;
-    let (stop, worker) = with(|l| (l.stop.clone(), l.worker.take())).ok_or_else(|| t!("listen-live-not-running"))?;
-    stop.stopped.store(true, Ordering::Release);
-    if let Some(w) = worker {
-        let _ = w.join();
+    switch_with(repo_root, models_root, |lang| {
+        let choice = crate::app::recognition::choice_of(repo_root, models_root, &lang, &t!("listen-live-name"), engine)?;
+        let lease = live_lease(models_root)?;
+        Ok((choice.label(), move |stop| {
+            let at = crate::voices::record::in_use().map_or(0.0, |(_, on_for)| on_for.as_secs_f64());
+            run(choice, repo_root, models_root, &lang, stop, at, lease)
+        }))
+    })
+}
+
+fn switch_with<F>(root: &Path, models: &Path, prepare: impl FnOnce(String) -> Result<(String, F), String>) -> Result<String, String>
+where F: FnOnce(Arc<LiveStop>) -> Started {
+    let (previous, lang, _snapshot) = with(|l| {
+        let worker = l.worker.as_ref()?;
+        worker.handle.as_ref()?;
+        worker.snapshot.belongs_to(root, models).then(|| (l.stop.clone(), l.lang.clone(), worker.snapshot.clone()))
+    }).flatten().ok_or_else(|| t!("listen-live-not-running"))?;
+    let (label, spawn) = prepare(lang)?;
+    let handle = with(|l| {
+        if !Arc::ptr_eq(&previous, &l.stop) { return None; }
+        let handle = l.worker.as_mut()?.handle.take()?;
+        previous.stopped.store(true, Ordering::Release);
+        Some(handle)
+    }).flatten().ok_or_else(|| t!("listen-live-not-running"))?;
+    let joined = handle.join();
+    let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
+    let l = slot.as_mut().filter(|l| Arc::ptr_eq(&previous, &l.stop)).ok_or_else(|| t!("listen-live-not-running"))?;
+    JOINED.notify_all();
+    if !previous.switched() {
+        if joined.is_err() { l.error = Some(t!("listen-live-broke")); }
+        l.worker = None;
+        return Err(t!("listen-live-not-running"));
     }
-    let at = crate::voices::record::in_use().map_or(0.0, |(_, on_for)| on_for.as_secs_f64());
     let stop = Arc::new(LiveStop::default());
-    let label = choice.label();
-    with(|l| {
-        l.stop = stop.clone();
-        l.partial = None;
-        l.draft = None;
-        l.engine = label.clone();
-    });
-    run(choice, repo_root, models_root, &lang, stop, at, lease);
+    let restarted = joined.and_then(|_| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(stop.clone()))));
+    let handle = match restarted.map_err(|_| t!("listen-live-broke")).and_then(|result| result) {
+        Ok(handle) => handle,
+        Err(error) => {
+            crate::voices::record::tap(None);
+            l.worker = None;
+            return Err(error);
+        }
+    };
+    l.stop = stop;
+    l.partial = None;
+    l.draft = None;
+    l.engine = label.clone();
+    l.worker.as_mut().unwrap().handle = Some(handle);
     Ok(label)
 }
 
@@ -138,15 +194,14 @@ pub fn engine() -> Option<(String, String)> {
 
 /// Recognises what the recorder hears from now on, its phrases placed `at` seconds into the recording.
 fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root: &Path, lang: &str,
-    stop: Arc<LiveStop>, at: f64, lease: (String, Option<PhysicalLease>)) {
+    stop: Arc<LiveStop>, at: f64, lease: (String, Option<PhysicalLease>)) -> Started {
     let repo_root = repo_root.to_path_buf();
     let models_root = models_root.to_path_buf();
     let (to, from) = channel::<Vec<f32>>();
-    crate::voices::record::tap(Some(to));
     let (backend, physical) = lease;
     std::env::set_var("DUB_ASR_BACKEND", backend);
     let lang = if lang == "auto" { String::new() } else { lang.to_string() };
-    let worker = std::thread::spawn(move || {
+    let worker = std::thread::Builder::new().spawn(move || {
         let _physical = physical;
         if let Err(e) = listen(choice, &repo_root, &models_root, &lang, from, &stop, &crate::voices::record::rate, at) {
             if e == crate::jobs::CANCELLED && stop.stopped.load(Ordering::Relaxed) {
@@ -155,8 +210,9 @@ fn run(choice: crate::engines::models::AsrChoice, repo_root: &Path, models_root:
             tracing::error!("[ERROR] live recognition: {e}");
             with(|l| l.error = Some(e));
         }
-    });
-    with(|l| l.worker = Some(worker));
+    }).map_err(|e| e.to_string())?;
+    crate::voices::record::tap(Some(to));
+    Ok(worker)
 }
 
 use crate::app::component_sessions::devices::PhysicalLease;
@@ -427,16 +483,32 @@ pub fn end_for_test() {
 }
 
 pub fn finish() -> Result<Vec<Heard>, String> {
-    let worker = with(|l| {
-        l.stop.finish();
-        l.worker.take()
-    });
-    crate::voices::record::tap(None);
-    let Some(worker) = worker else { return Ok(Vec::new()) };
-    let joined = worker.map(|w| w.join().is_ok()).unwrap_or(true);
-    let Some(l) = live().lock().unwrap_or_else(|p| p.into_inner()).take() else {
+    let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
+    let Some(l) = slot.as_mut() else { return Ok(Vec::new()) };
+    if l.stop.stopped.load(Ordering::Acquire) && !l.stop.switched() {
         return Ok(Vec::new());
+    }
+    let stop = l.stop.clone();
+    stop.finish();
+    crate::voices::record::tap(None);
+    // A switch may already own the join. It hands the transcript back instead of restarting.
+    let handle = l.worker.as_mut().and_then(|worker| worker.handle.take());
+    let joined = if let Some(handle) = handle {
+        drop(slot);
+        let joined = handle.join().is_ok();
+        slot = live().lock().unwrap_or_else(|p| p.into_inner());
+        joined
+    } else {
+        slot = JOINED.wait_while(slot, |slot| slot.as_ref().is_some_and(|l|
+            Arc::ptr_eq(&stop, &l.stop) && l.worker.is_some()
+        )).unwrap_or_else(|p| p.into_inner());
+        true
     };
+    if !slot.as_ref().is_some_and(|l| Arc::ptr_eq(&stop, &l.stop)) {
+        return Ok(Vec::new());
+    }
+    let l = slot.take().unwrap();
+    drop(slot);
     match (joined, l.error) {
         (false, _) => Err(t!("listen-live-broke")),
         (true, Some(e)) => Err(e),

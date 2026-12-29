@@ -18,6 +18,8 @@ use axum::{http::StatusCode, response::{IntoResponse, Response}, Json};
 
 #[cfg(test)]
 mod coordination_tests;
+#[cfg(test)]
+mod usage_tests;
 
 /// The folder made inside the one a person picks, so the models never mix with what is already there.
 const HOME: &str = "Speech Studio models";
@@ -364,6 +366,9 @@ enum Boundary {
 impl Movement {
     fn prepare(root: &Path, picked: Option<&Path>) -> Result<Option<Self>> {
         let place = root.join("models");
+        if std::env::var_os("SPEECH_STUDIO_MODELS_ROOT").is_some() {
+            bail!("external_root");
+        }
         let witness = root.join(WITNESS);
         let returning = picked.is_none();
         let moved = inspect(&place)?.is_some_and(|m| linked(&m));
@@ -444,6 +449,9 @@ impl Movement {
             self.verify_entry(&self.source, false, self.returning)?;
             for name in ["active.json", "active.json.tmp"] {
                 if let Some(bytes) = selection(&self.source, name)? {
+                    if name == "active.json" && !matches!(serde_json::from_slice::<serde_json::Value>(&bytes), Ok(serde_json::Value::Object(_))) {
+                        bail!("invalid active.json");
+                    }
                     if self.copy {
                         create_file(&stage.join(name), &bytes)?;
                         created.push(PathBuf::from(name));
@@ -617,9 +625,11 @@ pub(crate) fn writer(root: &Path) -> Result<tokio::sync::OwnedRwLockReadGuard<()
 
 pub(crate) fn reserve(root: &Path) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, &'static str> {
     let profile = profile(root);
-    profile.access.clone().try_write_owned().map_err(|_| {
+    let permit = profile.access.clone().try_write_owned().map_err(|_| {
         if profile.access.try_read().is_err() { "move_in_progress" } else { "busy" }
-    })
+    })?;
+    sessions(root).check_move().map_err(|_| "busy")?;
+    Ok(permit)
 }
 
 impl Profile {

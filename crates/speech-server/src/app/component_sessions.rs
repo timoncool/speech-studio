@@ -462,8 +462,25 @@ impl Sessions {
         Ok(())
     }
 
+    pub(crate) fn check_move(&self) -> Result<()> {
+        self.access(|live| {
+            ensure!(live.index.pending.is_empty() && live.removing.is_empty(), "busy");
+            Ok(())
+        })
+    }
+
     pub(crate) fn pin(self: &Arc<Self>) -> Result<JobSnapshot> {
-        let permit = self.permit()?;
+        self.pin_with(self.permit()?)
+    }
+
+    pub(crate) fn pin_live(root: &Path, models: &Path) -> Result<JobSnapshot> {
+        let permit = model_storage::writer(root).map_err(|_| anyhow::anyhow!("busy"))?;
+        let sessions = model_storage::sessions(root);
+        ensure!(sessions.models == models, "busy");
+        sessions.pin_with(permit)
+    }
+
+    fn pin_with(self: &Arc<Self>, permit: OwnedRwLockReadGuard<()>) -> Result<JobSnapshot> {
         let (selected, devices) = self.access(|live| {
             ensure!(live.removing.is_empty(), "busy");
             let selected = live.index.selected.iter().map(|(unit, key)| {
@@ -743,6 +760,10 @@ impl Drop for Removal {
 pub(crate) struct JobSnapshot(Arc<Pinned>);
 
 impl JobSnapshot {
+    pub(crate) fn belongs_to(&self, root: &Path, models: &Path) -> bool {
+        self.0.owner.root == root && self.0.owner.models == models
+    }
+
     pub(crate) fn acquire(&self, unit: &str) -> Result<Arc<Lease>> {
         let pinned = &self.0;
         let mut leases = pinned.leases.lock().map_err(|_| anyhow::anyhow!("lease_poisoned"))?;
@@ -806,4 +827,25 @@ impl Drop for Lease {
             tracing::error!("component switch deferred: {error}");
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pending_generation_prevents_move_even_without_an_active_user() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sessions = model_storage::sessions(root);
+    sessions.access(|live| {
+        live.index.pending.insert("runtime".into(), "next".into());
+        Ok(())
+    }).unwrap();
+    assert_eq!(model_storage::reserve(root).unwrap_err(), "busy");
+    sessions.access(|live| {
+        assert_eq!(live.index.pending.remove("runtime").as_deref(), Some("next"));
+        Ok(())
+    }).unwrap();
+    let moving = model_storage::reserve(root).unwrap();
+    assert_eq!(sessions.pin().err().unwrap().to_string(), "busy");
+    drop(moving);
+    drop(sessions.pin().unwrap());
 }
