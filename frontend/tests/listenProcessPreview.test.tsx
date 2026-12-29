@@ -162,6 +162,19 @@ it("cancels the job, ignores late completion and reports missing model on retry"
   expect(document.body.textContent).toContain(i18n.t("listenProcess.missing"));
 });
 
+it("keeps a new preview when the previous cancellation fails late", async () => {
+  await panel();
+  let resolve!: (response: Response) => void;
+  transport.mockImplementationOnce(() => new Promise<Response>(finish => { resolve = finish; }));
+  await click(button(i18n.t("listenProcess.cancel")));
+  transport.mockResolvedValueOnce(Response.json({ job_id: "retry" }));
+  await run();
+  await done();
+  await act(async () => resolve(Response.json({ error: "project_changed", detail: "changed" }, { status: 409 })));
+  expect(rows()).toHaveLength(3);
+  expect(document.querySelector('dialog [role="alert"]')).toBeNull();
+});
+
 it.each([409, 410, 404])("handles track refusal %i", async status => {
   await panel();
   await done();

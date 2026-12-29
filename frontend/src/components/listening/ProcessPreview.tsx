@@ -127,7 +127,9 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
     const controller = new AbortController();
     job.current = controller;
     try {
-      const result = await processSelection(pid, project, rev, range, controller.signal, fail);
+      const result = await processSelection(pid, project, rev, range, controller.signal, error => {
+        if (job.current === controller) fail(error);
+      });
       if (controller.signal.aborted) return;
       setPreview(result);
     } catch (error) {
