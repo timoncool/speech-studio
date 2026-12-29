@@ -1,0 +1,44 @@
+{
+  "en": {
+    "pr036edit": {
+      "restart": "Interrupt and voice again",
+      "group": "Stop voicing the whole group? This also stops the remaining blocks in this run.",
+      "busy": "Another task is active. Wait for it to finish before restarting."
+    }
+  },
+  "ru": {
+    "pr036edit": {
+      "restart": "Прервать и озвучить заново",
+      "group": "Остановить озвучку всей группы? Оставшиеся блоки этого запуска тоже не будут озвучены.",
+      "busy": "Выполняется другая задача. Дождитесь её завершения перед повтором."
+    }
+  },
+  "zh": {
+    "pr036edit": {
+      "restart": "中断并重新配音",
+      "group": "停止整组配音？本次任务的剩余文本块也将停止配音。",
+      "busy": "其他任务正在进行中。请等待任务完成后再重试。"
+    }
+  },
+  "es": {
+    "pr036edit": {
+      "restart": "Interrumpir y volver a locutar",
+      "group": "¿Detener la locución de todo el grupo? También se detendrán los bloques restantes de esta tarea.",
+      "busy": "Hay otra tarea activa. Espera a que termine antes de repetir."
+    }
+  },
+  "fr": {
+    "pr036edit": {
+      "restart": "Interrompre et refaire la prise",
+      "group": "Arrêter la synthèse de tout le groupe ? Les blocs restants de cette tâche seront également interrompus.",
+      "busy": "Une autre tâche est en cours. Attendez la fin de celle-ci avant de recommencer."
+    }
+  },
+  "pt": {
+    "pr036edit": {
+      "restart": "Interromper e narrar novamente",
+      "group": "Parar a narração de todo o grupo? Os blocos restantes desta tarefa também serão interrompidos.",
+      "busy": "Outra tarefa está em andamento. Aguarde a conclusão antes de repetir."
+    }
+  }
+}

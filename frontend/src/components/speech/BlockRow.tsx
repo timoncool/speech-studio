@@ -118,6 +118,7 @@ export type BlockActions = {
   synth: (force: boolean) => void;
   /** Stops the voicing run this block is part of: the button that starts it becomes the stop button while it runs. */
   cancel: () => void;
+  restart?: () => void;
   play: () => void;
   /** Plays take n, or switches between it and the active take from the same moment while this block plays. */
   ab: (n: number) => void;
@@ -662,6 +663,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
           {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={a.locked || rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
+          {a.restart && !block.hidden && state !== "skipped" && <button onClick={a.restart} disabled={a.locked}
+            className={icon} {...named(t("pr036edit.restart"))}><AudioLines size={14} /></button>}
           <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && (a.locked || state === "skipped")}
             className={`${icon} ${rendering ? "text-[var(--color-warn)]" : ""}`}
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>

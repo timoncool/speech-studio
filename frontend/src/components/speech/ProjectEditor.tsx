@@ -19,6 +19,7 @@ import { managedTakeState, type HistoryTake, type ManagedTakeState, type UnlinkT
 import type { TakeAccess } from "./HistoryDialog";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
+import { RestartTake, transportSpace } from "../../lib/restartTake";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
@@ -144,7 +145,9 @@ export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: s
   const model = useEditorModel(pid, onBack, unlinkTransport);
   return <ActingContext.Provider value={model.actingContext}>
     {renderEditor(model)}
-    {model.pendingAutoplay && <button type="button" onClick={model.stopSynth}
+    {model.groupStop && <ConfirmDialog danger title={model.t("speech.stopVoice")} confirmLabel={model.t("speech.stop")}
+      message={model.t("pr036edit.group")} onConfirm={model.groupStop.confirm} onCancel={model.groupStop.cancel} />}
+    {(model.pendingAutoplay || model.restarting) && <button type="button" onClick={model.stopSynth}
       className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-surface)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
       {model.t("speech.stop")}
     </button>}
@@ -218,6 +221,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const acting = useActingSession(pid, installed);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
+  const restart = useMemo(() => new RestartTake(pid), [pid]);
+  const [restarting, setRestarting] = useState(false);
   type BookChoice = { session: PlaybackSession; file: File };
   type CompletedBook = { choice: BookChoice; preview: BookPreview };
   type Departure = { completed?: CompletedBook };
@@ -283,10 +288,12 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }, [stepForward]);
   const reload = useCallback(() => { splitGeneration.current++; readProject(); }, [readProject]);
   useLayoutEffect(() => () => { roleRequest.current = null; }, [pid]);
-  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string>; submittedAt?: number } | null>(null);
+  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string>; submittedAt?: number; completion?: Promise<void> } | null>(null);
+  const [groupTarget, setGroupTarget] = useState(job);
   const [stoppingJob, setStoppingJob] = useState<string | null>(null);
   const [pendingAutoplay, setPendingAutoplay] = useState(false);
   const latestJob = useRef(job);
+  const cancelling = useRef(job);
   const jobObserver = useRef<AbortController | null>(null);
   const retiring = useRef(new Set<AbortController>());
   const submitting = useRef<Submission | null>(null);
@@ -327,6 +334,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     if (session.active) setJobError(message);
   }), [flushStrict, session]);
   const leaveProject = async () => {
+    restart.clear();
+    setRestarting(false);
     if (bookDialog.current || departure.current) return;
     departure.current = {};
     if (leavingSession.current === session) return;
@@ -671,7 +680,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     return () => window.removeEventListener("keydown", h);
   }, [selected, edit, project]);
   const [playbackPid, setPlaybackPid] = useState(pid);
-  const reserved = useCallback(() => !!audio.current || listening.current, []);
+  const reserved = useCallback(() => !!audio.current || listening.current || restart.pending, [restart]);
   const livePlayer = useLivePlayback(pid, reserved);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
   const engines = useEngines();
@@ -792,6 +801,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     seekWanted.current = Math.max(0, at);
     if (seekTimer.current !== null) return;
     setPendingAutoplay(false);
+    restart.clear();
+    setRestarting(false);
     const revision = ++listenRevision.current;
     seekTimer.current = window.setTimeout(() => {
       if (!session.active || revision !== listenRevision.current || seekTimer.current === null) return;
@@ -1037,11 +1048,13 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }, [cancelSeek]);
   const stopAudio = useCallback(() => {
     if (!session.active) return;
+    restart.clear();
+    setRestarting(false);
     livePlayer?.stop();
     session.release();
     clearListen();
     resetListen();
-  }, [clearListen, resetListen, session, livePlayer]);
+  }, [clearListen, resetListen, session, livePlayer, restart]);
 
   // Reconcile the transport before publishing it; the layout cleanup owns the actual audio element.
   if (playbackPid !== pid) {
@@ -1069,6 +1082,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       stopAudio();
       setJobError(errorText(error));
     });
+    setRestarting(false);
     generation.current++;
     latestJob.current = null;
     submitting.current = null;
@@ -1079,6 +1093,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     replacement.current = null;
     peeking.current = null;
     return () => {
+      restart.clear();
       generation.current++;
       submissionEpoch.current++;
       submitting.current?.invalidate();
@@ -1094,7 +1109,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       setPendingAutoplay(false);
       clearListen();
     };
-  }, [session, clearListen, stopAudio]);
+  }, [session, clearListen, stopAudio, restart]);
   // A pause between two blocks is part of the listen: with no block sounding the pause is the transport's to hold.
   const pauseAudio = () => {
     if (!session.active) return;
@@ -1136,6 +1151,23 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setPaused(false);
     session.play();
   };
+  useEffect(() => {
+    const toggle = (e: KeyboardEvent) => {
+      if (!session.active || menu || bookDialog.current || !transportSpace(e)) return;
+      if (audio.current || queue.length) {
+        e.preventDefault();
+        if (paused) resumeAudio();
+        else pauseAudio();
+      } else if (livePlayer?.speaking || livePlayer?.paused) {
+        e.preventDefault();
+        void livePlayer.togglePause().catch(error => {
+          if (session.active) setJobError(errorText(error));
+        });
+      }
+    };
+    window.addEventListener("keydown", toggle);
+    return () => window.removeEventListener("keydown", toggle);
+  });
   const editSpoken = () => {
     const b = playing ? blocks.find((x) => x.id === playing) : null;
     if (!b) return;
@@ -1170,6 +1202,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }, [session]);
   const startTake = useCallback((b: Block, take: Take, rest: string[], at = 0, hold = false) => {
     if (!session.active) return;
+    restart.clear();
+    setRestarting(false);
     cancelSeek();
     livePlayer?.stop();
     const [from, to] = take.cut ?? [0, Infinity];
@@ -1191,7 +1225,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
     session.play();
-  }, [session, livePlayer, cancelSeek, takeSrc]);
+  }, [session, livePlayer, cancelSeek, takeSrc, restart]);
 
   const playMedia = (file: string, [from, to]: [number, number]) => {
     if (!session.active) return;
@@ -1436,7 +1470,17 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       }
     }
   }, [pid, session]);
-  const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
+  const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }, retry?: () => boolean) => {
+    if (!retry && restart.pending) {
+      restart.clear();
+      setRestarting(false);
+    }
+    const target = (p: SpeechProject) => {
+      const block = blockList(p).find(b => b.id === scope.ids?.[0]);
+      if (!block || block.hidden || p.status?.[block.id]?.state === "skipped" || pendingEdits.current.size)
+        throw new Error(t("speech.changedElsewhere"));
+      return block;
+    };
     const allowed = () => {
       if (!project) return false;
       if (!project.performance && !project._managed_takes?.length) {
@@ -1449,10 +1493,10 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     };
     if (!allowed()) { setJobError(t("fk019.blocked")); return; }
     // Playback intent belongs to the click, even if another submission is still pending.
-    const autoplayRevision = playing || queue.length || audio.current ? null : listenRevision.current;
+    const autoplayRevision = !retry && (playing || queue.length || audio.current) ? null : listenRevision.current;
     const epoch = submissionEpoch.current;
     const canSubmit = () => session.active && submissionEpoch.current === epoch;
-    if (!latestProject.current || !canSubmit() || stoppingJob) return;
+    if (!latestProject.current || !canSubmit() || (stoppingJob && !retry)) return;
     while (submitting.current?.gate) {
       await submitting.current.gate;
       if (!canSubmit()) return;
@@ -1504,17 +1548,25 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     if (!jobObserver.current || recovery.current) refreshJobs(value => value + 1);
     const runGeneration = ++generation.current;
     setPendingAutoplay(false);
-    const currentRun = () => !invalidated && canSubmit() && generation.current === runGeneration;
+    const currentRun = () => !invalidated && canSubmit() && generation.current === runGeneration &&
+      (!retry || !!submission.dispatch || retry());
     setJobError(null);
     let startedJob: typeof job = null;
     try {
       // Both consent and flushing may yield to an engine change.
       while (currentRun() && latestProject.current) {
-        const engine: SpeechProject["settings"]["engine"] = latestProject.current.settings.engine;
+        const initial: SpeechProject = latestProject.current;
+        const checked = retry ? target(initial) : null;
+        const editVersion = splitGeneration.current;
+        const revision = projectRev(pid);
+        const engine: SpeechProject["settings"]["engine"] = checked ? engineOf(initial, checked) : initial.settings.engine;
         const provider = CLOUD_ENGINE_NAMES[engine];
         if (provider && !(await Promise.race([askCloud("speech", provider), cancelled]))) return;
         if (!currentRun()) return;
-        if (latestProject.current?.settings.engine !== engine) continue;
+        if (checked) {
+          if (editVersion !== splitGeneration.current || initial !== latestProject.current || revision !== projectRev(pid))
+            throw new Error(t("speech.changedElsewhere"));
+        } else if (latestProject.current?.settings.engine !== engine) continue;
         const beforeFlush = latestProject.current;
         const idle = !diagnosticActivity.isBusy();
         await Promise.race([flushStrict(), cancelled]);
@@ -1529,6 +1581,13 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
           });
           if (!currentRun()) return;
           if (!committedWriter.current()) throw new Error(t("speech.changedElsewhere"));
+        }
+        if (checked) {
+          const saved = latestProject.current;
+          const block = target(saved);
+          if (editVersion !== splitGeneration.current || checked.text !== block.text || engineOf(saved, block) !== engine ||
+              isObsoleteSnapshot(saved) || latestJob.current) throw new Error(t("speech.changedElsewhere"));
+          break;
         }
         if (latestProject.current?.settings.engine === engine) break;
       }
@@ -1548,6 +1607,10 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       if (!submission.gate && !jobObserver.current) refreshJobs(value => value + 1);
       // Retiring the gate cannot retract an accepted POST. A late answer may request
       // discovery, but must never install its own observer over a successor.
+      if (retry) {
+        restart.clear();
+        setRestarting(false);
+      }
       const response = speechApi.synth(pid, scope).then(async answer => {
         const adopted = adoptedRun.current;
         if (!currentRun() && canSubmit() && answer.queued == null &&
@@ -1711,11 +1774,12 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
           setQueueList([]);
           setQueueOpen(false);
         }
-        setJob(startedJob);
-        await (matching?.completion ?? observeSynth(run.jobId, observer, confirmed)).finally(() => {
+        startedJob.completion = (matching?.completion ?? observeSynth(run.jobId, observer, confirmed)).finally(() => {
           observer.abort();
           retiring.current.delete(observer);
         });
+        setJob(startedJob);
+        await startedJob.completion;
         // Keep the run identity for handoff validation, not for queue or Stop controls.
         retireControls(startedJob);
       }
@@ -1754,7 +1818,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       followTail.current = true;
       startTake(head, take, order.slice(at + 1).map(b => b.id));
     } catch (e) {
-      if (!currentRun()) return;
+      if (!currentRun() || (startedJob && latestJob.current !== startedJob)) return;
       if (e instanceof JobCancelledError) {
         if (startedJob && latestJob.current === startedJob) livePlayer?.stop();
         return;
@@ -1969,6 +2033,11 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       if (!snapshot || (active && !successor)) return;
       replacement.current = null;
       // Discovery owns the observer, but a late POST still owns its scope and playback intent.
+      if (restart.pending) {
+        restart.clear();
+        setRestarting(false);
+        setJobError(t("pr036edit.busy"));
+      }
       if (!submission) generation.current++;
       // A reconciled terminal still owes its followers their Promise callbacks.
       const prior = jobObserver.current;
@@ -2054,8 +2123,66 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       request.abort();
       window.clearTimeout(retry);
     };
-  }, [pid, session, livePlayer, finishJob, observeSynth, jobRevision, beginValidation]);
+  }, [pid, session, livePlayer, finishJob, observeSynth, jobRevision, beginValidation, restart, t]);
+  const latestSynth = useRef(runSynth);
+  useLayoutEffect(() => { latestSynth.current = runSynth; });
+  const restartBlock = (bid: string) => {
+    if (!session.active || restart.pending || departure.current) return;
+    const busy = () => setJobError(t("pr036edit.busy"));
+    const owner = latestJob.current;
+    if (submitting.current || stoppingJob || (owner && owner === cancelling.current) ||
+        (job !== owner && (job || jobObserver.current))) return busy();
+    if (owner && !jobObserver.current) finishJob(owner);
+    const snapshot = latestProject.current;
+    const original = snapshot && blockList(snapshot).find(block => block.id === bid);
+    if (!original || original.hidden || snapshot?.status?.[bid]?.state === "skipped") {
+      setJobError(t("speech.changedElsewhere"));
+      return;
+    }
+    const epoch = submissionEpoch.current;
+    void restart.request(bid, job, {
+      busy,
+      stop: () => {
+        stopAudio();
+        setRestarting(true);
+        setJobError(null);
+      },
+      cancel: id => {
+        cancelling.current = job;
+        setStoppingJob(id);
+        return api.cancelJob(id).catch(error => {
+          if (session.active && job && latestJob.current === job && !(error instanceof ApiError && error.code === "job_finished")) {
+            cancelling.current = null;
+            setStoppingJob(null);
+            if (!restart.pending) setJobError(errorText(error));
+          }
+          throw error;
+        });
+      },
+      current: () => session.active && restart.pid === pid && epoch === submissionEpoch.current && !departure.current,
+      edits: pendingEdits.current,
+      run: async current => {
+        if (latestJob.current || submitting.current) return busy();
+        await latestSynth.current({ ids: [bid], force: true }, current);
+      },
+      failed: error => setJobError(errorText(error)),
+    }).finally(() => {
+      if (session.active && !restart.pending) setRestarting(false);
+    });
+  };
   const stopSynth = async () => {
+    if (job && job.ids?.length !== 1 && latestJob.current === job) {
+      setGroupTarget(job);
+      return;
+    }
+    await stopConfirmed();
+  };
+  const stopConfirmed = async () => {
+    if (restart.pending) {
+      restart.clear();
+      setRestarting(false);
+      return;
+    }
     const target = latestJob.current;
     if (!session.active || !target || (job && job !== target) || stoppingJob === target.id) return;
     const id = target.id;
@@ -2834,6 +2961,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       edit((p) => { removeBlocks(p, [b.id]); return p; });
     },
     synth: (force) => void runSynth({ ids: [b.id], force }),
+    restart: !job || (job.completion && job.ids?.length === 1 && job.ids[0] === b.id)
+      ? () => restartBlock(b.id) : undefined,
     cancel: () => void stopSynth(),
     play: () => {
       if (playing === b.id) { stopAudio(); return; }
@@ -2867,6 +2996,14 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       }
     },
     runSynth, stopSynth, pendingAutoplay, dirty, cost,
+    restarting,
+    groupStop: groupTarget && groupTarget === job ? {
+      cancel: () => setGroupTarget(null),
+      confirm: () => {
+        setGroupTarget(null);
+        if (latestJob.current === groupTarget) void stopConfirmed();
+      },
+    } : null,
     synthQueue, setQueueList: (remaining: QueuedSynth[]) => {
       if (!job || !session.active || latestJob.current !== job || !jobObserver.current) return;
       // A post-delete GET carries a complete queue; a clear acknowledgement carries no snapshot.

@@ -122,6 +122,23 @@ export class LivePlayer {
   private playing: Piece[] = [];
   private takes = new Map<string, Take>();
   private active = new Set<Take>();
+  private held = false;
+  private boundaryRequired = false;
+
+  get paused(): boolean { return this.held; }
+
+  async togglePause(): Promise<void> {
+    if (this.pid === null || !this.ctx || (!this.speaking && !this.held)) return;
+    const hold = !this.held;
+    this.held = hold;
+    try {
+      if (hold) await this.ctx.suspend();
+      else await this.ctx.resume();
+    } catch (error) {
+      if (this.held === hold) this.held = !hold;
+      throw error;
+    }
+  }
 
   private playbackError(error: unknown): void {
     console.error("[ERROR] live playback:", error);
@@ -233,6 +250,7 @@ export class LivePlayer {
   }
 
   handle(ev: LiveEvent, reserved = false): void {
+    if (this.pid !== null && (ev.kind === "lagged" || ev.kind === "hello")) this.interrupt();
     if (ev.kind === "hello") { for (const take of this.active) this.sample(take); this.me = ev.id; return; }
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
     if (ev.kind === "lagged" || ev.kind === "voice" || ev.kind === "chosen" || ev.kind === "asr" || !this.accepts(ev)) return;
@@ -245,6 +263,8 @@ export class LivePlayer {
     }
     const key = JSON.stringify([ev.project, ev.block]);
     let take = this.takes.get(key);
+    if (this.pid !== null && ev.kind !== "start" &&
+        (take?.interrupted || (this.boundaryRequired && (!take || take.ended)))) return;
     // A local stop retires the stream, including rewinds of its suffix. Only a new begin
     // may reclaim that block; an unrelated block can still join mid-stream.
     if (reserved || (take?.interrupted && ev.kind !== "start" && ev.kind !== "restart")) {
@@ -332,7 +352,7 @@ export class LivePlayer {
       this.out.connect(this.gain).connect(this.ctx.destination);
       if (this.sink) void this.applyOutput().catch((e: unknown) => console.error("[ERROR] aloud speaker:", e));
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume().catch((error: unknown) => {
+    if (!this.held && this.ctx.state === "suspended") void this.ctx.resume().catch((error: unknown) => {
       take.ended = true;
       this.cancel((other) => other === take);
       this.playbackError(error);
@@ -453,6 +473,8 @@ export class LivePlayer {
   }
 
   interrupt(): void {
+    this.held = false;
+    this.boundaryRequired = true;
     for (const take of this.takes.values()) {
       take.ended = true;
       take.interrupted = true;
@@ -461,6 +483,7 @@ export class LivePlayer {
   }
 
   stop(): void {
+    this.held = false;
     this.cancel(() => true);
     this.takes.clear();
   }
@@ -479,12 +502,15 @@ export function useLivePlayback(pid: string, reserved?: () => boolean) {
   const player = useMemo(() => new LivePlayer(pid), [pid]);
   const controller = useMemo(() => ({
     stop: () => player.interrupt(),
+    togglePause: () => player.togglePause(),
+    get paused() { return player.paused; },
     get speaking() { return player.speaking; },
   }), [player]);
   useLayoutEffect(() => {
     let off: (() => void) | null = null;
     const sync = () => {
       if (livePlaybackEnabled() && !off) {
+        player.interrupt();
         off = onLiveEvents((ev) => player.handle(ev, reserved?.()));
       } else if (!livePlaybackEnabled() && off) {
         off();
