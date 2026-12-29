@@ -95,6 +95,8 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
   const [unavailable, setUnavailable] = useState<number[]>([]);
   const [position, setPosition] = useState(0);
   const job = useRef<AbortController | null>(null);
+  // A finished retry clears job.current, but still owns its displayed result.
+  const generation = useRef(0);
   const playback = useRef<AbortController | null>(null);
   const player = useRef<HTMLAudioElement | null>(null);
   const offset = useRef(0);
@@ -102,6 +104,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
   const length = windowRange.end - windowRange.start;
 
   useLayoutEffect(() => () => {
+    generation.current++;
     job.current?.abort();
     playback.current?.abort();
   }, []);
@@ -144,9 +147,10 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
     setWorking(true);
     const controller = new AbortController();
     job.current = controller;
+    const attempt = ++generation.current;
     try {
       const result = await processSelection(pid, project, rev, range, controller.signal, error => {
-        if (!job.current || job.current === controller) fail(error);
+        if (attempt === generation.current) fail(error);
       }, regions);
       if (controller.signal.aborted) return;
       setPreview(result);
@@ -165,11 +169,14 @@ function Comparison({ pid, project, rev, range, regions, onCopy }: {
     stop();
     const controller = new AbortController();
     job.current = controller;
+    const attempt = ++generation.current;
     setWorking(true);
     setPreview(null);
     setFailure(undefined);
     try {
-      const copy = await keepRegion(project, preview, controller.signal, fail);
+      const copy = await keepRegion(project, preview, controller.signal, error => {
+        if (attempt === generation.current) fail(error);
+      });
       if (!controller.signal.aborted) onCopy(copy);
     } catch (error) {
       if (!controller.signal.aborted) fail(error);

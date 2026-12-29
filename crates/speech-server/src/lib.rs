@@ -79,5 +79,8 @@ pub use platform::process_group;
 #[cfg(windows)]
 pub use setup::windows_downloads;
 pub use setup::{Download, Extract, FileSpec, Requirement};
+// recovery_tests includes speech-setup's transaction module directly.
+#[cfg(test)]
+use speech_setup::manifest;
 
 // Experimental native VoxCPM adapter; not yet exposed in the production engine catalog.

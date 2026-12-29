@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+// Also included by path from speech-server's runtime updater.
+#[path = "transaction/yo_backup.rs"]
 mod yo_backup;
 
 const SERVICE: &str = ".speech-txn";

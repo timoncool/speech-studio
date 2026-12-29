@@ -1,3 +1,4 @@
+use speech_setup::{manifest, FileSpec};
 #[path = "../src/transaction.rs"]
 mod transaction;
 

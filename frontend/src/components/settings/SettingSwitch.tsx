@@ -19,7 +19,7 @@ export default function SettingSwitch({ icon: Icon, label, hint, tip, on, busy =
         <button type="button" role="switch" aria-checked={on} aria-labelledby={labelId} aria-describedby={hintId}
           onClick={onToggle} disabled={disabled}
           className={`relative w-9 h-5 rounded-full transition-colors shrink-0 disabled:opacity-60 ${on ? "bg-[var(--color-accent)]" : "bg-[var(--color-surface-2)] border border-[var(--color-border)]"}`}>
-          <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-all ${on ? "left-[18px]" : "left-0.5"}`} />
+          <span className={`absolute top-1/2 -translate-y-1/2 w-4 h-4 rounded-full transition-all ${on ? "left-[18px] bg-[var(--color-on-accent)]" : "left-0.5 bg-[var(--color-muted)]"}`} />
         </button>
       </div>
     </div>
