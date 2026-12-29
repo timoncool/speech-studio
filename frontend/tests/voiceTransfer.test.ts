@@ -44,7 +44,9 @@ async function setup() {
 
 it("keeps the clip and quick preview anonymous and stable until reveal", async () => {
   const { api, request, container, generate, keep, click, i18n } = await setup();
-  vi.spyOn(api, "watchJob").mockResolvedValue({ id: "secretSample" });
+  const binding = { reference_id: "secretClip", generation: "cut1" };
+  const choice = { engine: "privateEngine", mode: "ref_text" };
+  vi.spyOn(api, "watchJob").mockResolvedValue({ id: "secretSample", recipe: { ...binding, ...choice } });
   await click(i18n.t("clipCompare.add"));
   const end = container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1];
   await act(async () => {
@@ -52,7 +54,7 @@ it("keeps the clip and quick preview anonymous and stable until reveal", async (
     end.dispatchEvent(new Event("input", { bubbles: true }));
   });
   request.mockResolvedValueOnce(Response.json({
-    reference_id: "secretClip", name: "First", source: "current", lang: "en", span: { start: 0, end: 16000 },
+    ...binding, name: "First", source: "current", lang: "en", span: { start: 0, end: 16000 },
     draft: "privateDraft", modes: [{ engine: "privateEngine", mode: "ref_text", max_samples: 32000 }],
     rate: 16000, max_samples: 32000, expires_in_s: 60,
   }));
@@ -60,6 +62,8 @@ it("keeps the clip and quick preview anonymous and stable until reveal", async (
   expect(container.textContent).toContain("privateEngine");
   await click(i18n.t("clipCompare.use"));
   await generate();
+  const transfer = request.mock.calls.find(([url]) => url.endsWith("/voices/transfer"))!;
+  expect(JSON.parse(String(transfer[1]?.body))).toMatchObject({ ...binding, ...choice, lang: "en", source: "First" });
   expect(request.mock.calls.some(([url]) => url.includes("reference?reference_id=secretClip"))).toBe(true);
   expect(request.mock.calls.some(([url]) => url.includes("sample?id=secretSample"))).toBe(true);
   const sources = () => [...container.querySelectorAll("audio")].map(player => player.src);
@@ -74,7 +78,7 @@ it("keeps the clip and quick preview anonymous and stable until reveal", async (
   await keep();
   const saves = request.mock.calls.filter(([url]) => url.endsWith("/keep"));
   expect(saves).toHaveLength(1);
-  expect(JSON.parse(String(saves[0][1]?.body)).id).toBe("secretSample");
+  expect(JSON.parse(String(saves[0][1]?.body))).toMatchObject({ id: "secretSample", ...binding });
 });
 
 it("ignores a late job after changing source and saves only the current preview on request", async () => {

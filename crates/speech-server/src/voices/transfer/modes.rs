@@ -55,7 +55,7 @@ pub(in crate::voices) struct Trial {
     pub params: tts_host::Params,
 }
 
-fn reference<'a>(
+pub(in crate::voices) fn reference<'a>(
     review: &Review<'a>, choice: Choice<'_>, limit: f64,
 ) -> Result<(&'static str, Option<&'a str>), String> {
     let (id, required, seconds) = if choice.engine == FISH {
@@ -224,6 +224,11 @@ impl Reviews {
                     .filter(|s| s.is_finite() && *s > 0.0).ok_or_else(|| t!("voice-ref-invalid"))?,
             };
             let (id, transcript) = reference(&review, choice, limit)?;
+            if qwen_tts::is_engine(id) && !qwen_tts::installed(&p.models_root,
+                &models::qwen_quant(&p.models_root), true, id == qwen_tts::ENGINE_STRESS)
+            {
+                return Err(t!("voice-transfer-model"));
+            }
             Capability::capture(p, id, choice, &selection, transcript.map(str::to_owned))
         })
     }

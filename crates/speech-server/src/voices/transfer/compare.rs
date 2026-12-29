@@ -2,12 +2,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
-use super::{lib, preview_root, snapshot::Reviews, Preview, AUDIO_FILE, METADATA_FILE, PREVIEW_LIFETIME};
+use super::{lib, preview_root, Preview, AUDIO_FILE, METADATA_FILE, PREVIEW_LIFETIME};
+use crate::voices::api::REFERENCES;
 use crate::voices::{snapshot::{self, VoiceSnapshot}, VoicePaths};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
-pub(in crate::voices) static REVIEWS: LazyLock<Mutex<Reviews>> = LazyLock::new(Default::default);
 type Tickets = HashMap<PathBuf, Arc<Ticket>>;
 static TICKETS: LazyLock<Mutex<Tickets>> = LazyLock::new(Default::default);
 
@@ -79,6 +79,7 @@ mod tests {
         };
         let recipe = json!({
             "reference_id":reference, "voice":"A", "source":"current",
+            "generation":REFERENCES.reviewed(p, &crate::app::current_actor(), reference, |_, generation| Ok(generation.to_owned())).unwrap(),
             "revision":lib::voice_revision(&p.voices_dir, "A").unwrap(),
             "span":0..16000, "rate":16000, "mode":mode,
             "ref_text":(mode == "ref_text").then_some("Source"),
@@ -92,12 +93,9 @@ mod tests {
     async fn original_and_trials_share_owner_and_only_a_mode_change_is_comparable() {
         let (tmp, p) = fixture();
         let owner = crate::app::current_actor();
-        let reference = {
-            let mut reviews = REVIEWS.lock().unwrap();
-            let id = reviews.register(&p, &owner, "A", "current", 0..16000).unwrap();
-            reviews.edit(&p, &owner, &id, Some("Source".into())).unwrap();
-            id
-        };
+        let reference = REFERENCES.prepare(&p, &owner, serde_json::from_value(json!({
+            "name":"A","source":"current","span":{"start":0,"end":16000},"lang":"en","draft":"Source"
+        })).unwrap()).unwrap()["reference_id"].as_str().unwrap().to_owned();
         let first = trial(&p, &reference, "timbre", 0);
         let second = trial(&p, &reference, "ref_text", 0);
         let path = tmp.path().join("listen.wav");
@@ -112,14 +110,17 @@ mod tests {
         }
         let result = reveal(&p, &owner, [&first, &second]).unwrap();
         assert_eq!(result["comparable"], true);
+        assert!(keep_selected(&p, &owner, &second, "New", None, Some((&reference, "stale"))).is_err());
+        assert!(!tmp.path().join("New.wav").exists());
         assert!(result.get("wespeaker").is_none() && result.get("winner").is_none());
         for other in [trial(&p, &reference, "timbre", 0), trial(&p, &reference, "ref_text", 1)] {
             assert_eq!(reveal(&p, &owner, [&first, &other]).unwrap()["comparable"], false);
         }
         fs::write(preview_root(&p.voices_dir).join(&first).join(AUDIO_FILE), b"changed").unwrap();
         assert!(sample(&p, &owner, &first, &path).is_err());
+        let generation = REFERENCES.reviewed(&p, &owner, &reference, |_, value| Ok(value.to_owned())).unwrap();
         fs::write(tmp.path().join("A.txt"), "changed").unwrap();
-        assert!(keep(&p, &owner, &second, "New", None).is_err());
+        assert!(keep_selected(&p, &owner, &second, "New", None, Some((&reference, &generation))).is_err());
         assert!(!tmp.path().join("New.wav").exists());
     }
 
@@ -189,9 +190,9 @@ fn checked<T>(
     }
     let recipe = preview.recipe.as_ref().ok_or_else(gone)?;
     let reference = recipe["reference_id"].as_str().ok_or_else(gone)?.to_owned();
-    REVIEWS.lock().map_err(|e| e.to_string())?.with_review(p, owner, &reference, |review| {
+    REFERENCES.reviewed(p, owner, &reference, |review, generation| {
         let recipe = preview.recipe.as_ref().ok_or_else(gone)?;
-        if recipe["voice"] != review.voice.name || recipe["source"] != review.voice.source
+        if recipe["generation"] != generation || recipe["voice"] != review.voice.name || recipe["source"] != review.voice.source
             || recipe["revision"] != review.voice.revision || recipe["span"] != json!(review.span)
             || recipe["rate"] != review.rate
             || (recipe["mode"] == "ref_text" && recipe["ref_text"].as_str() != review.draft.or(review.inherited))
@@ -206,16 +207,30 @@ pub(in crate::voices) fn sample(p: &VoicePaths, owner: &str, id: &str, path: &Pa
     if super::valid_id(id) {
         checked(p, owner, id, |_, _, _, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
     } else {
-        REVIEWS.lock().map_err(|e| e.to_string())?.with_review(p, owner, id, |review| {
+        REFERENCES.reviewed(p, owner, id, |review, _| {
             crate::audio::wavio::write_mono_f32(path, review.samples, review.rate)
         })
     }
 }
 
-pub(in crate::voices) fn keep(
+#[cfg(test)]
+fn keep(
     p: &VoicePaths, owner: &str, id: &str, name: &str, variant: Option<(&str, &str)>,
 ) -> Result<Value, String> {
+    keep_selected(p, owner, id, name, variant, None)
+}
+
+pub(in crate::voices) fn keep_selected(
+    p: &VoicePaths, owner: &str, id: &str, name: &str, variant: Option<(&str, &str)>,
+    binding: Option<(&str, &str)>,
+) -> Result<Value, String> {
     checked(p, owner, id, |ticket, source, mut preview, audio| {
+        match (&preview.recipe, binding) {
+            (None, None) => {}
+            (Some(recipe), Some((reference, generation)))
+                if recipe["reference_id"] == reference && recipe["generation"] == generation => {}
+            _ => return Err(gone()),
+        }
         let mut saved = ticket.saved.lock().map_err(|e| e.to_string())?;
         if *saved {
             return Err(gone());

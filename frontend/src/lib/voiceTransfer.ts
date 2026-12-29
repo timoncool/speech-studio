@@ -39,7 +39,8 @@ export async function suggestion<T>(body: SuggestionRequest, signal: AbortSignal
 export async function comparisonClip(request: TransferReferenceRequest, signal: AbortSignal) {
   const reference = await api.voiceTransferReference(request);
   signal.throwIfAborted();
-  if (!reference.reference_id?.trim() || reference.name !== request.name || reference.source !== request.source ||
+  if (!reference.reference_id?.trim() || !reference.generation?.trim() || reference.name !== request.name || reference.source !== request.source ||
+      (request.draft !== undefined && reference.draft !== request.draft) ||
       reference.lang !== request.lang || reference.span?.start !== request.span.start ||
       reference.span.end !== request.span.end || !Array.isArray(reference.modes)) {
     throw new ApiError("invalid_response", "reference");

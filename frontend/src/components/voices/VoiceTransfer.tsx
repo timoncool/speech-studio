@@ -6,7 +6,7 @@ import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
 import { named } from "../../lib/a11y";
-import { api, ApiError, JobCancelledError, jobFailure, journalApi, type VoiceEntry } from "../../lib/api";
+import { api, ApiError, JobCancelledError, jobFailure, journalApi, type TransferChoice, type VoiceEntry } from "../../lib/api";
 import { useEscapeLayer } from "../../lib/escape";
 import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
@@ -80,12 +80,19 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
   const sampleArea = useRef<HTMLTextAreaElement>(null);
   const [name, setName] = useState(() => saved?.name ?? suggestedName(label, lang));
   const [selected, setSelected] = useState(saved?.selected ?? null);
-  const [trials, setTrials] = useState<Trial[]>(() => saved ? saved.trials : []);
+  const [trials, setTrials] = useState<(Trial & { recipe?: TransferChoice })[]>(() => saved ? saved.trials : []);
   const [sounds, setSounds] = useState(() => new Map<string, Blob>());
   const [comparing, setComparing] = useState(false);
   const [positions] = useState(() => saved?.positions ?? new Map<string, number>());
   const [editingClip, setEditingClip] = useState(saved?.editingClip ?? false);
   const [fragment, setFragment] = useState<ClipDraft | null>(saved?.fragment ?? null);
+  const [modeIndex, setModeIndex] = useState<number>();
+  const [automatic, setAutomatic] = useState(false);
+  const reference = fragment?.reference;
+  const binding = reference && { reference_id: reference.reference_id, generation: reference.generation };
+  const preferred = reference?.modes.findIndex(item => item.mode === "ref_text");
+  const index = modeIndex ?? Math.max(0, preferred ?? -1);
+  const mode = reference?.modes[index];
   const [clip, setClip] = useState<Blob>();
   const [restoring, setRestoring] = useState(!!saved && (!!saved.trials.length || !!saved.fragment?.reference));
   const trial = trials.find(item => item.id === selected);
@@ -220,7 +227,13 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     let cancelled = false;
     let loadingAudio = false;
     try {
-      const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
+      if (fragment && (!binding || !mode || !clip)) throw new ApiError("invalid_response", "reference");
+      const choice = binding && mode && {
+        ...binding, engine: mode.engine, mode: mode.mode,
+        automatic_stress: mode.engine === "qwen3-tts-ru" && automatic,
+        seed: trials[0]?.recipe?.seed,
+      };
+      const { job_id } = await api.voiceTransfer(source.name, lang, text.trim(), choice);
       if (typeof job_id !== "string" || !job_id.trim()) throw new ApiError("invalid_response", "job_id");
       admitted = job_id;
       const store = useStore.getState();
@@ -243,7 +256,11 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           reported = useStore.getState().terminalJobs.has(job_id);
           store.recordTerminal(job_id, event.type, event.result, event.error, kind);
         }
-      })) as { id: string };
+      })) as { id: string; recipe?: TransferChoice };
+      if (choice && (result?.recipe?.reference_id !== choice.reference_id || result.recipe.generation !== choice.generation ||
+          result.recipe.engine !== choice.engine || result.recipe.mode !== choice.mode)) {
+        throw new ApiError("invalid_response", "recipe");
+      }
       if (!result || typeof result.id !== "string" || !result.id.trim()) throw new ApiError("invalid_response", "id");
       if (!signal.aborted) {
         setJobId(null);
@@ -251,7 +268,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         const blob = await api.voiceTransferAudio(result.id, "sample", signal);
         if (!signal.aborted) {
           setSounds(previous => new Map(previous).set(result.id, blob));
-          const next = { id: result.id, sampleFirst: Math.random() < 0.5, revealed: false };
+          const next = { id: result.id, recipe: result.recipe, sampleFirst: Math.random() < 0.5, revealed: false };
           setTrials(previous => [...previous.filter(item => item.id !== result.id), next]);
           setSelected(result.id);
         }
@@ -335,7 +352,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
     setError(null);
     try {
       const link = linked ? { variant_of: parent, variant: variant.trim() } : undefined;
-      const { voice } = await api.voiceTransferKeep(preview, name.trim(), link);
+      const { voice } = await api.voiceTransferKeep(preview, name.trim(), link, binding);
       if (session.current && !session.current.signal.aborted) {
         drafts.delete(identity);
         onKept(voice.name);
@@ -409,9 +426,21 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
         }}>{t(editingClip || clip ? "clipCompare.remove" : "clipCompare.add")}</button>
         {editingClip && fragment && <TransferDialog key={lang} source={source} lang={lang} field={field} secondary={secondary}
           fragment={fragment} onChange={(value, blob) => { setFragment(value); setClip(blob); }}
-          onReady={() => setEditingClip(false)} />}
+          onReady={() => { setModeIndex(undefined); setAutomatic(false); setEditingClip(false); }} />}
+        {!editingClip && reference && <label className="block">{t("clipCompare.modes")}
+          <select className={field} disabled={!!busy} value={index} onChange={e => setModeIndex(Number(e.target.value))}>
+            {reference.modes.map((item, i) => <option key={item.engine + item.mode} value={i}>
+              {item.engine} · {t(item.mode === "timbre" ? "clipCompare.timbre" : "clipCompare.refText")}
+            </option>)}
+          </select>
+          {!mode && t("clipCompare.none")}
+        </label>}
+        {!editingClip && mode?.engine === "qwen3-tts-ru" && <label>
+          <input type="checkbox" disabled={!!busy} checked={automatic} onChange={e => setAutomatic(e.target.checked)} />
+          {t("speech.autoStress")}
+        </label>}
         {!editingClip && <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void generate()} disabled={!!busy || !text.trim()} className={preview ? secondary : primary}>
+          <button type="button" onClick={() => void generate()} disabled={!!busy || !text.trim() || (!!fragment && !mode)} className={preview ? secondary : primary}>
             {busy === "generate" ? <Loader2 size={14} className="animate-spin" /> : <Languages size={14} />}{t(preview ? "voices.designAgain" : "voices.transferGenerate")}
           </button>
           {jobId && <button type="button" onClick={() => void stop()} disabled={stopping} className={secondary}>{t(stopping ? "jobs.cancelling" : "jobs.cancel")}</button>}
@@ -439,7 +468,8 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset }: P
           })}
           {blind ? <button type="button" className={primary} onClick={() => setTrials(items =>
             items.map(item => item.id === preview ? { ...item, revealed: true } : item))}>{t("clipCompare.reveal")}</button>
-            : <p>{t("clipCompare.limits")}</p>}
+            : <p>{trial?.recipe?.engine} · {t(trial?.recipe?.mode === "timbre" ? "clipCompare.timbre" : "clipCompare.refText")}
+              {" "}{t("clipCompare.limits")}</p>}
         </div>}
         {preview && !blind && (
           <div className="space-y-3 border-t border-[var(--color-border)] pt-3">

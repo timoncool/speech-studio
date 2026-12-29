@@ -354,10 +354,21 @@ pub(crate) struct ReferenceQuery {
 struct Reference {
     reviews: voice_transfer::snapshot::Reviews,
     deadline: std::time::Instant,
+    generation: String,
+    lang: String,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct References(std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Reference>>>);
+
+pub(super) static REFERENCES: std::sync::LazyLock<References> =
+    std::sync::LazyLock::new(|| References(Default::default()));
+
+impl Default for References {
+    fn default() -> Self {
+        REFERENCES.clone()
+    }
+}
 
 fn reference_error(error: String) -> Response {
     if error == t!("voice-transfer-gone") {
@@ -371,7 +382,7 @@ fn reference_error(error: String) -> Response {
 }
 
 impl References {
-    fn prepare(&self, p: &VoicePaths, owner: &str, request: ReferenceRequest) -> Result<Value, String> {
+    pub(super) fn prepare(&self, p: &VoicePaths, owner: &str, request: ReferenceRequest) -> Result<Value, String> {
         let ReferenceRequest { name, source, span, lang, draft } = request;
         if lang.trim().is_empty() || lang.contains('\0') || lib::check_name(&name).as_deref() != Ok(name.as_str())
             || !matches!(source.as_str(), "current" | "original")
@@ -417,7 +428,9 @@ impl References {
             return Err("reference cache full".into());
         }
         result["expires_in_s"] = json!(deadline.checked_duration_since(now).ok_or_else(|| t!("voice-transfer-gone"))?.as_secs());
-        entries.insert(id.clone(), Reference { reviews, deadline });
+        let generation = uuid::Uuid::new_v4().to_string();
+        result["generation"] = json!(generation);
+        entries.insert(id.clone(), Reference { reviews, deadline, generation, lang });
         let cache = std::sync::Arc::downgrade(&self.0);
         tokio::spawn(async move {
             tokio::time::sleep_until(deadline.into()).await;
@@ -431,16 +444,28 @@ impl References {
         Ok(result)
     }
 
-    fn read<T>(&self, p: &VoicePaths, owner: &str, id: &str, read: impl FnOnce(&[f32], u32) -> Result<T, String>) -> Result<T, String> {
+    fn access<T>(&self, id: &str, action: impl FnOnce(&mut Reference) -> Result<T, String>) -> Result<T, String> {
         let mut entries = self.0.lock().map_err(|_| "reference cache poisoned")?;
         entries.retain(|_, entry| entry.deadline > std::time::Instant::now());
         let entry = entries.get_mut(id).ok_or_else(|| t!("voice-transfer-gone"))?;
-        let result = entry.reviews.with_review(p, owner, id, |review| read(review.samples, review.rate))
-            .and_then(|value| entry.reviews.with_review(p, owner, id, |_| Ok(value)));
+        let result = action(entry);
         if matches!(&result, Err(error) if error == lib::CHANGED) {
             entries.remove(id);
         }
         result
+    }
+
+    pub(super) fn reviewed<T>(&self, p: &VoicePaths, owner: &str, id: &str,
+        action: impl FnOnce(voice_transfer::snapshot::Review<'_>, &str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.access(id, |entry| entry.reviews.with_review(p, owner, id, |review| action(review, &entry.generation)))
+    }
+
+    fn read<T>(&self, p: &VoicePaths, owner: &str, id: &str, read: impl FnOnce(&[f32], u32) -> Result<T, String>) -> Result<T, String> {
+        self.access(id, |entry| {
+            let value = entry.reviews.with_review(p, owner, id, |review| read(review.samples, review.rate))?;
+            entry.reviews.with_review(p, owner, id, |_| Ok(value))
+        })
     }
 }
 
@@ -491,6 +516,70 @@ mod reference_tests {
     use tower::ServiceExt;
 
     #[tokio::test]
+    async fn verify29_reference_binds_cut_transcript_generation_and_window_over_http() {
+        use voice_transfer::modes::{Choice, Mode};
+        let (tmp, p) = ref_selection::tests::fixture();
+        let mut samples = vec![0.25; 48000];
+        samples[16000..32000].fill(-0.5);
+        crate::audio::wavio::write_mono_f32(&p.voices_dir.join("A.wav"), &samples, 16000).unwrap();
+        let mut state = AppState::new(tmp.path());
+        state.voices_dir = p.voices_dir.clone();
+        state.models_root = p.models_root.clone();
+        let router = crate::build_router(state);
+        let send = |path: &str, window: &str, body: Value| {
+            router.clone().oneshot(Request::post(path)
+                .header("host", "localhost").header("origin", "http://localhost")
+                .header("x-speech-window", window).header("content-type", "application/json")
+                .body(Body::from(body.to_string())).unwrap())
+        };
+        let path = "/voices/transfer";
+        let mut inputs = Vec::new();
+        for (start, draft) in [(0, "First"), (16000, "Second")] {
+            let response = send("/voices/transfer/reference", "main", json!({
+                "name":"A","source":"current","lang":"en","draft":draft,
+                "span":{"start":start,"end":start+16000}
+            })).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+            let info: Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(info["generation"].is_string());
+            assert_eq!(info["draft"], draft);
+            REFERENCES.reviewed(&p, "window:main", info["reference_id"].as_str().unwrap(), |review, generation| {
+                assert_eq!(info["generation"], generation);
+                let choice = Choice {
+                    engine: crate::engines::qwen_tts::ENGINE, mode: Mode::RefText, lang: "en", automatic_stress: false,
+                };
+                let (_, transcript) = voice_transfer::modes::reference(&review, choice, 2.0)?;
+                let wav = tmp.path().join("request.wav");
+                let params = crate::engines::tts_host::Params::default();
+                let request = voice_transfer::render::request(&wav, review.samples, review.rate, transcript, "Target", choice.lang, &params)?;
+                assert_eq!(request.ref_text, Some(draft));
+                assert_eq!(request.lang, "en");
+                let (pcm, rate) = crate::audio::wavio::read_mono_f32(request.ref_wav.unwrap())?;
+                assert_eq!(rate, 16000);
+                assert_eq!(pcm, samples[start..start+16000]);
+                Ok(())
+            }).unwrap();
+            let input = json!({"source":"A","lang":"en","text":"Target","engine":crate::engines::qwen_tts::ENGINE,
+                "mode":"ref_text","reference_id":info["reference_id"],"generation":info["generation"]});
+            assert_eq!(send(path, "other", input.clone()).await.unwrap().status(), StatusCode::GONE);
+            for (key, value) in [("lang","ru"), ("engine","unknown"), ("mode","unknown")] {
+                let mut invalid = input.clone();
+                invalid[key] = json!(value);
+                assert_eq!(send(path, "main", invalid).await.unwrap().status(), StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(send(path, "main", input.clone()).await.unwrap().status(), StatusCode::CONFLICT);
+            inputs.push(input);
+        }
+        let mut mixed = inputs[0].clone();
+        mixed["generation"] = inputs[1]["generation"].clone();
+        assert_eq!(send(path, "main", mixed).await.unwrap().status(), StatusCode::GONE);
+        std::fs::write(p.voices_dir.join("A.txt"), "changed").unwrap();
+        assert_eq!(send(path, "main", inputs[0].clone()).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(send(path, "main", inputs[0].clone()).await.unwrap().status(), StatusCode::GONE);
+    }
+
+    #[tokio::test]
     async fn reference_is_window_private_and_ranges_only_the_cut() {
         let (tmp, p) = ref_selection::tests::fixture();
         let mut state = AppState::new(tmp.path());
@@ -532,7 +621,7 @@ mod reference_tests {
     #[tokio::test]
     async fn expiry_and_edits_during_read_discard_only_the_affected_reference() {
         let (_tmp, p) = ref_selection::tests::fixture();
-        let cache = References::default();
+        let cache = References(Default::default());
         let register = || cache.prepare(&p, "main", ReferenceRequest {
             name:"A".into(), source:"current".into(), span:4000..36000, lang:"ru".into(), draft:None,
         }).unwrap()["reference_id"].as_str().unwrap().to_owned();
@@ -549,13 +638,81 @@ mod reference_tests {
     }
 }
 
-/// POST /voices/transfer {source, lang, text} — образец голоса `source` в другом языке задачей (VoiceTransfer).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrialRequest {
+    source: String,
+    lang: String,
+    text: String,
+    reference_id: String,
+    generation: String,
+    engine: String,
+    mode: String,
+    #[serde(default)]
+    automatic_stress: bool,
+    seed: Option<u64>,
+}
+
+fn prepare_trial(p: &VoicePaths, owner: &str, input: &TrialRequest) -> Result<voice_transfer::modes::Trial, String> {
+    use voice_transfer::modes::{Choice, Mode};
+    let id = &input.reference_id;
+    REFERENCES.access(id, |entry| {
+        if entry.generation != input.generation {
+            return Err(t!("voice-transfer-gone"));
+        }
+        entry.reviews.with_review(p, owner, id, |review| {
+            if input.lang != entry.lang || review.voice.name != input.source {
+                return Err(t!("voice-ref-invalid"));
+            }
+            Ok(())
+        })?;
+        let mode = match input.mode.as_str() {
+            "timbre" => Mode::Timbre,
+            "ref_text" => Mode::RefText,
+            _ => return Err(t!("voice-ref-invalid")),
+        };
+        let choice = Choice { engine: &input.engine, mode, lang: &input.lang, automatic_stress: input.automatic_stress };
+        let mut params = crate::engines::recommended_sampling(&input.engine, &Default::default());
+        if let Some(seed) = input.seed {
+            params.seed_mode = "fixed".into();
+            params.seed = seed;
+        }
+        entry.reviews.trial(p, owner, id, choice, input.text.trim(), params)
+    })
+}
+
 pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let source = match exact_name(&body, "source") { Ok(n) => n, Err(e) => return bad(e) };
     let lang = body["lang"].as_str().unwrap_or("").trim().to_string();
     let text = body["text"].as_str().unwrap_or("").trim().to_string();
     if let Err(e) = voice_transfer::validate_text(&lang, &text) {
         return bad(e);
+    }
+    if ["reference_id", "generation", "engine", "mode", "automatic_stress", "seed"].iter().any(|key| body.get(*key).is_some()) {
+        let owner = crate::app::current_actor();
+        if !owner.starts_with("window:") {
+            return refuse(StatusCode::FORBIDDEN, "transfer_window_only", "window");
+        }
+        let Ok(input) = serde_json::from_value::<TrialRequest>(body) else { return bad(t!("voice-ref-invalid")) };
+        let p = paths(&st);
+        let prepared = tokio::task::spawn_blocking(move || {
+            let trial = prepare_trial(&p, &owner, &input)?;
+            Ok::<_, String>((p, trial, input.generation, owner))
+        }).await;
+        let (p, trial, generation, owner) = match joined(prepared) {
+            Ok(Ok(result)) => result,
+            Ok(Err(e)) if e == t!("voice-transfer-gone") => return reference_error(e),
+            Ok(Err(e)) if e == t!("voice-transfer-model") => return refuse(StatusCode::CONFLICT, "transfer_model_missing", e),
+            Ok(Err(e)) => return bad(e),
+            Err(response) => return response,
+        };
+        let job: jobs::JobFn = Box::new(move |progress| {
+            voice_transfer::render::generate(&p, &trial, &owner, &generation, &|event| progress(event))
+        });
+        return match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::VoiceTransfer, Some("voice:transfer")), job).await {
+            Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),
+            Err(e) => crate::app::enqueue_error(e),
+        };
     }
     if let Err(response) = require_audio(&st.voices_dir, &source) {
         return response;
@@ -616,7 +773,12 @@ pub async fn transfer_keep(State(st): State<AppState>, Json(body): Json<Value>) 
             (Some(Value::String(parent)), Some(Value::String(label))) => Some((parent.as_str(), label.as_str())),
             _ => return Err(t!("voice-ref-invalid")),
         };
-        voice_transfer::compare::keep(&p, &owner, &id, &name, variant)
+        let binding = match (body.get("reference_id"), body.get("generation")) {
+            (None, None) => None,
+            (Some(Value::String(reference)), Some(Value::String(generation))) => Some((reference.as_str(), generation.as_str())),
+            _ => return Err(t!("voice-ref-invalid")),
+        };
+        voice_transfer::compare::keep_selected(&p, &owner, &id, &name, variant, binding)
     }).await) {
         Ok(Ok(voice)) => {
             crate::app::publish(json!({ "changed": "voices" }));

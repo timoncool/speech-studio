@@ -4,12 +4,42 @@ use super::modes::{Mode, Trial};
 use crate::engines::{acpp, audio8, models, qwen_tts, tts_host};
 use crate::voices::{library, snapshot, VoicePaths};
 
+pub(in crate::voices) fn request<'a>(
+    reference: &'a std::path::Path, samples: &[f32], rate: u32, transcript: Option<&'a str>,
+    text: &'a str, lang: &'a str, params: &'a tts_host::Params,
+) -> Result<tts_host::Request<'a>, String> {
+    crate::audio::wavio::write_mono_f32(reference, samples, rate)?;
+    Ok(tts_host::Request {
+        pace: 1.0,
+        text,
+        lang,
+        ref_wav: Some(reference),
+        ref_text: transcript,
+        preset: None,
+        instruct: None,
+        params,
+        recommended: params,
+        fresh_seed: params.seed,
+        live: None,
+    })
+}
+
 pub(in crate::voices) fn generate(
-    paths: &VoicePaths, trial: &Trial, progress: &dyn Fn(Value),
+    paths: &VoicePaths, trial: &Trial, owner: &str, generation: &str, progress: &dyn Fn(Value),
 ) -> Result<Value, String> {
     crate::jobs::check_cancelled()?;
     progress(json!({"stage":"voice_transfer", "msg":t!("voice-transfer-preparing"), "pct":5}));
     let cap = &trial.capability;
+    let verify_reference = || {
+        crate::jobs::check_cancelled()?;
+        crate::voices::api::REFERENCES.reviewed(paths, owner, &trial.reference_id, |review, current| {
+            if current != generation || review.voice.revision != trial.revision || review.span != trial.span {
+                return Err(library::CHANGED.into());
+            }
+            Ok(())
+        })
+    };
+    verify_reference()?;
     let voice = snapshot::capture(paths, &trial.voice, trial.source)?;
     if voice.revision != trial.revision {
         return Err(library::CHANGED.into());
@@ -34,7 +64,7 @@ pub(in crate::voices) fn generate(
     }
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
     let reference = work.path().join("reference.wav");
-    crate::audio::wavio::write_mono_f32(&reference, &trial.samples, trial.rate)?;
+    let request = request(&reference, &trial.samples, trial.rate, transcript, &trial.engine_text, &cap.lang, &trial.params)?;
     progress(json!({"stage":"voice_transfer", "msg":t!("voice-transfer-generating"), "pct":25}));
     let engine = match cap.engine {
         qwen_tts::ENGINE | qwen_tts::ENGINE_STRESS | acpp::HIGGS | models::DRAMA_TTS | audio8::ENGINE => {
@@ -48,19 +78,7 @@ pub(in crate::voices) fn generate(
     if matches!(cap.engine, models::DRAMA_TTS | audio8::ENGINE) && engine.checked_tag(None)? != cap.version {
         return Err(t!("render-model-changed"));
     }
-    let request = tts_host::Request {
-        pace: 1.0,
-        text: &trial.engine_text,
-        lang: &cap.lang,
-        ref_wav: Some(&reference),
-        ref_text: transcript,
-        preset: None,
-        instruct: None,
-        params: &trial.params,
-        recommended: &trial.params,
-        fresh_seed: trial.params.seed,
-        live: None,
-    };
+    verify_reference()?;
     let audio = tts_host::synth_for(&engine, &request, super::TRANSFER)?;
     if audio.seed != trial.params.seed {
         return Err(format!("{}: transfer seed changed", cap.engine));
@@ -70,6 +88,7 @@ pub(in crate::voices) fn generate(
         "engine": cap.engine, "version": cap.version, "mode": mode, "lang": cap.lang,
         "automatic_stress": cap.automatic_stress, "engine_text": trial.engine_text,
         "params": trial.params, "reference_id": trial.reference_id, "ref_text": transcript,
+        "generation": generation,
         "voice": trial.voice, "source": trial.source, "revision": trial.revision,
         "span": trial.span, "rate": trial.rate,
     });
@@ -78,6 +97,7 @@ pub(in crate::voices) fn generate(
     }
     super::finish(&paths.voices_dir, voice.card.clone(), &cap.lang, &trial.text, audio, progress, Some(recipe), || {
         cap.verify(paths)?;
+        verify_reference()?;
         lock_snapshot(paths, &voice)
     })
 }
