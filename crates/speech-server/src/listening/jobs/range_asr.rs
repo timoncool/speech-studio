@@ -20,13 +20,15 @@ pub(in crate::listening) struct Request {
     recognition_generation: u64,
     start: f64,
     end: f64,
+    #[serde(default)]
     engine: String,
+    #[serde(default)]
     lang: String,
 }
 
 #[derive(PartialEq)]
-struct Source {
-    path: PathBuf,
+pub(in crate::listening) struct Source {
+    pub(in crate::listening) path: PathBuf,
     created: u64,
     duration: f64,
     size: u64,
@@ -34,7 +36,12 @@ struct Source {
 }
 
 impl Source {
-    fn read(workspace: &Path, pid: &str, project: &ListenProject) -> Result<Self, String> {
+    pub(in crate::listening) fn version(&self, pid: &str, rev: u64, generation: u64, route: &str) -> Result<String, String> {
+        let modified = self.modified.duration_since(SystemTime::UNIX_EPOCH).map_err(|e| e.to_string())?;
+        let key = json!([pid, rev, generation, route, self.created, self.size, modified, self.path]);
+        Ok(blake3::hash(key.to_string().as_bytes()).to_hex().to_string())
+    }
+    pub(in crate::listening) fn read(workspace: &Path, pid: &str, project: &ListenProject) -> Result<Self, String> {
         project.validate()?;
         if project.source.contains(':') || !lp::is_media(&project.source) {
             return Err(t!("listen-no-source"));
@@ -56,14 +63,14 @@ pub(in crate::listening) struct Preview {
     pid: String,
     request: Request,
     source: Source,
-    settings: lp::Settings,
+    pub(in crate::listening) settings: lp::Settings,
     prompt: Option<String>,
     fixes: Vec<lp::Fix>,
 }
 
 impl Request {
     pub(in crate::listening) fn prepare(
-        self, workspace: &Path, pid: &str, project: ListenProject, revision: u64,
+        mut self, workspace: &Path, pid: &str, project: ListenProject, revision: u64,
     ) -> Result<Preview, String> {
         if self.mode != "range_preview" || !crate::platform::workspace::is_pid(pid) {
             return Err("Invalid transcription mode or project id".into());
@@ -79,7 +86,16 @@ impl Request {
         {
             return Err(format!("Expected 0 <= start < end <= {}", project.duration));
         }
-        if !matches!(self.engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
+        let profile = project.settings.profiles.as_ref().and_then(|profiles| profiles.asr.as_ref());
+        if let Some(profile) = profile {
+            if (!self.engine.is_empty() && self.engine != project.settings.engine)
+                || (!self.lang.is_empty() && self.lang != project.settings.lang)
+            {
+                return Err("Profile preview must use saved engine and language".into());
+            }
+            self.engine = profile.route_id.clone();
+            self.lang = project.settings.lang.clone();
+        } else if !matches!(self.engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
             return Err(t!("listen-live-engine", engine = self.engine));
         }
         if self.lang != "auto" && (!(2..=3).contains(&self.lang.len()) || !self.lang.bytes().all(|c| c.is_ascii_lowercase())) {
@@ -87,7 +103,12 @@ impl Request {
         }
         let source = Source::read(workspace, pid, &project)?;
         let prompt = lp::whisper_prompt(&project);
-        let settings = lp::Settings { lang: self.lang.clone(), engine: self.engine.clone(), vad: project.settings.vad, ..Default::default() };
+        let selected = profile.is_some();
+        let mut settings = project.settings;
+        if !selected {
+            settings.lang = self.lang.clone();
+            settings.engine = self.engine.clone();
+        }
         Ok(Preview { pid: pid.into(), request: self, source, settings, prompt, fixes: project.fixes })
     }
 
@@ -112,6 +133,17 @@ impl Request {
     fn lines(&self, lines: Vec<Line>, offset: f64, fixes: &[lp::Fix]) -> Result<Vec<Line>, String> {
         let mut selected = Vec::new();
         for mut line in lines {
+            if line.words.is_empty() && !line.text.trim().is_empty() {
+                line.start += offset;
+                line.end += offset;
+                if line.start < self.end && line.end > self.start {
+                    line.start = line.start.max(self.start);
+                    line.end = line.end.min(self.end);
+                    line.speaker = "preview-0".into();
+                    selected.push(line);
+                }
+                continue;
+            }
             for word in &mut line.words {
                 word.start += offset;
                 word.end += offset;
@@ -151,7 +183,8 @@ impl Preview {
             return Err(format!("{PROJECT_CHANGED}: wrong project"));
         }
         let (project, revision) = storage::snapshot(workspace, pid)?;
-        if revision < self.request.rev || project.recognition_generation != self.request.recognition_generation
+        if revision != self.request.rev
+            || project.recognition_generation != self.request.recognition_generation
             || Source::read(workspace, pid, &project)? != self.source
         {
             return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
@@ -161,7 +194,11 @@ impl Preview {
 
     pub(in crate::listening) fn run(self, p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
         check_cancelled()?;
-        let choice = self.request.choice(p)?;
+        self.verify(&p.workspace, pid)?;
+        let choice = match self.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
+            Some(profile) => crate::listening::model_routes::asr(p, profile, &self.settings.lang)?.0,
+            None => self.request.choice(p)?,
+        };
         self.run_with(&p.workspace, pid, progress, |wav, work| {
             recognise_local(p, &choice, wav, work, &self.settings, LocalPass::Preview, self.prompt.clone(), progress)
         })
@@ -189,7 +226,6 @@ impl Preview {
         if !lines.is_empty() {
             speakers.insert("preview-0".into(), json!(t!("listen-speaker-n", n = 1i64)));
         }
-        // Keep the requested revision even if an edit arrived: the client compares it with its current revision.
         let result = json!({
             "project_id": pid, "rev": request.rev, "recognition_generation": request.recognition_generation,
             "start": request.start, "end": request.end, "engine": request.engine, "lang": request.lang,
@@ -315,11 +351,11 @@ mod tests {
     }
 
     #[test]
-    fn manual_edit_keeps_both_versions_but_new_recognition_invalidates_the_candidate() {
-        let root = tempfile::tempdir().unwrap();
-        let ws = root.path();
-        let preview = fixture(ws);
+    fn manual_edit_and_new_recognition_invalidate_the_candidate() {
         for recognition in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let ws = root.path();
+            let preview = fixture(ws);
             let mut edited = None;
             let result = preview.run_with(ws, PID, &|_| {}, |_, _| {
                 let (mut project, rev) = storage::snapshot(ws, PID)?;
@@ -333,14 +369,11 @@ mod tests {
                 Ok(vec![phrase("Соколов", 0.5, 1.0)])
             });
             assert_eq!(original(ws), edited.unwrap());
-            if recognition {
-                assert!(result.unwrap_err().starts_with(PROJECT_CHANGED));
-            } else {
-                let candidate = result.unwrap();
+            assert!(result.unwrap_err().starts_with(PROJECT_CHANGED));
+            if !recognition {
                 let (current, revision) = storage::snapshot(ws, PID).unwrap();
                 assert_eq!(current.lines[0].text, "Соколова-Иванова");
-                assert_eq!(candidate["lines"][0]["text"], "Соколов");
-                assert_eq!(candidate["rev"], revision - 1);
+                assert_eq!(preview.request.rev, revision - 1);
             }
         }
     }

@@ -242,7 +242,7 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
         let edits: ListenProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
         edits.validate_generation()?;
         let (mut project, revision) = super::storage::snapshot(&ws, &pid)?;
-        if edits.recognition_generation != project.recognition_generation {
+        if foreign_pid || edits.recognition_generation != project.recognition_generation {
             return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("listen-recognition-changed")));
         }
         if has_marks {
@@ -303,6 +303,7 @@ async fn enqueue_job(
 #[serde(untagged, deny_unknown_fields)]
 enum Transcription {
     Full {},
+    Operation(super::model_routes::Operation),
     Preview(range_asr::Request),
 }
 
@@ -320,10 +321,34 @@ pub async fn transcribe(State(st): State<AppState>, AxPath(pid): AxPath<String>,
     };
     match request {
         Transcription::Full {} => {
-            if let Err(e) = crate::listening::load(&st.workspace, &pid) {
-                return refuse(StatusCode::NOT_FOUND, "no_project", e);
-            }
-            enqueue_job(&st, pid, jobs::JobKind::Analyze, listen_jobs::transcribe).await
+            let (project, rev) = match super::storage::snapshot(&st.workspace, &pid) {
+                Ok(snapshot) => snapshot,
+                Err(e) => return refuse(StatusCode::NOT_FOUND, "no_project", e),
+            };
+            let source = match range_asr::Source::read(&st.workspace, &pid, &project) {
+                Ok(source) => source,
+                Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+            };
+            #[cfg(test)]
+            let controlled = super::model_routes::BACKEND.try_with(|b| b.asr).ok().flatten();
+            enqueue_job(&st, pid, jobs::JobKind::Analyze, move |p, pid, progress| {
+                super::model_routes::verify(&p.workspace, pid, rev, project.recognition_generation, &source)?;
+                #[cfg(test)]
+                if let Some(asr) = controlled {
+                    let (samples, rate) = crate::audio::wavio::read_mono_f32(&source.path)?;
+                    let lines = asr(&samples, rate)?;
+                    return listen_jobs::publish(p, pid, project, rev, &source, lines, progress);
+                }
+                listen_jobs::transcribe_snapshot(p, pid, project, rev, progress)
+            }).await
+        }
+        Transcription::Operation(operation) => {
+            let prepared = match operation.prepare(&paths(&st), &pid) {
+                Ok(prepared) => prepared,
+                Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => return refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
+                Err(e) => return refuse(StatusCode::BAD_REQUEST, "bad_request", e),
+            };
+            enqueue_job(&st, pid, jobs::JobKind::Analyze, move |p, pid, _| prepared.run(p, pid)).await
         }
         Transcription::Preview(request) => {
             let (project, revision) = match super::storage::snapshot(&st.workspace, &pid) {
@@ -461,7 +486,23 @@ fn profile_paths(st: &AppState) -> crate::app::profiles::Paths {
 
 /// POST /listen/{pid}/speakers/match — who each speaker of the recording is like among the named speakers and the
 /// library voices, by the voice print.
-pub async fn speakers_match(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
+pub async fn speakers_match(State(st): State<AppState>, AxPath(pid): AxPath<String>, body: axum::body::Bytes) -> Response {
+    if !body.is_empty() {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged, deny_unknown_fields)]
+        enum Match { All {}, Pair(super::model_routes::Pair) }
+        match serde_json::from_slice(&body) {
+            Ok(Match::All {}) if body.trim_ascii_start().starts_with(b"{") => {}
+            Ok(Match::Pair(pair)) if body.trim_ascii_start().starts_with(b"{") => {
+                return saved(Ok(pair.compare(&paths(&st), &pid, &st.voices_dir)), StatusCode::BAD_REQUEST);
+            }
+            _ => return refuse(StatusCode::BAD_REQUEST, "bad_request", "Invalid speaker comparison"),
+        }
+    }
+    #[cfg(test)]
+    if let Ok(Some(compare)) = super::model_routes::BACKEND.try_with(|b| b.compare_all) {
+        return saved(Ok(super::storage::load(&st.workspace, &pid).and_then(|project| compare(&project))), StatusCode::BAD_REQUEST);
+    }
     let p = profile_paths(&st);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || crate::app::profiles::matches(&p, &pid))).await);
     saved(res, StatusCode::BAD_REQUEST)

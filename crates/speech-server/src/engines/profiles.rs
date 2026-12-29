@@ -168,7 +168,8 @@ impl ProfileSelection {
         static ROUTES: std::sync::LazyLock<BTreeMap<String, Value>> = std::sync::LazyLock::new(|| {
             let mut routes = BTreeMap::new();
             for (model, family, task, mode) in capabilities::audio_specs() {
-                if !matches!(task, "tts" | "clon") || model == super::qwen_tts::ENGINE_STRESS {
+                let recognition = matches!(task, "asr" | "diar") && mode == acpp_server::Mode::Offline;
+                if !(recognition || matches!(task, "tts" | "clon")) || model == super::qwen_tts::ENGINE_STRESS {
                     continue;
                 }
                 for backend in [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan] {

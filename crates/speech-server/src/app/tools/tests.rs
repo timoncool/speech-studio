@@ -581,6 +581,16 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
     match tool.name {
+        "listen_transcribe" => return vec![
+            json!({"pid":"recording1"}),
+            json!({"pid":"recording1","operation":"vad_preview","route_id":"test-vad","rev":1,"recognition_generation":0}),
+            json!({"pid":"recording1","operation":"transcribe_ranges","route_id":"test-vad","rev":1,"recognition_generation":0,
+                "source_version":"preview-version","rate":16000,"frames":32000,"segments":[{"start_sample":8000,"end_sample":24000}]}),
+        ],
+        "listen_speakers_match" => return vec![
+            json!({"pid":"recording1"}),
+            json!({"pid":"recording1","speaker":"0","reference_voice":"Lee","route_id":"test-paired","rev":1,"recognition_generation":0}),
+        ],
         "models_select" => return vec![
             json!({"id":"higgs"}),
             json!({"route_id":"r1-test","release_id":"one"}),

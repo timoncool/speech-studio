@@ -395,7 +395,20 @@ connected and the address to paste.
   the preview (409 `project_changed`); on 410 `expired` request a new preview. Never pass a source path.
 - **Projects**: `listen_create_from_file` (`listen_upload` uploads a copy),
   `listen_watch_start` / `listen_watch_status` / `listen_watch_stop` (a folder of recordings recognised in the background into files, once or watching it for new ones, going on after a restart), `listen_record_live` (what is heard, phrase by phrase, while the person records from the microphone in the window; the phrases become the recording's first transcript), `listen_record_stop` (ends that recording), `listen_audio` (its sound as a file), `listen_get`, `listen_update` (rename speakers, edit or hide lines, mark
-  words `cut`, recognition settings, corrections), `listen_transcribe`, `listen_cut` (a new recording without the
+  words `cut`, recognition settings, corrections). Optional `settings.profiles` (also `profiles` in `listen_watch_start`)
+  has independent asr, diar, vad and align selections with route_id, targetId, session and request from capabilities.
+  Missing profiles preserve engine/lang. Unsupported modes, missing selected packages and stale revisions fail explicitly.
+  For a saved ASR profile, mode=range_preview takes pid, rev, recognition_generation, start and end in seconds;
+  omit engine and lang to use that profile and its saved language. The settings language is a hint, made.lang is
+  the effective language and made.detected_lang is present only for actual detection. Line timing is none,
+  segment, word or token; approx marks estimates and missing word times.
+  `listen_transcribe` with pid alone starts normal recognition. With operation=vad_preview include rev,
+  recognition_generation and route_id. Wait for source_version, frames, rate and segments. For operation=transcribe_ranges
+  send those same keys plus the edited nonempty segments of ordered half-open integer {start_sample,end_sample} pairs.
+  `listen_speakers_match` with pid alone compares all; for a single pair add speaker, reference_voice (library ID, never
+  a path), route_id, rev and recognition_generation. Pair results include score, threshold and calibration.
+  Preview and pair operations require registered handlers; an inventory name alone does not enable them.
+  `listen_cut` (a new recording without the
   marked words), `listen_stats` (who speaks how much: talk time, share, words, pace, longest stretch), `listen_export` (with `digits` numbers said in words come out as digits - "двадцать пять" as 25, "сорок пятом" as 45-м - in ru, en, es, fr, pt, de, it, nl, da, the transcript itself unchanged; with `rules`, a broadcaster's subtitle rules from `listen_subtitle_rules`, srt, vtt and ass go onto screens by its line length, lines and longest showing; without it the lines are exported as recognised), `listen_check`, `listen_align` (the reference text laid over the recording, each word
   at the time it was heard; put the lines back with `listen_update`), `listen_to_speech` (the transcript as a Speech project),
   `listen_voices` (each speaker's best clean speech into the voice library). Who a speaker is, by voice:

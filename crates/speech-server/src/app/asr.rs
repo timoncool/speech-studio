@@ -328,6 +328,10 @@ fn ordered(
                     crate::engines::asr::build_engine(&choice, None)
                 }).as_mut().map_err(|e| e.clone())?;
                 guard()?;
+                if !matches!(choice, AsrChoice::Ggml { .. }) {
+                    return Ok(wavs.iter().map(|wav| engine.transcribe(wav, lang)
+                        .map_err(|e| e.localize()).map(heard_segments)).collect());
+                }
                 let words = engine.transcribe_many_words(wavs, lang);
                 Ok(words.into_iter().map(|answer| answer.map_err(|e| e.localize()).map(|words| Heard {
                     text: dub_asr::join_text(words.iter().map(|w| w.word.as_str())),
@@ -627,9 +631,13 @@ fn run(choice: &crate::engines::models::AsrChoice, models_root: &Path, audio: &P
     std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(models_root, "asr_backend"));
     let mut asr = crate::engines::asr::build_engine(choice, None)?;
     let segments = asr.transcribe(&wav, if lang.is_empty() { "auto" } else { lang }).map_err(|e| e.localize())?;
+    Ok(heard_segments(segments))
+}
+
+fn heard_segments(segments: Vec<dub_asr::Segment>) -> Heard {
     let text = dub_asr::join_text(segments.iter().map(|s| s.text.as_str()));
     let words = segments.iter().flat_map(|s| s.words.iter()).map(|w| Word { word: w.word.clone(), start: w.start, end: w.end }).collect();
-    Ok(Heard { text, words })
+    Heard { text, words }
 }
 
 #[cfg(test)]

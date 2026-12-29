@@ -475,8 +475,17 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "listen_transcribe",
             description: "Recognise the recording with the project's settings: a job, follow it with studio_wait. The previous transcript is replaced; speaker names stay by key.",
-            schema: listen_only,
-            call: |args| post(listen_path(args, "/transcribe")?, json!({})),
+            schema: || object(json!({
+                "pid":listen_pid(), "operation":{"enum":["vad_preview","transcribe_ranges"]},
+                "mode":{"enum":["range_preview"]}, "start":{"type":"number"}, "end":{"type":"number"},
+                "engine":{"type":"string"}, "lang":{"type":"string"},
+                "route_id":{"type":"string"}, "rev":{"type":"integer"}, "recognition_generation":{"type":"integer"},
+                "source_version":{"type":"string"}, "rate":{"type":"integer"}, "frames":{"type":"integer"},
+                "segments":{"type":"array","items":{"type":"object","additionalProperties":false,
+                    "required":["start_sample","end_sample"],"properties":{
+                        "start_sample":{"type":"integer","minimum":0},"end_sample":{"type":"integer","minimum":1}}}}
+            }), &["pid"]),
+            call: |args| post(listen_path(args, "/transcribe")?, body_without(args, &["pid"])),
         },
         Tool {
             name: "listen_cut",
@@ -487,7 +496,7 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "listen_watch_start",
             description: "Recognise a folder of recordings in the background: every sound or video file in folder becomes a Listening recording, is recognised (engine and lang for new ones, the studio's and auto by default) and written as formats (srt, vtt, ass, txt, json; rules and digits as listen_export takes them) into out (the folder itself by default). keep goes on watching the folder for new files. What is done survives a restart: the work goes on where it stopped, and a file done before is not done again unless it changed. Answers listen_watch_status.",
-            schema: || object(json!({ "folder": { "type": "string" }, "out": { "type": "string" }, "formats": { "type": "array", "items": { "type": "string", "enum": ["srt", "vtt", "ass", "txt", "json"] } }, "keep": { "type": "boolean" }, "engine": { "type": "string" }, "lang": { "type": "string" }, "rules": { "type": "string" }, "digits": { "type": "boolean" } }), &["folder", "formats"]),
+            schema: || object(json!({ "profiles": {"type":"object"}, "folder": { "type": "string" }, "out": { "type": "string" }, "formats": { "type": "array", "items": { "type": "string", "enum": ["srt", "vtt", "ass", "txt", "json"] } }, "keep": { "type": "boolean" }, "engine": { "type": "string" }, "lang": { "type": "string" }, "rules": { "type": "string" }, "digits": { "type": "boolean" } }), &["folder", "formats"]),
             call: |args| post("/listen/watch".into(), body_without(args, &[])),
         },
         Tool {
@@ -541,8 +550,9 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "listen_speakers_match",
             description: "Who each speaker of a transcribed recording is like, by the voice print (WeSpeaker): the most alike named speaker (a profile kept with listen_speaker_remember) or library voice, its score and whether it is the same person by the studio's threshold. Rename the speaker with listen_update when it is.",
-            schema: || object(json!({ "pid": listen_pid() }), &["pid"]),
-            call: |args| post(listen_path(args, "/speakers/match")?, json!({})),
+            schema: || object(json!({"pid":listen_pid(), "speaker":{"type":"string"}, "reference_voice":{"type":"string"},
+                "route_id":{"type":"string"}, "rev":{"type":"integer"}, "recognition_generation":{"type":"integer"}}), &["pid"]),
+            call: |args| post(listen_path(args, "/speakers/match")?, body_without(args, &["pid"])),
         },
         Tool {
             name: "listen_speaker_remember",

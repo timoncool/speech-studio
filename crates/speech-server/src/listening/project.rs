@@ -53,6 +53,8 @@ pub struct Line {
     pub words: Vec<Word>,
     /// Таймкоды слов разложены по длине слов внутри фразы: распознаватель дал только фразу (облако, субтитры).
     pub approx: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timing: Option<super::model_routes::Timing>,
     /// Похоже на галлюцинацию распознавателя: `wordless`, `bracketed`, `credit`, `known_phrase`…
     pub flag: Option<String>,
     /// Чем проверялся голос на интервале: `vocals`, `diarization`, `mix`.
@@ -66,6 +68,8 @@ pub struct Line {
 pub struct Settings {
     /// `""` — распознаватель из настроек студии; `parakeet`, `whisper`, `openrouter`, `fal`.
     pub engine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<super::model_routes::Profiles>,
     /// Модель OpenRouter; пусто — выбранная в «Облаке».
     pub cloud_model: String,
     pub lang: String,
@@ -87,7 +91,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { engine: String::new(), cloud_model: String::new(), lang: "auto".into(), speakers: 0, separate: false, filter: true, prompt: String::new(), denoise: false, denoise_db: DENOISE_DB, vad: crate::engines::vad::VadConfig::default() }
+        Settings { engine: String::new(), profiles: None, cloud_model: String::new(), lang: "auto".into(), speakers: 0, separate: false, filter: true, prompt: String::new(), denoise: false, denoise_db: DENOISE_DB, vad: crate::engines::vad::VadConfig::default() }
     }
 }
 
@@ -126,6 +130,10 @@ pub struct Fix {
 pub struct Made {
     /// `parakeet`, `whisper:<модель>`, `openrouter:<модель>`, `subs`.
     pub by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_lang: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<super::model_routes::Profiles>,
     pub at: u64,
     pub lang: String,
     pub separated: bool,
@@ -257,6 +265,9 @@ impl ListenProject {
         self.validate_generation()?;
         self.validate_marks()?;
         let (s, v) = (&self.settings, &self.settings.vad);
+        if let Some(profiles) = &s.profiles {
+            profiles.validate()?;
+        }
         if !(0.05..=0.95).contains(&v.threshold) || !(0.0..=0.5).contains(&v.hysteresis) {
             return Err(format!("speech threshold {} and hysteresis {} must be within 0.05..0.95 and 0..0.5", v.threshold, v.hysteresis));
         }

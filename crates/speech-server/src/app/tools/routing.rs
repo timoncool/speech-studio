@@ -6,6 +6,10 @@ use super::*;
 
 /// The router the tools call.
 pub(super) fn studio_api() -> Result<Router, String> {
+    #[cfg(test)]
+    if let Ok(api) = crate::listening::TEST_LISTEN_API.try_with(Clone::clone) {
+        return Ok(api);
+    }
     API.get().cloned().ok_or_else(|| "the studio is still starting".to_string())
 }
 

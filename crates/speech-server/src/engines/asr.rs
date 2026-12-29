@@ -35,6 +35,31 @@ fn server_device(choice: &str) -> &'static str {
 }
 
 impl AsrChoice {
+    pub(crate) fn for_profile(repo: &Path, root: &Path, selection: &super::profiles::ProfileSelection, lang: &str)
+        -> Result<Self, String>
+    {
+        let row = selection.checked(None)?;
+        if row["task"] != "asr" || row["mode"] != serde_json::json!(acpp_server::Mode::Offline) {
+            return Err("unsupported_mode".into());
+        }
+        let id = row["model"].as_str().ok_or("model_missing")?;
+        let choice = super::models::server_choice(root, "asr_backend");
+        let build = super::models::tcpp_build(root);
+        let spec = if id == acpp::CRISPERWHISPER {
+            Self::CrisperWhisper { repo_root:repo.into(), models_root:root.into(), choice, build }
+        } else {
+            let model = tcpp_asr::model(id).ok_or("unsupported_model")?;
+            Self::Server { repo_root:repo.into(), models_root:root.into(), choice, build, model }
+        };
+        if !spec.knows(lang) {
+            return Err(t!("listen-gguf-lang", engine = id.to_string(), lang = lang.to_string()));
+        }
+        if row["planned_backend"] != acpp::backend_key(acpp::build_for(choice)?.backend()) {
+            return Err("backend_conflict".into());
+        }
+        Ok(spec)
+    }
+
     /// Строка для лога `[models]` — видно, каким движком реально пойдёт транскрипция.
     /// ВАЖНО: участвует в param_hash ASR-стадии (analyze.rs) — только СТАБИЛЬНЫЕ токены (вариант
     /// каталога, не абсолютный путь), иначе кэш/чекпоинты инвалидируются от переноса репо между

@@ -39,6 +39,8 @@ pub struct WatchConfig {
     pub keep: bool,
     /// The recogniser and language a new recording starts with (empty engine — the studio's).
     pub engine: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profiles: Option<super::model_routes::Profiles>,
     pub lang: String,
     /// Subtitle rules of a broadcaster (`dub_captions::PROFILES`) and numbers as digits, as the export takes them.
     pub rules: String,
@@ -88,6 +90,9 @@ fn save(repo_root: &Path) -> Result<(), String> {
 }
 
 fn check(c: &WatchConfig) -> Result<(), String> {
+    if let Some(profiles) = &c.profiles {
+        profiles.validate()?;
+    }
     if !Path::new(&c.folder).is_dir() {
         return Err(t!("watch-no-folder", folder = c.folder.clone()));
     }
@@ -221,7 +226,15 @@ async fn settled(path: &Path) -> bool {
 }
 
 fn transcription_job(paths: ListenPaths, pid: String) -> crate::jobs::JobFn {
-    Box::new(move |progress| super::jobs::transcribe(&paths, &pid, &|ev| progress(ev)))
+    let snapshot = super::storage::snapshot(&paths.workspace, &pid).and_then(|(project, revision)| {
+        let source = super::jobs::range_asr::Source::read(&paths.workspace, &pid, &project)?;
+        Ok((project, revision, source))
+    });
+    Box::new(move |progress| {
+        let (project, revision, source) = snapshot?;
+        super::model_routes::verify(&paths.workspace, &pid, revision, project.recognition_generation, &source)?;
+        super::jobs::transcribe_snapshot(&paths, &pid, project, revision, &|ev| progress(ev))
+    })
 }
 
 async fn work(deps: Dependencies) {
@@ -329,7 +342,7 @@ async fn work_with(deps: Dependencies, make_job: impl Fn(ListenPaths, String) ->
 }
 
 /// One file: its recording (the one made before, when there is), recognised unless it is already, and written out.
-async fn one(
+pub(super) async fn one(
     deps: &Dependencies,
     config: &WatchConfig,
     path: &Path,
@@ -338,13 +351,15 @@ async fn one(
     let ws = deps.paths.workspace.clone();
     let owned = path.to_path_buf();
     let (engine, lang) = (config.engine.clone(), config.lang.clone());
+    let profiles = config.profiles.clone();
     let pid = tokio::task::spawn_blocking(move || -> Result<String, String> {
         let (pid, _) = super::project_of_file(&ws, &owned)?;
-        let mut project = crate::listening::load(&ws, &pid)?;
-        if project.lines.is_empty() && (project.settings.engine != engine || project.settings.lang != lang) {
+        let (mut project, revision) = super::storage::snapshot(&ws, &pid)?;
+        if project.lines.is_empty() && (project.settings.engine != engine || project.settings.lang != lang || project.settings.profiles != profiles) {
+            project.settings.profiles = profiles;
             project.settings.engine = engine;
             project.settings.lang = if lang.is_empty() { "auto".into() } else { lang };
-            crate::listening::save(&ws, &pid, &project)?;
+            super::storage::save_exact(&ws, &pid, revision, &project)?;
         }
         Ok(pid)
     })

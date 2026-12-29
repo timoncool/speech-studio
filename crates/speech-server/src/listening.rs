@@ -2,6 +2,11 @@ mod api;
 mod export;
 mod jobs;
 mod live;
+mod model_routes;
+#[cfg(test)]
+tokio::task_local! {
+    pub(crate) static TEST_LISTEN_API: axum::Router;
+}
 pub(crate) mod process;
 mod project;
 mod recording;
