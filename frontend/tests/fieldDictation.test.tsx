@@ -1,0 +1,160 @@
+import { act, createRef, useState, type TextareaHTMLAttributes } from "react";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import FieldDictation from "../src/components/FieldDictation";
+import * as person from "../src/lib/person";
+import { mount } from "./support/mounted";
+
+vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const reply = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: { "Content-Type": "application/json" },
+});
+
+async function field(attrs: TextareaHTMLAttributes<HTMLTextAreaElement> = {}) {
+  vi.useFakeTimers();
+  const area = createRef<HTMLTextAreaElement>();
+  const change = vi.fn();
+  const submit = vi.fn();
+  const calls: string[] = [];
+  const network = vi.fn(async (url: string, init: RequestInit) => {
+    if (!url.endsWith("/record/dictation") || init.method !== "POST") throw new Error(url);
+    const body = JSON.parse(String(init.body));
+    calls.push(body.op);
+    switch (body.op) {
+      case "start": return reply({ session: "token" });
+      case "draft": return reply({ text: "partial", final: false });
+      case "finish": return reply({ text: "новое", final: true });
+      case "cancel": return reply({ ok: true });
+      default: throw new Error(body.op);
+    }
+  });
+  vi.stubGlobal("fetch", network);
+  function Form({ id, disabled }: { id: string; disabled?: boolean }) {
+    const [value, setValue] = useState("A\r\n\u{1f600}cat\r\nB!");
+    const onChange = (next: string) => { change(next); setValue(next); };
+    return <form onSubmit={event => { event.preventDefault(); submit(); }}
+      onKeyDown={event => { if (event.key === "Enter") submit(); }}>
+      <textarea {...attrs} ref={area} value={value.replace(/\r\n/g, "\n")} onChange={event => onChange(event.target.value)} />
+      <FieldDictation area={area} value={value} onChange={onChange} targetKey={id} lang="ru" disabled={disabled} />
+      <input />
+    </form>;
+  }
+  const view = await mount(<Form id="a" />);
+  const input = area.current!;
+  input.value = "A\n\u{1f600}cat\nB!";
+  input.focus();
+  input.setSelectionRange(4, 9);
+  const mic = view.container.querySelector("button")!;
+  const click = () => act(async () => mic.click());
+  const trust = () => vi.spyOn(person, "byPerson").mockReturnValue(true);
+  const switchTo = (id: string, disabled = false) => view.rerender(<Form id={id} disabled={disabled} />);
+  return { ...view, input, mic, change, submit, calls, network, trust, click, switchTo };
+}
+
+it("replaces a multiline range once, keeps CRLF and caret, and supports another recording", async () => {
+  const ui = await field();
+  const insert = vi.fn((_command: string, _show?: boolean, phrase?: string) => {
+    ui.input.setRangeText(phrase!, ui.input.selectionStart, ui.input.selectionEnd, "end");
+    ui.input.dispatchEvent(new Event("input", { bubbles: true }));
+    return true;
+  });
+  const supported = Object.getOwnPropertyDescriptor(document, "queryCommandSupported");
+  const command = Object.getOwnPropertyDescriptor(document, "execCommand");
+  Object.defineProperty(document, "queryCommandSupported", { configurable: true, value: () => true });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: insert });
+  onTestFinished(() => {
+    if (supported) Object.defineProperty(document, "queryCommandSupported", supported);
+    else Reflect.deleteProperty(document, "queryCommandSupported");
+    if (command) Object.defineProperty(document, "execCommand", command);
+    else Reflect.deleteProperty(document, "execCommand");
+  });
+  expect(ui.mic.type).toBe("button");
+  expect(ui.mic.hasAttribute("data-person-only")).toBe(true);
+  expect(ui.mic.getAttribute("aria-label")).toBeTruthy();
+  ui.mic.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+  await ui.click();
+  expect(ui.network).not.toHaveBeenCalled();
+  ui.trust();
+  await ui.click();
+  expect(JSON.parse(String(ui.network.mock.calls[0][1].body))).toEqual({ op: "start", lang: "ru", names: [] });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1500); });
+  expect(ui.change).not.toHaveBeenCalled();
+  await ui.click();
+  expect(ui.change.mock.calls).toEqual([["A\r\n\u{1f600}новое!"]]);
+  expect(insert).toHaveBeenCalledWith("insertText", false, "новое");
+  expect(document.activeElement).toBe(ui.input);
+  expect(ui.input.selectionStart).toBe(9);
+  await ui.click();
+  await ui.click();
+  expect(ui.change.mock.calls[1]).toEqual(["A\r\n\u{1f600}новоеновое!"]);
+  expect(ui.submit).not.toHaveBeenCalled();
+});
+
+it.each([{ readOnly: true }, { disabled: true }, { name: "apiKey" }, { autoComplete: "current-password" }])(
+  "does not record in protected fields %j", async attrs => {
+    const ui = await field(attrs);
+    ui.trust();
+    await ui.click();
+    expect(ui.network).not.toHaveBeenCalled();
+  });
+
+it("rejects IME composition and split surrogate ranges", async () => {
+  const ui = await field();
+  ui.trust();
+  ui.input.dispatchEvent(new Event("compositionstart"));
+  await ui.click();
+  ui.input.dispatchEvent(new Event("compositionend"));
+  ui.input.setSelectionRange(3, 3);
+  await ui.click();
+  expect(ui.network).not.toHaveBeenCalled();
+});
+
+it.each(["busy", "empty", "limit"])("reports %s without writing", async reason => {
+  const ui = await field(reason === "limit" ? { maxLength: 9 } : {});
+  ui.trust();
+  if (reason === "busy") ui.network.mockResolvedValueOnce(reply({ error: "record_busy" }, 409));
+  await ui.click();
+  if (reason === "empty") ui.network.mockResolvedValueOnce(reply({ text: " ", final: true }));
+  if (reason !== "busy") await ui.click();
+  expect(ui.container.querySelector('[role="alert"]')?.textContent).toBeTruthy();
+  expect(ui.change).not.toHaveBeenCalled();
+});
+
+for (const stage of ["start", "finish"]) {
+  it.each(["focus", "document", "input", "selection", "unmount", "blur", "disabled", "escape", "ime"])(
+    "cancels pending " + stage + " on %s", async reason => {
+      const ui = await field();
+      ui.trust();
+      if (stage === "finish") await ui.click();
+      let resolve!: (response: Response) => void;
+      ui.network.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      await ui.click();
+      if (reason === "document") {
+        await ui.switchTo("b");
+        await ui.switchTo("a");
+      } else if (reason === "disabled") await ui.switchTo("a", true);
+      else if (reason === "unmount") await ui.unmount();
+      else await act(async () => {
+        if (reason === "focus") ui.container.querySelector("input")!.focus();
+        if (reason === "blur") window.dispatchEvent(new Event("blur"));
+        if (reason === "escape") window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+        if (reason === "input") ui.input.dispatchEvent(new Event("input"));
+        if (reason === "ime") ui.input.dispatchEvent(new Event("compositionstart"));
+        if (reason === "selection") {
+          ui.input.setSelectionRange(0, 0);
+          ui.input.dispatchEvent(new Event("selectionchange"));
+          ui.input.setSelectionRange(4, 9);
+        }
+      });
+      await act(async () => resolve(reply(stage === "start" ? { session: "token" } : { text: "late", final: true })));
+      expect(ui.calls.filter(op => op === "cancel")).toHaveLength(1);
+      expect(ui.change).not.toHaveBeenCalled();
+    });
+}
