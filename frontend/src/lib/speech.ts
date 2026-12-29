@@ -338,7 +338,14 @@ export const speechApi = {
       : { format, chapter, scope, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality, ...options };
     return postCoded<{ job_id: string }>(`/projects/${pid}/export`, body);
   },
-  exportsToFolder: (pid: string, files: string[], folder?: string) => postCoded<{ folder: string | null; copied?: number }>(`/projects/${pid}/exports-to-folder`, folder ? { files, folder } : { files }),
+  exportsToFolder: async (pid: string, files: string[], folder?: string) => {
+    const result = await postCoded<{ folder: string | null; copied?: number }>(
+      `/projects/${pid}/exports-to-folder`, folder ? { files, folder } : { files });
+    // The native picker returns null on cancellation; the editor uses an empty path for no selection.
+    if (result.folder === null) return { ...result, folder: "" };
+    if (typeof result.folder !== "string" || !result.folder.trim()) throw new ApiError("invalid_response", "folder");
+    return { ...result, folder: result.folder };
+  },
   fromSubtitles: (file: File, name?: string) => {
     const form = new FormData();
     if (name) form.append("name", name);
