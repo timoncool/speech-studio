@@ -1,4 +1,4 @@
-use super::{jobs::region, storage, ListenPaths};
+use super::{jobs::{dialogue_copy, region}, storage, ListenPaths};
 use crate::app::{joined, refuse, PROJECT_CHANGED};
 use crate::audio::media;
 use crate::engines::profiles::{slots, ProfileSelection};
@@ -12,6 +12,33 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 pub(crate) mod preview;
+
+pub(super) fn copy_mix<'a>(root: &'a Path, info: &'a preview::PreviewInfo, dir: &Path)
+    -> Result<(PathBuf, impl FnOnce() -> Result<(), String> + 'a), String>
+{
+    let source = preview::Source::capture(root, &info.project_id, info.rev, info.end)?;
+    let path = source.copy_into(dir)?;
+    Ok((path, move || {
+        if preview::Source::capture(root, &info.project_id, info.rev, info.end)? != source {
+            return Err(PROJECT_CHANGED.into());
+        }
+        Ok(())
+    }))
+}
+
+pub(super) fn dialogue_audio(root: &Path, pid: &str, id: &str, index: usize) -> Result<Vec<u8>, String> {
+    preview::audio(root, pid, id, index)
+}
+
+pub(super) fn check_plain(path: &Path, directory: bool) -> Result<(), String> {
+    preview::plain(path, directory).map(|_| ())
+}
+
+#[cfg(test)]
+pub(super) fn publish_pair(root: &Path, info: preview::PreviewInfo, dir: tempfile::TempDir) -> Result<Value, String> {
+    let source = preview::Source::capture(root, &info.project_id, info.rev, info.end)?;
+    preview::publish(source, info, dir, 2)
+}
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -41,6 +68,7 @@ operation_slots! {
 }
 
 struct Operation {
+    actor: String,
     adapter: Adapter,
     bound: slots::Bound<'static, slots::Ops>,
     state: AppState,
@@ -112,7 +140,7 @@ impl Request {
         })
     }
 
-    async fn bind(&self, state: &AppState) -> Result<Option<Operation>, String> {
+    async fn bind(&self, state: &AppState, headers: &HeaderMap) -> Result<Option<Operation>, String> {
         if self.operation == "isolate_speech" {
             return Ok(None);
         }
@@ -127,7 +155,8 @@ impl Request {
         };
         let bound = slots::resolve::<slots::Ops>(&self.operation, routes, &selection, None)?
             .ok_or("operation unavailable")?;
-        Ok(Some(Operation { adapter, bound, state: state.clone() }))
+        let actor = if author_window(headers) { crate::app::current_actor() } else { String::new() };
+        Ok(Some(Operation { actor, adapter, bound, state: state.clone() }))
     }
 
     fn run(self, paths: ListenPaths, pid: String, source: preview::Source, progress: jobs::ProgressFn,
@@ -139,16 +168,19 @@ impl Request {
         let output = tempfile::tempdir().map_err(|e| e.to_string())?;
         let track = output.path().join("0.wav");
         let input = source.copy_into(work.path())?;
-        if let Some(Operation { adapter, bound, state }) = operation {
+        if let Some(Operation { actor, adapter, bound, state }) = operation {
             let rate = media::audio_rate(&input)?;
             media::extract_audio(&input, &decoded, rate, 2)?;
-            let info = self.select(&pid, &decoded, &selected)?;
+            let mut info = self.select(&pid, &decoded, &selected)?;
             let samples = (adapter.encode)(&selected, &info)?;
             jobs::check_cancelled()?;
             let caps = tokio::runtime::Handle::current().block_on(probe(&state))?;
             let routes = caps["routes"].as_array().ok_or("routes_missing")?;
             let processed = bound.run(routes, samples, &jobs::cancelled)?;
             let result = (adapter.decode)(processed, &info, output.path())?;
+            if self.operation == "separate_dialogue" && self.model == "dialogue_sidon2" {
+                info.operation = format!("separate_dialogue:{actor}");
+            }
             jobs::check_cancelled()?;
             return preview::publish_output(source, info, output, result);
         }
@@ -205,7 +237,8 @@ pub(super) fn author_window(headers: &HeaderMap) -> bool {
 
 #[derive(serde::Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
-enum RegionRequest {
+enum EditRequest {
+    DialogueKeep { rev: u64, preview_id: String, order: [usize; 2], speakers: [Option<String>; 2] },
     RegionPreview { rev: u64, start: f64, end: f64, regions: Vec<region::Region> },
     RegionKeep { rev: u64, preview_id: String },
 }
@@ -218,11 +251,13 @@ fn region_lease(root: &Path, pid: &str, id: &str, rev: u64, operation: &str) -> 
     Ok(lease)
 }
 
-impl RegionRequest {
+impl EditRequest {
     fn prepare(self, paths: ListenPaths, pid: String, actor: String) -> Result<jobs::JobFn, String> {
         // The lease retains this private tag, not a client-supplied owner or a second preview registry.
         let operation = format!("region_preview:{actor}");
         match self {
+            Self::DialogueKeep { rev, preview_id, order, speakers } =>
+                dialogue_copy::prepare(paths.workspace, pid, actor, rev, preview_id, order, speakers),
             Self::RegionPreview { rev, start, end, mut regions } => {
                 region::validate(rev, start, end, &mut regions)?;
                 let source = preview::Source::capture(&paths.workspace, &pid, rev, end)?;
@@ -287,14 +322,18 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
         Ok(action) => action,
         Err(e) => return bad(e.to_string()),
     };
-    if matches!(action.operation.as_str(), "region_preview" | "region_keep") {
-        if action.operation == "region_keep" && !author_window(&headers) {
+    if matches!(action.operation.as_str(), "region_preview" | "region_keep" | "dialogue_keep") {
+        if (action.operation == "region_keep" && !author_window(&headers))
+            || (action.operation == "dialogue_keep" && crate::app::agent::by_agent(&headers)) {
             return refuse(StatusCode::FORBIDDEN, "window_only", "window");
         }
-        let request: RegionRequest = match serde_json::from_slice(&body) {
+        let request: EditRequest = match serde_json::from_slice(&body) {
             Ok(request) => request,
             Err(e) => return bad(e.to_string()),
         };
+        if action.operation == "dialogue_keep" && !author_window(&headers) {
+            return refuse(StatusCode::FORBIDDEN, "window_only", "window");
+        }
         let paths = super::api::paths(&state);
         let actor = if crate::app::agent::by_agent(&headers) { "agent".into() } else { crate::app::current_actor() };
         let owner = pid.clone();
@@ -319,7 +358,7 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
     if let Err(e) = request.validate() {
         return bad(e);
     }
-    let operation = match request.bind(&state).await {
+    let operation = match request.bind(&state, &headers).await {
         Ok(operation) => operation,
         Err(e) => return bad(e),
     };

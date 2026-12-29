@@ -226,7 +226,10 @@ pub async fn record_live() -> Json<Value> {
 /// GET /listen/{pid} — проект.
 pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     match super::storage::snapshot(&st.workspace, &pid) {
-        Ok((p, _)) => Json(json!(p)).into_response(),
+        Ok((p, _)) => match listen_jobs::dialogue_copy::check_pair(&st.workspace, &pid, &p) {
+            Ok(()) => Json(json!(p)).into_response(),
+            Err(error) => refuse(StatusCode::NOT_FOUND, "no_file", error),
+        },
         Err(e) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Err(e) if e.starts_with(crate::app::PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, crate::app::PROJECT_CHANGED, e),
         Err(e) => refuse(StatusCode::NOT_FOUND, "no_project", e),
@@ -238,10 +241,14 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     let ws = st.workspace.clone();
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         let has_marks = body.get("speaker_marks").is_some();
+        let has_pair = body.get("dialogue_pair").is_some();
         let foreign_pid = ["project_id", "pid"].iter().any(|key| body.get(*key).is_some_and(|id| id.as_str() != Some(pid.as_str())));
         let edits: ListenProject = serde_json::from_value(body).map_err(|e| e.to_string())?;
         edits.validate_generation()?;
         let (mut project, revision) = super::storage::snapshot(&ws, &pid)?;
+        if has_pair && edits.dialogue_pair != project.dialogue_pair {
+            return Err("dialogue_pair is read-only".into());
+        }
         if foreign_pid || edits.recognition_generation != project.recognition_generation {
             return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("listen-recognition-changed")));
         }
@@ -272,6 +279,27 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
 
 /// GET /listen/{pid}/audio — запись (или её AAC-копия для формата, который webview не играет) с Range.
 pub async fn audio(State(st): State<AppState>, AxPath(pid): AxPath<String>, req: axum::http::Request<axum::body::Body>) -> Response {
+    let query = match axum::extract::Query::<Vec<(String, String)>>::try_from_uri(req.uri()) {
+        Ok(query) => query.0,
+        Err(error) => return error.into_response(),
+    };
+    if query.iter().any(|(key, _)| key == "lane") {
+        let lane = match query.as_slice() {
+            [(_, value)] if value == "0" => 0,
+            [(_, value)] if value == "1" => 1,
+            _ => return refuse(StatusCode::BAD_REQUEST, "bad_request", "invalid dialogue lane"),
+        };
+        let root = st.workspace.clone();
+        let owner = pid.clone();
+        let file = match joined(tokio::task::spawn_blocking(move || {
+            listen_jobs::dialogue_copy::lane_file(&root, &owner, lane)
+        }).await) {
+            Ok(Ok(file)) => file,
+            Ok(Err(error)) => return refuse(StatusCode::NOT_FOUND, "no_file", error),
+            Err(response) => return response,
+        };
+        return crate::speech::http::export_file(State(st), AxPath((pid, file)), req).await;
+    }
     let ws = st.workspace.clone();
     let id = pid.clone();
     match crate::app::SourceNote::prepare(req.uri(), ws.clone(), move |expected, original| {
@@ -600,6 +628,35 @@ mod tests {
     use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn invalid_lane_never_returns_the_mix_or_a_client_supplied_file() {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let pid = "recording1";
+        let ws = &state.workspace;
+        let project = ListenProject::new("test", "source.wav", "original");
+        storage::save(ws, pid, &project).unwrap();
+        std::fs::write(ws.join(pid).join("source.wav"), b"mix").unwrap();
+        let router = axum::Router::new().route("/listen/{pid}/audio", axum::routing::get(audio))
+            .with_state(state.clone());
+        for (query, expected) in [
+            ("lane=0", StatusCode::NOT_FOUND), ("lane=1", StatusCode::NOT_FOUND),
+            ("lane=", StatusCode::BAD_REQUEST), ("lane=2", StatusCode::BAD_REQUEST),
+            ("lane=0&%6cane=1", StatusCode::BAD_REQUEST), ("lane=0&source_note=1", StatusCode::BAD_REQUEST),
+            ("lane=../source.wav", StatusCode::BAD_REQUEST),
+        ] {
+            let req = Request::get(format!("/listen/{pid}/audio?{query}")).body(Body::empty()).unwrap();
+            assert_eq!(router.clone().oneshot(req).await.unwrap().status(), expected);
+        }
+        let mut forged = json!(project);
+        forged["dialogue_pair"] = json!({"start":0.0,"end":1.0,"rate":24000,"speakers":[null,null],"tracks":[
+            {"lane":0,"file":"../source.wav","frames":24000},{"lane":1,"file":"foreign.wav","frames":24000}
+        ]});
+        let response = put(State(state.clone()), AxPath(pid.into()), Json(forged)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(storage::snapshot(ws, pid).unwrap(), (project, 1));
+    }
 
     #[tokio::test]
     async fn source_note_audio_requires_both_versions_even_with_a_play_copy() {

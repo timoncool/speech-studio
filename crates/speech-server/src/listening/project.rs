@@ -140,9 +140,29 @@ pub struct Made {
     pub hidden: usize,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DialogueTrack {
+    pub lane: usize,
+    pub file: String,
+    pub frames: u32,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DialoguePair {
+    pub start: f64,
+    pub end: f64,
+    pub rate: u32,
+    pub speakers: [Option<String>; 2],
+    pub tracks: [DialogueTrack; 2],
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ListenProject {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dialogue_pair: Option<DialoguePair>,
     pub kind: String,
     pub version: u32,
     pub name: String,

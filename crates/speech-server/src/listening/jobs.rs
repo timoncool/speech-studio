@@ -17,6 +17,7 @@ use crate::app::Localize;
 use super::model_routes::{self, Timing};
 
 pub(super) mod cue_boundaries;
+pub(super) mod dialogue_copy;
 pub(super) mod range_asr;
 pub(super) mod region;
 
