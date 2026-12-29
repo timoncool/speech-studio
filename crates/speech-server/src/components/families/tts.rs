@@ -11,6 +11,114 @@ mod tests;
 type Model = (&'static str, &'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
 
 const MODELS: &[Model] = &[
+    ("ruaccent2-dictionary", "ruaccent2", "onnx", "dictionary", &[
+            ("accents", "ruaccent2/dictionary/accents.json.gz"),
+    ]),
+    ("ruaccent2-large-cands", "ruaccent2", "onnx", "large-cands", &[
+            ("cands", "ruaccent2/homograph_large/cands.json"),
+    ]),
+    ("ruaccent2-large", "ruaccent2", "onnx", "large", &[
+            ("ctx-multi", "ruaccent2/homograph_large/ctx_multi.onnx"),
+    ]),
+    ("ruaccent2-large-majority", "ruaccent2", "onnx", "large-majority", &[
+            ("majority", "ruaccent2/homograph_large/majority.json"),
+    ]),
+    ("ruaccent2-large-meta", "ruaccent2", "onnx", "large-meta", &[
+            ("meta", "ruaccent2/homograph_large/meta.json"),
+    ]),
+    ("ruaccent2-large-morph-pick", "ruaccent2", "onnx", "large-morph-pick", &[
+            ("morph-pick", "ruaccent2/homograph_large/morph_pick.json.gz"),
+    ]),
+    ("ruaccent2-large-morphdict", "ruaccent2", "onnx", "large-morphdict", &[
+            ("morphdict", "ruaccent2/homograph_large/morphdict.json.gz"),
+    ]),
+    ("ruaccent2-large-tokenizer-config", "ruaccent2", "onnx", "large-tokenizer-config", &[
+            ("tokenizer-config", "ruaccent2/homograph_large/tokenizer/tokenizer_config.json"),
+    ]),
+    ("ruaccent2-large-tokenizer", "ruaccent2", "onnx", "large-tokenizer", &[
+            ("tokenizer", "ruaccent2/homograph_large/tokenizer/tokenizer.json"),
+    ]),
+    ("ruaccent2-large-var-table", "ruaccent2", "onnx", "large-var-table", &[
+            ("var-table", "ruaccent2/homograph_large/var_table.npy"),
+    ]),
+    ("ruaccent2-large-variants", "ruaccent2", "onnx", "large-variants", &[
+            ("variants", "ruaccent2/homograph_large/variants.json"),
+    ]),
+    ("ruaccent2-medium-cands", "ruaccent2", "onnx", "medium-cands", &[
+            ("cands", "ruaccent2/homograph_medium/cands.json"),
+    ]),
+    ("ruaccent2-medium", "ruaccent2", "onnx", "medium", &[
+            ("ctx-multi", "ruaccent2/homograph_medium/ctx_multi.onnx"),
+    ]),
+    ("ruaccent2-medium-majority", "ruaccent2", "onnx", "medium-majority", &[
+            ("majority", "ruaccent2/homograph_medium/majority.json"),
+    ]),
+    ("ruaccent2-medium-meta", "ruaccent2", "onnx", "medium-meta", &[
+            ("meta", "ruaccent2/homograph_medium/meta.json"),
+    ]),
+    ("ruaccent2-medium-morph-pick", "ruaccent2", "onnx", "medium-morph-pick", &[
+            ("morph-pick", "ruaccent2/homograph_medium/morph_pick.json.gz"),
+    ]),
+    ("ruaccent2-medium-morphdict", "ruaccent2", "onnx", "medium-morphdict", &[
+            ("morphdict", "ruaccent2/homograph_medium/morphdict.json.gz"),
+    ]),
+    ("ruaccent2-medium-tokenizer-config", "ruaccent2", "onnx", "medium-tokenizer-config", &[
+            ("tokenizer-config", "ruaccent2/homograph_medium/tokenizer/tokenizer_config.json"),
+    ]),
+    ("ruaccent2-medium-tokenizer", "ruaccent2", "onnx", "medium-tokenizer", &[
+            ("tokenizer", "ruaccent2/homograph_medium/tokenizer/tokenizer.json"),
+    ]),
+    ("ruaccent2-medium-var-table", "ruaccent2", "onnx", "medium-var-table", &[
+            ("var-table", "ruaccent2/homograph_medium/var_table.npy"),
+    ]),
+    ("ruaccent2-medium-variants", "ruaccent2", "onnx", "medium-variants", &[
+            ("variants", "ruaccent2/homograph_medium/variants.json"),
+    ]),
+    ("ruaccent2-small-cands", "ruaccent2", "onnx", "small-cands", &[
+            ("cands", "ruaccent2/homograph_small/cands.json"),
+    ]),
+    ("ruaccent2-small", "ruaccent2", "onnx", "small", &[
+            ("ctx-multi", "ruaccent2/homograph_small/ctx_multi.onnx"),
+    ]),
+    ("ruaccent2-small-majority", "ruaccent2", "onnx", "small-majority", &[
+            ("majority", "ruaccent2/homograph_small/majority.json"),
+    ]),
+    ("ruaccent2-small-meta", "ruaccent2", "onnx", "small-meta", &[
+            ("meta", "ruaccent2/homograph_small/meta.json"),
+    ]),
+    ("ruaccent2-small-morph-pick", "ruaccent2", "onnx", "small-morph-pick", &[
+            ("morph-pick", "ruaccent2/homograph_small/morph_pick.json.gz"),
+    ]),
+    ("ruaccent2-small-morphdict", "ruaccent2", "onnx", "small-morphdict", &[
+            ("morphdict", "ruaccent2/homograph_small/morphdict.json.gz"),
+    ]),
+    ("ruaccent2-small-tokenizer-config", "ruaccent2", "onnx", "small-tokenizer-config", &[
+            ("tokenizer-config", "ruaccent2/homograph_small/tokenizer/tokenizer_config.json"),
+    ]),
+    ("ruaccent2-small-tokenizer", "ruaccent2", "onnx", "small-tokenizer", &[
+            ("tokenizer", "ruaccent2/homograph_small/tokenizer/tokenizer.json"),
+    ]),
+    ("ruaccent2-small-var-table", "ruaccent2", "onnx", "small-var-table", &[
+            ("var-table", "ruaccent2/homograph_small/var_table.npy"),
+    ]),
+    ("ruaccent2-small-variants", "ruaccent2", "onnx", "small-variants", &[
+            ("variants", "ruaccent2/homograph_small/variants.json"),
+    ]),
+    ("ruaccent2-stress-big-meta", "ruaccent2", "onnx", "stress-big-meta", &[
+            ("meta", "ruaccent2/stress_big/meta.json"),
+    ]),
+    ("ruaccent2-stress-big", "ruaccent2", "onnx", "stress-big", &[
+            ("model", "ruaccent2/stress_big/model.onnx"),
+    ]),
+    ("ruaccent2-patch", "ruaccent2", "onnx", "patch", &[
+            ("stress-patch", "ruaccent2/stress_patch.json.gz"),
+    ]),
+    ("ruaccent2-stress-small-meta", "ruaccent2", "onnx", "stress-small-meta", &[
+            ("meta", "ruaccent2/stress_small/meta.json"),
+    ]),
+    ("ruaccent2-stress-small", "ruaccent2", "onnx", "stress-small", &[
+            ("model", "ruaccent2/stress_small/model.onnx"),
+    ]),
     ("qwen3-tts-codec", "qwen-12hz", "gguf", "codec", &[
             ("codec", "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf"),
     ]),

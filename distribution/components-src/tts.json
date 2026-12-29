@@ -1159,6 +1159,402 @@
       "mirrors": [
         "https://hf-mirror.com/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf"
       ]
+    },
+    {
+      "file_id": "ruaccent2-dictionary-accents",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/dictionary/accents.json.gz",
+      "bytes": 20888149,
+      "sha256": "72f3fc2aa623e5c5e63cb0fef70d54b8224e54868581d1ee335ee41fef91539d",
+      "marker": "ruaccent2/dictionary/accents.json.gz",
+      "role": "accents",
+      "root": "models",
+      "path": "ruaccent2/dictionary/accents.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-cands",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/cands.json",
+      "bytes": 953678,
+      "sha256": "cc82459247467af21b264e18c41ec4b862baaf038a3d78eb6ec261c5e50aed2f",
+      "marker": "ruaccent2/homograph_large/cands.json",
+      "role": "cands",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/cands.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-ctx-multi",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/ctx_multi.onnx",
+      "bytes": 597990861,
+      "sha256": "2fb0c3e81f3b3e55b1b681b9eb8fbd712ce443c81256ec08dd8c1aca11be7762",
+      "marker": "ruaccent2/homograph_large/ctx_multi.onnx",
+      "role": "ctx-multi",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/ctx_multi.onnx",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-majority",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/majority.json",
+      "bytes": 491085,
+      "sha256": "68f2671a6ef0576f3fbe51056c10745ef9e43cbc3b8c458d029a82e1dfa014ac",
+      "marker": "ruaccent2/homograph_large/majority.json",
+      "role": "majority",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/majority.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/meta.json",
+      "bytes": 12206,
+      "sha256": "9d4aeea64ce43a8eaa210ecd24b23bf891a26dfe8bb76ff62c4646520e744216",
+      "marker": "ruaccent2/homograph_large/meta.json",
+      "role": "meta",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/meta.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-morph-pick",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/morph_pick.json.gz",
+      "bytes": 28198,
+      "sha256": "f0b5c13189f8954b088133705f8deddad6e7c7ce816e702e897a7e2d3f048cef",
+      "marker": "ruaccent2/homograph_large/morph_pick.json.gz",
+      "role": "morph-pick",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/morph_pick.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-morphdict",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/morphdict.json.gz",
+      "bytes": 181279,
+      "sha256": "285beea0e236195833be34103a03da55f2b81e4fe284d03727e018fab263cef0",
+      "marker": "ruaccent2/homograph_large/morphdict.json.gz",
+      "role": "morphdict",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/morphdict.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-tokenizer-config",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/tokenizer/tokenizer_config.json",
+      "bytes": 461,
+      "sha256": "aebf0a79db977418944ae4660dc14981c9056789344bebcf07301fe74fb3f180",
+      "marker": "ruaccent2/homograph_large/tokenizer/tokenizer_config.json",
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/tokenizer/tokenizer_config.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/tokenizer/tokenizer.json",
+      "bytes": 4753016,
+      "sha256": "4d6bb381a4ae440ef17a3400b5979b648795ae9768ab37187f0ff8cb84db83bf",
+      "marker": "ruaccent2/homograph_large/tokenizer/tokenizer.json",
+      "role": "tokenizer",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/tokenizer/tokenizer.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-var-table",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/var_table.npy",
+      "bytes": 29957248,
+      "sha256": "bd040d23105fcd8704c18cdd21e95d7ac207a2e0f1e668dc6d9b60c24e049314",
+      "marker": "ruaccent2/homograph_large/var_table.npy",
+      "role": "var-table",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/var_table.npy",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-large-variants",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/variants.json",
+      "bytes": 626414,
+      "sha256": "489ad6bf345330e04b5be13306fd8b1c3f241baa714aa2897477fc6e38b39bf0",
+      "marker": "ruaccent2/homograph_large/variants.json",
+      "role": "variants",
+      "root": "models",
+      "path": "ruaccent2/homograph_large/variants.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-cands",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/cands.json",
+      "bytes": 953678,
+      "sha256": "cc82459247467af21b264e18c41ec4b862baaf038a3d78eb6ec261c5e50aed2f",
+      "marker": "ruaccent2/homograph_medium/cands.json",
+      "role": "cands",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/cands.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-ctx-multi",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/ctx_multi.onnx",
+      "bytes": 138784265,
+      "sha256": "9d5df0fea81565d8f336e8b79458d9383342933a7c6499b8fda9f0fb0d1a4b36",
+      "marker": "ruaccent2/homograph_medium/ctx_multi.onnx",
+      "role": "ctx-multi",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/ctx_multi.onnx",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-majority",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/majority.json",
+      "bytes": 491085,
+      "sha256": "68f2671a6ef0576f3fbe51056c10745ef9e43cbc3b8c458d029a82e1dfa014ac",
+      "marker": "ruaccent2/homograph_medium/majority.json",
+      "role": "majority",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/majority.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/meta.json",
+      "bytes": 11904,
+      "sha256": "926255e1b1672781122e6561dcc9054d01bb0c7946898bbae5e14710d1fa85d4",
+      "marker": "ruaccent2/homograph_medium/meta.json",
+      "role": "meta",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/meta.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-morph-pick",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/morph_pick.json.gz",
+      "bytes": 28198,
+      "sha256": "f0b5c13189f8954b088133705f8deddad6e7c7ce816e702e897a7e2d3f048cef",
+      "marker": "ruaccent2/homograph_medium/morph_pick.json.gz",
+      "role": "morph-pick",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/morph_pick.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-morphdict",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/morphdict.json.gz",
+      "bytes": 181279,
+      "sha256": "4361f3595dc13297547a1fb53bb8421069d30c4c3dbebd1138aae5b735abca38",
+      "marker": "ruaccent2/homograph_medium/morphdict.json.gz",
+      "role": "morphdict",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/morphdict.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-tokenizer-config",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/tokenizer/tokenizer_config.json",
+      "bytes": 461,
+      "sha256": "aebf0a79db977418944ae4660dc14981c9056789344bebcf07301fe74fb3f180",
+      "marker": "ruaccent2/homograph_medium/tokenizer/tokenizer_config.json",
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/tokenizer/tokenizer_config.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/tokenizer/tokenizer.json",
+      "bytes": 4753016,
+      "sha256": "4d6bb381a4ae440ef17a3400b5979b648795ae9768ab37187f0ff8cb84db83bf",
+      "marker": "ruaccent2/homograph_medium/tokenizer/tokenizer.json",
+      "role": "tokenizer",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/tokenizer/tokenizer.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-var-table",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/var_table.npy",
+      "bytes": 29957248,
+      "sha256": "4bbad53655f7969674506c6966fa164faf07a424e14a2a6d4c8406059c4b8f6b",
+      "marker": "ruaccent2/homograph_medium/var_table.npy",
+      "role": "var-table",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/var_table.npy",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-medium-variants",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/variants.json",
+      "bytes": 626414,
+      "sha256": "489ad6bf345330e04b5be13306fd8b1c3f241baa714aa2897477fc6e38b39bf0",
+      "marker": "ruaccent2/homograph_medium/variants.json",
+      "role": "variants",
+      "root": "models",
+      "path": "ruaccent2/homograph_medium/variants.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-cands",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/cands.json",
+      "bytes": 953678,
+      "sha256": "cc82459247467af21b264e18c41ec4b862baaf038a3d78eb6ec261c5e50aed2f",
+      "marker": "ruaccent2/homograph_small/cands.json",
+      "role": "cands",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/cands.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-ctx-multi",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/ctx_multi.onnx",
+      "bytes": 108536930,
+      "sha256": "198be3703cfcc2449d21da547296783c08743b0b701ebc834f8aa75545ef7f57",
+      "marker": "ruaccent2/homograph_small/ctx_multi.onnx",
+      "role": "ctx-multi",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/ctx_multi.onnx",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-majority",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/majority.json",
+      "bytes": 491085,
+      "sha256": "68f2671a6ef0576f3fbe51056c10745ef9e43cbc3b8c458d029a82e1dfa014ac",
+      "marker": "ruaccent2/homograph_small/majority.json",
+      "role": "majority",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/majority.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/meta.json",
+      "bytes": 11929,
+      "sha256": "c6f32d355d5bb37e0db3ac6122b2096eed8522f0a77d3e06370789de5ac7ece9",
+      "marker": "ruaccent2/homograph_small/meta.json",
+      "role": "meta",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/meta.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-morph-pick",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/morph_pick.json.gz",
+      "bytes": 28198,
+      "sha256": "f0b5c13189f8954b088133705f8deddad6e7c7ce816e702e897a7e2d3f048cef",
+      "marker": "ruaccent2/homograph_small/morph_pick.json.gz",
+      "role": "morph-pick",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/morph_pick.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-morphdict",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/morphdict.json.gz",
+      "bytes": 181279,
+      "sha256": "336a6c3294b56c465e46999b7be4ef9dd933ff22c5c24c0c19eda8d26f3c3933",
+      "marker": "ruaccent2/homograph_small/morphdict.json.gz",
+      "role": "morphdict",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/morphdict.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-tokenizer-config",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/tokenizer/tokenizer_config.json",
+      "bytes": 461,
+      "sha256": "aebf0a79db977418944ae4660dc14981c9056789344bebcf07301fe74fb3f180",
+      "marker": "ruaccent2/homograph_small/tokenizer/tokenizer_config.json",
+      "role": "tokenizer-config",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/tokenizer/tokenizer_config.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/tokenizer/tokenizer.json",
+      "bytes": 4753016,
+      "sha256": "4d6bb381a4ae440ef17a3400b5979b648795ae9768ab37187f0ff8cb84db83bf",
+      "marker": "ruaccent2/homograph_small/tokenizer/tokenizer.json",
+      "role": "tokenizer",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/tokenizer/tokenizer.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-var-table",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/var_table.npy",
+      "bytes": 29957248,
+      "sha256": "4bbad53655f7969674506c6966fa164faf07a424e14a2a6d4c8406059c4b8f6b",
+      "marker": "ruaccent2/homograph_small/var_table.npy",
+      "role": "var-table",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/var_table.npy",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-small-variants",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/variants.json",
+      "bytes": 626414,
+      "sha256": "489ad6bf345330e04b5be13306fd8b1c3f241baa714aa2897477fc6e38b39bf0",
+      "marker": "ruaccent2/homograph_small/variants.json",
+      "role": "variants",
+      "root": "models",
+      "path": "ruaccent2/homograph_small/variants.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-stress-big-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_big/meta.json",
+      "bytes": 2391,
+      "sha256": "1f332476c65f879e71ebd11624c58c0bc77dd204a297d6bccead30ed0ab001e6",
+      "marker": "ruaccent2/stress_big/meta.json",
+      "role": "meta",
+      "root": "models",
+      "path": "ruaccent2/stress_big/meta.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-stress-big-model",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_big/model.onnx",
+      "bytes": 19179484,
+      "sha256": "b04756d1480a19fc77ea20dc893c5b31684f38ef9aed03d38ed1b96a51262d60",
+      "marker": "ruaccent2/stress_big/model.onnx",
+      "role": "model",
+      "root": "models",
+      "path": "ruaccent2/stress_big/model.onnx",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-patch-stress-patch",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_patch.json.gz",
+      "bytes": 4425,
+      "sha256": "a0b7d7689c482018fcf4e47aebcb7734f01dc4d597a1ed5b60eefc321e20c6a6",
+      "marker": "ruaccent2/stress_patch.json.gz",
+      "role": "stress-patch",
+      "root": "models",
+      "path": "ruaccent2/stress_patch.json.gz",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-stress-small-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_small/meta.json",
+      "bytes": 2422,
+      "sha256": "3ff769ea783b2e7edfcada2f7ba5e9cffd399dbb8cda223a0105b94a8e8c87d9",
+      "marker": "ruaccent2/stress_small/meta.json",
+      "role": "meta",
+      "root": "models",
+      "path": "ruaccent2/stress_small/meta.json",
+      "extract": "none"
+    },
+    {
+      "file_id": "ruaccent2-stress-small-model",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_small/model.onnx",
+      "bytes": 3317254,
+      "sha256": "67a939706e70c976d978a7b442fa27afb6915da45cd5c35a72cfb9c488cd41ea",
+      "marker": "ruaccent2/stress_small/model.onnx",
+      "role": "model",
+      "root": "models",
+      "path": "ruaccent2/stress_small/model.onnx",
+      "extract": "none"
     }
   ],
   "proofs": [
@@ -1873,6 +2269,258 @@
       "sha256": "73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68",
       "marker": "voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",
       "contents": []
+    },
+    {
+      "file_id": "ruaccent2-dictionary-accents",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/dictionary/accents.json.gz",
+      "bytes": 20888149,
+      "sha256": "72f3fc2aa623e5c5e63cb0fef70d54b8224e54868581d1ee335ee41fef91539d",
+      "marker": "ruaccent2/dictionary/accents.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-large-cands",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/cands.json",
+      "bytes": 953678,
+      "sha256": "cc82459247467af21b264e18c41ec4b862baaf038a3d78eb6ec261c5e50aed2f",
+      "marker": "ruaccent2/homograph_large/cands.json"
+    },
+    {
+      "file_id": "ruaccent2-large-ctx-multi",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/ctx_multi.onnx",
+      "bytes": 597990861,
+      "sha256": "2fb0c3e81f3b3e55b1b681b9eb8fbd712ce443c81256ec08dd8c1aca11be7762",
+      "marker": "ruaccent2/homograph_large/ctx_multi.onnx"
+    },
+    {
+      "file_id": "ruaccent2-large-majority",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/majority.json",
+      "bytes": 491085,
+      "sha256": "68f2671a6ef0576f3fbe51056c10745ef9e43cbc3b8c458d029a82e1dfa014ac",
+      "marker": "ruaccent2/homograph_large/majority.json"
+    },
+    {
+      "file_id": "ruaccent2-large-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/meta.json",
+      "bytes": 12206,
+      "sha256": "9d4aeea64ce43a8eaa210ecd24b23bf891a26dfe8bb76ff62c4646520e744216",
+      "marker": "ruaccent2/homograph_large/meta.json"
+    },
+    {
+      "file_id": "ruaccent2-large-morph-pick",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/morph_pick.json.gz",
+      "bytes": 28198,
+      "sha256": "f0b5c13189f8954b088133705f8deddad6e7c7ce816e702e897a7e2d3f048cef",
+      "marker": "ruaccent2/homograph_large/morph_pick.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-large-morphdict",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/morphdict.json.gz",
+      "bytes": 181279,
+      "sha256": "285beea0e236195833be34103a03da55f2b81e4fe284d03727e018fab263cef0",
+      "marker": "ruaccent2/homograph_large/morphdict.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-large-tokenizer-config",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/tokenizer/tokenizer_config.json",
+      "bytes": 461,
+      "sha256": "aebf0a79db977418944ae4660dc14981c9056789344bebcf07301fe74fb3f180",
+      "marker": "ruaccent2/homograph_large/tokenizer/tokenizer_config.json"
+    },
+    {
+      "file_id": "ruaccent2-large-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/tokenizer/tokenizer.json",
+      "bytes": 4753016,
+      "sha256": "4d6bb381a4ae440ef17a3400b5979b648795ae9768ab37187f0ff8cb84db83bf",
+      "marker": "ruaccent2/homograph_large/tokenizer/tokenizer.json"
+    },
+    {
+      "file_id": "ruaccent2-large-var-table",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/var_table.npy",
+      "bytes": 29957248,
+      "sha256": "bd040d23105fcd8704c18cdd21e95d7ac207a2e0f1e668dc6d9b60c24e049314",
+      "marker": "ruaccent2/homograph_large/var_table.npy"
+    },
+    {
+      "file_id": "ruaccent2-large-variants",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_large/variants.json",
+      "bytes": 626414,
+      "sha256": "489ad6bf345330e04b5be13306fd8b1c3f241baa714aa2897477fc6e38b39bf0",
+      "marker": "ruaccent2/homograph_large/variants.json"
+    },
+    {
+      "file_id": "ruaccent2-medium-cands",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/cands.json",
+      "bytes": 953678,
+      "sha256": "cc82459247467af21b264e18c41ec4b862baaf038a3d78eb6ec261c5e50aed2f",
+      "marker": "ruaccent2/homograph_medium/cands.json"
+    },
+    {
+      "file_id": "ruaccent2-medium-ctx-multi",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/ctx_multi.onnx",
+      "bytes": 138784265,
+      "sha256": "9d5df0fea81565d8f336e8b79458d9383342933a7c6499b8fda9f0fb0d1a4b36",
+      "marker": "ruaccent2/homograph_medium/ctx_multi.onnx"
+    },
+    {
+      "file_id": "ruaccent2-medium-majority",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/majority.json",
+      "bytes": 491085,
+      "sha256": "68f2671a6ef0576f3fbe51056c10745ef9e43cbc3b8c458d029a82e1dfa014ac",
+      "marker": "ruaccent2/homograph_medium/majority.json"
+    },
+    {
+      "file_id": "ruaccent2-medium-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/meta.json",
+      "bytes": 11904,
+      "sha256": "926255e1b1672781122e6561dcc9054d01bb0c7946898bbae5e14710d1fa85d4",
+      "marker": "ruaccent2/homograph_medium/meta.json"
+    },
+    {
+      "file_id": "ruaccent2-medium-morph-pick",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/morph_pick.json.gz",
+      "bytes": 28198,
+      "sha256": "f0b5c13189f8954b088133705f8deddad6e7c7ce816e702e897a7e2d3f048cef",
+      "marker": "ruaccent2/homograph_medium/morph_pick.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-medium-morphdict",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/morphdict.json.gz",
+      "bytes": 181279,
+      "sha256": "4361f3595dc13297547a1fb53bb8421069d30c4c3dbebd1138aae5b735abca38",
+      "marker": "ruaccent2/homograph_medium/morphdict.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-medium-tokenizer-config",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/tokenizer/tokenizer_config.json",
+      "bytes": 461,
+      "sha256": "aebf0a79db977418944ae4660dc14981c9056789344bebcf07301fe74fb3f180",
+      "marker": "ruaccent2/homograph_medium/tokenizer/tokenizer_config.json"
+    },
+    {
+      "file_id": "ruaccent2-medium-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/tokenizer/tokenizer.json",
+      "bytes": 4753016,
+      "sha256": "4d6bb381a4ae440ef17a3400b5979b648795ae9768ab37187f0ff8cb84db83bf",
+      "marker": "ruaccent2/homograph_medium/tokenizer/tokenizer.json"
+    },
+    {
+      "file_id": "ruaccent2-medium-var-table",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/var_table.npy",
+      "bytes": 29957248,
+      "sha256": "4bbad53655f7969674506c6966fa164faf07a424e14a2a6d4c8406059c4b8f6b",
+      "marker": "ruaccent2/homograph_medium/var_table.npy"
+    },
+    {
+      "file_id": "ruaccent2-medium-variants",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_medium/variants.json",
+      "bytes": 626414,
+      "sha256": "489ad6bf345330e04b5be13306fd8b1c3f241baa714aa2897477fc6e38b39bf0",
+      "marker": "ruaccent2/homograph_medium/variants.json"
+    },
+    {
+      "file_id": "ruaccent2-small-cands",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/cands.json",
+      "bytes": 953678,
+      "sha256": "cc82459247467af21b264e18c41ec4b862baaf038a3d78eb6ec261c5e50aed2f",
+      "marker": "ruaccent2/homograph_small/cands.json"
+    },
+    {
+      "file_id": "ruaccent2-small-ctx-multi",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/ctx_multi.onnx",
+      "bytes": 108536930,
+      "sha256": "198be3703cfcc2449d21da547296783c08743b0b701ebc834f8aa75545ef7f57",
+      "marker": "ruaccent2/homograph_small/ctx_multi.onnx"
+    },
+    {
+      "file_id": "ruaccent2-small-majority",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/majority.json",
+      "bytes": 491085,
+      "sha256": "68f2671a6ef0576f3fbe51056c10745ef9e43cbc3b8c458d029a82e1dfa014ac",
+      "marker": "ruaccent2/homograph_small/majority.json"
+    },
+    {
+      "file_id": "ruaccent2-small-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/meta.json",
+      "bytes": 11929,
+      "sha256": "c6f32d355d5bb37e0db3ac6122b2096eed8522f0a77d3e06370789de5ac7ece9",
+      "marker": "ruaccent2/homograph_small/meta.json"
+    },
+    {
+      "file_id": "ruaccent2-small-morph-pick",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/morph_pick.json.gz",
+      "bytes": 28198,
+      "sha256": "f0b5c13189f8954b088133705f8deddad6e7c7ce816e702e897a7e2d3f048cef",
+      "marker": "ruaccent2/homograph_small/morph_pick.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-small-morphdict",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/morphdict.json.gz",
+      "bytes": 181279,
+      "sha256": "336a6c3294b56c465e46999b7be4ef9dd933ff22c5c24c0c19eda8d26f3c3933",
+      "marker": "ruaccent2/homograph_small/morphdict.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-small-tokenizer-config",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/tokenizer/tokenizer_config.json",
+      "bytes": 461,
+      "sha256": "aebf0a79db977418944ae4660dc14981c9056789344bebcf07301fe74fb3f180",
+      "marker": "ruaccent2/homograph_small/tokenizer/tokenizer_config.json"
+    },
+    {
+      "file_id": "ruaccent2-small-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/tokenizer/tokenizer.json",
+      "bytes": 4753016,
+      "sha256": "4d6bb381a4ae440ef17a3400b5979b648795ae9768ab37187f0ff8cb84db83bf",
+      "marker": "ruaccent2/homograph_small/tokenizer/tokenizer.json"
+    },
+    {
+      "file_id": "ruaccent2-small-var-table",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/var_table.npy",
+      "bytes": 29957248,
+      "sha256": "4bbad53655f7969674506c6966fa164faf07a424e14a2a6d4c8406059c4b8f6b",
+      "marker": "ruaccent2/homograph_small/var_table.npy"
+    },
+    {
+      "file_id": "ruaccent2-small-variants",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/homograph_small/variants.json",
+      "bytes": 626414,
+      "sha256": "489ad6bf345330e04b5be13306fd8b1c3f241baa714aa2897477fc6e38b39bf0",
+      "marker": "ruaccent2/homograph_small/variants.json"
+    },
+    {
+      "file_id": "ruaccent2-stress-big-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_big/meta.json",
+      "bytes": 2391,
+      "sha256": "1f332476c65f879e71ebd11624c58c0bc77dd204a297d6bccead30ed0ab001e6",
+      "marker": "ruaccent2/stress_big/meta.json"
+    },
+    {
+      "file_id": "ruaccent2-stress-big-model",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_big/model.onnx",
+      "bytes": 19179484,
+      "sha256": "b04756d1480a19fc77ea20dc893c5b31684f38ef9aed03d38ed1b96a51262d60",
+      "marker": "ruaccent2/stress_big/model.onnx"
+    },
+    {
+      "file_id": "ruaccent2-patch-stress-patch",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_patch.json.gz",
+      "bytes": 4425,
+      "sha256": "a0b7d7689c482018fcf4e47aebcb7734f01dc4d597a1ed5b60eefc321e20c6a6",
+      "marker": "ruaccent2/stress_patch.json.gz"
+    },
+    {
+      "file_id": "ruaccent2-stress-small-meta",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_small/meta.json",
+      "bytes": 2422,
+      "sha256": "3ff769ea783b2e7edfcada2f7ba5e9cffd399dbb8cda223a0105b94a8e8c87d9",
+      "marker": "ruaccent2/stress_small/meta.json"
+    },
+    {
+      "file_id": "ruaccent2-stress-small-model",
+      "url": "https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/stress_small/model.onnx",
+      "bytes": 3317254,
+      "sha256": "67a939706e70c976d978a7b442fa27afb6915da45cd5c35a72cfb9c488cd41ea",
+      "marker": "ruaccent2/stress_small/model.onnx"
     }
   ],
   "units": [
@@ -3019,6 +3667,1553 @@
                 }
               ],
               "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-dictionary",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · dictionary",
+        "ru": "RUAccent 2 · Ударения · dictionary",
+        "zh": "RUAccent 2 · 重音 · dictionary",
+        "es": "RUAccent 2 · Acentuación · dictionary",
+        "fr": "RUAccent 2 · Accentuation · dictionary",
+        "pt": "RUAccent 2 · Acentuação · dictionary"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "dictionary",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "accents",
+                  "file_id": "ruaccent2-dictionary-accents"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-cands",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-cands",
+        "ru": "RUAccent 2 · Ударения · large-cands",
+        "zh": "RUAccent 2 · 重音 · large-cands",
+        "es": "RUAccent 2 · Acentuación · large-cands",
+        "fr": "RUAccent 2 · Accentuation · large-cands",
+        "pt": "RUAccent 2 · Acentuação · large-cands"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-cands",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "cands",
+                  "file_id": "ruaccent2-large-cands"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large",
+        "ru": "RUAccent 2 · Ударения · large",
+        "zh": "RUAccent 2 · 重音 · large",
+        "es": "RUAccent 2 · Acentuación · large",
+        "fr": "RUAccent 2 · Accentuation · large",
+        "pt": "RUAccent 2 · Acentuação · large"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "ctx-multi",
+                  "file_id": "ruaccent2-large-ctx-multi"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "ruaccent2-large-cands",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-majority",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-meta",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-morph-pick",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-morphdict",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-tokenizer-config",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-tokenizer",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-var-table",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-large-variants",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-patch",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-stress-big",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-majority",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-majority",
+        "ru": "RUAccent 2 · Ударения · large-majority",
+        "zh": "RUAccent 2 · 重音 · large-majority",
+        "es": "RUAccent 2 · Acentuación · large-majority",
+        "fr": "RUAccent 2 · Accentuation · large-majority",
+        "pt": "RUAccent 2 · Acentuação · large-majority"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-majority",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "majority",
+                  "file_id": "ruaccent2-large-majority"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-meta",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-meta",
+        "ru": "RUAccent 2 · Ударения · large-meta",
+        "zh": "RUAccent 2 · 重音 · large-meta",
+        "es": "RUAccent 2 · Acentuación · large-meta",
+        "fr": "RUAccent 2 · Accentuation · large-meta",
+        "pt": "RUAccent 2 · Acentuação · large-meta"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-meta",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "meta",
+                  "file_id": "ruaccent2-large-meta"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-morph-pick",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-morph-pick",
+        "ru": "RUAccent 2 · Ударения · large-morph-pick",
+        "zh": "RUAccent 2 · 重音 · large-morph-pick",
+        "es": "RUAccent 2 · Acentuación · large-morph-pick",
+        "fr": "RUAccent 2 · Accentuation · large-morph-pick",
+        "pt": "RUAccent 2 · Acentuação · large-morph-pick"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-morph-pick",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "morph-pick",
+                  "file_id": "ruaccent2-large-morph-pick"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-morphdict",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-morphdict",
+        "ru": "RUAccent 2 · Ударения · large-morphdict",
+        "zh": "RUAccent 2 · 重音 · large-morphdict",
+        "es": "RUAccent 2 · Acentuación · large-morphdict",
+        "fr": "RUAccent 2 · Accentuation · large-morphdict",
+        "pt": "RUAccent 2 · Acentuação · large-morphdict"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-morphdict",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "morphdict",
+                  "file_id": "ruaccent2-large-morphdict"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-tokenizer-config",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-tokenizer-config",
+        "ru": "RUAccent 2 · Ударения · large-tokenizer-config",
+        "zh": "RUAccent 2 · 重音 · large-tokenizer-config",
+        "es": "RUAccent 2 · Acentuación · large-tokenizer-config",
+        "fr": "RUAccent 2 · Accentuation · large-tokenizer-config",
+        "pt": "RUAccent 2 · Acentuação · large-tokenizer-config"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-tokenizer-config",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "ruaccent2-large-tokenizer-config"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-tokenizer",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-tokenizer",
+        "ru": "RUAccent 2 · Ударения · large-tokenizer",
+        "zh": "RUAccent 2 · 重音 · large-tokenizer",
+        "es": "RUAccent 2 · Acentuación · large-tokenizer",
+        "fr": "RUAccent 2 · Accentuation · large-tokenizer",
+        "pt": "RUAccent 2 · Acentuação · large-tokenizer"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-tokenizer",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "tokenizer",
+                  "file_id": "ruaccent2-large-tokenizer"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-var-table",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-var-table",
+        "ru": "RUAccent 2 · Ударения · large-var-table",
+        "zh": "RUAccent 2 · 重音 · large-var-table",
+        "es": "RUAccent 2 · Acentuación · large-var-table",
+        "fr": "RUAccent 2 · Accentuation · large-var-table",
+        "pt": "RUAccent 2 · Acentuação · large-var-table"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-var-table",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "var-table",
+                  "file_id": "ruaccent2-large-var-table"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-large-variants",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · large-variants",
+        "ru": "RUAccent 2 · Ударения · large-variants",
+        "zh": "RUAccent 2 · 重音 · large-variants",
+        "es": "RUAccent 2 · Acentuación · large-variants",
+        "fr": "RUAccent 2 · Accentuation · large-variants",
+        "pt": "RUAccent 2 · Acentuação · large-variants"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "large-variants",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "variants",
+                  "file_id": "ruaccent2-large-variants"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-cands",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-cands",
+        "ru": "RUAccent 2 · Ударения · medium-cands",
+        "zh": "RUAccent 2 · 重音 · medium-cands",
+        "es": "RUAccent 2 · Acentuación · medium-cands",
+        "fr": "RUAccent 2 · Accentuation · medium-cands",
+        "pt": "RUAccent 2 · Acentuação · medium-cands"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-cands",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "cands",
+                  "file_id": "ruaccent2-medium-cands"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium",
+        "ru": "RUAccent 2 · Ударения · medium",
+        "zh": "RUAccent 2 · 重音 · medium",
+        "es": "RUAccent 2 · Acentuación · medium",
+        "fr": "RUAccent 2 · Accentuation · medium",
+        "pt": "RUAccent 2 · Acentuação · medium"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "ctx-multi",
+                  "file_id": "ruaccent2-medium-ctx-multi"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "ruaccent2-medium-cands",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-majority",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-meta",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-morph-pick",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-morphdict",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-tokenizer-config",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-tokenizer",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-var-table",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-medium-variants",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-patch",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-stress-small",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-majority",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-majority",
+        "ru": "RUAccent 2 · Ударения · medium-majority",
+        "zh": "RUAccent 2 · 重音 · medium-majority",
+        "es": "RUAccent 2 · Acentuación · medium-majority",
+        "fr": "RUAccent 2 · Accentuation · medium-majority",
+        "pt": "RUAccent 2 · Acentuação · medium-majority"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-majority",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "majority",
+                  "file_id": "ruaccent2-medium-majority"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-meta",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-meta",
+        "ru": "RUAccent 2 · Ударения · medium-meta",
+        "zh": "RUAccent 2 · 重音 · medium-meta",
+        "es": "RUAccent 2 · Acentuación · medium-meta",
+        "fr": "RUAccent 2 · Accentuation · medium-meta",
+        "pt": "RUAccent 2 · Acentuação · medium-meta"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-meta",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "meta",
+                  "file_id": "ruaccent2-medium-meta"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-morph-pick",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-morph-pick",
+        "ru": "RUAccent 2 · Ударения · medium-morph-pick",
+        "zh": "RUAccent 2 · 重音 · medium-morph-pick",
+        "es": "RUAccent 2 · Acentuación · medium-morph-pick",
+        "fr": "RUAccent 2 · Accentuation · medium-morph-pick",
+        "pt": "RUAccent 2 · Acentuação · medium-morph-pick"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-morph-pick",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "morph-pick",
+                  "file_id": "ruaccent2-medium-morph-pick"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-morphdict",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-morphdict",
+        "ru": "RUAccent 2 · Ударения · medium-morphdict",
+        "zh": "RUAccent 2 · 重音 · medium-morphdict",
+        "es": "RUAccent 2 · Acentuación · medium-morphdict",
+        "fr": "RUAccent 2 · Accentuation · medium-morphdict",
+        "pt": "RUAccent 2 · Acentuação · medium-morphdict"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-morphdict",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "morphdict",
+                  "file_id": "ruaccent2-medium-morphdict"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-tokenizer-config",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-tokenizer-config",
+        "ru": "RUAccent 2 · Ударения · medium-tokenizer-config",
+        "zh": "RUAccent 2 · 重音 · medium-tokenizer-config",
+        "es": "RUAccent 2 · Acentuación · medium-tokenizer-config",
+        "fr": "RUAccent 2 · Accentuation · medium-tokenizer-config",
+        "pt": "RUAccent 2 · Acentuação · medium-tokenizer-config"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-tokenizer-config",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "ruaccent2-medium-tokenizer-config"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-tokenizer",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-tokenizer",
+        "ru": "RUAccent 2 · Ударения · medium-tokenizer",
+        "zh": "RUAccent 2 · 重音 · medium-tokenizer",
+        "es": "RUAccent 2 · Acentuación · medium-tokenizer",
+        "fr": "RUAccent 2 · Accentuation · medium-tokenizer",
+        "pt": "RUAccent 2 · Acentuação · medium-tokenizer"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-tokenizer",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "tokenizer",
+                  "file_id": "ruaccent2-medium-tokenizer"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-var-table",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-var-table",
+        "ru": "RUAccent 2 · Ударения · medium-var-table",
+        "zh": "RUAccent 2 · 重音 · medium-var-table",
+        "es": "RUAccent 2 · Acentuación · medium-var-table",
+        "fr": "RUAccent 2 · Accentuation · medium-var-table",
+        "pt": "RUAccent 2 · Acentuação · medium-var-table"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-var-table",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "var-table",
+                  "file_id": "ruaccent2-medium-var-table"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-medium-variants",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · medium-variants",
+        "ru": "RUAccent 2 · Ударения · medium-variants",
+        "zh": "RUAccent 2 · 重音 · medium-variants",
+        "es": "RUAccent 2 · Acentuación · medium-variants",
+        "fr": "RUAccent 2 · Accentuation · medium-variants",
+        "pt": "RUAccent 2 · Acentuação · medium-variants"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "medium-variants",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "variants",
+                  "file_id": "ruaccent2-medium-variants"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-cands",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-cands",
+        "ru": "RUAccent 2 · Ударения · small-cands",
+        "zh": "RUAccent 2 · 重音 · small-cands",
+        "es": "RUAccent 2 · Acentuación · small-cands",
+        "fr": "RUAccent 2 · Accentuation · small-cands",
+        "pt": "RUAccent 2 · Acentuação · small-cands"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-cands",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "cands",
+                  "file_id": "ruaccent2-small-cands"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small",
+        "ru": "RUAccent 2 · Ударения · small",
+        "zh": "RUAccent 2 · 重音 · small",
+        "es": "RUAccent 2 · Acentuación · small",
+        "fr": "RUAccent 2 · Accentuation · small",
+        "pt": "RUAccent 2 · Acentuação · small"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "ctx-multi",
+                  "file_id": "ruaccent2-small-ctx-multi"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "ruaccent2-small-cands",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-majority",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-meta",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-morph-pick",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-morphdict",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-tokenizer-config",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-tokenizer",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-var-table",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-small-variants",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-patch",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                },
+                {
+                  "unit_id": "ruaccent2-stress-small",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-majority",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-majority",
+        "ru": "RUAccent 2 · Ударения · small-majority",
+        "zh": "RUAccent 2 · 重音 · small-majority",
+        "es": "RUAccent 2 · Acentuación · small-majority",
+        "fr": "RUAccent 2 · Accentuation · small-majority",
+        "pt": "RUAccent 2 · Acentuação · small-majority"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-majority",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "majority",
+                  "file_id": "ruaccent2-small-majority"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-meta",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-meta",
+        "ru": "RUAccent 2 · Ударения · small-meta",
+        "zh": "RUAccent 2 · 重音 · small-meta",
+        "es": "RUAccent 2 · Acentuación · small-meta",
+        "fr": "RUAccent 2 · Accentuation · small-meta",
+        "pt": "RUAccent 2 · Acentuação · small-meta"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-meta",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "meta",
+                  "file_id": "ruaccent2-small-meta"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-morph-pick",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-morph-pick",
+        "ru": "RUAccent 2 · Ударения · small-morph-pick",
+        "zh": "RUAccent 2 · 重音 · small-morph-pick",
+        "es": "RUAccent 2 · Acentuación · small-morph-pick",
+        "fr": "RUAccent 2 · Accentuation · small-morph-pick",
+        "pt": "RUAccent 2 · Acentuação · small-morph-pick"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-morph-pick",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "morph-pick",
+                  "file_id": "ruaccent2-small-morph-pick"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-morphdict",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-morphdict",
+        "ru": "RUAccent 2 · Ударения · small-morphdict",
+        "zh": "RUAccent 2 · 重音 · small-morphdict",
+        "es": "RUAccent 2 · Acentuación · small-morphdict",
+        "fr": "RUAccent 2 · Accentuation · small-morphdict",
+        "pt": "RUAccent 2 · Acentuação · small-morphdict"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-morphdict",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "morphdict",
+                  "file_id": "ruaccent2-small-morphdict"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-tokenizer-config",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-tokenizer-config",
+        "ru": "RUAccent 2 · Ударения · small-tokenizer-config",
+        "zh": "RUAccent 2 · 重音 · small-tokenizer-config",
+        "es": "RUAccent 2 · Acentuación · small-tokenizer-config",
+        "fr": "RUAccent 2 · Accentuation · small-tokenizer-config",
+        "pt": "RUAccent 2 · Acentuação · small-tokenizer-config"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-tokenizer-config",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "tokenizer-config",
+                  "file_id": "ruaccent2-small-tokenizer-config"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-tokenizer",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-tokenizer",
+        "ru": "RUAccent 2 · Ударения · small-tokenizer",
+        "zh": "RUAccent 2 · 重音 · small-tokenizer",
+        "es": "RUAccent 2 · Acentuación · small-tokenizer",
+        "fr": "RUAccent 2 · Accentuation · small-tokenizer",
+        "pt": "RUAccent 2 · Acentuação · small-tokenizer"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-tokenizer",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "tokenizer",
+                  "file_id": "ruaccent2-small-tokenizer"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-var-table",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-var-table",
+        "ru": "RUAccent 2 · Ударения · small-var-table",
+        "zh": "RUAccent 2 · 重音 · small-var-table",
+        "es": "RUAccent 2 · Acentuación · small-var-table",
+        "fr": "RUAccent 2 · Accentuation · small-var-table",
+        "pt": "RUAccent 2 · Acentuação · small-var-table"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-var-table",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "var-table",
+                  "file_id": "ruaccent2-small-var-table"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-small-variants",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · small-variants",
+        "ru": "RUAccent 2 · Ударения · small-variants",
+        "zh": "RUAccent 2 · 重音 · small-variants",
+        "es": "RUAccent 2 · Acentuación · small-variants",
+        "fr": "RUAccent 2 · Accentuation · small-variants",
+        "pt": "RUAccent 2 · Acentuação · small-variants"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "small-variants",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "variants",
+                  "file_id": "ruaccent2-small-variants"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-stress-big-meta",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · stress-big-meta",
+        "ru": "RUAccent 2 · Ударения · stress-big-meta",
+        "zh": "RUAccent 2 · 重音 · stress-big-meta",
+        "es": "RUAccent 2 · Acentuación · stress-big-meta",
+        "fr": "RUAccent 2 · Accentuation · stress-big-meta",
+        "pt": "RUAccent 2 · Acentuação · stress-big-meta"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "stress-big-meta",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "meta",
+                  "file_id": "ruaccent2-stress-big-meta"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-stress-big",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · stress-big",
+        "ru": "RUAccent 2 · Ударения · stress-big",
+        "zh": "RUAccent 2 · 重音 · stress-big",
+        "es": "RUAccent 2 · Acentuación · stress-big",
+        "fr": "RUAccent 2 · Accentuation · stress-big",
+        "pt": "RUAccent 2 · Acentuação · stress-big"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "stress-big",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "model",
+                  "file_id": "ruaccent2-stress-big-model"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "ruaccent2-stress-big-meta",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-patch",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · patch",
+        "ru": "RUAccent 2 · Ударения · patch",
+        "zh": "RUAccent 2 · 重音 · patch",
+        "es": "RUAccent 2 · Acentuación · patch",
+        "fr": "RUAccent 2 · Accentuation · patch",
+        "pt": "RUAccent 2 · Acentuação · patch"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "patch",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "stress-patch",
+                  "file_id": "ruaccent2-patch-stress-patch"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-stress-small-meta",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · stress-small-meta",
+        "ru": "RUAccent 2 · Ударения · stress-small-meta",
+        "zh": "RUAccent 2 · 重音 · stress-small-meta",
+        "es": "RUAccent 2 · Acentuación · stress-small-meta",
+        "fr": "RUAccent 2 · Accentuation · stress-small-meta",
+        "pt": "RUAccent 2 · Acentuação · stress-small-meta"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "stress-small-meta",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "meta",
+                  "file_id": "ruaccent2-stress-small-meta"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent2-stress-small",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent 2 · Stress · stress-small",
+        "ru": "RUAccent 2 · Ударения · stress-small",
+        "zh": "RUAccent 2 · 重音 · stress-small",
+        "es": "RUAccent 2 · Acentuación · stress-small",
+        "fr": "RUAccent 2 · Accentuation · stress-small",
+        "pt": "RUAccent 2 · Acentuação · stress-small"
+      },
+      "releases": [
+        {
+          "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+          "version": "570b67d7dd5f",
+          "order": 1,
+          "protocol": "ruaccent2",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "stress-small",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "model",
+                  "file_id": "ruaccent2-stress-small-model"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "ruaccent2-stress-small-meta",
+                  "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+                  "abi": "onnx",
+                  "optional": false
+                }
+              ]
             }
           ]
         }
@@ -4425,6 +6620,366 @@
       "release_id": "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5",
       "variant": "q8_0",
       "file_id": "voxcpm2-training-q8-weights"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-dictionary",
+      "dest_rel": "models/ruaccent2/dictionary/accents.json.gz",
+      "alias": "ruaccent2-dictionary",
+      "unit_id": "ruaccent2-dictionary",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "dictionary",
+      "file_id": "ruaccent2-dictionary-accents"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/cands.json",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-cands",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-cands",
+      "file_id": "ruaccent2-large-cands"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/ctx_multi.onnx",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large",
+      "file_id": "ruaccent2-large-ctx-multi"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/majority.json",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-majority",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-majority",
+      "file_id": "ruaccent2-large-majority"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/meta.json",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-meta",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-meta",
+      "file_id": "ruaccent2-large-meta"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/morph_pick.json.gz",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-morph-pick",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-morph-pick",
+      "file_id": "ruaccent2-large-morph-pick"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/morphdict.json.gz",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-morphdict",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-morphdict",
+      "file_id": "ruaccent2-large-morphdict"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/tokenizer/tokenizer_config.json",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-tokenizer-config",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-tokenizer-config",
+      "file_id": "ruaccent2-large-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/tokenizer/tokenizer.json",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-tokenizer",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-tokenizer",
+      "file_id": "ruaccent2-large-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/var_table.npy",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-var-table",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-var-table",
+      "file_id": "ruaccent2-large-var-table"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-large",
+      "dest_rel": "models/ruaccent2/homograph_large/variants.json",
+      "alias": "ruaccent2-large",
+      "unit_id": "ruaccent2-large-variants",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "large-variants",
+      "file_id": "ruaccent2-large-variants"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/cands.json",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-cands",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-cands",
+      "file_id": "ruaccent2-medium-cands"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/ctx_multi.onnx",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium",
+      "file_id": "ruaccent2-medium-ctx-multi"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/majority.json",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-majority",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-majority",
+      "file_id": "ruaccent2-medium-majority"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/meta.json",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-meta",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-meta",
+      "file_id": "ruaccent2-medium-meta"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/morph_pick.json.gz",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-morph-pick",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-morph-pick",
+      "file_id": "ruaccent2-medium-morph-pick"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/morphdict.json.gz",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-morphdict",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-morphdict",
+      "file_id": "ruaccent2-medium-morphdict"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/tokenizer/tokenizer_config.json",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-tokenizer-config",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-tokenizer-config",
+      "file_id": "ruaccent2-medium-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/tokenizer/tokenizer.json",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-tokenizer",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-tokenizer",
+      "file_id": "ruaccent2-medium-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/var_table.npy",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-var-table",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-var-table",
+      "file_id": "ruaccent2-medium-var-table"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-medium",
+      "dest_rel": "models/ruaccent2/homograph_medium/variants.json",
+      "alias": "ruaccent2-medium",
+      "unit_id": "ruaccent2-medium-variants",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "medium-variants",
+      "file_id": "ruaccent2-medium-variants"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/cands.json",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-cands",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-cands",
+      "file_id": "ruaccent2-small-cands"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/ctx_multi.onnx",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small",
+      "file_id": "ruaccent2-small-ctx-multi"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/majority.json",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-majority",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-majority",
+      "file_id": "ruaccent2-small-majority"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/meta.json",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-meta",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-meta",
+      "file_id": "ruaccent2-small-meta"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/morph_pick.json.gz",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-morph-pick",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-morph-pick",
+      "file_id": "ruaccent2-small-morph-pick"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/morphdict.json.gz",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-morphdict",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-morphdict",
+      "file_id": "ruaccent2-small-morphdict"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/tokenizer/tokenizer_config.json",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-tokenizer-config",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-tokenizer-config",
+      "file_id": "ruaccent2-small-tokenizer-config"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/tokenizer/tokenizer.json",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-tokenizer",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-tokenizer",
+      "file_id": "ruaccent2-small-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/var_table.npy",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-var-table",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-var-table",
+      "file_id": "ruaccent2-small-var-table"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-small",
+      "dest_rel": "models/ruaccent2/homograph_small/variants.json",
+      "alias": "ruaccent2-small",
+      "unit_id": "ruaccent2-small-variants",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "small-variants",
+      "file_id": "ruaccent2-small-variants"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-stress-big",
+      "dest_rel": "models/ruaccent2/stress_big/meta.json",
+      "alias": "ruaccent2-stress-big",
+      "unit_id": "ruaccent2-stress-big-meta",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "stress-big-meta",
+      "file_id": "ruaccent2-stress-big-meta"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-stress-big",
+      "dest_rel": "models/ruaccent2/stress_big/model.onnx",
+      "alias": "ruaccent2-stress-big",
+      "unit_id": "ruaccent2-stress-big",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "stress-big",
+      "file_id": "ruaccent2-stress-big-model"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-patch",
+      "dest_rel": "models/ruaccent2/stress_patch.json.gz",
+      "alias": "ruaccent2-patch",
+      "unit_id": "ruaccent2-patch",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "patch",
+      "file_id": "ruaccent2-patch-stress-patch"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-stress-small",
+      "dest_rel": "models/ruaccent2/stress_small/meta.json",
+      "alias": "ruaccent2-stress-small",
+      "unit_id": "ruaccent2-stress-small-meta",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "stress-small-meta",
+      "file_id": "ruaccent2-stress-small-meta"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent2-stress-small",
+      "dest_rel": "models/ruaccent2/stress_small/model.onnx",
+      "alias": "ruaccent2-stress-small",
+      "unit_id": "ruaccent2-stress-small",
+      "release_id": "570b67d7dd5f76feeccaee992aada4b3cd7aac3a",
+      "variant": "stress-small",
+      "file_id": "ruaccent2-stress-small-model"
     }
   ]
 }

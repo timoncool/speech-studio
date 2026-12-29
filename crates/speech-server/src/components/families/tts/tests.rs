@@ -4,6 +4,116 @@ use crate::engines::{models, qwen_tts, supertonic};
 use serde_json::{json, Value};
 use std::{fs, path::Path};
 
+#[test]
+fn ru2_pack_manifest_matches_staged_pins() {
+    let doc = source();
+    let selection = resolve(&doc, &["ruaccent2-small", "ruaccent2-medium",
+        "ruaccent2-large", "ruaccent2-dictionary"]).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let plan = selection.staged_transfer(temp.path(), &temp.path().join("models"), &"a".repeat(64)).unwrap();
+    assert_eq!(plan.pins().len(), 36);
+    let manifest = speech_setup::manifest();
+    let pins: Vec<_> = manifest.iter().filter(|c| c.id.starts_with("ruaccent2-"))
+        .flat_map(|c| c.files.iter()).collect();
+    assert_eq!(pins.len(), 36);
+    for file in selection.files() {
+        let relative = file.path.strip_prefix("ruaccent2/").unwrap();
+        assert_eq!(file.url, format!("https://huggingface.co/ruaccent/accentuator-v2/resolve/570b67d7dd5f76feeccaee992aada4b3cd7aac3a/{relative}"));
+        let pin = pins.iter().find(|p| p.dest_rel == format!("models/{}", file.path)).unwrap();
+        assert_eq!(pin.url, file.url);
+        assert_eq!(Some(pin.size), file.marker_bytes());
+        assert_eq!(pin.sha256, file.sha256);
+    }
+}
+
+#[test]
+fn ru2_pack_missing_dependency_is_rejected() {
+    let mut doc = source();
+    let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+        .find(|unit| unit["unit_id"] == "ruaccent2-medium").unwrap();
+    unit["releases"][0]["builds"][0]["needs"][0]["release_id"] = json!("missing");
+    assert!(resolve(&doc, &["ruaccent2-medium"]).is_err());
+}
+
+#[test]
+fn ru2_pack_offline_integrity_lease_and_rollback() {
+    use crate::app::{component_sessions::{Action, Request, Sessions}, Downloads};
+    use sha2::{Digest, Sha256};
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let models = root.join("models");
+    let mut doc = source();
+    let id = "ruaccent2-small";
+    let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+        .find(|unit| unit["unit_id"] == id).unwrap();
+    let releases = unit["releases"].as_array_mut().unwrap();
+    let first = releases[0]["release_id"].as_str().unwrap().to_owned();
+    let mut next = releases[0].clone();
+    next["release_id"] = json!("next");
+    next["version"] = json!("next");
+    next["order"] = json!(2);
+    releases.push(next);
+    for file in doc["files"].as_array_mut().unwrap() {
+        let name = file["path"].as_str().unwrap().to_owned();
+        if !name.starts_with("ruaccent2/") { continue; }
+        let path = models.join(&name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, name.as_bytes()).unwrap();
+        file["bytes"] = json!(name.len());
+        file["sha256"] = json!(Sha256::digest(name.as_bytes()).iter()
+            .map(|byte| format!("{byte:02x}")).collect::<String>());
+    }
+    let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
+    let sessions = Sessions::open(root);
+    sessions.set_fixture(snapshot.clone());
+    let downloads = Downloads::open(root);
+    let plan = |release: &str, action| sessions.prepare(Request {
+        unit_id: id.into(), release_id: release.into(), variant: "small".into(),
+        digest: snapshot.digest(), action, offline: true,
+    }).unwrap();
+    let consume = || sessions.pin().unwrap().acquire(id).unwrap();
+    let a = plan(&first, Action::Update);
+    let tokenizer = models.join("ruaccent2/homograph_small/tokenizer/tokenizer.json");
+    let original = fs::read(&tokenizer).unwrap();
+    fs::remove_file(&tokenizer).unwrap();
+    assert!(a.execute(&downloads).is_err());
+    assert!(sessions.pin().unwrap().acquire(id).is_err());
+    fs::write(&tokenizer, vec![0; original.len()]).unwrap();
+    assert!(a.execute(&downloads).is_err());
+    fs::write(tokenizer, original).unwrap();
+    assert!(a.execute(&downloads).unwrap().is_none());
+    let held = consume();
+    assert_eq!(held.generation(), a.generation());
+    let b = plan("next", Action::Update);
+    assert_ne!(a.generation(), b.generation());
+    assert!(b.execute(&downloads).unwrap().is_none());
+    assert_eq!(consume().generation(), a.generation());
+    drop(held);
+    assert_eq!(consume().generation(), b.generation());
+    assert!(plan(&first, Action::Rollback).execute(&downloads).unwrap().is_none());
+    assert_eq!(consume().generation(), a.generation());
+    assert!(downloads.snapshot().unwrap().queue.items.is_empty());
+}
+
+#[test]
+fn ru2_pack_tier_closure() {
+    let doc = source();
+    for (tier, stress) in [("small", "small"), ("medium", "small"), ("large", "big")] {
+        let id = format!("ruaccent2-{tier}");
+        let selected = resolve(&doc, &[&id]).unwrap();
+        assert_eq!(selected.files().len(), 13);
+        for file in selected.files() {
+            assert!(file.path.starts_with(&format!("ruaccent2/homograph_{tier}/"))
+                || file.path.starts_with(&format!("ruaccent2/stress_{stress}/"))
+                || file.path == "ruaccent2/stress_patch.json.gz");
+        }
+        assert_eq!(resolve(&doc, &[&id, "ruaccent2-dictionary"]).unwrap().files().len(), 14);
+    }
+    assert_eq!(resolve(&doc, &["ruaccent2-small", "ruaccent2-medium",
+        "ruaccent2-large", "ruaccent2-dictionary"]).unwrap().files().len(), 36);
+}
+
 fn source() -> Value {
     let mut doc: Value = serde_json::from_str(include_str!(
         "../../../../../../distribution/components-src/tts.json"
