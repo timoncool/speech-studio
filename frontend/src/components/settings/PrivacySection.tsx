@@ -12,16 +12,22 @@ export function HubPrivacyChoices({ busy = false }: { busy?: boolean }) {
   const disabled = busy || !hub || hub.saving || hub.privacyError !== null;
   return (
     <div className="space-y-2">
+      <p className="leading-relaxed text-[var(--color-muted)]">{t("fk071.explanation")}</p>
+      <label className="flex items-center gap-2.5 cursor-pointer">
+        <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={hub?.local_only ?? true}
+          disabled={disabled} onChange={(e) => savePrivacy({ telemetry, news, local_only: e.target.checked })} />
+        <span>{t("fk071.localOnly")}</span>
+      </label>
       <label className="flex items-center gap-2.5 cursor-pointer">
         <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={telemetry}
           disabled={disabled || hub?.telemetry.disabledByEnv}
-          onChange={(e) => savePrivacy({ telemetry: e.target.checked, news })} />
+          onChange={(e) => savePrivacy({ telemetry: e.target.checked, news, local_only: hub!.local_only })} />
         <span>{t("hub.checkbox")}</span>
       </label>
       {hub?.telemetry.disabledByEnv && <p className="text-[var(--color-warn)]">{t("hub.byEnv")}</p>}
       <label className="flex items-center gap-2.5 cursor-pointer">
         <input type="checkbox" className="h-4 w-4 accent-[var(--color-accent)]" checked={news} disabled={disabled}
-          onChange={(e) => savePrivacy({ telemetry, news: e.target.checked })} />
+          onChange={(e) => savePrivacy({ telemetry, news: e.target.checked, local_only: hub!.local_only })} />
         <span>{t("hub.newsCheckbox")}</span>
       </label>
       {(hub?.privacyError || hub?.failedChoice) && (

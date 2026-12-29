@@ -27,6 +27,7 @@ export interface HubItem {
 export type HubTheme = "sunset" | "orchid" | "lime" | "graphite";
 export interface HubState {
   busy: boolean;
+  local_only: boolean;
   telemetry: { enabled: boolean; acknowledged: boolean; disabledByEnv: boolean; install: string | null };
   news: { enabled: boolean };
   privacyError: string | null;
@@ -88,8 +89,8 @@ export function reportHubLink(id: string, target: EventTarget) {
 }
 
 /** Состояние хаба для языка окна: один опрос на окно раз в минуту и после любого изменения выбора. */
-type Privacy = Pick<HubState, "telemetry" | "news">;
-type Choice = { telemetry: boolean; news: boolean };
+type Privacy = Pick<HubState, "telemetry" | "news" | "local_only">;
+type Choice = { telemetry: boolean; news: boolean; local_only: boolean };
 type Snapshot = HubState & { saving?: boolean; failedChoice?: Choice };
 const listeners = new Set<() => void>();
 let state: Snapshot | null = null;
@@ -101,13 +102,14 @@ function publish(next: Snapshot | null) {
   listeners.forEach((listener) => listener());
 }
 
-function confirmed({ telemetry, news }: Privacy): Privacy {
+function confirmed({ telemetry, news, local_only }: Privacy): Privacy {
   if (typeof news?.enabled !== "boolean" || typeof telemetry?.enabled !== "boolean" ||
+      typeof local_only !== "boolean" ||
       typeof telemetry.acknowledged !== "boolean" || typeof telemetry.disabledByEnv !== "boolean" ||
       !(telemetry.install === null || typeof telemetry.install === "string")) {
     throw new Error("hub_invalid_privacy_state");
   }
-  return { news, telemetry: { ...telemetry, enabled: telemetry.enabled && telemetry.acknowledged && !telemetry.disabledByEnv } };
+  return { news, local_only, telemetry: { ...telemetry, enabled: telemetry.enabled && telemetry.acknowledged && !telemetry.disabledByEnv } };
 }
 
 const emptyFeed = { source: null, fetchedAt: null, lastError: null, items: [] };
@@ -125,7 +127,7 @@ async function load() {
     if (request !== generation) return;
     console.warn("[hub]", error);
     publish({
-      ...emptyFeed, busy: true, privacyError: String(error),
+      ...emptyFeed, busy: true, privacyError: String(error), local_only: true,
       telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
       news: { enabled: false },
     });
@@ -136,10 +138,11 @@ export async function savePrivacy(choice: Choice) {
   if (!state || state.saving || state.privacyError !== null) return;
   const telemetry = choice.telemetry && !state.telemetry.disabledByEnv;
   const news = choice.news;
+  const local_only = choice.local_only;
   // Revoke locally before the POST; neither an outstanding poll nor a failed write can restore the feed.
   ++generation;
   const pending = {
-    ...state, saving: true, failedChoice: undefined,
+    ...state, saving: true, failedChoice: undefined, local_only: state.local_only || local_only,
     telemetry: { ...state.telemetry, enabled: state.telemetry.enabled && telemetry },
     news: { enabled: state.news.enabled && news },
     ...emptyFeed,
@@ -147,14 +150,14 @@ export async function savePrivacy(choice: Choice) {
   publish(pending);
   try {
     const applied = confirmed(await call<Privacy>("/v1/hub/privacy", {
-      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ telemetry, news }),
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ telemetry, news, local_only }),
     }));
-    if ((!news && applied.news.enabled) || (!telemetry && applied.telemetry.enabled)) throw new Error("hub_revocation_refused");
+    if ((!news && applied.news.enabled) || (!telemetry && applied.telemetry.enabled) || (local_only && !applied.local_only)) throw new Error("hub_revocation_refused");
     publish({ ...state, ...applied, saving: false, ...(!applied.news.enabled ? emptyFeed : {}) });
     hubChanged();
   } catch (error) {
     console.warn("[hub]", error);
-    publish({ ...state, saving: false, failedChoice: { telemetry, news } });
+    publish({ ...state, local_only: true, saving: false, failedChoice: { telemetry, news, local_only } });
   }
 }
 
