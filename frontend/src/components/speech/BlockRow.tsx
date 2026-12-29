@@ -29,6 +29,7 @@ import { DictateButton } from "./BlockDictation";
 import FieldDictation from "../FieldDictation";
 import { textareaText } from "../../lib/textareaSource";
 import { TakeProtection, type TakeAccess } from "./HistoryDialog";
+import SampleCapture from "../performance/SampleCapture";
 
 /** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
  * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
@@ -465,6 +466,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         ))}
       </div>
       <WordNoteField block={block} a={a} text={text} />
+      <SampleCapture pid={pid} block={block} lang={lang} locked={!!a.locked || rendering} />
       <OwnRefField pid={pid} block={block} a={a} />
       {take && !a.locked && (
         <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">

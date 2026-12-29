@@ -1,6 +1,8 @@
 import { createContext } from "react";
+import type { CaptureDriver } from "./transport";
 
 export type ActingScope = {
+  capture?: CaptureDriver;
   role: string | null;
   styleRevision?: string;
   defaultStyleRevision?: string;

@@ -1,9 +1,27 @@
 import type { UnlinkBody, UnlinkTransport } from "../speech";
 import type { Commit, Draft } from "./readingEditor";
+import type { Purpose, Reading, Storage } from "./types";
+
+type CaptureAction = "start" | "stop" | "cancel" | "confirm";
+type Retention = Exclude<Storage, "parameters">;
+type Target = { purpose: Purpose; storage: Retention; lang: string };
+export type CaptureDriver = {
+  pid: string;
+  bid: string;
+  revision: number;
+  text: string;
+  lineAllowed: boolean;
+  start(target: Target, signal: AbortSignal): Promise<{
+    stop(): Promise<number>;
+    saveSample(from: number, to: number, consent: boolean): Promise<void>;
+    cancel(): Promise<void>;
+  }>;
+};
 
 export type PerformanceIPC = {
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
   commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
+  capture?(pid: string, editor: string, revision: number, action: CaptureAction, body: Record<string, unknown>): Promise<unknown>;
   open(pid: string, editor: string, revision: number): Promise<unknown>;
   close(pid: string, editor: string): Promise<void>;
   unlink(pid: string, editor: string, bid: string, body: UnlinkBody): Promise<unknown>;
@@ -37,6 +55,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let closed = false;
   let opened = false;
   let revisionAtOpen: number | undefined;
+  let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
   const current = () => !closed && active === window && window.ready();
   const release = async () => {
     if (!opened || active !== window || !window.ready()) return;
@@ -51,12 +70,17 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     current,
     async open(revision: number) {
       if (!current()) throw new Error("acting_window_only");
+      grant = undefined;
       const response = await window.ipc.open(pid, editor, revision);
       opened = true;
       revisionAtOpen = revision;
       if (!current()) {
         await release();
         throw new Error("acting_window_only");
+      }
+      const data = response as { pid: string; rev: number; capture: boolean; blocks: { id: string; role_id: string | null }[] };
+      if (data?.capture === true && data.pid === pid && data.rev === revision && Array.isArray(data.blocks)) {
+        grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
     },
@@ -69,7 +93,74 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     async commitReading(bid: string, body: Commit) {
       if (!current() || !opened || body.draft.expected_revision !== revisionAtOpen || !window.ipc.commitReading) throw Error("acting_forbidden");
       revisionAtOpen = undefined;
+      grant = undefined;
       return window.ipc.commitReading(pid, editor, bid, body);
+    },
+    capture(bid: string, role: string | null, revision: number, text: string, reading: Reading | undefined,
+      valid: () => boolean): CaptureDriver | undefined {
+      const lease = grant;
+      const send = window.ipc.capture?.bind(window.ipc);
+      if (!send || !lease || lease.revision !== revision || lease.blocks.get(bid) !== role || !current()) return;
+      const lineAllowed = !!text.trim() && (!reading || reading.approved);
+      return {
+        pid, bid, revision, text, lineAllowed,
+        async start({ purpose, storage, lang }, signal) {
+          const check = () => {
+            if (!current() || !opened || grant !== lease || signal.aborted || !valid()) throw new Error("acting_forbidden");
+          };
+          check();
+          let selected;
+          if (purpose === "line") {
+            if (!lineAllowed) throw new Error("acting_forbidden");
+            const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+            const digest = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
+            if (reading && (reading.original.id !== bid || reading.original.digest !== digest)) throw new Error("acting_forbidden");
+            const source = reading ? reading.selected : { id: bid, rev: 1, digest };
+            selected = { id: source.id, rev: source.rev, digest: source.digest };
+          }
+          check();
+          const reply = await send(pid, editor, revision, "start", {
+            request_id: crypto.randomUUID(), block_id: bid, role_id: role, purpose, storage, sample_lang: lang,
+            ...(selected && { reading: selected }),
+          }) as { ticket: string };
+          const ticket = reply?.ticket;
+          if (typeof ticket !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(ticket)) throw new Error("acting_response");
+          const control = () => ({ request_id: crypto.randomUUID(), ticket });
+          let phase: "recording" | "pending" | "draft" | "released" = "recording";
+          let frames = 0;
+          return {
+            async cancel() {
+              if (phase === "released") return;
+              phase = "released";
+              const result = await send(pid, editor, revision, "cancel", control()) as { cancelled: boolean };
+              if (result?.cancelled !== true) throw new Error("acting_response");
+            },
+            async stop() {
+              check();
+              if (phase !== "recording") throw new Error("acting_forbidden");
+              phase = "pending";
+              const result = await send(pid, editor, revision, "stop", control()) as { frames: number; sample_rate: number };
+              check();
+              if (!Number.isSafeInteger(result?.frames) || result.frames <= 0 || result.frames > 0xffffffff
+                || !Number.isSafeInteger(result.sample_rate) || result.sample_rate <= 0) throw new Error("acting_response");
+              frames = result.frames;
+              phase = "draft";
+              return frames;
+            },
+            async saveSample(from, to, consent) {
+              check();
+              if (phase !== "draft" || consent !== true || !Number.isSafeInteger(from) || !Number.isSafeInteger(to)
+                || from < 0 || from >= to || to > frames) throw new Error("bad_request");
+              phase = "pending";
+              const result = await send(pid, editor, revision, "confirm", {
+                ...control(), from, to, consent, purpose, storage,
+              }) as { sample_id: string; storage: Storage };
+              if (result?.sample_id !== ticket || result.storage !== storage) throw new Error("acting_response");
+              phase = "released";
+            },
+          };
+        },
+      };
     },
     close() {
       closed = true;
