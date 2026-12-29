@@ -23,6 +23,7 @@ use crate::{mcp, AppState};
 use crate::speech::{http as speech_api, stream as live, talk as say_api};
 use crate::speech::book_operations::{full_uuid, BookWindow, IMPORT_HEADER};
 use crate::speech::http::director as director_api;
+use crate::speech::acting_api;
 use crate::voices::http as voice_api;
 use axum::routing::{delete, get, post};
 use axum::Router;
@@ -242,6 +243,54 @@ async fn profiles_window(request: axum::extract::Request, next: axum::middleware
     let mut response = next.run(request).await;
     response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response
+}
+
+impl AppState {
+    /// Native IPC callers must first verify the main author webview, as for acting settings.
+    pub fn author_performance_request(
+        port: u16, pid: &str, editor: &str, nonce: Option<&str>, revision: Option<u64>, close: bool,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !crate::platform::workspace::is_pid(pid) {
+            return Err("invalid_project");
+        }
+        let mut request = acting_settings::author_request(port, None);
+        *request.uri_mut() = format!("/projects/{pid}/performance").parse().map_err(|_| "invalid_project")?;
+        if close {
+            *request.method_mut() = axum::http::Method::DELETE;
+        }
+        let headers = request.headers_mut();
+        headers.insert("x-acting-editor", editor.parse().map_err(|_| "invalid_editor")?);
+        if let Some(value) = nonce {
+            let mut value = axum::http::HeaderValue::from_str(value).map_err(|_| "invalid_nonce")?;
+            value.set_sensitive(true);
+            headers.insert("x-acting-nonce", value);
+        }
+        if let Some(value) = revision {
+            headers.insert(tools::REV_HEADER, value.into());
+        }
+        Ok(request)
+    }
+}
+
+async fn acting_window(mut request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{Method, StatusCode};
+    if super::current_actor() == "agent" || request.method() == Method::HEAD {
+        return super::refuse(StatusCode::FORBIDDEN, "acting_window_only", "window");
+    }
+    let headers = request.headers();
+    let expected = if headers.contains_key(tools::REV_HEADER) {
+        let Some(rev) = single_header(headers, tools::REV_HEADER).and_then(|s| super::revisions::parse_revision(s.as_bytes())) else {
+            return super::refuse(StatusCode::BAD_REQUEST, "invalid_revision", "revision");
+        };
+        Some(rev)
+    } else {
+        None
+    };
+    if request.uri().query().is_some() {
+        return super::refuse(StatusCode::BAD_REQUEST, "bad_request", "query");
+    }
+    request.extensions_mut().insert(acting_api::Expected(expected));
+    tools::track(request, next).await
 }
 
 pub fn build_router(state: AppState) -> Router {
@@ -539,6 +588,13 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(track_request))
+        .route(
+            "/projects/{pid}/performance",
+            get(acting_api::discover).delete(acting_api::close)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
         .layer(axum::middleware::from_fn(project_access))
         .layer(axum::Extension(super::revisions::Workspace(state.workspace.clone())))
         .merge(hub::router())

@@ -21,6 +21,7 @@ pub struct AppState {
     pub jobs: JobQueue,
     pub(crate) sessions: Arc<super::component_sessions::Sessions>,
     pub(crate) acting: Arc<super::acting_settings::Settings>,
+    pub(crate) acting_leases: crate::speech::acting_api::Leases,
     pub(crate) book_operations: BookOperations,
     /// Путь к модели диаризации (Nemotron 3 Diarization .onnx). Env SPEECH_STUDIO_SORTFORMER, иначе
     /// <models_root>/nemotron-diar/nemotron3_diar_v3.onnx.
@@ -92,6 +93,7 @@ impl AppState {
         let fetches = Fetches::open(&repo_root, &workspace);
         AppState {
             acting: Arc::new(super::acting_settings::Settings::open(&workspace)),
+            acting_leases: Default::default(),
             repo_root,
             workspace,
             web_root,

@@ -1,0 +1,191 @@
+use super::{denied, Owner};
+use crate::{app, jobs, AppState};
+use axum::response::Response;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::watch;
+use uuid::Uuid;
+
+pub(super) const TTL: Duration = Duration::from_secs(600);
+
+struct Session {
+    owner: Owner,
+    expires: Instant,
+    active: Option<watch::Sender<()>>,
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Key {
+    pid: String,
+    operation: &'static str,
+    request_id: Uuid,
+}
+
+struct Entry {
+    nonce: Uuid,
+    revision: u64,
+    digest: [u8; 32],
+    committed: bool,
+}
+
+#[derive(Default)]
+struct Registry {
+    sessions: HashMap<Uuid, Session>,
+    requests: HashMap<Key, Entry>,
+    #[cfg(test)]
+    clock: Option<Instant>,
+}
+
+impl Registry {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        return self.clock.unwrap_or_else(Instant::now);
+        #[cfg(not(test))]
+        Instant::now()
+    }
+
+    fn active(&self, owner: &Owner, nonce: Uuid) -> Option<&Session> {
+        self.sessions.get(&nonce).filter(|session| {
+            session.owner == *owner && session.active.is_some() && self.now() < session.expires
+        })
+    }
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct Leases(Arc<Mutex<Registry>>);
+
+impl Leases {
+    #[cfg(test)]
+    pub(super) fn set_time(&self, now: Instant) {
+        self.0.lock().unwrap().clock = Some(now);
+    }
+
+    pub(super) fn verify(&self, owner: &Owner, nonce: Uuid) -> Result<(), Response> {
+        let registry = self.0.lock().map_err(|_| denied())?;
+        registry.active(owner, nonce).map(|_| ()).ok_or_else(denied)
+    }
+
+    pub(super) fn open(&self, owner: Owner, nonce: Option<Uuid>) -> Result<Uuid, Response> {
+        if let Some(id) = nonce {
+            self.verify(&owner, id)?;
+            return Ok(id);
+        }
+        let mut registry = self.0.lock().map_err(|_| denied())?;
+        let now = registry.now();
+        registry.sessions.retain(|_, session| session.expires > now);
+        for session in registry.sessions.values_mut().filter(|session| session.owner == owner) {
+            session.active = None;
+        }
+        let nonce = Uuid::new_v4();
+        registry.sessions.insert(nonce, Session {
+            owner, expires: now + TTL, active: Some(watch::channel(()).0),
+        });
+        Ok(nonce)
+    }
+
+    pub(super) fn close(&self, owner: &Owner, nonce: Uuid) -> Result<(), Response> {
+        let mut registry = self.0.lock().map_err(|_| denied())?;
+        let now = registry.now();
+        let session = registry.sessions.get_mut(&nonce)
+            .filter(|session| session.owner == *owner && now < session.expires).ok_or_else(denied)?;
+        session.active = None;
+        Ok(())
+    }
+}
+
+pub(super) struct Ticket {
+    owner: Owner,
+    nonce: Uuid,
+    key: Key,
+    revision: u64,
+    revoked: watch::Receiver<()>,
+    expires: Instant,
+}
+
+impl Ticket {
+    // Only the first submission gets a ticket. A replay must read the current document.
+    pub(super) fn begin(
+        state: &AppState, owner: Owner, nonce: Uuid, revision: u64,
+        operation: &'static str, request_id: Uuid, content: &[u8],
+    ) -> Result<Option<Self>, &'static str> {
+        if app::current_actor() != format!("window:{}", owner.window) || !state.acting.current().m1 {
+            return Err("acting_forbidden");
+        }
+        let mut registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
+        let session = registry.active(&owner, nonce).ok_or("acting_forbidden")?;
+        let key = Key { pid: owner.pid.clone(), operation, request_id };
+        let digest = Sha256::digest(content).into();
+        if let Some(entry) = registry.requests.get(&key) {
+            if entry.digest != digest || entry.revision != revision {
+                return Err("request_conflict");
+            }
+            return Ok(None);
+        }
+        let ticket = Self {
+            owner, nonce, key: key.clone(), revision, expires: session.expires,
+            revoked: session.active.as_ref().ok_or("acting_forbidden")?.subscribe(),
+        };
+        registry.requests.insert(key, Entry { nonce, revision, digest, committed: false });
+        Ok(Some(ticket))
+    }
+
+    pub(super) async fn enqueue(
+        self, state: &AppState, kind: jobs::JobKind,
+        work: impl FnOnce(Self, jobs::ProgressFn) -> Result<serde_json::Value, String> + Send + 'static,
+    ) -> Result<String, jobs::EnqueueError> {
+        let meta = jobs::JobMeta::new(kind, Some(&self.owner.pid));
+        let key = self.key.clone();
+        let leases = state.acting_leases.clone();
+        let queue = state.jobs.clone();
+        let mut revoked = self.revoked.clone();
+        let expires = self.expires;
+        let job = queue.enqueue(meta, Box::new(move |progress| work(self, progress))).await.map_err(|error| {
+            leases.0.lock().expect("acting registry").requests.remove(&key);
+            error
+        })?;
+        let id = job.clone();
+        // Subscribe before submission: a close can win even before enqueue returns an ID.
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = revoked.changed() => (),
+                _ = tokio::time::sleep_until(expires.into()) => (),
+            }
+            let committed = leases.0.lock().is_ok_and(|registry| {
+                registry.requests.get(&key).is_some_and(|entry| entry.committed)
+            });
+            if !committed {
+                match queue.cancel(&id).await {
+                    Ok(_) | Err(jobs::CancelError::Finished | jobs::CancelError::NotFound) => (),
+                }
+            }
+        });
+        Ok(job)
+    }
+
+    pub(super) fn commit(&self, state: &AppState, project: &crate::speech::SpeechProject) -> Result<(), String> {
+        let mut registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
+        if !state.acting.current().m1 || app::current_actor() != format!("window:{}", self.owner.window)
+            || registry.active(&self.owner, self.nonce).is_none()
+            || crate::speech::say::archive::card(&state.workspace, &self.owner.pid).is_some()
+        {
+            return Err("acting_forbidden".into());
+        }
+        let entry = registry.requests.get_mut(&self.key)
+            .filter(|entry| entry.nonce == self.nonce && !entry.committed).ok_or("request_conflict")?;
+        let save = || app::with_exact_project_revision(self.revision, || {
+            crate::speech::save(&state.workspace, &self.owner.pid, project)
+        });
+        // Close and publication share the lease lock; queue cancellation uses its own publication lock.
+        if let Some(control) = jobs::current() {
+            let mut result = Err("acting_unavailable".into());
+            control.commit_preview(|| result = save())?;
+            result?;
+        } else {
+            save()?;
+        }
+        entry.committed = true;
+        Ok(())
+    }
+}
