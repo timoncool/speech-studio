@@ -750,7 +750,13 @@ fn archived_residents_track_members_in_their_actual_roots() {
             use std::os::unix::fs::PermissionsExt;
             fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).unwrap();
         }
-        assert!(status_at(&data, &models, &c).installed);
+        for status in [status_at(&data, &models, &c), summary_at(&data, &models, &c)] {
+            assert!(status.installed);
+            assert_eq!((status.bytes_on_disk, status.space_needed), (pin.size, 0));
+        }
+        assert!(plan.intact(&|| false).unwrap());
+        fs::create_dir_all(roots.part(&pin)).unwrap();
+        plan.check_space().unwrap();
     }
 }
 
@@ -976,6 +982,23 @@ fn losing_execute_permission_marks_the_server_archive_for_repair() {
 }
 
 #[test]
+#[cfg(windows)]
+fn same_windows_generation_does_not_hide_damage_or_restoration() {
+    let temp = tempfile::tempdir().unwrap();
+    let part = temp.path().join("model.part");
+    let pin = spec("models/model", b"abc", Extract::None);
+    write(&part, b"xyz");
+    let generation = opened_identity(&File::open(&part).unwrap()).unwrap();
+    // Two in-place writes can share both Windows timestamps and the file ID.
+    let matches = || cached_digest(part.clone(), pin.sha256, &|| false, || Ok(generation.clone())).unwrap();
+    assert!(!matches());
+    write(&part, b"abc");
+    assert!(matches());
+    write(&part, b"xyz");
+    assert!(!matches());
+}
+
+#[test]
 fn whole_file_parts_without_offsets_need_only_publication_space() {
     let temp = tempfile::tempdir().unwrap();
     let roots = Roots::new(temp.path(), &temp.path().join("external"));
@@ -997,6 +1020,14 @@ fn whole_file_parts_without_offsets_need_only_publication_space() {
             assert_eq!(status.space_needed, stage);
         }
         assert!(!done_manifest_path(&roots.part(&f)).exists());
+        if kind == Extract::None {
+            installation::fetch_in(&roots,
+                #[cfg(all(windows, target_arch = "x86_64"))]
+                roots.data.as_path(),
+                &[c], &["qwen3-tts-engine".into()], &|| false,
+                &|event| assert_ne!(event["phase"], "download"), no_neighbor, |_| ()).unwrap();
+            assert_eq!(fs::read(roots.target(f.dest_rel)).unwrap(), b"abc");
+        }
     }
 }
 

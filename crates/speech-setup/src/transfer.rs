@@ -77,19 +77,51 @@ fn cached_digest(path: PathBuf, expected: &str, cancel: &dyn Fn() -> bool,
     use std::collections::HashMap;
     // Setup is polled repeatedly; cache both outcomes only for a stable file
     // generation and the precise digest from this catalogue revision.
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (FileIdentity, String, bool)>>> = OnceLock::new();
+    #[derive(PartialEq)]
+    struct Generation {
+        identity: FileIdentity,
+        #[cfg(windows)]
+        snapshot: Vec<u8>,
+    }
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Generation, String, bool)>>> = OnceLock::new();
     let cache = CACHE.get_or_init(Default::default);
-    let identity = identify()?;
+    let capture = || -> std::io::Result<Generation> {
+        let identity = identify()?;
+        #[cfg(windows)]
+        let mut snapshot = Vec::new();
+        #[cfg(windows)]
+        if identity.length <= 4096 {
+            File::open(&path)?.take(identity.length + 1).read_to_end(&mut snapshot)?;
+        }
+        Ok(Generation {
+            identity,
+            #[cfg(windows)]
+            snapshot,
+        })
+    };
+    let generation = capture()?;
+    #[cfg(windows)]
+    if generation.snapshot.is_empty() {
+        // NTFS can give successive in-place writes the same change and write
+        // time. Only populate the metadata cache after that clock tick is past.
+        const UNIX_EPOCH_TICKS: i64 = 116_444_736_000_000_000;
+        let changed = generation.identity.generation.1.saturating_sub(UNIX_EPOCH_TICKS);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| DlError::new("io", e.to_string()))?;
+        if changed >= 0 && now.as_nanos() <= changed as u128 * 100 + Duration::from_secs(1).as_nanos() {
+            return Ok(installation::digest(&path, cancel)? == expected && generation == capture()?);
+        }
+    }
     if let Some((prior, hash, valid)) = lock(cache).get(&path) {
-        if prior == &identity && hash == expected {
+        if prior == &generation && hash == expected {
             return Ok(*valid);
         }
     }
     let valid = installation::digest(&path, cancel)? == expected;
-    if identity != identify()? {
+    if generation != capture()? {
         return Ok(false);
     }
-    lock(cache).insert(path, (identity, expected.to_owned(), valid));
+    lock(cache).insert(path, (generation, expected.to_owned(), valid));
     Ok(valid)
 }
 
