@@ -1,0 +1,482 @@
+//! Local handlers are immutable. Only a fresh server probe can authorize a call.
+#![allow(dead_code)]
+
+#[path = "../../../build.rs"]
+mod discovery;
+
+use super::{ProfileSelection, ProfileSnapshot};
+use serde_json::Value;
+use std::collections::BTreeSet;
+use std::sync::LazyLock;
+use acpp_server::Mode;
+
+pub(crate) type Check<T> = Result<T, &'static str>;
+pub(crate) type Cancel<'a> = &'a dyn Fn() -> bool;
+
+pub(crate) trait Session<T: Task> {
+    fn process(&mut self, input: T::Input, cancelled: Cancel<'_>) -> Check<T::Output>;
+}
+
+pub(crate) type Plan<T> = fn(&ProfileSnapshot, Cancel<'_>) -> Check<Box<dyn Session<T>>>;
+
+mod sealed { pub trait Stage {} }
+
+pub(crate) trait Task: sealed::Stage + Sized {
+    type Input;
+    type Output;
+    fn plan(handler: &Handler) -> Option<Plan<Self>>;
+}
+
+macro_rules! tasks {
+    ($($stage:ident: $name:literal, $input:ty => $output:ty;)+) => {
+        pub(crate) enum Handler {
+            $($stage(Plan<$stage>)),+
+        }
+
+        impl Handler {
+            fn stage(&self) -> &'static str {
+                match self { $(Self::$stage(_) => $name),+ }
+            }
+        }
+
+        $(
+            pub(crate) struct $stage;
+            impl sealed::Stage for $stage {}
+            impl Task for $stage {
+                type Input = $input;
+                type Output = $output;
+                fn plan(handler: &Handler) -> Option<Plan<Self>> {
+                    if let Handler::$stage(plan) = handler { Some(*plan) } else { None }
+                }
+            }
+        )+
+    };
+}
+
+tasks! {
+    Tts: "tts", String => Vec<f32>;
+    Asr: "asr", Vec<f32> => String;
+    Ops: "ops", Vec<f32> => Vec<f32>;
+    Live: "live", Vec<f32> => String;
+    Vc: "vc", Vec<f32> => Vec<f32>;
+    Duplex: "duplex", Vec<f32> => Vec<f32>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unit {
+    Builtin(&'static str),
+    Model {
+        id: &'static str,
+        variant: &'static str,
+        files: &'static [(&'static str, &'static str)],
+    },
+    Unpackaged,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct Route {
+    pub engine: &'static str,
+    pub family: &'static str,
+    pub model: &'static str,
+    pub task: &'static str,
+    pub mode: Mode,
+}
+
+pub(crate) struct Registration {
+    pub route: Route,
+    pub unit: Unit,
+    pub protocol: &'static str,
+    pub abi: &'static str,
+    // The module confirms its consumer, backend, generation and complete installed layout.
+    pub verify: fn(&Value) -> Check<()>,
+    pub handler: Handler,
+}
+
+struct Slot {
+    slug: &'static str,
+    family: &'static str,
+    registration: Registration,
+}
+
+static SLOTS: LazyLock<Vec<Slot>> = LazyLock::new(|| {
+    collect(super::registrations()).expect("invalid local profile registration")
+});
+
+fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> {
+    let names = discovery::parse(include_str!("slot_names.tsv")).map_err(|_| "invalid_table")?;
+    let mut slots: Vec<Slot> = Vec::new();
+    for (slug, registrations) in modules {
+        let &(family, ref stages) = names.get(slug).ok_or("unknown_profile")?;
+        for registration in registrations {
+            let stage = registration.handler.stage();
+            let route = &registration.route;
+            let compatible = match (route.task, &route.mode) {
+                ("clon", _) => stage == "tts",
+                ("diar", _) => stage == "asr",
+                ("turn", _) | ("asr", Mode::Streaming) => stage == "live",
+                _ => route.task == stage,
+            };
+            if !compatible || !stages.contains(stage) || registration.protocol.is_empty()
+                || registration.abi.is_empty() || route.model.is_empty() || route.engine.is_empty()
+                || route.family.is_empty()
+            {
+                return Err("unsupported_stage");
+            }
+            match registration.unit {
+                Unit::Unpackaged if family == "-" => {}
+                Unit::Builtin(id) if super::packages::legacy_unit(id)
+                    && super::packages::legacy_family(id) == family => {}
+                Unit::Model { id, variant, files } if family != "-" && !id.is_empty()
+                    && !super::packages::legacy_unit(id) && !variant.is_empty() && !files.is_empty() => {
+                    if route.engine == "audio.cpp" && crate::components::capabilities::audio_specs().iter()
+                        .any(|&(model, _, _, _)| model == route.model)
+                    {
+                        return Err("reserved_model");
+                    }
+                    let mut roles = BTreeSet::new();
+                    let mut paths = BTreeSet::new();
+                    for &(role, path) in files {
+                        if role.is_empty() || !roles.insert(role) || !paths.insert(path.to_ascii_lowercase())
+                            || path.contains(['{', '}', '\\', ':'])
+                            || path.split('/').any(|p| matches!(p, "" | "." | ".."))
+                        {
+                            return Err("invalid_layout");
+                        }
+                    }
+                }
+                _ => return Err("unsupported_unit"),
+            }
+            for old in &slots {
+                let prior = &old.registration;
+                if (old.slug == slug && prior.handler.stage() == stage) || prior.route == *route {
+                    return Err("duplicate_registration");
+                }
+                if let (Unit::Model { id, .. }, Unit::Model { id: other, .. }) = (registration.unit, prior.unit) {
+                    if id.eq_ignore_ascii_case(other) && (old.slug != slug || prior.unit != registration.unit
+                        || prior.protocol != registration.protocol || prior.abi != registration.abi)
+                    {
+                        return Err("conflicting_unit");
+                    }
+                }
+            }
+            slots.push(Slot { slug, family, registration });
+        }
+    }
+    Ok(slots)
+}
+
+pub(crate) fn models(family: &str) -> impl Iterator<Item = (&'static str, speech_setup::package_catalogue::Adapter)> + '_ {
+    adapters(&SLOTS, family)
+}
+
+fn adapters<'a>(slots: &'a [Slot], family: &'a str)
+    -> impl Iterator<Item = (&'static str, speech_setup::package_catalogue::Adapter)> + 'a
+{
+    use speech_setup::package_catalogue::{Adapter, Extract, FileRule, Kind, Root};
+    let mut seen = BTreeSet::new();
+    slots.iter().filter(move |s| s.family == family).filter_map(move |slot| {
+        let r = &slot.registration;
+        let Unit::Model { id, variant, files } = r.unit else { return None };
+        if !seen.insert(id) { return None; }
+        Some((id, Adapter {
+            kind: Kind::Model, family: slot.family.into(), protocol: r.protocol.into(), abi: r.abi.into(),
+            variant: variant.into(), training: None,
+            files: files.iter().map(|&(role, path)| FileRule {
+                role: role.into(), root: Root::Models, path: path.into(),
+                extract: Extract::None, members: Default::default(),
+            }).collect(),
+        }))
+    })
+}
+
+fn matches(r: &Registration, row: &Value) -> bool {
+    let route = &r.route;
+    row["engine"] == route.engine && row["family"] == route.family && row["model"] == route.model
+        && row["task"] == route.task && row["mode"] == serde_json::json!(route.mode)
+}
+
+pub(super) fn supports(id: &str) -> bool {
+    SLOTS.iter().any(|slot| matches!(slot.registration.unit, Unit::Model { id: unit, .. } if unit == id))
+}
+
+pub(super) fn package(row: &Value) -> Option<(&'static str, &'static str, &'static Registration)> {
+    SLOTS.iter().find_map(|slot| {
+        let r = &slot.registration;
+        let Unit::Model { id, .. } = r.unit else { return None };
+        matches(r, row).then_some((id, slot.family, r))
+    })
+}
+
+pub(super) fn resolve_extension<'a>(routes: &'a [Value], selection: &ProfileSelection,
+    previous: Option<&ProfileSnapshot>) -> Option<Result<ProfileSnapshot, &'a str>>
+{
+    if SLOTS.is_empty() { return None; }
+    let row = routes.iter().find(|row| row["route_id"] == selection.route_id)?;
+    let slot = SLOTS.iter().find(|slot| !matches!(slot.registration.unit, Unit::Builtin(_))
+        && matches(&slot.registration, row))?;
+    Some(check(slot, routes, selection, previous))
+}
+
+fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, previous: Option<&ProfileSnapshot>)
+    -> Result<ProfileSnapshot, &'a str>
+{
+    let r = &slot.registration;
+    let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
+    let row = routes.iter().find(|row| row["route_id"] == selection.route_id).unwrap();
+    if row["running"] != true || row["usable"] != true { return Err("probe_required"); }
+    if row["protocol"] != r.protocol { return Err("unsupported_protocol"); }
+    if row["abi"] != r.abi { return Err("unsupported_abi"); }
+    if row["generation"].as_str().is_none_or(str::is_empty)
+        || row["release_id"].as_str().is_none_or(str::is_empty)
+        || row["files"].as_array().is_none_or(Vec::is_empty)
+    {
+        return Err("identity_unknown");
+    }
+    (r.verify)(row)?;
+    Ok(profile)
+}
+
+pub(super) fn describe(routes: &mut [Value]) {
+    annotate(&SLOTS, routes);
+}
+
+fn annotate(slots: &[Slot], routes: &mut [Value]) {
+    for index in 0..routes.len() {
+        let row = &mut routes[index];
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("profile_slug");
+            fields.remove("profile_stage");
+        }
+        let Some(slot) = slots.iter().find(|slot| matches(&slot.registration, row)) else { continue };
+        let selection = ProfileSelection {
+            route_id: super::route_id(row), session: Default::default(), request: Default::default(),
+            resource: None, target_id: row["requestedTargetId"].as_str()
+                .or_else(|| row["plannedTargetId"].as_str()).map(str::to_owned),
+        };
+        if check(slot, routes, &selection, None).is_ok() {
+            routes[index]["profile_slug"] = slot.slug.into();
+            routes[index]["profile_stage"] = slot.registration.handler.stage().into();
+        }
+    }
+}
+
+pub(crate) struct Bound<'s, T: Task> {
+    slot: &'s Slot,
+    profile: ProfileSnapshot,
+    plan: Plan<T>,
+}
+
+pub(crate) fn resolve<'a, T: Task>(slug: &str, routes: &'a [Value], selection: &ProfileSelection,
+    previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'static, T>>, &'a str>
+{
+    bind(&SLOTS, slug, routes, selection, previous)
+}
+
+fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], selection: &ProfileSelection,
+    previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'s, T>>, &'a str>
+{
+    let Some((slot, plan)) = slots.iter().find_map(|s| {
+        T::plan(&s.registration.handler).filter(|_| s.slug == slug).map(|p| (s, p))
+    }) else { return Ok(None) };
+    let profile = check(slot, routes, selection, previous)?;
+    Ok(Some(Bound { slot, profile, plan }))
+}
+
+impl<T: Task> Bound<'_, T> {
+    pub(crate) fn snapshot(&self) -> &ProfileSnapshot { &self.profile }
+    pub(crate) fn selection(&self) -> &ProfileSelection { &self.profile.selection }
+
+    pub(crate) fn run<'a>(self, routes: &'a [Value], input: T::Input, cancelled: Cancel<'_>)
+        -> Result<T::Output, &'a str>
+    {
+        if cancelled() { return Err("cancelled"); }
+        let profile = check(self.slot, routes, &self.profile.selection, Some(&self.profile))?;
+        let mut session = (self.plan)(&profile, cancelled)?;
+        if cancelled() { return Err("cancelled"); }
+        let output = session.process(input, cancelled)?;
+        if cancelled() { return Err("cancelled"); }
+        Ok(output)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::acpp;
+    use serde_json::json;
+
+    #[test]
+    fn matrix_matches_rust_modules_and_excludes_infrastructure() {
+        let names = discovery::parse(include_str!("slot_names.tsv")).unwrap();
+        assert_eq!(names.len(), 44);
+        assert_eq!(super::super::MODULES.len(), names.len());
+        for ((module, slug), name) in super::super::MODULES.iter().zip(names.keys()) {
+            assert_eq!(module, slug);
+            assert_eq!(slug, name);
+        }
+        for slug in ["packages", "slots", "synthesis", "tests", "../a", "a.rs", "A", "1a"] {
+            assert!(discovery::parse(&format!("{slug}\taudio\tasr")).is_err());
+        }
+        assert!(discovery::parse("a\taudio\tasr\na\taudio\ttts").is_err());
+        assert!(discovery::parse("a\taudio\tasr,asr").is_err());
+    }
+
+    #[test]
+    fn discovery_tracks_only_exact_regular_files() {
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let names = discovery::parse("beat\taudio\tops").unwrap();
+        let discover = || discovery::present(dir.path(), &names);
+        fs::write(dir.path().join("unknown.rs"), "").unwrap();
+        assert!(discover().unwrap().is_empty());
+        let module = dir.path().join("beat.rs");
+        fs::write(&module, "").unwrap();
+        assert_eq!(discover().unwrap(), BTreeSet::from(["beat"]));
+        fs::remove_file(&module).unwrap();
+        assert!(discover().unwrap().is_empty());
+        fs::create_dir(&module).unwrap();
+        assert!(discover().is_err());
+        fs::remove_dir(&module).unwrap();
+        fs::write(dir.path().join("Beat.rs"), "").unwrap();
+        assert!(discover().is_err());
+    }
+
+    struct Stream;
+    impl Session<Tts> for Stream {
+        fn process(&mut self, input: String, cancelled: Cancel<'_>) -> Check<Vec<f32>> {
+            let stop = std::sync::atomic::AtomicBool::new(cancelled());
+            let body = json!({"model":acpp::AUDIO8, "input":input});
+            // A relative URL fails in the production request builder before any socket is opened.
+            acpp::request_wav("/v1/audio/speech", &body, std::time::Duration::from_secs(1), &stop)
+                .map_err(|error| {
+                    assert!(error.starts_with(acpp::TRANSPORT_ERROR), "{error}");
+                    "transport"
+                })
+        }
+    }
+
+    fn audio() -> Registration {
+        Registration {
+            route: Route { engine: "audio.cpp", family: "audio8_tts", model: acpp::AUDIO8,
+                task: "tts", mode: Mode::Streaming },
+            unit: Unit::Builtin("audio8"), protocol: "audio8", abi: "gguf",
+            verify: |row| {
+                if row["files"] != json!(["weights"]) { return Err("layout_denied"); }
+                Ok(())
+            },
+            handler: Handler::Tts(|profile, _| {
+                profile.selection.checked(Some(acpp::AUDIO8))?;
+                Ok(Box::new(Stream))
+            }),
+        }
+    }
+
+    fn fixture() -> (Vec<Slot>, Vec<Value>, ProfileSelection) {
+        let slots = collect(vec![("delta_audio8", vec![audio()])]).unwrap();
+        let mut row = json!({
+            "engine":"audio.cpp","family":"audio8_tts","model":acpp::AUDIO8,"task":"tts",
+            "mode":Mode::Streaming,"planned_backend":"cpu","backend":"cpu","available":true,
+            "installed":true,"running":true,"usable":true,"release_id":"r1","generation":"g1",
+            "protocol":"audio8","abi":"gguf","files":["weights"],"request_params":["seed"]
+        });
+        row["route_id"] = super::super::route_id(&row).into();
+        let selection = serde_json::from_value(json!({"route_id":row["route_id"],"request":{"seed":7}})).unwrap();
+        (slots, vec![row], selection)
+    }
+
+    #[test]
+    fn haru_is_only_audio_duplex_and_needs_a_verified_consumer() {
+        let names = discovery::parse(include_str!("slot_names.tsv")).unwrap();
+        assert_eq!(names["haru"], ("audio", BTreeSet::from(["duplex"])));
+        assert!(collect(vec![("haru", vec![audio()])]).is_err());
+        let (_, rows, selection) = fixture();
+        assert!(bind::<Duplex>(&[], "haru", &rows, &selection, None).unwrap().is_none());
+        assert!(bind::<Live>(&[], "haru", &rows, &selection, None).unwrap().is_none());
+        assert!(bind::<Tts>(&[], "haru", &rows, &selection, None).unwrap().is_none());
+        let haru = Registration {
+            route: Route { engine: "audio.cpp", family: "haru", model: "haru",
+                task: "duplex", mode: Mode::Streaming },
+            unit: Unit::Model { id: "haru", variant: "test", files: &[("weights", "haru/model")] },
+            protocol: "test-duplex", abi: "test",
+            handler: Handler::Duplex(|_, _| Err("not_running")),
+            verify: |_| Err("unverified"),
+        };
+        let slots = collect(vec![("haru", vec![haru])]).unwrap();
+        assert_eq!(adapters(&slots, "tts").count(), 0);
+        let (unit, adapter) = adapters(&slots, "audio").next().unwrap();
+        assert_eq!(unit, "haru");
+        assert_eq!(adapter.files[0].path, "haru/model");
+        assert_eq!(adapter.files[0].extract, speech_setup::package_catalogue::Extract::None);
+        let mut row = json!({
+            "engine":"audio.cpp","family":"haru","model":"haru","task":"duplex",
+            "mode":Mode::Streaming,"planned_backend":"cpu","backend":"cpu","available":true,
+            "installed":true,"running":true,"usable":true,"release_id":"r1","generation":"g1",
+            "protocol":"test-duplex","abi":"test","files":["weights"]
+        });
+        row["route_id"] = super::super::route_id(&row).into();
+        let selected = serde_json::from_value(json!({"route_id":row["route_id"]})).unwrap();
+        let routes = std::slice::from_ref(&row);
+        assert!(bind::<Live>(&slots, "haru", routes, &selected, None).unwrap().is_none());
+        assert!(bind::<Tts>(&slots, "haru", routes, &selected, None).unwrap().is_none());
+        let mut with_seed = selected.clone();
+        with_seed.request = selection.request;
+        assert!(matches!(bind::<Duplex>(&slots, "haru", routes, &with_seed, None),
+            Err("unknown_request_parameter")));
+        assert!(matches!(bind::<Duplex>(&slots, "haru", &[row], &selected, None), Err("unverified")));
+    }
+
+    #[test]
+    fn only_verified_routes_keep_local_tags() {
+        let (slots, mut rows, _) = fixture();
+        rows[0]["profile_slug"] = "haru".into();
+        annotate(&slots, &mut rows);
+        assert_eq!(rows[0]["profile_slug"], "delta_audio8");
+        assert_eq!(rows[0]["profile_stage"], "tts");
+        rows[0]["usable"] = false.into();
+        annotate(&slots, &mut rows);
+        assert!(rows[0].get("profile_slug").is_none());
+        assert!(rows[0].get("profile_stage").is_none());
+    }
+
+    #[test]
+    fn audio8_transport_failure_and_cancellation_do_not_publish_audio() {
+        let (slots, rows, selection) = fixture();
+        let open = || bind::<Tts>(&slots, "delta_audio8", &rows, &selection, None).unwrap().unwrap();
+        assert_eq!(open().run(&rows, "test".into(), &|| false), Err("transport"));
+        let calls = std::cell::Cell::new(0);
+        assert_eq!(open().run(&rows, "test".into(), &|| {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        }), Err("cancelled"));
+        assert_eq!(open().run(&rows, "test".into(), &|| true), Err("cancelled"));
+        assert!(bind::<Asr>(&slots, "delta_audio8", &rows, &selection, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn stale_or_ambiguous_bindings_are_refused() {
+        assert!(collect(vec![("delta_audio8", vec![audio(), audio()])]).is_err());
+        assert!(collect(vec![("chotu", vec![audio()]), ("delta_audio8", vec![audio()])]).is_err());
+        let (slots, rows, selection) = fixture();
+        let open = || bind::<Tts>(&slots, "delta_audio8", &rows, &selection, None).unwrap().unwrap();
+        for (field, value, reason) in [
+            ("generation", json!("g2"), "generation_changed"),
+            ("backend", json!("cuda"), "backend_conflict"),
+            ("task", json!("asr"), "route_changed"),
+            ("reason", json!("withdrawn"), "withdrawn"),
+        ] {
+            let mut changed = rows.clone();
+            changed[0][field] = value;
+            assert_eq!(open().run(&changed, String::new(), &|| false), Err(reason));
+        }
+        for (field, value, reason) in [
+            ("abi", json!("unknown"), "unsupported_abi"),
+            ("protocol", json!("unknown"), "unsupported_protocol"),
+            ("files", json!([]), "identity_unknown"),
+            ("files", json!(["other"]), "layout_denied"),
+        ] {
+            let mut changed = rows.clone();
+            changed[0][field] = value;
+            assert_eq!(bind::<Tts>(&slots, "delta_audio8", &changed, &selection, None).err(), Some(reason));
+        }
+    }
+}

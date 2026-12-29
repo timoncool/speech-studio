@@ -54,6 +54,10 @@ pub(crate) struct Binding {
 type Check<T> = Result<T, &'static str>;
 
 pub(crate) fn base_unit(id: &str) -> bool {
+    legacy_unit(id) || super::slots::supports(id)
+}
+
+pub(super) fn legacy_unit(id: &str) -> bool {
     matches!(id, "audio8" | "higgs" | "higgs-q6_k" | "higgs-q4_k_m" | "supertonic3"
         | "qwen3-tts" | "qwen3-tts-q8_0" | "crisperwhisper-turbo" | "parakeet"
         | "asr-gguf-nemotron" | "asr-gguf-gigaam-v4" | "asr-gguf-gigaam-multilingual"
@@ -62,6 +66,9 @@ pub(crate) fn base_unit(id: &str) -> bool {
 
 fn owner(row: &Value, models_root: &Path, settings: &Value) -> Check<&'static str> {
     use acpp::*;
+    if let Some((id, _, _)) = super::slots::package(row) {
+        return Ok(id);
+    }
     if !super::registered(row) { return Err("unsupported_mode"); }
     let model = row["model"].as_str().ok_or("route_missing")?;
     let id = match model {
@@ -102,14 +109,17 @@ fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
 {
     let unit = snapshot.units().ok_or("packages_absent")?.iter()
         .find(|u| u.unit_id == id).ok_or("missing_unit")?;
-    let family = match id {
-        "smart-turn" | "sortformer" | "parakeet" => "analysis",
-        "qwen3-tts" | "qwen3-tts-q8_0" | "supertonic3" => "tts",
-        _ => "audio",
+    let extension = super::slots::package(row);
+    let family = match extension {
+        Some((_, family, _)) => family,
+        None => legacy_family(id),
     };
     if unit.family != family { return Err("unsupported_family"); }
     let mut plans = Vec::new();
     for release in unit.releases.iter().filter(|r| release_id.is_none_or(|s| s == r.release_id)) {
+        if extension.is_some_and(|(_, _, r)| release.protocol != r.protocol || release.abi != r.abi) {
+            continue;
+        }
         let variants: std::collections::BTreeSet<_> = release.builds.iter().map(|b| &b.variant).collect();
         for variant in variants {
             let request = Request { unit_id: id.into(), release_id: release.release_id.clone(),
@@ -134,6 +144,14 @@ fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
     }
     if plans.is_empty() { return Err("package_incompatible"); }
     Ok(plans)
+}
+
+pub(super) fn legacy_family(id: &str) -> &'static str {
+    match id {
+        "smart-turn" | "sortformer" | "parakeet" => "analysis",
+        "qwen3-tts" | "qwen3-tts-q8_0" | "supertonic3" => "tts",
+        _ => "audio",
+    }
 }
 
 fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_root: &Path,

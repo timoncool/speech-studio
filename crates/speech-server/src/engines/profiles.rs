@@ -4,6 +4,72 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 pub(crate) mod packages;
+pub(crate) mod slots;
+
+macro_rules! profiles {
+    ($($module:ident => $slug:literal),+ $(,)?) => {
+        $(
+            #[cfg(speech_profile = $slug)]
+            mod $module;
+        )+
+        #[cfg(test)]
+        const MODULES: &[(&str, &str)] = &[$((stringify!($module), $slug)),+];
+
+        fn registrations() -> Vec<(&'static str, Vec<slots::Registration>)> {
+            vec![$(
+                #[cfg(speech_profile = $slug)]
+                ($slug, $module::register()),
+            )+]
+        }
+    };
+}
+
+profiles! {
+    beat => "beat",
+    chotu => "chotu",
+    confucius => "confucius",
+    crisper => "crisper",
+    deformer => "deformer",
+    delta_audio8 => "delta_audio8",
+    delta_cohere => "delta_cohere",
+    delta_drama => "delta_drama",
+    delta_giga_asr => "delta_giga_asr",
+    delta_higgs => "delta_higgs",
+    delta_nemo_diar => "delta_nemo_diar",
+    delta_qwen => "delta_qwen",
+    drama_nv => "drama_nv",
+    fish_atd => "fish_atd",
+    fish_thinker => "fish_thinker",
+    fluid => "fluid",
+    giga_vad => "giga_vad",
+    gigaedge => "gigaedge",
+    gradium => "gradium",
+    haru => "haru",
+    index_tail => "index_tail",
+    irodori => "irodori",
+    longcat => "longcat",
+    meanvc2 => "meanvc2",
+    neutts => "neutts",
+    overtone => "overtone",
+    pocket => "pocket",
+    reuse => "reuse",
+    rvc => "rvc",
+    seed_vc => "seed_vc",
+    sidon => "sidon",
+    spk => "spk",
+    tcpp_cohere => "tcpp_cohere",
+    tcpp_diar => "tcpp_diar",
+    tcpp_giga => "tcpp_giga",
+    tcpp_sava => "tcpp_sava",
+    tcpp_turn => "tcpp_turn",
+    tcpp_unified => "tcpp_unified",
+    tcpp_vocab => "tcpp_vocab",
+    tinyasr => "tinyasr",
+    voca => "voca",
+    voxtream => "voxtream",
+    zonos_mini => "zonos_mini",
+    zonos_small => "zonos_small",
+}
 
 #[cfg(test)]
 mod tests;
@@ -170,6 +236,16 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
 pub(crate) fn resolve<'a>(
     routes: &'a [Value], selection: &ProfileSelection, previous: Option<&ProfileSnapshot>,
 ) -> Result<ProfileSnapshot, &'a str> {
+    if let Some(result) = slots::resolve_extension(routes, selection, previous) {
+        return result;
+    }
+    resolve_with(routes, selection, previous, registered)
+}
+
+fn resolve_with<'a>(
+    routes: &'a [Value], selection: &ProfileSelection, previous: Option<&ProfileSnapshot>,
+    accepts: impl FnOnce(&Value) -> bool,
+) -> Result<ProfileSnapshot, &'a str> {
     let mut matches = routes.iter().filter(|r| r["route_id"] == selection.route_id);
     let row = matches.next().ok_or("route_missing")?;
     if matches.next().is_some() {
@@ -189,7 +265,7 @@ pub(crate) fn resolve<'a>(
     if !cold && !row["reason"].is_null() {
         return Err(row["reason"].as_str().unwrap_or("unknown_schema"));
     }
-    if !registered(row) {
+    if !accepts(row) {
         return Err("unsupported_mode");
     }
     if (!row["backend"].is_null() && row["backend"] != row["planned_backend"])
@@ -278,4 +354,5 @@ pub(crate) fn describe(routes: &mut [Value]) {
         routes[index]["selectable"] = reason.is_null().into();
         routes[index]["selection_reason"] = reason;
     }
+    slots::describe(routes);
 }

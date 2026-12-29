@@ -5,6 +5,16 @@ mod release_llama;
 #[cfg(test)]
 mod tests;
 
+impl Registry {
+    pub(super) fn register_profiles(&mut self, family: &str) {
+        for (id, adapter) in crate::engines::profiles::slots::models(family) {
+            assert!(!self.owners.contains(&Some(id)), "duplicate profile unit: {id}");
+            self.owners.push(Some(id));
+            self.host.adapters.push(adapter);
+        }
+    }
+}
+
 pub(super) const LANGID: &str = "models/langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf";
 pub(super) const PARAKEET: &str = "models/asr-gguf-parakeet-v3/parakeet-tdt-0.6b-v3-Q8_0.gguf";
 
@@ -39,4 +49,5 @@ pub(super) fn register(registry: &mut Registry) {
         file("weights", Root::Models, PARAKEET.strip_prefix("models/").unwrap(), Extract::None, &[]));
     registry.register(None, Kind::Model, "analysis", "parakeet-tdt-v3", "gguf", "q8_0",
         file("weights", Root::Models, "asr/{unit_id}/{release_id}/model.gguf", Extract::None, &[]));
+    registry.register_profiles("analysis");
 }

@@ -88,6 +88,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             files: roles.iter().map(|(role, path)| file(role, Root::Models, path, Extract::None, &[])).collect(),
         });
     }
+    registry.register_profiles("tts");
     if cfg!(target_os = "macos") {
         return;
     }

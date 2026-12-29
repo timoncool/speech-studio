@@ -14,6 +14,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
         return;
     }
     register_models(registry);
+    registry.register_profiles("audio");
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some()
     {
         return;
