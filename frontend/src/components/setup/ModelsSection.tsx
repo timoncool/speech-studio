@@ -20,6 +20,7 @@ import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
+import DramaRuntimeStatus from "./DramaRuntimeStatus";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import SetupRequirements from "./SetupRequirements";
 import RemoveComponent from "../RemoveComponent";
@@ -225,6 +226,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     const target = modelPanel.current?.querySelector<HTMLElement>(`[data-model="${focusId}"]`);
     if (!target) return;
     target.scrollIntoView({ block: "nearest" });
+    if (focusId === "drama3") target.focus({ preventScroll: true });
     scrolledFor.current = focusId;
   });
 
@@ -321,7 +323,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       vram ? t("settings.dlVram", { vram: fmtBytes(vram) }) : "",
     ].filter(Boolean).join(" ");
     return <ConfirmDialog title={t("settings.dlTitle", { name: comps.map((c) => c.name).join(", ") })} message={message} confirmLabel={addLabel}
-      disabled={!fits || legacyBusy || comps.some(c => waiting(c.id) || c.delivery !== "download" || (!c.installed && exceedsVram(c)))}
+      disabled={!fits || legacyBusy || comps.some(c => waiting(c.id) || c.delivery !== "download" || ((!c.installed || c.id === "drama3") && exceedsVram(c)))}
       onConfirm={() => startDownload(asking.ids)} onCancel={() => setAsking(null)} />;
   };
   useChanged(SETTINGS_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });
@@ -371,6 +373,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const rowView = (c: SetupComponent) => {
     const pct = partPct(c.id);
     const active = pct != null;
+    const runtime = c.id === "drama3" ? c.dramaRuntime : null;
+    const repairId = runtime?.state === "outdated" && c.installed && runtime.canRepair === true &&
+      typeof runtime.repairId === "string" && runtime.repairId.trim() && runtime.repairId !== c.id && status.queue
+      ? runtime.repairId : null;
+    const runtimeBusy = !!runtime && (runtime.state === "busy" || !!(runtime.repairId && waiting(runtime.repairId)));
     return (
       <div key={c.id} tabIndex={-1} data-model={c.id} className={`flex flex-wrap items-center gap-2.5 px-2.5 py-2 rounded-lg border ${focusId === c.id ? "border-[var(--color-accent)]" : "border-[var(--color-border)]"} bg-[var(--color-surface-2)]`}>
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${c.installed ? "bg-[var(--color-accent)]" : "bg-[var(--color-muted)]"}`} />
@@ -379,6 +386,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <div className="text-[11px] text-[var(--color-accent)]">{positionLabel(c.id)}</div>
           <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}</div>
           {c.id === "voxcpm2" && <VoxCpmStatus installed={c.installed} refreshAfterInstall={c.installed && awaitingInstall} />}
+          {runtime && <DramaRuntimeStatus runtime={runtime} component={c} status={status} repairId={repairId}
+            disabled={requirementsDisabled || active || !!waiting(c.id) || !!asking}
+            refresh={refreshStatus} start={startDownload} />}
           {c.takenFrom && <div className="text-[10px] text-[var(--color-accent)]">{takenFromLabel(t, c.takenFrom)}</div>}
         </div>
         {active ? (
@@ -391,11 +401,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           </div>
         ) : (
           <div role="group" aria-label={c.name} className="flex flex-wrap items-center gap-1.5">
-            <RemoveComponent c={c} disabled={!!prog || !!waiting(c.id)} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
-            {browseBtn(c.id)}
-            {c.fitsVram === false && !c.installed
+            <RemoveComponent c={c} disabled={runtimeBusy || !!prog || !!waiting(c.id)} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
+            {!runtimeBusy && !repairId && browseBtn(c.id)}
+            {c.fitsVram === false && (!c.installed || c.id === "drama3")
               ? <span className="text-[11px] text-[var(--color-warn)]">{t("setup.noVramShort")}</span>
-              : <button onClick={e => dl(e.currentTarget, c.id)} disabled={pending || legacyBusy || !!waiting(c.id) || c.delivery !== "download"}
+              : <button onClick={e => dl(e.currentTarget, c.id)} disabled={runtimeBusy || pending || legacyBusy || !!waiting(c.id) || c.delivery !== "download"}
                   aria-label={(c.installed ? t("settings.redownload") : addLabel) + ": " + c.name}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
                   {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}{c.installed ? t("settings.redownload") : addLabel}

@@ -370,7 +370,18 @@ export type Character = {
 };
 
 // «Первый запуск»: статус внешних компонентов (модели/движки/системные библиотеки) + автозакачка.
+export type DramaRuntime = {
+  state: "missing" | "confirmed" | "outdated" | "incompatible" | "busy";
+  currentVersion: string | null;
+  expectedVersion: string | null;
+  reason: string | null;
+  canRepair: boolean | null;
+  repairId: string | null;
+  ruIpa: boolean;
+  zhPinyin: boolean;
+};
 export type SetupComponent = {
+  dramaRuntime?: DramaRuntime | null;
   id: string; name: string; purpose: string;
   requirement: "required" | "recommended" | "optional";
   delivery: "download" | "bundled" | "external";

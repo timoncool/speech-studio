@@ -1,0 +1,104 @@
+{
+  "en": {
+    "dramaDll": {
+      "weights": "Model weights",
+      "library": "Windows library",
+      "missing": "Missing",
+      "confirmed": "Verified",
+      "outdated": "Outdated",
+      "incompatible": "Incompatible",
+      "busy": "Library in use",
+      "expected": " · Expected: {{version}}",
+      "unverified": "Library version not verified",
+      "previous": "Previous library still installed",
+      "repair": "Repair library only",
+      "import": "Import library",
+      "check": "Check again"
+    }
+  },
+  "ru": {
+    "dramaDll": {
+      "weights": "Веса модели",
+      "library": "Библиотека Windows",
+      "missing": "Отсутствует",
+      "confirmed": "Проверена",
+      "outdated": "Устарела",
+      "incompatible": "Несовместима",
+      "busy": "Библиотека занята",
+      "expected": " · Требуется: {{version}}",
+      "unverified": "Версия библиотеки не подтверждена",
+      "previous": "Сохранена прежняя библиотека",
+      "repair": "Исправить только библиотеку",
+      "import": "Импортировать библиотеку",
+      "check": "Проверить снова"
+    }
+  },
+  "zh": {
+    "dramaDll": {
+      "weights": "模型权重",
+      "library": "Windows 动态库",
+      "missing": "缺失",
+      "confirmed": "已验证",
+      "outdated": "已过期",
+      "incompatible": "不兼容",
+      "busy": "动态库正在使用中",
+      "expected": " · 所需版本：{{version}}",
+      "unverified": "动态库版本未经验证",
+      "previous": "仍安装着旧版动态库",
+      "repair": "仅修复动态库",
+      "import": "导入动态库",
+      "check": "重新检查"
+    }
+  },
+  "es": {
+    "dramaDll": {
+      "weights": "Pesos del modelo",
+      "library": "Biblioteca de Windows",
+      "missing": "Ausente",
+      "confirmed": "Verificada",
+      "outdated": "Obsoleta",
+      "incompatible": "No compatible",
+      "busy": "Biblioteca en uso",
+      "expected": " · Se requiere: {{version}}",
+      "unverified": "Versión de la biblioteca sin verificar",
+      "previous": "Se conserva la biblioteca anterior",
+      "repair": "Reparar solo la biblioteca",
+      "import": "Importar biblioteca",
+      "check": "Volver a comprobar"
+    }
+  },
+  "pt": {
+    "dramaDll": {
+      "weights": "Pesos do modelo",
+      "library": "Biblioteca do Windows",
+      "missing": "Ausente",
+      "confirmed": "Verificada",
+      "outdated": "Desatualizada",
+      "incompatible": "Incompatível",
+      "busy": "Biblioteca em uso",
+      "expected": " · Versão esperada: {{version}}",
+      "unverified": "Versão da biblioteca não verificada",
+      "previous": "A biblioteca anterior foi mantida",
+      "repair": "Reparar apenas a biblioteca",
+      "import": "Importar biblioteca",
+      "check": "Verificar novamente"
+    }
+  },
+  "fr": {
+    "dramaDll": {
+      "weights": "Poids du modèle",
+      "library": "Bibliothèque Windows",
+      "missing": "Absente",
+      "confirmed": "Vérifiée",
+      "outdated": "Obsolète",
+      "incompatible": "Version incompatible",
+      "busy": "Bibliothèque en cours d’utilisation",
+      "expected": " · Version attendue : {{version}}",
+      "unverified": "Version de la bibliothèque non vérifiée",
+      "previous": "La bibliothèque précédente est conservée",
+      "repair": "Réparer uniquement la bibliothèque",
+      "import": "Importer la bibliothèque",
+      "check": "Vérifier à nouveau"
+    }
+  }
+}
