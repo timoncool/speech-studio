@@ -1,4 +1,5 @@
 import { useStore } from "./store";
+import { connectPerformance, refreshPerformance } from "./lib/performance/transport";
 
 export type ActingSettings = { m1: boolean; m2: boolean };
 export type ActingSnapshot = {
@@ -34,11 +35,14 @@ export function onSpeechDeparture(callback: () => void): void {
 function depart() {
   generation++;
   for (const callback of departures) callback();
+  refreshPerformance(false);
 }
 
 useStore.subscribe((_, previous) => {
   if (!widget && !hidden && previous.stage === "ready" && previous.mode === "speech" && !speechReady()) {
     depart();
+  } else if (speechReady()) {
+    refreshPerformance(true);
   }
 });
 window.addEventListener("pagehide", () => {
@@ -46,7 +50,10 @@ window.addEventListener("pagehide", () => {
   hidden = true;
   if (wasReady) depart();
 });
-window.addEventListener("pageshow", () => { hidden = false; });
+window.addEventListener("pageshow", () => {
+  hidden = false;
+  refreshPerformance(speechReady());
+});
 
 export function connectActing(api: ActingAdapter): void {
   if (widget || hidden || adapter || typeof api?.read !== "function" || typeof api.save !== "function") {
@@ -57,6 +64,8 @@ export function connectActing(api: ActingAdapter): void {
     open: api.open?.bind(api), close: api.close?.bind(api), unlink: api.unlink?.bind(api),
     restart: api.restart?.bind(api),
   };
+  const { open, close, unlink } = adapter;
+  if (open && close && unlink) connectPerformance({ open, close, unlink }, speechReady);
 }
 
 let restartCheck: (() => boolean) | undefined;

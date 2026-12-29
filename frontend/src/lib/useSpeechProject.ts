@@ -247,6 +247,21 @@ export function useSpeechProject(pid: string) {
   const { recovery, editor, batch, batchReady, advanceSnapshot, replaceCurrent } = useEditedProject(pid, SPEECH);
   const project = editor.project;
   const { isBusy } = recovery.diagnosticActivity;
+  const clean = recovery.isDiagnosticCurrent();
+  const { isDiagnosticCurrent, replacingSnapshot } = recovery.diagnosticActivity;
+  const installed = useMemo(() => {
+    if (!clean || !project) return;
+    const revision = snapshotRev(project);
+    const source = sources.get(project);
+    if (revision === undefined || source?.pid !== pid) return;
+    const current = () => {
+      const reads = bookReads.get(pid.toLowerCase());
+      return isDiagnosticCurrent(project) && !!reads && reads.noticeRev <= revision
+        && snapshotRev(reads.highest) === revision && !bookWrites.has(pid.toLowerCase())
+        && source.contents === JSON.stringify(project);
+    };
+    return { project, revision, current, sending: () => replacingSnapshot(project, revision) };
+  }, [clean, project, pid, isDiagnosticCurrent, replacingSnapshot]);
   useLayoutEffect(() => trackBookReads(pid, isBusy), [pid, isBusy]);
   useLayoutEffect(() => {
     const key = pid.toLowerCase();
@@ -336,7 +351,7 @@ export function useSpeechProject(pid: string) {
       unlinking.current = false;
     }
   }
-  return { ...editor, ...recovery, unlinkManaged, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
+  return { ...editor, ...recovery, installed, unlinkManaged, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
@@ -416,6 +431,9 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     },
     read: () => ({ busy: isBusy() }),
     isBusy,
+    isDiagnosticCurrent,
+    replacingSnapshot: (project: T, revision: number) => active && replacing && !missed && !conflict
+      && project === latest && project === lastSaved && revision === baseRev && !isObsoleteSnapshot(project),
   };
 
   function isDiagnosticCurrent(project: T | null) {

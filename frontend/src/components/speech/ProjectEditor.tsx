@@ -7,6 +7,8 @@ import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
+import { ActingContext } from "../../lib/performance/editor";
+import { useActingSession } from "../../lib/performance/session";
 import { expressionEdit, expressions, leadingEmotion } from "../../lib/expressionLibrary";
 import { numeralBlocks } from "../../lib/numerals";
 import { savedProjectAction } from "../../lib/savedProjectAction";
@@ -140,7 +142,7 @@ function useWide(): boolean {
 
 export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: string; onBack: () => void; unlinkTransport?: UnlinkTransport }) {
   const model = useEditorModel(pid, onBack, unlinkTransport);
-  return <>
+  return <ActingContext.Provider value={model.actingContext}>
     {renderEditor(model)}
     {model.pendingAutoplay && <button type="button" onClick={model.stopSynth}
       className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-surface)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
@@ -152,7 +154,7 @@ export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: s
         message={model.unlinkDialog.disabled ? model.t("speech.changedElsewhere") : model.t("fk019.confirm", { n: model.unlinkDialog.take })}
         disabled={model.unlinkDialog.disabled} onConfirm={model.unlinkDialog.confirm} onCancel={model.unlinkDialog.cancel} />
     </div>}
-  </>;
+  </ActingContext.Provider>;
 }
 
 export type EditorModel = ReturnType<typeof useEditorModel>;
@@ -212,7 +214,8 @@ async function jobRead<T>(owner: AbortSignal, read: (signal: AbortSignal) => Pro
 function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: UnlinkTransport) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, clearHistory, replace, conflict, resolveConflict,
-    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged } = useSpeechProject(pid);
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged, installed } = useSpeechProject(pid);
+  const acting = useActingSession(pid, installed);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
   type BookChoice = { session: PlaybackSession; file: File };
@@ -461,7 +464,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const blocks = useMemo(() => (project ? blockList(project) : []), [project]);
   // id -> flat index, so the block list does not do blocks.indexOf(b) per row (O(n^2) on 5000+ block books)
   const blockIndex = useMemo(() => new Map(blocks.map((b, i) => [b.id, i])), [blocks]);
-  const lease = useMemo(() => ({ pid, transport: unlinkTransport }), [pid, unlinkTransport]);
+  const transport = acting?.unlink ?? unlinkTransport;
+  const lease = useMemo(() => ({ pid, transport }), [pid, transport]);
   const liveLease = useRef(lease);
   useLayoutEffect(() => { liveLease.current = lease; }, [lease]);
   const [unlink, setUnlink] = useState<{
@@ -482,6 +486,9 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
         || unlink.book !== latestProject.current || !isDiagnosticCurrent()) throw new Error(t("speech.changedElsewhere"));
       submitted.current = unlink;
       try {
+        await flushStrict();
+        if (!session.active || unlink.lease !== liveLease.current || unlink.book !== latestProject.current
+          || !isDiagnosticCurrent()) throw new Error(t("speech.changedElsewhere"));
         await unlinkManaged(unlink.expected, crypto.randomUUID(), unlink.lease.transport);
       } catch {
         if (session.active) setJobError(t("fk019.failed"));
@@ -502,7 +509,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     if (!state.managed) return { reason: t("fk019.historical") };
     return {
       reason: t("fk019.managed"), managed: true,
-      open: lease.transport ? opener => {
+      open: lease.transport && (!acting || acting.context.scopes.get(state.block_id)?.linkedTakes.includes(state.take)) ? opener => {
         if (!session.active || liveLease.current !== lease || !isDiagnosticCurrent() || latestProject.current !== project) return;
         setUnlink({ lease, book: project, expected: { ...state }, opener });
       } : undefined,
@@ -2846,6 +2853,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   });
 
   return {
+    actingContext: acting?.context ?? null,
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
     conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent, proposalDialog: proposal.dialog,
     blockList, locate, pausedBeforeStart, blocks, blockIndex, counts: displayCounts, stateOf, engines, simple, keys, pushActivity,

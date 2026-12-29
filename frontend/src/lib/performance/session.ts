@@ -1,0 +1,94 @@
+import { useLayoutEffect, useState, useSyncExternalStore } from "react";
+import { managedTakeState, type UnlinkTransport } from "../speech";
+import type { useSpeechProject } from "../useSpeechProject";
+import type { ActingEditor, ActingScope } from "./editor";
+import { currentWindow, ownerFor, subscribe } from "./transport";
+
+type Installed = NonNullable<ReturnType<typeof useSpeechProject>["installed"]>;
+type Discovery = {
+  pid: string; rev: number; ttl_seconds: number; m1: boolean; m2: boolean; capture: boolean;
+  blocks: { id: string; role_id: string | null }[]; roles: string[];
+};
+
+function projectScopes(pid: string, { project, revision }: Installed, response: unknown): ActingEditor {
+  const data = response as Discovery;
+  const invalid = new Error("acting_response");
+  if (!data || data.pid !== pid || data.rev !== revision || data.ttl_seconds !== 600
+    || data.m1 !== true || data.m2 !== false || data.capture !== false
+    || !Array.isArray(data.roles) || !Array.isArray(data.blocks)) throw invalid;
+  const roles = new Set(data.roles);
+  const blocks = new Map(project.chapters.flatMap(chapter => chapter.blocks.map(block => [block.id, block] as const)));
+  const scopes = new Map<string, ActingScope>();
+  const bindings = new Map(project.performance?.bindings?.map(binding => [binding.blockId, binding]));
+  const profiles = new Map(project.performance?.characters?.map(profile => [profile.id, profile]));
+  for (const { id, role_id: role } of data.blocks) {
+    const block = blocks.get(id);
+    if (!block || scopes.has(id) || (role !== null && (typeof role !== "string" || !role || !roles.has(role)))) throw invalid;
+    const binding = bindings.get(id);
+    const linkedTakes = block.takes.filter(take => managedTakeState(project, id, take.n)?.managed).map(take => take.n);
+    scopes.set(id, {
+      role, linkedTakes, source: binding?.mode ?? "inherit", styleRevision: binding?.styleRev,
+      defaultStyleRevision: role ? profiles.get(role)?.defaultStyleRev : undefined,
+      actions: linkedTakes.length ? ["unlink"] : [], reason: linkedTakes.length ? undefined : "unavailable_handler",
+    });
+  }
+  if (scopes.size !== blocks.size) throw invalid;
+  return { pid, revision, scopes };
+}
+
+type Owner = ReturnType<typeof ownerFor>;
+type Session = { owner: Owner; installed: Installed; context: ActingEditor; unlink: UnlinkTransport };
+
+export function useActingSession(pid: string, installed: Installed | undefined) {
+  const window = useSyncExternalStore(subscribe, currentWindow);
+  const [owner, setOwner] = useState<Owner>();
+  const [session, setSession] = useState<Session>();
+  useLayoutEffect(() => {
+    if (!window) return;
+    const next = ownerFor(pid, window);
+    setOwner(next);
+    return next.close;
+  }, [pid, window]);
+
+  useLayoutEffect(() => {
+    if (!owner?.current() || !installed?.current()) return;
+    const expires = Date.now() + 600_000;
+    let live = true;
+    const invalidate = () => {
+      live = false;
+      setSession(undefined);
+    };
+    const valid = () => live && owner.current() && Date.now() < expires;
+    const timer = setTimeout(invalidate, 600_000);
+    const discover = async () => {
+      try {
+        const response = await owner.open(installed.revision);
+        if (!valid() || !installed.current()) return;
+        const context = projectScopes(pid, installed, response);
+        const unlink: UnlinkTransport = (book, bid, body) => {
+          const state = managedTakeState(installed.project, bid, body.take);
+          if (!valid() || !installed.sending() || book !== pid || body.expected_revision !== installed.revision || body.confirmed !== true
+            || !context.scopes.get(bid)?.linkedTakes.includes(body.take) || !state?.managed
+            || state.plan_id !== body.plan_id || state.recipe_hash !== body.recipe_hash) {
+            throw new Error("acting_forbidden");
+          }
+          // unlinkManaged has already entered the exclusive replacement section.
+          live = false;
+          return owner.unlink(book, bid, body);
+        };
+        setSession({ owner, installed, context, unlink });
+      } catch (problem) {
+        if (live) {
+          invalidate();
+          if (problem !== "acting_unavailable") console.error("acting_discovery_failed");
+        }
+      }
+    };
+    void discover();
+    return () => {
+      live = false;
+      clearTimeout(timer);
+    };
+  }, [owner, installed, pid]);
+  return session && owner === session.owner && installed === session.installed && owner.current() ? session : undefined;
+}
