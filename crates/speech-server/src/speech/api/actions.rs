@@ -241,20 +241,27 @@ mod tests {
         let pid = sp::new_id();
         let dir = paths.workspace.join(&pid).join("takes");
         std::fs::create_dir_all(&dir).unwrap();
-        let mut project = sp::from_lines("Book", &["Mama mama mama."; 9].join("\n"), "N");
+        let mut project = sp::from_lines("Book", &["Mama mama mama."; 10].join("\n"), "N");
         project.settings.engine = "supertonic".into();
         project.settings.lang = "en".into();
         project.settings.timeline = true;
         project.settings.one_voice = false;
         project.settings.lead_into_silence = false;
+        let preset = crate::engines::get("supertonic").unwrap().presets[0].id.to_string();
+        let other = crate::engines::get("supertonic").unwrap().presets[1].id.to_string();
         for (i, b) in project.chapters[0].blocks.iter_mut().enumerate() {
-            b.voice = Some(if i % 2 == 0 { "F1" } else { "F2" }.into());
-            if i < 8 {
+            b.voice = (i % 2 == 1).then(|| other.clone());
+            if i < 9 {
                 b.start = Some(i as f64 * 2.0);
                 b.end = Some(i as f64 * 2.0 + 2.0);
             }
         }
-        project.chapters[0].blocks[8].voice = Some("F3".into());
+        project.chapters[0].blocks[9].voice = Some("F3".into());
+        project.chapters[0].blocks[7].text = "ZX".into();
+        project.dictionary.push(crate::text::pron_dict::Entry {
+            id: "expand".into(), find: "ZX".into(), say: "mama mama mama".into(),
+            voice: other.clone(), ..Default::default()
+        });
         let keys = speech_jobs::keys_checked(&paths, &project).unwrap();
         for (i, duration) in [1.0, 3.0, 1.1, 3.1, 0.9, 2.9].into_iter().enumerate() {
             let b = &mut project.chapters[0].blocks[i];
@@ -264,7 +271,7 @@ mod tests {
             b.active = Some(1);
             b.takes.push(sp::Take {
                 n: 1, file, duration, bytes: path.metadata().unwrap().len(), text: b.text.clone(),
-                voice: b.voice.clone().unwrap(), engine: project.settings.engine.clone(),
+                voice: b.voice.clone().unwrap_or_else(|| preset.clone()), engine: project.settings.engine.clone(),
                 key: keys[&b.id].clone(), source: "synth".into(), fit_stretch: 1.0, native_speed: 1.0,
                 ..Default::default()
             });
@@ -284,7 +291,7 @@ mod tests {
         };
         crate::speech::save(&paths.workspace, &pid, &project).unwrap();
         let rows = get().await;
-        assert_eq!(rows.len(), 9);
+        assert_eq!(rows.len(), 10);
         assert!(rows[..6].iter().all(|row| row.get("forecast").is_none()));
         for (i, seconds, overflow) in [(6, 1.0, false), (7, 3.0, true)] {
             let forecast = &rows[i]["forecast"];
@@ -297,7 +304,66 @@ mod tests {
             assert_eq!(rows[i]["end"].as_f64().unwrap() - rows[i]["start"].as_f64().unwrap(), seconds);
         }
         let table = dub_core::fit::estimate("Mama mama mama.", dub_core::fit::table_cps("en"));
-        assert_eq!(rows[8]["forecast"], json!({"source":"table","seconds":table,"samples":0}));
+        assert_eq!(rows[9]["forecast"], json!({"source":"table","seconds":table,"samples":0}));
+
+        let mut gap = project.clone();
+        gap.chapters[0].blocks[8].start = Some(18.0);
+        gap.chapters[0].blocks[8].end = Some(20.0);
+        crate::speech::save(&paths.workspace, &pid, &gap).unwrap();
+        let rows = get().await;
+        assert_eq!(rows[7]["forecast"]["available"], 4.0);
+        assert_eq!(rows[7]["forecast"]["overflow"], false);
+
+        let mut cloud = project.clone();
+        cloud.settings.engine = "google".into();
+        cloud.settings.cloud_voice = " Kore ".into();
+        cloud.dictionary[0].voice = "Kore".into();
+        cloud.settings.lead_into_silence = true;
+        cloud.chapters[0].blocks[6].end = Some(13.0);
+        let keys = speech_jobs::keys_checked(&paths, &cloud).unwrap();
+        for (i, b) in cloud.chapters[0].blocks[..6].iter_mut().enumerate() {
+            let take = &mut b.takes[0];
+            take.engine = "google".into();
+            take.voice = if i % 2 == 1 { "Kore" } else { "Puck" }.into();
+            take.key = keys[&b.id].clone();
+        }
+        crate::speech::save(&paths.workspace, &pid, &cloud).unwrap();
+        let rows = get().await;
+        let forecast = &rows[7]["forecast"];
+        assert_eq!(forecast["source"], "voice");
+        assert_eq!(forecast["samples"], 3);
+        assert_eq!(forecast["seconds"], 3.0);
+        assert!(forecast["available"].as_f64().unwrap() > 2.0);
+        assert!(rows[7]["start"].as_f64().unwrap() < 14.0);
+
+        cloud.chapters[0].blocks[6].text = "Mama.".into();
+        cloud.chapters[0].blocks[8].start = Some(16.9);
+        crate::speech::save(&paths.workspace, &pid, &cloud).unwrap();
+        let rows = get().await;
+        assert_eq!(rows[7]["forecast"]["overflow"], false);
+        assert!(rows[7]["end"].as_f64().unwrap() <= 16.9);
+        assert!(rows[8]["overlap"].is_null());
+
+        for provider in ["fal", "runware"] {
+            let mut incomplete = project.clone();
+            incomplete.settings.engine = provider.into();
+            incomplete.settings.cloud_model.clear();
+            for i in [0, 2, 4, 6] {
+                incomplete.chapters[0].blocks[i].engine = Some(project.settings.engine.clone());
+            }
+            let keys = speech_jobs::keys_checked(&paths, &incomplete).unwrap();
+            for i in [0, 2, 4] {
+                let block = &mut incomplete.chapters[0].blocks[i];
+                block.takes[0].key = keys[&block.id].clone();
+            }
+            crate::speech::save(&paths.workspace, &pid, &incomplete).unwrap();
+            let rows = get().await;
+            assert_eq!(rows.len(), 10);
+            assert_eq!(rows[6]["forecast"]["source"], "voice");
+            assert_eq!(rows[7]["forecast"]["source"], "table");
+            assert_eq!(rows[7]["forecast"]["samples"], 0);
+            assert!(rows[7]["forecast"]["seconds"].as_f64().unwrap() > 0.0);
+        }
 
         project.chapters[0].blocks[1].text = "Changed.".into();
         crate::speech::save(&paths.workspace, &pid, &project).unwrap();

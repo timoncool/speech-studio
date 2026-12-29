@@ -138,7 +138,13 @@ pub(super) fn cut_tail(mix: &mut [f32], prev_at: usize, prev: &[f32], cut: usize
 #[cfg(test)]
 fn timeline(project: &SpeechProject) -> Vec<Value> {
     let blocks = project.blocks().filter(|b| !b.hidden && !sp::silent_for(project, b)).collect();
-    timeline_with(project, blocks, None, &pace_forecast::Rates::default())
+    let root = tempfile::tempdir().unwrap();
+    let paths = SpeechPaths {
+        repo_root: root.path().into(), workspace: root.path().join("workspace"),
+        voices_dir: root.path().join("voices"), models_root: root.path().join("models"),
+    };
+    let mut batch = KeyBatch::new(&paths, project).unwrap();
+    timeline_with(project, blocks, None, &pace_forecast::Rates::default(), &mut batch)
 }
 
 pub(super) fn output_silence(p: &SpeechPaths, project: &SpeechProject) -> Result<std::collections::HashSet<String>, String> {
@@ -164,8 +170,15 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
         }
     }
     let blocks: Vec<_> = audible().collect();
-    let rates = pace_forecast::Rates::collect(p, pid, project, &blocks)?;
-    Ok(timeline_with(project, blocks, Some(&measured), &rates))
+    let mut batch = KeyBatch::new(p, project)?;
+    let rates = pace_forecast::Rates::collect(&mut batch, pid, &blocks)?;
+    let rows = timeline_with(project, blocks, Some(&measured), &rates, &mut batch);
+    for (engine, provider) in &batch.providers {
+        if let Err(error) = provider {
+            eprintln!("speech: {engine} voice forecast unavailable: {error}");
+        }
+    }
+    Ok(rows)
 }
 
 /// The audio a take's length was measured from: its file and the metadata that change when the file is rewritten.
@@ -214,23 +227,19 @@ fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
 
 fn timeline_with<'a>(
     project: &'a SpeechProject, blocks: Vec<&'a Block>, measured: Option<&BTreeMap<String, f64>>,
-    rates: &pace_forecast::Rates,
+    rates: &pace_forecast::Rates, batch: &mut KeyBatch<'_>,
 ) -> Vec<Value> {
     // Two distinct export frames can have the same millisecond label.
     let display = |frame: usize| (frame as f64 * 1000.0 / SR as f64).round() / 1000.0;
     let mut placer = Placer::new(project, SR);
+    let cues = pace_forecast::cues(project);
     let mut furthest: Option<(&str, usize)> = None;
     let mut before_previous = None;
     let mut previous_interval = None;
     let mut rows: Vec<Value> = Vec::new();
-    let mut cues = blocks.iter().filter_map(|b| b.start).peekable();
-    for &b in &blocks {
-        if b.start.is_some() {
-            cues.next();
-        }
+    for b in blocks {
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-        let mut forecast = None;
-        let secs = take.map(|t| match t.cut {
+        let measured_take = take.map(|t| (t.fit_lead, match t.cut {
             Some([a, z]) => export_sample(z).saturating_sub(export_sample(a)) as f64 / SR as f64,
             None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
                 // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
@@ -270,13 +279,16 @@ fn timeline_with<'a>(
                 tidy + written
             }),
             None => t.duration,
-        }).unwrap_or_else(|| {
-            let (seconds, estimate) = rates.forecast(project, b, cues.peek().copied());
-            forecast = Some(estimate);
-            seconds
-        });
+        }));
+        let (secs, lead, forecast) = match measured_take {
+            Some((lead, seconds)) => (seconds, lead, None),
+            None => {
+                let (seconds, lead, estimate) = rates.forecast(batch, b, cues.get(b.id.as_str()));
+                (seconds, lead, Some(estimate))
+            }
+        };
         let length = export_sample(secs);
-        let start = placer.place(b, take.map(|t| t.fit_lead).unwrap_or(0.0), length);
+        let start = placer.place(b, lead, length);
         let end = start + length;
         let overlap = furthest.filter(|(_, prev_end)| *prev_end > start + SR as usize / 1000)
             .map(|(id, prev_end)| json!({ "with": id, "secs": display(prev_end - start) }));

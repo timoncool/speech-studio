@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use super::{sp, stx, Block, SpeechPaths, SpeechProject};
+use super::{sp, stx, Block, CloudVoice, KeyBatch, SpeechProject};
 use serde_json::{json, Value};
 
 fn language<'a>(project: &'a SpeechProject, block: &'a Block) -> &'a str {
@@ -12,6 +12,52 @@ fn language<'a>(project: &'a SpeechProject, block: &'a Block) -> &'a str {
 
 fn group(project: &SpeechProject, block: &Block, voice: &str) -> String {
     format!("{}\0{}\0{voice}", project.engine_of(block), language(project, block))
+}
+
+fn voice(batch: &mut KeyBatch<'_>, block: &Block) -> Option<String> {
+    let project = batch.project;
+    let engine = project.engine_of(block);
+    if crate::engines::is_cloud(engine) {
+        let paths = batch.paths;
+        let provider = batch.providers.entry(engine.into())
+            .or_insert_with(|| CloudVoice::resolve(paths, project, engine));
+        return match provider {
+            Ok(provider) => provider.voice.clone(),
+            Err(_) => None,
+        };
+    }
+    project.voice_of(block).or_else(|| super::render_preset(project, block))
+}
+
+pub(super) struct Cue {
+    slot: dub_core::fit::Slot,
+    free: f64,
+    rules: dub_core::fit::FitRules,
+}
+
+pub(super) fn cues(project: &SpeechProject) -> HashMap<&str, Cue> {
+    let mut cues = HashMap::new();
+    if !project.settings.timeline {
+        return cues;
+    }
+    // Match synthesis cue_slot: silent timed lines still delimit a slot, hidden ones do not.
+    let mut timed = project.blocks().filter(|b| !b.hidden && b.start.is_some()).peekable();
+    let mut previous_end = 0.0;
+    while let Some(block) = timed.next() {
+        if let (Some(start), Some(end)) = (block.start, block.end) {
+            let next = timed.peek().and_then(|b| b.start).unwrap_or(end.max(start) + 3600.0);
+            let rules = dub_core::fit::FitRules {
+                speech_rate_on: false,
+                qc_duration: true,
+                max_stretch: project.settings.max_stretch,
+                lead_into_silence: project.settings.lead_into_silence,
+            };
+            let slot = dub_core::fit::slot(start, end, start, next, &rules);
+            cues.insert(block.id.as_str(), Cue { slot, free: (start - previous_end).max(0.0), rules });
+        }
+        previous_end = block.end.unwrap_or(0.0);
+    }
+    cues
 }
 
 fn pace(project: &SpeechProject, block: &Block) -> f64 {
@@ -32,21 +78,21 @@ pub(super) struct Rates {
 
 impl Rates {
     pub(super) fn collect(
-        paths: &SpeechPaths, pid: &str, project: &SpeechProject, blocks: &[&Block],
+        batch: &mut KeyBatch<'_>, pid: &str, blocks: &[&Block],
     ) -> Result<Self, String> {
         let mut rates = Self::default();
-        let ids: HashSet<_> = blocks.iter().filter(|b| b.active.is_some()).map(|b| b.id.as_str()).collect();
-        if ids.len() < MIN_SAMPLES || ids.len() == blocks.len() {
+        let active = blocks.iter().filter(|b| b.active.is_some()).count();
+        if active < MIN_SAMPLES || active == blocks.len() {
             return Ok(rates);
         }
-        let keys = super::selected_keys(paths, project, &ids)?;
-        let dir = super::takes_dir(paths, pid);
+        let project = batch.project;
+        let dir = super::takes_dir(batch.paths, pid);
         for &block in blocks {
             let Some(take) = block.takes.iter().find(|t| Some(t.n) == block.active) else { continue };
-            let key = &keys[&block.id];
-            if take.key != *key || sp::status_for(project, block, key) != "ready"
+            let key = batch.key(block, None);
+            if take.key != key || sp::status_for(project, block, &key) != "ready"
                 || take.cut.is_some() || take.qc.as_ref().is_some_and(|qc| !qc.ok())
-                || take.voice.is_empty() || project.voice_of(block).as_deref() != Some(take.voice.as_str())
+                || take.voice.is_empty() || voice(batch, block).as_deref() != Some(take.voice.as_str())
                 || take.engine.split(':').next() != Some(project.engine_of(block))
                 || block.own_ref.is_some() || block.match_previous.is_some()
                 || matches!(take.source.as_str(), "own" | "own-fragment")
@@ -77,30 +123,40 @@ impl Rates {
         Ok(rates)
     }
 
-    pub(super) fn forecast(&self, project: &SpeechProject, block: &Block, next: Option<f64>) -> (f64, Value) {
-        let pauses = stx::written_pause(&block.text).inserted_s;
+    pub(super) fn forecast(&self, batch: &mut KeyBatch<'_>, block: &Block, cue: Option<&Cue>) -> (f64, f64, Value) {
+        let project = batch.project;
+        let engine = project.engine_of(block);
+        let resolved = voice(batch, block);
+        // Local dictionary rules use the assigned voice before implicit preset selection.
+        let scope = if crate::engines::is_cloud(engine) { resolved.clone() } else { project.voice_of(block) };
+        let opts = super::prep_opts(batch.paths, project, project.lang_of(block), engine, scope.as_deref(), &[], false);
+        let draft = crate::text::prep::prepare_compiled(&block.text, &opts.rules(), &batch.compiled);
+        let spoken = super::projected_words(&draft.prepared.text, &draft.lang, engine);
+        let pauses = stx::written_pause(&draft.prepared.text).inserted_s;
         let speed = pace(project, block);
-        let estimate = project.voice_of(block)
+        let estimate = resolved
             .filter(|_| block.own_ref.is_none() && block.match_previous.is_none())
             .and_then(|voice| self.estimate(
-                &group(project, block, &voice), &block.id, crate::audio::flags::syllables(&block.text), 0.0,
+                &group(project, block, &voice), &block.id, crate::audio::flags::syllables(&spoken), 0.0,
             ));
         let (seconds, mut forecast) = match estimate {
             Some((words, samples, spread)) => (words * speed + pauses,
                 json!({"source": "voice", "samples": samples, "spread": spread * speed})),
             None => {
                 let cps = dub_core::fit::table_cps(language(project, block));
-                let words = dub_core::fit::estimate(&stx::visible(&block.text), cps);
+                let words = dub_core::fit::estimate(&spoken, cps);
                 (words * speed + pauses, json!({"source": "table", "samples": 0}))
             }
         };
         forecast["seconds"] = json!(seconds);
-        if let (true, Some(start), Some(end)) = (project.settings.timeline, block.start, block.end) {
-            let available = (end.min(next.unwrap_or(end)) - start).max(0.0);
+        let mut lead = 0.0;
+        if let Some(cue) = cue {
+            lead = dub_core::fit::lead(seconds, &cue.slot, cue.free, &cue.rules);
+            let available = cue.slot.target + lead;
             forecast["available"] = json!(available);
             forecast["overflow"] = json!(seconds > available);
         }
-        (seconds, forecast)
+        (seconds, lead, forecast)
     }
 
     pub(super) fn insert(&mut self, group: String, block: String, recording: String, seconds: f64, syllables: usize) {
@@ -132,6 +188,26 @@ impl Rates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verify29_pace_indexed_cues_match_synthesis_neighbors() {
+        let mut project = sp::from_lines("Book", "First.\nHidden.\nUntimed.\nSecond.\nLast.", "N");
+        project.settings.timeline = true;
+        for (i, block) in project.chapters[0].blocks.iter_mut().enumerate() {
+            if i != 2 {
+                block.start = Some(i as f64);
+                block.end = Some(i as f64 + 0.5);
+            }
+            block.hidden = i == 1;
+        }
+        let indexed = cues(&project);
+        assert_eq!(indexed.len(), 3);
+        for block in project.blocks().filter(|b| !b.hidden && b.start.is_some()) {
+            let (slot, free, _) = super::super::cue_slot(&project, block).unwrap();
+            let cue = &indexed[block.id.as_str()];
+            assert_eq!((cue.slot.target, cue.free), (slot.target, free));
+        }
+    }
 
     #[test]
     fn independent_rates_exclude_the_target_and_duplicate_recordings() {
