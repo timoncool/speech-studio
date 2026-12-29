@@ -71,6 +71,7 @@ pub(crate) mod capture {
 }
 mod lease;
 mod plans;
+pub(crate) use plans::style_plan;
 pub(crate) mod prosody_cancel;
 pub(super) use lease::PackageTicket;
 pub(crate) mod reading;
@@ -81,6 +82,7 @@ pub(crate) struct Leases {
     sessions: lease::Leases,
     gaps: prosody_cancel::Gaps,
     readings: reading::History,
+    styles: plans::StyleHistory,
     pub(crate) captures: capture::Captures,
 }
 
@@ -217,5 +219,6 @@ pub(crate) async fn close(
     state.acting_leases.close(&owner, nonce)?;
     state.acting_leases.gaps.forget(nonce)?;
     state.acting_leases.readings.forget(nonce)?;
+    state.acting_leases.styles.forget(nonce)?;
     Ok(StatusCode::NO_CONTENT)
 }

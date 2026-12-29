@@ -1,6 +1,11 @@
-use super::{capture::Access, AppState, HeaderMap};
+use super::{capture::Access, lease::Ticket, AppState, Expected, HeaderMap};
+use crate::app;
+use axum::response::{IntoResponse, Response};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
 use crate::performance::{compile, features, scenes, types::*};
-use crate::speech::{acting::{language, raw_take::Reader, style}, api, jobs::acting, project::Block, SpeechPaths, SpeechProject};
+use crate::speech::{acting::{language, raw_take::Reader, style}, api, jobs::acting, project::{Block, SpeechProject}, SpeechPaths};
 use std::collections::{BTreeMap, BTreeSet};
 use Status::{Inapplicable, Invalid, Stale};
 use crate::speech::{acting::Transition, director, storage};
@@ -379,6 +384,384 @@ impl TransitionPreview {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StyleRequest {
+    request_id: String,
+    expected_revision: u64,
+    action: StyleAction,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum StyleAction {
+    List,
+    Preview(style::Proposal),
+    Apply { plan_id: String, confirmed: bool, changed: Vec<String>, losses: Vec<String> },
+    Undo { undo_operation: String, confirmed: bool },
+}
+
+#[derive(Clone)]
+struct Pending {
+    pid: String,
+    revision: u64,
+    id: String,
+    proposal: style::Proposal,
+    document: String,
+    proof: Vec<String>,
+    changed: Vec<String>,
+    losses: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Undo {
+    id: String,
+    revision: u64,
+    document: String,
+    delta: style::Delta,
+}
+
+#[derive(Default)]
+struct History {
+    pending: BTreeMap<Uuid, Pending>,
+    undo: BTreeMap<String, Undo>,
+    replies: BTreeMap<(Uuid, Uuid), Value>,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct StyleHistory(Arc<Mutex<History>>);
+
+impl StyleHistory {
+    fn lock(&self) -> Result<std::sync::MutexGuard<'_, History>, String> {
+        self.0.lock().map_err(|_| "acting_unavailable".into())
+    }
+
+    pub(super) fn forget(&self, nonce: Uuid) -> Result<(), Response> {
+        let mut history = self.lock().map_err(|_| super::denied())?;
+        history.pending.remove(&nonce);
+        history.replies.retain(|(session, _), _| *session != nonce);
+        Ok(())
+    }
+}
+
+fn fingerprint(value: &impl serde::Serialize) -> Result<String, String> {
+    Ok(digest(&serde_json::to_string(value).map_err(|e| e.to_string())?))
+}
+
+fn style_rows(paths: &SpeechPaths, book: &SpeechProject, revision: u64, role: &str)
+    -> Result<Vec<scenes::Row>, String>
+{
+    let speaker = &book.performance.iter().flat_map(|d| d.characters.iter().flatten())
+        .find(|r| r.id == role).ok_or("missing_role")?.speaker;
+    let mut rows = Vec::new();
+    for chapter in &book.chapters {
+        if let Some(block) = chapter.blocks.iter().find(|b| b.speaker == *speaker) {
+            rows.extend(trajectory(paths, book, &block.id, revision).map_err(|_| "invalid_trajectory")?.rows);
+        }
+    }
+    Ok(rows)
+}
+
+struct Review {
+    pending: Pending,
+    delta: style::Delta,
+    draft: StyleRevision,
+    scope: style::Scope,
+    diagnostics: BTreeMap<String, Value>,
+    plans: BTreeMap<String, PerformancePlan>,
+}
+
+fn review_style(
+    state: &AppState, headers: &HeaderMap, pid: &str, revision: u64, id: String, proposal: style::Proposal,
+) -> Result<Review, String> {
+    let paths = api::paths(state);
+    let book = acting::read_book(&paths, pid, revision).map_err(|_| app::PROJECT_CHANGED)?;
+    book.validate_performance_pid(pid)?;
+    let doc = book.performance.as_ref().ok_or("missing_performance")?;
+    let role = doc.characters.iter().flatten().find(|r| r.id == proposal.character_id).ok_or("missing_role")?;
+    let anchor = book.blocks().find(|b| b.speaker == role.speaker && !b.hidden && !b.text.trim().is_empty())
+        .ok_or("missing_block")?;
+    let bind = |bid: &str| Access::bind(state, headers, pid.into(), revision, bid.into(), Some(role.id.clone()));
+    let access = bind(&anchor.id)?;
+    access.check_block(state, headers, None)?;
+    let source = style::revision(doc, &proposal.style_rev)?;
+    style_inputs(state, headers, &access, doc, source).map_err(|_| "source_unavailable")?;
+    let draft = proposal.draft(doc, &id)?;
+    let rows = style_rows(&paths, &book, revision, &role.id)?;
+    let (mut scope, delta) = style::scope(&book, &proposal, &draft, &rows)?;
+    let mut diagnostics = BTreeMap::new();
+    let mut plans = BTreeMap::new();
+    let mut proof = Vec::new();
+    let mut losses = Vec::new();
+    if let Some(old) = &delta.previous {
+        style_inputs(state, headers, &access, doc, style::revision(doc, old)?)
+            .map_err(|_| "previous_source_unavailable")?;
+    }
+    for bid in &scope.changed {
+        let access = bind(bid)?;
+        let candidate = Candidate {
+            request_id: id.clone(), expected_revision: revision,
+            performance: CandidatePerformance {
+                plan_id: id.clone(), route: Route::TtsStyle, variant: "style".into(), seed: None, budget: 1,
+            },
+            match_previous: None, voice: None, rate: None, check: None,
+        };
+        let calculation = match assemble_for(state, headers, &access, &candidate, &book, Some(&draft)) {
+            Ok(value) => value,
+            Err(error) => {
+                let reason = match error {
+                    Invalid => "invalid_plan",
+                    Stale => "stale_inputs",
+                    Inapplicable => "inapplicable_tts_style",
+                };
+                scope.constraints.push(format!("{bid}:{reason}"));
+                continue;
+            }
+        };
+        let plan = &calculation.plan;
+        proof.push(fingerprint(&(plan, &calculation.keys.target_key, &calculation.keys.render_key))?);
+        losses.extend(plan.losses.iter().map(|loss| format!("{bid}:{loss}")));
+        if let Some(Some(key)) = scope.sources.get(bid) {
+            let old = style::revision(doc, key)?;
+            losses.extend(old.features.keys().filter(|axis| !plan.targets.contains_key(*axis))
+                .map(|axis| format!("{bid}:{axis}:removed")));
+        }
+        // Targets are diagnostic on this route. Never present them as engine commands.
+        losses.extend(plan.targets.keys().map(|axis| format!("{bid}:{axis}:target_only")));
+        diagnostics.insert(bid.clone(), json!({
+            "constraints":plan.constraints, "axes":plan.targets, "source":plan.snapshot.transition.source,
+            "engine":plan.engine, "languages":plan.snapshot.language_plan
+        }));
+        plans.insert(bid.clone(), calculation.plan);
+    }
+    if scope.constraints.is_empty() {
+        let mut projected = book.clone();
+        let updated = projected.performance.as_mut().ok_or("missing_performance")?;
+        if !matches!(proposal.change, style::Change::Bind) {
+            updated.styles.get_or_insert_with(Vec::new).push(draft.clone());
+        }
+        match delta.update(updated, false) {
+            Err(reason) => scope.constraints.push(reason),
+            Ok(()) => {
+                if projected.validate_performance().is_err()
+                    || crate::speech::acting::check_transition(&book, &projected, false, &Default::default()).is_err()
+                {
+                    scope.constraints.push("requires_unlink".into());
+                }
+            }
+        }
+    }
+    access.check_block(state, headers, None)?;
+    let pending = Pending {
+        pid: pid.into(), revision, id, proposal, document: fingerprint(&book)?, proof,
+        changed: scope.changed.clone(), losses,
+    };
+    Ok(Review { pending, delta, draft, scope, diagnostics, plans })
+}
+
+fn check_recording(dir: &std::path::Path, doc: &Performance, key: &str) -> Result<(), String> {
+    let style = style::revision(doc, key)?;
+    if style::manual(style) { return Ok(()); }
+    let sample = doc.samples.iter().flatten().find(|s| s.id == style.id && s.rev == style.rev)
+        .filter(|s| s.consent && s.purpose == Purpose::Style).ok_or("source_unavailable")?;
+    match (sample.storage, sample.availability) {
+        (Storage::Parameters, Availability::Detached) => Ok(()),
+        (Storage::Project, Availability::Available) => {
+            let op = storage::operation_id(dir, sample)?;
+            if dir.join(format!(".remove-{op}")).try_exists().map_err(|e| e.to_string())? {
+                return Err("source_unavailable".into());
+            }
+            let file = std::fs::File::open(dir.join(format!("performance-{op}.wav"))).map_err(|e| e.to_string())?;
+            storage::verify_sample_pcm(sample, std::io::BufReader::new(file), || Ok(()), false)?;
+            Ok(())
+        }
+        _ => Err("source_unavailable".into()),
+    }
+}
+
+fn execute_style(
+    state: &AppState, headers: &HeaderMap, pid: &str, request: StyleRequest, bytes: &[u8],
+) -> Result<Value, String> {
+    const OP: &str = "performance/style-plan";
+    let (owner, nonce) = super::credentials(headers, pid.into()).map_err(|_| "acting_forbidden")?;
+    let nonce = nonce.ok_or("acting_forbidden")?;
+    let revision = request.expected_revision;
+    let id = Uuid::parse_str(&request.request_id).map_err(|_| "bad_request")?;
+    if id.is_nil() || id.to_string() != request.request_id { return Err("bad_request".into()); }
+    let leases = &state.acting_leases;
+    let history = &leases.styles;
+    let ticket = Ticket::begin(state, owner.clone(), nonce, revision, OP, id, bytes)?;
+    let Some(ticket) = ticket else {
+        leases.verify_replay(&owner, nonce, OP, id)?;
+        return history.lock()?.replies.get(&(nonce, id)).cloned().ok_or_else(|| "request_conflict".into());
+    };
+    let dir = state.workspace.join(pid);
+    if app::project_revision_at(&dir)? != revision { return Err(app::PROJECT_CHANGED.into()); }
+    if state.acting.current().m2 || crate::speech::say::archive::card(&state.workspace, pid).is_some() {
+        return Err("acting_forbidden".into());
+    }
+    let (delta, expected, review) = match request.action {
+        StyleAction::List => {
+            let book = acting::read_book(&api::paths(state), pid, revision).map_err(|_| app::PROJECT_CHANGED)?;
+            book.validate_performance_pid(pid)?;
+            let document = fingerprint(&book)?;
+            let undo = history.lock()?.undo.get(pid).filter(|u| u.revision == revision && u.document == document)
+                .map(|u| u.id.clone());
+            let styles: Vec<_> = book.performance.iter().flat_map(|d| d.styles.iter().flatten())
+                .filter(|s| s.purpose == Purpose::Style)
+                .map(|s| json!({"style_rev":format!("{}@{}", s.id, s.rev),"name":s.name,
+                    "sample_lang":s.sample_lang,"axes":s.features.keys().collect::<Vec<_>>() })).collect();
+            let roles: Vec<_> = book.performance.iter().flat_map(|d| d.characters.iter().flatten())
+                .map(|r| json!({"character_id":r.id,"default":r.default_style_rev,"moods":r.moods})).collect();
+            leases.verify(&owner, nonce).map_err(|_| "acting_forbidden")?;
+            if app::project_revision_at(&dir)? != revision { return Err(app::PROJECT_CHANGED.into()); }
+            return Ok(json!({"rev":revision,"styles":styles,"roles":roles,"undo_operation":undo}));
+        }
+        StyleAction::Preview(proposal) => {
+            let plan_id = Uuid::new_v4().to_string();
+            let review = review_style(state, headers, pid, revision, plan_id.clone(), proposal)?;
+            let ready = review.scope.constraints.is_empty() && review.plans.len() == review.scope.changed.len();
+            let reply = json!({
+                "rev":revision, "plan_id":ready.then_some(&plan_id), "proposal":review.pending.proposal,
+                "selected":review.delta.selected, "axes":review.draft.features.iter()
+                    .map(|(k,f)| (k, f.low)).collect::<BTreeMap<_,_>>(),
+                "scope":review.scope, "frozen":review.delta.frozen, "losses":review.pending.losses,
+                "diagnostics":review.diagnostics
+            });
+            let mut cache = history.lock()?;
+            cache.pending.remove(&nonce);
+            if ready { cache.pending.insert(nonce, review.pending); }
+            return Ok(reply);
+        }
+        StyleAction::Apply { plan_id, confirmed, changed, losses } => {
+            let plan = history.lock()?.pending.get(&nonce).cloned().ok_or("stale_plan")?;
+            if !confirmed || plan.id != plan_id || plan.revision != revision || plan.pid != pid
+                || plan.changed != changed || plan.losses != losses
+            {
+                return Err("confirmation_required".into());
+            }
+            let review = review_style(state, headers, pid, revision, plan_id, plan.proposal)?;
+            if !review.scope.constraints.is_empty() || review.pending.document != plan.document
+                || review.pending.proof != plan.proof || review.pending.changed != changed
+                || review.pending.losses != losses
+            {
+                return Err("stale_plan".into());
+            }
+            (review.delta.clone(), plan.document, Some(review))
+        }
+        StyleAction::Undo { undo_operation, confirmed } => {
+            let undo = history.lock()?.undo.get(pid).cloned().ok_or("stale_undo")?;
+            if !confirmed || undo.id != undo_operation || undo.revision != revision {
+                return Err("stale_undo".into());
+            }
+            (undo.delta, undo.document, None)
+        }
+    };
+    storage::with_write_snapshot(&state.workspace, pid, |snapshot| {
+        if app::project_revision_at(&dir)? != revision { return Err(app::PROJECT_CHANGED.into()); }
+        let mut book = storage::load_snapshot(&state.workspace, pid, snapshot)?;
+        if fingerprint(&book)? != expected { return Err("stale_plan".into()); }
+        let paths = api::paths(state);
+        let rows = style_rows(&paths, &book, revision, &delta.role)?;
+        if let Some(review) = &review {
+            let (scope, _) = style::scope(&book, &review.pending.proposal, &review.draft, &rows)?;
+            if scope != review.scope { return Err("stale_plan".into()); }
+            for bid in &scope.changed {
+                let block = book.blocks().find(|b| b.id == *bid).ok_or("missing_block")?;
+                let context = acting::context(&book, block, &rows)?;
+                let choice = selection(&book, context.binding).map_err(|_| "stale_reading")?;
+                if book.settings.auto_stress && crate::engines::stress::installed(&paths.repo_root) {
+                    return Err("stale_plan".into());
+                }
+                let prepared = choice.prepare(&paths, &book, block).map_err(|_| "stale_reading")?;
+                let plan = review.plans.get(bid).ok_or("stale_plan")?;
+                if Some(&prepared.reading) != context.binding.reading.as_ref()
+                    || prepared.reading != plan.snapshot.reading || prepared.mapped.map != plan.range_map
+                    || choice.language_plan != plan.snapshot.language_plan || context.role.id != delta.role
+                    || plan.snapshot.revision != revision || plan.snapshot.block_id != *bid
+                    || plan.engine != book.engine_of(block)
+                {
+                    return Err("stale_reading".into());
+                }
+                let sample = plan.sample.as_ref().map(|reference| {
+                    book.performance.iter().flat_map(|d| d.samples.iter().flatten())
+                        .find(|s| s.id == reference.id && s.rev == review.draft.rev)
+                        .ok_or("source_unavailable")
+                }).transpose()?;
+                plan.check(sample).map_err(|_| "stale_plan")?;
+                plan.check_current_binding(context.binding)?;
+            }
+        }
+        let doc = book.performance.as_mut().ok_or("missing_performance")?;
+        if let Some(old) = &delta.previous { check_recording(&dir, doc, old)?; }
+        if let Some(review) = &review {
+            check_recording(&dir, doc, &review.pending.proposal.style_rev)?;
+            if !matches!(review.pending.proposal.change, style::Change::Bind) {
+                doc.styles.get_or_insert_with(Vec::new).push(review.draft.clone());
+            }
+        }
+        delta.update(doc, review.is_none())?;
+        book.validate_performance()?;
+        let document = fingerprint(&book)?;
+        let mut cache = history.lock()?;
+        if let Some(review) = &review {
+            if cache.pending.get(&nonce).is_none_or(|p| p.id != review.pending.id) {
+                return Err("stale_plan".into());
+            }
+        }
+        ticket.commit_locked(state, || {
+            if state.acting.current().m2 { return Err("acting_forbidden".into()); }
+            storage::save_snapshot(&state.workspace, pid, &book, snapshot, storage::Media::None)
+        })?;
+        let saved = app::project_revision_at(&dir)?;
+        let mut reply = json!({"rev":saved, "undone":review.is_none()});
+        if review.is_some() {
+            let undo = Undo { id: Uuid::new_v4().to_string(), revision: saved, document, delta };
+            reply["undo_operation"] = json!(undo.id);
+            cache.undo.insert(pid.into(), undo);
+        } else {
+            cache.undo.remove(pid);
+        }
+        cache.pending.remove(&nonce);
+        cache.replies.insert((nonce, id), reply.clone());
+        Ok(reply)
+    })
+}
+
+pub(crate) async fn style_plan(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Path(pid): axum::extract::Path<String>,
+    axum::Extension(Expected(expected)): axum::Extension<Expected>,
+    request: axum::extract::Request,
+) -> Result<Response, Response> {
+    let (parts, body) = request.into_parts();
+    let headers = parts.headers;
+    let (owner, nonce) = super::credentials(&headers, pid.clone())?;
+    state.acting_leases.verify(&owner, nonce.ok_or_else(super::denied)?)?;
+    let bad = || app::refuse(axum::http::StatusCode::BAD_REQUEST, "bad_request", "style");
+    if !headers.get("content-type").and_then(|h| h.to_str().ok()).and_then(|s| s.split(';').next())
+        .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json")) { return Err(bad()); }
+    let bytes = axum::body::to_bytes(body, 256 * 1024).await.map_err(|_| bad())?;
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') { return Err(bad()); }
+    let action: StyleRequest = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+    if Some(action.expected_revision) != expected { return Err(bad()); }
+    let value = app::joined(tokio::task::spawn_blocking(app::carry(move || {
+        execute_style(&state, &headers, &pid, action, &bytes)
+    })).await)?.map_err(|e| match e.as_str() {
+        "acting_forbidden" => super::denied(),
+        "bad_request" => bad(),
+        "request_conflict" | "stale_plan" | "stale_undo" | "confirmation_required" | "source_unavailable"
+        | "previous_source_unavailable" | "missing_role" | "missing_style" | "invalid_style" | "missing_mood"
+        | "stale_style" | "missing_binding" | "invalid_trajectory" | "role_mismatch" | "missing_block"
+        | "missing_performance" | "stale_reading" => app::refuse(axum::http::StatusCode::CONFLICT, &e, "style"),
+        _ if e.starts_with(app::PROJECT_CHANGED) => super::changed(),
+        _ => app::refuse(axum::http::StatusCode::SERVICE_UNAVAILABLE, "acting_unavailable", "style"),
+    })?;
+    let mut response = axum::Json(value).into_response();
+    response.headers_mut().insert("cache-control", axum::http::HeaderValue::from_static("no-store"));
+    Ok(response)
+}
+
 struct Calculation {
     inputs: acting::Inputs,
     rows: Vec<scenes::Row>,
@@ -386,8 +769,56 @@ struct Calculation {
     keys: compile::Keys,
 }
 
+fn style_inputs<'a>(
+    state: &AppState, headers: &HeaderMap, access: &Access, doc: &'a Performance, revision: &StyleRevision,
+) -> Result<(BTreeMap<String, f64>, Option<&'a PerformanceSample>), Status> {
+    let (pid, _) = access.target();
+    if style::manual(revision) && revision.purpose == Purpose::Style
+        && !doc.samples.iter().flatten().any(|s| s.id == revision.id && s.rev == revision.rev)
+    {
+        return Ok((revision.features.iter().map(|(k, f)| (k.clone(), f.low)).collect(), None));
+    }
+    let mut targets = BTreeMap::new();
+    let source = doc.samples.iter().flatten().find(|s| s.id == revision.id && s.rev == revision.rev)
+        .ok_or(Inapplicable)?;
+    if !source.consent || source.purpose != Purpose::Style || revision.purpose != Purpose::Style
+        || revision.analyzer_version != features::VERSION || revision.sample_lang != source.sample_lang
+    {
+        return Err(Inapplicable);
+    }
+    let observation = style::observation(pid, source).map_err(|_| Stale)?;
+    match (source.storage, source.availability) {
+        (Storage::Project, Availability::Available) => {
+            let reader = Reader { state, headers, access, cancelled: &|| false };
+            let native = reader.private(source).map_err(|_| Stale)?;
+            let pitch = revision.features.contains_key("span_st") || revision.features.contains_key("final_st_per_s");
+            let report = style::measure(native, &observation, style::sample_tone(source), pitch, || false)
+                .map_err(|_| Inapplicable)?;
+            if report.features != revision.features { return Err(Stale); }
+        }
+        (Storage::Parameters, Availability::Detached) => {}
+        _ => return Err(Inapplicable),
+    }
+    for (name, point) in &revision.features {
+        if point.observations.as_slice() != [observation.as_str()] || point.origin != Origin::Measured
+            || point.low != point.high || !(0.0..=1.0).contains(&point.confidence)
+        {
+            return Err(Stale);
+        }
+        targets.insert(name.clone(), point.low);
+    }
+    Ok((targets, Some(source)))
+}
+
 fn assemble(
     state: &AppState, headers: &HeaderMap, access: &Access, candidate: &Candidate, book: &SpeechProject,
+) -> Result<Calculation, Status> {
+    assemble_for(state, headers, access, candidate, book, None)
+}
+
+fn assemble_for(
+    state: &AppState, headers: &HeaderMap, access: &Access, candidate: &Candidate, book: &SpeechProject,
+    proposed: Option<&StyleRevision>,
 ) -> Result<Calculation, Status> {
     let (pid, bid) = access.target();
     let paths = api::paths(state);
@@ -432,40 +863,14 @@ fn assemble(
     {
         return Err(Inapplicable);
     }
-    let mut targets = BTreeMap::new();
-    let mut sample = None;
-    if let Some(key) = context.style {
-        let revision = doc.styles.iter().flatten().find(|s| format!("{}@{}", s.id, s.rev) == *key).ok_or(Stale)?;
-        let source = doc.samples.iter().flatten().find(|s| s.id == revision.id && s.rev == revision.rev)
-            .ok_or(Inapplicable)?;
-        if !source.consent || source.purpose != Purpose::Style || revision.purpose != Purpose::Style
-            || revision.analyzer_version != features::VERSION || revision.sample_lang != source.sample_lang
-        {
-            return Err(Inapplicable);
-        }
-        let observation = style::observation(pid, source).map_err(|_| Stale)?;
-        match (source.storage, source.availability) {
-            (Storage::Project, Availability::Available) => {
-                let reader = Reader { state, headers, access, cancelled: &|| false };
-                let native = reader.private(source).map_err(|_| Stale)?;
-                let pitch = revision.features.contains_key("span_st") || revision.features.contains_key("final_st_per_s");
-                let report = style::measure(native, &observation, style::sample_tone(source), pitch, || false)
-                    .map_err(|_| Inapplicable)?;
-                if report.features != revision.features { return Err(Stale); }
-            }
-            (Storage::Parameters, Availability::Detached) => {}
-            _ => return Err(Inapplicable),
-        }
-        for (name, point) in &revision.features {
-            if point.observations.as_slice() != [observation.as_str()] || point.origin != Origin::Measured
-                || point.low != point.high || !(0.0..=1.0).contains(&point.confidence)
-            {
-                return Err(Stale);
-            }
-            targets.insert(name.clone(), point.low);
-        }
-        sample = Some(source);
-    }
+    let revision = match proposed {
+        Some(style) => Some(style),
+        None => context.style.map(|key| style::revision(doc, key).map_err(|_| Stale)).transpose()?,
+    };
+    let (targets, sample) = match revision {
+        Some(revision) => style_inputs(state, headers, access, doc, revision)?,
+        None => (BTreeMap::new(), None),
+    };
     if binding.sample.as_ref().is_some_and(|s| sample.is_none_or(|current| current.id != s.id || current.purpose != s.purpose))
         || binding.axes.as_ref().is_some_and(|axes| !axes.is_empty()) || binding.intent.is_some()
         || binding.pauses.as_ref().is_some_and(|pauses| !pauses.is_empty()) || binding.intensity.is_some()
@@ -508,6 +913,94 @@ mod tests {
     use crate::speech::{self, acting_api::capture, project};
     use serde_json::{json, Value};
     use std::fs;
+
+    #[tokio::test]
+    async fn style_confirmation_replay_writer_conflict_and_reopened_undo() {
+        crate::app::RequestContext::new("window:main".into(), None).run(async {
+            let root = tempfile::tempdir().unwrap();
+            let workspace = root.path().join("workspace");
+            fs::create_dir(&workspace).unwrap();
+            fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+            let state = AppState::new(root.path());
+            let mut book = project::from_text("Book", "Hello.", "A");
+            book.chapters[0].blocks[0].id = "manual".into();
+            book.cast.insert("A".into(), "original".into());
+            book.performance = Some(serde_json::from_value(json!({
+                "schema":1, "characters":[{"id":"reader","speaker":"A","traits":[],"moods":{},
+                    "locks":[],"overrides":{},"calibrations":[]}],
+                "styles":[{"id":"old","rev":1,"name":"Old","sampleLang":"en","purpose":"style",
+                    "analyzerVersion":features::VERSION,"features":{"pace":{"low":1,"high":1,
+                    "confidence":0,"origin":"user","observations":[]}}}],
+                "bindings":[{"schema":1,"blockId":"manual","mode":"explicit","styleRev":"old@1"}]
+            })).unwrap());
+            speech::save(&workspace, "book", &book).unwrap();
+            let file = speech::project_path(&workspace, "book");
+            let before = fs::read(&file).unwrap();
+            let mut headers = HeaderMap::new();
+            headers.insert("x-speech-window", "main".parse().unwrap());
+            headers.insert("x-acting-editor", "editor".parse().unwrap());
+            capture::open_test(&state, &mut headers);
+            let call = |headers: &HeaderMap, body: &Value| {
+                let bytes = serde_json::to_vec(body).unwrap();
+                execute_style(&state, headers, "book", serde_json::from_slice(&bytes).unwrap(), &bytes)
+            };
+            let request = |rev: u64, action: Value| json!({
+                "request_id":Uuid::new_v4().to_string(),"expected_revision":rev,"action":action
+            });
+            let preview = request(1, json!({"preview":{"character_id":"reader","target":"default",
+                "style_rev":"old@1","change":{"copy":{"name":"Slow","axes":{"pace":0.7}}}}}));
+            let mut agent = headers.clone();
+            agent.insert("x-speech-agent", "0".parse().unwrap());
+            assert!(call(&agent, &preview).is_err());
+            let view = call(&headers, &preview).unwrap();
+            assert!(view["plan_id"].is_string(), "{view}");
+            assert_eq!(view["scope"]["skipped"], json!(["manual"]));
+            let apply = |confirmed: bool, changed: Value, losses: Value| request(1, json!({
+                "apply":{"plan_id":view["plan_id"], "confirmed":confirmed,"changed":changed,"losses":losses}
+            }));
+            for invalid in [
+                apply(false, json!([]), json!([])), apply(true, json!(["manual"]), json!([])),
+                apply(true, json!([]), json!(["invented"])),
+            ] {
+                assert_eq!(call(&headers, &invalid).unwrap_err(), "confirmation_required");
+            }
+            let mut changed = book.clone();
+            changed.chapters[0].blocks[0].lang = "fr".into();
+            fs::write(&file, serde_json::to_vec(&changed).unwrap()).unwrap();
+            assert!(call(&headers, &apply(true, json!([]), json!([]))).is_err());
+            fs::write(&file, &before).unwrap();
+            let rejected = apply(true, json!([]), json!([]));
+            let conflict = crate::app::RequestContext::new("window:main".into(), Some(0))
+                .run(async { call(&headers, &rejected) }).await;
+            assert!(conflict.unwrap_err().starts_with(app::PROJECT_CHANGED));
+            assert_eq!(fs::read(&file).unwrap(), before);
+            let confirmed = apply(true, json!([]), json!([]));
+            let saved = call(&headers, &confirmed).unwrap();
+            assert_eq!(saved["rev"], 2);
+            assert_eq!(call(&headers, &confirmed).unwrap(), saved);
+            let mut forged = confirmed.clone();
+            forged["action"]["apply"]["losses"] = json!(["modified"]);
+            assert_eq!(call(&headers, &forged).unwrap_err(), "request_conflict");
+            assert_eq!(call(&headers, &apply(true, json!([]), json!([]))).unwrap_err(), app::PROJECT_CHANGED);
+            let applied = speech::load(&workspace, "book").unwrap();
+            assert_eq!(applied.cast, book.cast);
+            let doc = applied.performance.as_ref().unwrap();
+            assert_eq!(doc.characters.as_ref().unwrap()[0].default_style_rev.as_deref(), view["selected"].as_str());
+            assert_eq!(doc.styles.as_ref().unwrap().len(), 2);
+            let old = headers.clone();
+            capture::open_test(&state, &mut headers);
+            assert_eq!(call(&headers, &request(2, json!("list"))).unwrap()["undo_operation"], saved["undo_operation"]);
+            let undo = request(2, json!({"undo":{"confirmed":true,"undo_operation":saved["undo_operation"]}}));
+            assert!(call(&old, &undo).is_err());
+            assert_eq!(call(&headers, &undo).unwrap()["rev"], 3);
+            let restored = speech::load(&workspace, "book").unwrap();
+            assert_eq!(restored.cast, book.cast);
+            let restored = restored.performance.unwrap();
+            assert_eq!(restored.styles, doc.styles);
+            assert_eq!(restored.bindings, doc.bindings);
+            assert!(restored.characters.unwrap()[0].default_style_rev.is_none());
+        }).await;
+    }
 
     #[test]
     fn diagnostic_target_never_changes_sound_but_rate_and_seed_do() {

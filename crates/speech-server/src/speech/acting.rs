@@ -8,6 +8,8 @@ pub(super) mod style;
 pub(super) mod evidence;
 #[cfg(test)]
 mod style_tests;
+#[cfg(test)]
+mod style_plan_tests;
 pub(super) use provenance::check_transition;
 #[cfg(test)]
 mod state_tests;
