@@ -56,6 +56,10 @@ fn current() -> std::sync::MutexGuard<'static, Option<Current>> {
     CURRENT.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+pub(super) fn current_id() -> Option<String> {
+    current().as_ref()?.role["id"].as_str().map(str::to_owned)
+}
+
 fn folder(root: &Path) -> PathBuf {
     root.join(FOLDER)
 }
@@ -574,6 +578,7 @@ mod tests {
         let taken = take(dir.path(), Some("investor"), Some(&json!({ "turns": 3, "opens": "Pitch me." })), "ru", false).unwrap();
         assert_eq!((taken["id"].as_str(), taken["turns"].as_u64(), taken["opens"].as_str(), taken["name"].as_str()), (Some("investor"), Some(3), Some("Pitch me."), Some("Инвестор")));
         assert_eq!(taken["turns_taken"], 0);
+        assert_eq!(current_id().as_deref(), Some("investor"));
         assert!(taken["brief"].as_str().unwrap().contains("not a frame"));
         assert_eq!(read_file(&role_file(dir.path(), "investor")).unwrap()["turns"], 6, "the file is as it was");
 
@@ -586,7 +591,9 @@ mod tests {
         assert!(take(dir.path(), None, Some(&json!({ "goal": "No name." })), "en", false).is_err());
         assert!(take(dir.path(), None, Some(&json!({ "id": "../up", "name": "Up" })), "en", true).is_err());
         assert_eq!(playing().unwrap()["id"], "landlord", "a role refused leaves the one in play");
+        assert_eq!(current_id().as_deref(), Some("landlord"));
         *current() = None;
+        assert_eq!(current_id(), None);
     }
 
     /// The studio's turns are its stretches of speech with the person's line between them: two phrases in a row are one

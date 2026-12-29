@@ -298,8 +298,8 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
         Ok(b) => b,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e.to_string()),
     };
-    if let Err(e) = std::fs::write(talk_voice_path(&st.workspace), body) {
-        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e.to_string());
+    if let Err(e) = crate::platform::fs::write_atomic(&talk_voice_path(&st.workspace), &body) {
+        return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e);
     }
     crate::speech::live::voice_chosen();
     // the voice the person picks in the window is the one heard, whatever voice an agent opened its session with
@@ -316,7 +316,7 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
             crate::speech::live::voice_loading(Some(&engine));
             let loaded = match profile {
                 Some(profile) => crate::engines::tts_host::warm_profile(&paths, &engine, &profile),
-                None => crate::speech::jobs::warm(&paths, &engine, voice.as_deref(), "auto").map(|_| ()),
+                None => warm(&paths, &engine, voice.as_deref(), "auto").map(|_| ()),
             };
             if let Err(e) = loaded {
                 tracing::warn!("say: the new voice's engine was not warmed: {e}");
@@ -425,7 +425,7 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
                 let mut all = sessions();
                 all.get_mut(&sid2).and_then(|s| s.settle(pieces))
             };
-            if let Some((phrases, direction, activity)) = settled {
+            if let Some((phrases, direction, follows, activity)) = settled {
                 let reply = voice(paths2, queue2, sid2, phrases, direction, follows, &activity).await;
                 if !reply.status().is_success() {
                     activity.failed();
@@ -446,9 +446,9 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
 }
 
 impl Session {
-    fn settle(&mut self, pieces: u64) -> Option<(Vec<String>, String, Arc<archive::Activity>)> {
+    fn settle(&mut self, pieces: u64) -> Option<(Vec<String>, String, bool, Arc<archive::Activity>)> {
         (self.pieces == pieces && ends_a_phrase(&self.buf))
-            .then(|| (cut(&mut self.buf, true), self.direction.clone(), self.activity.clone()))
+            .then(|| (cut(&mut self.buf, true), self.direction.clone(), self.follows, self.activity.clone()))
     }
 }
 
@@ -490,9 +490,9 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
                 s.voice = c.voice.clone();
                 s.params.model_profile = None;
                 s.params.engine_defaults(m);
-                if let Some(p) = c.params.clone() {
-                    s.params = p;
-                }
+            }
+            if let Some(p) = &c.params {
+                s.params.clone_from(p);
             }
         }
         phrases
@@ -1171,6 +1171,56 @@ mod tests {
 
     async fn send(st: &AppState, sid: &str, piece: &str, end: bool) -> Value {
         ok(text(State(st.clone()), AxPath(sid.into()), Json(json!({"text":piece,"end":end}))).await).await
+    }
+
+    #[tokio::test]
+    async fn sampling_changes_between_phrases_keep_the_voice_direction_and_first_take() {
+        let _floor = crate::speech::FLOOR_SLOT.lock().await;
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = crate::speech::live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let _window = crate::speech::live::events(axum::extract::Query(HashMap::new())).await;
+        let mut choice: TalkVoice = serde_json::from_value(json!({
+            "engine": crate::engines::qwen_tts::ENGINE, "voice": "reader", "params": {"temperature": 0.7}
+        })).unwrap();
+        let saved = ok(voice_set(State(st.clone()), HeaderMap::new(), Json(choice.clone())).await).await;
+        assert_eq!(ok(voice_get(State(st.clone())).await).await, saved);
+        let opened = ok(start(State(st.clone()), Json(json!({"direction":"softly"}))).await).await;
+        let sid = opened["session"].as_str().unwrap();
+        assert_eq!(send(&st, sid, "One. ", false).await["voicing"], 1);
+        let first = crate::speech::load(&st.workspace, sid).unwrap();
+        assert_eq!(first.settings.params.temperature, 0.7);
+        let takes = json!(first.chapters[0].blocks[0].takes);
+        assert_eq!(takes.as_array().unwrap().len(), 1);
+        choice.params.as_mut().unwrap().temperature = 0.9;
+        ok(voice_set(State(st.clone()), HeaderMap::new(), Json(choice)).await).await;
+        assert_eq!(send(&st, sid, "Two.", true).await["voicing"], 1);
+        let project = crate::speech::load(&st.workspace, sid).unwrap();
+        assert_eq!(project.settings.params.temperature, 0.9);
+        assert_eq!(project.settings.voice.as_deref(), Some("reader"));
+        let blocks = &project.chapters[0].blocks;
+        assert_eq!(json!(blocks[0].takes), takes);
+        assert_eq!(blocks[1].text, "Two.");
+        assert_eq!(blocks[1].direction, "softly");
+        assert!(project.performance.is_none());
+        SAID.lock().unwrap().retain(|(_, id, _, _)| id != sid);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn failed_voice_save_keeps_the_previous_choice() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let path = talk_voice_path(&st.workspace);
+        let old = br#"{"voice":"reader"}"#;
+        std::fs::write(&path, old).unwrap();
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let reply = voice_set(State(st), HeaderMap::new(), Json(TalkVoice::default())).await;
+        assert_eq!(reply.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        drop(lock);
+        assert_eq!(std::fs::read(path).unwrap().as_slice(), old);
     }
 
     #[tokio::test]
