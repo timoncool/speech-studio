@@ -1,6 +1,7 @@
 pub(crate) mod alignment;
 pub(crate) mod alignment_line;
 pub(crate) mod capture;
+pub(crate) mod compile;
 pub(crate) mod compound_qc;
 pub(crate) mod features;
 mod focus_range;
