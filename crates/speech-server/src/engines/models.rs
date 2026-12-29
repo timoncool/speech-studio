@@ -17,6 +17,161 @@ pub(crate) use voxcpm::{voxcpm_source, VoxSource};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use crate::components::capabilities::targets::{target_id, visible_cards, VisibleCard};
+use std::io::{Error, ErrorKind};
+
+#[cfg(test)]
+mod device_tests;
+
+pub(crate) const BACKENDS: [&str; 5] = [
+    "local_backend", "tts_backend", "asr_backend", "sep_backend", "diar_backend",
+];
+
+pub(crate) struct Launch {
+    pub root: PathBuf,
+    pub library: PathBuf,
+    pub mask: Option<std::ffi::OsString>,
+    pub order: Option<std::ffi::OsString>,
+}
+
+pub(crate) static LAUNCH: std::sync::OnceLock<Launch> = std::sync::OnceLock::new();
+
+impl Launch {
+    pub(crate) fn unchanged(&self) -> bool {
+        self.mask == std::env::var_os("CUDA_VISIBLE_DEVICES")
+            && self.order == std::env::var_os("CUDA_DEVICE_ORDER")
+    }
+}
+
+fn backend(sel: &Value, key: &str) -> &'static str {
+    match pick(sel, key).or_else(|| pick(sel, "local_backend")) {
+        Some("gpu" | "cuda") => "gpu",
+        Some("vulkan") => "vulkan",
+        Some("cpu") => "cpu",
+        _ => "auto",
+    }
+}
+
+fn invalid_device(reason: &'static str) -> Error {
+    Error::new(ErrorKind::InvalidData, reason)
+}
+
+pub(crate) fn audio_stage(task: &str) -> &'static str {
+    match task {
+        "asr" => "asr_backend",
+        "diar" => "diar_backend",
+        _ => "tts_backend",
+    }
+}
+
+pub(crate) fn stage_binding(root: &Path, key: &str) -> std::io::Result<Value> {
+    let selection = try_load_selection(root)?;
+    Ok(serde_json::json!([backend(&selection, key), selection["device_selection"][key]]))
+}
+
+pub(crate) fn migrate_devices(sel: &mut Value, cards: &[VisibleCard]) -> std::io::Result<()> {
+    for key in BACKENDS {
+        if let Some(value) = sel.get(key) {
+            if !value.as_str().is_some_and(|s| is_selection_value(key, s)) {
+                return Err(invalid_device("invalid_backend"));
+            }
+        }
+    }
+    let index = match sel.get("gpu_index") {
+        None => None,
+        Some(Value::String(s)) if s == "auto" => None,
+        Some(value) => {
+            let index = value.as_u64().or_else(|| value.as_str()?.parse().ok())
+                .filter(|i| *i < 64).ok_or_else(|| invalid_device("invalid_gpu_index"))?;
+            Some(index as u32)
+        }
+    };
+    let mut saved = match sel.get("device_selection") {
+        None => serde_json::json!({}),
+        Some(value) if value.is_object() => value.clone(),
+        _ => return Err(invalid_device("invalid_device_selection")),
+    };
+    // Never reinterpret a saved PCI ordinal after a board replacement.
+    if let Some(index) = index {
+        if saved["index"] != index {
+            let mut matches = cards.iter().filter(|card| card.backend == "gpu" && card.legacy == Some(index));
+            let card = matches.next().ok_or_else(|| invalid_device("device_missing"))?;
+            if matches.next().is_some() || cards.iter().filter(|c| c.id == card.id).count() != 1 {
+                return Err(invalid_device("identity_unknown"));
+            }
+            if !card.supported {
+                return Err(invalid_device("backend_unavailable"));
+            }
+            saved["index"] = index.into();
+            saved["cuda"] = card.id.clone().into();
+        } else if !saved["cuda"].is_string() {
+            return Err(invalid_device("invalid_device_selection"));
+        }
+    } else {
+        saved["index"] = Value::Null;
+        saved["cuda"] = Value::Null;
+    }
+    for key in BACKENDS {
+        let choice = backend(sel, key);
+        let inherited = key != "local_backend" && sel.get(key).is_none();
+        let target = match choice {
+            _ if inherited => saved["local_backend"]["target"].clone(),
+            "cpu" => target_id("cpu", ()).into(),
+            "gpu" | "auto" if index.is_some() => saved["cuda"].clone(),
+            "auto" => target_id("auto", ()).into(),
+            _ if saved[key]["backend"] == choice && saved[key]["target"].is_string()
+                && saved[key]["indexed"] != true => saved[key]["target"].clone(),
+            _ => {
+                let mut matching = cards.iter().filter(|c| c.backend == choice && c.slot == 0);
+                match matching.next() {
+                    Some(card) if matching.next().is_none() && card.supported => card.id.clone().into(),
+                    _ => Value::Null,
+                }
+            }
+        };
+        if !saved[key].is_null() && !saved[key].is_object() {
+            return Err(invalid_device("invalid_device_selection"));
+        }
+        saved[key]["backend"] = choice.into();
+        saved[key]["target"] = target;
+        saved[key]["inherited"] = inherited.into();
+        saved[key]["indexed"] = (index.is_some() && matches!(choice, "auto" | "gpu")).into();
+    }
+    sel["device_selection"] = saved;
+    Ok(())
+}
+
+pub(crate) fn check_target(saved: &Value, cards: &[VisibleCard]) -> Result<(), &'static str> {
+    let backend = saved["backend"].as_str().ok_or("invalid_backend")?;
+    let target = saved["target"].as_str().ok_or("device_missing")?;
+    if backend == "cpu" && target == target_id("cpu", ())
+        || backend == "auto" && target == target_id("auto", ()) {
+        return Ok(());
+    }
+    let mut matching = cards.iter().filter(|card| card.id == target);
+    let card = matching.next().ok_or("device_missing")?;
+    if matching.next().is_some() {
+        return Err("identity_unknown");
+    }
+    if !card.supported || !(card.backend == backend || backend == "auto" && card.backend == "gpu") {
+        return Err("backend_unavailable");
+    }
+    if card.slot != 0 {
+        return Err("device_selection_unsupported");
+    }
+    Ok(())
+}
+
+pub(crate) fn migrate_library(root: &Path, cards: &[VisibleCard]) -> std::io::Result<()> {
+    let _held = selection_writes();
+    let mut selection = try_load_selection(root)?;
+    let previous = selection.clone();
+    migrate_devices(&mut selection, cards)?;
+    if selection != previous {
+        persist(root, &selection)?;
+    }
+    Ok(())
+}
 
 /// Прочитать сохранённый выбор вариантов (models/active.json). Нет файла/битый → пусто (=авто).
 pub fn load_selection(mroot: &Path) -> Value {
@@ -56,18 +211,33 @@ pub fn set_selection(mroot: &Path, engine: &str, variant: &str) -> std::io::Resu
     if engine == "higgs_model" {
         return custom_higgs::select(mroot, engine, variant, || false);
     }
+    set_slots(mroot, &[(engine, variant)])
+}
+
+pub(super) fn set_slots(mroot: &Path, slots: &[(&str, &str)]) -> std::io::Result<()> {
+    let device = slots.iter().any(|(k, _)| BACKENDS.contains(k) || *k == "gpu_index");
+    let cards = if device {
+        if let Some(launch) = LAUNCH.get().filter(|l| l.library == mroot) {
+            if !launch.unchanged() {
+                return Err(invalid_device("visibility_changed"));
+            }
+            visible_cards(&crate::engines::hw::refresh_local_inventory())
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
     let _held = selection_writes();
     let mut v = try_load_selection(mroot)?;
-    v.as_object_mut()
-        .expect("load_selection returns object")
-        .insert(engine.to_string(), Value::String(variant.to_string()));
-    if engine == "or_tts_on" {
-        v["tts_provider"] = (if variant == "1" {
-            "openrouter"
-        } else {
-            "local"
-        })
-        .into();
+    for &(key, value) in slots {
+        v[key] = value.into();
+        if key == "or_tts_on" {
+            v["tts_provider"] = (if value == "1" { "openrouter" } else { "local" }).into();
+        }
+    }
+    if device {
+        migrate_devices(&mut v, &cards)?;
     }
     write_selection(mroot, &v)
 }
@@ -81,13 +251,18 @@ pub(crate) fn selection_writes() -> std::sync::MutexGuard<'static, ()> {
 
 /// Записать весь выбор атомарно (tmp + rename) под уже взятым selection_writes.
 pub fn write_selection(mroot: &Path, selection: &Value) -> std::io::Result<()> {
-    let _ = std::fs::create_dir_all(mroot);
-    let tmp = mroot.join("active.json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(selection).unwrap_or_default(),
-    )?;
-    std::fs::rename(&tmp, mroot.join("active.json"))?;
-    apply_faces_backend(mroot);
+    persist(mroot, selection)?;
+    if LAUNCH.get().is_some_and(|launch| launch.library == mroot) {
+        apply_faces_backend(mroot);
+    }
     Ok(())
+}
+
+fn persist(mroot: &Path, selection: &Value) -> std::io::Result<()> {
+    std::fs::create_dir_all(mroot)?;
+    let tmp = mroot.join("active.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(selection)?)?;
+    std::fs::rename(&tmp, mroot.join("active.json"))
 }
 
 /// Модели кастинга (лица и голос, крейт dub-faces) идут туда же, куда локальные стадии: читают
@@ -136,6 +311,15 @@ pub fn public_selection(mroot: &Path) -> Value {
 pub(crate) fn redact_selection(selection: &Value, or_key_set: bool, proxy_password_set: bool,
 ) -> Value {
     let mut slots = selection.as_object().cloned().unwrap_or_default();
+    slots.retain(|key, value| {
+        (is_selection_key(key) || matches!(key.as_str(), "proxy_url" | "proxy_on" | "proxy_mode" | "proxy_kind" | "hf_mirror"))
+            && !value.is_object() && !value.is_array()
+            && !value.as_str().is_some_and(|s| s.starts_with(['/', '\\']) || s.as_bytes().get(1) == Some(&b':'))
+    });
+    if slots.get("gpu_index").is_some_and(|v| !v.as_str().is_some_and(|s| is_selection_value("gpu_index", s))
+        && !v.as_u64().is_some_and(|n| n < 64)) {
+        slots.remove("gpu_index");
+    }
     slots.remove("or_key");
     slots.remove("google_key");
     slots.remove("srv_key");
@@ -158,12 +342,15 @@ pub(crate) fn redact_selection(selection: &Value, or_key_set: bool, proxy_passwo
 /// Снять слот выбора, если он указывает на этот вариант (вариант удалён — резолв возьмёт установленный).
 pub fn clear_selection_if(mroot: &Path, engine: &str, variant: &str) -> std::io::Result<()> {
     let _held = selection_writes();
-    let mut v = load_selection(mroot);
+    let mut v = try_load_selection(mroot)?;
     let obj = v.as_object_mut().expect("load_selection returns object");
     if obj.get(engine).and_then(Value::as_str) != Some(variant) {
         return Ok(());
     }
     obj.remove(engine);
+    if BACKENDS.contains(&engine) || engine == "gpu_index" {
+        migrate_devices(&mut v, &[])?;
+    }
     write_selection(mroot, &v)
 }
 
@@ -247,6 +434,7 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        key if BACKENDS.contains(&key) => matches!(value, "auto" | "cpu" | "gpu" | "cuda" | "vulkan"),
         "higgs_model" => value == "none" || custom_higgs::local(value),
         "tts" => matches!(value, "q8_0" | "q6_k" | "q4_k_m"),
         "mt" => GEMMA.iter().any(|model| model.quant == value),
@@ -271,25 +459,13 @@ pub fn is_selection_value(key: &str, value: &str) -> bool {
     }
 }
 
-/// Backend конкретной локальной стадии по ключу (sep_backend/diar_backend/asr_backend): "cpu"/"gpu"
-/// перекрывают; "auto"/пусто -> сначала общий local_backend, затем GPU, только если карта и драйвер годятся
-/// под CUDA 13 (hw::gpu_report) — на драйвере до 580 или Pascal «авто» идёт на CPU, а не падает на CUDA.
-/// Любой движок на любой инстанс — стадии независимы.
+/// Only an absent stage inherits the common backend. Explicit Auto is a policy of its own.
 pub fn stage_backend(mroot: &Path, key: &str) -> &'static str {
-    let sel = load_selection(mroot);
-    let pick_bk = |k: &str| -> Option<&'static str> {
-        match pick(&sel, k) {
-            Some("cpu") => Some("cpu"),
-            Some("vulkan") => Some("vulkan"),
-            Some("gpu") | Some("cuda") => Some("gpu"),
-            _ => None,
-        }
-    };
-    pick_bk(key)
-        .or_else(|| {
-            if key == "local_backend" { None } else { pick_bk("local_backend") }
-        })
-        .unwrap_or(if crate::engines::hw::gpu_report().cuda13_ok { "gpu" } else { "cpu" })
+    match server_choice(mroot, key) {
+        "auto" if crate::engines::hw::gpu_report().cuda13_ok => "gpu",
+        "auto" => "cpu",
+        choice => choice,
+    }
 }
 
 /// Сборка transcribe.cpp для распознавания: выбранная (CPU, GPU — CUDA, Vulkan), а в «Авто» — CUDA на карте, где идёт
@@ -326,9 +502,24 @@ pub fn build_name(build: acpp_server::asset::Build) -> &'static str {
 /// The separation engine's program for the separation device (`sep_backend`, see `acpp::build_for`): the card's CUDA
 /// build, Vulkan or the processor's.
 pub fn sep_cli(repo_root: &Path, mroot: &Path) -> Result<PathBuf, String> {
-    let build = crate::engines::acpp::build_for(server_choice(mroot, "sep_backend"))?;
+    let selection = try_load_selection(mroot).map_err(|error| error.to_string())?;
+    let choice = backend(&selection, "sep_backend");
+    if let Some(launch) = LAUNCH.get().filter(|l| l.library == mroot) {
+        let saved = &selection["device_selection"]["sep_backend"];
+        if !saved.is_null() {
+            if saved["backend"] != choice || !launch.unchanged() {
+                return Err("selection_changed".into());
+            }
+            if matches!(choice, "gpu" | "vulkan") || saved["indexed"] == true {
+                check_target(saved, &visible_cards(&crate::engines::hw::refresh_local_inventory()))?;
+            }
+        } else if selection.get("gpu_index").is_some_and(|v| v != "auto") && matches!(choice, "gpu" | "auto") {
+            return Err("identity_unknown".into());
+        }
+    }
+    let build = crate::engines::acpp::build_for(choice)?;
     if crate::jobs::current_components().is_some() {
-        selected_sep(mroot, &load_selection(mroot)).map_err(|error| format!("BS-Roformer: {error:#}"))?;
+        selected_sep(mroot, &selection).map_err(|error| format!("BS-Roformer: {error:#}"))?;
     }
     Ok(dub_sep::engine_cli_of(repo_root, build_name(build)))
 }
@@ -350,16 +541,7 @@ pub fn sep_components(mroot: &Path) -> Result<Vec<&'static str>, String> {
 /// choice, else the common one — `cpu`, `vulkan`, `gpu` or `auto`; [`crate::engines::acpp::build_for`] turns it into
 /// the server's build.
 pub fn server_choice(mroot: &Path, key: &str) -> &'static str {
-    let sel = load_selection(mroot);
-    let choice = |k: &str| -> Option<&'static str> {
-        match pick(&sel, k) {
-            Some("cpu") => Some("cpu"),
-            Some("vulkan") => Some("vulkan"),
-            Some("gpu") | Some("cuda") => Some("gpu"),
-            _ => None,
-        }
-    };
-    choice(key).or_else(|| if key == "local_backend" { None } else { choice("local_backend") }).unwrap_or("auto")
+    backend(&load_selection(mroot), key)
 }
 
 /// Глобальный backend локальных стадий (обратная совместимость: пресеты/старые вызовы).

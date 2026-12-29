@@ -1,6 +1,7 @@
 use super::{JobSnapshot, Lease, Live, Map, Sessions};
 use crate::components::capabilities::targets::target_device;
 use crate::engines::profiles::{self, ProfileSelection, ProfileSnapshot};
+use crate::engines::models;
 use crate::engines::hw::{DeviceKey, LocalDevice, LocalInventory, MemoryGroup};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,75 @@ use std::time::Instant;
 use uuid::Uuid;
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("devices/tests.rs");
+
+    #[tokio::test]
+    async fn changed_mode_release_revision_and_late_stage_edit_invalidate_a_profile_plan() {
+        let (_dir, app) = studio();
+        let sessions = &app.sessions;
+        let entry = acpp_server::ModelEntry::audio8_tts(crate::engines::acpp::AUDIO8, std::path::Path::new("fixture"));
+        let mut row = json!({
+            "engine":"audio.cpp", "family":entry.family, "model":entry.id, "mode":entry.mode, "task":entry.task,
+            "planned_backend":"cpu", "backend":"cpu", "installed":true, "available":true,
+            "running":true, "usable":true, "request_params":["seed"], "release_id":"a", "abi":"gguf",
+            "plannedTargetId":"cpu", "requestedTargetId":"cpu", "revision":"first",
+            "targets":[{"targetId":"cpu","kind":"cpu","backend":"cpu","state":"ready"}]
+        });
+        let route = profiles::route_id(&row);
+        row["route_id"] = json!(route);
+        let selection: ProfileSelection = serde_json::from_value(json!({
+            "route_id":route, "targetId":"cpu", "request":{"seed":1}
+        })).unwrap();
+        let revision = sessions.request_device(request(&route, "cpu")).unwrap();
+        let proposal = sessions.prepare_device_plan(std::slice::from_ref(&row), &selection,
+            revision, candidate(sessions, "cpu"), probe).unwrap();
+        for field in ["mode", "release_id", "revision", "plannedTargetId", "route_id"] {
+            let mut changed = row.clone();
+            changed[field] = "other".into();
+            assert!(sessions.confirm_device_plan(proposal.plan_id(), &[changed], &selection).is_err(), "{field}");
+        }
+        models::set_selection(&sessions.models, "tts_backend", "gpu").unwrap();
+        assert!(sessions.confirm_device_plan(proposal.plan_id(), &[row], &selection).is_err());
+        assert!(sessions.pin().unwrap().device(&route).is_err());
+    }
+
+    #[tokio::test]
+    async fn preset_does_not_replace_route_specific_requests() {
+        let (dir, app) = studio();
+        let sessions = &app.sessions;
+        sessions.request_device(request("asr-offline", "cpu")).unwrap();
+        sessions.request_device(request("tts-streaming", "cuda-b")).unwrap();
+        models::set_selection(&sessions.models, "bench", "1").unwrap();
+        crate::engines::presets::apply(&sessions.models, "cloud").unwrap();
+        let saved = Sessions::open(dir.path()).requested_devices().unwrap();
+        assert_eq!(saved["asr-offline"].requested_target_id, "cpu");
+        assert_eq!(saved["tts-streaming"].requested_target_id, "cuda-b");
+        assert_eq!(models::try_load_selection(&sessions.models).unwrap()["bench"], "1");
+    }
+
+    #[tokio::test]
+    async fn offline_rollback_after_failed_activation_survives_reopen() {
+        let (dir, app) = studio();
+        let sessions = &app.sessions;
+        let first = plan(sessions, "voice", "cpu");
+        let lease = sessions.pin().unwrap().start_device("voice", probe).unwrap();
+        lease.confirm("cpu", &first.generation).unwrap();
+        assert!(lease.confirm("cpu", &first.generation).is_err());
+        drop(lease);
+        let next = plan(sessions, "voice", "cuda-a");
+        let lease = sessions.pin().unwrap().start_device("voice", probe).unwrap();
+        assert!(lease.confirm("cuda-b", &next.generation).is_err());
+        drop(lease);
+        let reopened = Sessions::open(dir.path());
+        let status = reopened.device_status("voice").unwrap();
+        assert_eq!(status.requested.confirmed.unwrap().requested_target_id, "cpu");
+        assert!(status.running.is_empty());
+        reopened.rollback_device("voice", next.revision).unwrap();
+        let restored = Sessions::open(dir.path()).device_status("voice").unwrap();
+        assert_eq!(restored.requested.request.requested_target_id, "cpu");
+    }
+}
 
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct Request {
@@ -53,6 +122,14 @@ pub(crate) struct Resources {
 impl Resources {
     pub(crate) fn read(inventory: &LocalInventory, target: &str, ram: Option<u64>) -> Result<Self> {
         let device = target_device(inventory, target).map_err(anyhow::Error::msg)?;
+        match inventory.resolve(&device).map_err(|_| anyhow::anyhow!("device_missing"))? {
+            LocalDevice::Cuda(card) => {
+                ensure!(card.cuda_build.is_some(), "backend_unavailable");
+                ensure!(card.ordinal == 0, "device_selection_unsupported");
+            }
+            LocalDevice::Vulkan(card) => ensure!(card.visible_index == 0, "device_selection_unsupported"),
+            _ => {}
+        }
         let group = inventory.memory_group(&device).map_err(|_| anyhow::anyhow!("identity_unknown"))?;
         let vram = match &group {
             MemoryGroup::Unknown => anyhow::bail!("identity_unknown"),
@@ -89,6 +166,7 @@ pub(crate) struct Assignment {
     pool: Pool,
     token: Uuid,
     profile: Option<Arc<ProfileSnapshot>>,
+    stage: Option<(&'static str, serde_json::Value)>,
 }
 
 pub(crate) struct Status {
@@ -169,6 +247,11 @@ impl Assignment {
 }
 
 impl Sessions {
+    pub(crate) fn requested_devices(&self) -> Result<Map<String, Request>> {
+        self.access(|live| Ok(live.index.devices.iter()
+            .map(|(route, intent)| (route.clone(), intent.request.clone())).collect()))
+    }
+
     pub(crate) fn request_device(&self, request: Request) -> Result<u64> {
         let _permit = self.permit()?;
         ensure!(!request.route_id.is_empty() && !request.unit.is_empty() && !request.requested_target_id.is_empty(),
@@ -237,11 +320,18 @@ impl Sessions {
         let row = routes.iter().find(|r| r["route_id"] == selection.route_id).context("route_missing")?;
         ensure!(row["plannedTargetId"] == candidate.target_id, "device_changed");
         ensure!(row["release_id"] == candidate.release_id && row["abi"] == candidate.abi, "incompatible_abi");
-        self.prepare_assignment(&selection.route_id, revision, candidate, Some((selection, profile)), probe)
+        let stage = models::audio_stage(row["task"].as_str().context("unsupported_mode")?);
+        let binding = models::stage_binding(&self.models, stage)?;
+        let target = selection.target_id.as_deref().context("target_missing")?;
+        let automatic = row["targets"].as_array().context("target_missing")?.iter()
+            .any(|t| t["targetId"] == target && t["kind"] == "auto");
+        self.prepare_assignment(&selection.route_id, revision, candidate,
+            Some((selection, profile, stage, binding, automatic)), probe)
     }
 
     fn prepare_assignment(&self, route: &str, revision: u64, candidate: Candidate,
-        profile: Option<(&ProfileSelection, ProfileSnapshot)>, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
+        profile: Option<(&ProfileSelection, ProfileSnapshot, &'static str, serde_json::Value, bool)>,
+        probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
     {
         let _permit = self.permit()?;
         let (request, receipt, epoch) = self.access(|live| {
@@ -252,8 +342,9 @@ impl Sessions {
             Ok((intent.request.clone(), receipt.clone(), live.devices.materializations))
         })?;
         ensure!(request.automatic || request.requested_target_id == candidate.target_id, "device_changed");
-        if let Some((selection, _)) = &profile {
+        if let Some((selection, _, _, _, automatic)) = &profile {
             ensure!(selection.target_id.as_ref() == Some(&request.requested_target_id), "device_changed");
+            ensure!(request.automatic == *automatic, "device_changed");
         }
         self.verify(&receipt)?;
         let catalogue = self.catalogue();
@@ -263,8 +354,11 @@ impl Sessions {
         ensure!(candidate.release_id == choice.release_id && candidate.abi == choice.abi, "incompatible_abi");
         let sample = probe(&candidate.target_id)?;
         ensure!(self.catalogue().digest() == candidate.digest, "digest_changed");
-        let plan = Assignment { request, revision, candidate, generation: receipt.key,
-            profile: profile.map(|(_, snapshot)| Arc::new(snapshot)),
+        let (profile, stage) = match profile {
+            Some((_, snapshot, key, binding, _)) => (Some(Arc::new(snapshot)), Some((key, binding))),
+            None => (None, None),
+        };
+        let plan = Assignment { request, revision, candidate, generation: receipt.key, profile, stage,
             pool: sample.pool.clone(), token: Uuid::new_v4() };
         self.access(|live| {
             plan.budget(live, &sample, epoch)?;
@@ -284,11 +378,14 @@ impl Sessions {
         let _permit = self.permit()?;
         let route = &selection.route_id;
         let profile = profiles::resolve(routes, selection, None).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let _held = models::selection_writes();
         let digest = self.catalogue().digest();
         self.access(|live| {
             let plan = live.devices.proposals.get(route).context("selection_changed")?;
             ensure!(plan.token == plan_id, "selection_changed");
             ensure!(plan.profile() == Some(&profile), "profile_changed");
+            let (key, expected) = plan.stage.as_ref().context("profile_changed")?;
+            ensure!(models::stage_binding(&self.models, key)? == *expected, "selection_changed");
             ensure!(plan.candidate.digest == digest, "digest_changed");
             plan.check(live)?;
             let plan = live.devices.proposals.remove(route).context("selection_changed")?;
@@ -349,7 +446,12 @@ impl DeviceLease {
         ensure!(owner.catalogue().digest() == plan.candidate.digest, "digest_changed");
         let route = &plan.request.route_id;
         let resident_permit = plan.candidate.fixed_dll.then(|| owner.permit()).transpose()?;
+        let _held = models::selection_writes();
+        if let Some((key, expected)) = &plan.stage {
+            ensure!(models::stage_binding(&owner.models, key)? == *expected, "selection_changed");
+        }
         owner.access(|live| {
+            ensure!(!live.devices.active.get(&self.id).context("unmatched_lease")?.confirmed, "already_confirmed");
             plan.check(live)?;
             ensure!(live.devices.plans.get(route).is_some_and(|p| p.token == plan.token), "selection_changed");
             ensure!(!self.job.as_ref().is_some_and(|ctl| ctl.is_cancelled()), "job cancelled");

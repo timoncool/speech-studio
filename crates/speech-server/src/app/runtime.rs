@@ -147,16 +147,40 @@ pub fn augment_path_for_tools(repo_root: &Path) {
     }
 }
 
-/// The graphics card chosen in the settings goes into the process environment before anything starts CUDA: the studio's
-/// engines and every engine process it starts see that card alone, counted in PCI bus order as NVML and nvidia-smi
-/// count. Applies from the next start.
+#[cfg(test)]
+mod device_tests;
+
+/// A numeric mask, even in PCI order, is not proof that the studio owns it.
 pub fn apply_gpu_choice(repo_root: &Path) {
-    let sel = crate::engines::models::load_selection(&models_root(repo_root));
-    if let Some(i) = sel.get("gpu_index").and_then(serde_json::Value::as_str).and_then(|v| v.parse::<u32>().ok()) {
-        std::env::set_var("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-        std::env::set_var("CUDA_VISIBLE_DEVICES", i.to_string());
-        tracing::info!("graphics card: {i} (chosen in the settings)");
+    let launch = models::LAUNCH.get_or_init(|| models::Launch {
+        root: repo_root.into(),
+        library: models_root(repo_root),
+        mask: std::env::var_os("CUDA_VISIBLE_DEVICES"),
+        order: std::env::var_os("CUDA_DEVICE_ORDER"),
+    });
+    if launch.root != repo_root || !launch.unchanged() {
+        tracing::error!("device migration: visibility_changed");
+        return;
     }
+    if let Err(error) = migrate_startup(launch, || {
+        crate::components::capabilities::targets::visible_cards(&crate::engines::hw::refresh_local_inventory())
+    }) {
+        tracing::error!("device migration: {error}");
+    }
+}
+
+fn migrate_startup(launch: &models::Launch,
+    probe: impl FnOnce() -> Vec<crate::components::capabilities::targets::VisibleCard>,
+) -> std::io::Result<()> {
+    let selection = models::try_load_selection(&launch.library)?;
+    if !models::BACKENDS.iter().any(|key| selection.get(*key).is_some()) && selection.get("gpu_index").is_none() {
+        return Ok(());
+    }
+    let mut cards = probe();
+    if launch.mask.as_ref().is_some_and(|mask| mask.is_empty() || mask == "-1") {
+        cards.retain(|c| c.backend != "gpu");
+    }
+    models::migrate_library(&launch.library, &cards)
 }
 
 /// Маршрут прокси из models/active.json для всех HTTP-клиентов приложения (dub_llm::net): вызывать на старте.

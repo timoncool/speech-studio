@@ -1,4 +1,7 @@
 use super::{acpp, Build, Check};
+use crate::engines::models;
+use crate::app::component_sessions::devices::Request;
+use std::collections::BTreeMap;
 use crate::engines::hw::{self, Availability, DeviceKey, HostPackage, LocalInventory, MemoryGroup};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -21,13 +24,48 @@ impl Hasher for Identity {
     }
 }
 
-fn target_id(kind: &str, key: impl Hash) -> String {
+pub(crate) fn target_id(kind: &str, key: impl Hash) -> String {
     let mut digest = Identity(Sha256::new_with_prefix(b"speech-local-device-v1"));
     kind.hash(&mut digest);
     key.hash(&mut digest);
     let sum = digest.0.finalize();
     let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
     format!("t1-{hex}")
+}
+
+pub(crate) struct VisibleCard {
+    pub id: String,
+    pub backend: &'static str,
+    pub legacy: Option<u32>,
+    pub slot: u32,
+    pub supported: bool,
+}
+
+pub(crate) fn visible_cards(inventory: &LocalInventory) -> Vec<VisibleCard> {
+    let mut visible = Vec::new();
+    if let Availability::Available(cuda) = &inventory.cuda {
+        for card in cuda.cards.iter().filter(|_| cuda.complete) {
+            let Some(key) = &card.id else { continue };
+            if hw::cards::child_mask(key).is_err() {
+                continue;
+            }
+            visible.push(VisibleCard {
+                id: target_id("cuda", key), backend: "gpu", legacy: card.legacy_index,
+                slot: card.ordinal, supported: card.cuda_build.is_some(),
+            });
+        }
+    }
+    if let Availability::Available(cards) = &inventory.vulkan {
+        for card in cards {
+            let key = DeviceKey::Vulkan(card.id.clone());
+            visible.push(VisibleCard {
+                id: target_id("vulkan", &card.id), backend: "vulkan", legacy: None,
+                slot: card.visible_index,
+                supported: inventory.memory_group(&key).is_ok_and(|group| group != MemoryGroup::Unknown),
+            });
+        }
+    }
+    visible
 }
 
 /// A policy is not a device. Resolve plannedTargetId in the caller's snapshot,
@@ -65,6 +103,7 @@ struct Card {
 }
 
 pub(super) struct Devices {
+    selection: Check<(Value, BTreeMap<String, Request>)>,
     host: HostPackage,
     default_cuda: Option<Build>,
     cards: Vec<Card>,
@@ -74,7 +113,16 @@ pub(super) struct Devices {
 
 impl Devices {
     pub(super) fn from_inventory(inventory: &LocalInventory) -> Self {
+        let selection = match models::LAUNCH.get() {
+            None => Ok((Value::Null, BTreeMap::new())),
+            Some(launch) if !launch.unchanged() => Err("visibility_changed"),
+            Some(launch) => models::try_load_selection(&launch.library)
+                .map_err(|_| "selection_invalid")
+                .and_then(|selection| crate::model_storage::sessions(&launch.root).requested_devices()
+                    .map(|requests| (selection, requests)).map_err(|_| "selection_invalid")),
+        };
         let mut devices = Self {
+            selection,
             host: inventory.host,
             cards: Vec::new(),
             default_cuda: None,
@@ -153,6 +201,23 @@ impl Devices {
     pub(super) fn publish(&self, row: &mut Value, build: Check<Build>, package: Check<bool>,
         external: bool, digest: [u8; 32])
     {
+        let (selection, requests) = match &self.selection {
+            Ok(binding) => binding,
+            Err(reason) => return unverified(row, reason),
+        };
+        let stage = models::audio_stage(row["task"].as_str().unwrap_or_default());
+        let saved = &selection["device_selection"][stage];
+        if let Some(request) = row["route_id"].as_str().and_then(|route| requests.get(route)) {
+            row["requestedTargetId"] = request.requested_target_id.clone().into();
+        } else if row["requestedTargetId"].is_null() {
+            if saved["backend"] == row["requested_backend"] && saved["target"].is_string() {
+                row["requestedTargetId"] = saved["target"].clone();
+            } else if selection.get("gpu_index").is_some_and(|v| v != "auto")
+                && matches!(row["requested_backend"].as_str(), Some("gpu" | "auto"))
+            {
+                return unverified(row, "identity_unknown");
+            }
+        }
         let Ok(build) = build else {
             unverified(row, self.cuda_error);
             return;
@@ -219,6 +284,9 @@ impl Devices {
         if let Some(id) = &requested {
             if id != &policy && planned.as_ref() != Some(id) {
                 planned = None;
+                let refusal = targets.iter().find(|t| t["targetId"] == *id)
+                    .and_then(|t| t["reason"].as_str()).unwrap_or("device_missing");
+                pending(row, refusal);
                 if !targets.iter().any(|t| t["targetId"] == *id) {
                     targets.push(target(id, "unknown", backend, "unavailable", Some("device_missing"), None));
                 }
@@ -250,7 +318,19 @@ fn target(id: &str, kind: &str, backend: &str, capability: &str, reason: Option<
     })
 }
 
+fn pending(row: &mut Value, reason: &str) {
+    row["plannedTargetId"] = Value::Null;
+    row["available"] = false.into();
+    row["usable"] = false.into();
+    row["pendingTargetId"] = row["requestedTargetId"].clone();
+    row["reason"] = reason.into();
+    row["restartRequired"] = (reason == "device_selection_unsupported").into();
+}
+
 pub(super) fn unverified(row: &mut Value, reason: &str) {
+    if row["engine"] == "audio.cpp" {
+        pending(row, reason);
+    }
     row["targets"] = json!([]);
     row["targetReason"] = reason.into();
 }

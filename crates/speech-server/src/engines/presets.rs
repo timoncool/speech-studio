@@ -131,12 +131,11 @@ pub fn recommend() -> HardwareRecommendation {
 /// список применённых пар для показа/лога.
 pub fn apply(models_root: &Path, id: &str) -> Result<Vec<(String, String)>, String> {
     let preset = by_id(id).ok_or_else(|| t!("preset-unknown", id = id.to_string()))?;
-    let mut applied = Vec::new();
-    for (k, v) in preset.keys {
-        crate::engines::models::set_selection(models_root, k, v).map_err(|e| t!("common-write", what = k.to_string(), error = e.to_string()))?;
-        applied.push((k.to_string(), v.to_string()));
+    if !preset.keys.is_empty() {
+        super::models::set_slots(models_root, preset.keys)
+            .map_err(|e| t!("common-write", what = id.to_string(), error = e.to_string()))?;
     }
-    Ok(applied)
+    Ok(preset.keys.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect())
 }
 
 /// The preset the settings are on now: one whose every key active.json holds. Presets with the same keys (RTX 5090 and
