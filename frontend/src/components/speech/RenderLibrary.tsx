@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { FileJson, Loader2, Pause, Play, SquarePen, X } from "lucide-react";
 import { speechApi, type RecipeBlock, type Render } from "../../lib/speech";
@@ -7,6 +7,8 @@ import { named } from "../../lib/a11y";
 import { LAYER_OPENED, useEscapeLayer } from "../../lib/escape";
 import { initialPlayback, RenderTransport } from "../../lib/renderPlayback";
 import RenderPlayback from "./RenderPlayback";
+import RenderCompare from "./RenderCompare";
+import { renderKey as key } from "../../lib/renderCompare";
 import FileActions from "./FileActions";
 
 function RecipeDialog({ render, onClose }: { render: Render; onClose: () => void }) {
@@ -63,6 +65,10 @@ export default function RenderLibrary({ find, onOpen }: { find: string; onOpen: 
   const [state, setState] = useState(initialPlayback);
   const [recipe, setRecipe] = useState<Render | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const [comparing, setComparing] = useState(false);
+  const returnTo = useRef<string | null>(null);
+  const list = useRef<HTMLUListElement>(null);
+  const entry = useRef<HTMLButtonElement>(null);
   const [transport] = useState(() => new RenderTransport(setState, () => setRefresh(n => n + 1)));
   useEffect(() => {
     let current = true;
@@ -80,22 +86,42 @@ export default function RenderLibrary({ find, onOpen }: { find: string; onOpen: 
       transport.stop();
     };
   }, [transport]);
-  const key = (r: Render) => JSON.stringify([r.pid, r.file]);
   const words = find.trim().toLowerCase();
   const shown = renders?.filter((r) => !words || `${r.file} ${r.project}`.toLowerCase().includes(words));
   const active = state.source && shown?.find(r => state.source && key(r) === key(state.source));
   useLayoutEffect(() => {
+    if (comparing) return;
     if (state.source && !active && !state.failure) transport.stop();
-  }, [active, state.source, state.failure, transport]);
+    if (returnTo.current !== null) {
+      const index = shown?.findIndex(r => key(r) === returnTo.current);
+      const button = index !== undefined && list.current?.children[index]?.querySelector("button");
+      (button || entry.current)?.focus();
+      returnTo.current = null;
+    }
+  }, [active, state.source, state.failure, transport, comparing, shown]);
   const when = (s: number) => new Date(s * 1000).toLocaleString(i18n.language, { dateStyle: "medium", timeStyle: "short" });
+  if (comparing && shown) return <RenderCompare files={shown} state={state} transport={transport}
+    error={error} onClose={file => {
+      returnTo.current = file ? key(file) : "";
+      transport.stop();
+      setComparing(false);
+    }} />;
+  const canCompare = shown && new Set(shown.map(key)).size >= 2;
   return (
     <div className="space-y-1.5">
+      {shown && shown.length > 0 && <button ref={entry} aria-disabled={!canCompare}
+        className="rounded-lg border border-[var(--color-border)] px-3 py-2 text-xs aria-disabled:opacity-60"
+        onClick={() => {
+          if (!canCompare) return;
+          transport.stop();
+          setComparing(true);
+        }}>{t("rendercompare.title")}{!canCompare && <span className="block">{t("rendercompare.need")}</span>}</button>}
       {error && <p role="alert" className="text-[12px] text-[var(--color-warn)]">{error}</p>}
       {state.storageError && <p role="alert" className="text-xs text-[var(--color-warn)]">{t("renderplay.storage")}</p>}
       {state.failure && <p role="alert" className="text-xs text-[var(--color-warn)]">{t(`renderplay.${state.failure}`)}</p>}
       {renders === null && !error && <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />}
       {shown?.length === 0 && <p className="text-[13px] text-[var(--color-muted)]">{renders?.length ? t("renders.noneFound") : t("renders.none")}</p>}
-      <ul className="space-y-1.5">
+      <ul ref={list} className="space-y-1.5">
         {shown?.map((r) => (
           <li key={key(r)} data-mcp-row={`render ${r.file} (${r.project})`} className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 space-y-1.5">
             <div className="flex items-center gap-2">

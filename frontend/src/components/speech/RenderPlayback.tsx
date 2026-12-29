@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import type { PlaybackState, RenderTransport } from "../../lib/renderPlayback";
 
-export default function RenderPlayback({ state, transport }: { state: PlaybackState; transport: RenderTransport }) {
+export default function RenderPlayback({ state, transport, preview = false }: { state: PlaybackState; transport: RenderTransport; preview?: boolean }) {
   const { t, i18n } = useTranslation();
   const time = (seconds: number) => [
     Math.floor(seconds / 60).toLocaleString(i18n.language, { useGrouping: false }),
@@ -29,7 +29,7 @@ export default function RenderPlayback({ state, transport }: { state: PlaybackSt
           <option key={speed} value={speed}>{speed.toLocaleString(i18n.language)}×</option>)}
       </select>
       {state.checking ? <span role="status">{t("renderplay.checking")}</span> :
-        <label className="flex items-center gap-2 py-1">
+        !preview && <label className="flex items-center gap-2 py-1">
           <input type="checkbox" checked={state.remember} onChange={event => transport.remember(event.target.checked)} />
           {t("renderplay.remember")}
         </label>}

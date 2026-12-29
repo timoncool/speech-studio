@@ -1,0 +1,98 @@
+{
+  "en": {
+    "rendercompare": {
+      "title": "Compare finished files",
+      "need": "Select two different exports.",
+      "hint": "Switch at the same time, not necessarily the same word. Your choice is not saved.",
+      "a": "Side A",
+      "b": "Side B",
+      "select": "Choose a file",
+      "volume": "Preview volume",
+      "blind": "Blind round",
+      "pick": "Choose {{side}} and reveal",
+      "reveal": "Reveal without choosing",
+      "picked": "Your choice: {{side}}",
+      "back": "Return to file · {{side}}"
+    }
+  },
+  "ru": {
+    "rendercompare": {
+      "title": "Сравнить готовые файлы",
+      "need": "Выберите два разных экспорта.",
+      "hint": "При переключении совпадает время, но не обязательно слова. Выбор не сохраняется.",
+      "a": "Сторона A",
+      "b": "Сторона B",
+      "select": "Выберите файл",
+      "volume": "Громкость прослушивания",
+      "blind": "Слепой раунд",
+      "pick": "Выбрать «{{side}}» и раскрыть",
+      "reveal": "Раскрыть без выбора",
+      "picked": "Ваш выбор: {{side}}",
+      "back": "К файлу · {{side}}"
+    }
+  },
+  "zh": {
+    "rendercompare": {
+      "title": "比较成品音频",
+      "need": "请选择两个不同的导出文件。",
+      "hint": "切换时保持相同的时间位置，语句未必对齐。不会保存你的选择。",
+      "a": "版本 A",
+      "b": "版本 B",
+      "select": "选择文件",
+      "volume": "试听音量",
+      "blind": "盲听",
+      "pick": "选择{{side}}并揭晓",
+      "reveal": "直接揭晓，不选择",
+      "picked": "你的选择：{{side}}",
+      "back": "返回文件 · {{side}}"
+    }
+  },
+  "es": {
+    "rendercompare": {
+      "title": "Comparar archivos finales",
+      "need": "Elige dos exportaciones distintas.",
+      "hint": "Al cambiar se mantiene el tiempo, no necesariamente la misma palabra. Tu elección no se guarda.",
+      "a": "Lado A",
+      "b": "Lado B",
+      "select": "Elegir archivo",
+      "volume": "Volumen de escucha",
+      "blind": "Ronda a ciegas",
+      "pick": "Elegir «{{side}}» y revelar",
+      "reveal": "Revelar sin elegir",
+      "picked": "Tu elección: {{side}}",
+      "back": "Volver al archivo · {{side}}"
+    }
+  },
+  "pt": {
+    "rendercompare": {
+      "title": "Comparar arquivos finais",
+      "need": "Selecione duas exportações diferentes.",
+      "hint": "A troca mantém o tempo, mas as palavras podem não coincidir. Sua escolha não será salva.",
+      "a": "Versão A",
+      "b": "Versão B",
+      "select": "Escolher arquivo",
+      "volume": "Volume da prévia",
+      "blind": "Rodada às cegas",
+      "pick": "Escolher «{{side}}» e revelar",
+      "reveal": "Revelar sem escolher",
+      "picked": "Sua escolha: {{side}}",
+      "back": "Voltar ao arquivo · {{side}}"
+    }
+  },
+  "fr": {
+    "rendercompare": {
+      "title": "Comparer les fichiers finaux",
+      "need": "Sélectionnez deux exports différents.",
+      "hint": "Le changement conserve la position temporelle, pas forcément le même mot. Votre choix n’est pas enregistré.",
+      "a": "Version A",
+      "b": "Version B",
+      "select": "Choisir un fichier",
+      "volume": "Volume d’écoute",
+      "blind": "Écoute à l’aveugle",
+      "pick": "Choisir « {{side}} » et dévoiler",
+      "reveal": "Dévoiler sans choisir",
+      "picked": "Votre choix : {{side}}",
+      "back": "Revenir au fichier · {{side}}"
+    }
+  }
+}

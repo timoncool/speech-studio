@@ -2,9 +2,16 @@ import { apiFetch, BASE } from "./api";
 import { speechApi, type Render } from "./speech";
 
 type Failure = "missing" | "changed" | "busy" | "temporary" | "denied" | "codec" | "blocked" | "invalid";
+type Preview = {
+  revision: string;
+  volume: number;
+  verified: (revision: string) => void;
+  failed: (reason: Failure) => void;
+};
 export type PlaybackState = {
   source: Render | null;
   playing: boolean;
+  heard: boolean;
   position: number;
   duration: number;
   speed: number;
@@ -16,11 +23,12 @@ export type PlaybackState = {
 };
 
 export const initialPlayback: PlaybackState = {
-  source: null, playing: false, position: 0, duration: 0, speed: 1,
+  source: null, playing: false, heard: false, position: 0, duration: 0, speed: 1,
   remember: false, storageError: false, choice: false, checking: false, failure: null,
 };
 
 export class RenderTransport {
+  private preview?: Preview;
   private state = initialPlayback;
   private audio?: HTMLAudioElement;
   private revision = "";
@@ -106,6 +114,7 @@ export class RenderTransport {
     this.capture();
     if (this.state.remember) this.remember(true);
     this.release();
+    this.preview = undefined;
     this.revision = "";
     this.confirmed = 0;
     this.update({ ...initialPlayback, speed: this.state.speed, storageError: this.state.storageError });
@@ -113,7 +122,10 @@ export class RenderTransport {
 
   pause = () => {
     if (!this.state.playing) return;
-    if (!this.revision) return this.stop();
+    if (!this.revision) {
+      if (this.preview) return this.update({ playing: false });
+      return this.stop();
+    }
     this.cancelCheck?.();
     this.attempt++;
     this.audio?.pause();
@@ -124,6 +136,7 @@ export class RenderTransport {
 
   private fail(reason: Failure) {
     this.release();
+    this.preview?.failed(reason);
     this.update({ playing: false, checking: false, failure: reason, position: this.confirmed });
     if (reason === "changed" || reason === "missing") this.refresh();
   }
@@ -161,33 +174,40 @@ export class RenderTransport {
     ready();
   }
 
-  select(source: Render) {
+  select(source: Render, preview?: Preview, switching = false) {
+    if (switching) this.capture();
+    const { position, playing, duration } = this.state;
     this.stop();
-    this.update({ source, playing: true });
+    this.preview = preview;
+    this.confirmed = switching ? position : 0;
+    this.update({ source, playing: preview ? switching && playing : true,
+      position: this.confirmed, duration: switching ? duration : 0 });
     const path = speechApi.exportUrl(source.pid, source.file);
     const url = new URL(path, window.location.href);
     if (url.origin !== new URL(BASE || "/", window.location.href).origin || url.search || url.hash ||
         !source.pid || /[/?#\\]/.test(source.pid) || /^\.{1,2}$/.test(source.pid) ||
         !source.file || /^\.{1,2}$/.test(source.file)) return this.fail("invalid");
     this.retried = false;
-    void this.check(path + "?render_probe=1", "", () => {
+    void this.check(path + "?render_probe=1", preview?.revision ?? "", () => {
       this.url = path + "?render_rev=" + encodeURIComponent(this.revision);
-      this.restore();
+      if (preview) preview.verified(this.revision);
+      else this.restore();
       if (!this.state.choice) this.load();
     });
   }
 
   resume(reset = false) {
-    if (this.state.playing) return;
+    if (this.state.playing || this.state.checking) return;
     if (!this.revision) {
-      if (this.state.source) this.select(this.state.source);
+      if (this.state.source && !this.preview) this.select(this.state.source);
       return;
     }
-    if (reset) {
+    if (reset || (this.preview && !this.waitingForSeek && this.state.duration && this.state.position >= this.state.duration)) {
       this.confirmed = 0;
+      if (this.audio) this.audio.currentTime = 0;
       if (this.state.remember) this.remember(true);
     }
-    this.update({ playing: true, choice: false, failure: null, position: this.confirmed });
+    this.update({ playing: true, choice: false, failure: null, position: this.pending ?? this.confirmed });
     this.retried = false;
     void this.check(this.url, this.revision, () => {
       if (this.audio) {
@@ -195,6 +215,12 @@ export class RenderTransport {
       }
       else this.load();
     });
+  }
+
+  previewVolume(volume: number) {
+    if (!this.preview) return;
+    this.preview.volume = volume;
+    if (this.audio) this.audio.volume = volume;
   }
 
   speed(speed: number) {
@@ -228,7 +254,7 @@ export class RenderTransport {
     this.capture();
     const playing = this.state.playing;
     this.release();
-    if (!playing || this.retried) return this.fail(codec ? "codec" : "temporary");
+    if ((!playing && !this.preview) || this.retried) return this.fail(codec ? "codec" : "temporary");
     this.retried = true;
     this.update({ position: this.confirmed });
     void this.check(this.url, this.revision, () => {
@@ -240,6 +266,7 @@ export class RenderTransport {
   private load() {
     const audio = new Audio();
     this.audio = audio;
+    if (this.preview) audio.volume = this.preview.volume;
     this.pending = this.pending ?? (this.state.position > 0 ? this.state.position : null);
     this.waitingForSeek = this.pending !== null;
     audio.playbackRate = this.state.speed;
@@ -249,7 +276,11 @@ export class RenderTransport {
       const duration = Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 0;
       this.update({ duration });
       if (applied || this.pending === null || audio.readyState < 1 || audio.seeking) return;
-      if (duration && this.pending > duration) {
+      if (this.preview && duration && this.pending >= duration) {
+        audio.pause();
+        this.pending = this.confirmed = duration;
+        this.update({ playing: false, position: duration });
+      } else if (duration && this.pending > duration) {
         this.confirmed = 0;
         if (this.state.remember) this.remember(true);
         return this.fail("invalid");
@@ -269,17 +300,20 @@ export class RenderTransport {
       }
     };
     audio.onplaying = () => {
-      if (audio === this.audio && this.state.playing) this.started = true;
+      if (audio === this.audio && this.state.playing) {
+        this.started = true;
+        if (this.preview) this.update({ heard: true });
+      }
     };
     audio.ontimeupdate = () => {
       if (audio === this.audio) this.capture();
     };
     audio.onended = () => {
       if (audio !== this.audio || !this.state.playing) return;
-      this.confirmed = 0;
+      this.confirmed = this.preview ? this.state.duration : 0;
       if (this.state.remember) this.remember(true);
       this.release();
-      this.update({ position: 0, playing: false });
+      this.update({ position: this.confirmed, playing: false });
     };
     audio.onerror = () => {
       if (audio !== this.audio) return;
@@ -289,6 +323,6 @@ export class RenderTransport {
     };
     audio.preload = "auto";
     audio.src = this.url;
-    if (this.pending === null) this.play(audio);
+    if (this.pending === null && this.state.playing) this.play(audio);
   }
 }
