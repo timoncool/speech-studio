@@ -57,6 +57,55 @@ fn profile_fragment_slot_policy_is_unique_and_scoped() {
     assert_eq!(count, 44);
 }
 
+const PROFILE_BYTES: &[u8] = include_bytes!("../../../tests/fixtures/components/profiles-roundtrip.json");
+
+#[test]
+fn profile_fragment_resolves_shared_codec_once() {
+    let snap = Snapshot::from_loaded(Arc::new(Loaded {
+        catalogue: parse(PROFILE_BYTES).unwrap(), json: PROFILE_BYTES.to_vec(),
+        signature: Vec::new(), source: "downloaded",
+    }));
+    let ids = ["spk".into(), "giga_vad".into()];
+    let plan = snap.resolve(Build::Cpu, &ids, &BTreeMap::new(), BTreeMap::new()).unwrap();
+    assert_eq!(plan.files().len(), 3);
+    assert_eq!(plan.files().iter().filter(|file| file.role == "codec").count(), 1);
+    for id in ids {
+        let selection = choose(&snap, &id).unwrap();
+        assert_eq!(selection.files().len(), 2);
+        assert!(selection.files().iter().any(|file| file.path == format!("asr/{id}/v1/model.gguf")));
+        assert!(selection.files().iter().any(|file| file.file_id == "qwen3-tts-codec"));
+    }
+}
+
+#[test]
+fn profile_fragment_rejects_invalid_pins_and_foreign_layouts() {
+    let doc: Value = serde_json::from_slice(PROFILE_BYTES).unwrap();
+    for (pointer, value) in [
+        ("/packages/files/0/sha256", json!("invalid")),
+        ("/packages/files/0/role", json!("codec")),
+        ("/packages/files/0/path", json!("../model.gguf")),
+        ("/packages/units/0/releases/0/builds/0/roles", json!([])),
+    ] {
+        let mut bad = doc.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        assert!(parse(&serde_json::to_vec(&bad).unwrap()).is_err(), "{pointer}");
+    }
+    for (pointer, value) in [
+        ("/packages/units/0/family", json!("audio")),
+        ("/packages/units/1/unit_id", json!("foreign-codec")),
+        ("/packages/units/0/releases/0/builds/0/needs/0/abi", json!("other")),
+    ] {
+        let mut bad = doc.clone();
+        *bad.pointer_mut(pointer).unwrap() = value;
+        if pointer.ends_with("unit_id") {
+            for index in [0, 2] {
+                bad["packages"]["units"][index]["releases"][0]["builds"][0]["needs"][0]["unit_id"] = json!("foreign-codec");
+            }
+        }
+        assert!(choose(&snapshot(&bad), "giga_vad").is_err(), "{pointer}");
+    }
+}
+
 fn langid() -> Component {
     speech_setup::manifest().into_iter().find(|c| c.id == "langid").unwrap()
 }

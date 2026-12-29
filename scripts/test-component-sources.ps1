@@ -10,8 +10,10 @@ $inventoryFile = Join-Path $inputDir 'audit[1].json'
 $sourceFile = Join-Path $sourceDir 'audio.json'
 $resultNames = 'inventory.json','coverage.json','components.draft.json'
 
+$assertions = 0
 function Assert-Condition($Condition, [string]$Message) {
     if (!$Condition) { throw "FAIL: $Message" }
+    $script:assertions++
 }
 
 function Write-Fixture($Path, $Value) {
@@ -61,6 +63,7 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
     try { & $Action }
     catch {
         if (!$_.Exception.Message.Contains($Reason)) { throw }
+        $script:assertions++
         return
     }
     throw "FAIL: expected $Reason"
@@ -839,6 +842,132 @@ try {
     Assert-Condition ($coverage.confirmed -eq 1 -and $coverage.blocked -eq 5 -and
         $coverage.extensions.Count -eq 2 -and $coverage.accounted -eq 15) 'split Pick coverage'
     Write-Output 'Deno layout, cross-platform conflicts and macOS split Pick: coverage and strict refusal OK'
+
+    $sourceDir = Join-Path $sandbox 'profile-input'
+    [void][IO.Directory]::CreateDirectory($sourceDir)
+    $matrix.rows = @()
+    $matrix.counts = @{
+        rows=1; bindings=1; common_rows=1; total_markers=1
+        platforms=@{windows=@{rows=1;files=1}; linux=@{rows=1;files=1}; macos=@{rows=1;files=1}}
+    }
+    $codec = 'qwen3-tts-codec'
+    $row = Add-FixtureRow $codec 'all' 'model' 'any' 'any'
+    $unit = New-FixtureUnit $codec 'model' 'any' 'any' 'any' $codec 'codec'
+    $unit.family = 'tts'
+    $unit.releases[0].protocol = 'qwen-12hz'
+    $unit.releases[0].abi = 'gguf'
+    $unit.releases[0].builds[0].variant = 'codec'
+    $declarations = @{format=1; files=@(); units=@($unit); proofs=@(); bindings=@()}
+    Add-FixtureFile $row $codec $codec 'codec' 'models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf' '6'
+    $declarations.bindings[0].variant = 'codec'
+    $rootFile = Join-Path $sourceDir 'tts.json'
+    Write-Fixture $rootFile $declarations
+    Write-Fixture $inventoryFile $matrix
+    Invoke-Importer -CheckStrict
+    $baseline = (Get-ResultHashes) -join ':'
+    $fragmentDir = Join-Path $sourceDir 'profiles/analysis'
+    [void][IO.Directory]::CreateDirectory($fragmentDir)
+    foreach ($id in 'spk','giga_vad') {
+        $fragment = Convert-FixtureValue (ConvertFrom-Json (ConvertTo-Json $providers.analysis -Depth 40))
+        $fragment.extensions = @($id)
+        $fragment.units[0].unit_id = $id
+        $build = $fragment.units[0].releases[0].builds[0]
+        $build.roles[0].file_id = $id
+        $build.needs = @(@{unit_id=$codec; release_id='v1'; abi='gguf'})
+        foreach ($pin in $fragment.files[0],$fragment.proofs[0]) {
+            $pin.file_id = $id
+            $pin.marker = "asr/$id/v1/model.gguf"
+            $pin.sha256 = if ($id -ceq 'spk') { '8'*64 } else { '7'*64 }
+            $pin.url = "https://example.org/$id"
+        }
+        $fragment.files[0].path = $fragment.files[0].marker
+        Write-Fixture (Join-Path $fragmentDir "$id.json") $fragment
+    }
+    Invoke-Importer -CheckStrict
+    $reference = Join-Path $PSScriptRoot '../crates/speech-server/tests/fixtures/components/profiles-roundtrip.json'
+    $expected = (ConvertTo-Json -InputObject (Get-Fixture $reference) -Depth 40).Replace("`r`n","`n") + "`n"
+    Assert-Condition ([IO.File]::ReadAllText($locked).Equals($expected)) 'profile roundtrip drift'
+    $coverage = Get-Fixture $coverageFile
+    $spk = Join-Path $fragmentDir 'spk.json'
+    Assert-Condition ($coverage.artifacts -eq 3 -and $coverage.counts.bindings -eq 1 -and
+        $coverage.provenance.sources['tts.json'] -ceq (Get-FixtureDigest $rootFile) -and
+        $coverage.provenance.sources['profiles/analysis/spk.json'] -ceq (Get-FixtureDigest $spk)) 'profile provenance'
+    $good = (Get-ResultHashes) -join ':'
+    $original = [IO.File]::ReadAllText($spk)
+    foreach ($case in @(
+        @{change={ $bad.proofs[0].sha256='1'*64 }; reason='strict_blockers'}
+        @{change={ $bad.proofs=@() }; reason='strict_blockers'}
+        @{change={ $bad.units[0].family='audio' }; reason='profile_owner'}
+        @{change={ $bad.files[0].role='codec' }; reason='role_mismatch'}
+        @{change={ $bad.files[0].path='../escape' }; reason='bad_path'}
+        @{change={ $bad.files += $bad.files[0] }; reason='duplicate_file'}
+        @{change={ $bad.units += $bad.units[0] }; reason='duplicate_unit'}
+        @{change={ $bad.units[0].releases[0].builds[0].roles[0].file_id='giga_vad' }; reason='profile_file_owner'}
+        @{change={ $bad.stages=@('asr','asr') }; reason='duplicate_id'}
+        @{change={ $bad.files[0].root='training' }; reason='profile_root'}
+    )) {
+        $bad = Get-Fixture $spk
+        & $case.change
+        Write-Fixture $spk $bad
+        Assert-Rejected { Invoke-Importer -CheckStrict } $case.reason
+        Assert-Condition (((Get-ResultHashes) -join ':') -ceq $good) 'profile strict changed output'
+        if ($case.reason -ceq 'strict_blockers') {
+            Invoke-Importer -Destination (Join-Path $sandbox 'partial')
+            $partial = Get-Fixture (Join-Path $sandbox 'partial/components.draft.json')
+            Assert-Condition (($partial.packages.units.unit_id -join ',') -ceq 'giga_vad,qwen3-tts-codec') 'unconfirmed profile'
+        }
+        [IO.File]::WriteAllText($spk,$original)
+    }
+    [IO.File]::WriteAllText($spk,'{"format":1,"format":1}')
+    Assert-Rejected { Invoke-Importer } 'invalid_json_or_duplicate_field'
+    [IO.File]::WriteAllText($spk,$original)
+    $other = Join-Path $sandbox 'reverse'
+    $reverse = Join-Path $other 'profiles/analysis'
+    [void][IO.Directory]::CreateDirectory($reverse)
+    [IO.File]::Copy($rootFile,(Join-Path $other 'tts.json'))
+    $sourceDir = $other
+    Invoke-Importer -CheckStrict
+    Assert-Condition (((Get-ResultHashes) -join ':') -ceq $baseline) 'profile rollback'
+    [IO.File]::Copy((Join-Path $fragmentDir 'giga_vad.json'),(Join-Path $reverse 'giga_vad.json'))
+    Invoke-Importer -CheckStrict
+    Assert-Condition ((Get-Fixture $coverageFile).artifacts -eq 2) 'removed fragment'
+    [IO.File]::Copy($spk,(Join-Path $reverse 'spk.json'))
+    Invoke-Importer -CheckStrict
+    Assert-Condition (((Get-ResultHashes) -join ':') -ceq $good) 'profile order'
+    Write-Output 'Profile roundtrip, proof, conflicts, order and rollback OK'
+
+    $unit = New-FixtureUnit 'haru' 'model' 'any' 'any' 'any' 'haru' 'weights'
+    $unit.family = 'audio'
+    $declarations = @{format=1; files=@(); proofs=@(); units=@($unit); bindings=@(); stages=@('duplex')}
+    $row = Add-FixtureRow 'haru' 'all' 'model' 'any' 'any'
+    Add-FixtureFile $row 'haru' 'haru' 'weights' 'models/demo/haru.bin' '9'
+    foreach ($key in 'rows','bindings','common_rows','total_markers') { $matrix.counts[$key]++ }
+    foreach ($platform in $matrix.counts.platforms.Values) { $platform.rows++; $platform.files++ }
+    Write-Fixture $inventoryFile $matrix
+    foreach ($case in @(
+        @('audio/haru.json','duplex',''),
+        @('audio/haru.json','live','profile_stage'),
+        @('tts/haru.json','duplex','profile_owner'),
+        @('audio/unknown.json','duplex','unknown_profile'),
+        @('audio/tinyasr.json','duplex','profile_owner'),
+        @('audio/Haru.json','duplex','profile_filename'),
+        @('Audio/haru.json','duplex','profile_directory'),
+        @('audio/deep/haru.json','duplex','profile_filename')
+    )) {
+        $sourceDir = Join-Path $sandbox ([IO.Path]::GetRandomFileName())
+        $target = Join-Path $sourceDir "profiles/$($case[0])"
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        [IO.File]::Copy($rootFile,(Join-Path $sourceDir 'tts.json'))
+        $declarations.stages = @($case[1])
+        Write-Fixture $target $declarations
+        if ($case[2]) { Assert-Rejected { Invoke-Importer } $case[2] }
+        else {
+            Invoke-Importer -CheckStrict
+            Assert-Condition ('haru' -cin (Get-Fixture $locked).packages.units.unit_id) 'missing Haru'
+        }
+    }
+    Write-Output 'Haru duplex and profile path policy: 8 cases OK'
+    Write-Output "Assertions passed: $assertions"
 } finally {
     $resolved = [IO.Path]::GetFullPath($sandbox)
     if ([IO.Path]::GetDirectoryName($resolved) -cne $PSScriptRoot) {

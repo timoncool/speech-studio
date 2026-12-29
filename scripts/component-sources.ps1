@@ -718,6 +718,39 @@ function Get-LegacyAlias($Id, $Platform, $Backend) {
     return $alias
 }
 
+function Get-ProfileSources([string]$Directory) {
+    if (![IO.Directory]::Exists($Directory)) { return }
+    foreach ($root in [IO.DirectoryInfo]::new($Directory).GetFileSystemInfos()) {
+        if ($root.Name -ine 'profiles') { continue }
+        if (!$root.Name.Equals('profiles') -or $root -isnot [IO.DirectoryInfo]) { throw 'profile_directory' }
+        $null = Get-LocalPath $root.FullName
+        $slots = New-Index
+        $table = Join-Path $PSScriptRoot '../crates/speech-server/src/engines/profiles/slot_names.tsv'
+        foreach ($line in [IO.File]::ReadAllLines($table)) {
+            $slug,$family,$stages = $line.Split("`t")
+            $slots.Add($slug,@{family=$family; stages=$stages.Split(',')})
+        }
+        foreach ($folder in $root.GetFileSystemInfos()) {
+            $null = Get-LocalPath $folder.FullName
+            if ($folder -isnot [IO.DirectoryInfo] -or $folder.Name -cnotmatch '^(audio|analysis|tts)\z') {
+                throw 'profile_directory'
+            }
+            foreach ($entry in $folder.GetFileSystemInfos()) {
+                $path = Get-LocalPath $entry.FullName
+                if ($entry -isnot [IO.FileInfo] -or $entry.Name -cnotmatch '^([a-z0-9_]+)\.json\z') {
+                    throw 'profile_filename'
+                }
+                $slot = $slots[$Matches[1]]
+                if (!$slot) { throw 'unknown_profile' }
+                if ($slot.family -cne $folder.Name) { throw 'profile_owner' }
+                $key = "profiles/$($folder.Name)/$($entry.Name)"
+                if (!(Test-InDirectory $path $Directory)) { throw 'profile_directory' }
+                @{key=$key; path=$path; slot=$slot}
+            }
+        }
+    }
+}
+
 function Read-Sources([string]$Directory) {
     $catalogue = @{
         files=(New-Index); units=(New-Index); releases=(New-Index); bindings=(New-Index); providers=(New-Index)
@@ -725,19 +758,43 @@ function Read-Sources([string]$Directory) {
     $pendingUnits = [Collections.Generic.List[object]]::new()
     $pins = @{}
     $aliases = @{}
+    $inputs = New-Index
     foreach ($name in $sourceNames) {
         $path = Get-LocalPath ([IO.Path]::Combine($Directory,$name))
         if (!(Test-Path -LiteralPath $path)) { continue }
-        $bytes = [IO.File]::ReadAllBytes($path)
+        $inputs.Add($name,@{path=$path})
+    }
+    foreach ($profile in Get-ProfileSources $Directory) { $inputs.Add($profile.key,$profile) }
+    foreach ($name in $inputs.Keys) {
+        $slot = $inputs[$name].slot
+        $owner = if ($slot) { "$($slot.family).json" } else { $name }
+        $bytes = [IO.File]::ReadAllBytes((Get-LocalPath $inputs[$name].path))
         $catalogue.providers.Add($name,(Get-Digest $bytes))
         $source = Convert-Document $bytes
-        Assert-Fields $source 'format files units proofs bindings' 'extensions'
+        $optional = if ($slot) { 'extensions stages' } else { 'extensions' }
+        Assert-Fields $source 'format files units proofs bindings' $optional
         if ($source.Contains('extensions')) { Assert-Arrays $source 'extensions' }
         $extensions = Get-UniqueIds $source.extensions
         foreach ($id in $extensions) {
             if ($id -cnotin $source.units.unit_id) { throw 'unknown_extension' }
         }
         Assert-Arrays $source 'files units proofs bindings'
+        if ($slot) {
+            if (!$source.units.Count) { throw 'empty_profile' }
+            if ($source.Contains('stages')) {
+                Assert-Arrays $source 'stages'
+                if (!$source.stages.Count) { throw 'profile_stage' }
+                foreach ($stage in Get-UniqueIds $source.stages) {
+                    if ($stage -cnotin $slot.stages) { throw 'profile_stage' }
+                }
+            }
+            foreach ($unit in $source.units) {
+                if ($unit.family -cne $slot.family -or $unit.kind -cne 'model') { throw 'profile_owner' }
+            }
+            foreach ($file in $source.files) {
+                if ($file.root -cne 'models') { throw 'profile_root' }
+            }
+        }
         if ($source.format -isnot [uint64] -or $source.format -ne 1) { throw 'bad_source_format' }
         $proofs = New-Index
         foreach ($proof in $source.proofs) {
@@ -746,8 +803,10 @@ function Read-Sources([string]$Directory) {
         }
         foreach ($file in $source.files) {
             Assert-Id $file.file_id
+            if ($catalogue.files.ContainsKey($file.file_id)) { throw 'duplicate_file' }
             $node = Read-SourceFile $file $proofs[$file.file_id] $pins
-            $node.provider = $name
+            $node.provider = $owner
+            $node.source = $name
             $catalogue.files.Add($file.file_id,$node)
             [void]$proofs.Remove($file.file_id)
         }
@@ -760,17 +819,34 @@ function Read-Sources([string]$Directory) {
                 $binding.alias -isnot [string]) { throw 'bad_binding' }
             if ($binding.Contains('replaces') -and !(Test-Hash $binding.replaces)) { throw 'bad_replacement' }
             $rowKey = "$($binding.platform):$($binding.id)"
-            if ($aliases.ContainsKey($binding.alias) -and $aliases[$binding.alias] -cne $rowKey) { throw 'alias_collision' }
-            $aliases[$binding.alias] = $rowKey
+            if ($aliases.ContainsKey($binding.alias)) {
+                $prior = $aliases[$binding.alias]
+                if ($prior.row -cne $rowKey -or ($prior.source -cne $name -and
+                    ($slot -or $prior.source.StartsWith('profiles/')))) { throw 'alias_collision' }
+            } else { $aliases.Add($binding.alias,@{row=$rowKey; source=$name}) }
             $bindingKey = "$rowKey/$($binding.dest_rel)"
             if ($catalogue.bindings.ContainsKey($bindingKey)) { throw 'destination_conflict' }
             $catalogue.bindings.Add($bindingKey,@{ data=$binding; provider=$name })
         }
         foreach ($unit in $source.units) {
-            $pendingUnits.Add(@{unit=$unit; provider=$name; extension=($unit.unit_id -cin $extensions)})
+            $pendingUnits.Add(@{unit=$unit; provider=$owner; source=$name; extension=($unit.unit_id -cin $extensions)})
         }
     }
-    foreach ($item in $pendingUnits) { Read-Unit $item.unit $catalogue $item.provider $item.extension }
+    foreach ($item in $pendingUnits) {
+        if ($item.unit.unit_id -is [string] -and $catalogue.units.ContainsKey($item.unit.unit_id)) {
+            throw 'duplicate_unit'
+        }
+        Read-Unit $item.unit $catalogue $item.provider $item.extension
+        foreach ($release in $item.unit.releases) {
+            $node = $catalogue.releases["$($item.unit.unit_id):$($release.release_id)"]
+            $node.source = $item.source
+            foreach ($role in $node.data.builds.roles) {
+                $origin = $catalogue.files[$role.file_id].source
+                if ($origin -cne $item.source -and ($origin.StartsWith('profiles/') -or
+                    $item.source.StartsWith('profiles/'))) { throw 'profile_file_owner' }
+            }
+        }
+    }
     $owners = @{}
     $places = @{}
     foreach ($file in $catalogue.files.Values) {
@@ -805,6 +881,8 @@ function Connect-Bindings($Catalogue) {
         $release = $Catalogue.releases["$($binding.unit_id):$($binding.release_id)"]
         $file = $Catalogue.files[$binding.file_id]
         if (!$release -or !$file) { throw 'unknown_consumer' }
+        if ($link.provider -cne $release.source -and ($link.provider.StartsWith('profiles/') -or
+            $release.source.StartsWith('profiles/'))) { throw 'profile_binding_owner' }
         if ($release.extension -or $file.extension -or $file.data.root -ceq 'voice') { throw 'extension_binding' }
         if ($file.path -cne $binding.dest_rel) { throw 'binding_path_mismatch' }
         $os = if ($binding.platform -ceq 'all') { 'any' } else { $binding.platform }
@@ -1074,7 +1152,7 @@ function New-DraftDocuments($Audit, $Catalogue, $Digest, $Number, $Date) {
     foreach ($release in $Catalogue.releases.Values) {
         if (!$release.extension) { continue }
         $coverage.extensions += [ordered]@{
-            key=$release.key; source=$release.provider; source_sha256=$Catalogue.providers[$release.provider]
+            key=$release.key; source=$release.source; source_sha256=$Catalogue.providers[$release.source]
             status=$(if ($release.errors.Count) { 'blocked' } else { 'confirmed' })
             reasons=@($release.errors); builds=$release.data.builds
         }

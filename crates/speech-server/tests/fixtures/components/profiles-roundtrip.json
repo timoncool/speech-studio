@@ -1,0 +1,204 @@
+{
+  "schema": 1,
+  "product": "speech-studio",
+  "revision": 7,
+  "updated_at": "2026-12-01",
+  "components": {
+    "qwen3-tts-codec": {
+      "files": {
+        "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf": {
+          "url": "https://example.org/qwen3-tts-codec",
+          "size": 20,
+          "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+          "mirrors": []
+        }
+      }
+    }
+  },
+  "packages": {
+    "format": 1,
+    "files": [
+      {
+        "file_id": "giga_vad",
+        "role": "weights",
+        "root": "models",
+        "path": "asr/giga_vad/v1/model.gguf",
+        "url": "https://example.org/giga_vad",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "7777777777777777777777777777777777777777777777777777777777777777",
+        "extract": "none",
+        "contents": [],
+        "marker": "asr/giga_vad/v1/model.gguf"
+      },
+      {
+        "file_id": "qwen3-tts-codec",
+        "role": "codec",
+        "root": "models",
+        "path": "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+        "url": "https://example.org/qwen3-tts-codec",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "6666666666666666666666666666666666666666666666666666666666666666",
+        "extract": "none",
+        "contents": [],
+        "marker": "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf"
+      },
+      {
+        "file_id": "spk",
+        "role": "weights",
+        "root": "models",
+        "path": "asr/spk/v1/model.gguf",
+        "url": "https://example.org/spk",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "8888888888888888888888888888888888888888888888888888888888888888",
+        "extract": "none",
+        "contents": [],
+        "marker": "asr/spk/v1/model.gguf"
+      }
+    ],
+    "units": [
+      {
+        "unit_id": "giga_vad",
+        "kind": "model",
+        "family": "analysis",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "parakeet-tdt-v3",
+            "abi": "gguf",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "q8_0",
+                "os": "any",
+                "arch": "any",
+                "backend": "any",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "weights",
+                    "file_id": "giga_vad"
+                  }
+                ],
+                "needs": [
+                  {
+                    "unit_id": "qwen3-tts-codec",
+                    "release_id": "v1",
+                    "abi": "gguf",
+                    "optional": false
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "unit_id": "qwen3-tts-codec",
+        "kind": "model",
+        "family": "tts",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "qwen-12hz",
+            "abi": "gguf",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "codec",
+                "os": "any",
+                "arch": "any",
+                "backend": "any",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "codec",
+                    "file_id": "qwen3-tts-codec"
+                  }
+                ],
+                "needs": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "unit_id": "spk",
+        "kind": "model",
+        "family": "analysis",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "parakeet-tdt-v3",
+            "abi": "gguf",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "q8_0",
+                "os": "any",
+                "arch": "any",
+                "backend": "any",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "weights",
+                    "file_id": "spk"
+                  }
+                ],
+                "needs": [
+                  {
+                    "unit_id": "qwen3-tts-codec",
+                    "release_id": "v1",
+                    "abi": "gguf",
+                    "optional": false
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}
