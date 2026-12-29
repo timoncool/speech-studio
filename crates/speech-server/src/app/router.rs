@@ -666,6 +666,20 @@ pub fn build_router(state: AppState) -> Router {
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
         )
         .route(
+            "/projects/{pid}/blocks/{bid}/performance/reading/preview",
+            post(acting_api::reading::preview)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/reading",
+            post(acting_api::reading::commit)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
             "/projects/{pid}/blocks/{bid}/performance/unlink",
             post(acting_api::unlink)
                 .route_layer(axum::middleware::from_fn(acting_window))

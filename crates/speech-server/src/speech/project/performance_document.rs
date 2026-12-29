@@ -555,6 +555,12 @@ impl SpeechProject {
             false
         });
         if plans.is_empty() { doc.plans = None; }
+        self.release_readings(unused);
+    }
+
+    pub(in crate::speech) fn release_readings(&mut self, mut unused: HashSet<String>) {
+        let doc = self.performance.as_ref().expect("reading owner");
+        let key = |r: &TextRevision| format!("{}@{}", r.id, r.rev);
         for reading in doc.bindings.iter().flatten().filter_map(|b| b.reading.as_ref())
             .chain(doc.plans.iter().flatten().map(|p| &p.snapshot.reading))
         {
@@ -621,6 +627,29 @@ impl SpeechProject {
         Ok(())
     }
 
+    pub(in crate::speech) fn reading_dictionary(
+        &self, repo_root: Option<&std::path::Path>,
+    ) -> Result<(std::sync::Arc<crate::text::pron_dict::Compiled>, HashMap<String, usize>), String> {
+        use crate::text::pron_dict;
+        let mut compiled = match repo_root {
+            Some(root) => pron_dict::compiled_with_global(root, &self.dictionary)?,
+            None => pron_dict::compiled(&self.dictionary),
+        };
+        // Entry IDs are unique per dictionary, not across the two scopes.
+        let mut ids = HashSet::new();
+        if compiled.slots.iter().any(|slot| !ids.insert(&slot.entry.id)) {
+            let entries: Vec<_> = compiled.slots.iter().enumerate().map(|(i, slot)| {
+                let mut entry = slot.entry.clone();
+                entry.id = i.to_string();
+                entry
+            }).collect();
+            compiled = pron_dict::compiled(&entries);
+        }
+        let indices: HashMap<_, _> = compiled.slots.iter().enumerate()
+            .map(|(i, slot)| (slot.entry.id.clone(), i)).collect();
+        Ok((compiled, indices))
+    }
+
     fn check_language(
         &self,
         language: &LanguagePlan,
@@ -628,6 +657,17 @@ impl SpeechProject {
         reading: &Reading,
         current: Option<(&Block, &crate::text::pron_dict::Compiled, &HashMap<String, usize>)>,
     ) -> Result<(), String> {
+        let permitted = self.reading_boundaries(language, text, current, !language.segments.is_empty())?;
+        language.check(text, reading, &permitted).map_err(|e| format!("language plan: {e:?}"))
+    }
+
+    pub(in crate::speech) fn reading_boundaries<'a>(
+        &self,
+        language: &LanguagePlan,
+        text: &'a str,
+        current: Option<(&Block, &crate::text::pron_dict::Compiled, &HashMap<String, usize>)>,
+        protect_units: bool,
+    ) -> Result<impl Fn(u32) -> bool + 'a, String> {
         use crate::text::{markup, pron_dict};
         use std::sync::LazyLock;
         use regex::Regex;
@@ -660,7 +700,7 @@ impl SpeechProject {
         });
         let boundaries: Vec<_> = text.char_indices().map(|(i, _)| i).chain([text.len()]).collect();
         let mut allowed = vec![true; boundaries.len()];
-        if !language.segments.is_empty() {
+        if protect_units {
             let mut protect = |start: usize, end: usize| {
                 if start < end {
                     let first = boundaries.partition_point(|&i| i <= start);
@@ -745,7 +785,7 @@ impl SpeechProject {
                 }
             }
         }
-        let permitted = |i: u32| {
+        Ok(move |i: u32| {
             let Some(&offset) = boundaries.get(i as usize) else { return false };
             if !allowed[i as usize] {
                 return false;
@@ -756,8 +796,7 @@ impl SpeechProject {
                 (Some((start, _)), Some(c)) => !JOIN.is_match(&text[start..offset + c.len_utf8()]),
                 _ => true,
             }
-        };
-        language.check(text, reading, &permitted).map_err(|e| format!("language plan: {e:?}"))
+        })
     }
 
     pub(in crate::speech) fn local_language_conflict(&self, id: &str) -> bool {
@@ -1012,26 +1051,8 @@ impl SpeechProject {
                     language.check_block_language(&self.settings.lang, role_lang, &owner.lang)?;
                 }
                 let scope = if current && !language.segments.is_empty() {
-                    let (compiled, indices) = dictionary.get_or_init(|| -> Result<_, String> {
-                        use crate::text::pron_dict;
-                        let mut compiled = match repo_root {
-                            Some(root) => pron_dict::compiled_with_global(root, &self.dictionary)?,
-                            None => pron_dict::compiled(&self.dictionary),
-                        };
-                        // Entry IDs are unique per dictionary, not across the two scopes.
-                        let mut ids = HashSet::new();
-                        if compiled.slots.iter().any(|slot| !ids.insert(&slot.entry.id)) {
-                            let entries: Vec<_> = compiled.slots.iter().enumerate().map(|(i, slot)| {
-                                let mut entry = slot.entry.clone();
-                                entry.id = i.to_string();
-                                entry
-                            }).collect();
-                            compiled = pron_dict::compiled(&entries);
-                        }
-                        let indices: HashMap<_, _> = compiled.slots.iter().enumerate()
-                            .map(|(i, slot)| (slot.entry.id.clone(), i)).collect();
-                        Ok((compiled, indices))
-                    }).as_ref().map_err(Clone::clone)?;
+                    let (compiled, indices) = dictionary.get_or_init(|| self.reading_dictionary(repo_root))
+                        .as_ref().map_err(Clone::clone)?;
                     Some((owner, compiled.as_ref(), indices))
                 } else {
                     None

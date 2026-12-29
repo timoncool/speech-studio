@@ -1,3 +1,4 @@
+pub(crate) mod alignment;
 pub(crate) mod capture;
 pub(crate) mod features;
 mod focus_range;

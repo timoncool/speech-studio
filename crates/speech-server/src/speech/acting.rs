@@ -1,6 +1,7 @@
 use super::project::{Block, SpeechProject};
 use std::collections::{BTreeMap, HashMap};
 
+pub(super) mod language;
 mod provenance;
 pub(super) mod raw_take;
 pub(super) use provenance::check_transition;

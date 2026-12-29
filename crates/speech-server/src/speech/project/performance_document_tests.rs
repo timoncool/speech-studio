@@ -45,6 +45,23 @@ fn history() -> Value {
 }
 
 #[test]
+fn clearing_reading_keeps_recorded_plan_and_sample_revisions() {
+    let mut book: SpeechProject = serde_json::from_value(history()).unwrap();
+    let block = book.chapters[0].blocks[0].clone();
+    let original = book.performance.clone().unwrap();
+    book.replace_reading(&block, None).unwrap();
+    book.validate_performance().unwrap();
+    let current = book.performance.as_ref().unwrap();
+    assert_eq!(current.plans, original.plans);
+    assert_eq!(current.samples, original.samples);
+    assert_eq!(current.takes, original.takes);
+    assert_eq!(book.reading_revisions["b17@1"], TEXT);
+    assert!(current.bindings.as_ref().unwrap()[0].reading.is_none());
+    book.reading_revisions.insert("orphan@1".into(), TEXT.into());
+    assert!(book.validate_performance().unwrap_err().contains("unreferenced reading revision"));
+}
+
+#[test]
 fn recovery_checks_semantics_of_both_publications() {
     for (path, value, error) in [
         ("/performance/bindings/0/blockId", json!("missing"), "missing block"),

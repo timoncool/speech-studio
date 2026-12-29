@@ -9,11 +9,13 @@ use uuid::Uuid;
 pub(crate) mod capture;
 mod lease;
 pub(super) use lease::PackageTicket;
+pub(crate) mod reading;
 mod unlink;
 pub(crate) use unlink::unlink;
 #[derive(Clone, Default)]
 pub(crate) struct Leases {
     sessions: lease::Leases,
+    readings: reading::History,
     pub(crate) captures: capture::Captures,
 }
 
@@ -60,7 +62,7 @@ fn credentials(headers: &HeaderMap, pid: String) -> Result<(Owner, Option<Uuid>)
     };
     let window = single("x-speech-window").ok_or_else(denied)?;
     let editor = single("x-acting-editor").ok_or_else(denied)?;
-    if app::current_actor() != format!("window:{window}") || !crate::platform::workspace::is_pid(&pid)
+    if app::agent::by_agent(headers) || app::current_actor() != format!("window:{window}") || !crate::platform::workspace::is_pid(&pid)
         || editor.is_empty() || editor.len() > 64
         || !editor.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
     {
@@ -146,6 +148,8 @@ pub(crate) async fn close(
     State(state): State<AppState>, Path(pid): Path<String>, headers: HeaderMap,
 ) -> Result<StatusCode, Response> {
     let (owner, nonce) = credentials(&headers, pid)?;
-    state.acting_leases.close(&owner, nonce.ok_or_else(denied)?)?;
+    let nonce = nonce.ok_or_else(denied)?;
+    state.acting_leases.close(&owner, nonce)?;
+    state.acting_leases.readings.forget(nonce)?;
     Ok(StatusCode::NO_CONTENT)
 }
