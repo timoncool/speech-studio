@@ -1,5 +1,6 @@
 use super::*;
 
+mod pin_gemma;
 #[cfg(test)]
 mod release_llama;
 #[cfg(test)]
@@ -39,12 +40,7 @@ pub(super) fn register(registry: &mut Registry) {
         file("weights", Root::Models, "wake-word/model.int8.onnx", Extract::None, &[]));
     registry.host.adapters.last_mut().unwrap().files.push(
         file("vocab", Root::Models, "wake-word/vocab.json", Extract::None, &[]));
-    for gemma in crate::engines::models::GEMMA {
-        registry.register(Some(gemma.unit), Kind::Model, "analysis", "gemma4-12b", gemma.abi, gemma.quant,
-            file("weights", Root::Models, gemma.weights, Extract::None, &[]));
-        registry.register(Some(gemma.projector), Kind::Model, "analysis", "gemma4-12b-mmproj", gemma.abi, gemma.quant,
-            file("mmproj", Root::Models, gemma.mmproj, Extract::None, &[]));
-    }
+    pin_gemma::register(registry);
     registry.register(Some("langid"), Kind::Model, "analysis", "langid", "gguf", "q8_0",
         file("weights", Root::Models, LANGID.strip_prefix("models/").unwrap(), Extract::None, &[]));
     registry.register(Some("parakeet"), Kind::Model, "analysis", "parakeet-tdt-v3", "gguf", "q8_0",

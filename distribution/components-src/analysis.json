@@ -660,7 +660,13 @@
                   "file_id": "gemma-weights"
                 }
               ],
-              "needs": []
+              "needs": [
+                {
+                  "unit_id": "gemma-mmproj",
+                  "release_id": "2b318d6ebebf093f50ca4376e858325f10703358",
+                  "abi": "gguf-2b318d6ebebf"
+                }
+              ]
             }
           ]
         }
