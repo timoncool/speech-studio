@@ -65,7 +65,13 @@ pub(crate) async fn ipa_suggestions(
         Ok(request) => request,
         Err(code) => return refuse(StatusCode::BAD_REQUEST, code, "body"),
     };
-    let result = tokio::task::spawn_blocking(app::carry(move || {
+    let local = request.include_local_stress_hints;
+    let owner = notes::suggestions::stress_hints::consent(&state.workspace, &pid, &bid, local);
+    let alive = std::sync::Arc::downgrade(&owner);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let repo = state.repo_root.clone();
+    let epoch = local.then(|| crate::model_storage::movement_epoch(&repo));
+    let worker = tokio::task::spawn_blocking(app::carry(move || -> Result<Value, String> {
         let workspace = &state.workspace;
         let dir = workspace.join(&pid);
         let check_revision = || -> Result<(), String> {
@@ -87,20 +93,51 @@ pub(crate) async fn ipa_suggestions(
             if !notes::target(&book, &bid)?.1 { return Err("protected IPA block".into()); }
             Ok(book)
         })?;
-        let reply = notes::suggestions::propose(&pid, &book, &bid, rev, request);
+        let mut reply = notes::suggestions::propose(&pid, &book, &bid, rev, &request)?;
+        if local {
+            check_revision()?;
+            let last = std::cell::Cell::new(std::time::Instant::now());
+            notes::suggestions::stress_hints::attach(&state.repo_root, &state.models_root, &request, &mut reply, || {
+                if !alive.upgrade().is_some_and(|flag| flag.load(std::sync::atomic::Ordering::Acquire))
+                    || tokio::time::Instant::now() >= deadline {
+                    return Err("request_expired");
+                }
+                if epoch == Some(None) || Some(crate::model_storage::movement_epoch(&state.repo_root)) != epoch {
+                    return Err("storage_changed");
+                }
+                if last.get().elapsed() >= std::time::Duration::from_millis(50) {
+                    check_revision().map_err(|_| PROJECT_CHANGED)?;
+                    last.set(std::time::Instant::now());
+                }
+                Ok(())
+            })?;
+        }
         #[cfg(test)]
         if let Some(axum::Extension(gate)) = gate {
             gate();
         }
         with_snapshot_lock(workspace, &pid, false, |_| check_revision())?;
-        reply
-    })).await;
+        Ok(reply)
+    }));
+    let result = if local {
+        match tokio::time::timeout_at(deadline, worker).await {
+            Ok(result) if tokio::time::Instant::now() < deadline => result,
+            _ => return refuse(StatusCode::REQUEST_TIMEOUT, "request_expired", "deadline"),
+        }
+    } else { worker.await };
+    if local && (epoch == Some(None) || Some(crate::model_storage::movement_epoch(&repo)) != epoch) {
+        return refuse(StatusCode::CONFLICT, "storage_changed", "models");
+    }
+    if local && !owner.load(std::sync::atomic::Ordering::Acquire) {
+        return refuse(StatusCode::CONFLICT, "request_expired", "selection");
+    }
     match result {
         Ok(Ok(value)) => ([("x-project-rev", rev.to_string())], Json(value)).into_response(),
         Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, "revision"),
         Ok(Err(e)) if e == AppState::IMPORT_PENDING => AppState::import_error(e),
         Ok(Err(e)) => match e.as_str() {
             "protected IPA block" => refuse(StatusCode::FORBIDDEN, "protected_block", "block"),
+            "storage_changed" | "input_changed" => refuse(StatusCode::CONFLICT, "storage_changed", "models"),
             "missing IPA project" | "missing IPA block" => refuse(StatusCode::NOT_FOUND, "not_found", "target"),
             "unsupported_language" => refuse(StatusCode::BAD_REQUEST, "unsupported_language", "block"),
             "limit" | "invalid_selection" | "invalid_stress" | "markup" | "overlap" =>
@@ -163,11 +200,19 @@ mod suggestion_tests {
             json!({"selection":{"start":7,"end":11,"source":"мука"},"choices":[
                 {"start":0,"end":4,"source":"мука","vowel":0}
             ]}),
-            json!({"selection":{"start":7,"end":11,"source":"мука"},"include_local_stress_hints":true}),
+            json!({"selection":{"start":7,"end":11,"source":"мука"},"include_local_stress_hints":"true"}),
         ] {
             let invalid = AppState::author_ipa_suggestions_request(8797, "book", "line", 1, body).unwrap();
             assert_eq!(api.clone().oneshot(invalid).await.unwrap().status(), StatusCode::BAD_REQUEST);
         }
+        let hints = || AppState::author_ipa_suggestions_request(8797, "book", "line", 1,
+            json!({"selection":{"start":7,"end":11,"source":"мука"},"include_local_stress_hints":true})).unwrap();
+        let response = api.clone().oneshot(hints()).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        let local: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(local["local_stress_sources"].as_array().unwrap().len(), 3);
+        assert_eq!(local["pieces"], result["pieces"]);
         let mut absent = request(1);
         absent.headers_mut().remove("x-project-rev");
         assert_eq!(api.clone().oneshot(absent).await.unwrap().status(), StatusCode::BAD_REQUEST);
@@ -183,7 +228,7 @@ mod suggestion_tests {
         let mut changed = project;
         changed.settings.lang = "ru".into();
         changed.chapters[0].blocks[0].lang = "en".into();
-        let mut racing = request(1);
+        let mut racing = hints();
         let gate: std::sync::Arc<dyn Fn() + Send + Sync> = std::sync::Arc::new(move || {
             storage::save(&workspace, "book", &changed).unwrap();
         });

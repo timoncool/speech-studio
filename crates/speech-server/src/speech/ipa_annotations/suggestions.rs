@@ -9,6 +9,7 @@ use std::{ops::Range, sync::LazyLock};
 
 #[cfg(test)]
 mod tests;
+pub(in crate::speech) mod stress_hints;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -34,7 +35,7 @@ pub(in crate::speech) struct Request {
     #[serde(default, deserialize_with = "bounded_choices")]
     choices: Vec<Choice>,
     #[serde(default)]
-    include_local_stress_hints: bool,
+    pub(in crate::speech) include_local_stress_hints: bool,
 }
 
 fn bounded_choices<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<Choice>, D::Error> {
@@ -66,7 +67,6 @@ pub(in crate::speech) fn parse(bytes: &[u8]) -> Result<Request, &'static str> {
     if !body["selection"].is_object() || body["choices"].as_array().is_some_and(|a| a.iter().any(|v| !v.is_object())) {
         return Err("bad_request");
     }
-    if req.include_local_stress_hints { return Err("local_stress_unavailable"); }
     Ok(req)
 }
 
@@ -111,7 +111,7 @@ fn markup_ranges(text: &str) -> Result<Vec<Range<usize>>, &'static str> {
 }
 
 pub(in crate::speech) fn propose(
-    pid: &str, book: &SpeechProject, bid: &str, rev: u64, request: Request,
+    pid: &str, book: &SpeechProject, bid: &str, rev: u64, request: &Request,
 ) -> Result<Value, String> {
     let block = book.blocks().find(|b| b.id == bid).ok_or("missing IPA block")?;
     if book.lang_of(block) != "ru" { return Err("unsupported_language".into()); }
@@ -122,7 +122,7 @@ pub(in crate::speech) fn propose(
     }
     let text = block.text.as_str();
     if text.len() > 128 * 1024 { return Err("limit".into()); }
-    let selection = request.selection;
+    let selection = &request.selection;
     let focus = Focus { from: selection.start, to: selection.end, expected: selection.source.clone() };
     focus.check(text).map_err(|_| "invalid_selection")?;
     let selected = focus.from as usize..focus.to as usize;

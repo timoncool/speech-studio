@@ -567,7 +567,7 @@ fn ownership(target: &Path, identity: &str) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-fn move_out(root: &Path, home: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
+pub(crate) fn move_out(root: &Path, home: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
     run_move(root, Some(home), cancel, tell)
 }
 
@@ -603,6 +603,7 @@ pub struct MoveRequest {
 
 #[derive(Default)]
 struct Profile {
+    movement: std::sync::atomic::AtomicU64,
     sessions: OnceLock<Arc<crate::app::component_sessions::Sessions>>,
     access: Arc<tokio::sync::RwLock<()>>,
     job: Mutex<MoveState>,
@@ -629,7 +630,36 @@ pub(crate) fn reserve(root: &Path) -> Result<tokio::sync::OwnedRwLockWriteGuard<
         if profile.access.try_read().is_err() { "move_in_progress" } else { "busy" }
     })?;
     sessions(root).check_move().map_err(|_| "busy")?;
+    profile.movement.fetch_add(1, Ordering::Release);
     Ok(permit)
+}
+
+pub(crate) fn movement_epoch(root: &Path) -> Option<u64> {
+    let profile = profile(root);
+    let _guard = profile.access.try_read().ok()?;
+    Some(profile.movement.load(Ordering::Acquire))
+}
+
+pub(crate) fn reading_root(repo: &Path, models: &Path) -> Result<PathBuf> {
+    let meta = fs::symlink_metadata(models)?;
+    if !linked(&meta) {
+        anyhow::ensure!(meta.is_dir(), "invalid_root");
+        return Ok(models.canonicalize()?);
+    }
+    anyhow::ensure!(models == repo.join("models"), "unmanaged_root");
+    let target = link_target(models).context("unresolved_root")?;
+    anyhow::ensure!(target.is_absolute() && target.file_name().is_some_and(|name| name == "models")
+        && target.parent().and_then(Path::file_name).is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(HOME)),
+        "unmanaged_root");
+    let proof = ownership(&target, &MoveWriter::stored_identity(&target)?)?;
+    let witness = repo.join(WITNESS);
+    let info = fs::symlink_metadata(&witness)?;
+    anyhow::ensure!(info.is_file() && !linked(&info) && info.len() == proof.len() as u64, "invalid_witness");
+    let mut bytes = Vec::new();
+    fs::File::open(witness)?.take(info.len() + 1).read_to_end(&mut bytes)?;
+    let physical = target.canonicalize()?;
+    anyhow::ensure!(bytes == proof && physical == models.canonicalize()?, "unmanaged_root");
+    Ok(physical)
 }
 
 impl Profile {
@@ -736,6 +766,19 @@ mod tests {
     }
 
     #[test]
+    fn foreign_root_cannot_supply_dictionary_files() {
+        let (_root, repo) = studio("unmanaged");
+        let foreign = repo.parent().unwrap().join("other").join(HOME).join("models");
+        fs::create_dir_all(&foreign).unwrap();
+        let profile = repo.parent().unwrap().join("linked");
+        fs::create_dir(&profile).unwrap();
+        let models = profile.join("models");
+        make_link(&foreign, &models).unwrap();
+        assert!(reading_root(&profile, &models).is_err());
+        remove_link(&models).unwrap();
+    }
+
+    #[test]
     fn status_before_and_after_a_move() {
         let (_root, repo) = studio("status");
         assert_eq!(current_dir(&repo), repo.join("models"));
@@ -751,6 +794,7 @@ mod tests {
 
         fs::write(repo.join("models/yue2-cpp/backbone.gguf"), b"weights-longer").unwrap();
         move_out(&repo, &home, &AtomicBool::new(false), &mut |_| {}).unwrap();
+        assert_eq!(reading_root(&repo, &repo.join("models")).unwrap(), home.join("models").canonicalize().unwrap());
         assert_eq!(fs::canonicalize(link_target(&repo.join("models")).unwrap()).unwrap(), fs::canonicalize(home.join("models")).unwrap());
         assert_eq!(fs::canonicalize(current_dir(&repo)).unwrap(), fs::canonicalize(home.join("models")).unwrap());
         assert_eq!(fs::read(repo.join("models/yue2-cpp/backbone.gguf")).unwrap(), b"weights-longer");

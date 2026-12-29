@@ -1,6 +1,6 @@
 use super::*;
 
-fn book(text: &str) -> SpeechProject {
+pub(super) fn book(text: &str) -> SpeechProject {
     let mut book = crate::speech::from_text("Book", "текст", "Reader");
     book.settings.lang = "en".into();
     book.settings.engine = "higgs".into();
@@ -13,7 +13,7 @@ fn book(text: &str) -> SpeechProject {
 
 fn query(book: &SpeechProject, start: usize, source: &str, choices: Value) -> Result<Value, String> {
     let body = json!({"selection":{"start":start,"end":start+source.chars().count(),"source":source},"choices":choices});
-    propose("book", book, "line", 1, parse(body.to_string().as_bytes())?)
+    propose("book", book, "line", 1, &parse(body.to_string().as_bytes())?)
 }
 
 #[test]
@@ -85,7 +85,7 @@ fn strict_and_bounded() {
     let selection = json!({"start":0,"end":1,"source":"я"});
     for body in [
         json!({"selection":selection,"extra":true}),
-        json!({"selection":selection,"include_local_stress_hints":true}),
+        json!({"selection":selection,"include_local_stress_hints":true,"path":"other"}),
         json!({"selection":[0,1,"я"]}),
         json!({"selection":selection,"choices":[[0,1,"я",0]]}),
         json!({"selection":selection,"choices":vec![json!({"start":0,"end":1,"source":"я","vowel":0});257]}),
