@@ -5,6 +5,7 @@ import Transcript from "../src/components/listening/Transcript";
 import ReferenceCheck from "../src/components/listening/ReferenceCheck";
 import ListenSettings from "../src/components/listening/ListenSettings";
 import { FishBatchTool } from "../src/components/setup/AudioTools";
+import * as audioTools from "../src/lib/audioTools";
 import { api, type Capabilities } from "../src/lib/api";
 import { VAD_DEFAULTS, type ListenProject } from "../src/lib/listen";
 import * as person from "../src/lib/person";
@@ -59,7 +60,35 @@ function microphone(container: HTMLElement, phrase = "слово") {
   } };
 }
 
-it("cancels a pending Fish phrase on switching rows without starting generation", async () => {
+it("inserts a Fish phrase without generating audio until explicit Start", async () => {
+  vi.spyOn(api, "voices").mockResolvedValue({ voices: [], broken: [] });
+  const batch = vi.spyOn(audioTools, "fishBatch").mockResolvedValue(undefined);
+  const capabilities: Capabilities = {
+    device: "cuda", tts_quant: "Q8_0", asr_model: "parakeet", asr_label: "Parakeet",
+    ffmpeg: true, languages: ["ru"], voice_modes: [], selection: {},
+  };
+  const { container } = await mount(<FishBatchTool installed cudaBuild="cuda12" capabilities={capabilities} loadError={null} />);
+  await act(async () => container.querySelector("button")!.click());
+  const start = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "settings.fishBatch.start")!;
+  const input = container.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "до  после");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  input.focus();
+  input.setSelectionRange(3, 3);
+  expect(start.disabled).toBe(false);
+  const mic = microphone(container);
+  await mic.dictate();
+  await mic.deliver();
+  expect(input.value).toBe("до слово после");
+  expect(batch).not.toHaveBeenCalled();
+  await act(async () => start.click());
+  expect(batch).toHaveBeenCalledTimes(1);
+  expect(batch.mock.calls[0][0]).toEqual([{ text: "до слово после" }]);
+});
+
+it("cancels a pending Fish phrase on switching rows", async () => {
   vi.spyOn(api, "voices").mockResolvedValue({ voices: [], broken: [] });
   const { container } = await mount(<FishBatchTool installed cudaBuild="cuda12" capabilities={null} loadError={null} />);
   await act(async () => container.querySelector("button")!.click());
