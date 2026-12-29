@@ -9,6 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+mod yo_backup;
+
 const SERVICE: &str = ".speech-txn";
 const WRITER: &str = "writer.lock";
 const JOURNAL: &str = "journal.json";
@@ -740,6 +742,12 @@ impl Transaction {
         let state = snapshot(&path, true)?.ok_or_else(|| invalid(format!("missing staged file: {}", path.display())))?;
         self.remember(&dest)?;
         let old = self.previous[&dest].clone();
+        if yo_backup::is_dictionary(&self.roots, &dest) {
+            if let Some(previous) = &old {
+                let spec = yo_backup::file_spec()?;
+                yo_backup::preserve(self, &dest, previous, &state, spec)?;
+            }
+        }
         self.journal.changes.push(Change { target: dest, old, new: Some(state) });
         self.sources.push(Some(rel));
         Ok(())
@@ -794,6 +802,7 @@ impl Transaction {
         }
         checkpoint()?;
         verify()?;
+        yo_backup::verify(self)?;
         checkpoint()?;
         self.journal.phase = Phase::Committed;
         self.journal.publish(&self.roots)
