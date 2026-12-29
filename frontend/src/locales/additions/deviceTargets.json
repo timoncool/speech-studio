@@ -1,0 +1,98 @@
+{
+  "en": {
+    "deviceTargets": {
+      "title": "Device",
+      "ready": "Available",
+      "confirmed": "Confirmed plan",
+      "unknown": "Card identity not verified",
+      "auto": "Auto uses only permitted devices. External restrictions remain in effect.",
+      "restart": "Changes apply after restarting the studio. The current card is not verified.",
+      "pending": "Pending activation",
+      "local": "Available locally",
+      "plan": "Request plan",
+      "intent": "Requesting a plan saves your preference. Confirm to apply. Files are kept.",
+      "ram": "RAM",
+      "vram": "VRAM"
+    }
+  },
+  "ru": {
+    "deviceTargets": {
+      "title": "Устройство",
+      "ready": "Доступно",
+      "confirmed": "Подтверждённый план",
+      "unknown": "Карта не определена достоверно",
+      "auto": "Авто выбирает только из разрешённых устройств. Внешние ограничения сохраняются.",
+      "restart": "Изменения вступят в силу после перезапуска студии. Текущая карта не подтверждена.",
+      "pending": "Ожидает активации",
+      "local": "Доступно локально",
+      "plan": "Запросить план",
+      "intent": "Запрос плана сохраняет ваш выбор. Подтвердите применение. Файлы сохранятся.",
+      "ram": "ОЗУ",
+      "vram": "Видеопамять"
+    }
+  },
+  "zh": {
+    "deviceTargets": {
+      "title": "设备",
+      "ready": "可用",
+      "confirmed": "已确认的方案",
+      "unknown": "无法确认显卡身份",
+      "auto": "自动模式仅使用获准的设备，外部限制仍然有效。",
+      "restart": "重启工作室后更改生效。当前显卡尚未确认。",
+      "pending": "等待启用",
+      "local": "本地可用",
+      "plan": "请求方案",
+      "intent": "请求方案将保存偏好设置。确认后应用，文件将保留。",
+      "ram": "内存",
+      "vram": "显存"
+    }
+  },
+  "es": {
+    "deviceTargets": {
+      "title": "Dispositivo",
+      "ready": "Disponible",
+      "confirmed": "Plan confirmado",
+      "unknown": "Tarjeta sin identificar",
+      "auto": "El modo automático solo usa dispositivos permitidos. Se mantienen las restricciones externas.",
+      "restart": "Los cambios se aplican al reiniciar el estudio. No se ha confirmado la tarjeta actual.",
+      "pending": "Pendiente de activación",
+      "local": "Disponible localmente",
+      "plan": "Solicitar plan",
+      "intent": "La solicitud guarda tu preferencia. Confirma para aplicarla. Se conservan los archivos.",
+      "ram": "Memoria RAM",
+      "vram": "Memoria de vídeo"
+    }
+  },
+  "pt": {
+    "deviceTargets": {
+      "title": "Dispositivo",
+      "ready": "Disponível",
+      "confirmed": "Plano confirmado",
+      "unknown": "Placa não identificada",
+      "auto": "O modo automático usa apenas dispositivos permitidos. As restrições externas continuam em vigor.",
+      "restart": "As alterações entram em vigor ao reiniciar o estúdio. A placa atual não foi confirmada.",
+      "pending": "Aguardando ativação",
+      "local": "Disponível localmente",
+      "plan": "Solicitar plano",
+      "intent": "O pedido salva sua preferência. Confirme para aplicar. Os arquivos serão mantidos.",
+      "ram": "Memória RAM",
+      "vram": "Memória de vídeo"
+    }
+  },
+  "fr": {
+    "deviceTargets": {
+      "title": "Appareil",
+      "ready": "Disponible",
+      "confirmed": "Plan confirmé",
+      "unknown": "Carte non identifiée",
+      "auto": "Le mode automatique utilise uniquement les appareils autorisés. Les restrictions externes restent en vigueur.",
+      "restart": "Les changements prennent effet au redémarrage du studio. La carte actuelle n’est pas confirmée.",
+      "pending": "En attente d’activation",
+      "local": "Disponible localement",
+      "plan": "Demander un plan",
+      "intent": "La demande enregistre votre préférence. Confirmez pour l’appliquer. Les fichiers sont conservés.",
+      "ram": "Mémoire vive",
+      "vram": "Mémoire vidéo"
+    }
+  }
+}

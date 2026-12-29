@@ -2,6 +2,8 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { LoaderCircle } from "lucide-react";
 import type { SetupStatus } from "../../lib/api";
+import DeviceTargets from "./DeviceTargets";
+import { matchRelease, modelRoutes } from "../../lib/modelRoutes";
 import { checks, packagesFor, submitPackage, transfers, updateCode, validCandidate, validDigest,
   type Action, type Operation } from "../../lib/componentUpdates";
 import { useEscapeLayer } from "../../lib/escape";
@@ -195,6 +197,13 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
                     {row.previousReleaseId && " · " + t("up08.previous") + ": " + row.previousReleaseId}
                     {row.held && " · " + t("up08.held")}</p>
                   <p>{details}</p>
+                  {modelRoutes(status)?.map(route => {
+                    if (!route.targets) return null;
+                    const pkg = route.packages.find(p => matchRelease(route, p, rows) === row);
+                    return pkg && <DeviceTargets key={route.route_id} route={route} pkg={pkg}
+                      disabled={disabled || busy || !!setup.error || !!catalogueErr || row.busy || row.held ||
+                        !!row.reason || row.selectedReleaseId !== row.releaseId} />;
+                  })}
                   {row.reason && <p className="text-[var(--color-warn)]">{t(row.reason.includes("abi") ? "up08.abi"
                     : row.reason.includes("external") ? "up08.external" : "up08.blocked")}</p>}
                   <div className={controls}>

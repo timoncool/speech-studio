@@ -21,6 +21,8 @@ import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadQueuePanel from "./DownloadQueuePanel";
 import ModelRouteSettings from "./ModelRouteSettings";
+import { LegacyDevice } from "./DeviceTargets";
+import { modelRoutes } from "../../lib/modelRoutes";
 import DramaRuntimeStatus from "./DramaRuntimeStatus";
 import { queueItems, queueSupported } from "../../lib/setupQueue";
 import SetupRequirements from "./SetupRequirements";
@@ -239,7 +241,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const selv = (k: string) => slot(cap?.selection, k) ?? "";
   const hasOrKey = cap?.selection?.or_key_set === true;
   // the status follows too: which engine build and which components a choice owes is the server's answer
-  const setSel = (k: string, v: string) => api.setSelection(k, v).catch(() => {});
+  const setSel = (k: string, v: string) => api.setSelection(k, v).catch((error) => {
+    setupErr(error);
+    window.dispatchEvent(new Event(SELECTION_CHANGED));
+  });
   // Голоса выбранной облачной TTS-модели (пол/возраст/русский) для дропдауна + предупреждения о русском.
   const ttsProvider = slot(cap?.selection, "tts_provider") ?? (selv("or_tts_on") === "1" ? "openrouter" : "local");
   const orTtsModel = slot(cap?.selection, ttsProvider === "google" ? "google_tts_model" : "or_tts_model") ?? "";
@@ -519,7 +524,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // аналогии с провайдерами. Независимый ключ на стадию (tts_backend / sep_backend / diar_backend / asr_backend).
   // Озвучка, распознавание, сепарация и диаризация идут на audio.cpp, transcribe.cpp и BSRoformer, у которых
   // есть сборки Vulkan и CUDA 12.9.
+  const deviceRoutes = modelRoutes(status)?.some(route => route.targets !== undefined);
   const backendTabs = (k: string) => {
+    if (deviceRoutes) return null;
     const cur = selv(k) || "auto";
     const gpuOff = !status.gpu.cudaBuild;
     return (
@@ -558,7 +565,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       </div>
       {tab === "models" && <ModelRouteSettings status={status} setup={setup} queuePanel={queuePanel}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />}
-      {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}</div>}
+      {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}{" "}
+        <button type="button" onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
+      </div>}
       <TinyAsrLanguages setup={setup} status={status} loadCap={loadCap}
         selection={JSON.stringify([cap?.selection, picks, tab])}
         disabled={requirementsDisabled || !!capError || !cap || !!asking} />
@@ -600,17 +609,12 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {tab === "models" && (<div ref={modelPanel}>
       <div className="mb-3 space-y-2">
         <GpuNotice gpu={status.gpu} driverUrl={driverUrl} />
-        {(status.gpu.cards.length > 1 || status.gpu.reason === "gpu_missing") && (
-          <label className="block px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[12px]">
-            <span className="font-medium">{t("downloads.gpuCard")}</span>
-            <select value={selv("gpu_index") || "auto"} onChange={(e) => setSel("gpu_index", e.target.value)} className={`mt-1 ${orSelectCls}`}>
-              <option value="auto">{t("downloads.gpuCardAuto")}</option>
-              {status.gpu.cards.map((c) => <option key={c.index} value={String(c.index)}>{`${c.index}: ${c.name} · ${Math.round(c.memoryMb / 1024)} ${t("units.gb")}`}</option>)}
-              {status.gpu.chosen != null && !status.gpu.cards.some((c) => c.index === status.gpu.chosen) && <option value={String(status.gpu.chosen)} disabled>{`${status.gpu.chosen}: —`}</option>}
-            </select>
-            <span className="block mt-1 text-[11px] text-[var(--color-muted)]">{t("downloads.gpuCardHint")}</span>
-          </label>
-        )}
+        {!deviceRoutes && (status.gpu.cards.length > 0 || status.gpu.reason === "gpu_missing" || !!selv("gpu_index")) &&
+          <LegacyDevice gpu={status.gpu} saved={selv("gpu_index") || "auto"}
+            disabled={requirementsDisabled || !cap || !!capError} />}
+        {capError && <div role="alert" className="text-xs text-warn">{t("up08.failed")}{" "}
+          <button type="button" onClick={() => window.dispatchEvent(new Event(SELECTION_CHANGED))}>{t("url.retry")}</button>
+        </div>}
       </div>
       {err && (
         <div className="mb-3 flex items-start gap-2 px-2.5 py-2 rounded-lg border border-[var(--color-danger,#ef4444)]/40 bg-[color-mix(in_oklab,#ef4444_10%,transparent)] text-[11px]">

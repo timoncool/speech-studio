@@ -12,6 +12,7 @@ import type { useSetupStatus } from "../../lib/useSetupStatus";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
 import ProfileSlot from "../ProfileSlot";
+import DeviceTargets from "./DeviceTargets";
 
 type Props = {
   registry?: typeof profileRegistry;
@@ -100,15 +101,13 @@ export default function ModelRouteSettings(props: Props) {
     {pick && !route && <p role="alert">{t("up08.changed")}</p>}
     {route && <>
       <p className="mono text-muted">{route.route_id}</p>
-      <p>{t("modelSettings.requested")}: {[route.requested_backend, route.requested_device, route.requestedTargetId].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
-      <p>{t("modelSettings.planned")}: {[route.planned_backend, route.plannedTargetId].filter(Boolean).join(" · ") || t("queue84.unknown")}</p>
-      <p>{t("up08.running")}: {[route.backend, route.actual_device, route.runningTargetId,
+      {!route.targets && <>
+      <p>{t("modelSettings.requested")}: {[route.requested_backend, route.requested_device].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
+      <p>{t("modelSettings.planned")}: {route.planned_backend || t("queue84.unknown")}</p>
+      <p>{t("up08.running")}: {[route.backend, route.actual_device,
         loaded || route.runningReason || route.identity_reason].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
-      {route.targets?.map(target => <p key={target.targetId} className="text-muted">
-        {target.kind} · {target.capability} · {target.targetId} · {target.reason || target.state}
-        {target.requiredBytes != null && t("modelSettings.memory", { need: fmtBytes(target.requiredBytes),
-          free: target.availableBytes == null ? t("queue84.unknown") : fmtBytes(target.availableBytes) })}
-      </p>)}
+      </>}
+      {route.targets && !route.packages.length && <DeviceTargets route={route} disabled />}
       {problem && problem !== "not_running" && <p className="text-warn">{t("up08.blocked")} · {problem}</p>}
       {(problem || !groups || setup.error) && <button type="button" className={button} onClick={() => {
         void setup.loadCatalogue();
@@ -118,7 +117,8 @@ export default function ModelRouteSettings(props: Props) {
       {route.packages.map(p => {
         const key = JSON.stringify([route.route_id, p.unitId, p.release_id, p.variant]);
         const row = matchRelease(route, p, groups?.get(p.unitId));
-        if (!row) return <p key={key} role="alert">{p.release_id} · {t("up08.changed")}</p>;
+        if (!row) return <div key={key}><DeviceTargets route={route} disabled />
+          <p role="alert">{p.release_id} · {t("up08.changed")}</p></div>;
         const transfer = transfers.get(key);
         const job = transfer && jobs.find(j => j.id === transfer.id);
         const changed = job && (transfer.revision !== route.revision || transfer.target !== route.plannedTargetId);
@@ -129,6 +129,8 @@ export default function ModelRouteSettings(props: Props) {
           {waiting && <button type="button" className={button} onClick={() => props.queuePanel.current?.querySelector("section")?.focus()}>
             {t("queue84.title")} · {job.id}
           </button>}
+          {route.targets && <DeviceTargets route={route} pkg={p} disabled={props.disabled || !!waiting ||
+            !!setup.catalogueBusy || !!setup.error || row.busy || row.held || !!row.reason || row.selectedReleaseId !== p.release_id} />}
           <ReleaseSettings {...props} binding={binding} key={JSON.stringify([route.revision, route.plannedTargetId,
             p.generation, p.session, p.request, custom, route.profile_slug, route.profile_stage, binding?.rules])}
             disabled={!!waiting || props.disabled || !!setup.catalogueBusy} route={route} pkg={p} row={row} transferKey={key} />
@@ -226,6 +228,7 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
 
   return <div ref={root} tabIndex={-1} className="space-y-2 border-t border-border pt-2">
     <p className="font-medium">{name}</p>
+    {row.dependencies.length > 0 && <p>{t("up08.deps")}: {row.dependencies.map(d => [d.unitId, d.releaseId, d.variant].join(" · ")).join(", ")}</p>}
     <p>{size} · {row.installedReleaseId ? t("up08.installed") : t("up08.missing")}
       {pkg.installed && " · " + t("modelSettings.verified")}
       {row.selectedReleaseId && " · " + t("up08.selected") + ": " + row.selectedReleaseId}
@@ -279,7 +282,7 @@ function ReleaseSettings({ setup, status, disabled, route, pkg, row, transferKey
     {error && <p role="alert" className="text-warn">{t("up08.failed")} · {error}</p>}
     {review && <ConfirmDialog title={actionLabel(review.action)} confirmLabel={t("up08.confirm")}
       disabled={busy || snapshot !== review.snapshot} onCancel={() => setReview(null)} onConfirm={() => run(review.action)}
-      message={snapshot !== review.snapshot ? t("up08.changed") : [name, route.planned_backend, review.plan?.plannedTargetId,
+      message={snapshot !== review.snapshot ? t("up08.changed") : [name, route.planned_backend,
         review.action === "install" && size, review.plan?.restartRequired && t("up08.restart"),
         (review.action === "select" || review.action === "rollback") && t("up08.defer")].filter(Boolean).join(" · ")} />}
   </div>;

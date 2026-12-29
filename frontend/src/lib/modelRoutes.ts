@@ -8,7 +8,7 @@ export type Rule = { type: "boolean" } | { type: "integer"; enum?: number[]; min
 export type Scope = "session" | "request";
 export type Target = {
   targetId: string; kind: string; backend: string; capability: string; state: string; reason: string | null;
-  requiredBytes: number | null; availableBytes: number | null;
+  requiredBytes: number | null; availableBytes: number | null; build?: string;
 };
 export type Package = Partial<ProfileSelection> & {
   unitId: string; release_id: string; variant: string; generation: string; installed: boolean; selected: boolean;
@@ -24,6 +24,8 @@ export type ModelRoute = {
   release_id: string | null; generation: string | null; identity_reason: string | null;
   runningReleaseId?: string | null; runningReason?: string | null;
   requestedTargetId?: string | null; plannedTargetId?: string | null; runningTargetId?: string | null;
+  pendingTargetId?: string | null; previousTargetId?: string | null; confirmedTargetId?: string | null;
+  restartRequired?: boolean;
   targets?: Target[]; revision?: string | null; targetReason?: string;
   selectable: boolean; selection_reason: string | null; reason: string | null;
   profile_params: Record<Scope, Record<string, Rule>>; packages: Package[]; packageReason?: string;
@@ -61,7 +63,7 @@ export function buildProfileRegistry(files: Record<string, ProfileModule>) {
       || !Array.isArray(declared) || !declared.length || !declared.every(stage => stages.includes(stage))
       || new Set(declared).size !== declared.length || typeof mod.Renderer !== "function"
       || Object.keys(mod).some(key => key !== "identity" && key !== "Renderer")) {
-      throw new Error(`Invalid profile registration: ${path}`);
+      throw new Error(`invalid_profile_registration: ${path}`);
     }
     registry.set(slug, Object.freeze({
       identity: Object.freeze({ slug, stages: Object.freeze([...declared]) }), Renderer: mod.Renderer,
