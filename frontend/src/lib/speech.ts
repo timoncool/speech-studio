@@ -306,7 +306,7 @@ export const speechApi = {
   replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" | "markers"; name?: string; files?: { name: string; text: string }[] }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
   /** Voices again only the words of the char range `from..to` of a block and puts them in place of those of its take.
    * The text and active take the range was measured on go with it: a block changed while the job waited is refused. */
-  fragmentVoice: (pid: string, bid: string, body: { from: number; to: number; text: string; expect_text: string; expect_take: number | null }) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fragment`, body),
+  fragmentVoice: (pid: string, bid: string, body: { from: number; to: number; text: string; expect_text: string; expect_take: number | null } & ({ keep_timing: true; expect_file: string; expect_ref_file: string; expect_key: string; expect_cut: [number, number] | null } | { keep_timing?: never })) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fragment`, body),
   remove: (pid: string) => sendCoded<{ deleted: string }>("DELETE", `/projects/${pid}`),
   /** Takes back from the recycle bin the project deleted last under this id. */
   restore: (pid: string) => postCoded<{ restored: string }>(`/projects/${pid}/restore`, {}),
