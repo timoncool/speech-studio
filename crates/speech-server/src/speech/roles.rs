@@ -60,6 +60,14 @@ pub(super) fn current_id() -> Option<String> {
     current().as_ref()?.role["id"].as_str().map(str::to_owned)
 }
 
+pub(super) fn performance_link(id: &str) -> Option<(String, String)> {
+    let guard = current();
+    let role = &guard.as_ref()?.role;
+    if role["id"].as_str()? != id { return None; }
+    let link = &role["performance"];
+    Some((link["projectId"].as_str()?.to_owned(), link["characterId"].as_str()?.to_owned()))
+}
+
 fn folder(root: &Path) -> PathBuf {
     root.join(FOLDER)
 }

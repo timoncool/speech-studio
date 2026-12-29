@@ -18,6 +18,7 @@ use crate::{AppState, jobs};
 use super::SpeechPaths;
 
 pub(super) mod archive;
+mod manner;
 pub(super) mod played;
 mod reading;
 
@@ -247,6 +248,10 @@ pub struct TalkVoice {
     pub voice: Option<String>,
     #[serde(default)]
     pub params: Option<crate::engines::tts_host::Params>,
+    #[serde(default, deserialize_with = "manner::present", skip_serializing_if = "Option::is_none")]
+    manner: Option<Option<manner::Selection>>,
+    #[serde(default, rename = "mannerScope", skip_serializing_if = "Option::is_none")]
+    manner_scope: Option<manner::Scope>,
 }
 
 fn talk_voice_path(workspace: &std::path::Path) -> std::path::PathBuf {
@@ -274,6 +279,12 @@ async fn check_profile(paths: &SpeechPaths, engine: &str, profile: &crate::engin
 /// GET /speech/say/voice — the voice chosen for speaking aloud; empty fields: the studio's default.
 pub async fn voice_get(State(st): State<AppState>) -> Response {
     match talk_voice(&st.workspace) {
+        Ok(voice) if st.acting.current().m1 && crate::app::current_actor().starts_with("window:") => {
+            match tokio::task::spawn_blocking(crate::app::carry(move || manner::read(&st, voice))).await {
+                Ok(reply) => reply,
+                Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "unavailable", e.to_string()),
+            }
+        }
         Ok(voice) => Json(voice).into_response(),
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "bad_params", e),
     }
@@ -281,6 +292,12 @@ pub async fn voice_get(State(st): State<AppState>) -> Response {
 
 /// POST /speech/say/voice {engine, voice?, params?} — choose the voice agents speak aloud with when they give none.
 pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chosen): Json<TalkVoice>) -> Response {
+    if chosen.manner.is_some() {
+        return match tokio::task::spawn_blocking(crate::app::carry(move || manner::select(&st, &headers, chosen))).await {
+            Ok(reply) => reply,
+            Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "unavailable", e.to_string()),
+        };
+    }
     if !chosen.engine.is_empty() && crate::engines::get(&chosen.engine).is_none() {
         return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("speech-engine-unknown", engine = chosen.engine.clone()));
     }
@@ -294,11 +311,7 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
             }
         }
     }
-    let body = match serde_json::to_vec_pretty(&chosen) {
-        Ok(b) => b,
-        Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e.to_string()),
-    };
-    if let Err(e) = crate::platform::fs::write_atomic(&talk_voice_path(&st.workspace), &body) {
+    if let Err(e) = manner::save_voice(&st, &chosen) {
         return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e);
     }
     crate::speech::live::voice_chosen();

@@ -1,10 +1,25 @@
 import { ApiError, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
 import type { SpeechParams } from "./speech";
+import type { SampleRef } from "./performance/types";
+import type { SavedRoleManners } from "./performance/roleStyles";
+import { ROLE_CHANGED } from "./mcpBridge";
 
 export type Played = { attempt: number; frames: number; status: "unknown" | "partial" | "complete" | "interrupted"; prefix: string };
 export type SayPhrase = { id: string; text: string; state: "said" | "waiting" | "failed" | "interrupted"; first_ms: number | null; seconds: number | null; played?: Played };
 /** The voice agents speak aloud with when they give none: chosen in Live's sound window. */
-export type TalkVoice = { engine: string; voice: string | null; params: SpeechParams | null };
+export type TalkVoice = {
+  engine: string; voice: string | null; params: SpeechParams | null;
+  manner?: LiveManner | null;
+  mannerScope?: MannerScope;
+  savedRoleManners?: SavedRoleManners;
+  mannerReason?: "missing_contract" | "unavailable" | "missing_consent" | "stale_source";
+};
+export type MannerScope = {
+  roleId: string; characterId: string; projectId: string; revision: number; windowId: string;
+};
+export type LiveManner = Pick<MannerScope, "roleId" | "characterId"> & {
+  styleRev: string; mood: string | null; samples: Required<SampleRef>[];
+};
 export type HeardLine = { start: number; end: number; text: string };
 export type LiveHeard = { running: boolean; lines: HeardLine[]; partial: { start: number; text: string } | null; error: string | null; muted: boolean;
   /** Why Smart Turn did not answer this conversation (its phrase ended by the pause). */
@@ -13,6 +28,7 @@ export type LiveHeard = { running: boolean; lines: HeardLine[]; partial: { start
 /** A role for a Live conversation: a ready idea of who the agent plays, a file in the studio's roles folder. */
 export type LiveRole = {
   id: string;
+  performance?: Pick<MannerScope, "projectId" | "characterId">;
   name: string;
   goal: string | null;
   opens: string | null;
@@ -105,5 +121,9 @@ export const talkApi = {
   },
   silence: () => sendCoded<unknown>("DELETE", "/speech/say"),
   roles: (lang: string) => getCodedPolled<LiveRoles>(`/speech/roles?lang=${encodeURIComponent(lang)}`),
-  setRole: (id: string | null, lang: string) => postCoded<{ playing: PlayingRole | null }>("/speech/role", { id, lang }),
+  setRole: async (id: string | null, lang: string) => {
+    const result = await postCoded<{ playing: PlayingRole | null }>("/speech/role", { id, lang });
+    window.dispatchEvent(new CustomEvent(ROLE_CHANGED, { detail: { changed: "role" } }));
+    return result;
+  },
 };

@@ -1,0 +1,110 @@
+{
+  "en": {
+    "liveManner": {
+      "title": "Role delivery",
+      "saved": "Saved delivery",
+      "mood": "Mood",
+      "base": "Default",
+      "samples": "Expression samples",
+      "source": "Project recording",
+      "save": "Save delivery",
+      "clear": "Clear delivery",
+      "refresh": "Refresh choices",
+      "missing_contract": "Link this role to a project and character profile to choose a delivery.",
+      "unavailable": "Delivery or sample unavailable. Refresh the choices.",
+      "missing_consent": "No consent to use this recording.",
+      "stale_source": "The role or revision has changed. Refresh the choices.",
+      "limit": "This saves the selection only. Live synthesis does not apply it yet."
+    }
+  },
+  "ru": {
+    "liveManner": {
+      "title": "Манера роли",
+      "saved": "Сохранённая манера",
+      "mood": "Настроение",
+      "base": "По умолчанию",
+      "samples": "Образцы выразительности",
+      "source": "Запись проекта",
+      "save": "Сохранить манеру",
+      "clear": "Снять манеру",
+      "refresh": "Обновить список",
+      "missing_contract": "Для выбора манеры свяжите роль с проектом и профилем персонажа.",
+      "unavailable": "Манера или образец недоступны. Обновите список.",
+      "missing_consent": "Нет согласия на использование записи.",
+      "stale_source": "Роль или версия изменилась. Обновите список.",
+      "limit": "Сохраняется только выбор. Синтез в Live пока не применяет манеру."
+    }
+  },
+  "zh": {
+    "liveManner": {
+      "title": "角色表达方式",
+      "saved": "已保存的表达方式",
+      "mood": "情绪",
+      "base": "默认",
+      "samples": "表达样本",
+      "source": "项目录音",
+      "save": "保存表达方式",
+      "clear": "清除表达方式",
+      "refresh": "刷新选项",
+      "missing_contract": "请先将角色关联到项目和角色档案，再选择表达方式。",
+      "unavailable": "表达方式或样本不可用，请刷新选项。",
+      "missing_consent": "尚未获准使用此录音。",
+      "stale_source": "角色或版本已更改，请刷新选项。",
+      "limit": "仅保存选择。实时合成暂不应用此表达方式。"
+    }
+  },
+  "es": {
+    "liveManner": {
+      "title": "Interpretación del papel",
+      "saved": "Interpretación guardada",
+      "mood": "Estado de ánimo",
+      "base": "Predeterminado",
+      "samples": "Muestras de expresión",
+      "source": "Grabación del proyecto",
+      "save": "Guardar interpretación",
+      "clear": "Quitar interpretación",
+      "refresh": "Actualizar opciones",
+      "missing_contract": "Vincula el papel a un proyecto y a un perfil de personaje para elegir la interpretación.",
+      "unavailable": "Interpretación o muestra no disponible. Actualiza las opciones.",
+      "missing_consent": "No hay consentimiento para usar esta grabación.",
+      "stale_source": "El papel o la versión ha cambiado. Actualiza las opciones.",
+      "limit": "Solo se guarda la selección. La síntesis en directo aún no la aplica."
+    }
+  },
+  "pt": {
+    "liveManner": {
+      "title": "Interpretação do papel",
+      "saved": "Interpretação salva",
+      "mood": "Humor",
+      "base": "Padrão",
+      "samples": "Amostras de expressão",
+      "source": "Gravação do projeto",
+      "save": "Salvar interpretação",
+      "clear": "Remover interpretação",
+      "refresh": "Atualizar opções",
+      "missing_contract": "Vincule o papel a um projeto e a um perfil de personagem para escolher a interpretação.",
+      "unavailable": "Interpretação ou amostra indisponível. Atualize as opções.",
+      "missing_consent": "Não há consentimento para usar esta gravação.",
+      "stale_source": "O papel ou a versão mudou. Atualize as opções.",
+      "limit": "Somente a seleção é salva. A síntese ao vivo ainda não a aplica."
+    }
+  },
+  "fr": {
+    "liveManner": {
+      "title": "Interprétation du rôle",
+      "saved": "Interprétation enregistrée",
+      "mood": "Humeur",
+      "base": "Par défaut",
+      "samples": "Échantillons d’expression",
+      "source": "Enregistrement du projet",
+      "save": "Enregistrer l’interprétation",
+      "clear": "Retirer l’interprétation",
+      "refresh": "Actualiser les choix",
+      "missing_contract": "Associez le rôle à un projet et à un profil de personnage pour choisir une interprétation.",
+      "unavailable": "Interprétation ou échantillon indisponible. Actualisez les choix.",
+      "missing_consent": "Aucun consentement pour utiliser cet enregistrement.",
+      "stale_source": "Le rôle ou la version a changé. Actualisez les choix.",
+      "limit": "Seul le choix est enregistré. La synthèse en direct ne l’applique pas encore."
+    }
+  }
+}

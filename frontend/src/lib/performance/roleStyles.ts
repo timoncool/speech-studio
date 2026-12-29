@@ -1,4 +1,20 @@
-import type { LanguagePlan, StyleRevision } from "./types";
+import type { CharacterProfile, LanguagePlan, PerformanceSample, StyleRevision } from "./types";
+
+export type SavedRoleManners = {
+  profile: Pick<CharacterProfile, "id" | "moods"> & { defaultStyleRev: string | null };
+  styles: Pick<StyleRevision, "id" | "rev" | "name" | "purpose">[];
+  samples: (Pick<PerformanceSample, "id" | "rev" | "purpose" | "consent" | "storage" | "availability" | "sampleLang">
+    & { available: boolean })[];
+};
+
+export function roleMannerChoices({ profile, styles }: SavedRoleManners) {
+  const bindings: [string | null, string][] = Object.entries(profile.moods);
+  if (profile.defaultStyleRev) bindings.unshift([null, profile.defaultStyleRev]);
+  return bindings.map(([mood, styleRev]) => ({
+    mood, styleRev,
+    style: styles.find(s => s.purpose === "style" && `${s.id}@${s.rev}` === styleRev),
+  }));
+}
 
 export type Role = { character_id: string; default: string | null; moods: Record<string, string> };
 export type StyleTarget = { character_id: string; target: "default" | { mood: { mood_id: string; name: string } } | { block: { block_id: string } } };

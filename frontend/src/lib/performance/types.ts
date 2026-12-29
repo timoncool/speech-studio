@@ -192,6 +192,7 @@ export interface Pause {
 
 export interface SampleRef {
   id: string
+  rev?: number
   purpose: Purpose
 }
 

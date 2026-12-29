@@ -4,7 +4,7 @@ import { AudioLines, ChevronUp, Pause, Play, SendHorizontal, Square, Volume2, Vo
 import { byPerson, personOnly } from "../../lib/person";
 import { named } from "../../lib/a11y";
 import { api, BASE, slot, type Selection } from "../../lib/api";
-import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
+import { PROJECT_CHANGED, ROLE_CHANGED, SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { voiceGateApi } from "../../lib/voiceGate";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { talkApi } from "../../lib/talk";
@@ -14,6 +14,7 @@ import { errorText } from "../../lib/voices";
 import LevelMeter from "./LevelMeter";
 import TalkSettingsPanel, { type SettingsTab } from "./TalkSettingsPanel";
 import VoicePicker from "../speech/VoicePicker";
+import TalkManner from "./TalkManner";
 import OwnParams from "../speech/OwnParams";
 import { useEngines } from "../../lib/engines";
 import type { EngineCaps, ParamSpec, SpeechParams } from "../../lib/speech";
@@ -131,26 +132,63 @@ function engineDefaults(caps: EngineCaps): SpeechParams {
 
 /** The voice agents speak with when they give none, as a project's voice is set: engine, voice of the library and the
  * engine's sampling. */
-function VoiceTab() {
+export function VoiceTab() {
   const { t } = useTranslation();
   const engines = useEngines();
   const [chosen, setChosen] = useState<TalkVoice | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
-  useEffect(() => {
-    const read = () => { talkApi.voice().then(setChosen, (e: unknown) => setProblem(errorText(e))); };
-    read();
-    return onLiveEvents((ev) => { if (ev.kind === "chosen") read(); });
+  const generation = useRef(0);
+  const [pending, setPending] = useState(false);
+  const read = useCallback(() => {
+    const id = ++generation.current;
+    talkApi.voice().then(voice => {
+      if (id !== generation.current) return;
+      setChosen(voice);
+      setProblem(null);
+      setPending(false);
+    }, (e: unknown) => {
+      if (id !== generation.current) return;
+      setChosen(previous => previous?.manner === undefined ? previous : {
+        engine: previous.engine, voice: previous.voice, params: previous.params, manner: null, mannerReason: "unavailable",
+      });
+      setPending(false);
+      setProblem(errorText(e));
+    });
   }, []);
-  const save = (next: TalkVoice) => {
-    setChosen(next);
-    talkApi.setVoice(next).then(() => setProblem(null), (e: unknown) => setProblem(errorText(e)));
+  const refresh = () => {
+    setPending(true);
+    read();
+  };
+  useChanged(ROLE_CHANGED, refresh);
+  useChanged(PROJECT_CHANGED, notice => {
+    if (chosen?.mannerScope && (!notice.pid || notice.pid === chosen.mannerScope.projectId)) refresh();
+  });
+  useEffect(() => {
+    read();
+    const unsubscribe = onLiveEvents((ev) => { if (ev.kind === "chosen") read(); });
+    return () => { generation.current++; unsubscribe(); };
+  }, [read]);
+  const save = ({ engine, voice, params }: TalkVoice) => {
+    const id = ++generation.current;
+    setPending(true);
+    talkApi.setVoice({ engine, voice, params }).then(saved => {
+      if (generation.current !== id) return;
+      setChosen(saved);
+      setProblem(null);
+      setPending(false);
+      if (chosen?.manner !== undefined) read();
+    }, (e: unknown) => {
+      if (generation.current !== id) return;
+      setPending(false);
+      setProblem(errorText(e));
+    });
   };
   if (!chosen || !engines) return problem ? <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p> : <p className="text-[11px] text-[var(--color-muted)]">…</p>;
   const engine = chosen.engine || "qwen3-tts";
   const caps = engines.find((e) => e.id === engine);
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px]";
   return (
-    <div className="space-y-3">
+    <fieldset disabled={pending} className="min-w-0 space-y-3">
       <label className="block space-y-1.5 text-[11px] text-[var(--color-muted)]">{t("speech.engine")}
         <select value={engine} onChange={(e) => save({ engine: e.target.value, voice: null, params: null })} className={field}>
           {engines.map((e) => <option key={e.id} value={e.id} disabled={!!e.unavailable} title={e.unavailable ?? undefined}>{e.name}</option>)}
@@ -160,8 +198,9 @@ function VoiceTab() {
         <VoicePicker value={chosen.voice} onChange={(v) => save({ ...chosen, engine, voice: v })} label={t("speech.voice")} engine={engine} className={field} />
       </label>
       {caps && <OwnParams engine={engine} value={chosen.params} inherited={engineDefaults(caps)} onChange={(p) => save({ ...chosen, engine, params: p })} label={t("talk.ownParams")} />}
+      {chosen.manner !== undefined && !pending && <TalkManner voice={chosen} refresh={refresh} />}
       {problem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p>}
-    </div>
+    </fieldset>
   );
 }
 
