@@ -197,6 +197,50 @@ async fn replacement_and_loss() {
 }
 
 #[tokio::test]
+async fn saved_nested_playback_url_rejects_replacement_after_fresh_probe() {
+    let studio = Studio::new(b"RIFF0000WAVEoriginal");
+    let folder = studio.path.with_file_name("Set");
+    fs::create_dir(&folder).unwrap();
+    let path = folder.join(NAME);
+    fs::rename(&studio.path, &path).unwrap();
+    let listed = studio.send("GET", "/renders", &[]).await;
+    let list: Value = serde_json::from_slice(&bytes(listed).await).unwrap();
+    let render = &list["renders"][0];
+    let id = render["file"].as_str().unwrap();
+    let encoded = percent_encoding::utf8_percent_encode(id, percent_encoding::NON_ALPHANUMERIC);
+    let url = format!("/projects/{}/exports/{encoded}", render["pid"].as_str().unwrap());
+    let probe = format!("{url}?render_probe=1");
+    let before = studio.send("HEAD", &probe, &[]).await;
+    assert_eq!(before.status(), StatusCode::OK);
+    let saved = before.headers()[REV].to_str().unwrap();
+    let playback = format!("{url}?render_rev={saved}");
+
+    let time = path.metadata().unwrap().modified().unwrap();
+    fs::rename(&path, studio._root.path().join("previous.wav")).unwrap();
+    fs::write(&path, b"RIFF0000WAVEforeign!").unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(time).unwrap();
+    let after = studio.send("HEAD", &probe, &[]).await;
+    assert_eq!(after.status(), StatusCode::OK);
+    assert_eq!(before.headers()[header::CONTENT_LENGTH], after.headers()[header::CONTENT_LENGTH]);
+    assert_ne!(after.headers()[REV], saved);
+    assert_eq!(studio.send("HEAD", &playback, &[]).await.status(), StatusCode::CONFLICT);
+    for extra in [vec![], vec![("range", "bytes=12-19")], vec![("range", "bytes=12-19"), ("x-speech-agent", "1")]] {
+        let stale = studio.send("GET", &playback, &extra).await;
+        assert_eq!(stale.status(), StatusCode::CONFLICT);
+        assert!(!stale.headers().contains_key(REV));
+        assert!(!stale.headers().contains_key(header::CONTENT_RANGE));
+        assert_eq!(stale.headers()[header::CACHE_CONTROL], "no-store");
+        let body = bytes(stale).await;
+        assert!(!body.windows(8).any(|window| window == b"foreign!"));
+        assert_eq!(serde_json::from_slice::<Value>(&body).unwrap()["error"], "render_changed");
+    }
+    let current = format!("{url}?render_rev={}", after.headers()[REV].to_str().unwrap());
+    let fresh = studio.send("GET", &current, &[("range", "bytes=12-19")]).await;
+    assert_eq!(fresh.status(), StatusCode::PARTIAL_CONTENT);
+    assert_eq!(&bytes(fresh).await[..], b"foreign!");
+}
+
+#[tokio::test]
 async fn mutation_during_stream() {
     let data = vec![1; 700000];
     let studio = Studio::new(&data);
