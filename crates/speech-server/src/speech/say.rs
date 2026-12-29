@@ -253,13 +253,30 @@ fn talk_voice_path(workspace: &std::path::Path) -> std::path::PathBuf {
     workspace.join(".talk-voice.json")
 }
 
-fn talk_voice(workspace: &std::path::Path) -> TalkVoice {
-    std::fs::read(talk_voice_path(workspace)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+fn talk_voice(workspace: &std::path::Path) -> Result<TalkVoice, String> {
+    match std::fs::read(talk_voice_path(workspace)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(TalkVoice::default()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+async fn check_profile(paths: &SpeechPaths, engine: &str, profile: &crate::engines::profiles::ProfileSelection)
+    -> Result<(), String>
+{
+    let (root, library) = (paths.repo_root.clone(), paths.models_root.clone());
+    let (engine, profile) = (engine.to_owned(), profile.clone());
+    tokio::task::spawn_blocking(move || {
+        crate::engines::profiles::synthesis::Session::capture(&root, &library, &engine, &profile).map(|_| ())
+    }).await.map_err(|e| e.to_string())?
 }
 
 /// GET /speech/say/voice — the voice chosen for speaking aloud; empty fields: the studio's default.
-pub async fn voice_get(State(st): State<AppState>) -> Json<TalkVoice> {
-    Json(talk_voice(&st.workspace))
+pub async fn voice_get(State(st): State<AppState>) -> Response {
+    match talk_voice(&st.workspace) {
+        Ok(voice) => Json(voice).into_response(),
+        Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "bad_params", e),
+    }
 }
 
 /// POST /speech/say/voice {engine, voice?, params?} — choose the voice agents speak aloud with when they give none.
@@ -268,8 +285,13 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
         return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("speech-engine-unknown", engine = chosen.engine.clone()));
     }
     if let Some(p) = &chosen.params {
-        if let Err(e) = p.checked() {
+        if let Err(e) = p.checked_for(Some(&chosen.engine)) {
             return refuse(StatusCode::BAD_REQUEST, "bad_params", e);
+        }
+        if let Some(profile) = &p.model_profile {
+            if let Err(e) = check_profile(&crate::speech::api::paths(&st), &chosen.engine, profile).await {
+                return refuse(StatusCode::CONFLICT, "model_missing", e);
+            }
         }
     }
     let body = match serde_json::to_vec_pretty(&chosen) {
@@ -289,9 +311,14 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
     // a conversation going on takes the new voice at its next phrase: the engine loads now, not in that phrase
     if !chosen.engine.is_empty() && sessions().values().any(|s| s.follows) {
         let (paths, engine, voice) = (crate::speech::api::paths(&st), chosen.engine.clone(), chosen.voice.clone());
+        let profile = chosen.params.as_ref().and_then(|p| p.model_profile.clone());
         tokio::task::spawn_blocking(move || {
             crate::speech::live::voice_loading(Some(&engine));
-            if let Err(e) = crate::speech::jobs::warm(&paths, &engine, voice.as_deref(), "auto") {
+            let loaded = match profile {
+                Some(profile) => crate::engines::tts_host::warm_profile(&paths, &engine, &profile),
+                None => crate::speech::jobs::warm(&paths, &engine, voice.as_deref(), "auto").map(|_| ()),
+            };
+            if let Err(e) = loaded {
                 tracing::warn!("say: the new voice's engine was not warmed: {e}");
             }
             crate::speech::live::voice_loading(None);
@@ -311,7 +338,10 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
         return refuse(StatusCode::CONFLICT, "no_window", t!("speak-aloud-no-window"));
     }
     let field = |n: &str| body.get(n).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    let chosen = talk_voice(&st.workspace);
+    let chosen = match talk_voice(&st.workspace) {
+        Ok(voice) => voice,
+        Err(e) => return refuse(StatusCode::CONFLICT, "bad_params", e),
+    };
     let own_engine = field("engine");
     let engine = own_engine.clone().or_else(|| Some(chosen.engine.clone()).filter(|e| !e.is_empty())).unwrap_or_else(|| crate::engines::qwen_tts::ENGINE.to_string());
     let Some(manifest) = crate::engines::get(&engine) else {
@@ -329,6 +359,12 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
         project.settings.params = p;
     }
     project.settings.engine = engine;
+    let profile = project.settings.params.model_profile.clone();
+    if let Some(selection) = &profile {
+        if let Err(e) = check_profile(&crate::speech::api::paths(&st), &project.settings.engine, selection).await {
+            return refuse(StatusCode::CONFLICT, "model_missing", e);
+        }
+    }
     project.settings.qc.asr_check = false;
     project.settings.qc.takes = 1;
     project.settings.qc.similarity = false;
@@ -344,7 +380,11 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
     let (paths, engine, voice, lang) = (crate::speech::api::paths(&st), project.settings.engine.clone(), project.settings.voice.clone(), project.settings.lang.clone());
     tokio::task::spawn_blocking(move || {
         crate::speech::live::voice_loading(Some(&engine));
-        if let Err(e) = warm(&paths, &engine, voice.as_deref(), &lang) {
+        let loaded = match profile {
+            Some(profile) => crate::engines::tts_host::warm_profile(&paths, &engine, &profile),
+            None => warm(&paths, &engine, voice.as_deref(), &lang).map(|_| ()),
+        };
+        if let Err(e) = loaded {
             tracing::warn!("say: the engine was not warmed before the first phrase: {e}");
         }
         crate::speech::live::voice_loading(None);
@@ -427,15 +467,28 @@ async fn voice(paths: SpeechPaths, queue: jobs::JobQueue, sid: String, phrases: 
     if phrases.is_empty() {
         return Json(json!({ "voicing": 0 })).into_response();
     }
-    let chosen = follows.then(|| talk_voice(&paths.workspace)).filter(|c| !c.engine.is_empty());
+    let chosen = match follows.then(|| talk_voice(&paths.workspace)).transpose() {
+        Ok(voice) => voice.filter(|c| !c.engine.is_empty()),
+        Err(e) => return refuse(StatusCode::CONFLICT, "bad_params", e),
+    };
     let manifest = chosen.as_ref().and_then(|c| crate::engines::get(&c.engine));
+    if let Some(c) = &chosen {
+        if let Some(profile) = c.params.as_ref().and_then(|p| p.model_profile.as_ref()) {
+            if let Err(e) = check_profile(&paths, &c.engine, profile).await {
+                return refuse(StatusCode::CONFLICT, "model_missing", e);
+            }
+        }
+    }
     let speaker = t!("speech-narrator");
     let added = crate::speech::edit(&paths.workspace, &sid, |project| {
         if let (Some(c), Some(m)) = (&chosen, &manifest) {
             let s = &mut project.settings;
-            if s.engine != c.engine || s.voice != c.voice {
+            if s.engine != c.engine || s.voice != c.voice
+                || s.params.model_profile.as_ref() != c.params.as_ref().and_then(|p| p.model_profile.as_ref())
+            {
                 s.engine = c.engine.clone();
                 s.voice = c.voice.clone();
+                s.params.model_profile = None;
                 s.params.engine_defaults(m);
                 if let Some(p) = c.params.clone() {
                     s.params = p;

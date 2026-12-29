@@ -562,14 +562,39 @@ fn prepare_modes(
     Ok(Vec::new())
 }
 
+fn check_profiles(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Result<(), String> {
+    let mut checked = std::collections::HashSet::new();
+    for &(_, b) in blocks {
+        if let Some(profile) = &project.params_of(b).model_profile {
+            let engine = project.engine_of(b);
+            if checked.insert(profile.model_key(engine)?) {
+                crate::engines::profiles::synthesis::Session::capture(&p.repo_root, &p.models_root, engine, profile)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+impl SpeechPaths {
+    pub(crate) fn profile_readiness(&self, project: &SpeechProject) -> Option<(&'static str, String)> {
+        let blocks = project.blocks().enumerate().collect::<Vec<_>>();
+        engines_not_ready(self, project, &blocks, None)
+    }
+}
+
 fn engines_not_ready(
     p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)], selection: Option<&QueuedSelection>,
 ) -> Option<(&'static str, String)> {
     if blocks.is_empty() {
         return None;
     }
+    if let Err(error) = check_profiles(p, project, blocks) {
+        return Some(("model_missing", error));
+    }
     let mut engines: Vec<&str> = Vec::new();
     for &(_, b) in blocks {
+        if project.params_of(b).model_profile.is_some() { continue; }
         if !engines.contains(&project.engine_of(b)) {
             engines.push(project.engine_of(b));
         }
@@ -731,8 +756,11 @@ fn prepare_scope(
         if let Some((_, error)) = engines_not_ready(p, project, blocks, scope.selection.as_deref()) {
             return Err(format!("{QUEUED_UNAVAILABLE}{error}"));
         }
-    } else if used.contains(&VOXCPM) && scope.selection.is_none() {
-        voxcpm_source(&p.models_root)?;
+    } else {
+        check_profiles(p, project, blocks)?;
+        if used.contains(&VOXCPM) && scope.selection.is_none() {
+            voxcpm_source(&p.models_root)?;
+        }
     }
     // one error naming every block that cannot be voiced, before any model loads
     if let Some(e) = missing_voice(p, project, blocks) {

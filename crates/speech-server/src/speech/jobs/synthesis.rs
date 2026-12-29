@@ -250,6 +250,11 @@ fn synth_using_bound<E>(
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
     let mut params = take_params(project.checked_params(b)?, n);
+    crate::jobs::check_cancelled()?;
+    if let Some(profile) = &params.model_profile {
+        let Some(JobSnapshot::Host(host)) = snapshot else { return Err("unsupported_mode".into()) };
+        host.prepare_profile(&p.repo_root, profile)?;
+    }
     let manifest = crate::engines::get(own);
     let presets: Vec<&str> = manifest.as_ref().map(|m| m.presets.iter().map(|p| p.id).collect()).unwrap_or_default();
     let voice = project.voice_of(b);
@@ -348,6 +353,12 @@ fn synth_using_bound<E>(
         }
     }
     let voice_origin = take_origin::local_voice(preset.as_deref(), None, None, false)?;
+    if params.model_profile.is_some() {
+        let piece = reference.as_ref().ok_or_else(|| t!("render-audio8-needs-voice"))?;
+        if piece.text.as_deref().is_none_or(|text| text.trim().is_empty()) {
+            return Err("reference_text_required".into());
+        }
+    }
     let tag = snapshot.map_or_else(|| engine_tag(p, project, own), JobSnapshot::tag);
     let instruct = Some(b.direction.trim()).filter(|d| !d.is_empty() && (drama || crate::engines::qwen_tts::is_engine(own)));
     let spoken_lang = take_language(project, b);
@@ -488,7 +499,7 @@ fn synth_using_bound<E>(
         return Err(t!("speech-block-silent"));
     }
     let mut fitted = fit(out)?;
-    if fitted.over {
+    if fitted.over && !crate::jobs::current().is_some_and(|job| job.probe) {
         // the fitplan ladder of Dub: once more, faster while the engine's speed has room, else another seed
         let mut again = params.clone();
         if speeds && params.speed < SPEED_MAX {
@@ -814,6 +825,10 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     let preset = render_preset(&project, &b);
     let mut inputs = VoxInputs::default();
     let snapshot = JobSnapshot::capture(p, &project, &b, &mut inputs)?;
+    let profile_generation = if let Some(profile) = &project.params_of(&b).model_profile {
+        let Some(JobSnapshot::Host(host)) = &snapshot else { return Err("unsupported_mode".into()) };
+        Some(host.prepare_profile(&p.repo_root, profile)?)
+    } else { None };
     let lang = project.lang_of(&b);
     let limit = reference_limit_for(p, engine);
     let generation = if engine == VOXCPM {
@@ -857,9 +872,12 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
     for (name, entries) in [("before", Vec::new()), ("after", vec![rule])] {
         let stress = sp::stress_applies(&project, &b, &b.text);
         let read = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), Some(voice_of.as_str()).filter(|v| !v.is_empty()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?.text;
-        let made_of = serde_json::to_vec(&(
+        let mut made_of = serde_json::to_vec(&(
             &read, &voice_of, engine, &version, project.params_of(&b), lang, &reference,
         )).map_err(|e| e.to_string())?;
+        if let Some(generation) = &profile_generation {
+            made_of.extend_from_slice(generation.as_bytes());
+        }
         let file = format!("{}.flac", &blake3::hash(&made_of).to_hex()[..20]);
         let path = dir.join(&file);
         verify(&version)?;

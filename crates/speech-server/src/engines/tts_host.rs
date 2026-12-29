@@ -424,7 +424,8 @@ impl Model {
 #[derive(Clone, Debug)]
 pub(crate) enum HostSnapshot {
     Versioned(VersionedSnapshot),
-    Fixed { root: PathBuf, engine: &'static str, preset: Option<String>, profile: OnceLock<String> },
+    Fixed { root: PathBuf, engine: &'static str, preset: Option<String>, profile: OnceLock<String>,
+        selection: OnceLock<super::profiles::ProfileSelection>, session: OnceLock<super::profiles::synthesis::Session> },
 }
 
 // Same cache identity as speech::jobs::engine_tag. These local engines
@@ -451,14 +452,27 @@ impl HostSnapshot {
             models::DRAMA_TTS => models::DRAMA_TTS,
             _ => return VersionedSnapshot::capture(root, id, preset).map(|s| s.map(Self::Versioned)),
         };
-        Ok(Some(Self::Fixed { root: root.into(), engine, preset, profile: OnceLock::new() }))
+        Ok(Some(Self::Fixed { root: root.into(), engine, preset, profile: OnceLock::new(),
+            selection: OnceLock::new(), session: OnceLock::new() }))
     }
 
     pub(crate) fn select_profile(&self, selection: &super::profiles::ProfileSelection) -> Result<(), String> {
-        if let Self::Fixed { engine, profile, .. } = self {
-            profile.set(selection.model_key(engine)?).map_err(|_| t!("render-model-changed"))?;
-        }
+        let Self::Fixed { engine, profile, selection: saved, .. } = self else {
+            return Err("unsupported_mode".into());
+        };
+        if *engine != acpp::AUDIO8 { return Err("unsupported_mode".into()); }
+        profile.set(selection.model_key(acpp::AUDIO8)?).map_err(|_| t!("render-model-changed"))?;
+        saved.set(selection.clone()).map_err(|_| t!("render-model-changed"))?;
         Ok(())
+    }
+
+    pub(crate) fn prepare_profile(&self, repo: &Path, requested: &super::profiles::ProfileSelection) -> Result<String, String> {
+        let Self::Fixed { root, engine, session, selection, .. } = self else { return Err("unsupported_mode".into()) };
+        if selection.get() != Some(requested) { return Err("route_changed".into()); }
+        let current = super::profiles::synthesis::Session::capture(repo, root, engine, requested)?;
+        let bound = session.get_or_init(|| current.clone());
+        if bound != &current { return Err("generation_changed".into()); }
+        Ok(bound.generation().to_owned())
     }
 
     pub(crate) fn tag(&self) -> String {
@@ -471,8 +485,9 @@ impl HostSnapshot {
     pub(crate) fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
         match self {
             Self::Versioned(snapshot) => snapshot.verify(id, preset, tag),
-            Self::Fixed { engine, preset: selected, .. } => {
+            Self::Fixed { engine, preset: selected, session, .. } => {
                 crate::jobs::check_cancelled()?;
+                if let Some(bound) = session.get() { bound.verify()?; }
                 if id != *engine || &preset != selected || tag != fixed_tag(engine) {
                     return Err(t!("render-model-changed"));
                 }
@@ -484,11 +499,14 @@ impl HostSnapshot {
     pub(crate) fn bind(&self, repo_root: &Path, id: &str, preset: Option<&str>) -> Result<Tts, String> {
         match self {
             Self::Versioned(snapshot) => snapshot.bind(repo_root, id, preset),
-            Self::Fixed { root, profile, .. } => {
+            Self::Fixed { root, selection, session, .. } => {
                 self.verify(id, preset.map(str::to_owned), &self.tag())?;
+                if let Some(profile) = selection.get().filter(|_| session.get().is_none()) {
+                    self.prepare_profile(repo_root, profile)?;
+                }
                 match id {
                     crate::engines::supertonic::ENGINE => supertonic(repo_root, root),
-                    crate::engines::audio8::ENGINE => audio8_selected(repo_root, root, profile.get().cloned()),
+                    crate::engines::audio8::ENGINE => audio8_selected(repo_root, root, session.get().cloned()),
                     models::DRAMA_TTS => drama(root),
                     _ => Err(t!("render-model-changed")),
                 }
@@ -576,7 +594,8 @@ impl VersionedSnapshot {
 #[derive(Clone, PartialEq)]
 enum HostKey {
     Model(Model),
-    Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity, profile: Option<String> },
+    Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity,
+        profile: Option<super::profiles::synthesis::Session> },
     Other(String),
 }
 
@@ -1036,17 +1055,45 @@ pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
     audio8_selected(repo_root, models_root, None)
 }
 
-fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<String>) -> Result<Tts, String> {
-    if !crate::engines::audio8::installed(models_root) {
+pub(crate) fn warm_profile(paths: &crate::speech::SpeechPaths, engine: &str, profile: &super::profiles::ProfileSelection)
+    -> Result<(), String>
+{
+    let selected = HostSnapshot::capture(&paths.models_root, engine, None)?.ok_or("unsupported_mode")?;
+    selected.select_profile(profile)?;
+    selected.bind(&paths.repo_root, engine, None).map(|_| ())
+}
+
+#[cfg(test)]
+pub(super) fn profile_loads(root: &Path, sessions: &[super::profiles::synthesis::Session]) -> Result<usize, String> {
+    let host = Mutex::new(None);
+    let pending = PendingUnloads::default();
+    let mut loads = 0;
+    for session in sessions {
+        let key = HostKey::Audio8 {
+            repo: root.into(), root: root.join("models"), build: session.build,
+            weights: revision(&session.path)?, profile: Some(session.clone()),
+        };
+        let resident = load_or_reuse(&host, key, session.build.backend(), &pending, crate::jobs::check_cancelled, || {
+            loads += 1;
+            Ok(session.entry())
+        })?;
+        assert!(resident.engine == session.entry());
+    }
+    Ok(loads)
+}
+
+fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<super::profiles::synthesis::Session>) -> Result<Tts, String> {
+    if profile.is_none() && !crate::engines::audio8::installed(models_root) {
         return Err(t!("render-audio8-missing"));
     }
     let build = acpp::build_for(models::server_choice(models_root, "tts_backend"))?;
     let key = HostKey::Audio8 {
-        repo: repo_root.into(), root: models_root.into(), build, profile,
-        weights: revision(&crate::engines::audio8::gguf(models_root))?,
+        repo: repo_root.into(), root: models_root.into(), build, profile: profile.clone(),
+        weights: revision(&profile.as_ref().map_or_else(|| super::audio8::gguf(models_root), |s| s.path.clone()))?,
     };
     let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_audio8(), || {
-        let e = crate::engines::audio8::Model::load(repo_root, models_root).map_err(|e| t!("render-audio8-load-failed", error = e))?;
+        let e = super::audio8::Model::load_selected(repo_root, models_root, profile.as_ref())
+            .map_err(|e| t!("render-audio8-load-failed", error = e))?;
         key.check_audio8()?;
         if e.backend() != build.backend() {
             return Err(t!("render-model-changed"));
@@ -1061,9 +1108,10 @@ fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<String>
 impl HostKey {
     fn check_audio8(&self) -> Result<(), String> {
         crate::jobs::check_cancelled()?;
-        let Self::Audio8 { root, build, weights, .. } = self else { return Err(t!("render-model-changed")) };
+        let Self::Audio8 { root, build, weights, profile, .. } = self else { return Err(t!("render-model-changed")) };
+        if profile.as_ref().is_some_and(|session| session.build != *build) { return Err("backend_conflict".into()); }
         if acpp::build_for(models::server_choice(root, "tts_backend"))? != *build
-            || revision(&crate::engines::audio8::gguf(root))? != *weights
+            || revision(&profile.as_ref().map_or_else(|| super::audio8::gguf(root), |s| s.path.clone()))? != *weights
         {
             return Err(t!("render-model-changed"));
         }
@@ -1497,6 +1545,7 @@ pub struct Request<'a> {
 
 /// One attempt at a phrase, owned by the guarded synthesis thread.
 struct Call {
+    profile: Option<super::profiles::ProfileSelection>,
     text: String,
     lang: String,
     ref_wav: Option<PathBuf>,
@@ -1803,7 +1852,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     }
     guard.run_attempt(attempt, live, crate::jobs::cancelled, || engine.cancel(), retire, move |live| {
         remaining(Duration::MAX)?;
-        let Call { text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
+        let Call { profile, text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
         let t = native_text(t, instruct.as_deref(), drama);
         // an engine that does not stream gives the window the whole take once it is done
         let mut streamed = false;
@@ -1840,7 +1889,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                 streamed = live.is_some();
                 let sr = e.sample_rate();
                 serde_json::from_str::<serde_json::Map<String, Value>>(&op).map_err(|e| e.to_string()).and_then(|opts| {
-                    e.speak(&t, &lang, rw.as_deref(), rt.as_deref(), opts, &mut |piece| {
+                    e.speak_selected(&t, &lang, rw.as_deref(), rt.as_deref(), opts, profile.as_ref(), &mut |piece| {
                         if let Some(phrase) = &live {
                             phrase.chunk(piece, sr);
                         }
@@ -2037,6 +2086,9 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Result<Synth, String> {
     let probe = matches!(operation, Operation::Transfer(_)) || crate::jobs::current().is_some_and(|job| job.probe);
     let take = synth_attempts(engine, req, operation, probe)?;
+    if let HostKey::Audio8 { profile: Some(session), .. } = &engine.0.key {
+        session.verify()?;
+    }
     if probe {
         crate::jobs::check_cancelled()?;
         if let Some(live) = &req.live {
@@ -2066,7 +2118,22 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
     let expected = expected_secs(req.text, req.lang);
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
     let cap = speech_limit(req, chars) as usize;
-    let fixed = req.params.seed_mode != "random";
+    let profile = req.params.model_profile.as_ref();
+    if profile.is_some() {
+        if !matches!(&engine.0.key, HostKey::Audio8 { profile: Some(_), .. })
+            || req.preset.is_some() || req.instruct.is_some()
+        {
+            return Err("unsupported_mode".into());
+        }
+        if req.ref_wav.is_none() || req.ref_text.is_none_or(|text| text.trim().is_empty()) {
+            return Err("reference_text_required".into());
+        }
+    }
+    let requested_seed = match profile.and_then(|p| p.request.get("seed")) {
+        Some(super::profiles::Parameter::Integer(seed)) => Some(*seed),
+        _ => None,
+    };
+    let fixed = requested_seed.is_some() || req.params.seed_mode != "random";
     let aloud = played_aloud(&req.live);
     let tries = if fixed || aloud || probe { 1 } else { 3 };
     let mut defects = Vec::new();
@@ -2074,7 +2141,9 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
     let mark = req.live.as_ref().map(|live| live.mark());
     let mut latest = 0;
     for attempt in 0..tries {
-        let seed = if fixed { req.params.seed } else { req.fresh_seed.wrapping_add(attempt as u64 * 7919) } % SEED_RANGE;
+        let seed = requested_seed.unwrap_or_else(|| {
+            (if fixed { req.params.seed } else { req.fresh_seed.wrapping_add(attempt as u64 * 7919) }) % SEED_RANGE
+        });
         // the first attempt keeps the asked sampling; a retry falls back to the engine's recommended sampling (#18).
         let p = if attempt == 0 { req.params } else { req.recommended };
         let temperature = p.temperature;
@@ -2088,6 +2157,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         })
         .to_string();
         let call = Call {
+            profile: profile.cloned(),
             text: req.text.to_string(),
             lang: req.lang.to_string(),
             ref_wav: req.ref_wav.map(Path::to_path_buf),

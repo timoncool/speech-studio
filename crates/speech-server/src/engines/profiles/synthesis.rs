@@ -1,0 +1,345 @@
+use super::{ProfileSelection, ProfileSnapshot};
+use crate::components::capabilities;
+use crate::engines::{acpp, models};
+use acpp_server::{asset::Build, ModelEntry, ServerConfig};
+use serde_json::{json, Map, Value};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+
+#[derive(Clone, Debug)]
+pub(crate) struct Session {
+    pub build: Build,
+    pub path: PathBuf,
+    generation: String,
+    root: PathBuf,
+    library: PathBuf,
+    snapshot: ProfileSnapshot,
+    row: Value,
+}
+
+impl PartialEq for Session {
+    fn eq(&self, other: &Self) -> bool {
+        self.build == other.build && self.path == other.path && self.root == other.root
+            && self.library == other.library && self.snapshot == other.snapshot
+    }
+}
+
+fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value, String> {
+    let packages = row["packages"].as_array().ok_or("packages_absent")?;
+    let mut selected = packages.iter().filter(|p| p["selected"] == true);
+    let package = selected.next().ok_or_else(|| row["packageReason"].as_str().unwrap_or("not_selected"))?;
+    if selected.next().is_some() || package["generation"] != generation || package["installed"] != true {
+        return Err("generation_changed".into());
+    }
+    if package["unitId"] != acpp::AUDIO8 || package["protocol"] != "audio8"
+        || package["abi"] != "gguf" || package["variant"] != "q8_0"
+        || package["files"].as_array().is_none_or(|files| files.len() != 1 || files[0]["role"] != "weights")
+    {
+        return Err("package_incompatible".into());
+    }
+    Ok(package)
+}
+
+impl Session {
+    pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
+        crate::jobs::check_cancelled()?;
+        selection.checked(Some(engine))?;
+        if engine != acpp::AUDIO8 { return Err("unsupported_mode".into()); }
+        let settings = models::try_load_selection(library).map_err(|e| e.to_string())?;
+        if settings.get("tts_backend").or_else(|| settings.get("local_backend"))
+            .is_some_and(|v| !matches!(v.as_str(), Some("cpu" | "auto" | "gpu" | "cuda" | "vulkan")))
+        {
+            return Err("backend_unavailable".into());
+        }
+        let lease = acpp::audio_snapshot(root)?.acquire(engine).map_err(|e| format!("{engine}: {e:#}"))?;
+        let path = lease.lookup(&format!("models/audio8/{}", speech_engines::audio8::GGUF)).map_err(|e| e.to_string())?;
+        let build = acpp::build_for(models::server_choice(library, "tts_backend"))?;
+        let entry = ModelEntry::audio8_tts(acpp::AUDIO8, &path);
+        let caps = capabilities::synthesis(root, library, &entry)?;
+        let routes = caps["routes"].as_array().ok_or("route_missing")?;
+        let mut matches = routes.iter().filter(|row| row["route_id"] == selection.route_id);
+        let row = matches.next().ok_or("route_missing")?;
+        if matches.next().is_some() { return Err("ambiguous_route".into()); }
+        Self::admit(root, library, path, build, lease.generation(), row.clone(), selection)
+    }
+
+    fn admit(root: &Path, library: &Path, path: PathBuf, build: Build, generation: &str,
+        mut row: Value, selection: &ProfileSelection) -> Result<Self, String>
+    {
+        let selected = package(&row, generation)?.clone();
+        if !path.is_file() { return Err("artifact_missing".into()); }
+        for key in ["release_id", "generation", "protocol", "abi", "files"] {
+            row[key] = selected[key].clone();
+        }
+        if row["planned_backend"] != acpp::backend_key(build.backend()) { return Err("backend_conflict".into()); }
+        if let Some(target) = row["targets"].as_array().and_then(|targets|
+            targets.iter().find(|t| t["targetId"] == row["plannedTargetId"]))
+        {
+            if let Some(required) = target["requiredBytes"].as_u64() {
+                if target["availableBytes"].as_u64().ok_or("memory_unknown")? < required {
+                    return Err(if target["kind"] == "cpu" { "insufficient_ram" } else { "insufficient_vram" }.into());
+                }
+            }
+        }
+        // Cold routes have no advertised fields. Validate the address now and the
+        // exact field scopes against the server before submitting speech.
+        let mut address = selection.clone();
+        address.request.clear();
+        address.session.clear();
+        let mut snapshot = super::resolve(std::slice::from_ref(&row), &address, None).map_err(str::to_owned)?;
+        snapshot.selection.session.clone_from(&selection.session);
+        crate::jobs::check_cancelled()?;
+        Ok(Self { root: root.into(), library: library.into(), generation: generation.into(), build, path, snapshot, row })
+    }
+
+    pub(crate) fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        let current = Self::capture(&self.root, &self.library, acpp::AUDIO8, &self.snapshot.selection)?;
+        if self != &current {
+            return Err("generation_changed".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn entry(&self) -> ModelEntry {
+        let mut entry = ModelEntry::audio8_tts(acpp::AUDIO8, &self.path);
+        for (name, value) in &self.snapshot.selection.session {
+            entry.session_options.insert(name.clone(), Value::String(json!(value).to_string()));
+        }
+        entry
+    }
+
+    pub(crate) fn options(&self, config: &ServerConfig, selection: &ProfileSelection,
+        cancel: &AtomicBool) -> Result<Map<String, Value>, String>
+    {
+        let mut row = self.row.clone();
+        capabilities::check_speech(config, &self.entry(), &mut row, self.build, cancel)?;
+        self.request_options(row, selection)
+    }
+
+    fn request_options(&self, row: Value, selection: &ProfileSelection) -> Result<Map<String, Value>, String> {
+        let mut previous = self.snapshot.clone();
+        previous.selection.request.clone_from(&selection.request);
+        super::resolve(&[row], selection, Some(&previous)).map_err(str::to_owned)?;
+        Ok(selection.request.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engines::{audio8, tts_host};
+    use acpp_server::{Flow, Mode, SpeechRequest, VoiceRef};
+    use std::{fs, io::Write, net::TcpListener, sync::atomic::Ordering, time::Duration};
+
+    fn fixture(root: &Path) -> (Value, ProfileSelection) {
+        let mut row = capabilities::route("audio.cpp", "audio8_tts", acpp::AUDIO8, "tts", Mode::Streaming, false);
+        row["planned_backend"] = "cpu".into();
+        row["requested_backend"] = "cpu".into();
+        row["installed"] = true.into();
+        row["available"] = true.into();
+        row["reason"] = "not_running".into();
+        row["route_id"] = super::super::route_id(&row).into();
+        row["packages"] = json!([{
+            "selected":true, "installed":true, "unitId":"audio8", "generation":"a", "release_id":"one",
+            "protocol":"audio8", "abi":"gguf", "variant":"q8_0", "files":[{"role":"weights"}]
+        }]);
+        let profile = serde_json::from_value(json!({
+            "route_id": row["route_id"], "session":{"incremental_streaming":true}, "request":{"seed":42}
+        })).unwrap();
+        fs::write(root.join(audio8::GGUF), b"GGUFfixture").unwrap();
+        (row, profile)
+    }
+
+    fn admit(root: &Path, row: &Value, profile: &ProfileSelection) -> Result<Session, String> {
+        profile.checked(Some(acpp::AUDIO8))?;
+        Session::admit(root, &root.join("models"), root.join(audio8::GGUF), Build::Cpu, "a", row.clone(), profile)
+    }
+
+    fn running(session: &Session) -> Value {
+        let mut row = session.row.clone();
+        row["running"] = true.into();
+        row["usable"] = true.into();
+        row["reason"] = Value::Null;
+        row["backend"] = "cpu".into();
+        row["session_params"] = json!(["incremental_streaming"]);
+        row["request_params"] = json!(["seed", "stream_chunk_frames"]);
+        row
+    }
+
+    #[test]
+    fn warm_session_changes_only_with_loader_inputs() {
+        use super::super::Parameter;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (row, mut selection) = fixture(root);
+        let a = admit(root, &row, &selection).unwrap();
+        let reference = root.join("reader.wav");
+        let record = |sample| {
+            crate::audio::wavio::write_mono_f32(&reference, &[sample; 1600], 16000).unwrap();
+            crate::voices::audio_revision(&reference).unwrap()
+        };
+        let original = record(0.1);
+        let changed = record(0.2);
+        assert_ne!(original, changed);
+        selection.request.insert("seed".into(), Parameter::Integer(43));
+        let next = admit(root, &row, &selection).unwrap();
+        assert_eq!(a.request_options(running(&a), &selection).unwrap()["seed"], 43);
+        selection.session.insert("incremental_streaming".into(), Parameter::Flag(false));
+        let b = admit(root, &row, &selection).unwrap();
+        assert!(a.request_options(running(&a), &selection).is_err());
+        let mut other = a.clone();
+        other.path = root.join("other.gguf");
+        fs::write(&other.path, b"GGUFanother").unwrap();
+        let mut backend = a.clone();
+        backend.build = Build::Vulkan;
+        assert_eq!(tts_host::profile_loads(root, &[a.clone(), next, b, a.clone(), other, backend, a]).unwrap(), 6);
+    }
+
+    #[tokio::test]
+    async fn say_and_render_refuse_an_unselected_package_even_with_loose_weights() {
+        use axum::{extract::State, http::StatusCode, Json};
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(dir.path());
+        let (_, profile) = fixture(dir.path());
+        let loose = audio8::gguf(&state.models_root);
+        fs::create_dir_all(loose.parent().unwrap()).unwrap();
+        fs::write(loose, b"GGUFfixture").unwrap();
+        let params = tts_host::Params { model_profile: Some(profile.clone()), ..Default::default() };
+        let voice = serde_json::from_value(json!({"engine":acpp::AUDIO8,"params":params})).unwrap();
+        let result = crate::speech::talk::voice_set(State(state.clone()), Default::default(), Json(voice)).await;
+        assert_eq!(result.status(), StatusCode::CONFLICT);
+        assert!(!state.workspace.join(".talk-voice.json").exists());
+        let paths = crate::speech::SpeechPaths {
+            repo_root: state.repo_root.clone(), models_root: state.models_root.clone(),
+            workspace: state.workspace.clone(), voices_dir: dir.path().join("voices"),
+        };
+        let mut project = crate::speech::from_text("Book", "Sample.", "Reader");
+        project.settings.engine = acpp::AUDIO8.into();
+        project.settings.params = params;
+        let (code, reason) = paths.profile_readiness(&project).unwrap();
+        assert_eq!(code, "model_missing");
+        assert!(reason.contains("not_selected"), "{reason}");
+        let host = tts_host::RenderSnapshot::capture_for_render(&state.models_root, acpp::AUDIO8, None)
+            .unwrap().unwrap();
+        host.select_profile(&profile).unwrap();
+        assert!(host.prepare_profile(&state.repo_root, &profile).unwrap_err().contains("not_selected"));
+        assert!(host.bind(&state.repo_root, acpp::AUDIO8, None).is_err());
+    }
+
+    #[test]
+    fn invalid_or_disappeared_inputs_refuse_before_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (row, profile) = fixture(root);
+        for (key, value) in [("abi", json!("wrong")), ("generation", json!("b")), ("selected", json!(false)),
+            ("installed", json!(false)), ("variant", json!("unknown"))]
+        {
+            let mut bad = row.clone();
+            bad["packages"][0][key] = value;
+            assert!(admit(root, &bad, &profile).is_err());
+        }
+        let session = admit(root, &row, &profile).unwrap();
+        for (key, value) in [("backend", json!("cuda")), ("generation", json!("b")),
+            ("session_params", json!([])), ("request_params", json!(["stream_chunk_frames"]))]
+        {
+            let mut live = running(&session);
+            live[key] = value;
+            assert!(session.request_options(live, &profile).is_err());
+        }
+        fs::remove_file(&session.path).unwrap();
+        assert!(admit(root, &row, &profile).is_err());
+        fs::write(root.join("active.json"), br#"{"tts_backend":"unknown"}"#).unwrap();
+        assert_eq!(Session::capture(root, root, acpp::AUDIO8, &profile).unwrap_err(), "backend_unavailable");
+    }
+
+    #[test]
+    fn session_to_reference_request_to_pcm_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (row, profile) = fixture(dir.path());
+        let session = admit(dir.path(), &row, &profile).unwrap();
+        let entry = session.entry();
+        assert_eq!(entry.path, session.path);
+        assert_eq!(entry.session_options["incremental_streaming"], "true");
+        assert!(!entry.session_options.contains_key("seed"));
+        for chunks in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let config = acpp::config(dir.path(), vec![session.entry()], Build::Cpu);
+            fs::create_dir_all(&config.data_dir).unwrap();
+            fs::write(config.config_path(), json!({
+                "host":"127.0.0.1", "port":listener.local_addr().unwrap().port(), "backend":"cpu",
+                "device":0, "models":config.models
+            }).to_string()).unwrap();
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    for body in [json!({"backend":"cpu","status":"ok"}), json!({"data":[{
+                        "id":"audio8","params":[{"name":"incremental_streaming"},{"name":"stream_chunk_frames"},{"name":"seed"}]
+                    }]})] {
+                        let (mut socket, _, _) = acpp::tests::receive(&listener);
+                        let body = body.to_string();
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                    }
+                    let (mut socket, _, _) = acpp::tests::receive(&listener);
+                    let params = if chunks { json!([{"name":"stream_chunk_frames"}]) } else { json!([]) };
+                    let body = json!({"data":[{"id":"audio8","params":params}]}).to_string();
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+                    if !chunks {
+                        let (mut socket, _, bytes) = acpp::tests::receive(&listener);
+                        let body: Value = serde_json::from_slice(&bytes).unwrap();
+                        assert_eq!(body["voice_ref"]["path"], "sample.wav");
+                        assert_eq!(body["reference_text"], "sample");
+                        assert_eq!(body["options"], json!({"seed":42}));
+                        let wav = crate::audio::wavio::encode_wav(&[0.5; 2080], 44100, 1);
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", wav.len()).unwrap();
+                        socket.write_all(&wav).unwrap();
+                    }
+                });
+                let cancel = AtomicBool::new(false);
+                let options = session.options(&config, &profile, &cancel).unwrap();
+                assert_eq!(json!(options), json!({"seed":42}));
+                let req = SpeechRequest {
+                    model: entry.id.clone(), input: "test".into(), voice_ref: Some(VoiceRef::Path("sample.wav".into())),
+                    reference_text: Some("sample".into()), language: Some("fr".into()), options, stall: Duration::from_secs(5),
+                };
+                let mut heard = Vec::new();
+                let samples = audio8::render(44100, &cancel, &mut |p| heard.extend_from_slice(p), |emit| {
+                    audio8::request(&base, req.clone(), &cancel, emit, |request, delta| {
+                        assert!(chunks);
+                        assert_eq!(request.options["seed"], 42);
+                        assert_eq!(request.options["stream_chunk_frames"], 8);
+                        delta(&[0.5; 2064]);
+                        delta(&[0.5; 16]);
+                        Ok(2080)
+                    })
+                }).unwrap();
+                assert_eq!(heard, samples);
+                assert_eq!(samples.len(), 32);
+            });
+        }
+    }
+
+    #[test]
+    fn cancellation_does_not_retry_or_accept_a_partial_take() {
+        let stop = AtomicBool::new(true);
+        let render = audio8::render(44100, &stop, &mut |_| panic!(), |_| panic!());
+        assert_eq!(render.unwrap_err(), crate::jobs::CANCELLED);
+        let gate = acpp::one_at_a_time("profile-test");
+        assert!(acpp::one_at_a_time_or_cancel("profile-test", &stop).is_err());
+        drop(gate);
+        stop.store(false, Ordering::SeqCst);
+        let mut calls = 0;
+        let render = audio8::render(44100, &stop, &mut |_| stop.store(true, Ordering::SeqCst), |emit| {
+            calls += 1;
+            assert_eq!(emit(&[0.5; 4096]), Flow::Stop);
+            assert_eq!(emit(&[0.2; 4096]), Flow::Stop);
+            Ok(())
+        });
+        assert_eq!(render.unwrap_err(), crate::jobs::CANCELLED);
+        assert_eq!(calls, 1);
+    }
+}
+

@@ -12,6 +12,7 @@ use acpp_server::{AcppError, Backend, Flow, SpeechRequest, VoiceRef};
 use serde_json::{json, Map, Value};
 
 use super::{acpp, tts_host};
+use super::profiles::{ProfileSelection, synthesis::Session};
 
 pub use speech_engines::audio8::*;
 
@@ -47,7 +48,7 @@ fn supports_chunks(bytes: &[u8]) -> Result<bool, String> {
     Ok(supported)
 }
 
-fn request(
+pub(super) fn request(
     base: &str, mut req: SpeechRequest, cancel: &AtomicBool, emit: &mut dyn FnMut(&[f32]) -> Flow,
     stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<usize, AcppError>,
 ) -> Result<(), String> {
@@ -80,6 +81,9 @@ fn request(
         }
         return Ok(());
     }
+    if req.options.contains_key(CHUNK_FRAMES) {
+        return Err("unsupported_mode".into());
+    }
     tracing::info!("Audio8: {base} does not advertise {CHUNK_FRAMES} for audio8; requesting a whole WAV");
     let Some(VoiceRef::Path(path)) = req.voice_ref else {
         return Err(t!("render-audio8-needs-voice"));
@@ -105,7 +109,7 @@ fn request(
     Ok(())
 }
 
-fn render(
+pub(super) fn render(
     rate: u32, cancel: &AtomicBool, piece: &mut dyn FnMut(&[f32]),
     mut ask: impl FnMut(&mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String>,
 ) -> Result<Vec<f32>, String> {
@@ -153,6 +157,7 @@ fn render(
 
 /// Audio8 TTS on the audio.cpp server; dropping it frees its memory there.
 pub struct Model {
+    profile: Option<Session>,
     connection: acpp::SpeechServer,
     repo_root: PathBuf,
     rate: u32,
@@ -163,16 +168,24 @@ pub struct Model {
 impl Model {
     /// On the build of the voicing device chosen in the settings (`tts_backend`; «auto» — see [`crate::engines::acpp::build_for`]).
     pub fn load(repo_root: &Path, models_root: &Path) -> Result<Model, String> {
-        let gguf = gguf(models_root);
+        Self::load_selected(repo_root, models_root, None)
+    }
+
+    pub(super) fn load_selected(repo_root: &Path, models_root: &Path, profile: Option<&Session>) -> Result<Model, String> {
+        crate::jobs::check_cancelled()?;
+        let gguf = profile.map_or_else(|| gguf(models_root), |s| s.path.clone());
         if !gguf.is_file() {
             return Err(t!("render-audio8-model-missing", path = gguf.display().to_string()));
         }
         let _selection = crate::speech::SpeechPaths::queued_backend(models_root)?;
-        let (connection, rate) = acpp::SpeechServer::load(repo_root, models_root, acpp::AUDIO8)?;
+        let (connection, rate) = match profile {
+            Some(session) => acpp::SpeechServer::load_profile(repo_root, models_root, session)?,
+            None => acpp::SpeechServer::load(repo_root, models_root, acpp::AUDIO8)?,
+        };
         if rate as usize != CODEC_RATE {
             return Err(format!("Audio8: unexpected sample rate {rate}"));
         }
-        Ok(Model { connection, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
+        Ok(Model { profile: profile.cloned(), connection, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
     pub fn backend(&self) -> Backend {
@@ -191,6 +204,12 @@ impl Model {
 
     /// The returned phrase is the concatenation of its live pieces, not a second synthesis.
     pub fn speak(&self, text: &str, lang: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32])) -> Result<Vec<f32>, String> {
+        self.speak_selected(text, lang, reference, reference_text, options, None, piece)
+    }
+
+    pub(super) fn speak_selected(&self, text: &str, lang: &str, reference: Option<&Path>, reference_text: Option<&str>,
+        options: Map<String, Value>, selection: Option<&ProfileSelection>, piece: &mut dyn FnMut(&[f32])) -> Result<Vec<f32>, String>
+    {
         let reference = reference.ok_or_else(|| t!("render-audio8-needs-voice"))?;
         let token = Arc::new(AtomicBool::new(false));
         *self.cancel.lock().unwrap_or_else(|p| p.into_inner()) = token.clone();
@@ -207,10 +226,19 @@ impl Model {
             stall: SPEECH_STALL,
         };
         render(self.rate, &token, piece, |emit| {
-            let server = self.connection.refresh(&held, &token)?;
+            let mut req = req.clone();
+            let server = match (&self.profile, selection) {
+                (Some(profile), Some(selection)) => {
+                    let server = self.connection.refresh_profile(&held, &token, profile)?;
+                    req.options = profile.options(server.config(), selection, &token)?;
+                    server
+                }
+                (None, None) => self.connection.refresh(&held, &token)?,
+                _ => return Err("route_changed".into()),
+            };
             acpp::speech_session(&server, acpp::AUDIO8)?;
             let base = Self::base(&server.config().config_path())?;
-            request(&base, req.clone(), &token, emit, |req, emit| {
+            request(&base, req, &token, emit, |req, emit| {
                 server.speech_stream(req, &token, emit).map(|done| done.samples)
             })
         })

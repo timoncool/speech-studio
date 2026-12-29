@@ -293,6 +293,38 @@ pub(crate) fn audio_specs() -> Vec<(&'static str, &'static str, &'static str, Mo
 }
 
 fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
+    collect_paths(root, library, selection, None)
+}
+
+pub(crate) fn synthesis(root: &Path, library: &Path, entry: &ModelEntry) -> Result<Value, String> {
+    let selection = models::try_load_selection(library).map_err(|e| e.to_string())?;
+    let mut caps = collect_paths(root, library, &selection, Some(entry));
+    if let Some(reason) = caps["reason"].as_str() {
+        return Err(reason.into());
+    }
+    engines::profiles::packages::publish(root, library, &mut caps);
+    Ok(caps)
+}
+
+pub(crate) fn check_speech(config: &ServerConfig, expected: &ModelEntry, row: &mut Value,
+    build: Build, cancel: &std::sync::atomic::AtomicBool) -> Result<(), String>
+{
+    let port = local_port(config)?;
+    let read = |endpoint: &str| -> Result<Value, String> {
+        let bytes = acpp::request_local(&format!("http://127.0.0.1:{port}/{endpoint}"), None,
+            Duration::from_secs(2), cancel)?;
+        if bytes.len() > LIMIT { return Err("probe_failed".into()); }
+        serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    };
+    let observation = Observation { config: config.clone(), health: read("health")?,
+        models: read("v1/models?include_spec=true&include_params=true")? };
+    inspect(row, expected, build, Ok(&observation))?;
+    row["reason"] = Value::Null;
+    row["usable"] = true.into();
+    Ok(())
+}
+
+fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option<&ModelEntry>) -> Value {
     use acpp::*;
     use models::AsrChoice;
 
@@ -341,6 +373,7 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
         _ => speech,
     };
     for (id, family, task, mode) in audio_specs() {
+        if planned.is_some_and(|entry| entry.id != id) { continue; }
         let mut row = route("audio.cpp", family, id, task, mode, local_asr && id == selected);
         if let Some(engine) = engines.iter().find(|e| e.id == id) {
             row["needs_voice"] = json!(engine.needs_voice);
@@ -351,7 +384,7 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
             let build = build?;
             row["planned_backend"] = json!(backend_key(build.backend()));
             package?;
-            let entry = entries.iter().find(|m| m.id == id).ok_or("artifact_missing")?;
+            let entry = planned.or_else(|| entries.iter().find(|m| m.id == id)).ok_or("artifact_missing")?;
             if entry.family != family || entry.task != task || entry.mode != mode {
                 return Err("unsupported_mode");
             }
@@ -362,6 +395,9 @@ fn collect(root: &Path, library: &Path, selection: &Value) -> Value {
             }
             row["installed"] = true.into();
             row["available"] = true.into();
+            // The current resident may belong to a different session. Probe the bound
+            // configuration under the speech gate, not the one being replaced.
+            if planned.is_some() { return Err("not_running"); }
             let observation = match observations.iter().position(|(key, _)| *key == build) {
                 Some(index) => &observations[index].1,
                 None => {

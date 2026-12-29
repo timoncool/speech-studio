@@ -24,7 +24,7 @@ const SPEECH_STALL: Duration = Duration::from_secs(120);
 pub(super) const TRANSPORT_ERROR: &str = "audiocpp_server transport: ";
 
 /// A private current-thread runtime drops the socket and the connection driver before the caller releases the gate.
-pub(super) fn request_local(url: &str, body: Option<&Value>, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+pub(crate) fn request_local(url: &str, body: Option<&Value>, timeout: Duration, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     let timeout = tts_host::remaining(timeout)?;
     if cancel.load(Ordering::SeqCst) {
         return Err(crate::jobs::CANCELLED.into());
@@ -167,6 +167,7 @@ pub(crate) fn training_gates(group: &crate::engines::hw::MemoryGroup, inventory:
 pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<std::sync::MutexGuard<'static, ()>, String> {
     let gate = gate(key);
     loop {
+        crate::jobs::check_cancelled()?;
         tts_host::remaining(Duration::MAX)?;
         if cancel.load(Ordering::SeqCst) {
             return Err(crate::jobs::CANCELLED.to_string());
@@ -393,8 +394,14 @@ pub(super) fn open_pinned(
     launch(repo_root, config, build, model, snapshot)
 }
 
-fn launch(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot)
+fn launch(repo: &Path, config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot)
     -> Result<Arc<Server>, String>
+{
+    launch_bound(repo, config, build, model, snapshot, None)
+}
+
+fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snapshot: &JobSnapshot,
+    profile: Option<&super::profiles::synthesis::Session>) -> Result<Arc<Server>, String>
 {
     let mut leases = Vec::new();
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
@@ -433,6 +440,14 @@ fn launch(repo: &Path, mut config: ServerConfig, build: Build, model: &str, snap
             bind_model(&mut config, model, &path)?;
             leases.push(lease);
         }
+    }
+    if let Some(profile) = profile {
+        let entry = config.models.iter_mut().find(|m| m.id == model).ok_or("model_missing")?;
+        if entry.path != profile.path || model != AUDIO8 || build != profile.build {
+            return Err("generation_changed".into());
+        }
+        *entry = profile.entry();
+        profile.verify()?;
     }
     let server = shared_or_start(config, model, acpp_server::SERVERS.running(build.backend()),
         Server::config, Server::alive, |config| configured_server(repo, config, build, model))?;
@@ -714,6 +729,31 @@ pub(super) struct SpeechServer<S = Server, M = &'static str> {
 }
 
 impl SpeechServer {
+    pub(super) fn load_profile(repo: &Path, library: &Path, profile: &super::profiles::synthesis::Session)
+        -> Result<(Self, u32), String>
+    {
+        let stop = AtomicBool::new(false);
+        let job = crate::jobs::current();
+        let cancel = job.as_ref().and_then(|job| job.probe_stop()).unwrap_or(&stop);
+        let held = one_at_a_time_or_cancel(backend_key(profile.build.backend()), cancel)?;
+        crate::jobs::check_cancelled()?;
+        let server = launch_bound(repo, config(repo, models(library), profile.build), profile.build,
+            AUDIO8, &audio_snapshot(repo)?, Some(profile))?;
+        if cancel.load(Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
+        let rate = server.speech_rate(AUDIO8).map_err(|e| localize(&e))?;
+        drop(held);
+        Ok((Self { repo_root: repo.into(), models_root: library.into(), build: profile.build,
+            model: AUDIO8, current: Mutex::new(server) }, rate))
+    }
+
+    pub(super) fn refresh_profile(&self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
+        profile: &super::profiles::synthesis::Session) -> Result<Arc<Server>, String>
+    {
+        self.refresh_with(held, stop, |repo, library, build, model, _| {
+            launch_bound(repo, config(repo, models(library), build), build, model, &audio_snapshot(repo)?, Some(profile))
+        })
+    }
+
     pub(super) fn load(repo_root: &Path, models_root: &Path, model: &'static str) -> Result<(Self, u32), String> {
         let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
         Self::load_on(repo_root, models_root, build, model)

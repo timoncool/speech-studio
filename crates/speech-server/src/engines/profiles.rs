@@ -74,6 +74,8 @@ profiles! {
 #[cfg(test)]
 mod tests;
 
+pub(crate) mod synthesis;
+
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(untagged)]
 pub(crate) enum Parameter {
@@ -97,7 +99,7 @@ pub(crate) struct ProfileSelection {
     pub target_id: Option<String>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProfileSnapshot {
     selection: ProfileSelection,
     binding: Value,
