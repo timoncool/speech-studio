@@ -14,6 +14,7 @@ import { askCloud } from "../lib/cloudConsent";
 import { named } from "../lib/a11y";
 import { useStore } from "../store";
 import { Tip } from "./Hint";
+import { AnswerReading, AnswerReadings } from "./AnswerReading";
 
 const SUGGESTIONS = ["what", "voice", "check", "listen"] as const;
 const LIST_ITEM = /^\s*(?:[-*•]|\d+[.)])\s+/;
@@ -328,16 +329,21 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
               </div>
             </div>
           )}
+          <AnswerReadings key={recipientKey(who)}>
           {entries.map((entry) => entry.role === "user" ? (
             <div key={entry.id} className="ml-6 rounded-lg bg-[color-mix(in_oklab,var(--color-accent)_15%,transparent)] px-3 py-2 text-[12px] leading-relaxed whitespace-pre-wrap break-words">{entry.text}</div>
           ) : (
             <div key={entry.id} className="space-y-1.5">
               {entry.tools.length > 0 && <ul className="space-y-1" aria-label={t("chat.tools")}>{entry.tools.map((tool) => <ToolChip key={tool.id} tool={tool} />)}</ul>}
               {entry.text && <AnswerText text={entry.text} />}
+              {entry.role === "assistant" && entry.text.trim() && entry.error === null &&
+                !(busy && entry === entries.at(-1)) && !entry.tools.some(tool => tool.state === "running") &&
+                <AnswerReading entry={entry} />}
               {!entry.text && !entry.error && busy && entry === entries[entries.length - 1] && entry.tools.every((tool) => tool.state !== "running") && <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" aria-label={t("chat.thinking")} />}
               {entry.error && <p role="alert" className="flex gap-1 text-[11px] text-[var(--color-warn)]"><CircleAlert size={12} className="mt-px shrink-0" />{entry.error}</p>}
             </div>
           ))}
+          </AnswerReadings>
         </div>
         <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="shrink-0 border-t border-[var(--color-border)] p-2">
           <div className="flex items-end gap-2">

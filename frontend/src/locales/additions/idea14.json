@@ -1,0 +1,110 @@
+{
+  "en": {
+    "idea14": {
+      "mode": "Reading mode",
+      "markdown": "Answer without markup",
+      "literal": "Verbatim",
+      "play": "Listen",
+      "stop": "Stop",
+      "checking": "Checking voice…",
+      "ready": "Local: {{engine}}",
+      "unavailable": "Check the local Live voice and volume.",
+      "starting": "Preparing…",
+      "waiting": "Waiting for playback to finish…",
+      "stopped": "Stopped",
+      "finished": "Playback complete",
+      "failed": "Could not read this answer. Check the Live voice.",
+      "stopFailed": "Could not confirm that playback stopped."
+    }
+  },
+  "ru": {
+    "idea14": {
+      "mode": "Режим чтения",
+      "markdown": "Ответ без разметки",
+      "literal": "Дословно",
+      "play": "Прослушать",
+      "stop": "Остановить",
+      "checking": "Проверка голоса…",
+      "ready": "Локально: {{engine}}",
+      "unavailable": "Проверьте локальный голос и громкость Live.",
+      "starting": "Подготовка…",
+      "waiting": "Ожидание окончания воспроизведения…",
+      "stopped": "Остановлено",
+      "finished": "Воспроизведение завершено",
+      "failed": "Не удалось озвучить ответ. Проверьте голос Live.",
+      "stopFailed": "Не удалось подтвердить остановку воспроизведения."
+    }
+  },
+  "zh": {
+    "idea14": {
+      "mode": "朗读模式",
+      "markdown": "去除标记后朗读回答",
+      "literal": "逐字朗读",
+      "play": "收听",
+      "stop": "停止",
+      "checking": "正在检查语音…",
+      "ready": "本地：{{engine}}",
+      "unavailable": "请检查 Live 的本地语音和音量。",
+      "starting": "正在准备…",
+      "waiting": "正在等待播放结束…",
+      "stopped": "已停止",
+      "finished": "播放完毕",
+      "failed": "无法朗读此回答。请检查 Live 语音。",
+      "stopFailed": "无法确认播放是否已停止。"
+    }
+  },
+  "es": {
+    "idea14": {
+      "mode": "Modo de lectura",
+      "markdown": "Respuesta sin formato",
+      "literal": "Literal",
+      "play": "Escuchar",
+      "stop": "Detener",
+      "checking": "Comprobando la voz…",
+      "ready": "En este equipo: {{engine}}",
+      "unavailable": "Comprueba la voz local y el volumen de Live.",
+      "starting": "Preparando…",
+      "waiting": "Esperando a que termine la reproducción…",
+      "stopped": "Detenido",
+      "finished": "Reproducción finalizada",
+      "failed": "No se pudo leer la respuesta. Comprueba la voz de Live.",
+      "stopFailed": "No se pudo confirmar que se detuviera la reproducción."
+    }
+  },
+  "pt": {
+    "idea14": {
+      "mode": "Modo de leitura",
+      "markdown": "Resposta sem marcação",
+      "literal": "Ao pé da letra",
+      "play": "Ouvir",
+      "stop": "Parar",
+      "checking": "Verificando a voz…",
+      "ready": "Neste dispositivo: {{engine}}",
+      "unavailable": "Confira a voz local e o volume do Live.",
+      "starting": "Preparando…",
+      "waiting": "Aguardando o fim da reprodução…",
+      "stopped": "Interrompido",
+      "finished": "Reprodução concluída",
+      "failed": "Não foi possível ler a resposta. Confira a voz do Live.",
+      "stopFailed": "Não foi possível confirmar a interrupção da reprodução."
+    }
+  },
+  "fr": {
+    "idea14": {
+      "mode": "Mode de lecture",
+      "markdown": "Réponse sans balisage",
+      "literal": "Mot à mot",
+      "play": "Écouter",
+      "stop": "Arrêter",
+      "checking": "Vérification de la voix…",
+      "ready": "Sur cet appareil : {{engine}}",
+      "unavailable": "Vérifiez la voix locale et le volume de Live.",
+      "starting": "Préparation…",
+      "waiting": "En attente de la fin de la lecture…",
+      "stopped": "Lecture arrêtée",
+      "finished": "Lecture terminée",
+      "failed": "Impossible de lire la réponse. Vérifiez la voix de Live.",
+      "stopFailed": "Impossible de confirmer l’arrêt de la lecture."
+    }
+  }
+}
