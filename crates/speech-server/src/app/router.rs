@@ -246,6 +246,25 @@ async fn profiles_window(request: axum::extract::Request, next: axum::middleware
 }
 
 impl AppState {
+    /// Native IPC must verify the main author webview before calling this.
+    pub fn author_ipa_request(
+        port: u16, pid: &str, bid: &str, revision: u64, action: Option<serde_json::Value>,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !crate::platform::workspace::is_pid(pid) || bid.trim().is_empty() {
+            return Err("invalid_target");
+        }
+        let bid = percent_encoding::utf8_percent_encode(bid, percent_encoding::NON_ALPHANUMERIC);
+        let mut request = acting_settings::author_request(port, None);
+        if let Some(action) = action {
+            *request.method_mut() = axum::http::Method::POST;
+            request.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+            *request.body_mut() = axum::body::Body::from(action.to_string());
+        }
+        *request.uri_mut() = format!("/projects/{pid}/blocks/{bid}/ipa-annotations").parse().map_err(|_| "invalid_target")?;
+        request.headers_mut().insert(tools::REV_HEADER, revision.into());
+        Ok(request)
+    }
+
     /// Native IPC callers must first verify the main author webview, as for acting settings.
     pub fn author_performance_request(
         port: u16, pid: &str, editor: &str, nonce: Option<&str>, revision: Option<u64>, close: bool,
@@ -588,6 +607,12 @@ pub fn build_router(state: AppState) -> Router {
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
         .layer(axum::middleware::from_fn(track_request))
+        .route(
+            "/projects/{pid}/blocks/{bid}/ipa-annotations",
+            get(speech_api::ipa_get).post(speech_api::ipa_post)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
         .route(
             "/projects/{pid}/performance",
             get(acting_api::discover).delete(acting_api::close)

@@ -461,6 +461,8 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("GET", "/projects/{pid}/blocks/{bid}/ipa-annotations", "private pronunciation notes belong to the native author window"),
+    ("POST", "/projects/{pid}/blocks/{bid}/ipa-annotations", "only the author may preview or confirm an exact IPA binding"),
     ("POST", "/projects/{pid}/blocks/{bid}/performance/unlink", "only the author may detach an accepted performance"),
     ("GET", "/projects/{pid}/performance", "only the native author window may obtain an editor lease and private block and role access"),
     ("DELETE", "/projects/{pid}/performance", "only the owning editor may revoke its lease and cancel its pending work"),

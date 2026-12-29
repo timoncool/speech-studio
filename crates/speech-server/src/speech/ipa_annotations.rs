@@ -70,9 +70,10 @@ fn boundary(left: &str, right: &str) -> bool {
 
 impl Occurrence {
     fn check_shape(&self) -> Result<(), String> {
-        if self.block_id.trim().is_empty() || self.digest.len() != 64
-            || !self.digest.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
-            || self.expected.trim().is_empty() || self.from >= self.to
+        if self.digest.len() != 64 || !self.digest.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')) {
+            return Err("invalid IPA digest".into());
+        }
+        if self.block_id.trim().is_empty() || self.expected.trim().is_empty() || self.from >= self.to
             || self.expected.chars().count() != (self.to - self.from) as usize
         {
             return Err("invalid IPA occurrence".into());
@@ -103,6 +104,10 @@ impl Occurrence {
 }
 
 impl Notes {
+    pub(super) fn for_block<'a>(&'a self, bid: &'a str) -> impl Iterator<Item = &'a Note> {
+        self.entries.iter().filter(move |note| note.source.block_id == bid)
+    }
+
     pub(super) fn check_document(&self, book: &SpeechProject) -> Result<(), String> {
         if self.version != 1 || !is_pid(&self.pid) || self.entries.is_empty() {
             return Err("invalid ipa_annotations identity or version".into());
@@ -139,7 +144,8 @@ impl Notes {
 pub(super) fn validate(pid: &str, book: &SpeechProject) -> Result<(), String> {
     if let Some(notes) = &book.ipa_annotations {
         if notes.pid != pid { return Err("foreign IPA project".into()); }
-        notes.check_document(book)?;
+        // A failure in the existing snapshot is not a validation error in the proposed change.
+        notes.check_document(book).map_err(|error| format!("invalid stored IPA annotations: {error}"))?;
     }
     Ok(())
 }
@@ -150,10 +156,37 @@ pub(super) fn current<'a>(pid: &str, book: &'a SpeechProject, block: &str) -> Re
         .filter(|note| !note.stale && note.source.block_id == block).collect())
 }
 
+pub(super) fn check_identity(workspace: &std::path::Path, pid: &str) -> Result<(), String> {
+    // Opening workspace.join(pid) on Windows does not prove the spelling persisted in Notes.
+    let entries = std::fs::read_dir(workspace).map_err(|e| e.to_string())?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        if entry.file_name() == std::ffi::OsStr::new(pid) && entry.file_type().map_err(|e| e.to_string())?.is_dir() {
+            return Ok(());
+        }
+    }
+    Err("missing IPA project".into())
+}
+
+pub(super) fn target(book: &SpeechProject, bid: &str) -> Result<(String, bool), String> {
+    let mut blocks = book.blocks().filter(|block| block.id == bid);
+    let block = blocks.next().ok_or("missing IPA block")?;
+    if book.kind != super::project::KIND || blocks.next().is_some() || block.hidden {
+        return Err("missing IPA block".into());
+    }
+    let writable = block.pinned.is_none() && !super::project::active_approved(block)
+        && !block.takes.iter().any(|take| Some(take.n) == block.active && take.source == "own");
+    Ok((digest(&block.text), writable))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Change {
     Create { source: Occurrence, ipa: String },
     Rebind { id: String, source: Occurrence, ipa: String },
     Remove { id: String },
+    #[serde(skip)]
+    Author { workspace: std::path::PathBuf, bid: String, digest: String, change: Box<Change> },
 }
 
 impl Change {
@@ -163,6 +196,30 @@ impl Change {
             version: 1, pid: pid.into(), entries: Vec::new(),
         });
         let id = match self {
+            Self::Author { workspace, bid, digest, change } => {
+                check_identity(&workspace, pid)?;
+                let (current, writable) = target(book, &bid)?;
+                if crate::app::current_actor() != "window:main" || !writable {
+                    return Err("protected IPA block".into());
+                }
+                if current != digest {
+                    return Err(crate::app::PROJECT_CHANGED.into());
+                }
+                match &*change {
+                    Self::Create { source, .. } | Self::Rebind { source, .. } => {
+                        if source.block_id != bid { return Err("wrong IPA block".into()); }
+                        source.check_shape()?;
+                        if source.digest != current { return Err(crate::app::PROJECT_CHANGED.into()); }
+                    }
+                    Self::Remove { id } => {
+                        if !notes.for_block(&bid).any(|note| note.id == *id) {
+                            return Err("missing IPA note".into());
+                        }
+                    }
+                    Self::Author { .. } => return Err("invalid IPA change".into()),
+                }
+                return change.apply(pid, book);
+            }
             Self::Create { source, ipa } => {
                 let id = crate::platform::ids::new_id();
                 notes.entries.push(Note { id: id.clone(), source, ipa, stale: false });

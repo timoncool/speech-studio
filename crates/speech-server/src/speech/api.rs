@@ -29,6 +29,8 @@ use crate::{jobs, AppState};
 mod actions;
 mod books;
 mod exports;
+mod ipa_annotations;
+pub(crate) use ipa_annotations::{get as ipa_get, post as ipa_post};
 mod package_upload;
 mod project_input;
 mod project_list;
@@ -199,6 +201,9 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
         read_document(&p.workspace, &id, false, |text, _, snapshot| {
             let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
             if v.get("kind").and_then(Value::as_str) != Some(sp::KIND) {
+                if v.get("ipa_annotations").is_some() {
+                    return Err("invalid project kind".into());
+                }
                 return Ok(Some((v, None)));
             }
             let mut project: SpeechProject = serde_json::from_str(text).map_err(|e| e.to_string())?;
@@ -253,6 +258,9 @@ pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut S
 
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+    if body.get("ipa_annotations").is_some() {
+        return refuse(StatusCode::BAD_REQUEST, "bad_project", "read-only field");
+    }
     let p = paths(&st);
     let has_performance = body.get("performance").is_some();
     let has_revisions = body.get("reading_revisions").is_some();
