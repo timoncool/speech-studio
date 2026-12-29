@@ -253,11 +253,23 @@ pub fn paths(st: &AppState) -> SpeechPaths {
 /// Окно получает проект без словаря: он бывает в сотню тысяч записей и грузится отдельно, когда открыт. Ключи блоков
 /// при этом считаются по полному словарю, иначе готовые дубли выглядели бы устаревшими.
 fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
+    let _pass = crate::voices::voxcpm_profile::render_pass();
     let silent = speech_jobs::output_silence(p, project);
     let keys = speech_jobs::keys_cached(p, project);
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
     let mut value = sp::with_status(&thin, &keys);
+    let mut adapters = std::collections::HashMap::new();
+    for block in project.blocks() {
+        if let Some(id) = project.voxcpm_adapter(block) {
+            let result = adapters.entry(id).or_insert_with(|| {
+                crate::voices::voxcpm_apply::Route::capture(&p.repo_root, &p.models_root, id)
+            });
+            if let Err(reason) = result {
+                value["status"][&block.id]["voxcpm_adapter_error"] = json!(reason);
+            }
+        }
+    }
     if crate::app::current_actor() != "agent" {
         let managed = project.managed_takes();
         if !managed.is_empty() {
@@ -445,6 +457,27 @@ pub(super) fn parse_put(mut body: Value) -> serde_json::Result<SpeechProject> {
 }
 
 pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut SpeechProject) -> Result<(), String> {
+    let _pass = crate::voices::voxcpm_profile::render_pass();
+    let mut verified = std::collections::BTreeSet::new();
+    let mut check = |new: &crate::engines::tts_host::Params, old: Option<&crate::engines::tts_host::Params>| {
+        new.voxcpm_adapter.check()?;
+        if let Some(id) = new.voxcpm_adapter.id() {
+            if old.and_then(|params| params.voxcpm_adapter.id()) != Some(id) && verified.insert(id.to_owned()) {
+                crate::voices::voxcpm_apply::Route::capture(&p.repo_root, &p.models_root, id)?;
+            }
+        }
+        Ok::<_, String>(())
+    };
+    check(&project.settings.params, Some(&was.settings.params))?;
+    for (speaker, params) in &project.cast_params {
+        check(params, was.cast_params.get(speaker))?;
+    }
+    let prior: std::collections::HashMap<_, _> = was.blocks().map(|b| (&b.id, b.params.as_ref())).collect();
+    for block in project.blocks() {
+        if let Some(params) = &block.params {
+            check(params, prior.get(&block.id).copied().flatten())?;
+        }
+    }
     // Окно присылает проект без словаря (он сохраняется отдельным маршрутом): пустой словарь в теле не трогает
     // сохранённый. Непустой — запись старой версии, ей и следуем.
     if project.dictionary.is_empty() {

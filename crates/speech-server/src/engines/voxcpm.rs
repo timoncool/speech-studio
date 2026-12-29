@@ -393,6 +393,8 @@ pub(super) mod tests {
         assert_eq!(normalized_options(&fixed).unwrap(), speak_options(7, 0));
 
         for bad in [
+            Map::from_iter([("seed".into(), json!(7)), ("voxcpm_adapter".into(), json!({"mode":"use","adapter_id":"id"}))]),
+            Map::from_iter([("seed".into(), json!(7)), ("lora".into(), json!("weights.safetensors"))]),
             Map::from_iter([("seed".into(), json!(7)), ("temperature".into(), json!(0.8))]),
             Map::from_iter([("seed".into(), json!(7)), ("max_tokens".into(), json!(0))]),
             Map::from_iter([("seed".into(), json!("7"))]),

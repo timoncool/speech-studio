@@ -365,6 +365,7 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
 }
 
 pub fn build_router(state: AppState) -> Router {
+    crate::voices::voxcpm_apply::register(&state);
     crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
     tts_host::watch_idle(state.models_root.clone());

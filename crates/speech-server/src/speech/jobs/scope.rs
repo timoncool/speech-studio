@@ -337,6 +337,7 @@ pub(super) fn preflight(
 pub(super) fn checked_order(
     p: &SpeechPaths, project: &SpeechProject, ids: &[String], scope: &Scope,
 ) -> Result<(std::sync::Arc<QueuedSelection>, SynthesisTargets), (&'static str, String)> {
+    let _pass = crate::voices::voxcpm_profile::render_pass();
     let _seed = ScopedSeed::enter(scope);
     let candidates = synthesis_candidates(p, project, ids, scope).map_err(|e| ("dictionary_error", e))?;
     let selection = QueuedSelection::capture_scope(p, project, &candidates, ids).map_err(|error| {
@@ -346,6 +347,14 @@ pub(super) fn checked_order(
             ("model_missing", present_selection_error(error))
         }
     })?;
+    if candidates.iter().any(|(_, b)| project.voxcpm_adapter(b).is_some()) {
+        let mut inputs = VoxInputs { book: Some(project), ..Default::default() };
+        for (_, b) in candidates.iter().filter(|(_, b)| project.engine_of(b) == VOXCPM) {
+            inputs.route(p, project, b).map_err(|e| ("model_missing", e))?;
+        }
+        selection.check_vox(inputs.source(p).map_err(|e| ("model_missing", e))?)
+            .map_err(|e| ("model_missing", e))?;
+    }
     let selection = std::sync::Arc::new(selection);
     let checked = Scope { selection: Some(selection.clone()), ..scope.clone() };
     let blocks = plan_candidates(p, project, &candidates, &checked).map_err(|e| {
@@ -593,7 +602,16 @@ fn engines_not_ready(
         return Some(("model_missing", error));
     }
     let mut engines: Vec<&str> = Vec::new();
+    let mut inputs = VoxInputs::default();
     for &(_, b) in blocks {
+        if project.voxcpm_adapter(b).is_some() {
+            if selection.is_none() {
+                if let Err(error) = inputs.route(p, project, b) {
+                    return Some(("model_missing", error));
+                }
+            }
+            continue;
+        }
         if project.params_of(b).model_profile.is_some() { continue; }
         if !engines.contains(&project.engine_of(b)) {
             engines.push(project.engine_of(b));
@@ -625,12 +643,12 @@ fn engines_not_ready(
         }
         // Repeated cloud dispatch checks must not hash the entire local GGUF.
         if id == VOXCPM && selection.is_none_or(|s| s.vox_source.get().is_none()) {
-            let source = match voxcpm_source(&p.models_root) {
-                Ok(source) => source,
-                Err(error) => return Some(("model_missing", checked_diagnostic(p, id, error))),
-            };
+            let mut inputs = VoxInputs { book: Some(project), ..Default::default() };
+            if let Err(error) = inputs.base(p) {
+                return Some(("model_missing", checked_diagnostic(p, id, error)));
+            }
             if let Some(selection) = selection {
-                if let Err(error) = selection.check_vox(&source) {
+                if let Err(error) = inputs.source(p).and_then(|source| selection.check_vox(source)) {
                     return Some(("model_missing", error));
                 }
             }
@@ -668,6 +686,7 @@ fn required_components(
             components.extend([crate::engines::stress::COMPONENT, "onnxruntime"]);
         }
         let id = project.engine_of(b);
+        if project.voxcpm_adapter(b).is_some() { continue; }
         if !RenderChoice::uses_settings(id) || submitted_mode(&scope.submitted, &b.id).is_some() {
             continue;
         }
@@ -744,8 +763,12 @@ fn prepare_scope(
         selection.verify(p, project, blocks)?;
     }
     validate_order(p, project, blocks, project.settings.qc.takes)?;
-    if let Some(selection) = scope.selection.as_ref().filter(|_| used.contains(&VOXCPM)) {
-        selection.check_vox(&voxcpm_source(&p.models_root)?)?;
+    let mut inputs = VoxInputs { book: Some(project), ..Default::default() };
+    for (_, b) in blocks.iter().filter(|(_, b)| project.engine_of(b) == VOXCPM) {
+        inputs.route(p, project, b)?;
+        if let Some(selection) = &scope.selection {
+            selection.check_vox(inputs.source(p)?)?;
+        }
     }
     if used.iter().any(|id| crate::engines::is_cloud(id)) {
         if let Some(selection) = &scope.selection {
@@ -758,9 +781,6 @@ fn prepare_scope(
         }
     } else {
         check_profiles(p, project, blocks)?;
-        if used.contains(&VOXCPM) && scope.selection.is_none() {
-            voxcpm_source(&p.models_root)?;
-        }
     }
     // one error naming every block that cannot be voiced, before any model loads
     if let Some(e) = missing_voice(p, project, blocks) {
@@ -1008,6 +1028,7 @@ impl Scope {
 }
 
 fn synth_scope(p: &SpeechPaths, pid: &str, scope: &Scope, progress: &dyn Fn(Value)) -> Result<Value, String> {
+    let _pass = crate::voices::voxcpm_profile::render_pass();
     let mut execution = scope.clone();
     execute_scope(p, pid, &mut execution, progress).map_err(|error| execution.reconcile_error(p, pid, error))
 }

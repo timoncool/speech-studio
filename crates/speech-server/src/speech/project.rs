@@ -1482,6 +1482,20 @@ impl SpeechProject {
         params
     }
 
+    pub(super) fn voxcpm_adapter<'a>(&'a self, b: &'a Block) -> Option<&'a str> {
+        if self.engine_of(b) != speech_engines::voxcpm::ENGINE {
+            return None;
+        }
+        if !self.settings.one_voice {
+            for params in [b.params.as_ref(), self.cast_params.get(&b.speaker)].into_iter().flatten() {
+                if !params.voxcpm_adapter.inherits() {
+                    return params.voxcpm_adapter.id();
+                }
+            }
+        }
+        self.settings.params.voxcpm_adapter.id()
+    }
+
     fn check_seed_override(b: &Block, engine: &str) -> Result<(), String> {
         if let Some(seed) = b.seed_override.flatten() {
             if seed >= crate::engines::tts_host::SEED_RANGE {
@@ -3131,6 +3145,37 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn adapter_inheritance_is_independent_of_sampling_and_engine_switches() {
+        use crate::voices::voxcpm_apply::Choice;
+        let mut project = from_lines("Book", "Hello.", "Reader");
+        let vox = speech_engines::voxcpm::ENGINE;
+        project.settings.engine = vox.into();
+        project.settings.one_voice = false;
+        let mut block = project.blocks().next().unwrap().clone();
+        let choice = |id: &str| Choice::Use { adapter_id: id.into(), scale: None };
+        block.params = Some(Params { temperature: 0.7, ..Default::default() });
+        assert_eq!(project.voxcpm_adapter(&block), None);
+        project.settings.params.voxcpm_adapter = choice("project");
+        assert_eq!(project.voxcpm_adapter(&block), Some("project"));
+        project.cast_params.insert(block.speaker.clone(), Params {
+            voxcpm_adapter: choice("role"), ..Default::default()
+        });
+        assert_eq!(project.voxcpm_adapter(&block), Some("role"));
+        assert_eq!(project.params_of(&block).temperature, 0.7);
+        block.params.as_mut().unwrap().voxcpm_adapter = Choice::Off {};
+        assert_eq!(project.voxcpm_adapter(&block), None);
+        block.params.as_mut().unwrap().voxcpm_adapter = choice("block");
+        assert_eq!(project.voxcpm_adapter(&block), Some("block"));
+        project.settings.one_voice = true;
+        assert_eq!(project.voxcpm_adapter(&block), Some("project"));
+        project.settings.one_voice = false;
+        project.settings.engine = "higgs".into();
+        assert_eq!(project.voxcpm_adapter(&block), None);
+        project.settings.engine = vox.into();
+        assert_eq!(project.voxcpm_adapter(&block), Some("block"));
+    }
 
     thread_local! {
         pub(super) static START_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };

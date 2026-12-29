@@ -14,7 +14,8 @@ use crate::speech::{project as sp, text as stx};
 use crate::speech::project::{Block, SpeechProject, Take};
 use crate::speech::text::Piece;
 use crate::engines::tts_host;
-use crate::engines::models::{voxcpm_source, VoxSource};
+use crate::engines::models::{voxcpm_source, VoxSource as BaseVox};
+use crate::voices::voxcpm_apply::Route as NativeVox;
 use speech_engines::voxcpm::ENGINE as VOXCPM;
 use super::preparation::opts as prep_opts;
 
@@ -109,7 +110,7 @@ pub fn warm(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> R
 
 fn load(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> Result<(), String> {
     if engine == VOXCPM {
-        let source = voxcpm_source(&p.models_root)?;
+        let source = VoxRoute::Base(voxcpm_source(&p.models_root)?);
         let reference = voice.map(|name| vox_voice(&p.voices_dir, name)).transpose()?;
         crate::jobs::check_cancelled()?;
         LocalEngine::vox(p, &source)?;

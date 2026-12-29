@@ -223,11 +223,23 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
             if row.reason.is_none() { ids.push(id); }
             devices.push(device);
         }
-        let reason = snapshot.reason.map(|r| format!("{r:?}")).unwrap_or_else(|| "render_unavailable".into());
+        let can_render = installed.is_some_and(|(_, release)| {
+            snapshot.can_compare && snapshot.devices.iter().any(|row| {
+                snapshot.select(row, super::voxcpm_train::Tool::VoxcpmClone)
+                    .and_then(|s| s.recheck(&state.repo_root, &state.models_root, Some(release))).is_ok()
+            })
+        });
+        let reason = if installed.is_none() {
+            Some(super::voxcpm_apply::BLOCKED.to_owned())
+        } else if !can_render {
+            Some(snapshot.reason.map(|r| format!("{r:?}")).unwrap_or_else(|| "render_unavailable".into()))
+        } else {
+            None
+        };
         let profile = json!({"profile_id":installed.map_or(speech_setup::voxcpm_runner::MODEL_ID, |(id, _)| id),
             "label":"VoxCPM2 Q8_0 · voxr","ready":snapshot.ready,"reason":reason,
             "component_ids":snapshot.component_ids,"device_ids":ids,"can_train":snapshot.can_train,
-            "can_compare":snapshot.can_compare,"can_render":false,"can_warm_start":snapshot.can_warm_start,
+            "can_compare":snapshot.can_compare,"can_render":can_render,"can_warm_start":snapshot.can_warm_start,
             "can_resume":false,"can_scale":false});
         Ok(Json(json!({"profiles":[profile],"devices":devices,"datasets":datasets})).into_response())
     }).await
@@ -334,13 +346,24 @@ pub(crate) async fn cancel(
 pub(crate) async fn adapters(State(state): State<AppState>) -> Reply {
     disk(move || {
         let Some(service) = state.voxcpm else {
-            return Ok(Json(json!({"adapters":[],"reason":"profile_unavailable"})).into_response());
+            return Ok(Json(json!({"adapters":[],"reason":super::voxcpm_apply::BLOCKED})).into_response());
         };
         let mut versions = service.adapters().map_err(training_error)?;
+        let _pass = profile::render_pass();
         for version in &mut versions {
-            version.can_render = false;
             version.can_scale = false;
-            version.reason.get_or_insert("render_unavailable");
+            if version.can_compare {
+                match super::voxcpm_apply::Route::capture(&state.repo_root, &state.models_root, &version.adapter_id) {
+                    Ok(_) => {
+                        version.can_render = true;
+                        version.reason = None;
+                    }
+                    Err(_) => {
+                        version.can_render = false;
+                        version.reason.get_or_insert("render_unavailable");
+                    }
+                }
+            }
         }
         Ok(Json(json!({"adapters":versions})).into_response())
     }).await

@@ -109,13 +109,18 @@ fn synth_block_with_spoken(p: &SpeechPaths, pid: &str, project: &SpeechProject, 
 }
 
 enum LocalEngine {
+    Native(NativeVox),
     Host(tts_host::Tts),
     #[cfg(test)]
     VoxTest(voxcpm_tests::Reply),
 }
 
 impl LocalEngine {
-    fn vox(p: &SpeechPaths, source: &VoxSource) -> Result<Self, String> {
+    fn vox(p: &SpeechPaths, source: &VoxRoute) -> Result<Self, String> {
+        let source = match source {
+            VoxRoute::Native(route) => return Ok(Self::Native(route.clone())),
+            VoxRoute::Base(base) => base,
+        };
         #[cfg(test)]
         if let Some(reply) = voxcpm_tests::DISPATCH.take() {
             return Ok(Self::VoxTest(reply(&source.key)));
@@ -125,6 +130,7 @@ impl LocalEngine {
 
     fn synth(&self, req: &tts_host::Request, operation: tts_host::Operation) -> Result<tts_host::Synth, String> {
         match self {
+            Self::Native(route) => route.synth(req),
             Self::Host(engine) => tts_host::synth_for(engine, req, operation),
             #[cfg(test)]
             Self::VoxTest(reply) => reply(req),
@@ -191,8 +197,8 @@ fn synth_captured_bound(
 ) -> Result<LocalRender, String> {
     let own = project.engine_of(b);
     let bind = |preset: Option<&str>| {
-        if let Some(JobSnapshot::Vox { source, .. }) = snapshot {
-            return LocalEngine::vox(p, source);
+        if let Some(JobSnapshot::Vox { route, .. }) = snapshot {
+            return LocalEngine::vox(p, route);
         }
         if let Some(JobSnapshot::Host(selected)) = snapshot {
             selected.bind(&p.repo_root, own, preset)
@@ -211,6 +217,7 @@ fn synth_captured_bound(
         |engine, preset| match (snapshot, engine) {
             (Some(selected @ JobSnapshot::Vox { .. }), _) => Ok(selected.tag()),
             (_, LocalEngine::Host(host)) => host.checked_tag(preset),
+            (_, LocalEngine::Native(_)) => Err(t!("render-model-changed")),
             #[cfg(test)]
             _ => unreachable!("mock bound outside VoxCPM2"),
         }, |samples| fit_to_cue(project, b, samples))
@@ -250,6 +257,14 @@ fn synth_using_bound<E>(
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
     let mut params = take_params(project.checked_params(b)?, n);
+    if own == VOXCPM {
+        let native = matches!(snapshot, Some(JobSnapshot::Vox { route: VoxRoute::Native(_), .. }));
+        if native != project.voxcpm_adapter(b).is_some() {
+            return Err(t!("render-model-changed"));
+        }
+        // Sampling and adapter inheritance are independent; the snapshot owns the latter.
+        params.voxcpm_adapter = Default::default();
+    }
     crate::jobs::check_cancelled()?;
     if let Some(profile) = &params.model_profile {
         if !crate::engines::get(own).is_some_and(|engine| crate::engines::supports(&engine, project.lang_of(b))) {
@@ -460,6 +475,20 @@ fn synth_using_bound<E>(
                         let operation = tts_host::Operation::Block { phrase: phrase_number, joined: joined || joins_next };
                         if let Some(voice) = generation {
                             voice.verify(&p.voices_dir)?;
+                        }
+                        if let Some(expected) = project.voxcpm_adapter(b) {
+                            SpeechPaths::check_dispatch()?;
+                            let current = crate::speech::load(&p.workspace, pid)?;
+                            let actual = if b.id == "try" {
+                                b
+                            } else {
+                                current.blocks().find(|block| block.id == b.id).ok_or_else(|| t!("speech-fragment-edited"))?
+                            };
+                            if current.voxcpm_adapter(actual) != Some(expected)
+                                || (b.id != "try" && current.voice_of(actual) != project.voice_of(b))
+                            {
+                                return Err(t!("render-model-changed"));
+                            }
                         }
                         let s = generate(&engine, &req, operation)?;
                         crate::jobs::check_cancelled()?;
@@ -855,10 +884,16 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
         Some(selected) => selected.tag(),
         None => higgs_quant(p),
     };
+    let sampling = |book: &SpeechProject| {
+        let mut params = book.params_of(&b);
+        params.voxcpm_adapter = Default::default();
+        params
+    };
     let verify = |tag: &str| {
         let fresh = crate::speech::load(&p.workspace, pid)?;
         if fresh.engine_of(&b) != engine || fresh.voice_of(&b) != project.voice_of(&b)
-            || fresh.params_of(&b) != project.params_of(&b) || fresh.lang_of(&b) != lang
+            || sampling(&fresh) != sampling(&project) || fresh.lang_of(&b) != lang
+            || fresh.voxcpm_adapter(&b) != project.voxcpm_adapter(&b)
             || (generation.is_some() && reference_limit_for(p, engine) != limit)
         {
             return Err(t!("render-model-changed"));
@@ -876,7 +911,7 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
         let stress = sp::stress_applies(&project, &b, &b.text);
         let read = preparation::prepare(&b.text, &prep_opts(p, &project, project.lang_of(&b), project.engine_of(&b), Some(voice_of.as_str()).filter(|v| !v.is_empty()), &entries, stress)).map_err(|e| t!("stress-failed", detail = e))?.text;
         let mut made_of = serde_json::to_vec(&(
-            &read, &voice_of, engine, &version, project.params_of(&b), lang, &reference,
+            &read, &voice_of, engine, &version, sampling(&project), lang, &reference,
         )).map_err(|e| e.to_string())?;
         if let Some(generation) = &profile_generation {
             made_of.extend_from_slice(generation.as_bytes());

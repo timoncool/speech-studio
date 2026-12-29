@@ -1259,6 +1259,8 @@ pub fn unload() {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Params {
+    #[serde(skip_serializing_if = "crate::voices::voxcpm_apply::Choice::inherits")]
+    pub(crate) voxcpm_adapter: crate::voices::voxcpm_apply::Choice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model_profile: Option<super::profiles::ProfileSelection>,
     pub temperature: f64,
@@ -1277,6 +1279,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Params {
+            voxcpm_adapter: Default::default(),
             model_profile: None,
             temperature: 1.0,
             top_k: 50,
@@ -1296,6 +1299,7 @@ impl Params {
     }
 
     pub(crate) fn checked_for(&self, engine: Option<&str>) -> Result<(), String> {
+        self.voxcpm_adapter.check()?;
         if let Some(profile) = &self.model_profile {
             profile.checked(engine)?;
         }
@@ -2084,6 +2088,9 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
 }
 
 pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Result<Synth, String> {
+    if matches!(&engine.0.engine, Voice::Voxcpm(_)) && req.params.voxcpm_adapter.id().is_some() {
+        return Err("native_voxcpm_route_required".into());
+    }
     let probe = matches!(operation, Operation::Transfer(_)) || crate::jobs::current().is_some_and(|job| job.probe);
     let take = synth_attempts(engine, req, operation, probe)?;
     if let HostKey::Audio8 { profile: Some(session), .. } = &engine.0.key {

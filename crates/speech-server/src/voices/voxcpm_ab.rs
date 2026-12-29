@@ -196,6 +196,10 @@ pub(super) fn audio(repo: &Path, id: &str, side: &str) -> Result<Vec<u8>> {
 }
 
 fn measure(wav: &[u8]) -> Result<Measurement> {
+    decode(wav, |_| {})
+}
+
+fn decode(wav: &[u8], mut emit: impl FnMut(f32)) -> Result<Measurement> {
     if wav.len() < 44 || u32::from_le_bytes(wav[4..8].try_into().unwrap()) as usize != wav.len()-8 {
         return Err(WAV.into());
     }
@@ -208,6 +212,7 @@ fn measure(wav: &[u8]) -> Result<Measurement> {
     let mut accept = |sample: f32| -> Result<()> {
         if !sample.is_finite() { return Err(WAV.into()); }
         audible |= sample != 0.;
+        emit(sample);
         hash.update(sample.to_le_bytes());
         Ok(())
     };
@@ -225,6 +230,8 @@ fn measure(wav: &[u8]) -> Result<Measurement> {
 }
 
 enum Device {
+    #[cfg(test)]
+    RenderTest(super::voxcpm_apply::tests::Runner),
     Native(process::Runner, profile::Resolved, Option<hw::cards::CardId>),
     #[cfg(test)]
     Fixture(tests::Driver),
@@ -240,16 +247,25 @@ impl Device {
             driver.check(input)?;
             return Ok(Self::Fixture(driver.clone()));
         }
+        Self::native(&state.repo_root, &state.models_root, runs, &input.device_id)
+    }
+
+    fn native(repo: &Path, models: &Path, runs: &Runs, device_id: &str) -> Result<Self> {
+        #[cfg(test)]
+        if let Some(runner) = super::voxcpm_apply::tests::Runner::current(repo) {
+            runner.check(device_id)?;
+            return Ok(Self::RenderTest(runner));
+        }
         let release = Some(&runs.release);
-        let snapshot = profile::snapshot(&state.repo_root, &state.models_root, release);
+        let snapshot = profile::snapshot(repo, models, release);
         if !snapshot.can_compare { return Err(UNAVAILABLE.into()); }
         let row = snapshot.devices.iter().find(|row| match row.kind {
-            train::Device::Cpu => input.device_id == "cpu",
-            train::Device::Cuda => row.card_id().is_some_and(|id| target_id("cuda", id) == input.device_id),
+            train::Device::Cpu => device_id == "cpu",
+            train::Device::Cuda => row.card_id().is_some_and(|id| target_id("cuda", id) == device_id),
         }).ok_or("device_missing")?;
         let runner = process::Runner::select(&snapshot, row, train::Tool::VoxcpmClone).map_err(|_| UNAVAILABLE)?;
         let resolved = snapshot.select(row, train::Tool::VoxcpmClone)
-            .and_then(|s| s.recheck(&state.repo_root, &state.models_root, release)).map_err(|_| UNAVAILABLE)?;
+            .and_then(|s| s.recheck(repo, models, release)).map_err(|_| UNAVAILABLE)?;
         Ok(Self::Native(runner, resolved, row.card_id().cloned()))
     }
 
@@ -273,6 +289,8 @@ impl Device {
             }
             #[cfg(test)]
             Self::Fixture(driver) => Ok(vec![RenderInput::open(&driver.model).map_err(|_| UNAVAILABLE)?]),
+            #[cfg(test)]
+            Self::RenderTest(driver) => Ok(vec![RenderInput::open(&driver.model).map_err(|_| UNAVAILABLE)?]),
         }
     }
 
@@ -281,11 +299,13 @@ impl Device {
             Self::Native(_, resolved, _) => (resolved.base(), resolved.binary, resolved.device),
             #[cfg(test)]
             Self::Fixture(driver) => (train::Base::VoxrGgufWithVae(&driver.model), train::Binary::CpuOnly, train::Device::Cpu),
+            #[cfg(test)]
+            Self::RenderTest(driver) => (train::Base::VoxrGgufWithVae(&driver.model), train::Binary::CpuOnly, train::Device::Cpu),
         };
         train::plan(base, binary, device, operation).map_err(|_| "invalid_recipe".into())
     }
 
-    fn run(&self, state: &AppState, runs: &Runs, dir: &Path, operation: train::Operation<'_>) -> Result<Vec<u8>> {
+    fn run(&self, repo: &Path, models: &Path, runs: &Runs, dir: &Path, operation: train::Operation<'_>) -> Result<Vec<u8>> {
         let mut wav = Vec::new();
         let mut capture = |artifact, file: &mut File| {
             if artifact != process::Artifact::Wav { return Err(process::Error::Output); }
@@ -293,10 +313,12 @@ impl Device {
             Ok(())
         };
         let outcome = match self {
-            Self::Native(runner, _, _) => runner.run(&state.repo_root, &state.models_root, Some(&runs.release),
+            Self::Native(runner, _, _) => runner.run(repo, models, Some(&runs.release),
                 dir, operation, jobs::cancelled, |_| Ok(()), &mut capture).map(|_| ()),
             #[cfg(test)]
             Self::Fixture(driver) => driver.run(self.plan(operation)?, operation, &mut capture),
+            #[cfg(test)]
+            Self::RenderTest(driver) => driver.run(self.plan(operation)?, operation, &mut capture),
         };
         outcome.map_err(|e| match e {
             process::Error::AdapterLoad => "adapter_load_failed",
@@ -307,6 +329,33 @@ impl Device {
         })?;
         Ok(wav)
     }
+}
+
+pub(super) fn check_render(repo: &Path, models: &Path, runs: &Runs, device_id: &str) -> Result<()> {
+    Device::native(repo, models, runs, device_id).map(|_| ())
+}
+
+pub(super) fn render(
+    repo: &Path, models: &Path, runs: &Runs, adapter: &adapter::Snapshot,
+    text: &str, seed: u64, reference: &Path,
+) -> Result<Vec<f32>> {
+    let _installation = crate::app::component_sessions::Sessions::pin_live(repo, models)
+        .map_err(|_| UNAVAILABLE)?;
+    let device = Device::native(repo, models, runs, &adapter.provenance().0.device_id)?;
+    let _lease = device.acquire()?;
+    let _kit = device.pin(&runs.release)?;
+    let temp = tempfile::tempdir_in(repo).map_err(|_| IO)?;
+    let stage = temp.path().join("stage-b");
+    let output = stage.join("output.wav");
+    let operation = train::Operation::Clone {
+        text, seed, reference: Some(reference), out: &output,
+        adapter: Some(adapter.verified(1.).map_err(|_| CHANGED)?),
+    };
+    jobs::check_cancelled()?;
+    let wav = device.run(repo, models, runs, &stage, operation)?;
+    let mut samples = Vec::new();
+    decode(&wav, |sample| samples.push(sample))?;
+    Ok(samples)
 }
 
 struct Work {
@@ -360,7 +409,7 @@ fn verify_data(store: &data::Store, prepared: &data::Prepared, input: &Inputs,
     Ok(Some(run.manifest.with_file_name(name)))
 }
 
-fn fingerprint(runs: &Runs, adapter: &adapter::Snapshot, reference: Option<&Path>) -> Result<String> {
+pub(super) fn fingerprint(runs: &Runs, adapter: &adapter::Snapshot, reference: Option<&Path>) -> Result<String> {
     let pins: Vec<_> = runs.release.programs.iter().chain(&runs.release.libraries)
         .map(|pin| (pin.name, pin.size, pin.sha256)).collect();
     let wav = reference.map(bytes).transpose()?.map(|b| sha(&b));
@@ -407,7 +456,7 @@ impl Work {
             let op = self.operation(&adapter, side, &output)?;
             progress(json!({"stage":"voxcpm_compare","pct":index*100/3}));
             jobs::check_cancelled()?;
-            let wav = self.device.run(&state, runs, &stage, op)?;
+            let wav = self.device.run(repo, &state.models_root, runs, &stage, op)?;
             let measurement = measure(&wav)?;
             self.verify(&state, runs)?;
             jobs::check_cancelled()?;

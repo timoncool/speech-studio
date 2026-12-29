@@ -208,15 +208,57 @@ fn directory(root: &Path, relative: &str, role: Role, kit: &mut Kit) -> Result<P
     }
 }
 
+thread_local! {
+    static RENDER_FILES: std::cell::RefCell<Option<Vec<(Installed, super::RenderInput)>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// Only overlapping checks on this blocking worker may reuse a digest. The
+// open file and traversal guard, not length or timestamps, delimit the pass.
+pub(crate) struct RenderPass(bool, std::marker::PhantomData<std::rc::Rc<()>>);
+
+pub(crate) fn render_pass() -> RenderPass {
+    let owner = RENDER_FILES.with_borrow_mut(|files| {
+        if files.is_some() { return false; }
+        *files = Some(Vec::new());
+        true
+    });
+    RenderPass(owner, std::marker::PhantomData)
+}
+
+impl Drop for RenderPass {
+    fn drop(&mut self) {
+        if self.0 { RENDER_FILES.set(None); }
+    }
+}
+
 impl Kit {
     fn add(&mut self, dir: &Path, role: Role, pin: Pin, verify: bool) -> Result<()> {
         let path = dir.join(pin.name);
         let mut file = open(&path, role, false)?;
-        let identity = identity(&file).map_err(|e| file_error(role, e))?;
+        let file_id = identity(&file).map_err(|e| file_error(role, e))?;
         if file.metadata().map_err(|e| file_error(role, e))?.len() != pin.size {
             return Err(Reason::SizeMismatch(role));
         }
-        if verify {
+        let installed = Installed { role, pin, path, identity: file_id };
+        let held = verify && RENDER_FILES.with_borrow(Option::is_some);
+        let cached = held && RENDER_FILES.with_borrow(|files| -> Result<bool> {
+            let Some((_, guard)) = files.iter().flatten().find(|(entry, _)| entry == &installed) else {
+                return Ok(false);
+            };
+            guard.verify(&installed.path).map_err(|_| Reason::ProfileChanged)?;
+            Ok(true)
+        })?;
+        if verify && !cached {
+            let guard = if held {
+                let guard = super::RenderInput::open(&installed.path).map_err(|_| Reason::ProfileChanged)?;
+                if identity(guard.file()).map_err(|e| file_error(role, e))? != file_id {
+                    return Err(Reason::ProfileChanged);
+                }
+                Some(guard)
+            } else {
+                None
+            };
             let mut digest = Sha256::new();
             let mut buffer = [0; 64 * 1024];
             loop {
@@ -230,8 +272,12 @@ impl Kit {
             if hex != pin.sha256 {
                 return Err(Reason::DigestMismatch(role));
             }
+            if let Some(guard) = guard {
+                guard.verify(&installed.path).map_err(|_| Reason::ProfileChanged)?;
+                RENDER_FILES.with_borrow_mut(|files| files.as_mut().expect("render pass").push((installed.clone(), guard)));
+            }
         }
-        self.files.push(Installed { role, pin, path, identity });
+        self.files.push(installed);
         Ok(())
     }
 }

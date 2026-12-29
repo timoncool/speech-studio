@@ -55,6 +55,105 @@ fn respond(p: &SpeechPaths, check: impl Fn(&tts_host::Request<'_>) -> Result<(),
     })));
 }
 
+#[tokio::test]
+async fn native_cancel_or_edit_after_output_never_publishes() {
+    let (root, _state, driver, choice) = crate::voices::voxcpm_apply::tests::setup().await;
+    let (p, pid, mut project) = fixture(root.path());
+    let id = project.chapters[0].blocks[0].id.clone();
+    project.settings.params.voxcpm_adapter = choice;
+    crate::speech::save(&p.workspace, &pid, &project).unwrap();
+    *driver.after_output.lock().unwrap() = Some(Box::new(|| Err(crate::voices::voxcpm_process::Error::Cancelled)));
+    let render = || voice_block(&p, &pid, &id, 1, "synth", &|_| panic!("unexpected publication"));
+    assert_eq!(render().unwrap_err(), crate::jobs::CANCELLED);
+    let workspace = p.workspace.clone();
+    let book = pid.clone();
+    *driver.after_output.lock().unwrap() = Some(Box::new(move || {
+        crate::speech::edit(&workspace, &book, |fresh| {
+            fresh.settings.params.voxcpm_adapter = crate::voices::voxcpm_apply::Choice::Off {};
+        }).unwrap();
+        Ok(())
+    }));
+    if let Ok(numbers) = render() { assert!(numbers.is_empty()); }
+    assert_eq!(driver.calls.lock().unwrap().len(), 2);
+    let saved = crate::speech::load(&p.workspace, &pid).unwrap();
+    assert!(saved.chapters[0].blocks[0].takes.is_empty());
+}
+
+#[tokio::test]
+async fn native_preview_render_and_off_after_reload() {
+    let (root, state, driver, choice) = crate::voices::voxcpm_apply::tests::setup().await;
+    let (p, pid, mut project) = fixture(root.path());
+    assert_eq!(state.models_root, p.models_root);
+    let original = keys_cached(&p, &project);
+    let mut previous = project.clone();
+    project.settings.params.voxcpm_adapter = choice;
+    project.settings.params.seed_mode = "fixed".into();
+    project.settings.params.seed = 27;
+    let parsed = crate::speech::api::parse_put(serde_json::to_value(&project).unwrap()).unwrap();
+    crate::speech::api::apply_put(&p, parsed, &mut previous).unwrap();
+    crate::speech::save(&p.workspace, &pid, &previous).unwrap();
+    let project = crate::speech::load(&p.workspace, &pid).unwrap();
+    let b = &project.chapters[0].blocks[1];
+    fs::remove_file(speech_engines::voxcpm::gguf(&p.models_root)).unwrap();
+    let before = keys_cached(&p, &project);
+    assert!(!before[&b.id].starts_with('!'));
+    assert_ne!(before[&b.id], original[&b.id]);
+    let rule = crate::text::pron_dict::Entry {
+        id: "rule".into(), find: "Hello".into(), say: "Hi".into(), ..Default::default()
+    };
+    try_rule(&p, &pid, "Hello", rule, None, &|_| {}).unwrap();
+    assert!(!driver.calls.lock().unwrap().is_empty());
+    let id = b.id.clone();
+    let mut scope = Scope { ids: Some(vec![id.clone()]), force: true, ..Default::default() };
+    let (selection, targets) = checked_order(&p, &project, std::slice::from_ref(&id), &scope).unwrap();
+    scope.selection = Some(selection);
+    scope.submitted = targets;
+    synth_scope(&p, &pid, &scope, &|_| {}).unwrap();
+    let mut saved = crate::speech::load(&p.workspace, &pid).unwrap();
+    let take = &saved.chapters[0].blocks[1].takes[0];
+    assert_eq!(take.key, before[&id]);
+    assert_eq!(take.seed, 27);
+    assert!(take.engine.starts_with("voxcpm2:voxr-"));
+    assert_eq!(take.duration, 0.2);
+    let calls = driver.calls.lock().unwrap().len();
+    replace_same_stamp(&driver.model, b"changed");
+    assert_ne!(keys_cached(&p, &saved)[&id], before[&id]);
+    assert!(synth_scope(&p, &pid, &scope, &|_| {}).is_err());
+    saved.settings.params.voxcpm_adapter = crate::voices::voxcpm_apply::Choice::Off {};
+    crate::speech::save(&p.workspace, &pid, &saved).unwrap();
+    fs::write(speech_engines::voxcpm::gguf(&p.models_root), b"GGUFone").unwrap();
+    respond(&p, |_| Ok(()));
+    assert_eq!(voice_block(&p, &pid, &id, 1, "synth", &|_| {}).unwrap(), [2]);
+    assert_eq!(driver.calls.lock().unwrap().len(), calls);
+}
+
+#[test]
+fn unavailable_assignment_does_not_dispatch_base_or_change_other_keys() {
+    use crate::voices::voxcpm_apply::Choice;
+    let root = tempfile::tempdir().unwrap();
+    let (p, pid, mut project) = fixture(root.path());
+    let original = keys_cached(&p, &project);
+    project.settings.one_voice = false;
+    let id = project.chapters[0].blocks[0].id.clone();
+    let other = project.chapters[0].blocks[1].id.clone();
+    let params = tts_host::Params {
+        voxcpm_adapter: Choice::Use { adapter_id: "missing-1".into(), scale: None }, ..Default::default()
+    };
+    project.chapters[0].blocks[0].params = Some(params);
+    let mut was = crate::speech::load(&p.workspace, &pid).unwrap();
+    assert!(crate::speech::api::apply_put(&p, project.clone(), &mut was).is_err());
+    crate::speech::save(&p.workspace, &pid, &project).unwrap();
+    let mut persisted = crate::speech::load(&p.workspace, &pid).unwrap();
+    assert_eq!(keys_cached(&p, &persisted)[&other], original[&other]);
+    assert_ne!(keys_cached(&p, &persisted)[&id], original[&id]);
+    respond(&p, |_| panic!("native assignment reached audio.cpp"));
+    assert!(voice_block(&p, &pid, &id, 1, "synth", &|_| {}).is_err());
+    assert!(DISPATCH.take().is_some());
+    project.chapters[0].blocks[0].params.as_mut().unwrap().voxcpm_adapter = Choice::Off {};
+    crate::speech::api::apply_put(&p, project, &mut persisted).unwrap();
+    assert_eq!(keys_cached(&p, &persisted), original);
+}
+
 #[test]
 fn warm_preview_and_project_dispatch_ru_en() {
     let root = tempfile::tempdir().unwrap();

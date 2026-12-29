@@ -32,8 +32,26 @@ type SharedPreparation = std::sync::Arc<(String, PreparedKey)>;
 type BlockKeys = std::collections::HashMap<String, SharedPreparation>;
 type IndexedPreparations = std::collections::HashMap<String, (u64, SharedPreparation)>;
 
-fn vox_tag(source: &VoxSource) -> String {
-    format!("{VOXCPM}:{}", source.key)
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VoxRoute {
+    Base(BaseVox),
+    Native(NativeVox),
+}
+
+impl VoxRoute {
+    fn verify(&self) -> Result<(), String> {
+        match self {
+            Self::Base(base) => base.verify(),
+            Self::Native(route) => route.verify(),
+        }
+    }
+}
+
+fn vox_tag(source: &VoxRoute) -> String {
+    match source {
+        VoxRoute::Base(base) => format!("{VOXCPM}:{}", base.key),
+        VoxRoute::Native(route) => format!("{VOXCPM}:voxr-{}", route.key),
+    }
 }
 
 fn vox_digest(path: &Path) -> Result<blake3::Hash, String> {
@@ -48,17 +66,68 @@ fn vox_voice(dir: &Path, name: &str) -> Result<String, String> {
         .ok_or_else(|| t!("voice-missing", name = name.to_string()))
 }
 
+// QueuedSelection has one slot per book; individual takes use only their own route.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct VoxSource {
+    base: Option<Result<VoxRoute, String>>,
+    assignments: BTreeMap<String, String>,
+    versions: BTreeMap<String, Result<VoxRoute, String>>,
+}
+
 #[derive(Default)]
-struct VoxInputs {
-    source: std::cell::OnceCell<Result<VoxSource, String>>,
+struct VoxInputs<'a> {
+    book: Option<&'a SpeechProject>,
+    adapters: BTreeMap<String, Result<VoxRoute, String>>,
+    base: std::cell::OnceCell<Result<VoxRoute, String>>,
+    queued: std::cell::OnceCell<VoxSource>,
     voices: BTreeMap<String, Result<String, String>>,
     generations: BTreeMap<String, std::rc::Rc<crate::voices::VoiceGeneration>>,
 }
 
-impl VoxInputs {
-    fn source(&self, p: &SpeechPaths) -> Result<&VoxSource, String> {
-        self.source.get_or_init(|| {
-            voxcpm_source(&p.models_root).inspect_err(|error| tracing::warn!("VoxCPM2: {error}"))
+impl VoxInputs<'_> {
+    fn adapter(&mut self, p: &SpeechPaths, id: &str) -> Result<&VoxRoute, String> {
+        self.adapters.entry(id.to_owned()).or_insert_with(|| {
+            NativeVox::capture(&p.repo_root, &p.models_root, id).map(VoxRoute::Native)
+        }).as_ref().map_err(Clone::clone)
+    }
+
+    fn route(&mut self, p: &SpeechPaths, project: &SpeechProject, b: &Block) -> Result<&VoxRoute, String> {
+        let Some(id) = project.voxcpm_adapter(b) else { return self.base(p) };
+        let params = project.checked_params(b)?;
+        let defaults = tts_host::Params::default();
+        if params.max_tokens != 0 || params.model_profile.is_some() || params.speed != defaults.speed
+            || params.steps != defaults.steps || params.top_k != defaults.top_k
+            || params.temperature != defaults.temperature || params.top_p != defaults.top_p
+        {
+            return Err("unsupported_voxr_parameters".into());
+        }
+        self.adapter(p, id)
+    }
+
+    fn source(&mut self, p: &SpeechPaths) -> Result<&VoxSource, String> {
+        if self.queued.get().is_none() {
+            let mut source = VoxSource::default();
+            if let Some(project) = self.book {
+                for b in project.blocks().filter(|b| project.engine_of(b) == VOXCPM) {
+                    if let Some(id) = project.voxcpm_adapter(b) {
+                        source.assignments.insert(b.id.clone(), id.into());
+                        source.versions.entry(id.into()).or_insert_with(|| self.adapter(p, id).cloned());
+                    } else if source.base.is_none() {
+                        source.base = Some(self.base(p).cloned());
+                    }
+                }
+            }
+            if source.assignments.is_empty() {
+                if let Some(Err(error)) = &source.base { return Err(error.clone()); }
+            }
+            self.queued.set(source).expect("new queue snapshot");
+        }
+        Ok(self.queued.get().expect("queue snapshot"))
+    }
+
+    fn base(&self, p: &SpeechPaths) -> Result<&VoxRoute, String> {
+        self.base.get_or_init(|| {
+            voxcpm_source(&p.models_root).map(VoxRoute::Base).inspect_err(|error| tracing::warn!("VoxCPM2: {error}"))
         }).as_ref().map_err(Clone::clone)
     }
 
@@ -83,6 +152,8 @@ pub(crate) enum JobSnapshot {
     Host(tts_host::RenderSnapshot),
     Vox {
         source: VoxSource,
+        route: VoxRoute,
+        _weights: Option<crate::voices::voxcpm_apply::Weights>,
         voice: Option<(PathBuf, String, String)>,
         reference: std::cell::OnceCell<(PathBuf, blake3::Hash)>,
     },
@@ -99,27 +170,32 @@ impl JobSnapshot {
             }
             return Ok(selected.map(Self::Host));
         }
+        let route = inputs.route(p, project, b)?.clone();
+        let weights = match &route {
+            VoxRoute::Native(native) => Some(native.pin()?),
+            VoxRoute::Base(_) => None,
+        };
         let source = inputs.source(p)?.clone();
         let voice = inputs.voice(p, project, b)?.map(|(name, signature)| (p.voices_dir.clone(), name, signature));
-        Ok(Some(Self::Vox { source, voice, reference: Default::default() }))
+        Ok(Some(Self::Vox { source, route, _weights: weights, voice, reference: Default::default() }))
     }
 
     fn tag(&self) -> String {
         match self {
             Self::Host(host) => host.tag(),
-            Self::Vox { source, .. } => vox_tag(source),
+            Self::Vox { route, .. } => vox_tag(route),
         }
     }
 
     fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
         match self {
             Self::Host(host) => host.verify(id, preset, tag),
-            Self::Vox { source, voice, reference } => {
+            Self::Vox { route, voice, reference, .. } => {
                 crate::jobs::check_cancelled()?;
                 if id != VOXCPM || preset.is_some() || tag != self.tag() {
                     return Err(t!("render-model-changed"));
                 }
-                source.verify()?;
+                route.verify()?;
                 if let Some((dir, name, expected)) = voice {
                     if vox_voice(dir, name)? != *expected {
                         return Err(t!("render-model-changed"));
@@ -150,7 +226,7 @@ struct KeyBatch<'a> {
     limit: f64,
     tags: BTreeMap<(String, Option<String>), crate::speech::preparation::VoiceTag>,
     engines: BTreeMap<String, String>,
-    vox: VoxInputs,
+    vox: VoxInputs<'a>,
     providers: BTreeMap<String, Result<CloudVoice, String>>,
 }
 
@@ -221,7 +297,10 @@ impl<'a> KeyBatch<'a> {
             limit: ref_limit(&paths.models_root),
             tags: BTreeMap::new(),
             engines: BTreeMap::new(),
-            vox: Default::default(),
+            vox: VoxInputs {
+                book: Some(project),
+                ..Default::default()
+            },
             providers: BTreeMap::new(),
         })
     }
@@ -258,10 +337,10 @@ impl<'a> KeyBatch<'a> {
             project.voice_of(b)
         };
         let vox_signature = if own == VOXCPM {
-            let Ok(source) = self.vox.source(p) else {
+            let Ok(source) = self.vox.route(p, project, b) else {
                 return (KeyIdentity { render: invalid_key(b), legacy: None }, false);
             };
-            self.engines.entry(own.into()).or_insert_with(|| vox_tag(source));
+            self.engines.insert(own.into(), vox_tag(source));
             match self.vox.voice(p, project, b) {
                 Ok(voice) => voice.map(|(_, signature)| signature),
                 Err(error) => {
@@ -569,6 +648,7 @@ pub(crate) fn keys_checked(p: &SpeechPaths, project: &SpeechProject) -> Result<B
 pub(crate) fn keys_with_higgs(
     p: &SpeechPaths, project: &SpeechProject, higgs: &mut Option<String>,
 ) -> Result<BTreeMap<String, String>, String> {
+    let _pass = crate::voices::voxcpm_profile::render_pass();
     let mut batch = KeyBatch::new(p, project)?;
     if let Some(tag) = higgs.as_ref() {
         batch.engines.insert("higgs".into(), tag.clone());
@@ -593,7 +673,7 @@ fn prepared_identity(
     project.checked_params(b)?;
     let mut batch = KeyBatch::prepared(p, project, higgs)?;
     if project.engine_of(b) == VOXCPM {
-        batch.vox.source(p)?;
+        batch.vox.route(p, project, b)?;
         batch.vox.voice(p, project, b)?;
     }
     Ok(batch.identity(b, None))
@@ -769,6 +849,7 @@ pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String,
 }
 
 fn keys_cached_in(p: &SpeechPaths, project: &SpeechProject, lru: &KeyLru) -> BTreeMap<String, String> {
+    let _pass = crate::voices::voxcpm_profile::render_pass();
     let Ok(mut batch) = KeyBatch::new(p, project) else { return invalid_keys(project) };
     with_cached_preparation(&mut batch, lru, false, |batch, known, stored, _| {
         let mut out = BTreeMap::new();
@@ -2669,7 +2750,7 @@ pub(crate) fn engine_tag(p: &SpeechPaths, project: &SpeechProject, engine: &str)
         format!("{}:q8_0", crate::engines::audio8::ENGINE)
     } else if engine == VOXCPM {
         match voxcpm_source(&p.models_root) {
-            Ok(source) => vox_tag(&source),
+            Ok(source) => vox_tag(&VoxRoute::Base(source)),
             Err(error) => format!("!{engine}: {error}"),
         }
     } else if crate::engines::qwen_tts::is_engine(&engine) {
