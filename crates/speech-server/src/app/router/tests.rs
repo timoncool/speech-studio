@@ -5,6 +5,52 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn unlink_requires_native_author_and_live_editor_lease() {
+    if !mcp::isolated_test("app::router::tests::unlink_requires_native_author_and_live_editor_lease") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let workspace = root.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    std::fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+    let state = AppState::new(root.path());
+    let start = std::time::Instant::now();
+    state.acting_leases.set_time(start);
+    crate::speech::save(&workspace, "book", &crate::speech::from_text("Book", "Text.", "A")).unwrap();
+    let api = build_router(state.clone());
+    let open = AppState::author_performance_request(8797, "book", "one", None, None, false).unwrap();
+    let response = api.clone().oneshot(open).await.unwrap();
+    let nonce = response.headers()["x-acting-nonce"].to_str().unwrap();
+    let post = |pid: &str, editor: &str, token: Option<&str>| {
+        let mut req = AppState::author_performance_request(8797, pid, editor, token, None, false).unwrap();
+        *req.uri_mut() = format!("/projects/{pid}/blocks/b17/performance/unlink").parse().unwrap();
+        *req.method_mut() = Method::POST;
+        req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+        *req.body_mut() = Body::from(json!({
+            "request_id":uuid::Uuid::new_v4().to_string(), "expected_revision":1, "confirmed":true,
+            "take":1, "plan_id":"plan-1", "recipe_hash":"a".repeat(64)
+        }).to_string());
+        req
+    };
+    let valid = || post("book", "one", Some(nonce));
+    let mut local = valid();
+    local.extensions_mut().clear();
+    let mut other = valid();
+    other.headers_mut().insert("x-speech-window", "other".parse().unwrap());
+    let mut agent = valid();
+    agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+    for req in [local, other, agent, post("book", "one", None), post("book", "two", Some(nonce)),
+        post("other", "one", Some(nonce)), post("book", "one", Some(&uuid::Uuid::new_v4().to_string()))]
+    {
+        assert_eq!(api.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    state.acting_leases.set_time(start + std::time::Duration::from_millis(599999));
+    assert_eq!(api.clone().oneshot(valid()).await.unwrap().status(), StatusCode::NOT_FOUND);
+    state.acting_leases.set_time(start + std::time::Duration::from_secs(600));
+    assert_eq!(api.oneshot(valid()).await.unwrap().status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
 async fn private_book_refusals_are_localized_and_readable_by_the_local_window() {
     if !mcp::isolated_test("app::router::tests::private_book_refusals_are_localized_and_readable_by_the_local_window") {
         return;

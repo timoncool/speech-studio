@@ -411,7 +411,7 @@ pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     })
 }
 
-fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) -> Result<SpeechProject, String> {
+pub(super) fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) -> Result<SpeechProject, String> {
     let p = path(workspace, pid);
     let live;
     let text = match snapshot.get(&p) {
@@ -772,7 +772,7 @@ pub fn save(workspace: &Path, pid: &str, project: &SpeechProject) -> Result<(), 
     })
 }
 
-fn with_write_snapshot<T>(
+pub(super) fn with_write_snapshot<T>(
     workspace: &Path, pid: &str, operation: impl FnOnce(&Recovery) -> Result<T, String>,
 ) -> Result<T, String> {
     crate::AppState::with_import_writer(workspace, pid, || {
@@ -975,8 +975,9 @@ pub(super) fn check_wav(sample: &PerformanceSample, wav: &[u8]) -> Result<(), St
 }
 
 
-enum Media<'a> {
+pub(super) enum Media<'a> {
     None,
+    Unlink(&'a str, u32),
     Add(&'a [(&'a PerformanceSample, &'a [u8])]),
     Delete(&'a PerformanceSample),
 }
@@ -1044,7 +1045,7 @@ fn publish_media(
     };
     let result = (|| {
         match media {
-            Media::None => {}
+            Media::None | Media::Unlink(..) => {}
             Media::Add(writes) => {
                 for &(sample, wav) in writes {
                     let op = operation_id(dir, sample)?;
@@ -1139,7 +1140,7 @@ pub(super) fn delete_sample(
 }
 
 
-fn save_snapshot(
+pub(super) fn save_snapshot(
     workspace: &Path, pid: &str, project: &SpeechProject, snapshot: &Recovery, media: Media<'_>,
 ) -> Result<(), String> {
     // Unlike try_edit, direct saves can arrive with a stale in-memory copy.
@@ -1231,6 +1232,12 @@ fn save_locked(
         return Err(error);
     }
     history_check?;
+    if let Media::Unlink(block, number) = media {
+        // Retire only the selected recording after validating the immutable V1 history.
+        let entry = thin.performance.iter_mut().flat_map(|doc| doc.takes.iter_mut().flatten())
+            .find(|entry| entry.block_id == block && entry.take == number).ok_or("missing recording")?;
+        entry.unlink();
+    }
     if !suspended.is_empty() {
         // A global dictionary conflict affects the active view, not the
         // author's stored segment choices. Never replace a new reading or plan.

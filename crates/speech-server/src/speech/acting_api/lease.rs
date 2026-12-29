@@ -1,4 +1,5 @@
 use super::{denied, Owner};
+use crate::speech::storage;
 use crate::{app, jobs, AppState};
 use axum::response::Response;
 use sha2::{Digest, Sha256};
@@ -57,8 +58,18 @@ impl Registry {
 pub(crate) struct Leases(Arc<Mutex<Registry>>);
 
 impl Leases {
+    pub(super) fn verify_replay(
+        &self, owner: &Owner, nonce: Uuid, operation: &'static str, request_id: Uuid,
+    ) -> Result<(), String> {
+        let registry = self.0.lock().map_err(|_| "acting_unavailable")?;
+        registry.active(owner, nonce).ok_or("acting_forbidden")?;
+        let key = Key { pid: owner.pid.clone(), operation, request_id };
+        registry.requests.get(&key).filter(|entry| entry.nonce == nonce && entry.committed)
+            .map(|_| ()).ok_or_else(|| "request_conflict".into())
+    }
+
     #[cfg(test)]
-    pub(super) fn set_time(&self, now: Instant) {
+    pub(crate) fn set_time(&self, now: Instant) {
         self.0.lock().unwrap().clock = Some(now);
     }
 
@@ -118,6 +129,9 @@ impl Ticket {
         let key = Key { pid: owner.pid.clone(), operation, request_id };
         let digest = Sha256::digest(content).into();
         if let Some(entry) = registry.requests.get(&key) {
+            if entry.nonce != nonce {
+                return Err("acting_forbidden");
+            }
             if entry.digest != digest || entry.revision != revision {
                 return Err("request_conflict");
             }
@@ -165,6 +179,14 @@ impl Ticket {
     }
 
     pub(super) fn commit(&self, state: &AppState, project: &crate::speech::SpeechProject) -> Result<(), String> {
+        storage::with_write_snapshot(&state.workspace, &self.owner.pid, |snapshot| {
+            self.commit_locked(state, || {
+                storage::save_snapshot(&state.workspace, &self.owner.pid, project, snapshot, storage::Media::None)
+            })
+        })
+    }
+
+    pub(super) fn commit_locked(&self, state: &AppState, publish: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
         let mut registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
         if !state.acting.current().m1 || app::current_actor() != format!("window:{}", self.owner.window)
             || registry.active(&self.owner, self.nonce).is_none()
@@ -174,9 +196,7 @@ impl Ticket {
         }
         let entry = registry.requests.get_mut(&self.key)
             .filter(|entry| entry.nonce == self.nonce && !entry.committed).ok_or("request_conflict")?;
-        let save = || app::with_exact_project_revision(self.revision, || {
-            crate::speech::save(&state.workspace, &self.owner.pid, project)
-        });
+        let save = || app::with_exact_project_revision(self.revision, publish);
         // Close and publication share the lease lock; queue cancellation uses its own publication lock.
         if let Some(control) = jobs::current() {
             let mut result = Err("acting_unavailable".into());
