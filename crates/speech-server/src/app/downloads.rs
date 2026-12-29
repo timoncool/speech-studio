@@ -19,6 +19,8 @@ mod queue;
 pub(super) mod packages;
 #[cfg(test)]
 mod package_tests;
+#[cfg(test)]
+mod upgrade_tests;
 pub use queue::{DownloadSnapshot, MutationGuard, QueueSnapshot};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -459,7 +461,7 @@ impl Downloads {
 mod tests {
     use super::*;
 
-    fn job(status: DownloadStatus) -> DownloadJob {
+    pub(super) fn job(status: DownloadStatus) -> DownloadJob {
         DownloadJob {
             id: "x".into(),
             attempt: 1,

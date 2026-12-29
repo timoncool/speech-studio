@@ -594,6 +594,8 @@ pub(crate) async fn catalogue_rollback(AxumState(st): AxumState<crate::AppState>
 
 #[cfg(test)]
 mod publication;
+#[cfg(test)]
+mod upgrade_tests;
 
 #[cfg(test)]
 mod variants;

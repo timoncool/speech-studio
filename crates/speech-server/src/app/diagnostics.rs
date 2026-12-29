@@ -267,7 +267,39 @@ fn stage_excerpt(lines: &[String]) -> Option<String> {
 }
 
 /// The diagnostics as data.
-fn report(root: &Path) -> Value {
+pub(super) fn component_summary(sessions: &super::component_sessions::Sessions, downloads: &super::Downloads,
+    channel: crate::components::ChannelState) -> Value {
+    let mut summary = sessions.diagnostics();
+    summary["revision"] = json!(channel.revision);
+    summary["digest"] = json!(channel.digest);
+    if matches!(channel.check_status, "unavailable" | "rejected" | "conflict" | "stale") {
+        summary["channelFailure"] = json!({"stage":"catalogue","reason":channel.check_status,"action":"check_catalogue"});
+    }
+    match downloads.snapshot() {
+        Err(_) => summary["failure"] = json!({"stage":"queue","reason":"invalid_record","action":"verify_installation"}),
+        Ok(snapshot) => {
+            if let Some(job) = snapshot.queue.items.iter().rev().find(|job| job.error_code.is_some()) {
+                let stage = match job.phase.as_str() {
+                    stage @ ("verify" | "download" | "extract" | "waiting") => stage,
+                    _ => "queue",
+                };
+                let (reason, action) = match job.error_code.as_deref() {
+                    Some("disk_space") => ("disk_space", "free_space"),
+                    Some("interrupted") => ("interrupted", "resume"),
+                    Some(code @ ("network" | "rate_limited" | "http_status")) => (code, "retry"),
+                    Some(code @ ("requirement_changed" | "generation_changed")) => (code, "check_catalogue"),
+                    Some(code @ ("hash_mismatch" | "size_mismatch" | "extract" | "io")) => (code, "verify_installation"),
+                    _ => ("failed", "verify_installation"),
+                };
+                summary["failure"] = json!({"stage":stage,"reason":reason,"action":action});
+            }
+        }
+    }
+    summary
+}
+
+fn report(st: &AppState) -> Value {
+    let root = &st.repo_root;
     let gpu = crate::engines::hw::gpu_report();
     let hw = crate::engines::hw::snapshot();
     let setup = super::engine_setup::setup_status(root);
@@ -291,6 +323,7 @@ fn report(root: &Path) -> Value {
         "free_bytes": setup.free_bytes,
         "ready": setup.ready,
         "components": components,
+        "componentUpdates": component_summary(&st.sessions, &st.downloads, crate::components::state(root)),
         "dll_missing": dll,
         "data_dir": root.to_string_lossy(),
     }))
@@ -329,6 +362,9 @@ fn text(report: &Value, log: &[String]) -> String {
     out.push_str(&format!("ffmpeg on PATH: {}\n", report["ffmpeg_on_path"]));
     out.push_str(&format!("Models: {} · free {} · ready: {}\n", report["models_dir"].as_str().unwrap_or_default(), gb(&report["free_bytes"]), report["ready"]));
     out.push_str("Components:\n");
+    if let Some(summary) = report.get("componentUpdates") {
+        out.push_str(&format!("  Updates: {summary}\n"));
+    }
     for c in report["components"].as_array().into_iter().flatten() {
         out.push_str(&format!("  {} {}\n", if c["installed"] == true { "[OK]" } else { "[--]" }, c["id"].as_str().unwrap_or_default()));
     }
@@ -344,8 +380,7 @@ fn text(report: &Value, log: &[String]) -> String {
 
 /// GET /diagnostics: the report and its text.
 pub async fn get(State(st): State<AppState>) -> Response {
-    let root = st.repo_root.clone();
-    match tokio::task::spawn_blocking(move || report(&root)).await {
+    match tokio::task::spawn_blocking(move || report(&st)).await {
         Ok(report) => {
             let log = recent_log();
             Json(json!({ "text": text(&report, &log), "report": report })).into_response()
@@ -389,8 +424,7 @@ fn pack(root: &Path, report: Value) -> Result<PathBuf, String> {
 
 /// POST /diagnostics/report: packs the bug report into the data folder and answers its path.
 pub async fn make_report(State(st): State<AppState>) -> Response {
-    let root = st.repo_root.clone();
-    match tokio::task::spawn_blocking(move || pack(&root, report(&root))).await {
+    match tokio::task::spawn_blocking(move || pack(&st.repo_root, report(&st))).await {
         Ok(Ok(path)) => Json(json!({ "path": path.to_string_lossy() })).into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "report_failed", "detail": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),

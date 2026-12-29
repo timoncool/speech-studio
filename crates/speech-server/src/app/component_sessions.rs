@@ -9,6 +9,8 @@ use tokio::sync::OwnedRwLockReadGuard;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod upgrade_tests;
 pub(crate) mod devices;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
@@ -179,6 +181,51 @@ fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
 const BASE: &str = "models/.speech-generations";
 
 impl Sessions {
+    pub(super) fn diagnostics(&self) -> serde_json::Value {
+        use serde_json::json;
+        let result = (|| -> Result<_> {
+            let _permit = self.permit()?;
+            let (index, running, resident) = self.access(|live| {
+                let running = live.users.keys().chain(&live.resident).cloned().collect::<Set<_>>();
+                Ok((live.index.clone(), running, live.resident.clone()))
+            })?;
+            for (unit, key) in index.selected.iter().chain(&index.pending).chain(&index.previous) {
+                ensure!(index.installed.get(key).is_some_and(|r| &r.unit == unit), "invalid_index");
+            }
+            let snapshot = self.catalogue();
+            let mut generations = Vec::new();
+            for (key, receipt) in &index.installed {
+                // Only catalogue-bound identifiers may leave the local index. Do not hash
+                // gigabytes of weights just to collect a report.
+                ensure!(key == &receipt.key, "invalid_index");
+                receipt.validate(&snapshot).map_err(|_| anyhow::anyhow!("incompatible"))?;
+                let path = checked(&self.root, &format!("{BASE}/{key}/receipt.json"))?;
+                ensure!(std::fs::read(path)? == serde_json::to_vec(receipt)?, "invalid_receipt");
+                let unit = &receipt.unit;
+                let pending = index.pending.get(unit) == Some(key);
+                let restart = pending && (receipt.restart || resident.iter().any(|old|
+                    index.installed.get(old).is_some_and(|r| receipt.conflicts(r))));
+                generations.push(json!({
+                    "unit": unit, "release": receipt.release, "variant": receipt.variant,
+                    "installed": true, "selected": index.selected.get(unit) == Some(key),
+                    "running": running.contains(key), "held": index.held.contains(unit),
+                    "busy": running.iter().any(|old| index.installed.get(old).is_some_and(|r| r.units.contains_key(unit))),
+                    "pending": pending, "restartRequired": restart,
+                    "action": if restart { "restart" } else if pending { "wait" } else { "none" }
+                }));
+            }
+            Ok(json!({"generations": generations}))
+        })();
+        match result {
+            Ok(data) => data,
+            Err(e) => match e.to_string().as_str() {
+                "busy" => json!({"reason":"busy","stage":"storage","action":"wait"}),
+                "incompatible" => json!({"reason":"incompatible","stage":"resolve","action":"check_catalogue"}),
+                _ => json!({"reason":"invalid_record","stage":"receipt","action":"verify_installation"}),
+            }
+        }
+    }
+
     pub(crate) fn open(root: &Path) -> Arc<Self> {
         Self::open_in(root, super::models_root(root))
     }
