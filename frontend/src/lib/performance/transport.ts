@@ -1,6 +1,9 @@
 import type { UnlinkBody, UnlinkTransport } from "../speech";
+import type { Commit, Draft } from "./readingEditor";
 
 export type PerformanceIPC = {
+  previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
+  commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
   open(pid: string, editor: string, revision: number): Promise<unknown>;
   close(pid: string, editor: string): Promise<void>;
   unlink(pid: string, editor: string, bid: string, body: UnlinkBody): Promise<unknown>;
@@ -33,6 +36,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   const editor = crypto.randomUUID();
   let closed = false;
   let opened = false;
+  let revisionAtOpen: number | undefined;
   const current = () => !closed && active === window && window.ready();
   const release = async () => {
     if (!opened || active !== window || !window.ready()) return;
@@ -49,11 +53,23 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       if (!current()) throw new Error("acting_window_only");
       const response = await window.ipc.open(pid, editor, revision);
       opened = true;
+      revisionAtOpen = revision;
       if (!current()) {
         await release();
         throw new Error("acting_window_only");
       }
       return response;
+    },
+    async previewReading(bid: string, draft: Draft) {
+      if (!current() || !opened || draft.expected_revision !== revisionAtOpen || !window.ipc.previewReading) throw Error("acting_forbidden");
+      const reply = await window.ipc.previewReading(pid, editor, bid, draft);
+      if (!current() || !opened || draft.expected_revision !== revisionAtOpen) throw Error("stale_source");
+      return reply;
+    },
+    async commitReading(bid: string, body: Commit) {
+      if (!current() || !opened || body.draft.expected_revision !== revisionAtOpen || !window.ipc.commitReading) throw Error("acting_forbidden");
+      revisionAtOpen = undefined;
+      return window.ipc.commitReading(pid, editor, bid, body);
     },
     close() {
       closed = true;

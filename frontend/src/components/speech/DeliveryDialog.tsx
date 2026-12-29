@@ -1,4 +1,7 @@
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useContext, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import ReadingEditor from "../performance/ReadingEditor";
+import { ActingContext, type ActingEditor } from "../../lib/performance/editor";
+import type { ReadingSession } from "../../lib/performance/readingEditor";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
@@ -38,6 +41,12 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   const { t } = useTranslation();
   const caps = useEngines()?.find(item => item.id === engine);
   const area = useRef<HTMLTextAreaElement>(null);
+  const context: (ActingEditor & { reading?: ReadingSession }) | null = useContext(ActingContext);
+  const session = context?.pid === pid ? context.reading : undefined;
+  const target = session?.targets.get(block.id);
+  const [mode, setMode] = useState<"initial" | "reading" | "delivery">("initial");
+  const reading = mode === "reading";
+  const [saving, setSaving] = useState(false);
   const [base] = useState(() => ({
     pid, engine, voice, lang, block: structuredClone(block),
     text: pendingTextareaSource(block.text, initial.value),
@@ -60,6 +69,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
     || JSON.stringify(block.own_ref) !== JSON.stringify(before.own_ref))) setConflict(true);
 
   const dismiss = () => {
+    if (saving) return;
     dialog.current!.close();
     close();
   };
@@ -67,14 +77,17 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   useLayoutEffect(() => {
     const modal = dialog.current!;
     modal.showModal();
-    area.current!.focus();
-    area.current!.setSelectionRange(initial.from, initial.to);
+    area.current?.focus();
+    area.current?.setSelectionRange(initial.from, initial.to);
     return () => modal.close();
-  }, [dialog, initial]);
+  }, [dialog, initial.from, initial.to]);
+  useLayoutEffect(() => {
+    if (mode === "delivery") area.current?.focus();
+  }, [mode]);
 
   const pending = useRef<[number, number] | null>(null);
   useLayoutEffect(() => {
-    if (!pending.current) return;
+    if (!pending.current || !area.current) return;
     const [start, end] = pending.current;
     area.current!.focus();
     area.current!.setSelectionRange(textareaText(text.slice(0, start)).length, textareaText(text.slice(0, end)).length);
@@ -132,7 +145,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   if (pause !== before.pause_ms) change.pause_ms = pause;
   if (fx !== (before.fx ?? "")) change.fx = fx;
   const apply = () => {
-    if (conflict) return;
+    if (conflict || reading || saving) return;
     if (Object.keys(change).length) patch(change);
     dismiss();
   };
@@ -148,6 +161,15 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           <button type="button" aria-label={t("a11y.close")} onClick={dismiss} className="p-2"><X size={16} /></button>
         </header>
         <div className="min-h-0 space-y-3 overflow-y-auto p-3">
+          {(target || mode !== "initial") && <button type="button" className={button} disabled={saving || (!reading && !target)}
+            onClick={() => setMode(reading ? "delivery" : "reading")}>
+            {t(reading ? "speech.deliveryTitle" : "readingMode.open")}
+          </button>}
+          {mode !== "initial" && <ReadingEditor bid={before.id} source={before.text} context={context} session={session}
+            target={target} visible={reading} saving={saving} setSaving={setSaving}
+            blocked={conflict || text !== before.text || block.hidden || block.pinned != null || block.approved_take != null
+              || JSON.stringify(block.params) !== JSON.stringify(before.params) || block.seed_override !== before.seed_override} />}
+          {!reading && <>
           <label className="block">{t("speech.blockText", { n: index + 1 })}
             <textarea ref={area} rows={4} value={textareaText(text)} onChange={e => {
               setSelectionError(false);
@@ -175,11 +197,12 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           </label>
           <h3 className="font-semibold">{t("speech.deliveryPlaybackOnly")}</h3>
           <BlockVoiceFx value={fx} onChange={setFx} />
+          </>}
         </div>
         <footer className="flex shrink-0 flex-wrap justify-end gap-2 border-t border-[var(--color-border)] p-3">
           {conflict && <p role="alert" className="w-full text-[var(--color-warn)]">{t("speech.deliveryConflict")}</p>}
           <button type="button" aria-label={t("common.cancel")} className={button} onClick={dismiss}>{t("common.cancel")}</button>
-          <button type="button" className={button} disabled={conflict} onClick={apply}>{t("speech.deliveryApply")}</button>
+          {!reading && <button type="button" className={button} disabled={conflict} onClick={apply}>{t("speech.deliveryApply")}</button>}
         </footer>
       </div>
     </dialog>, document.body,

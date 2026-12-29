@@ -1,0 +1,122 @@
+{
+  "en": {
+    "readingMode": {
+      "open": "Reading",
+      "original": "Original",
+      "selected": "Author’s reading",
+      "gaps": "Unmarked text inherits {{language}}. Remove ranges to edit the text.",
+      "language": "Confirm languages",
+      "add": "Mark selection",
+      "inherit": "Inherit",
+      "approve": "Approve reading",
+      "annotation": "Annotation only: synthesis is unavailable in this session.",
+      "preview": "Check reading",
+      "clear": "Preview reset to original",
+      "undo": "Preview previous reading",
+      "engine": "Engine input · S → N → U → E ({{version}}). Intermediate texts are unavailable.",
+      "save": "Save choice",
+      "saved": "Choice saved",
+      "error": "Reading check failed: {{reason}}"
+    }
+  },
+  "ru": {
+    "readingMode": {
+      "open": "Чтение",
+      "original": "Исходник",
+      "selected": "Авторское чтение",
+      "gaps": "Без разметки наследуется {{language}}. Для правки текста снимите диапазоны.",
+      "language": "Подтвердить языки",
+      "add": "Разметить выделение",
+      "inherit": "Наследовать",
+      "approve": "Утвердить чтение",
+      "annotation": "Только аннотация: в этой сессии синтез недоступен.",
+      "preview": "Проверить чтение",
+      "clear": "Проверить возврат к исходнику",
+      "undo": "Проверить прежнее чтение",
+      "engine": "Вход движка · S → N → U → E ({{version}}). Промежуточные тексты недоступны.",
+      "save": "Сохранить выбор",
+      "saved": "Выбор сохранён",
+      "error": "Ошибка проверки чтения: {{reason}}"
+    }
+  },
+  "zh": {
+    "readingMode": {
+      "open": "朗读",
+      "original": "原文",
+      "selected": "作者选定的读法",
+      "gaps": "未标记的文本继承 {{language}}。编辑文本前请移除标记。",
+      "language": "确认语言",
+      "add": "标记选区",
+      "inherit": "继承",
+      "approve": "批准读法",
+      "annotation": "仅供标注：本次会话无法合成语音。",
+      "preview": "检查读法",
+      "clear": "预览恢复原文",
+      "undo": "预览之前的读法",
+      "engine": "引擎输入 · S → N → U → E（{{version}}）。无法查看中间文本。",
+      "save": "保存选择",
+      "saved": "已保存选择",
+      "error": "读法检查失败：{{reason}}"
+    }
+  },
+  "es": {
+    "readingMode": {
+      "open": "Lectura",
+      "original": "Original del texto",
+      "selected": "Lectura del autor",
+      "gaps": "El texto sin marcar hereda {{language}}. Quita los intervalos para editarlo.",
+      "language": "Confirmar idiomas",
+      "add": "Marcar selección",
+      "inherit": "Heredar",
+      "approve": "Aprobar lectura",
+      "annotation": "Solo anotación: la síntesis no está disponible en esta sesión.",
+      "preview": "Comprobar lectura",
+      "clear": "Vista previa del original",
+      "undo": "Vista previa de la lectura anterior",
+      "engine": "Entrada del motor · S → N → U → E ({{version}}). No hay textos intermedios disponibles.",
+      "save": "Guardar selección",
+      "saved": "Selección guardada",
+      "error": "Error al comprobar la lectura: {{reason}}"
+    }
+  },
+  "pt": {
+    "readingMode": {
+      "open": "Leitura",
+      "original": "Texto original",
+      "selected": "Leitura do autor",
+      "gaps": "O texto sem marcação herda {{language}}. Remova os intervalos para editar o texto.",
+      "language": "Confirmar idiomas",
+      "add": "Marcar seleção",
+      "inherit": "Herdar",
+      "approve": "Aprovar leitura",
+      "annotation": "Apenas anotação: a síntese não está disponível nesta sessão.",
+      "preview": "Verificar leitura",
+      "clear": "Prévia da restauração do original",
+      "undo": "Prévia da leitura anterior",
+      "engine": "Entrada do mecanismo · S → N → U → E ({{version}}). Textos intermediários indisponíveis.",
+      "save": "Salvar escolha",
+      "saved": "Escolha salva",
+      "error": "Falha ao verificar a leitura: {{reason}}"
+    }
+  },
+  "fr": {
+    "readingMode": {
+      "open": "Lecture",
+      "original": "Texte original",
+      "selected": "Lecture de l’auteur",
+      "gaps": "Le texte non marqué hérite de {{language}}. Retirez les plages pour le modifier.",
+      "language": "Confirmer les langues",
+      "add": "Marquer la sélection",
+      "inherit": "Hériter",
+      "approve": "Approuver la lecture",
+      "annotation": "Annotation seule : synthèse indisponible dans cette session.",
+      "preview": "Vérifier la lecture",
+      "clear": "Aperçu du retour à l’original",
+      "undo": "Aperçu de la lecture précédente",
+      "engine": "Entrée du moteur · S → N → U → E ({{version}}). Textes intermédiaires indisponibles.",
+      "save": "Enregistrer le choix",
+      "saved": "Choix enregistré",
+      "error": "Échec de la vérification : {{reason}}"
+    }
+  }
+}
