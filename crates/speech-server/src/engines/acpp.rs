@@ -2192,19 +2192,45 @@ fn prune_higgs_cache(cache: &Path, keeps: std::time::Duration) {
     }
 }
 
-/// What a phrase dropped in the middle of its stream asks for: the same phrase again from its start, or no more
-/// attempts — a phrase a live player already has the prefix of would be heard twice over it.
-enum AfterDrop {
-    Again,
-    Stop,
-}
-
-/// A drop before the first piece asks for another attempt whoever the consumer is: it has nothing of the phrase yet.
-fn after_drop(heard: usize, aloud: bool) -> AfterDrop {
-    if heard == 0 || !aloud {
-        AfterDrop::Again
-    } else {
-        AfterDrop::Stop
+fn higgs_phrase(
+    speaking: MutexGuard<'_, ()>, cancel: &AtomicBool, piece: &mut dyn FnMut(&[f32]),
+    aloud: bool, rewind: &dyn Fn(),
+    mut send: impl FnMut(&MutexGuard<'_, ()>, bool, &mut dyn FnMut(&[f32]) -> Flow)
+        -> Result<Result<usize, AcppError>, String>,
+) -> Result<Vec<f32>, String> {
+    const ATTEMPTS: usize = 3;
+    let mut all = Vec::new();
+    let mut attempt = 0;
+    loop {
+        tts_host::remaining(SPEECH_STALL)?;
+        if cancel.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        attempt += 1;
+        let answer = send(&speaking, attempt == 1, &mut |samples| {
+            if cancel.load(Ordering::SeqCst) || tts_host::remaining(SPEECH_STALL).is_err() {
+                return Flow::Stop;
+            }
+            if !samples.is_empty() {
+                piece(samples);
+                all.extend_from_slice(samples);
+            }
+            Flow::Continue
+        })?;
+        if let Err(error) = &answer {
+            if all.is_empty() && !matches!(error, AcppError::Cancelled)
+                && !tts_host::single_shot() && attempt < ATTEMPTS
+            {
+                tracing::warn!("audiocpp_server dropped the phrase before its first piece ({error}); attempt {attempt} of {ATTEMPTS}");
+                continue;
+            }
+        }
+        let rollback = !aloud && !all.is_empty();
+        let result = complete_higgs_stream(answer, all, cancel);
+        if rollback && result.is_err() {
+            rewind();
+        }
+        return result;
     }
 }
 
@@ -2283,13 +2309,8 @@ impl Higgs {
     }
 
     /// One phrase, every piece to `piece` as it comes; the whole phrase in the answer. Without a reference the
-    /// model speaks in its own voice. The engine closes a stream at the end of a phrase without its terminator now and
-    /// then, which reaches this side as a body error, so a phrase dropped that way is asked again from the start; the
-    /// pieces it already gave are taken back with `rewind` first, or the consumer's player would sound the prefix twice,
-    /// and a server that ended is started again. A phrase played aloud as it comes is given up instead once a piece of
-    /// it reached a live player: it has heard that prefix, and a second take would say the phrase again over it.
+    /// model speaks in its own voice. Only a drop before the first piece permits a retry.
     pub(super) fn speak(&self, text: &str, reference: Option<&Path>, reference_text: Option<&str>, options: Map<String, Value>, piece: &mut dyn FnMut(&[f32]), aloud: bool, rewind: &dyn Fn(), render: Option<&HiggsRender>, language: Option<&str>) -> Result<Vec<f32>, String> {
-        const ATTEMPTS: usize = 3;
         self.cancel.store(false, Ordering::SeqCst);
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         let speaking = one_at_a_time_or_cancel(backend_key(self.backend()), &self.cancel)?;
@@ -2304,27 +2325,24 @@ impl Higgs {
             options,
             stall: SPEECH_STALL,
         };
-        let mut all = Vec::new();
         let standalone = HiggsRender { private_inputs: self.inputs.watch.clone(), ..HiggsRender::default() };
         let operation = render.unwrap_or(&standalone);
-        let mut attempt = 0;
-        loop {
-            let running = if attempt == 0 && render.is_some() {
+        higgs_phrase(speaking, &self.cancel, piece, aloud, rewind, |speaking, first, receive| {
+            let running = if first && render.is_some() {
                 acpp_server::SERVERS.running(self.backend()).filter(|server| server.alive())
             } else {
                 None
             };
-            let server = self.connection.refresh_higgs(&speaking, &self.cancel, Some(operation), running, |repo, config, build, id| {
+            let server = self.connection.refresh_higgs(speaking, &self.cancel, Some(operation), running, |repo, config, build, id| {
                 launch(repo, self.inputs.configure(config, id)?, build, id, &audio_snapshot(repo)?)
             })?;
             if self.cancel.load(Ordering::SeqCst) {
                 return Err(crate::jobs::CANCELLED.into());
             }
-            attempt += 1;
             let unload = || server.unload(&[req.model.as_str()]).map_err(|error| localize(&error));
-            DIRTY_HIGGS.clear(&server, &speaking, false, unload)?;
+            DIRTY_HIGGS.clear(&server, speaking, false, unload)?;
             speech_session(&server, &req.model)?;
-            let answer = operation.stream(&self.connection.model, &server, &speaking,
+            operation.stream(&self.connection.model, &server, speaking,
                 |receive| {
                     // The watchdog may have fired while validating mapped inputs.
                     if self.cancel.load(Ordering::SeqCst) {
@@ -2332,58 +2350,16 @@ impl Higgs {
                     }
                     let mut request = req.clone();
                     request.stall = tts_host::remaining(SPEECH_STALL).map_err(|_| AcppError::Cancelled)?;
-                    server.speech_stream(&request, &self.cancel, receive)
+                    server.speech_stream(&request, &self.cancel, receive).map(|done| done.samples)
                 },
-                &mut |samples| {
-                    if tts_host::remaining(SPEECH_STALL).is_err() {
-                        return Flow::Stop;
-                    }
-                    piece(samples);
-                    all.extend_from_slice(samples);
-                    Flow::Continue
-                },
+                receive,
                 |_, id| {
-                    if let Err(error) = DIRTY_HIGGS.clear(&server, &speaking, true, unload) {
+                    if let Err(error) = DIRTY_HIGGS.clear(&server, speaking, true, unload) {
                         tracing::error!("audiocpp_server {} failed to unload changed {id}: {error}", server.pid());
                     }
                 },
-            )?;
-            if tts_host::single_shot() {
-                return complete_higgs_stream(answer.map(|done| done.samples), all, &self.cancel);
-            }
-            let dropped = match answer {
-                Ok(_) => return Ok(all),
-                Err(AcppError::Cancelled) => return Err(crate::jobs::CANCELLED.into()),
-                Err(e) => e,
-            };
-            if self.cancel.load(Ordering::SeqCst) {
-                return Err(crate::jobs::CANCELLED.into());
-            }
-            let heard = all.len();
-            match after_drop(heard, aloud) {
-                AfterDrop::Stop => return Err(localize(&dropped)),
-                AfterDrop::Again if heard == 0 => {
-                    tracing::warn!("audiocpp_server dropped the phrase before its first piece ({dropped}); attempt {attempt} of {ATTEMPTS}");
-                }
-                AfterDrop::Again => {
-                    tracing::warn!("audiocpp_server dropped the phrase after {heard} samples ({dropped}); attempt {attempt} of {ATTEMPTS} from the start");
-                    // the consumer's player keeps the dropped take's prefix until it is taken back, or the replay sounds twice
-                    all.clear();
-                    rewind();
-                }
-            }
-            match server.check_alive() {
-                // The server is gone: the next attempt needs it back, and its weights load again.
-                Err(died) => {
-                    if attempt >= ATTEMPTS {
-                        return Err(localize(&died));
-                    }
-                    tracing::warn!("audiocpp_server ended ({died}); started again for another try");
-                }
-                Ok(()) if attempt >= ATTEMPTS => return Err(localize(&dropped)),
-                Ok(()) => {}
-            }
-        }
+            )
+        })
     }
 }
 
@@ -2398,6 +2374,8 @@ impl Drop for Higgs {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    include!("acpp/stream_tests.rs");
+
     use super::out_of_memory;
     use super::{backend_key, one_at_a_time, try_one_at_a_time, with_server_gate, AtomicBool, Backend, Build, Ordering};
     use std::sync::mpsc::{channel, RecvTimeoutError};
@@ -3648,16 +3626,6 @@ pub(crate) mod tests {
         assert!(out_of_memory("audiocpp_server answered 500 (internal): failed to allocate Higgs TTS AR prefill graph"));
         assert!(out_of_memory("cudaMalloc(1048576): CUDA error 2 (out of memory)"));
         assert!(!out_of_memory("audiocpp_server sent nothing for 120 s"));
-    }
-
-    /// A phrase dropped with pieces already given is asked again from the start once its consumer is rewound; only a
-    /// phrase a live player has heard the prefix of is given up, a second take sounding over what was played.
-    #[test]
-    fn a_dropped_phrase_is_asked_again_unless_a_live_player_already_has_its_prefix() {
-        assert!(matches!(super::after_drop(0, false), super::AfterDrop::Again), "nothing of it reached a consumer");
-        assert!(matches!(super::after_drop(0, true), super::AfterDrop::Again), "nothing of it reached the live player either");
-        assert!(matches!(super::after_drop(1_024, false), super::AfterDrop::Again), "a render's player is rewound and hears the phrase once");
-        assert!(matches!(super::after_drop(1_024, true), super::AfterDrop::Stop), "the live player already has that prefix");
     }
 
     #[test]
