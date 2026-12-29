@@ -1,0 +1,86 @@
+{
+  "en": {
+    "ipaRead": {
+      "title": "Manual IPA",
+      "error": "Could not verify the note. Check the selection and reload the book.",
+      "loading": "Loading notes…",
+      "saved": "Note saved",
+      "locked": "Read only",
+      "move": "Bind to selection",
+      "apply": "Confirm change",
+      "preview": "Check note",
+      "cancel": "Discard draft",
+      "select": "Select a word in the text."
+    }
+  },
+  "ru": {
+    "ipaRead": {
+      "title": "Ручная транскрипция МФА",
+      "error": "Не удалось проверить заметку. Проверьте выделение и обновите книгу.",
+      "loading": "Загрузка заметок…",
+      "saved": "Заметка сохранена",
+      "locked": "Только чтение",
+      "move": "Привязать к выделению",
+      "apply": "Подтвердить изменение",
+      "preview": "Проверить заметку",
+      "cancel": "Сбросить черновик",
+      "select": "Выделите слово в тексте."
+    }
+  },
+  "zh": {
+    "ipaRead": {
+      "title": "手动国际音标",
+      "error": "无法验证注释。请检查选区并重新加载书籍。",
+      "loading": "正在加载注释…",
+      "saved": "注释已保存",
+      "locked": "只读",
+      "move": "绑定到选区",
+      "apply": "确认更改",
+      "preview": "检查注释",
+      "cancel": "放弃草稿",
+      "select": "请在正文中选择一个词。"
+    }
+  },
+  "es": {
+    "ipaRead": {
+      "title": "Transcripción manual en AFI",
+      "error": "No se pudo verificar la nota. Revisa la selección y vuelve a cargar el libro.",
+      "loading": "Cargando notas…",
+      "saved": "Nota guardada",
+      "locked": "Solo lectura",
+      "move": "Vincular a la selección",
+      "apply": "Confirmar cambio",
+      "preview": "Verificar nota",
+      "cancel": "Descartar borrador",
+      "select": "Selecciona una palabra en el texto."
+    }
+  },
+  "pt": {
+    "ipaRead": {
+      "title": "Transcrição manual em AFI",
+      "error": "Não foi possível verificar a nota. Confira a seleção e recarregue o livro.",
+      "loading": "Carregando notas…",
+      "saved": "Nota salva",
+      "locked": "Somente leitura",
+      "move": "Vincular à seleção",
+      "apply": "Confirmar alteração",
+      "preview": "Verificar nota",
+      "cancel": "Descartar rascunho",
+      "select": "Selecione uma palavra no texto."
+    }
+  },
+  "fr": {
+    "ipaRead": {
+      "title": "Transcription manuelle en API",
+      "error": "Impossible de vérifier la note. Vérifiez la sélection et rechargez le livre.",
+      "loading": "Chargement des notes…",
+      "saved": "Note enregistrée",
+      "locked": "Lecture seule",
+      "move": "Associer à la sélection",
+      "apply": "Confirmer la modification",
+      "preview": "Vérifier la note",
+      "cancel": "Abandonner le brouillon",
+      "select": "Sélectionnez un mot dans le texte."
+    }
+  }
+}
