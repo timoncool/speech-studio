@@ -427,6 +427,21 @@ The studio's own tools for it: `openai_api_status`, `openai_api_key_create` (a n
 `openai_api_key_delete`, `openai_api_log`, `openai_api_log_clear`, and `openai_api_models`, `openai_api_speech`,
 `openai_api_transcribe` to call it as a program would.
 
+For a specific local base model, pass the same `model` string to `speak_text` or
+`transcribe_file` as to the corresponding OpenAI endpoint. Use a route_id listed by
+`openai_api_models` (GET /v1/models); match it to the task in
+`models_status` → engine_capabilities.routes. Use Audio8 TTS for speech and offline
+ASR for files. Omit engine when specifying model. This uses the selected installed
+package for that route without changing studio settings. If it becomes unavailable,
+the call fails rather than switching engines. Repeat pending calls with identical
+arguments. Different packages or recording bytes do not share the cached result.
+
+The older speech names tts-1, tts-1-hd and gpt-4o-mini-tts still select Higgs.
+The transcription names whisper-1, gpt-4o-transcribe, gpt-4o-mini-transcribe and
+parakeet are compatibility aliases, not claims about which recogniser ran. Check
+`transcribe_file`'s by field for the recogniser. Text without timestamps is available
+as text or JSON; timed subtitle output requires timestamps.
+
 Programs that speak OpenAI's audio API can use the studio directly: `POST http://127.0.0.1:8797/v1/audio/speech`
 (`model` tts-1 / higgs / drama3, `voice` a voice name of the library, `instructions`, `speed`, `response_format` mp3,
 wav, flac, aac, pcm; beyond OpenAI's fields the project settings of the engine, each over its default: `seed`,

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use axum::http::{Method, StatusCode};
 use serde_json::{json, Value};
+use crate::app::openai_api::{local_model, LocalModel};
 
 use super::{call_route, compact_job, finished, object, segment, text, Call, Payload, Tool, WAIT_LONGEST};
 
@@ -26,13 +27,26 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "speak_text",
             description: "A text voiced into an audio file in one call: voice is a voice name of voices_list (none: the engine's base voice), engine an id of engines_list (default higgs), lang a code or auto, format wav, flac, mp3, ogg or m4a (default flac). Lines like \"Anna: ...\" give a dialogue with the cast of the voices named after the speakers. The first call makes a Speech project (project_id) and voices it; calling again with the same text and arguments answers with the file at once. The answer names the file on this computer.",
-            schema: || object(json!({ "text": { "type": "string" }, "voice": { "type": "string" }, "engine": { "type": "string", "enum": crate::engines::all().iter().map(|e| e.id).collect::<Vec<_>>() }, "lang": { "type": "string" }, "format": { "type": "string", "enum": ["wav", "flac", "mp3", "ogg", "m4a"] }, "direction": { "type": "string", "description": "how it should sound (tone, pace), for the engines that take it" }, "seed": { "type": "integer", "minimum": 0, "description": "a fixed seed: another seed gives another take of the same text" }, "temperature": { "type": "number", "description": "sampling temperature of the engine (Higgs, Drama 3, Qwen3-TTS); the engine's default when left out" }, "top_k": { "type": "integer", "minimum": 0 }, "top_p": { "type": "number" }, "max_tokens": { "type": "integer", "minimum": 0, "description": "ceiling of the engine's answer in tokens; 0 sets it by the text's length" }, "steps": { "type": "integer", "minimum": 1, "description": "flow steps of Supertonic" }, "loudness": { "type": "string", "enum": ["off", "video", "podcast", "acx"], "description": "loudness preset of the export (default video)" }, "seconds": seconds_arg() }), &["text"]),
+            schema: || object(json!({
+                "text":{"type":"string"}, "voice":{"type":"string"},
+                "model":model_arg("tts"),
+                "engine":{"type":"string","enum":crate::engines::all().iter().map(|e| e.id).collect::<Vec<_>>()},
+                "lang":{"type":"string"}, "format":{"type":"string","enum":["wav","flac","mp3","ogg","m4a"]},
+                "direction":{"type":"string","description":"how it should sound (tone, pace), for the engines that take it"},
+                "seed":{"type":"integer","minimum":0,"description":"a fixed seed: another seed gives another take of the same text"},
+                "temperature":{"type":"number","description":"sampling temperature of the engine (Higgs, Drama 3, Qwen3-TTS); the engine's default when left out"},
+                "top_k":{"type":"integer","minimum":0}, "top_p":{"type":"number"},
+                "max_tokens":{"type":"integer","minimum":0,"description":"ceiling of the engine's answer in tokens; 0 sets it by the text's length"},
+                "steps":{"type":"integer","minimum":1,"description":"flow steps of Supertonic"},
+                "loudness":{"type":"string","enum":["off","video","podcast","acx"],"description":"loudness preset of the export (default video)"},
+                "seconds":seconds_arg()
+            }), &["text"]),
             call: |_| composite("speak_text"),
         },
         Tool {
             name: "transcribe_file",
             description: "The transcript of an audio or video file on this computer in one call: who speaks when and what they say. format: text (one line per phrase with its speaker and time, the default), srt, vtt, ass or json (lines with word timings). lang: the spoken language or auto; speakers: 0 to find them (default), 1 for one speaker, 2-8 for that many. The first call makes a Listening project of the file (project_id) and recognises it; calling again with the same file answers from it at once.",
-            schema: || object(json!({ "path": { "type": "string" }, "format": { "type": "string", "enum": ["text", "srt", "vtt", "ass", "json"] }, "lang": { "type": "string" }, "speakers": { "type": "integer" }, "seconds": seconds_arg() }), &["path"]),
+            schema: || object(json!({ "path": { "type": "string" }, "model": model_arg("asr"), "format": { "type": "string", "enum": ["text", "srt", "vtt", "ass", "json"] }, "lang": { "type": "string" }, "speakers": { "type": "integer" }, "seconds": seconds_arg() }), &["path"]),
             call: |_| composite("transcribe_file"),
         },
         Tool {
@@ -50,6 +64,22 @@ pub(super) fn tools() -> Vec<Tool> {
     ]
 }
 
+fn model_arg(task: &str) -> Value {
+    json!({"type":"string","pattern":"^r1-[a-f0-9]{64}$",
+        "description":format!("Installed local {task} route_id from /v1/models, instead of engine")})
+}
+
+async fn selected(args: &Value, task: &str) -> Result<Option<LocalModel>, String> {
+    let Some(value) = args.get("model") else { return Ok(None) };
+    if args.get("engine").is_some() {
+        return Err("Specify model or engine, not both".into());
+    }
+    let id = value.as_str().ok_or("Invalid model")?;
+    let caps = ok(Method::GET, "/engine/capabilities".into(), None).await?;
+    let routes = caps["engine_capabilities"]["routes"].as_array().ok_or("Missing engine routes")?;
+    local_model(routes, id, task).map(Some)
+}
+
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     let seconds = args.get("seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, WAIT_LONGEST);
     let answer = run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await.map_err(super::agent_text)?;
@@ -58,13 +88,27 @@ pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
 
 /// The same work with a deadline of the caller's own (the OpenAI-compatible routes wait for the whole result).
 pub(crate) async fn run_until(name: &str, args: &Value, until: Instant) -> Result<Value, String> {
-    match name {
-        "speak_text" => speak(args, until).await,
-        "transcribe_file" => transcribe(args, until).await,
-        "verify_speech" => verify(args, until).await,
-        "separate_file" => separate(args, until).await,
-        other => Err(format!("{other} is not a one-call tool")),
+    let task = match name {
+        "speak_text" => "tts",
+        "transcribe_file" => "asr",
+        "verify_speech" => return verify(args, until).await,
+        "separate_file" => return separate(args, until).await,
+        other => return Err(format!("{other} is not a one-call tool")),
+    };
+    let model = selected(args, task).await?;
+    let mut answer = if task == "tts" {
+        speak(args, until, model.as_ref()).await?
+    } else {
+        transcribe(args, until, model.as_ref()).await?
+    };
+    if let Some(model) = model {
+        if answer["done"] == true && selected(args, task).await?.as_ref().map(|m| &m.identity) != Some(&model.identity) {
+            return Err("generation_changed".into());
+        }
+        answer["model"] = json!(model.selection.route_id);
+        answer["engine"] = json!(model.engine);
     }
+    Ok(answer)
 }
 
 // ---------------------------------------------------------------- routes and jobs
@@ -173,7 +217,21 @@ pub(super) fn reused_export(made: &Value, exports: &Value, format: &str) -> Opti
     Some(json!({ "done": true, "reused": true, "project_id": made["project_id"], "file": std::path::Path::new(dir).join(file) }))
 }
 
-async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
+async fn snapshot(path: &str) -> Result<(Value, u64), String> {
+    let response = super::routing::respond(Call {
+        method: Method::GET, path: path.into(), payload: Payload::None,
+    }).await?;
+    let rev = response.headers().get(super::REV_HEADER).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok());
+    let reply = super::routing::reply_of(response).await?;
+    let project: Value = serde_json::from_slice(&reply.bytes).map_err(|e| e.to_string())?;
+    if !reply.status.is_success() {
+        return Err(refusal(&format!("GET {path}"), reply.status, &project));
+    }
+    Ok((project, rev.ok_or("Missing project revision")?))
+}
+
+async fn speak(args: &Value, until: Instant, model: Option<&LocalModel>) -> Result<Value, String> {
     let said = text(args, "text")?;
     let format = args.get("format").and_then(Value::as_str).unwrap_or("flac").to_string();
     if !["wav", "flac", "mp3", "ogg", "m4a"].contains(&format.as_str()) {
@@ -190,14 +248,35 @@ async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
             keyed[*setting] = v.clone();
         }
     }
+    if let Some(model) = model {
+        keyed["engine"] = json!(model.engine);
+        keyed["profile"] = json!(model.identity);
+    }
     let key = blake3::hash(keyed.to_string().as_bytes()).to_hex()[..16].to_string();
     let name: String = said.chars().take(40).collect();
     let mut asked = json!({ "name": name, "text": said, "voice": field("voice"), "engine": field("engine"), "lang": field("lang"), "direction": field("direction"), "seed": seed, "key": key });
     for setting in ENGINE_SETTINGS {
         asked[*setting] = keyed[*setting].clone();
     }
+    asked["engine"] = keyed["engine"].clone();
     let made = ok(Method::POST, "/projects".into(), Some(asked)).await?;
     let pid = made["project_id"].as_str().ok_or("POST /projects answered no project_id")?.to_string();
+    if let Some(model) = model {
+        let path = format!("/projects/{}", segment(&pid));
+        let (mut project, rev) = snapshot(&path).await?;
+        if project["settings"]["engine"] != model.engine {
+            return Err("project_changed".into());
+        }
+        let profile = json!(model.selection);
+        if made["existing"] == true {
+            if project["settings"]["params"]["model_profile"] != profile {
+                return Err("project_changed".into());
+            }
+        } else {
+            project["settings"]["params"]["model_profile"] = profile;
+            ok(Method::PUT, format!("{path}?rev={rev}"), Some(project)).await?;
+        }
+    }
     let exports = ok(Method::GET, format!("/projects/{}/exports", segment(&pid)), None).await?;
     if let Some(answer) = reused_export(&made, &exports, &format) {
         return Ok(answer);
@@ -222,10 +301,49 @@ async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
     }
 }
 
-/// The Listening project of a file, recognised: its id when done, or the pending answer.
-async fn recognised(tool: &str, args: &Value, until: Instant) -> Result<Result<String, Value>, String> {
+// /listen/from-path shares edits by source path, even between different models.
+// Upload a private snapshot instead, keeping its project id for job polling and reuse.
+async fn profile_recording(path: &str, identity: &str, lang: &str, speakers: u64) -> Result<Value, String> {
+    use std::collections::VecDeque;
+    static RECORDINGS: tokio::sync::Mutex<VecDeque<(blake3::Hash, String)>> =
+        tokio::sync::Mutex::const_new(VecDeque::new());
+    let source = std::path::PathBuf::from(path);
+    let name = super::file_name(&source);
+    let (snapshot, key) = tokio::task::spawn_blocking({
+        let mut hash = blake3::Hasher::new();
+        hash.update(json!([path, identity, lang, speakers]).to_string().as_bytes());
+        move || -> std::io::Result<_> {
+            let mut file = std::fs::File::open(source)?;
+            let mut temp = tempfile::NamedTempFile::new()?;
+            std::io::copy(&mut file, &mut temp)?;
+            hash.update_reader(temp.reopen()?)?;
+            Ok((temp, hash.finalize()))
+        }
+    }).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+    let mut recordings = RECORDINGS.lock().await;
+    if let Some((_, pid)) = recordings.iter().find(|(hash, _)| hash == &key) {
+        return Ok(json!({"pid":pid,"existing":true}));
+    }
+    let payload = Payload::Form { fields: Vec::new(), files: vec![("file".into(), snapshot.path().into(), name)] };
+    let (status, body) = call_route(Call { method: Method::POST, path: "/listen/upload".into(), payload }).await?;
+    if !status.is_success() {
+        return Err(refusal("POST /listen/upload", status, &Value::String(body)));
+    }
+    let made: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+    let pid = made["pid"].as_str().ok_or("POST /listen/upload answered no pid")?;
+    recordings.push_front((key, pid.into()));
+    recordings.truncate(300);
+    Ok(made)
+}
+
+async fn recognised(tool: &str, args: &Value, until: Instant, model: Option<&LocalModel>) -> Result<Result<String, Value>, String> {
     let path = local_path(args)?;
-    let made = ok(Method::POST, "/listen/from-path".into(), Some(json!({ "path": path }))).await?;
+    let lang = args.get("lang").and_then(Value::as_str).unwrap_or("auto");
+    let speakers = args.get("speakers").and_then(Value::as_u64).unwrap_or(0);
+    let made = match model {
+        Some(model) => profile_recording(&path, &model.identity, lang, speakers).await?,
+        None => ok(Method::POST, "/listen/from-path".into(), Some(json!({ "path": path }))).await?,
+    };
     let pid = made["pid"].as_str().ok_or("POST /listen/from-path answered no pid")?.to_string();
     if let Some(active) = running_on(&pid).await? {
         match wait(active["id"].as_str().unwrap_or_default(), until).await? {
@@ -234,14 +352,27 @@ async fn recognised(tool: &str, args: &Value, until: Instant) -> Result<Result<S
             Waited::Done(_) => {}
         }
     }
-    let mut project = ok(Method::GET, format!("/listen/{}", segment(&pid)), None).await?;
-    let lang = args.get("lang").and_then(Value::as_str).unwrap_or("auto");
-    let speakers = args.get("speakers").and_then(Value::as_u64).unwrap_or(0);
-    let wanted = project["settings"]["lang"] == lang && project["settings"]["speakers"] == speakers;
+    let path = format!("/listen/{}", segment(&pid));
+    let (mut project, update) = if model.is_some() {
+        let (project, revision) = snapshot(&path).await?;
+        (project, format!("{path}?rev={revision}"))
+    } else {
+        (ok(Method::GET, path.clone(), None).await?, path)
+    };
+    let mut wanted = project["settings"]["lang"] == lang && project["settings"]["speakers"] == speakers;
+    if let Some(model) = model {
+        let profile = json!(model.selection);
+        if made["existing"] == true && !project["settings"]["profiles"]["asr"].is_null()
+            && (project["settings"]["profiles"]["asr"] != profile || !wanted) {
+            return Err("project_changed".into());
+        }
+        wanted &= project["made"]["profiles"]["asr"] == profile && project["made"]["lang"] == lang;
+        project["settings"]["profiles"]["asr"] = profile;
+    }
     if project["made"].is_null() || !wanted {
         project["settings"]["lang"] = json!(lang);
         project["settings"]["speakers"] = json!(speakers);
-        ok(Method::PUT, format!("/listen/{}", segment(&pid)), Some(project)).await?;
+        ok(Method::PUT, update, Some(project)).await?;
         if let Err(state) = job(format!("/listen/{}/transcribe", segment(&pid)), json!({}), until).await? {
             return Ok(Err(pending(tool, Some(&pid), &state)));
         }
@@ -249,18 +380,54 @@ async fn recognised(tool: &str, args: &Value, until: Instant) -> Result<Result<S
     Ok(Ok(pid))
 }
 
-async fn transcribe(args: &Value, until: Instant) -> Result<Value, String> {
+async fn transcribe(args: &Value, until: Instant, model: Option<&LocalModel>) -> Result<Value, String> {
     let format = args.get("format").and_then(Value::as_str).unwrap_or("text");
     let file_format = if format == "text" { "txt" } else { format };
     if !["txt", "srt", "vtt", "ass", "json"].contains(&file_format) {
         return Err(format!("format is text, srt, vtt, ass or json, not {format}"));
     }
-    let pid = match recognised("transcribe_file", args, until).await? {
+    let pid = match recognised("transcribe_file", args, until, model).await? {
         Ok(pid) => pid,
         Err(waiting) => return Ok(waiting),
     };
-    let written = ok(Method::POST, format!("/listen/{}/export", segment(&pid)), Some(json!({ "format": file_format, "speakers": true, "times": true }))).await?;
-    transcript_result(&pid, format, written)
+    let project = ok(Method::GET, format!("/listen/{}", segment(&pid)), None).await?;
+    let made = &project["made"];
+    if let Some(model) = model {
+        if made["profiles"]["asr"] != json!(model.selection) || made["profiles"]["asr"] != project["settings"]["profiles"]["asr"] {
+            return Err("recognition_changed".into());
+        }
+    }
+    let lines: Vec<_> = project["lines"].as_array().ok_or("Missing transcript lines")?.iter()
+        .filter(|l| l["hidden"] != true && l["text"].as_str().is_some_and(|s| !s.trim().is_empty())).collect();
+    let timed = !lines.iter().any(|l| l["timing"] == "none");
+    if !timed && matches!(file_format, "srt" | "vtt" | "ass") {
+        return Err("This transcript has no timestamps".into());
+    }
+    let mut written = ok(Method::POST, format!("/listen/{}/export", segment(&pid)),
+        Some(json!({ "format": file_format, "speakers": true, "times": timed }))).await?;
+    if file_format == "json" && model.is_some() {
+        let mut export: Value = serde_json::from_str(written["text"].as_str().ok_or("Missing transcript")?)
+            .map_err(|e| e.to_string())?;
+        let rows = export["lines"].as_array_mut().ok_or("Missing export lines")?;
+        if rows.len() != lines.len() {
+            return Err("recognition_changed".into());
+        }
+        for (row, line) in rows.iter_mut().zip(lines) {
+            row["timing"] = line["timing"].clone();
+            if line["timing"] == "none" {
+                row["start"] = Value::Null;
+                row["end"] = Value::Null;
+            }
+            if line["timing"] == "none" || line["timing"] == "segment" {
+                row["words"] = json!([]);
+            }
+        }
+        written["text"] = json!(export.to_string());
+    }
+    let mut result = transcript_result(&pid, format, written)?;
+    result["by"] = made["by"].clone();
+    result["detected_lang"] = made["detected_lang"].clone();
+    Ok(result)
 }
 
 fn transcript_result(pid: &str, format: &str, mut written: Value) -> Result<Value, String> {
@@ -303,7 +470,7 @@ fn agent_answer(name: &str, answer: Value) -> Result<Value, String> {
 
 async fn verify(args: &Value, until: Instant) -> Result<Value, String> {
     let reference = text(args, "reference")?;
-    let pid = match recognised("verify_speech", args, until).await? {
+    let pid = match recognised("verify_speech", args, until, None).await? {
         Ok(pid) => pid,
         Err(waiting) => return Ok(waiting),
     };

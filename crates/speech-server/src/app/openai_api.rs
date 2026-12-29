@@ -17,6 +17,82 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::AppState;
+use crate::engines::{acpp, profiles::{self, ProfileSelection}};
+
+pub(super) struct LocalModel {
+    pub selection: ProfileSelection,
+    pub engine: String,
+    pub identity: String,
+}
+
+pub(super) fn local_model(routes: &[Value], id: &str, task: &str) -> Result<LocalModel, String> {
+    let mut matching = routes.iter().filter(|row| row["route_id"] == id);
+    let row = matching.next().ok_or("route_missing")?;
+    if matching.next().is_some() {
+        return Err("ambiguous_route".into());
+    }
+    if row["task"] != task || row["engine"] != "audio.cpp" || !match task {
+        "tts" => row["model"] == acpp::AUDIO8 && row["mode"] == json!(acpp_server::Mode::Streaming),
+        "asr" => row["mode"] == json!(acpp_server::Mode::Offline),
+        _ => false,
+    } {
+        return Err("unsupported_mode".into());
+    }
+    let mut packages = row["packages"].as_array().ok_or("packages_absent")?.iter()
+        .filter(|package| package["selected"] == true);
+    let package = packages.next().ok_or("package_not_selected")?;
+    if packages.next().is_some() || package["installed"] != true || package["restartRequired"] == true
+        || package["files"].as_array().is_some_and(|files| files.iter().any(|file| file["missing"] == true))
+        || row["restartRequired"] == true || package["generation"].as_str().is_none_or(str::is_empty)
+        || package["files"].as_array().is_none_or(Vec::is_empty)
+    {
+        return Err("package_unavailable".into());
+    }
+    let engine = row["model"].as_str().ok_or("model_missing")?;
+    let unit = match engine {
+        acpp::AUDIO8 => {
+            if package["protocol"] != "audio8" || package["abi"] != "gguf" || package["variant"] != "q8_0"
+                || package["files"].as_array().unwrap().len() != 1 || package["files"][0]["role"] != "weights"
+            {
+                return Err("package_incompatible".into());
+            }
+            acpp::AUDIO8
+        }
+        acpp::CRISPERWHISPER => "crisperwhisper-turbo",
+        other => dub_tcpp::model(other).ok_or("unsupported_model")?.component,
+    };
+    if package["unitId"] != unit {
+        return Err("package_incompatible".into());
+    }
+    let mut fields = json!({"route_id":id, "targetId":row["plannedTargetId"]});
+    for scope in ["session", "request"] {
+        if let Some(value) = package.get(scope) {
+            fields[scope] = value.clone();
+        }
+    }
+    let selection: ProfileSelection = serde_json::from_value(fields).map_err(|_| "invalid_profile")?;
+    selection.checked(Some(engine))?;
+    let mut address = selection.clone();
+    if task == "tts" && row["reason"] == "not_running" {
+        // Session::capture checks the configured fields against the warm server.
+        address.session.clear();
+        address.request.clear();
+    }
+    profiles::resolve(routes, &address, None).map_err(|_| "profile_unavailable")?;
+    let binding = json!([selection, package["release_id"], package["generation"], package["files"],
+        package["protocol"], package["abi"], package["dependencies"]]);
+    let identity = blake3::hash(binding.to_string().as_bytes()).to_hex().to_string();
+    Ok(LocalModel { selection, engine: engine.into(), identity })
+}
+
+fn explicit(id: &str, task: &str) -> Result<(), Failure> {
+    let selection: ProfileSelection = serde_json::from_value(json!({"route_id":id})).map_err(|_| invalid("Invalid model"))?;
+    let row = selection.checked(None).map_err(|_| invalid("The model does not exist: GET /v1/models lists them."))?;
+    if row["task"] != task || (task == "tts" && row["model"] != acpp::AUDIO8) {
+        return Err(invalid("Unsupported model for this endpoint."));
+    }
+    Ok(())
+}
 
 /// How long a request waits for its audio or transcript.
 const LONGEST: Duration = Duration::from_secs(30 * 60);
@@ -105,6 +181,10 @@ fn answered(mut row: Logged, started: Instant, result: Result<Response, Failure>
 }
 
 fn authorised(headers: &HeaderMap) -> Result<(), Failure> {
+    #[cfg(test)]
+    if let Ok(result) = profile_tests::TOKEN.try_with(|key| authorised_token(headers, Some(key))) {
+        return result;
+    }
     let token = crate::platform::credentials::api_token();
     authorised_token(headers, token.as_ref().map(|(token, _)| token.as_str()))
 }
@@ -127,13 +207,28 @@ fn authorised_token(headers: &HeaderMap, token: Option<&str>) -> Result<(), Fail
     }
 }
 
+async fn catalogue(st: &AppState) -> Value {
+    #[cfg(test)]
+    if let Ok(caps) = profile_tests::CATALOGUE.try_with(Clone::clone) {
+        return caps;
+    }
+    super::capabilities_api::engine_capabilities(st, crate::engines::models::public_selection(&st.models_root)).await
+}
+
 /// GET /v1/models
-pub async fn models(headers: HeaderMap) -> Response {
+pub async fn models(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let started = Instant::now();
-    let result = authorised(&headers).map(|()| {
-        let ids = SPEECH_MODELS.iter().map(|(id, _)| *id).chain(TRANSCRIBE_MODELS.iter().copied());
-        Json(json!({ "object": "list", "data": ids.map(|id| json!({ "id": id, "object": "model", "created": 0, "owned_by": "speech-studio" })).collect::<Vec<_>>() })).into_response()
-    });
+    let result = async {
+        authorised(&headers)?;
+        let caps = catalogue(&st).await;
+        let routes = caps["routes"].as_array().ok_or_else(|| server("Missing engine routes"))?;
+        let local = routes.iter().filter_map(|row| {
+            let id = row["route_id"].as_str()?;
+            local_model(routes, id, row["task"].as_str()?).ok().map(|_| id)
+        });
+        let ids = SPEECH_MODELS.iter().map(|(id, _)| *id).chain(TRANSCRIBE_MODELS.iter().copied()).chain(local);
+        Ok(Json(json!({ "object": "list", "data": ids.map(|id| json!({ "id": id, "object": "model", "created": 0, "owned_by": "speech-studio" })).collect::<Vec<_>>() })).into_response())
+    }.await;
     answered(
         Logged {
             endpoint: "models",
@@ -150,7 +245,7 @@ pub async fn speech(headers: HeaderMap, Json(body): Json<Value>) -> Response {
     let started = Instant::now();
     let row = Logged {
         endpoint: "speech",
-        model: body.get("model").and_then(Value::as_str).unwrap_or("tts-1").to_string(),
+        model: body.get("model").map_or("tts-1", |v| v.as_str().unwrap_or_default()).to_string(),
         voice: body.get("voice").and_then(Value::as_str).unwrap_or_default().to_string(),
         size: body.get("input").and_then(Value::as_str).map_or(0, |t| t.chars().count()),
         ..Default::default()
@@ -176,10 +271,7 @@ where
     if input.is_empty() {
         return Err(invalid("'input' is required."));
     }
-    let model = body.get("model").and_then(Value::as_str).unwrap_or("tts-1");
-    let Some((_, engine)) = SPEECH_MODELS.iter().find(|(id, _)| *id == model) else {
-        return Err(invalid(format!("The model '{model}' does not exist: GET /v1/models lists them.")));
-    };
+    let model = body.get("model").map_or(Ok("tts-1"), |v| v.as_str().ok_or_else(|| invalid("Invalid model")))?;
     let asked = body.get("response_format").and_then(Value::as_str).unwrap_or("mp3");
     let (format, mime) = match asked {
         "mp3" => ("mp3", "audio/mpeg"),
@@ -202,7 +294,13 @@ where
     } else {
         input
     };
-    let mut args = json!({ "text": text, "engine": engine, "format": format });
+    let mut args = json!({ "text": text, "format": format });
+    if let Some((_, engine)) = SPEECH_MODELS.iter().find(|(id, _)| *id == model) {
+        args["engine"] = json!(engine);
+    } else {
+        explicit(model, "tts")?;
+        args["model"] = json!(model);
+    }
     if let Some(voice) = body.get("voice").and_then(Value::as_str).filter(|v| !v.is_empty()) {
         args["voice"] = json!(voice);
     }
@@ -308,8 +406,9 @@ where
     if bytes.is_empty() {
         return Err(invalid("'file' is required."));
     }
-    if !TRANSCRIBE_MODELS.contains(&model.as_str()) {
-        return Err(invalid(format!("The model '{model}' does not exist: GET /v1/models lists them.")));
+    let legacy = TRANSCRIBE_MODELS.contains(&model.as_str());
+    if !legacy {
+        explicit(&model, "asr")?;
     }
     let file_format = match format.as_str() {
         "json" | "text" | "verbose_json" => "json",
@@ -335,7 +434,10 @@ where
             .and(tokio::fs::write(&path, &bytes).await)
             .map_err(|e| server(format!("{}: {e}", path.display())))?;
     }
-    let args = json!({ "path": path, "format": file_format, "lang": language });
+    let mut args = json!({ "path": path, "format": file_format, "lang": language });
+    if !legacy {
+        args["model"] = json!(model);
+    }
     let mut done = match call(args).await {
         Ok(v) if v["done"] == true => v,
         Ok(_) => {
@@ -357,7 +459,8 @@ where
         return Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response());
     }
     let parsed: Value = serde_json::from_str(&body).map_err(|e| server(format!("the transcript is not JSON: {e}")))?;
-    transcript_answer(&format, &language, &parsed)
+    let actual = done["detected_lang"].as_str().unwrap_or(&language);
+    transcript_answer(&format, actual, &parsed)
 }
 
 /// The transcript in the response_format OpenAI's clients read: json {text}, text, or verbose_json with segments and words.
@@ -369,7 +472,7 @@ fn transcript_answer(format: &str, language: &str, parsed: &Value) -> Result<Res
         "text" => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         "verbose_json" => Json(json!({
             "task": "transcribe", "language": language, "duration": parsed["duration"], "text": text,
-            "segments": lines.iter().enumerate().map(|(i, l)| json!({ "id": i, "start": l["start"], "end": l["end"], "text": l["text"], "speaker": l["speaker"] })).collect::<Vec<_>>(),
+            "segments": lines.iter().enumerate().filter(|(_, l)| l["timing"] != "none").map(|(i, l)| json!({ "id": i, "start": l["start"], "end": l["end"], "text": l["text"], "speaker": l["speaker"] })).collect::<Vec<_>>(),
             "words": lines.iter().flat_map(|l| l["words"].as_array().into_iter().flatten()).map(|w| json!({ "word": w["text"], "start": w["start"], "end": w["end"] })).collect::<Vec<_>>(),
         }))
         .into_response(),
@@ -430,6 +533,9 @@ pub async fn clear_requests() -> Response {
 pub(super) mod boundary_tests;
 
 #[cfg(test)]
+mod profile_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -439,7 +545,8 @@ mod tests {
 
     #[tokio::test]
     async fn models_list_in_openai_shape() {
-        let listed = body_json(models(HeaderMap::new()).await).await;
+        let root = tempfile::tempdir().unwrap();
+        let listed = body_json(models(State(AppState::new(root.path())), HeaderMap::new()).await).await;
         assert_eq!(listed["object"], "list");
         let ids: Vec<&str> = listed["data"]
             .as_array()
