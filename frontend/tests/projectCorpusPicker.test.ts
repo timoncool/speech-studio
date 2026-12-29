@@ -295,12 +295,13 @@ describe("ProjectsHome phrase sets", () => {
     expect(onOpen).toHaveBeenCalledExactlyOnceWith("current");
   });
 
-  it("does not clear another import's busy state or expose an obsolete error on return", async () => {
+  it.each(["reject", "resolve"])("ignores a late corpus %s and opens the imported package only on click", async outcome => {
     await click(button(t("speech.way_more")));
     const late = deferred<Response>();
     const pack = deferred<Response>();
     request.mockReturnValueOnce(late.promise).mockReturnValueOnce(pack.promise);
     await click(create());
+    expect(projectBody().corpus).toBe("ru_hard");
     await click(button(t("speech.way_text")));
     await click(button(t("speech.way_more")));
     expect(request).toHaveBeenCalledOnce();
@@ -308,10 +309,26 @@ describe("ProjectsHome phrase sets", () => {
     Object.defineProperty(input, "files", { value: [new File(["data"], "test.speechproj")] });
     act(() => { input.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(request.mock.calls[1][0]).toBe(`${BASE}/speechproj/import`);
-    await act(async () => { late.reject(new Error("obsolete")); });
+    expect(create().disabled).toBe(true);
+    if (outcome === "reject") {
+      await act(async () => { late.reject(new Error("obsolete")); });
+    }
     expect(alert()).toBeNull();
     expect(create().disabled).toBe(true);
-    await act(async () => { pack.resolve(Response.json({ project_id: "pack", voices_added: [] })); });
+    expect(onOpen).not.toHaveBeenCalled();
+    request.mockResolvedValueOnce(Response.json({ projects: [{ kind: "speech", pid: "pack", name: "Imported", mtime: 2 }] }));
+    await act(async () => { pack.resolve(Response.json({ project_id: "pack", voices_added: ["Alice", "Bob"] })); });
+    expect(container.querySelector("li")!.textContent).toContain("Imported");
+    if (outcome === "resolve") {
+      await act(async () => { late.resolve(Response.json({ project_id: "obsolete", project: {} })); });
+    }
+    expect(alert()).toBeNull();
+    expect(create().disabled).toBe(false);
+    expect(container.querySelector('[role="status"]')!.textContent).toBe(t("fk017.imported", { n: "2" }));
+    const open = button(t("fk017.open"));
+    expect(open.disabled).toBe(false);
+    expect(onOpen).not.toHaveBeenCalled();
+    await click(open);
     expect(onOpen).toHaveBeenCalledExactlyOnceWith("pack");
   });
 
