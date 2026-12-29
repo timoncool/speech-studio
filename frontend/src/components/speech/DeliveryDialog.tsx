@@ -123,7 +123,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
   return createPortal(
     <dialog ref={dialog} aria-label={t("speech.deliveryTitle")} onCancel={e => { e.preventDefault(); dismiss(); }}
       onKeyDown={e => e.stopPropagation()}
-      className="fixed inset-0 m-auto max-h-[94%] w-[36rem] max-w-[96%] rounded-xl border border-[var(--color-border)] bg-[var(--color-overlay)] text-[12px] text-[var(--color-text)] backdrop:bg-black/50">
+      className="fixed inset-0 m-auto max-h-[94%] w-[36rem] max-w-[96%] rounded-xl border border-[var(--color-border)] bg-[var(--color-overlay)] text-[12px] text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
       <div className="flex max-h-[inherit] flex-col wrap-anywhere">
         <header className="flex items-center justify-between gap-2 border-b border-[var(--color-border)] px-3 py-2">
           <h2 className="font-semibold">{t("speech.deliveryTitle")}</h2>

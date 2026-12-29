@@ -155,7 +155,7 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
   const intersects = (line: ListenProject["lines"][number]) => end !== undefined && line.end > start && line.start < end;
   return (
     <dialog ref={panel} aria-labelledby="compare-title" onCancel={event => { event.preventDefault(); onClose(); }}
-      className="m-auto w-[min(94vw,850px)] max-h-[90dvh] overflow-auto glass-panel rounded-xl p-4 text-[13px] text-[var(--color-text)] backdrop:bg-black/50">
+      className="m-auto w-[min(94vw,850px)] max-h-[90dvh] overflow-auto glass-panel rounded-xl p-4 text-[13px] text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
       <div className="flex items-center justify-between gap-2">
         <h2 id="compare-title" className="font-semibold">{t("idea07.title")}</h2>
         <button aria-label={t("a11y.close")} onClick={onClose}><X size={16} /></button>

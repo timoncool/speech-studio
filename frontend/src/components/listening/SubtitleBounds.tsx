@@ -179,7 +179,7 @@ function BoundsDialog({ pid, editor, onClose }: Props) {
   const button = "rounded-lg border border-[var(--color-border)] px-3 py-1.5 hover:border-[var(--color-accent)] disabled:opacity-40";
   return (
     <dialog ref={dialog} aria-labelledby="bounds-title" onCancel={e => { e.preventDefault(); onClose(); }}
-      className="m-auto w-[min(94vw,760px)] max-h-[90dvh] overflow-auto glass-panel rounded-xl p-4 text-[13px] text-[var(--color-text)] backdrop:bg-black/50">
+      className="m-auto w-[min(94vw,760px)] max-h-[90dvh] overflow-auto glass-panel rounded-xl p-4 text-[13px] text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
       <div className="flex items-center justify-between gap-2">
         <h2 id="bounds-title" className="font-semibold">{t("idea08.title")}</h2>
         <button onClick={onClose} aria-label={t("a11y.close")}><X size={16} /></button>

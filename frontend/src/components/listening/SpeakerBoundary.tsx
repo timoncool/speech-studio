@@ -287,7 +287,7 @@ function BoundaryDialog({ pid, editor, hiddenSpeakers, matches, threshold, onClo
   return (
     <dialog ref={panel} aria-labelledby="speaker-boundary-title"
       onCancel={(event) => { event.preventDefault(); onClose(); }}
-      className="m-auto w-[min(96vw,920px)] max-h-[92dvh] overflow-auto glass-panel rounded-xl p-3 sm:p-4 text-[13px] text-[var(--color-text)] backdrop:bg-black/50">
+      className="m-auto w-[min(96vw,920px)] max-h-[92dvh] overflow-auto glass-panel rounded-xl p-3 sm:p-4 text-[13px] text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0">
           <h2 id="speaker-boundary-title" className="font-semibold">{t("idea09.title")}</h2>

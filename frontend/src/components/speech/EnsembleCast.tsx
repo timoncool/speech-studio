@@ -229,7 +229,7 @@ function AuditionDialog(props: Props & { close: () => void }) {
 
   return <dialog ref={dialog} aria-labelledby="ensemble-title" data-mcp-secret="ensemble"
     onCancel={event => { event.preventDefault(); close(); }}
-    className="m-auto w-[min(94vw,680px)] max-h-[90dvh] overflow-y-auto rounded-xl glass-panel text-[var(--color-text)] backdrop:bg-black/50">
+    className="m-auto w-[min(94vw,680px)] max-h-[90dvh] overflow-y-auto rounded-xl glass-panel text-[var(--color-text)] backdrop:bg-[var(--scrim)]">
     <div className="space-y-3 p-4 text-[13px] wrap-anywhere">
       <h2 id="ensemble-title" className="font-semibold">{t("idea01.title")}</h2>
       <p>{t("idea01.hint")}</p>

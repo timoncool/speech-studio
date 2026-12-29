@@ -95,7 +95,7 @@ const STATE_DOT: Record<BlockState | "rendering", string> = {
   pending: "bg-[var(--color-muted)]",
   ready: "bg-[var(--color-accent)]",
   stale: "bg-[var(--color-warn)]",
-  failed: "bg-[#ff6b6b]",
+  failed: "bg-[var(--color-bad)]",
   skipped: "bg-transparent border border-[var(--color-border)]",
   rendering: "bg-[var(--color-accent)] animate-pulse",
 };
@@ -580,7 +580,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           {block.start != null && block.end != null && (
             <Tip text={t("speech.cueHint")} className="flex"><div className="flex items-center gap-1 @xl/row:pl-[2.125rem] text-[10px] mono tabnum text-[var(--color-muted)]">
               <span>{cueTime(block.start)}–{cueTime(block.end)}</span>
-              {fit && fit !== "fits" && <span className={`px-1 rounded ${fit === "tight" ? "text-[var(--color-warn)]" : "text-[#ff8f8f]"}`} title={t(`speech.fit_${fit}`)}>{fit === "tight" ? "≈" : "!"}</span>}
+              {fit && fit !== "fits" && <span className={`px-1 rounded ${fit === "tight" ? "text-[var(--color-warn)]" : "text-[var(--color-bad)]"}`} title={t(`speech.fit_${fit}`)}>{fit === "tight" ? "≈" : "!"}</span>}
             </div></Tip>
           )}
           {(block.marker || block.note) && (
@@ -626,7 +626,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             </p>
           )}
           {take && (take.fit_stretch > 1.001 || take.fit_lead > 0.001 || take.fit_over) && (
-            <p className={`mt-0.5 text-[11px] ${take.fit_over ? "text-[#ff8f8f]" : "text-[var(--color-muted)]"}`}>
+            <p className={`mt-0.5 text-[11px] ${take.fit_over ? "text-[var(--color-bad)]" : "text-[var(--color-muted)]"}`}>
               {[take.fit_lead > 0.001 && t("speech.fitLead", { s: take.fit_lead.toFixed(1) }), take.fit_stretch > 1.001 && t("speech.fitStretch", { k: take.fit_stretch.toFixed(2) }), take.fit_over && t("speech.fitOver")].filter(Boolean).join(" · ")}
             </p>
           )}
@@ -650,7 +650,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
               ))}
             </ul>
           )}
-          {block.error && state === "failed" && <p role="alert" className="mt-1 text-[11px] text-[#ff8f8f] break-words">{block.error.text}</p>}
+          {block.error && state === "failed" && <p role="alert" className="mt-1 text-[11px] text-[var(--color-bad)] break-words">{block.error.text}</p>}
           {block.direction && !open && <p className="mt-0.5 text-[11px] text-[var(--color-muted)] italic truncate">{t("speech.directionShort", { text: block.direction })}</p>}
         </div>
         <div className="col-span-full @sm/row:col-span-1 flex flex-wrap items-start gap-0.5 shrink-0">
