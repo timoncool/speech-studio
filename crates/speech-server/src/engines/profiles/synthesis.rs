@@ -1,8 +1,8 @@
-use super::{ProfileSelection, ProfileSnapshot};
+use super::{slots, ProfileSelection, ProfileSnapshot};
 use crate::components::capabilities;
 use crate::engines::{acpp, models};
-use acpp_server::{asset::Build, ModelEntry, ServerConfig};
-use serde_json::{json, Map, Value};
+use acpp_server::{asset::Build, ModelEntry, ServerConfig, SpeechRequest};
+use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -24,7 +24,7 @@ impl PartialEq for Session {
     }
 }
 
-fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value, String> {
+pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value, String> {
     let packages = row["packages"].as_array().ok_or("packages_absent")?;
     let mut selected = packages.iter().filter(|p| p["selected"] == true);
     let package = selected.next().ok_or_else(|| row["packageReason"].as_str().unwrap_or("not_selected"))?;
@@ -43,7 +43,7 @@ fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value, String> {
 impl Session {
     pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
-        selection.checked(Some(engine))?;
+        slots::speech_slug(selection.checked(Some(engine))?)?;
         if engine != acpp::AUDIO8 { return Err("unsupported_mode".into()); }
         let settings = models::try_load_selection(library).map_err(|e| e.to_string())?;
         if settings.get("tts_backend").or_else(|| settings.get("local_backend"))
@@ -112,30 +112,51 @@ impl Session {
         entry
     }
 
-    pub(crate) fn options(&self, config: &ServerConfig, selection: &ProfileSelection,
-        cancel: &AtomicBool) -> Result<Map<String, Value>, String>
+    pub(crate) fn request(&self, config: &ServerConfig, selection: &ProfileSelection,
+        cancel: &AtomicBool, handler: &mut Option<Box<dyn slots::Session<slots::Tts>>>,
+        request: SpeechRequest) -> Result<SpeechRequest, String>
     {
         let mut row = self.row.clone();
         capabilities::check_speech(config, &self.entry(), &mut row, self.build, cancel)?;
-        self.request_options(row, selection)
+        self.prepare(row, selection, cancel, handler, request)
     }
 
-    fn request_options(&self, row: Value, selection: &ProfileSelection) -> Result<Map<String, Value>, String> {
+    fn bind(&self, row: Value, selection: &ProfileSelection) -> Result<slots::Bound<'static, slots::Tts>, String> {
         let mut previous = self.snapshot.clone();
         previous.selection.request.clone_from(&selection.request);
-        super::resolve(&[row], selection, Some(&previous)).map_err(str::to_owned)?;
-        Ok(selection.request.iter().map(|(k, v)| (k.clone(), json!(v))).collect())
+        let slug = slots::speech_slug(&row)?;
+        slots::resolve(slug, &[row], selection, Some(&previous)).map_err(str::to_owned)?
+            .ok_or_else(|| "unsupported_mode".into())
+    }
+
+    fn prepare(&self, row: Value, selection: &ProfileSelection, cancel: &AtomicBool,
+        handler: &mut Option<Box<dyn slots::Session<slots::Tts>>>, request: SpeechRequest)
+        -> Result<SpeechRequest, String>
+    {
+        let cancelled = || cancel.load(std::sync::atomic::Ordering::SeqCst);
+        if cancelled() { return Err(crate::jobs::CANCELLED.into()); }
+        let bound = self.bind(row, selection)?;
+        let session = match handler {
+            Some(session) => session,
+            None => handler.insert(bound.open(&cancelled)?),
+        };
+        let result = session.process((request, bound.selection().request.clone()), &cancelled);
+        if cancelled() { return Err(crate::jobs::CANCELLED.into()); }
+        result.map_err(str::to_owned)
     }
 }
+
+#[cfg(test)]
+mod slot_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::engines::{audio8, tts_host};
-    use acpp_server::{Flow, Mode, SpeechRequest, VoiceRef};
+    use acpp_server::{Flow, Mode, VoiceRef};
     use std::{fs, io::Write, net::TcpListener, sync::atomic::Ordering, time::Duration};
 
-    fn fixture(root: &Path) -> (Value, ProfileSelection) {
+    pub(super) fn fixture(root: &Path) -> (Value, ProfileSelection) {
         let mut row = capabilities::route("audio.cpp", "audio8_tts", acpp::AUDIO8, "tts", Mode::Streaming, false);
         row["planned_backend"] = "cpu".into();
         row["requested_backend"] = "cpu".into();
@@ -154,12 +175,12 @@ mod tests {
         (row, profile)
     }
 
-    fn admit(root: &Path, row: &Value, profile: &ProfileSelection) -> Result<Session, String> {
+    pub(super) fn admit(root: &Path, row: &Value, profile: &ProfileSelection) -> Result<Session, String> {
         profile.checked(Some(acpp::AUDIO8))?;
         Session::admit(root, &root.join("models"), root.join(audio8::GGUF), Build::Cpu, "a", row.clone(), profile)
     }
 
-    fn running(session: &Session) -> Value {
+    pub(super) fn running(session: &Session) -> Value {
         let mut row = session.row.clone();
         row["running"] = true.into();
         row["usable"] = true.into();
@@ -187,10 +208,10 @@ mod tests {
         assert_ne!(original, changed);
         selection.request.insert("seed".into(), Parameter::Integer(43));
         let next = admit(root, &row, &selection).unwrap();
-        assert_eq!(a.request_options(running(&a), &selection).unwrap()["seed"], 43);
+        assert_eq!(json!(a.bind(running(&a), &selection).unwrap().selection().request)["seed"], 43);
         selection.session.insert("incremental_streaming".into(), Parameter::Flag(false));
         let b = admit(root, &row, &selection).unwrap();
-        assert!(a.request_options(running(&a), &selection).is_err());
+        assert!(a.bind(running(&a), &selection).is_err());
         let mut other = a.clone();
         other.path = root.join("other.gguf");
         fs::write(&other.path, b"GGUFanother").unwrap();
@@ -248,7 +269,7 @@ mod tests {
         {
             let mut live = running(&session);
             live[key] = value;
-            assert!(session.request_options(live, &profile).is_err());
+            assert!(session.bind(live, &profile).is_err());
         }
         fs::remove_file(&session.path).unwrap();
         assert!(admit(root, &row, &profile).is_err());
@@ -299,12 +320,12 @@ mod tests {
                     }
                 });
                 let cancel = AtomicBool::new(false);
-                let options = session.options(&config, &profile, &cancel).unwrap();
-                assert_eq!(json!(options), json!({"seed":42}));
                 let req = SpeechRequest {
                     model: entry.id.clone(), input: "test".into(), voice_ref: Some(VoiceRef::Path("sample.wav".into())),
-                    reference_text: Some("sample".into()), language: Some("fr".into()), options, stall: Duration::from_secs(5),
+                    reference_text: Some("sample".into()), language: Some("fr".into()), options: Default::default(), stall: Duration::from_secs(5),
                 };
+                let req = session.request(&config, &profile, &cancel, &mut None, req).unwrap();
+                assert_eq!(json!(req.options), json!({"seed":42}));
                 let mut heard = Vec::new();
                 let samples = audio8::render(44100, &cancel, &mut |p| heard.extend_from_slice(p), |emit| {
                     audio8::request(&base, req.clone(), &cancel, emit, |request, delta| {

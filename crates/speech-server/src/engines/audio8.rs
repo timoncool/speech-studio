@@ -158,6 +158,7 @@ pub(super) fn render(
 /// Audio8 TTS on the audio.cpp server; dropping it frees its memory there.
 pub struct Model {
     profile: Option<Session>,
+    handler: std::sync::Mutex<Option<Box<dyn super::profiles::slots::Session<super::profiles::slots::Tts>>>>,
     connection: acpp::SpeechServer,
     repo_root: PathBuf,
     rate: u32,
@@ -185,7 +186,8 @@ impl Model {
         if rate as usize != CODEC_RATE {
             return Err(format!("Audio8: unexpected sample rate {rate}"));
         }
-        Ok(Model { profile: profile.cloned(), connection, repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
+        Ok(Model { profile: profile.cloned(), handler: Default::default(), connection,
+            repo_root: repo_root.to_path_buf(), rate, cancel: std::sync::Mutex::new(Arc::new(AtomicBool::new(false))) })
     }
 
     pub fn backend(&self) -> Backend {
@@ -230,7 +232,8 @@ impl Model {
             let server = match (&self.profile, selection) {
                 (Some(profile), Some(selection)) => {
                     let server = self.connection.refresh_profile(&held, &token, profile)?;
-                    req.options = profile.options(server.config(), selection, &token)?;
+                    let mut handler = self.handler.lock().map_err(|_| "session_unavailable")?;
+                    req = profile.request(server.config(), selection, &token, &mut handler, req)?;
                     server
                 }
                 (None, None) => self.connection.refresh(&held, &token)?,

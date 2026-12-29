@@ -460,8 +460,8 @@ impl HostSnapshot {
         let Self::Fixed { engine, profile, selection: saved, .. } = self else {
             return Err("unsupported_mode".into());
         };
-        if *engine != acpp::AUDIO8 { return Err("unsupported_mode".into()); }
-        profile.set(selection.model_key(acpp::AUDIO8)?).map_err(|_| t!("render-model-changed"))?;
+        super::profiles::slots::speech_slug(selection.checked(Some(engine))?)?;
+        profile.set(selection.model_key(engine)?).map_err(|_| t!("render-model-changed"))?;
         saved.set(selection.clone()).map_err(|_| t!("render-model-changed"))?;
         Ok(())
     }
@@ -2095,6 +2095,7 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
     let take = synth_attempts(engine, req, operation, probe)?;
     if let HostKey::Audio8 { profile: Some(session), .. } = &engine.0.key {
         session.verify()?;
+        crate::jobs::check_cancelled()?;
     }
     if probe {
         crate::jobs::check_cancelled()?;

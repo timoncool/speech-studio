@@ -13,7 +13,7 @@ use acpp_server::Mode;
 pub(crate) type Check<T> = Result<T, &'static str>;
 pub(crate) type Cancel<'a> = &'a dyn Fn() -> bool;
 
-pub(crate) trait Session<T: Task> {
+pub(crate) trait Session<T: Task>: Send {
     fn process(&mut self, input: T::Input, cancelled: Cancel<'_>) -> Check<T::Output>;
 }
 
@@ -54,7 +54,7 @@ macro_rules! tasks {
 }
 
 tasks! {
-    Tts: "tts", String => Vec<f32>;
+    Tts: "tts", (acpp_server::SpeechRequest, super::Fields) => acpp_server::SpeechRequest;
     Asr: "asr", Vec<f32> => String;
     Ops: "ops", Vec<f32> => Vec<f32>;
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
@@ -265,6 +265,21 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
     }
 }
 
+pub(crate) fn speech_slug(row: &Value) -> Check<&'static str> {
+    SLOTS.iter().find(|slot| matches(&slot.registration, row)
+        && Tts::plan(&slot.registration.handler).is_some())
+        .map(|slot| slot.slug).ok_or("unsupported_mode")
+}
+
+impl Bound<'_, Tts> {
+    pub(super) fn open(&self, cancelled: Cancel<'_>) -> Check<Box<dyn Session<Tts>>> {
+        if cancelled() { return Err("cancelled"); }
+        let mut loader = self.profile.clone();
+        loader.selection.request.clear();
+        (self.plan)(&loader, cancelled)
+    }
+}
+
 pub(crate) struct Bound<'s, T: Task> {
     slot: &'s Slot,
     profile: ProfileSnapshot,
@@ -350,16 +365,23 @@ mod tests {
 
     struct Stream;
     impl Session<Tts> for Stream {
-        fn process(&mut self, input: String, cancelled: Cancel<'_>) -> Check<Vec<f32>> {
+        fn process(&mut self, (input, _): (acpp_server::SpeechRequest, super::super::Fields), cancelled: Cancel<'_>) -> Check<acpp_server::SpeechRequest> {
             let stop = std::sync::atomic::AtomicBool::new(cancelled());
-            let body = json!({"model":acpp::AUDIO8, "input":input});
+            let body = json!({"model":acpp::AUDIO8, "input":input.input});
             // A relative URL fails in the production request builder before any socket is opened.
             acpp::request_wav("/v1/audio/speech", &body, std::time::Duration::from_secs(1), &stop)
-                .map_err(|error| {
+                .map(|_| input).map_err(|error| {
                     assert!(error.starts_with(acpp::TRANSPORT_ERROR), "{error}");
                     "transport"
                 })
         }
+    }
+
+    fn phrase() -> (acpp_server::SpeechRequest, super::super::Fields) {
+        (acpp_server::SpeechRequest {
+            model: acpp::AUDIO8.into(), input: "test".into(), voice_ref: None, reference_text: None,
+            language: None, options: Default::default(), stall: std::time::Duration::from_secs(1),
+        }, Default::default())
     }
 
     fn audio() -> Registration {
@@ -449,13 +471,13 @@ mod tests {
     fn audio8_transport_failure_and_cancellation_do_not_publish_audio() {
         let (slots, rows, selection) = fixture();
         let open = || bind::<Tts>(&slots, "delta_audio8", &rows, &selection, None).unwrap().unwrap();
-        assert_eq!(open().run(&rows, "test".into(), &|| false), Err("transport"));
+        assert_eq!(open().run(&rows, phrase(), &|| false).err(), Some("transport"));
         let calls = std::cell::Cell::new(0);
-        assert_eq!(open().run(&rows, "test".into(), &|| {
+        assert_eq!(open().run(&rows, phrase(), &|| {
             calls.set(calls.get() + 1);
             calls.get() == 2
-        }), Err("cancelled"));
-        assert_eq!(open().run(&rows, "test".into(), &|| true), Err("cancelled"));
+        }).err(), Some("cancelled"));
+        assert_eq!(open().run(&rows, phrase(), &|| true).err(), Some("cancelled"));
         assert!(bind::<Asr>(&slots, "delta_audio8", &rows, &selection, None).unwrap().is_none());
     }
 
@@ -473,7 +495,7 @@ mod tests {
         ] {
             let mut changed = rows.clone();
             changed[0][field] = value;
-            assert_eq!(open().run(&changed, String::new(), &|| false), Err(reason));
+            assert_eq!(open().run(&changed, phrase(), &|| false).err(), Some(reason));
         }
         for (field, value, reason) in [
             ("abi", json!("unknown"), "unsupported_abi"),
