@@ -1,14 +1,22 @@
 //! Маршруты подготовки текста: глобальный словарь произношения, импорт словарей Balabolka, предпросмотр подготовки
 //! блока с трассировкой слоёв, счётчики срабатываний словаря и слова проекта, которых нет ни в одном словаре.
 
-use axum::extract::{Multipart, Path as AxPath, State};
-use axum::http::StatusCode;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+
+use axum::extract::{Multipart, Path as AxPath, RawQuery, State};
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use percent_encoding::percent_decode_str;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
+use crate::app::{context, revisions};
 use crate::text::pron_dict;
 use crate::text::pron_dict::Entry;
 use crate::speech::{self, PrepareText, SpeechPaths};
@@ -17,6 +25,7 @@ use crate::AppState;
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/text/prepare", post(prepare))
+        .route("/text/spell-numerals", post(spell_numerals))
         .route("/dictionary", get(get_global).put(put_global))
         .route("/dictionary/import", post(import))
         .route("/projects/{pid}/dictionary-counts", get(counts))
@@ -47,66 +56,189 @@ struct EntriesResponse {
     entries: Vec<Entry>,
 }
 
-/// GET /dictionary — глобальные записи сверху вниз.
-async fn get_global(State(st): State<AppState>) -> Json<EntriesResponse> {
-    Json(EntriesResponse { entries: pron_dict::load_global(&st.repo_root) })
-}
-
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EntriesBody {
     entries: Vec<Entry>,
 }
 
+pub(super) const DICTIONARY_REV_HEADER: &str = "x-dictionary-rev";
+const PAGE_BYTES: usize = 40_000;
+
+struct Paging {
+    from: usize,
+    limit: usize,
+    offset: usize,
+}
+
+fn invalid_page(detail: &str) -> Response {
+    refuse(StatusCode::BAD_REQUEST, "bad_request", detail)
+}
+
+fn paging(query: &str, has_revision: bool) -> Result<Option<Paging>, Response> {
+    let (mut from, mut limit, mut offset) = (None, None, None);
+    for field in query.split('&') {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        let slot = match percent_decode_str(key).decode_utf8_lossy().as_ref() {
+            "from" => &mut from,
+            "limit" => &mut limit,
+            "offset" => &mut offset,
+            _ => continue,
+        };
+        let number = revisions::parse_revision(&percent_decode_str(value).collect::<Vec<_>>())
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| invalid_page("from, limit and offset must be nonnegative safe integers"))?;
+        if slot.replace(number).is_some() {
+            return Err(invalid_page("repeated paging parameter"));
+        }
+    }
+    if from.is_none() && limit.is_none() && offset.is_none() {
+        return Ok(None);
+    }
+    if limit == Some(0) {
+        return Err(invalid_page("limit must be positive"));
+    }
+    let offset = offset.unwrap_or(0);
+    if offset != 0 && !has_revision {
+        return Err(invalid_page("a nonzero offset requires a revision"));
+    }
+    Ok(Some(Paging { from: from.unwrap_or(0), limit: limit.unwrap_or(usize::MAX), offset }))
+}
+
+#[derive(Serialize)]
+struct Page<'a> {
+    entries: &'a [Entry],
+    total: usize,
+    next: usize,
+    more: bool,
+    rev: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    chunk: Option<Chunk>,
+}
+
+#[derive(Serialize)]
+struct Chunk {
+    index: usize,
+    offset: usize,
+    next_offset: Option<usize>,
+    total_bytes: usize,
+    data_base64: String,
+}
+
+fn dictionary_error(detail: impl ToString) -> Response {
+    refuse(StatusCode::INTERNAL_SERVER_ERROR, "dictionary_failed", detail.to_string())
+}
+
+fn dictionary_page(entries: &[Entry], paging: Paging, rev: serde_json::Value) -> Result<Response, Response> {
+    let total = entries.len();
+    let Paging { from, limit, offset } = paging;
+    let start = from.min(total);
+    let mut page = Page { entries: &[], total, next: total, more: false, rev, chunk: None };
+    // next=total и more=false дают верхнюю границу размера метаданных.
+    let mut size = serde_json::to_vec_pretty(&page).map_err(dictionary_error)?.len();
+    let mut end = start;
+    for entry in entries[start..].iter().take(limit) {
+        let pretty = serde_json::to_vec_pretty(entry).map_err(dictionary_error)?;
+        // Внутри entries каждая строка глубже на четыре пробела; первая запись добавляет ещё "\n" и "\n  ".
+        let lines = 1 + pretty.iter().filter(|&&byte| byte == b'\n').count();
+        size += pretty.len() + 4 * lines + if end == start { 4 } else { 2 };
+        if size > PAGE_BYTES {
+            if end != start {
+                break;
+            }
+            let bytes = serde_json::to_vec(entry).map_err(dictionary_error)?;
+            if offset >= bytes.len() {
+                return Err(invalid_page("offset is outside the entry"));
+            }
+            page.chunk = Some(Chunk {
+                index: start, offset, next_offset: Some(bytes.len()), total_bytes: bytes.len(), data_base64: String::new(),
+            });
+            let overhead = serde_json::to_vec_pretty(&page).map_err(dictionary_error)?.len();
+            let stop = bytes.len().min(offset + (PAGE_BYTES - overhead) / 4 * 3);
+            let chunk = page.chunk.as_mut().expect("chunk metadata");
+            chunk.data_base64 = STANDARD.encode(&bytes[offset..stop]);
+            chunk.next_offset = (stop < bytes.len()).then_some(stop);
+            page.next = if chunk.next_offset.is_some() { start } else { start + 1 };
+            page.more = page.next < total;
+            return Ok(Json(page).into_response());
+        }
+        end += 1;
+    }
+    if offset != 0 {
+        return Err(invalid_page("offset applies only to an oversized entry"));
+    }
+    page.entries = &entries[start..end];
+    page.next = end;
+    page.more = end < total;
+    Ok(Json(page).into_response())
+}
+
 /// GET /projects/{pid}/dictionary — записи словаря проекта сверху вниз. Проект приходит окну без словаря, и он
 /// спрашивает его отдельно, когда окно словаря открыто: словарь бывает в сотню тысяч записей.
-async fn get_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
-    let ws = st.workspace.clone();
-    let done = joined(
-        tokio::task::spawn_blocking(move || -> Result<Vec<Entry>, (StatusCode, String)> {
-            project_exists(&ws, &pid)?;
-            crate::speech::load(&ws, &pid).map(|project| project.dictionary).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))
-        })
-        .await,
-    );
-    match done {
-        Ok(Ok(entries)) => Json(EntriesResponse { entries }).into_response(),
-        Ok(Err((status, e))) => dictionary_failure(status, e),
-        Err(r) => r,
-    }
+async fn get_project_dictionary(
+    State(st): State<AppState>, AxPath(pid): AxPath<String>, RawQuery(query): RawQuery,
+) -> Result<Response, Response> {
+    let page = paging(query.as_deref().unwrap_or(""), context::save_origin().expected.is_some())?;
+    let ws = st.workspace;
+    joined(tokio::task::spawn_blocking(move || {
+        project_exists(&ws, &pid)?;
+        let entries = speech::load(&ws, &pid).map_err(dictionary_error)?.dictionary;
+        let Some(page) = page else {
+            return Ok(Json(EntriesResponse { entries }).into_response());
+        };
+        // track сверяет ревизию до и после обработчика и только тогда выставляет заголовок.
+        let rev = revisions::revision_at(&ws.join(pid)).map_err(|detail| {
+            if detail.starts_with(revisions::PROJECT_CHANGED) {
+                refuse(StatusCode::CONFLICT, revisions::PROJECT_CHANGED, detail)
+            } else {
+                dictionary_error(detail)
+            }
+        })?;
+        dictionary_page(&entries, page, json!(rev))
+    }).await)?
 }
 
 /// PUT /projects/{pid}/dictionary — заменить словарь проекта целиком (порядок записей — порядок срабатывания).
-async fn put_project_dictionary(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<EntriesBody>) -> Response {
-    let entries = body.entries;
-    let answered = entries.clone();
-    let saved = entries.clone();
-    let ws = st.workspace.clone();
-    let done = joined(
-        tokio::task::spawn_blocking(crate::app::carry(move || -> Result<(), (StatusCode, String)> {
-            project_exists(&ws, &pid)?;
-            // The save inside `speech::edit` validates the whole project, the rules included, in this blocking task: a
-            // large imported dictionary is compiled once, not on an async worker and not twice. A refused list is told
-            // apart on the error path alone, where the second compile cannot cost the service anything.
-            crate::speech::edit(&ws, &pid, |project| project.dictionary = entries)
-                .map_err(|e| match pron_dict::validate(&saved) {
-                    Err(_) => (StatusCode::BAD_REQUEST, e),
-                    Ok(()) => (StatusCode::INTERNAL_SERVER_ERROR, e),
-                })
-        }))
-        .await,
-    );
-    match done {
-        Ok(Ok(())) => Json(EntriesResponse { entries: answered }).into_response(),
-        Ok(Err((StatusCode::BAD_REQUEST, e))) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
-        Ok(Err((status, e))) => dictionary_failure(status, e),
-        Err(r) => r,
+async fn put_project_dictionary(
+    State(st): State<AppState>, AxPath(pid): AxPath<String>, RawQuery(query): RawQuery, Json(body): Json<EntriesBody>,
+) -> Result<Response, Response> {
+    if paging(query.as_deref().unwrap_or(""), context::save_origin().expected.is_some())?.is_some() {
+        return Err(invalid_page("PUT replaces the entire dictionary"));
+    }
+    let ws = st.workspace;
+    joined(tokio::task::spawn_blocking(crate::app::carry(move || {
+        project_exists(&ws, &pid)?;
+        check_writable(&ws.join(&pid).join("dictionary.json"))?;
+        let entries = body.entries;
+        let saved = entries.clone();
+        speech::edit(&ws, &pid, |project| project.dictionary = saved)
+            .map_err(|error| save_error(&entries, error))?;
+        Ok(Json(EntriesResponse { entries }).into_response())
+    })).await)?
+}
+
+fn check_writable(path: &Path) -> Result<(), Response> {
+    // Атомарная замена в доступном каталоге может обойти защиту самого файла от записи.
+    match std::fs::metadata(path) {
+        Ok(info) if info.permissions().readonly() => Err(dictionary_error(format!("{}: read-only dictionary", path.display()))),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(dictionary_error(format!("{}: {e}", path.display()))),
+    }
+}
+
+fn save_error(entries: &[Entry], error: String) -> Response {
+    // Оба хранилища уже проверяют правила при записи; повторная компиляция нужна только для разбора ошибки.
+    match pron_dict::validate(entries) {
+        Err(_) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", error),
+        Ok(()) => dictionary_error(error),
     }
 }
 
 /// Проект, о котором спрашивает маршрут словаря: id, не называющий проект, — 404 `no_project`, а проект или его
 /// отдельный словарь, который не читается, — 500.
-fn project_exists(workspace: &std::path::Path, pid: &str) -> Result<(), (StatusCode, String)> {
-    let missing = || (StatusCode::NOT_FOUND, t!("speech-no-project", pid = pid.to_string()));
+fn project_exists(workspace: &Path, pid: &str) -> Result<(), Response> {
+    let missing = || refuse(StatusCode::NOT_FOUND, "no_project", t!("speech-no-project", pid = pid.to_string()));
     if !crate::platform::workspace::is_pid(pid) {
         return Err(missing());
     }
@@ -114,27 +246,131 @@ fn project_exists(workspace: &std::path::Path, pid: &str) -> Result<(), (StatusC
     let text = match std::fs::read_to_string(&file) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing()),
-        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display()))),
+        Err(e) => return Err(dictionary_error(format!("{}: {e}", file.display()))),
     };
     let project: serde_json::Value = serde_json::from_str(&text)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", file.display())))?;
+        .map_err(|e| dictionary_error(format!("{}: {e}", file.display())))?;
     if project.get("kind").and_then(serde_json::Value::as_str) != Some(crate::speech::KIND) {
         return Err(missing());
     }
     Ok(())
 }
 
-fn dictionary_failure(status: StatusCode, detail: String) -> Response {
-    let code = if status == StatusCode::NOT_FOUND { "no_project" } else { "dictionary_failed" };
-    refuse(status, code, detail)
+fn global_revision(headers: &HeaderMap, query: &str) -> Result<Option<String>, Response> {
+    let invalid = || refuse(
+        StatusCode::BAD_REQUEST,
+        "invalid_revision",
+        "use one x-dictionary-rev header or rev query parameter with 64 lowercase hexadecimal digits",
+    );
+    let mut expected = None;
+    let mut accept = |value: &str| {
+        if expected.is_some() || value.len() != 64 || !value.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(invalid());
+        }
+        expected = Some(value.to_owned());
+        Ok(())
+    };
+    for header in headers.get_all(DICTIONARY_REV_HEADER) {
+        accept(header.to_str().map_err(|_| invalid())?)?;
+    }
+    for field in query.split('&') {
+        let (key, value) = field.split_once('=').unwrap_or((field, ""));
+        if percent_decode_str(key).eq(b"rev".iter().copied()) {
+            accept(&percent_decode_str(value).decode_utf8().map_err(|_| invalid())?)?;
+        }
+    }
+    Ok(expected)
 }
 
-/// PUT /dictionary — заменить глобальный словарь целиком (порядок записей — порядок срабатывания).
-async fn put_global(State(st): State<AppState>, Json(body): Json<EntriesBody>) -> Response {
-    match pron_dict::save_global(&st.repo_root, &body.entries) {
-        Ok(()) => Json(EntriesResponse { entries: body.entries }).into_response(),
-        Err(e) => refuse(StatusCode::BAD_REQUEST, "dict-invalid", e),
+fn digest(entries: &[Entry]) -> Result<String, Response> {
+    use std::fmt::Write;
+
+    let bytes = serde_json::to_vec(entries).map_err(dictionary_error)?;
+    let mut revision = String::with_capacity(64);
+    for byte in Sha256::digest(bytes).iter() {
+        write!(&mut revision, "{byte:02x}").expect("writing to a String cannot fail");
     }
+    Ok(revision)
+}
+
+fn global_lock(root: &Path) -> Result<Arc<Mutex<()>>, Response> {
+    static LOCKS: LazyLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = LazyLock::new(Mutex::default);
+    let key = root.canonicalize().map_err(dictionary_error)?;
+    let mut locks = LOCKS.lock().map_err(dictionary_error)?;
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return Ok(lock);
+    }
+    let lock = Arc::new(Mutex::new(()));
+    locks.insert(key, Arc::downgrade(&lock));
+    Ok(lock)
+}
+
+fn read_global(root: &Path) -> Result<Vec<Entry>, Response> {
+    #[derive(Deserialize)]
+    struct DictionaryFile {
+        version: u32,
+        entries: Vec<Entry>,
+    }
+    let path = pron_dict::global_path(root);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(dictionary_error(format!("{}: {e}", path.display()))),
+    };
+    let file: DictionaryFile = serde_json::from_slice(&bytes)
+        .map_err(|e| dictionary_error(format!("{}: {e}", path.display())))?;
+    if file.version != 1 {
+        return Err(dictionary_error(format!("{}: unsupported dictionary version {}", path.display(), file.version)));
+    }
+    pron_dict::validate(&file.entries).map_err(dictionary_error)?;
+    Ok(file.entries)
+}
+
+async fn get_global(
+    State(st): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery,
+) -> Result<Response, Response> {
+    global_dictionary(st.repo_root, headers, query, None).await
+}
+
+async fn put_global(
+    State(st): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery, Json(body): Json<EntriesBody>,
+) -> Result<Response, Response> {
+    global_dictionary(st.repo_root, headers, query, Some(body.entries)).await
+}
+
+async fn global_dictionary(
+    root: PathBuf, headers: HeaderMap, query: Option<String>, replacement: Option<Vec<Entry>>,
+) -> Result<Response, Response> {
+    let query = query.as_deref().unwrap_or("");
+    let expected = global_revision(&headers, query)?;
+    let page = paging(query, expected.is_some())?;
+    if replacement.is_some() && page.is_some() {
+        return Err(invalid_page("PUT replaces the entire dictionary"));
+    }
+    joined(tokio::task::spawn_blocking(move || {
+        let lock = global_lock(&root)?;
+        let guard = lock.lock().map_err(dictionary_error)?;
+        let current = read_global(&root)?;
+        let revision = digest(&current)?;
+        if expected.is_some_and(|base| base != revision) {
+            return Err(refuse(StatusCode::CONFLICT, "dictionary_changed", "the dictionary changed: read it again"));
+        }
+        let (entries, revision) = if let Some(entries) = replacement {
+            let revision = digest(&entries)?;
+            check_writable(&pron_dict::global_path(&root))?;
+            pron_dict::save_global(&root, &entries).map_err(|error| save_error(&entries, error))?;
+            (entries, revision)
+        } else {
+            (current, revision)
+        };
+        drop(guard);
+        let response = match page {
+            Some(page) => dictionary_page(&entries, page, json!(revision))?,
+            None => Json(EntriesResponse { entries }).into_response(),
+        };
+        Ok(([(DICTIONARY_REV_HEADER, revision)], response).into_response())
+    }).await)?
 }
 
 /// POST /dictionary/import (multipart `file`) — разобрать словарь Balabolka; записи возвращаются, не сохраняются:
@@ -174,6 +410,46 @@ struct PrepareBody {
     /// The engine the preparation is shown for: stress and markup do not reach every engine.
     #[serde(default)]
     engine: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct NumeralBlock {
+    text: String,
+    lang: String,
+    engine: String,
+    #[serde(flatten)]
+    _extra: HashMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+struct NumeralRequest {
+    locale: String,
+    blocks: Vec<NumeralBlock>,
+    #[serde(flatten)]
+    _extra: HashMap<String, serde::de::IgnoredAny>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct NumeralResponse {
+    pub(super) blocks: Vec<Option<String>>,
+}
+
+async fn spell_numerals(
+    body: Result<Json<NumeralRequest>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<NumeralResponse>, Response> {
+    let Json(body) = body.map_err(|err| refuse(err.status(), "bad_numerals", "Expected locale and blocks with text, lang and engine"))?;
+    joined(tokio::task::spawn_blocking(move || {
+        let blocks = body.blocks.iter().map(|block| {
+            crate::text::numerals::spell(
+                &block.text,
+                &block.lang,
+                &body.locale,
+                block.engine == crate::engines::models::DRAMA_TTS,
+            )
+        }).collect();
+        Json(NumeralResponse { blocks })
+    }).await)
 }
 
 /// POST /text/prepare — что синтез сделает с текстом: итог, шаги по слоям, нераспознанное, что движок проигнорирует.
@@ -247,6 +523,404 @@ mod tests {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
             .unwrap()
+    }
+
+    const GLOBAL: &str = "/dictionary";
+    const PROJECT: &str = "/projects/dictsnapshot/dictionary";
+    const ORIGIN: &str = "http://localhost:5173";
+
+    fn isolated_router_test(name: &str) -> bool {
+        const CHILD: &str = "SPEECH_TEST_DICTIONARY_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        // Сборка настоящего роутера устанавливает общие для процесса tools и журнал.
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", &format!("app::text_api::tests::{name}"), "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed;") && stdout.contains(name),
+            "{stdout}\n{}", String::from_utf8_lossy(&output.stderr)
+        );
+        false
+    }
+
+    fn dictionary_app(root: &Path) -> Router {
+        let state = AppState::new(root);
+        speech::save(&state.workspace, "dictsnapshot", &speech::from_text("Book", "Hello", "Reader")).unwrap();
+        crate::build_router(state)
+    }
+
+    fn large_dictionary() -> Vec<Entry> {
+        let mut entries: Vec<_> = (0..=500).map(|i| Entry {
+            id: format!("entry{i}"), find: format!("слово{i}"), say: format!("звук{i}"),
+            source: "речь.dic".into(), review: "approved".into(), ..Default::default()
+        }).collect();
+        entries[500].note = "Ж\u{1f600}\"\n\\!".repeat(8192);
+        assert_eq!(entries[500].note.len(), 80 * 1024);
+        entries
+    }
+
+    fn revision_header(path: &str) -> &'static str {
+        if path == GLOBAL { "x-dictionary-rev" } else { "x-project-rev" }
+    }
+
+    fn window_request(method: &str, uri: &str, body: Value, bases: &[&str]) -> Request<Body> {
+        let mut req = request(method, uri, body);
+        req.headers_mut().insert(header::HOST, "127.0.0.1:8797".parse().unwrap());
+        req.headers_mut().insert(header::ORIGIN, ORIGIN.parse().unwrap());
+        req.headers_mut().insert("x-speech-window", "dict-test".parse().unwrap());
+        let name = revision_header(req.uri().path());
+        for base in bases {
+            req.headers_mut().append(name, base.parse().unwrap());
+        }
+        req
+    }
+
+    async fn success(app: &Router, req: Request<Body>) -> (String, Value) {
+        let name = revision_header(req.uri().path());
+        let response = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let headers = response.headers();
+        assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], ORIGIN);
+        let exposed = headers[header::ACCESS_CONTROL_EXPOSE_HEADERS].to_str().unwrap();
+        for key in ["x-project-rev", "x-dictionary-rev"] {
+            assert!(exposed.split(',').any(|s| s.trim().eq_ignore_ascii_case(key)));
+            assert_eq!(headers.get_all(key).iter().count(), (key == name) as usize);
+        }
+        let rev = headers[name].to_str().unwrap().to_owned();
+        if name == "x-project-rev" {
+            assert!(rev.bytes().all(|b| b.is_ascii_digit()));
+            assert!(rev.parse::<u64>().unwrap() <= 9_007_199_254_740_991);
+        } else {
+            assert_eq!(rev.len(), 64);
+            assert!(rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        }
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        (rev, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    async fn full(app: &Router, path: &str, method: &str, bases: &[&str], entries: &[Entry]) -> String {
+        let expected = json!({ "entries": entries });
+        let body = if method == "GET" { Value::Null } else { expected.clone() };
+        let (rev, received) = success(app, window_request(method, path, body, bases)).await;
+        assert_eq!(received, expected);
+        if path == GLOBAL {
+            let bytes = serde_json::to_string(entries).unwrap();
+            let expected_digest = sha2::Sha256::digest(bytes.as_bytes());
+            let actual_digest: Vec<u8> = (0..rev.len()).step_by(2)
+                .map(|i| u8::from_str_radix(&rev[i..i + 2], 16).unwrap())
+                .collect();
+            assert_eq!(actual_digest.as_slice(), &expected_digest[..]);
+            if entries.is_empty() {
+                assert_eq!(rev, "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945");
+            }
+        }
+        rev
+    }
+
+    async fn rejected(response: Response, status: StatusCode, code: &str) {
+        assert_eq!(response.status(), status);
+        assert!(!response.headers().contains_key("x-project-rev"));
+        assert!(!response.headers().contains_key("x-dictionary-rev"));
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let error: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error["error"], code);
+        assert!(!error["detail"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dictionary_save_notifies_both_tabs_once_without_rules() {
+        if !isolated_router_test("dictionary_save_notifies_both_tabs_once_without_rules") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let app = dictionary_app(root.path());
+        let mut pages = [crate::app::events::subscribe(), crate::app::events::subscribe()];
+        let entries = [Entry { id:"rule".into(), find:"closed-word".into(), say:"closed-reading".into(),
+            note:"closed-note".into(), ..Default::default() }];
+        for path in [GLOBAL, PROJECT] {
+            let base = full(&app, path, "GET", &[], &[]).await;
+            let rev = full(&app, path, "PUT", &[&base], &entries).await;
+            let stale = window_request("PUT", path, json!({"entries":[]}), &[&base]);
+            assert_eq!(app.clone().oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
+            let expected = if path == GLOBAL {
+                json!({"changed":"dictionary","rev":rev,"by":"window:dict-test"})
+            } else {
+                json!({"changed":"project","pid":"dictsnapshot","rev":rev.parse::<u64>().unwrap(),"by":"window:dict-test","job":false})
+            };
+            for page in &mut pages {
+                assert_eq!(serde_json::from_str::<Value>(&page.try_recv().unwrap()).unwrap(), expected);
+                assert!(page.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn full_window_dictionary_round_trips_and_rejects_ambiguous_or_stale_bases() {
+        if !isolated_router_test("full_window_dictionary_round_trips_and_rejects_ambiguous_or_stale_bases") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let app = dictionary_app(root.path());
+        let entries = large_dictionary();
+        for path in [GLOBAL, PROJECT] {
+            let empty = full(&app, path, "GET", &[], &[]).await;
+            let saved = full(&app, path, "PUT", &[&empty], &entries).await;
+            assert_ne!(saved, empty);
+            let current = full(&app, path, "GET", &[], &entries).await;
+            assert_eq!(saved, current);
+            let mut notices = crate::app::events::subscribe();
+            let changed = if path == GLOBAL { "dictionary_changed" } else { "project_changed" };
+            let invalid = if path == GLOBAL {
+                ["a".repeat(63), "A".repeat(64), "0".repeat(65)]
+            } else {
+                ["9007199254740992".into(), "1.5".into(), "-1".into()]
+            };
+            for method in ["GET", "PUT"] {
+                let call = |uri: &str, bases: &[&str]| app.clone().oneshot(window_request(method, uri, json!({"entries":[]}), bases));
+                rejected(call(path, &[&empty]).await.unwrap(), StatusCode::CONFLICT, changed).await;
+                for bad in &invalid {
+                    rejected(call(path, &[bad]).await.unwrap(), StatusCode::BAD_REQUEST, "invalid_revision").await;
+                    rejected(call(&format!("{path}?rev={bad}"), &[]).await.unwrap(), StatusCode::BAD_REQUEST, "invalid_revision").await;
+                }
+                for result in [
+                    call(path, &[&current, &current]).await,
+                    call(&format!("{path}?rev={current}"), &[&current]).await,
+                    call(&format!("{path}?rev={current}&r%65v={current}"), &[]).await,
+                ] {
+                    rejected(result.unwrap(), StatusCode::BAD_REQUEST, "invalid_revision").await;
+                }
+            }
+            assert_eq!(full(&app, path, "GET", &[], &entries).await, current);
+            assert!(matches!(notices.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Empty)));
+            let cleared = full(&app, path, "PUT", &[&current], &[]).await;
+            assert_ne!(cleared, current);
+            assert_eq!(cleared, full(&app, path, "GET", &[], &[]).await);
+            let mut agent = window_request("GET", path, Value::Null, &[]);
+            agent.headers_mut().insert(header::ORIGIN, "https://foreign.example".parse().unwrap());
+            let response = app.clone().oneshot(agent).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(!response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        }
+    }
+
+    async fn page(app: &Router, path: &str, query: &str, expected: &str) -> Value {
+        let req = window_request("GET", &format!("{path}?{query}"), Value::Null, &[]);
+        let (header, page) = success(app, req).await;
+        assert_eq!(header, expected);
+        if path == GLOBAL {
+            assert_eq!(page["rev"], header);
+        } else {
+            assert_eq!(page["rev"], header.parse::<u64>().unwrap());
+        }
+        let size = serde_json::to_vec_pretty(&page).unwrap().len();
+        assert!(size <= 40_000, "{query}: {size} bytes");
+        page
+    }
+
+    #[tokio::test]
+    async fn both_dictionary_pages_reassemble_oversized_rules_and_validate_cursors() {
+        if !isolated_router_test("both_dictionary_pages_reassemble_oversized_rules_and_validate_cursors") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let app = dictionary_app(root.path());
+        let mut entries = large_dictionary();
+        entries.push(Entry { id: "last".into(), find: "end".into(), ..Default::default() });
+        let compact = serde_json::to_vec(&entries[500]).unwrap();
+        for path in [GLOBAL, PROJECT] {
+            let empty = full(&app, path, "GET", &[], &[]).await;
+            let first = page(&app, path, "offset=0", &empty).await;
+            assert_eq!(first["entries"], json!([]));
+            assert_eq!(first["total"], 0);
+            assert_eq!(first["next"], 0);
+            assert_eq!(first["more"], false);
+            let saved = full(&app, path, "PUT", &[], &entries).await;
+            let rev = full(&app, path, "GET", &[], &entries).await;
+            assert_eq!(saved, rev);
+            let one = page(&app, path, "limit=1", &rev).await;
+            assert_eq!(one["entries"], json!([entries[0]]));
+            assert_eq!(one["next"], 1);
+            for from in [502, 9_007_199_254_740_991u64] {
+                let end = page(&app, path, &format!("from={from}"), &rev).await;
+                assert_eq!(end["entries"], json!([]));
+                assert_eq!(end["next"], 502);
+                assert_eq!(end["more"], false);
+            }
+            let mut rebuilt = Vec::<Entry>::new();
+            let mut bytes = Vec::new();
+            let mut chunks = 0;
+            let mut query = "from=0&limit=9007199254740991".to_string();
+            loop {
+                let part = page(&app, path, &query, &rev).await;
+                assert_eq!(part["total"], entries.len());
+                if let Some(chunk) = part.get("chunk") {
+                    assert_eq!(part["entries"], json!([]));
+                    assert_eq!(rebuilt.len(), 500);
+                    assert_eq!(chunk["index"], 500);
+                    assert_eq!(chunk["offset"], bytes.len());
+                    assert_eq!(chunk["total_bytes"], compact.len());
+                    let data = STANDARD.decode(chunk["data_base64"].as_str().unwrap()).unwrap();
+                    assert!(!data.is_empty());
+                    bytes.extend(data);
+                    chunks += 1;
+                    if bytes.len() < compact.len() {
+                        assert_eq!(chunk["next_offset"], bytes.len());
+                    } else {
+                        assert_eq!(bytes, compact);
+                        assert_eq!(chunk.get("next_offset"), Some(&Value::Null));
+                        rebuilt.push(serde_json::from_slice(&bytes).unwrap());
+                        bytes.clear();
+                    }
+                } else {
+                    assert!(bytes.is_empty());
+                    let items: Vec<Entry> = serde_json::from_value(part["entries"].clone()).unwrap();
+                    assert!(!items.is_empty());
+                    rebuilt.extend(items);
+                }
+                assert_eq!(part["next"], rebuilt.len());
+                assert_eq!(part["more"], rebuilt.len() < entries.len());
+                if rebuilt.len() == entries.len() {
+                    break;
+                }
+                query = format!("from={}&offset={}&rev={rev}", rebuilt.len(), bytes.len());
+            }
+            assert!(chunks >= 3);
+            assert_eq!(rebuilt, entries);
+            let last = page(&app, path, &format!("from=500&rev={rev}&offset={}", compact.len() - 1), &rev).await;
+            assert_eq!(last["next"], 501);
+            assert_eq!(last["chunk"]["data_base64"], STANDARD.encode(&compact[compact.len() - 1..]));
+            for bad in [
+                "from=-1", "from=+1", "from=1&fr%6Fm=2", "from=9007199254740992", "limit=0",
+                "limit=1&limit=1", "limit=2.5", "limit=18446744073709551616", "offset", "offset=%FF",
+                "offset=-1", "offset=0&offset=0", "offset=9007199254740992", "from=500&offset=1",
+                &format!("offset=1&rev={rev}"), &format!("from=502&offset=1&rev={rev}"),
+                &format!("from=500&offset={}&rev={rev}", compact.len()),
+            ] {
+                let req = window_request("GET", &format!("{path}?{bad}"), Value::Null, &[]);
+                rejected(app.clone().oneshot(req).await.unwrap(), StatusCode::BAD_REQUEST, "bad_request").await;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn only_one_note_edit_wins_and_invalidates_pages_and_chunks() {
+        if !isolated_router_test("only_one_note_edit_wins_and_invalidates_pages_and_chunks") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let app = dictionary_app(root.path());
+        let entries = large_dictionary().split_off(499);
+        for path in [GLOBAL, PROJECT] {
+            full(&app, path, "PUT", &[], &entries).await;
+            let base = full(&app, path, "GET", &[], &entries).await;
+            let first = page(&app, path, "from=0", &base).await;
+            assert_eq!(first["entries"], json!([entries[0]]));
+            assert_eq!(first["next"], 1);
+            let chunk = page(&app, path, &format!("from=1&rev={base}"), &base).await;
+            let offset = chunk["chunk"]["next_offset"].as_u64().unwrap();
+            let mut a = entries.clone();
+            let mut b = entries.clone();
+            a[0].note = "one".into();
+            b[0].note = "two".into();
+            let left = window_request("PUT", path, json!({"entries":a}), &[&base]);
+            let right = window_request("PUT", &format!("{path}?rev={base}"), json!({"entries":b}), &[]);
+            let (left, right) = tokio::join!(app.clone().oneshot(left), app.clone().oneshot(right));
+            let (left, right) = (left.unwrap(), right.unwrap());
+            let (ok, conflict, winner) = if left.status().is_success() { (left, right, a) } else { (right, left, b) };
+            let changed = if path == GLOBAL { "dictionary_changed" } else { "project_changed" };
+            rejected(conflict, StatusCode::CONFLICT, changed).await;
+            assert_eq!(ok.status(), StatusCode::OK);
+            let saved = ok.headers()[revision_header(path)].to_str().unwrap().to_owned();
+            assert_ne!(saved, base);
+            for query in [format!("from=1&rev={base}"), format!("from=1&offset={offset}&rev={base}")] {
+                let req = window_request("GET", &format!("{path}?{query}"), Value::Null, &[]);
+                rejected(app.clone().oneshot(req).await.unwrap(), StatusCode::CONFLICT, changed).await;
+            }
+            assert_eq!(saved, full(&app, path, "GET", &[], &winner).await);
+        }
+    }
+
+    #[tokio::test]
+    async fn broken_and_read_only_dictionaries_are_not_overwritten() {
+        if !isolated_router_test("broken_and_read_only_dictionaries_are_not_overwritten") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let app = dictionary_app(root.path());
+        let entry = Entry { id: "rule".into(), find: "hello".into(), ..Default::default() };
+        for (path, file) in [
+            (GLOBAL, pron_dict::global_path(root.path())),
+            (PROJECT, root.path().join("workspace/dictsnapshot/dictionary.json")),
+        ] {
+            let entries = std::slice::from_ref(&entry);
+            let saved = full(&app, path, "PUT", &[], entries).await;
+            let before = std::fs::read(&file).unwrap();
+            let invalid = window_request("PUT", path, json!({"entries":[entry, entry]}), &[]);
+            rejected(app.clone().oneshot(invalid).await.unwrap(), StatusCode::BAD_REQUEST, "dict-invalid").await;
+            let original = std::fs::metadata(&file).unwrap().permissions();
+            let mut readonly = original.clone();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&file, readonly).unwrap();
+            let put = window_request("PUT", path, json!({"entries":[]}), &[]);
+            let response = app.clone().oneshot(put).await.unwrap();
+            std::fs::set_permissions(&file, original).unwrap();
+            rejected(response, StatusCode::INTERNAL_SERVER_ERROR, "dictionary_failed").await;
+            assert_eq!(std::fs::read(&file).unwrap(), before);
+            assert_eq!(full(&app, path, "GET", &[], entries).await, saved);
+            std::fs::write(&file, b"{broken").unwrap();
+            for method in ["GET", "PUT"] {
+                let req = window_request(method, path, json!({"entries":[]}), &[]);
+                rejected(app.clone().oneshot(req).await.unwrap(), StatusCode::INTERNAL_SERVER_ERROR, "dictionary_failed").await;
+                assert_eq!(std::fs::read(&file).unwrap(), b"{broken");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn spell_numerals_keeps_block_positions_and_does_not_save() {
+        let root = tempfile::tempdir().unwrap();
+        let app = router().with_state(AppState::new(root.path()));
+        let files = || {
+            let mut paths: Vec<_> = std::fs::read_dir(root.path()).unwrap().map(|e| e.unwrap().path()).collect();
+            paths.sort();
+            paths
+        };
+        let before = files();
+        let path = "/text/spell-numerals";
+        let british = json!({"text":"03/04/2026", "lang":"EN-gb", "engine":"other"});
+        let body = json!({"locale":"en-US", "blocks":[
+            british,
+            {"text":"42", "lang":"de", "engine":"other"},
+            {"text":"[pause 500] 2", "lang":"ru", "engine":"other"},
+            {"text":"角度90°", "lang":"zh", "engine":"other"},
+            {"text":"  unchanged\n", "lang":"en", "engine":"other"},
+            {"text":"(say 12 softly)", "lang":"en", "engine":crate::engines::models::DRAMA_TTS},
+            {"text":"(say 12 softly)", "lang":"en", "engine":"other"},
+            british
+        ]});
+        let date = "the third of April twenty twenty-six";
+        let (status, response) = send(&app, request("POST", path, body)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(response, json!({"blocks":[date, null, "[pause 500] два", "角度九十度",
+            "  unchanged\n", "(say 12 softly)", "(say twelve softly)", date]}));
+        let empty = json!({"locale":"fr","blocks":[]});
+        assert_eq!(send(&app, request("POST", path, empty)).await, (StatusCode::OK, json!({"blocks":[]})));
+        for bad in [
+            json!({"locale":1,"blocks":[]}),
+            json!({"locale":"en","blocks":[british, {"text":42,"lang":"en","engine":"other"}]}),
+            json!({"locale":"en","blocks":[{"text":"42","lang":"en"}]}),
+            json!({"locale":"en","blocks":["42"]}),
+            json!({"locale":"en","blocks":[["42","en","other"]]}),
+            json!(["en",[]]),
+        ] {
+            assert!(send(&app, request("POST", path, bad)).await.0.is_client_error());
+        }
+        assert_eq!(files(), before);
     }
 
     #[tokio::test]

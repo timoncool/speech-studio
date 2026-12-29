@@ -1,12 +1,15 @@
-import { useEffect, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { CheckCircle2, Loader2, ScanSearch, Wrench, X } from "lucide-react";
-import { speechApi, type Block, type QualityLight, type QualityReport as Report } from "../../lib/speech";
+import { speechApi, type Block, type QualityLight, type QualityReport as Report, type SpeechProject } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
+import { ApiError, JobCancelledError } from "../../lib/api";
+import { recheckIds, recheckResult } from "../../lib/recheckBook";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import HeardDiff from "./HeardDiff";
+import RecognitionAdvisory, { type DiagnosticActivity } from "./RecognitionAdvisory";
 import { Tip } from "../Hint";
 
 const LIGHT_COLOR: Record<QualityLight, string> = { green: "var(--color-good)", amber: "var(--color-warn)", red: "var(--color-bad)", none: "var(--color-muted)" };
@@ -16,8 +19,11 @@ export function QualityButton({ pid, version, onOpen }: { pid: string; version: 
   const { t } = useTranslation();
   const [r, setR] = useState<Report | null>(null);
   useEffect(() => {
-    const id = window.setTimeout(() => { speechApi.quality(pid).then(setR, () => setR(null)); }, 700);
-    return () => window.clearTimeout(id);
+    let current = true;
+    const id = window.setTimeout(() => {
+      speechApi.quality(pid).then(report => { if (current) setR(report); }, () => { if (current) setR(null); });
+    }, 700);
+    return () => { current = false; window.clearTimeout(id); };
   }, [pid, version]);
   if (!r || r.ready === 0) return null;
   const label = r.checked ? t("quality.passedOf", { passed: r.passed, checked: r.checked }) : t("quality.notChecked");
@@ -28,40 +34,142 @@ export function QualityButton({ pid, version, onOpen }: { pid: string; version: 
   );
 }
 
+type QualityReportProps = {
+  pid: string;
+  blocks: Block[];
+  onJump: (id: string) => void;
+  onChanged: () => void;
+  onClose: () => void;
+  flushStrict?: () => Promise<void>;
+  strictness?: SpeechProject["settings"]["qc"]["strictness"];
+  diagnosticStatus?: SpeechProject["status"];
+  diagnosticActivity?: DiagnosticActivity;
+  isDiagnosticCurrent?: () => boolean;
+};
+
 /** How the voicing sounds by the check of its takes: the light, what is not checked yet (checked on a click), and the
  * failed takes, the worst first, with what the text says and what was heard; a click goes to the block. */
-export default function QualityReport({ pid, blocks, onJump, onChanged, onClose }: { pid: string; blocks: Block[]; onJump: (id: string) => void; onChanged: () => void; onClose: () => void }) {
-  const { t } = useTranslation();
+export default function QualityReport(props: QualityReportProps) {
+  return <ProjectReport key={props.pid} {...props} />;
+}
+
+function ProjectReport({ pid, blocks, onJump, onChanged, onClose, diagnosticStatus, diagnosticActivity, isDiagnosticCurrent, flushStrict, strictness }: QualityReportProps) {
+  const { t, i18n } = useTranslation();
   const [r, setR] = useState<Report | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [checking, setChecking] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "saving" | "saved" | "recheck" | "check" | "fix">("idle");
+  const checking = phase !== "idle";
+  const [result, setResult] = useState<ReturnType<typeof recheckResult> | null>(null);
+  const locked = useRef(false);
+  const mounted = useRef(false);
+  const loadVersion = useRef(0);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; loadVersion.current++; };
+  }, []);
   const [fixing, setFixing] = useState<string | null>(null);
   const [fixed, setFixed] = useState<Record<string, string>>({});
-  useEscapeLayer(() => { if (!checking) onClose(); });
-  const load = () => speechApi.quality(pid).then(setR, (e: unknown) => setError(errorText(e)));
-  useEffect(() => { speechApi.quality(pid).then(setR, (e: unknown) => setError(errorText(e))); }, [pid]);
-  const check = async () => {
-    setChecking(true);
-    setError(null);
-    try {
-      await followJob((await speechApi.check(pid)).job_id, "synth");
-      onChanged();
-      await load();
-    } catch (e) { setError(errorText(e)); } finally { setChecking(false); }
+  const [invalidatedStatus, setInvalidatedStatus] = useState<SpeechProject["status"]>();
+  const lastStatus = useRef(diagnosticStatus);
+  useLayoutEffect(() => {
+    if (diagnosticStatus) lastStatus.current = diagnosticStatus;
+  }, [diagnosticStatus]);
+  // Reloading the verdict does not confirm the project's takes. Wait for a new status from the editor.
+  const changed = () => {
+    setInvalidatedStatus(lastStatus.current);
+    onChanged();
   };
-  const fix = async (ids: string[]) => {
-    setChecking(true);
+  useEscapeLayer(() => { if (!checking) onClose(); });
+  const load = async () => {
+    const version = ++loadVersion.current;
+    const report = await speechApi.quality(pid);
+    if (version === loadVersion.current) setR(report);
+  };
+  useEffect(() => {
+    const version = ++loadVersion.current;
+    speechApi.quality(pid).then(
+      report => { if (version === loadVersion.current) setR(report); },
+      (e: unknown) => { if (version === loadVersion.current) setError(errorText(e)); },
+    );
+  }, [pid]);
+  const begin = (action: "saving" | "check" | "fix") => {
+    if (locked.current || !mounted.current) return false;
+    locked.current = true;
+    loadVersion.current++;
+    setPhase(action);
     setError(null);
+    setResult(null);
+    return true;
+  };
+  const finish = () => {
+    locked.current = false;
+    setPhase("idle");
+    setFixing(null);
+  };
+  const failed = (e: unknown) => {
+    if (!mounted.current) return;
+    setError(e instanceof JobCancelledError ? t("jobs.state.cancelled") : errorText(e));
+  };
+  const check = async (ids?: string[]) => {
+    if (!ids && !begin("check")) return;
+    try {
+      const queued = await (ids ? speechApi.check(pid, ids) : speechApi.check(pid));
+      if (!mounted.current) return;
+      if (typeof queued?.job_id !== "string" || !queued.job_id.trim()) throw new ApiError("invalid_response", "job_id");
+      const outcome = await followJob(queued.job_id, "synth");
+      if (!mounted.current) return;
+      const accepted = ids ? recheckResult(outcome, ids) : null;
+      changed();
+      await load();
+      if (mounted.current) setResult(accepted);
+    } catch (e) {
+      if (mounted.current) setInvalidatedStatus(diagnosticStatus);
+      failed(e);
+    } finally { finish(); }
+  };
+  const recheck = async () => {
+    if (!flushStrict || !begin("saving")) return;
+    try {
+      await flushStrict();
+      if (mounted.current) setPhase("saved");
+    } catch (e) { failed(e); finish(); }
+  };
+  // The writer can resolve flushStrict before React commits the saved revision.
+  const startSaved = useEffectEvent(() => {
+    try {
+      if (!isDiagnosticCurrent?.() || diagnosticActivity?.isBusy() || !strictness) throw new Error(t("speech.changedElsewhere"));
+      const ids = recheckIds(blocks, diagnosticStatus);
+      if (!ids.length) { finish(); return; }
+      setPhase("recheck");
+      void check(ids);
+    } catch (e) { failed(e); finish(); }
+  });
+  useEffect(() => {
+    if (phase !== "saved") return;
+    // Let the committed project snapshot settle. Discard the callback when
+    // Strict Mode replays this effect or the user leaves the report.
+    let current = true;
+    queueMicrotask(() => {
+      if (current && mounted.current) startSaved();
+    });
+    return () => { current = false; };
+  }, [phase]);
+  const fix = async (ids: string[]) => {
+    if (!begin("fix")) return;
     try {
       for (const id of ids) {
         setFixing(id);
-        const r = (await followJob((await speechApi.fix(pid, id)).job_id, "synth")) as { mode: string; passed: boolean; sentences: number[]; cuts: number };
+        const queued = await speechApi.fix(pid, id);
+        if (!mounted.current) return;
+        const r = (await followJob(queued.job_id, "synth")) as { mode: string; passed: boolean; sentences: number[]; cuts: number };
+        if (!mounted.current) return;
         setFixed((all) => ({ ...all, [id]: r.passed ? t(`quality.fixed_${r.mode === "whole" ? "whole" : "patch"}`, { sentences: r.sentences.join(", "), cuts: r.cuts }) : t("quality.fixFailed") }));
-        onChanged();
+        changed();
       }
       await load();
-    } catch (e) { setError(errorText(e)); } finally { setFixing(null); setChecking(false); }
+    } catch (e) { setInvalidatedStatus(diagnosticStatus); failed(e); } finally { finish(); }
   };
+  const candidates = flushStrict && strictness ? recheckIds(blocks, diagnosticStatus).length : 0;
   const number = (id: string) => blocks.findIndex((b) => b.id === id) + 1;
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade p-4" onClick={() => { if (!checking) onClose(); }}>
@@ -72,7 +180,7 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
           <button onClick={onClose} disabled={checking} className="ml-auto p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <div className="flex-1 min-h-0 overflow-y-auto px-4 py-3 space-y-3">
-          {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
+          {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error} {r && t("speech.recheckBookPrevious")}</p>}
           {!r && !error && <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />}
           {r && (
             <>
@@ -86,8 +194,24 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--color-border)] px-3 py-2 text-[12px]">
                   <span className="flex-1 min-w-48">{t("quality.uncheckedNote", { n: r.unchecked.length })}</span>
                   <button onClick={() => void check()} disabled={checking} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] font-semibold disabled:opacity-40">
-                    {checking ? <Loader2 size={13} className="animate-spin" /> : <ScanSearch size={13} />}{t("quality.check", { n: r.unchecked.length })}
+                    {phase === "check" ? <Loader2 size={13} className="animate-spin" /> : <ScanSearch size={13} />}{t("quality.check", { n: r.unchecked.length })}
                   </button>
+                </div>
+              )}
+              {flushStrict && strictness && (
+                <div className="space-y-2 rounded-lg border border-[var(--color-border)] px-3 py-2 text-[12px]">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button type="button" onClick={() => void recheck()} disabled={checking || !candidates} aria-describedby="recheck-hint"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)] disabled:opacity-40">
+                      {phase === "saving" || phase === "saved" || phase === "recheck" ? <Loader2 size={13} className="animate-spin" /> : <ScanSearch size={13} />}
+                      {t("speech.recheckBook", { n: candidates.toLocaleString(i18n.language) })}
+                    </button>
+                    <span>{t("speech.strictness")}: {t(`speech.strictness_${strictness}`)}</span>
+                  </div>
+                  <p id="recheck-hint" className="text-[var(--color-muted)]">{t("speech.recheckBookHint")}</p>
+                  {result && <p role="status">{t("speech.recheckBookDone", {
+                    checked: result.checked.toLocaleString(i18n.language), failed: result.failed.toLocaleString(i18n.language),
+                  })}</p>}
                 </div>
               )}
               {r.checked > 0 && r.worst.length === 0 && <p className="flex items-center gap-2 text-[13px]"><CheckCircle2 size={15} style={{ color: "var(--color-good)" }} />{t("quality.allPassed")}</p>}
@@ -99,7 +223,11 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
               <ul className="space-y-2">
                 {r.worst.map((w) => (
                   <li key={w.block} className="flex items-start gap-2 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)]">
-                    <button onClick={() => { onJump(w.block); onClose(); }} data-mcp-row={`block ${number(w.block)} ${w.speaker}`}
+                    <button disabled={checking} onClick={() => {
+                      if (locked.current || (isDiagnosticCurrent && !isDiagnosticCurrent())
+                        || !blocks.some(b => b.id === w.block && b.active === w.take)) return;
+                      onJump(w.block); onClose();
+                    }} data-mcp-row={`block ${number(w.block)} ${w.speaker}`}
                       className="flex-1 min-w-0 text-left px-3 py-2 space-y-1">
                       <span className="block text-[11px] text-[var(--color-muted)] truncate">{[t("lint.block", { n: number(w.block), speaker: w.speaker }), w.chapter, t("quality.take", { n: w.take })].filter(Boolean).join(" · ")}</span>
                       <span className="block text-[12px] line-clamp-2">{w.text}</span>
@@ -118,6 +246,10 @@ export default function QualityReport({ pid, blocks, onJump, onChanged, onClose 
                   </li>
                 ))}
               </ul>
+              <RecognitionAdvisory key={pid} blocks={blocks}
+                status={checking || diagnosticStatus === invalidatedStatus ? undefined : diagnosticStatus}
+                activity={diagnosticActivity} isCurrent={isDiagnosticCurrent}
+                onJump={(id) => { onJump(id); onClose(); }} />
             </>
           )}
         </div>

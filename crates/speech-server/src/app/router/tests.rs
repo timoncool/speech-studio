@@ -5,6 +5,189 @@ use serde_json::{json, Value};
 use tower::ServiceExt;
 
 #[tokio::test]
+async fn private_book_refusals_are_localized_and_readable_by_the_local_window() {
+    if !mcp::isolated_test("app::router::tests::private_book_refusals_are_localized_and_readable_by_the_local_window") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let api = build_router(AppState::new(root.path()));
+    let id = uuid::Uuid::new_v4().to_string();
+    let window = uuid::Uuid::new_v4().to_string();
+    let origin = "http://localhost:5173";
+    let mut translations = std::collections::HashSet::new();
+    let mut invalid_ids = std::collections::HashSet::new();
+    for lang in crate::i18n::LANGUAGES {
+        crate::i18n::set_language(lang).unwrap();
+        let mut details = std::collections::HashSet::new();
+        for path in ["/books/preview", "/projects/from-book", &format!("/books/imports/{id}/cancel")] {
+            for copies in [0, 2] {
+                let mut req = Request::post(path).header(header::HOST, "localhost").header(header::ORIGIN, origin);
+                if !path.ends_with("/cancel") {
+                    req = req.header(IMPORT_HEADER, id.as_str());
+                }
+                for _ in 0..copies {
+                    req = req.header("x-speech-window", window.as_str());
+                }
+                let response = api.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+                assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+                let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+                let refusal: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(refusal["error"], "forbidden");
+                let detail = refusal["detail"].as_str().unwrap();
+                assert!(!detail.trim().is_empty() && !detail.contains(&id) && !detail.contains(&window));
+                details.insert(detail.to_owned());
+            }
+        }
+        assert_eq!(details.len(), 1);
+        assert!(translations.insert(details.into_iter().next().unwrap()), "{lang}");
+        let mut details = std::collections::HashSet::new();
+        for path in ["/books/preview", "/projects/from-book", "/books/imports/not-a-uuid/cancel", "/books/imports/%FF/cancel"] {
+            let mut req = Request::post(path).header(header::HOST, "localhost").header(header::ORIGIN, origin)
+                .header("x-speech-window", window.as_str());
+            if path == "/books/preview" {
+                req = req.header(IMPORT_HEADER, "not-a-uuid");
+            } else if path == "/projects/from-book" {
+                req = req.header(IMPORT_HEADER, id.as_str()).header(IMPORT_HEADER, id.as_str());
+            }
+            let response = api.clone().oneshot(req.body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+            let refusal: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(refusal["error"], "bad_request");
+            let detail = refusal["detail"].as_str().unwrap();
+            assert!(detail.contains("UUID") && !detail.contains(&id) && !detail.contains("not-a-uuid"));
+            details.insert(detail.to_owned());
+        }
+        assert_eq!(details.len(), 1);
+        assert!(invalid_ids.insert(details.into_iter().next().unwrap()), "{lang}");
+    }
+}
+
+#[tokio::test]
+async fn private_book_cancellation_is_not_an_agent_action() {
+    if !mcp::isolated_test("app::router::tests::private_book_cancellation_is_not_an_agent_action") {
+        return;
+    }
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let api = build_router(state.clone());
+    let window = uuid::Uuid::new_v4().to_string();
+    let id = uuid::Uuid::new_v4();
+    let (entered, waiting) = tokio::sync::oneshot::channel();
+    let body = Body::from_stream(futures_util::stream::once(async move {
+        entered.send(()).unwrap();
+        std::future::pending::<Result<String, std::io::Error>>().await
+    }));
+    let request = |path: &str| Request::post(path)
+        .header(header::HOST, "localhost")
+        .header(header::ORIGIN, "http://localhost")
+        .header("x-speech-window", window.as_str());
+    let upload = request("/books/preview").header(IMPORT_HEADER, id.to_string())
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=test")
+        .body(body).unwrap();
+    let active = tokio::spawn(api.clone().oneshot(upload));
+    waiting.await.unwrap();
+
+    for (origin, expected) in [
+        ("http://localhost:5173", StatusCode::OK),
+        ("tauri://localhost", StatusCode::OK),
+        ("https://outside.test", StatusCode::FORBIDDEN),
+        ("://localhost", StatusCode::FORBIDDEN),
+    ] {
+        let preflight = Request::builder().method(Method::OPTIONS)
+            .uri(format!("/books/imports/{id}/cancel"))
+            .header(header::HOST, "localhost")
+            .header(header::ORIGIN, origin)
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "x-speech-window")
+            .body(Body::empty()).unwrap();
+        let response = api.clone().oneshot(preflight).await.unwrap();
+        assert_eq!(response.status(), expected);
+        if expected == StatusCode::OK {
+            assert_eq!(response.headers()[header::ACCESS_CONTROL_ALLOW_ORIGIN], origin);
+        } else {
+            assert!(!response.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+        }
+    }
+
+    let rpc = |path: &str, method: &str, params: Value| {
+        let req = request(path).header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string())).unwrap();
+        let api = api.clone();
+        async move {
+            let response = api.oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let forged = json!({"id":id.to_string(),"window":window,
+        "headers":{"x-speech-window":window,"x-book-import-id":id.to_string(),"Origin":"http://localhost"}});
+    let names = ["book_import_cancel", "cancel_book_import"];
+    for name in names {
+        assert!(crate::app::agent::chat_call(name, &forged).await.is_err());
+        assert!(!crate::app::agent::chat_tools().iter().any(|tool| tool["function"]["name"] == name));
+    }
+    for path in ["/mcp", "/mcp?profile=audiobook"] {
+        let list = rpc(path, "tools/list", json!({})).await;
+        let listed = |name: &str| list["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == name);
+        for name in ["book_preview", "book_chapter", "project_create_from_book"] {
+            assert!(listed(name), "{path}: {name}");
+        }
+        for name in names {
+            assert!(!listed(name));
+            let reply = rpc(path, "tools/call", json!({"name":name,"arguments":forged})).await;
+            assert_eq!(reply["error"]["code"], -32602);
+        }
+        let calls = names.map(|name| json!({"name":name,"arguments":forged}));
+        let batch = rpc(path, "tools/call", json!({"name":"studio_batch","arguments":{"calls":calls,"keep_going":true}})).await;
+        if path == "/mcp" {
+            assert!(listed("studio_batch"));
+            for (index, name) in names.iter().enumerate() {
+                let call = &batch["result"]["structuredContent"]["calls"][index];
+                assert_eq!(call["name"], *name);
+                assert!(call["error"].as_str().unwrap().contains(*name));
+                assert!(call.get("result").is_none());
+            }
+        } else {
+            assert!(!listed("studio_batch"));
+            assert_eq!(batch["error"]["code"], -32602);
+        }
+    }
+    let file = root.path().join("agent.txt");
+    std::fs::write(&file, "A book with a short chapter.").unwrap();
+    let preview = rpc("/mcp", "tools/call", json!({"name":"book_preview","arguments":{
+        "path":file,"headers":forged["headers"],"id":id.to_string()
+    }})).await;
+    let cache = preview["result"]["structuredContent"]["id"].as_str().unwrap();
+    let chapter = rpc("/mcp", "tools/call", json!({"name":"book_chapter","arguments":{"id":cache,"index":0}})).await;
+    assert_eq!(chapter["result"]["structuredContent"]["text"], "A book with a short chapter.");
+    let created = rpc("/mcp", "tools/call", json!({"name":"project_create_from_book","arguments":{
+        "id":cache,"chapters":[{"index":0}],"headers":forged["headers"],"window":window
+    }})).await;
+    let pid = created["result"]["structuredContent"]["project_id"].as_str().unwrap();
+    assert!(state.workspace.join(pid).join("project.json").is_file());
+    assert!(!active.is_finished());
+    let cancel = request(&format!("/books/imports/{id}/cancel")).body(Body::empty()).unwrap();
+    assert_eq!(api.clone().oneshot(cancel).await.unwrap().status(), StatusCode::OK);
+    let response = active.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(serde_json::from_slice::<Value>(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap()["error"],
+        "book-import-cancelled");
+    assert!(state.book_operations.start(Some(id)).is_some());
+    let journal = Request::get("/journal").header(header::HOST, "localhost").body(Body::empty()).unwrap();
+    let response = api.oneshot(journal).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let lines: Vec<Value> = serde_json::from_slice(&bytes).unwrap();
+    assert!(lines.iter().any(|line| line["source"] == "agent" && line["verb"] == "create" && line["kind"] == "project"));
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(!text.contains(&window) && !text.contains(&id.to_string()));
+    assert!(!names.iter().any(|name| text.contains(*name)));
+}
+
+#[tokio::test]
 async fn assembled_router_keeps_guards_protocols_methods_and_body_limits() {
     const CHILD: &str = "SPEECH_TEST_ROUTER_CHILD";
     if std::env::var_os(CHILD).is_none() {

@@ -5,10 +5,11 @@ import { fmtBytes } from "../lib/format";
 import { useDownloadErrorText } from "../lib/setupText";
 
 // Фоновая закачка: общий прогресс, скорость, ожидание сервера и кнопки паузы / продолжения.
-export default function DownloadProgress({ job, onPause, onResume }: {
+export default function DownloadProgress({ job, onPause, onResume, onResumeRequirement }: {
   job: DownloadJob;
   onPause: () => void;
   onResume: (ids: string[]) => void;
+  onResumeRequirement?: (requirement: string) => void;
 }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
@@ -21,10 +22,12 @@ export default function DownloadProgress({ job, onPause, onResume }: {
     extract: t("downloads.phaseExtract"),
     "": t("downloads.phaseStarting"),
   };
+  const changed = job.status === "failed" && (job.errorCode === "requirement_changed" || job.errorCode === "requirement_blocked");
   const title = running
     ? phaseText[job.phase] ?? t("downloads.phaseDownload")
     : job.status === "paused" ? t("downloads.paused")
     : job.status === "interrupted" ? t("downloads.interrupted")
+    : changed ? t("synthesisSetup.changed")
     : job.status === "failed" ? errText(job.errorCode)
     : t("downloads.completed");
   const tone = job.status === "failed" ? "text-[var(--color-warn)]" : running ? "text-[var(--color-text)]" : "text-[var(--color-muted)]";
@@ -39,7 +42,8 @@ export default function DownloadProgress({ job, onPause, onResume }: {
             <Pause size={12} />{t("downloads.pause")}
           </button>
         ) : job.status !== "completed" && (
-          <button onClick={() => onResume(job.ids)}
+          job.requirement != null && !onResumeRequirement ? <span>{t("synthesisSetup.resume")}</span> :
+          <button onClick={() => job.requirement != null ? onResumeRequirement?.(job.requirement) : onResume(job.ids)}
             className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold hover:brightness-105">
             <Play size={12} />{t("downloads.resume")}
           </button>
@@ -55,7 +59,7 @@ export default function DownloadProgress({ job, onPause, onResume }: {
         {running && job.speedBps > 0 && <span>{t("downloads.speed", { speed: fmtBytes(job.speedBps) })}</span>}
         {running && job.waitingS > 0 && <span className="text-[var(--color-warn)]">{t("downloads.waitingServer", { s: job.waitingS })}</span>}
       </div>
-      {job.status === "failed" && job.error && <div className="mt-1 mono text-[10.5px] text-[var(--color-muted)] break-words">{job.error}</div>}
+      {job.status === "failed" && !changed && job.error && <div className="mt-1 mono text-[10.5px] text-[var(--color-muted)] break-words">{job.error}</div>}
     </div>
   );
 }

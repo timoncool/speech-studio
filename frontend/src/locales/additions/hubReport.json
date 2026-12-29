@@ -1,0 +1,98 @@
+{
+  "en": {
+    "report": {
+      "review": "Review report",
+      "publicContent": "Public on GitHub",
+      "formatNotice": "Check the text and system details below for personal information. The first line becomes the title. Studio Hub uses the app and language to format the issue in Markdown.",
+      "hubOnly": "Sent only to Studio Hub",
+      "identifiers": "For install and machine, true means the ID will be sent with statistics enabled. False means it is omitted. IDs are never published.",
+      "editDraft": "Back to editing",
+      "includeLog": "Attach a filtered recent log (stage codes, errors and progress only).",
+      "emptyLog": "No eligible log entries. No log will be attached.",
+      "githubPrefill": "Include simple draft text and supported system details in the GitHub link. The URL may stay in your browser history.",
+      "cleanTemplate": "The text is too long or contains unrecognized words or symbols. GitHub will open a blank form. Your draft stays here.",
+      "stale": "The preview expired or the data changed. Review the report again.",
+      "forbidden": "Only the studio window can submit a report."
+    }
+  },
+  "ru": {
+    "report": {
+      "review": "Проверить обращение",
+      "publicContent": "Будет опубликовано на GitHub",
+      "formatNotice": "Проверьте, нет ли в тексте и сведениях о системе личных данных. Первая строка станет заголовком. Studio Hub оформит обращение в Markdown с учётом приложения и языка.",
+      "hubOnly": "Получит только Studio Hub",
+      "identifiers": "Для install и machine значение true означает, что при включённой статистике идентификатор будет отправлен, а false — что он не передаётся. Идентификаторы не публикуются.",
+      "editDraft": "Вернуться к редактированию",
+      "includeLog": "Приложить очищенную выжимку недавнего журнала: только коды этапов, ошибок и ход выполнения.",
+      "emptyLog": "Подходящих записей нет. Журнал не будет приложен.",
+      "githubPrefill": "Включить в ссылку GitHub простой текст черновика и предусмотренные формой сведения о системе. Ссылка может остаться в истории браузера.",
+      "cleanTemplate": "Текст слишком длинный или содержит незнакомые слова или символы. На GitHub откроется пустая форма. Черновик останется здесь.",
+      "stale": "Срок просмотра истёк или данные изменились. Проверьте обращение ещё раз.",
+      "forbidden": "Отправить обращение можно только из окна студии."
+    }
+  },
+  "zh": {
+    "report": {
+      "review": "预览反馈",
+      "publicContent": "将在 GitHub 上公开",
+      "formatNotice": "请检查以下文字和系统信息中是否有个人信息。第一行将作为标题。Studio Hub 会根据应用和语言使用 Markdown 排版。",
+      "hubOnly": "仅发送给 Studio Hub",
+      "identifiers": "对于 install 和 machine，true 表示开启统计时将发送该标识符，false 表示不发送。标识符不会公开。",
+      "editDraft": "返回编辑",
+      "includeLog": "附上过滤后的近期日志（仅含阶段代码、错误代码和进度）。",
+      "emptyLog": "没有符合条件的记录，不会附加日志。",
+      "githubPrefill": "将简单的草稿文字和表单支持的系统信息加入 GitHub 链接。浏览器历史记录可能会保留该链接。",
+      "cleanTemplate": "文字过长或含有无法识别的词语或符号。GitHub 将打开空白表单，草稿仍保留在这里。",
+      "stale": "预览已过期或数据已更改。请重新检查反馈。",
+      "forbidden": "只能从工作室窗口提交反馈。"
+    }
+  },
+  "es": {
+    "report": {
+      "review": "Revisar informe",
+      "publicContent": "Se publicará en GitHub",
+      "formatNotice": "Comprueba que el texto y los datos del sistema no incluyan información personal. La primera línea será el título. Studio Hub aplicará el formato Markdown según la aplicación y el idioma.",
+      "hubOnly": "Solo lo recibirá Studio Hub",
+      "identifiers": "En install y machine, true indica que se enviará el identificador con las estadísticas activadas y false que se omitirá. Los identificadores no se publican.",
+      "editDraft": "Volver a editar",
+      "includeLog": "Adjuntar un extracto filtrado del registro reciente (solo códigos de etapa, errores y progreso).",
+      "emptyLog": "No hay entradas aptas. No se adjuntará ningún registro.",
+      "githubPrefill": "Incluir texto sencillo del borrador y los datos del sistema admitidos en el enlace a GitHub. El enlace puede quedar en el historial del navegador.",
+      "cleanTemplate": "El texto es demasiado largo o contiene palabras o símbolos no reconocidos. Se abrirá un formulario vacío en GitHub. El borrador se conservará aquí.",
+      "stale": "La vista previa caducó o los datos cambiaron. Vuelve a revisar el informe.",
+      "forbidden": "Solo se puede enviar el informe desde la ventana del estudio."
+    }
+  },
+  "pt": {
+    "report": {
+      "review": "Revisar relato",
+      "publicContent": "Será publicado no GitHub",
+      "formatNotice": "Verifique se há informações pessoais no texto e nos dados do sistema. A primeira linha será o título. O Studio Hub usará o aplicativo e o idioma para formatar o relato em Markdown.",
+      "hubOnly": "Enviado apenas ao Studio Hub",
+      "identifiers": "Para install e machine, true indica que o identificador será enviado com as estatísticas ativadas e false indica que será omitido. Os identificadores não são publicados.",
+      "editDraft": "Voltar à edição",
+      "includeLog": "Anexar um trecho filtrado do registro recente (apenas códigos de etapas, erros e progresso).",
+      "emptyLog": "Não há entradas adequadas. Nenhum registro será anexado.",
+      "githubPrefill": "Incluir texto simples do rascunho e os dados do sistema aceitos no link do GitHub. O link pode ficar no histórico do navegador.",
+      "cleanTemplate": "O texto é longo demais ou contém palavras ou símbolos não reconhecidos. O GitHub abrirá um formulário em branco. O rascunho continuará aqui.",
+      "stale": "A prévia expirou ou os dados mudaram. Revise o relato novamente.",
+      "forbidden": "Só é possível enviar o relato pela janela do estúdio."
+    }
+  },
+  "fr": {
+    "report": {
+      "review": "Vérifier le rapport",
+      "publicContent": "Contenu public sur GitHub",
+      "formatNotice": "Vérifiez que le texte et les détails du système ne contiennent aucune donnée personnelle. La première ligne servira de titre. Studio Hub utilisera l’application et la langue pour mettre en forme le rapport en Markdown.",
+      "hubOnly": "Données réservées à Studio Hub",
+      "identifiers": "Pour install et machine, true indique que l’identifiant sera transmis si les statistiques sont activées et false qu’il sera omis. Les identifiants ne sont pas publiés.",
+      "editDraft": "Revenir à la rédaction",
+      "includeLog": "Joindre un extrait filtré du journal récent (codes d’étape, erreurs et progression uniquement).",
+      "emptyLog": "Aucune entrée admissible. Aucun journal ne sera joint.",
+      "githubPrefill": "Inclure le texte simple du brouillon et les détails du système pris en charge dans le lien GitHub. Ce lien peut rester dans l’historique du navigateur.",
+      "cleanTemplate": "Le texte est trop long ou contient des mots ou symboles non reconnus. GitHub ouvrira un formulaire vide. Votre brouillon restera ici.",
+      "stale": "L’aperçu a expiré ou les données ont changé. Vérifiez à nouveau le rapport.",
+      "forbidden": "Seule la fenêtre du studio permet d’envoyer un rapport."
+    }
+  }
+}

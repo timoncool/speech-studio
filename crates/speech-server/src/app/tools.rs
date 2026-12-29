@@ -16,6 +16,7 @@ mod activity;
 pub(crate) mod assistant;
 mod atomic;
 mod catalog;
+mod listen_process;
 pub(crate) mod guides;
 mod routing;
 mod speech_tools;
@@ -91,6 +92,8 @@ pub(crate) struct Tool {
     call: fn(&Value) -> Result<Call, String>,
 }
 
+const CREATE_API_KEY: &str = "openai_api_key_create";
+
 #[derive(Clone, Copy)]
 enum Caller {
     Agent,
@@ -99,7 +102,10 @@ enum Caller {
 
 impl Caller {
     fn allows(self, name: &str) -> bool {
-        matches!(self, Self::Agent) || !name.starts_with("assistant_")
+        match self {
+            Self::Agent => true,
+            Self::Chat => !name.starts_with("assistant_") && name != CREATE_API_KEY,
+        }
     }
 }
 
@@ -154,23 +160,12 @@ async fn fetch(path: &str) -> Result<Value, String> {
     })
     .await?;
     if !status.is_success() {
-        return Err(format!("GET {path}: {status} {text}"));
+        return Err(format!("GET {path}: {status} {}", agent_text(text)));
     }
-    serde_json::from_str(&text).map_err(|_| format!("GET {path} did not answer JSON: {}", text.chars().take(200).collect::<String>()))
+    serde_json::from_str(&text).map(redact).map_err(|error| format!("GET {path} did not answer JSON: {error}"))
 }
 
-/// The app's version: tauri.conf.json is its single source, as for the window.
-pub(crate) fn app_version() -> &'static str {
-    static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| {
-        let conf: Value =
-            serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json")).expect("tauri.conf.json is JSON");
-        conf["version"]
-            .as_str()
-            .expect("tauri.conf.json names the app's version")
-            .to_string()
-    })
-}
+pub(crate) use super::service::app_version;
 
 // ---------------------------------------------------------------- tools
 
@@ -355,10 +350,22 @@ fn chrono_stamp() -> u128 {
         .unwrap_or(0)
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    pub(super) static TEST_KEY_CREATOR: fn(&Value) -> Result<Answer, String>;
+}
+
 /// Runs a tool as `tools/call` runs one, for an agent and for the Assistant panel alike, and journals its change.
 async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<Answer, String> {
+    execute_tool(tool, args, caller).await.map_err(agent_text)
+}
+
+async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<Answer, String> {
     let name = tool.name;
     if !caller.allows(name) {
+        if name == CREATE_API_KEY {
+            return Err("Create the API key in Speech Studio under Settings > API.".into());
+        }
         return Err(format!("Unknown tool: {name}"));
     }
     let target = if JOURNAL.iter().any(|(tool, _, _)| *tool == name) {
@@ -374,7 +381,13 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
             .await
             .unwrap_or_else(|error| Err(format!("{name} failed: {error}")))?
     };
-    Ok(match call {
+    #[cfg(test)]
+    if call.method == Method::POST && call.path == "/openai/key" {
+        if let Ok(answer) = TEST_KEY_CREATOR.try_with(|create| create(args)) {
+            return answer.map(Answer::for_model);
+        }
+    }
+    let answer = match call {
         Call {
             payload: Payload::Window { command, args, seconds },
             ..
@@ -390,12 +403,12 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
         call if call.path == "composite:batch" => Answer::Json(batch(args, caller).await?),
         call if call.path == "composite:guide" => {
             let topic = text(args, "topic")?;
-            Answer::Text(guides::guide(&topic).ok_or_else(|| {
+            return guides::guide(&topic).map(Answer::Text).ok_or_else(|| {
                 format!(
                     "No guide {topic}: {}.",
                     guides::TOPICS.iter().map(|(topic, _)| *topic).collect::<Vec<_>>().join(", ")
                 )
-            })?)
+            });
         }
         call @ Call {
             payload: Payload::Stream { .. },
@@ -416,50 +429,90 @@ async fn run_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Result<A
         call if call.path.starts_with(atomic::PREFIX) => {
             let state = atomic::run(&call.path[atomic::PREFIX.len()..], args).await?;
             journal_call(name, &target, Some(&state));
-            Answer::Json(state)
+            return Ok(Answer::Json(state));
         }
         call => {
             if QUEUED_BEHIND_JOBS.contains(&name) {
                 graphics_card_free().await?;
             }
-            let asked = call.path.clone();
-            let response = respond(call).await?;
-            if response.status().is_success() && is_file_answer(&mime_of(&response)) {
-                let file = keep_file(name, &asked, response).await?;
-                journal_call(name, &target, None);
-                return Ok(Answer::Json(file));
-            }
-            let reply = reply_of(response).await?;
-            if !reply.status.is_success() {
-                return Err(reply_text(&reply));
-            }
-            if reply.mime.starts_with("image/") {
-                use base64::Engine;
-                let mime = reply.mime.split(';').next().unwrap_or_default().trim().to_string();
-                Answer::Image {
-                    data: base64::engine::general_purpose::STANDARD.encode(&reply.bytes),
-                    mime,
-                    text: format!("The picture {name} answered with."),
-                }
-            } else {
-                let text = reply_text(&reply);
-                match serde_json::from_str::<Value>(&text) {
-                    Ok(value) => {
-                        journal_call(name, &target, Some(&value));
-                        Answer::Json(shape(name, args, redact(value)))
-                    }
-                    Err(_) => {
-                        journal_call(name, &target, None);
-                        Answer::Text(text)
-                    }
-                }
-            }
+            return route_answer(studio_api()?, call, name, args, |answer| journal_call(name, &target, answer)).await;
         }
-    })
+    };
+    Ok(answer.for_model())
 }
 
-/// The tools for the Assistant panel, as OpenAI-style functions: the same ones an agent over MCP has, but the
-/// assistant's own request tools.
+impl Answer {
+    fn for_model(self) -> Self {
+        match self {
+            Self::Json(value) => Self::Json(redact(value)),
+            Self::Window(value) => Self::Window(redact(value)),
+            Self::Text(text) => Self::Text(agent_text(text)),
+            Self::Image { .. } => self,
+        }
+    }
+}
+
+async fn route_answer(
+    api: Router,
+    call: Call,
+    name: &str,
+    args: &Value,
+    journal: impl FnOnce(Option<&Value>),
+) -> Result<Answer, String> {
+    let asked = call.path.clone();
+    let response = respond_with(api, call).await?;
+    if !response.status().is_success() {
+        return Err(agent_text(reply_text(&reply_of(response).await?)));
+    }
+    let read_tool = match name {
+        "project_get" | "project_update" => Some("project_get"),
+        "listen_get" => Some("listen_get"),
+        "dictionary_get" | "dictionary_set" => Some("dictionary_get"),
+        "project_dictionary_get" | "project_dictionary_set" => Some("project_dictionary_get"),
+        _ => None,
+    };
+    let value = if let Some(read) = read_tool {
+        let writing = name != read;
+        let snapshot_kind = if read == "listen_get" { "project_get" } else { read };
+        speech_tools::snapshot(response, snapshot_kind, writing).await.map_err(|error| {
+            if writing {
+                format!("{name}: {error}. The write may have succeeded; read again with {read} before making further changes.")
+            } else {
+                format!("{name}: {error}")
+            }
+        })?
+    } else if is_file_answer(&mime_of(&response)) {
+        let file = keep_file(name, &asked, response).await?;
+        journal(None);
+        return Ok(Answer::Json(file));
+    } else {
+        let reply = reply_of(response).await?;
+        if reply.mime.starts_with("image/") {
+            use base64::Engine;
+            let mime = reply.mime.split(';').next().unwrap_or_default().trim().to_string();
+            return Ok(Answer::Image {
+                data: base64::engine::general_purpose::STANDARD.encode(&reply.bytes),
+                mime,
+                text: format!("The picture {name} answered with."),
+            });
+        }
+        let text = reply_text(&reply);
+        let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            journal(None);
+            return Ok(Answer::Text(agent_text(text)));
+        };
+        value
+    };
+    let value = if read_tool == Some("project_get") && value["kind"] != "listening" {
+        speech_copy(value)
+    } else {
+        redact(value)
+    };
+    journal(Some(&value));
+    Ok(Answer::Json(shape(name, args, value)))
+}
+
+/// The tools allowed for the Assistant panel, as OpenAI-style functions.
 pub(crate) fn chat_tools() -> Vec<Value> {
     tools().iter().filter(|tool| Caller::Chat.allows(tool.name)).map(|tool| json!({ "type": "function", "function": { "name": tool.name, "description": tool.description, "parameters": (tool.schema)() } })).collect()
 }
@@ -509,21 +562,29 @@ pub(crate) async fn chat_call(name: &str, args: &Value) -> Result<ChatAnswer, St
 #[cfg(test)]
 mod tests;
 
+pub(super) fn tool_step(id: &str, name: &str, args: &Value) -> Value {
+    let visible = match (name, args.get("topic").and_then(Value::as_str)) {
+        ("studio_guide", Some(topic)) if guides::TOPICS.iter().any(|(known, _)| *known == topic) => {
+            json!({ "topic": topic })
+        }
+        _ => Value::Null,
+    };
+    json!({ "type": "tool", "id": id, "name": name, "args": visible })
+}
+
+// Neither the tool's answer nor its error belongs on the panel's step channel.
+pub(super) fn tool_done<T>(id: &str, answer: &Result<T, String>) -> Value {
+    json!({ "type": "tool_done", "id": id, "ok": answer.is_ok(), "summary": "" })
+}
+
 pub(crate) async fn run_for_agent(tool: &'static Tool, args: &Value) -> Result<Answer, String> {
     let step = assistant::step_of(tool.name);
     if let Some(step) = &step {
-        assistant::chat_step(json!({ "type": "tool", "id": step, "name": tool.name, "args": args }));
+        assistant::chat_step(tool_step(step, tool.name, args));
     }
     let answer = run_tool(tool, args, Caller::Agent).await;
     if let Some(step) = step {
-        let (ok, summary) = match &answer {
-            Ok(Answer::Json(value)) | Ok(Answer::Window(value)) => (true, serde_json::to_string(value).unwrap_or_default()),
-            Ok(Answer::Text(text)) | Ok(Answer::Image { text, .. }) => (true, text.clone()),
-            Err(problem) => (false, problem.clone()),
-        };
-        assistant::chat_step(
-            json!({ "type": "tool_done", "id": step, "ok": ok, "summary": summary.chars().take(240).collect::<String>() }),
-        );
+        assistant::chat_step(tool_done(&step, &answer));
     }
     answer
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::setup::component_status;
 use std::cell::RefCell;
 
 fn selection(root: &Path, value: Value) -> std::path::PathBuf {
@@ -13,12 +14,64 @@ fn sized(path: &Path, bytes: u64) {
     std::fs::File::create(path).unwrap().set_len(bytes).unwrap();
 }
 
+#[tokio::test]
+async fn preset_inventory_keeps_custom_selection_and_reports_media_capability() {
+    use crate::app::{capabilities_api, endpoints};
+    use axum::extract::State;
+
+    let root = tempfile::tempdir().unwrap();
+    let mut state = crate::AppState::new(root.path());
+    state.models_root = selection(root.path(), json!({
+        "tts_provider": "google", "llm_provider": "server", "tts_backend": "auto"
+    }));
+    let file = state.models_root.join("active.json");
+    let before = std::fs::read(&file).unwrap();
+    let ffmpeg = capabilities_api::which_ffmpeg(&state).await;
+    let response = endpoints::presets_list(State(state)).await;
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let body: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(body["current"], "custom");
+    assert_eq!(body["presets"].as_array().unwrap().len(), crate::engines::presets::PRESETS.len());
+    assert!(body["hardware"]["recommended"].is_string());
+    assert!(body["hardware"]["platform"].is_string());
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert_eq!(body["hardware"]["platform"], "macos-arm64");
+    assert_eq!(body["hardware"]["ffmpeg_available"], ffmpeg);
+    assert_eq!(std::fs::read(file).unwrap(), before);
+}
+
 fn install_files(root: &Path, id: &str) {
     let component = manifest().into_iter().find(|c| c.id == id).unwrap();
     assert!(component.files.iter().all(|f| f.extract == setup::Extract::None));
     for f in component.files {
         sized(&root.join(f.dest_rel), f.size);
     }
+}
+
+#[test]
+fn voxcpm_optional() {
+    let all = manifest();
+    let status = voxcpm_training(&all);
+    if !voxcpm_runner::SUPPORTED {
+        assert!(status.is_none());
+        return;
+    }
+    let status = serde_json::to_value(status.unwrap()).unwrap();
+    assert_eq!(status["componentIds"], json!([voxcpm_runner::MODEL_ID]));
+    assert_eq!(status["runnerRevision"], Value::Null);
+    assert_eq!(status["reason"], "unconfirmed_release_report");
+    let model = all.iter().find(|c| c.id == voxcpm_runner::MODEL_ID).unwrap();
+    assert_eq!(model.requirement, Requirement::Optional);
+    let root = tempfile::tempdir().unwrap();
+    let models = selection(root.path(), json!({"tts_engine":"voxcpm2"}));
+    let before = std::fs::read(models.join("active.json")).unwrap();
+    let ordinary = all.iter().find(|c| c.id == "voxcpm2").unwrap();
+    sized(&root.path().join(ordinary.files[0].dest_rel), 1);
+    let missing = voxcpm_runner::model_status(root.path(), &models, model);
+    assert_eq!(missing.missing, [voxcpm_runner::MODEL.dest_rel]);
+    assert!(!missing.installed);
+    assert_eq!(std::fs::read(models.join("active.json")).unwrap(), before);
 }
 
 #[test]
@@ -193,35 +246,41 @@ async fn preparation_download_observes_cancellation_of_the_current_job() {
     assert_eq!(done.await.unwrap().unwrap_err(), jobs::CANCELLED);
 }
 
+// Component claims are process-wide even when the storage roots are distinct.
+static PARAKEET_WRITES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn completed_installation_activates_only_ready_variants_in_component_order() {
+    let _exclusive = PARAKEET_WRITES.lock().unwrap();
     let root = tempfile::tempdir().unwrap();
-    let models = selection(
-        root.path(),
-        json!({"asr":"int8", "asr_engine":"nemotron", "sep_backend":"cpu"}),
-    );
-    install_files(root.path(), "parakeet-ultra");
-    let all = manifest();
-    let selected: Vec<_> = ["parakeet-ultra", "parakeet"]
-        .iter()
-        .map(|id| all.iter().find(|c| c.id == *id).unwrap())
-        .collect();
-    let result = finish(root.path(), &selected);
+    let models = selection(root.path(), json!({"asr":"int8","asr_engine":"nemotron","sep_backend":"cpu"}));
+    let all = vec![
+        repair_tests::tiny("parakeet", "models/test/base.bin"),
+        repair_tests::tiny("parakeet-ultra", "models/test/ultra.bin"),
+    ];
+    let ids = ["parakeet-ultra".into(), "parakeet".into()];
+    let prepare = || repair::Prepared::from_components(root.path(), &models, all.clone(), &ids, true).unwrap();
+    std::fs::create_dir_all(models.join("test")).unwrap();
+    std::fs::write(models.join("test/base.bin.part"), b"abc").unwrap();
+    std::fs::write(models.join("test/ultra.bin.part"), b"bad").unwrap();
+    assert!(prepare().run(&|| false, &|_| {}).is_err());
+    assert!(!models.join("test/base.bin").exists());
+    assert_eq!(models::load_selection(&models)["asr_engine"], "nemotron");
+    std::fs::write(models.join("test/ultra.bin.part"), b"abc").unwrap();
+    let result = prepare().run(&|| false, &|_| {}).unwrap();
     let active = models::load_selection(&models);
     assert_eq!(active["asr_engine"], "parakeet");
     assert_eq!(active["asr"], "ultra-int8");
     assert_eq!(active["sep_backend"], "cpu");
-    assert_eq!(
-        result["components"][0],
-        json!({"id":"parakeet-ultra", "installed":true, "missing":[]})
-    );
-    assert_eq!(result["components"][1]["installed"], false);
-    assert!(!result["components"][1]["missing"].as_array().unwrap().is_empty());
-    assert_eq!(result["ready"], setup_status(root.path()).ready);
+    assert_eq!(result["components"][1], json!({"id":"parakeet-ultra","installed":true,"missing":[]}));
+    selection(root.path(), json!({"asr_engine":"nemotron"}));
+    prepare().run(&|| false, &|_| {}).unwrap();
+    assert_eq!(models::load_selection(&models)["asr_engine"], "nemotron");
 }
 
 #[test]
 fn removal_clears_only_the_matching_variant_and_keeps_the_engine_and_other_stages() {
+    let _exclusive = PARAKEET_WRITES.lock().unwrap();
     let root = tempfile::tempdir().unwrap();
     let models = selection(
         root.path(),
@@ -241,6 +300,7 @@ fn removal_clears_only_the_matching_variant_and_keeps_the_engine_and_other_stage
 
 #[test]
 fn removal_reports_selection_write_failure_after_removing_files() {
+    let _exclusive = PARAKEET_WRITES.lock().unwrap();
     let root = tempfile::tempdir().unwrap();
     let models = selection(root.path(), json!({"asr":"int8"}));
     std::fs::create_dir(models.join("active.json.tmp")).unwrap();
@@ -277,6 +337,8 @@ fn status_is_read_only_even_with_invalid_engine_and_model_files() {
 
 fn model(id: &str, gb: f64, requirement: Requirement) -> ComponentStatus {
     ComponentStatus {
+        #[cfg(windows)]
+        drama_runtime: None,
         id: id.into(),
         name: id.into(),
         purpose: String::new(),
@@ -363,6 +425,25 @@ fn a_small_card_gets_the_largest_quant_that_fits_and_no_model_it_cannot_hold() {
     fit_to_vram(&mut comps, 0);
     assert_eq!(required(&comps), ["higgs", "gemma", "higgs-engine"]);
     assert!(comps.iter().all(|c| c.fits_vram.is_none()));
+}
+
+#[test]
+#[cfg(windows)]
+fn drama_runtime_is_not_a_full_install_on_a_small_card() {
+    let dir = tempfile::tempdir().unwrap();
+    let all = manifest();
+    let drama = all.iter().find(|c| c.id == "drama3").unwrap();
+    let mut status = status_for(dir.path(), &dir.path().join("external"), std::slice::from_ref(drama), false);
+    fit_to_vram(&mut status.components, 4 << 30);
+    let component = &status.components[0];
+    assert_eq!(component.fits_vram, Some(false));
+    assert!(!component.installed);
+    assert_eq!(component.bytes_on_disk, 0);
+    assert_eq!(serde_json::to_value(component).unwrap()["dramaRuntime"], json!({
+        "state":"missing", "currentVersion":null, "expectedVersion":null,
+        "reason":"drama_runtime_unverified", "canRepair":null, "repairId":null,
+        "ruIpa":false, "zhPinyin":false
+    }));
 }
 
 #[test]

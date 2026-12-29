@@ -1,0 +1,44 @@
+{
+  "en": {
+    "voices": {
+      "draftWindow": "Closing keeps this draft in this library window only.",
+      "resetTransfer": "Reset draft",
+      "resetTransferHint": "Discard the text, clip and previews for this voice? Saved voices won’t change."
+    }
+  },
+  "ru": {
+    "voices": {
+      "draftWindow": "После закрытия черновик останется только в этом окне библиотеки.",
+      "resetTransfer": "Сбросить черновик",
+      "resetTransferHint": "Удалить текст, фрагмент и пробы этого голоса? Сохранённые голоса не изменятся."
+    }
+  },
+  "zh": {
+    "voices": {
+      "draftWindow": "关闭后，草稿仅保留在此语音库窗口中。",
+      "resetTransfer": "重置草稿",
+      "resetTransferHint": "要丢弃此语音的文本、片段和试听样本吗？已保存的语音不会改变。"
+    }
+  },
+  "es": {
+    "voices": {
+      "draftWindow": "Al cerrar, el borrador se conserva solo en esta ventana de la biblioteca.",
+      "resetTransfer": "Restablecer borrador",
+      "resetTransferHint": "¿Descartar el texto, el fragmento y las muestras de esta voz? Las voces guardadas no cambiarán."
+    }
+  },
+  "pt": {
+    "voices": {
+      "draftWindow": "Ao fechar, o rascunho fica apenas nesta janela da biblioteca.",
+      "resetTransfer": "Redefinir rascunho",
+      "resetTransferHint": "Descartar o texto, o trecho e as amostras desta voz? As vozes salvas não serão alteradas."
+    }
+  },
+  "fr": {
+    "voices": {
+      "draftWindow": "À la fermeture, le brouillon reste uniquement dans cette fenêtre de la bibliothèque.",
+      "resetTransfer": "Réinitialiser le brouillon",
+      "resetTransferHint": "Supprimer le texte, l’extrait et les essais de cette voix ? Les voix enregistrées resteront intactes."
+    }
+  }
+}

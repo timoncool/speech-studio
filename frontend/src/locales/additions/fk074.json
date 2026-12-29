@@ -1,0 +1,74 @@
+{
+  "en": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · local models",
+      "media": "FFmpeg or ffprobe is missing or could not be verified.",
+      "tts": "Local speech synthesis (TTS) is not confirmed.",
+      "llm": "The language model (LLM) is not confirmed.",
+      "unavailable": "Unavailable. Check Models in Settings.",
+      "unknown": "Availability not confirmed",
+      "choose": "Choose a speech engine",
+      "mismatch": "The server did not confirm the selected preset."
+    }
+  },
+  "ru": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · локальные модели",
+      "media": "FFmpeg или ffprobe отсутствует либо не прошёл проверку.",
+      "tts": "Локальный синтез речи (TTS) не подтверждён.",
+      "llm": "Языковая модель (LLM) не подтверждена.",
+      "unavailable": "Недоступно. Проверьте раздел «Модели» в настройках.",
+      "unknown": "Доступность не подтверждена",
+      "choose": "Выберите движок озвучки",
+      "mismatch": "Сервер не подтвердил выбранный пресет."
+    }
+  },
+  "zh": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · 本地模型",
+      "media": "FFmpeg 或 ffprobe 缺失或未通过验证。",
+      "tts": "本地语音合成 (TTS) 尚未确认。",
+      "llm": "语言模型 (LLM) 尚未确认。",
+      "unavailable": "不可用。请检查设置中的模型。",
+      "unknown": "可用性尚未确认",
+      "choose": "请选择语音引擎",
+      "mismatch": "服务器未确认所选预设。"
+    }
+  },
+  "es": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · modelos locales",
+      "media": "Falta FFmpeg o ffprobe o no se pudo verificar.",
+      "tts": "La síntesis de voz local (TTS) no está confirmada.",
+      "llm": "El modelo de lenguaje (LLM) no está confirmado.",
+      "unavailable": "No disponible. Revisa Modelos en Ajustes.",
+      "unknown": "Disponibilidad sin confirmar",
+      "choose": "Elige un motor de voz",
+      "mismatch": "El servidor no confirmó el ajuste preestablecido elegido."
+    }
+  },
+  "pt": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · modelos locais",
+      "media": "O FFmpeg ou o ffprobe está ausente ou não pôde ser verificado.",
+      "tts": "A síntese de voz local (TTS) não foi confirmada.",
+      "llm": "O modelo de linguagem (LLM) não foi confirmado.",
+      "unavailable": "Indisponível. Confira Modelos nas configurações.",
+      "unknown": "Disponibilidade não confirmada",
+      "choose": "Escolha um mecanismo de voz",
+      "mismatch": "O servidor não confirmou a predefinição escolhida."
+    }
+  },
+  "fr": {
+    "appleSetup": {
+      "hardware": "Apple Silicon · modèles locaux",
+      "media": "FFmpeg ou ffprobe est absent ou n’a pas pu être vérifié.",
+      "tts": "La synthèse vocale locale (TTS) n’est pas confirmée.",
+      "llm": "Le modèle de langage (LLM) n’est pas confirmé.",
+      "unavailable": "Indisponible. Vérifiez les modèles dans les paramètres.",
+      "unknown": "Disponibilité non confirmée",
+      "choose": "Choisissez un moteur vocal",
+      "mismatch": "Le serveur n’a pas confirmé le préréglage choisi."
+    }
+  }
+}

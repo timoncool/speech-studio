@@ -86,7 +86,13 @@ pub(crate) fn cors() -> CorsLayer {
         .allow_origin(AllowOrigin::predicate(|origin, _| local_origin_value(origin)))
         .allow_methods(Any)
         .allow_headers(Any)
-        .expose_headers([header::HeaderName::from_static(crate::app::tools::REV_HEADER)])
+        .expose_headers([
+            header::HeaderName::from_static(crate::app::tools::REV_HEADER),
+            header::HeaderName::from_static("x-speech-render-revision"),
+            header::HeaderName::from_static(crate::app::text_api::DICTIONARY_REV_HEADER),
+            header::ETAG,
+            header::HeaderName::from_static("x-source-etag"),
+        ])
 }
 
 #[cfg(test)]
@@ -174,6 +180,62 @@ mod tests {
         assert_eq!(status(request("app://client", Some("application/json; charset=utf-8"))).await.0, StatusCode::OK);
         assert_eq!(status(request("https://evil.example", Some("text/plain"))).await.0, StatusCode::FORBIDDEN);
         assert_eq!(status(request("https://evil.example", None)).await.0, StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn audio_validators_survive_cors_for_local_playback_only() {
+        const LOCAL: &str = "http://localhost:5173";
+        const HOST: &str = "127.0.0.1:8797";
+        let request = |origin: &str, host: &str| {
+            Request::builder()
+                .uri("/audio")
+                .header(header::HOST, host)
+                .header(header::ORIGIN, origin)
+                .body(Body::empty())
+                .unwrap()
+        };
+
+        for code in [StatusCode::OK, StatusCode::PARTIAL_CONTENT, StatusCode::NOT_MODIFIED] {
+            let audio = move || async move {
+                (code, [
+                    ("etag", "\"dub-2\""),
+                    ("x-source-etag", "\"source-1\""),
+                    ("x-private", "internal"),
+                    ("access-control-expose-headers", "ETag, X-Source-ETag, X-Private"),
+                ])
+            };
+            let app = Router::new()
+                .route("/audio", get(audio))
+                .layer(cors())
+                .layer(axum::middleware::from_fn(origin_guard));
+
+            let response = app.clone().oneshot(request(LOCAL, HOST)).await.unwrap();
+            assert_eq!(response.status(), code);
+            let headers = response.headers();
+            assert_eq!(headers[header::ACCESS_CONTROL_ALLOW_ORIGIN], LOCAL);
+            assert_eq!(headers[header::ETAG], "\"dub-2\"");
+            assert_eq!(headers["x-source-etag"], "\"source-1\"");
+            assert_eq!(headers["x-private"], "internal");
+            let mut exposed: Vec<_> = headers
+                .get_all(header::ACCESS_CONTROL_EXPOSE_HEADERS)
+                .iter()
+                .flat_map(|value| value.to_str().unwrap().split(','))
+                .map(|name| name.trim().to_ascii_lowercase())
+                .collect();
+            exposed.sort_unstable();
+            assert_eq!(exposed, ["etag", "x-dictionary-rev", "x-project-rev", "x-source-etag", "x-speech-render-revision"]);
+
+            for (origin, host) in [
+                ("https://evil.example", HOST),
+                ("http://localhost.evil.example:5173", HOST),
+                (LOCAL, "localhost.evil.example:8797"),
+            ] {
+                let denied = app.clone().oneshot(request(origin, host)).await.unwrap();
+                assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+                assert!(!denied.headers().contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+                assert!(!denied.headers().contains_key(header::ACCESS_CONTROL_EXPOSE_HEADERS));
+            }
+        }
     }
 
     #[tokio::test]

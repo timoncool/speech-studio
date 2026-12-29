@@ -7,8 +7,8 @@ use crate::wake_word::says_wake;
 use ort::session::Session;
 use ort::value::TensorRef;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::Instant;
 
 /// The embedder works on 16 kHz mono audio.
 pub const SR: u32 = 16_000;
@@ -34,6 +34,11 @@ impl Embedder {
                 .map_err(|e| format!("CUDA for {}: {e}", onnx.display()))?;
         }
         let session = builder.commit_from_file(onnx).map_err(|e| format!("commit_from_file {}: {e}", onnx.display()))?;
+        if session.inputs().len() != 1 || !session.inputs()[0].dtype().tensor_shape()
+            .is_some_and(|shape| shape.len() == 2 && matches!(shape[0], 1 | -1) && shape[1] == -1)
+        {
+            return Err("voice gate: expected waveform [1, samples]".into());
+        }
         Ok(Self { session })
     }
 
@@ -144,12 +149,17 @@ pub fn save_config(models_root: &Path, cfg: &Config) -> Result<(), String> {
     let dir = gate_dir(models_root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("config.json");
-    std::fs::write(&path, serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))
+    let mut live = gate();
+    std::fs::write(&path, serde_json::to_vec_pretty(cfg).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))?;
+    live.update(|g| g.configure(cfg));
+    Ok(())
 }
 
 /// The owner's voice print as it is kept: taken from the speech of the enrolment recording only, and how much of it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Print {
+    #[serde(default)]
+    model: Option<String>,
     print: Vec<f32>,
     speech_secs: f64,
 }
@@ -162,14 +172,35 @@ enum Enrolment {
     Ready(Vec<f32>),
 }
 
+const ORIGINAL: &str = "waveform-16k-192:23db044710b8a30b1208ac4f6ed9a909398232a99c53e66313720b295051d014";
+
+fn source(models_root: &Path) -> Result<(PathBuf, String, Option<crate::app::component_sessions::JobSnapshot>), String> {
+    let snapshot = crate::jobs::current_components();
+    let path = crate::engines::models::analysis_path(models_root, snapshot.as_ref(),
+        "voice-gate", "voice-gate/redimnet2_b3_lm.onnx").map_err(|e| format!("voice gate: {e:#}"))?;
+    let digest = speech_setup::sha256_file(&path, &|| false)
+        .map_err(|e| format!("{}: {e}", path.display()))?.ok_or("voice gate: cancelled")?;
+    Ok((path, format!("waveform-16k-192:{digest}"), snapshot))
+}
+
 fn enrolment(models_root: &Path) -> Enrolment {
     let Ok(body) = std::fs::read(gate_dir(models_root).join("owner.json")) else {
         return Enrolment::None;
     };
     if let Ok(p) = serde_json::from_slice::<Print>(&body) {
-        if p.print.len() == EMB_DIM {
+        if p.print.len() == EMB_DIM && p.print.iter().all(|x| x.is_finite())
+            && p.print.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() > 1e-16 {
+            match source(models_root) {
+                Ok((_, key, _)) if p.model.as_deref().unwrap_or(ORIGINAL) == key => {}
+                Ok(_) => return Enrolment::Stale,
+                Err(e) => {
+                    tracing::warn!("{e}");
+                    return Enrolment::Stale;
+                }
+            }
             return Enrolment::Ready(p.print);
         }
+        return Enrolment::Stale;
     }
     if serde_json::from_slice::<Vec<f32>>(&body).is_ok_and(|v| v.len() == EMB_DIM) {
         return Enrolment::Stale;
@@ -205,14 +236,17 @@ pub fn forget_owner(models_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The embedder is loaded once and kept for the process.
-fn with_embedder<T>(models_root: &Path, gpu: bool, f: impl FnOnce(&mut Embedder) -> Result<T, String>) -> Result<T, String> {
-    static CACHE: Mutex<Option<Embedder>> = Mutex::new(None);
-    let mut slot = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_none() {
-        *slot = Some(Embedder::load(&model_path(models_root), gpu)?);
+fn with_embedder<T>(models_root: &Path, gpu: bool, f: impl FnOnce(&mut Embedder, &str) -> Result<T, String>) -> Result<T, String> {
+    let (path, key, _snapshot) = source(models_root)?;
+    if path != model_path(models_root) {
+        return f(&mut Embedder::load(&path, gpu)?, &key);
     }
-    f(slot.as_mut().expect("just loaded"))
+    static CACHE: Mutex<Option<(String, bool, Embedder)>> = Mutex::new(None);
+    let mut slot = CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    if slot.as_ref().is_none_or(|(old, device, _)| old != &key || *device != gpu) {
+        *slot = Some((key.clone(), gpu, Embedder::load(&path, gpu)?));
+    }
+    f(&mut slot.as_mut().expect("just loaded").2, &key)
 }
 
 /// Enrol the owner from 16 kHz mono samples in [-1, 1]: keep the voice print of their speech, the silence and noise
@@ -225,11 +259,13 @@ pub fn enroll(models_root: &Path, gpu: bool, samples: &[f32]) -> Result<f64, Str
     if speech_secs < 1.0 {
         return Err(t!("voice-gate-too-short"));
     }
-    let print = with_embedder(models_root, gpu, |e| e.embed(&speech))?;
+    let print = with_embedder(models_root, gpu, |e, key| Ok(Print {
+        print: e.embed(&speech)?, speech_secs, model: Some(key.to_owned()),
+    }))?;
     let dir = gate_dir(models_root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let path = dir.join("owner.json");
-    std::fs::write(&path, serde_json::to_vec(&Print { print, speech_secs }).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(&path, serde_json::to_vec(&print).map_err(|e| e.to_string())?).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(speech_secs)
 }
 
@@ -249,7 +285,7 @@ pub fn score(models_root: &Path, gpu: bool, samples: &[f32]) -> Result<Option<f3
     let Some(owner) = owner_print(models_root) else {
         return Ok(None);
     };
-    let print = with_embedder(models_root, gpu, |e| e.embed(samples))?;
+    let print = with_embedder(models_root, gpu, |e, _| e.embed(samples))?;
     Ok(Some(cosine(&owner, &print)))
 }
 
@@ -312,63 +348,123 @@ pub fn is_owner(models_root: &Path, gpu: bool, cfg: &Config, samples: &[f32]) ->
     Ok(score(models_root, gpu, samples)?.is_some_and(|s| s >= cfg.threshold))
 }
 
-/// The gate is armed only for a Live conversation (set when one starts), so the live recogniser checks the owner's
-/// voice there and not when a recording is simply being transcribed.
-static ARMED: AtomicBool = AtomicBool::new(false);
-/// With a wake word set, the conversation stays dormant until the phrase is heard; this turns true once it is, for
-/// the rest of the Live session. Reset whenever the gate is (dis)armed, so every new conversation starts dormant.
-static AWAKE: AtomicBool = AtomicBool::new(false);
-
-/// Arm or disarm the gate for the Live conversation; either way the wake-word activation resets to dormant.
-pub fn arm(on: bool) {
-    ARMED.store(on, Ordering::Relaxed);
-    AWAKE.store(false, Ordering::Relaxed);
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Interim {
+    Open,
+    Pending,
+    /// Opening the gate cannot release a draft that started behind it.
+    Since(Instant),
 }
 
-/// Live keeps the studio from hearing itself by the owner's voice (`live_echo_guard` gate): the gate checks the owner's
-/// voice in the conversation though it is not turned on for starting one.
-static OWNER_GUARD: AtomicBool = AtomicBool::new(false);
+#[derive(Default)]
+struct LiveGate {
+    live: bool,
+    armed: bool,
+    awake: bool,
+    owner_guard: bool,
+    owner_enabled: bool,
+    wake: Option<String>,
+    opened: Option<Instant>,
+}
 
-/// The owner's voice keeps the studio from hearing itself in the conversation being armed, or no longer.
-pub fn guard_owner(on: bool) {
-    OWNER_GUARD.store(on, Ordering::Relaxed);
+impl LiveGate {
+    fn configure(&mut self, cfg: &Config) {
+        if !self.live {
+            return;
+        }
+        self.armed = cfg.gates_live(self.owner_guard);
+        self.owner_enabled = cfg.enabled;
+        let wake = cfg.wake_phrase();
+        if self.wake.as_deref() != wake {
+            self.wake = wake.map(str::to_owned);
+            self.awake = false;
+        }
+    }
+
+    fn accept_wake(&mut self, phrase: &str) -> bool {
+        // Settings can change while the wake recogniser is running.
+        if self.wake.as_deref() != Some(phrase) {
+            return false;
+        }
+        self.update(|g| g.awake = true);
+        true
+    }
+
+    fn interim(&self) -> Interim {
+        if self.armed && (self.owner_enabled || self.owner_guard || (self.wake.is_some() && !self.awake)) {
+            Interim::Pending
+        } else {
+            self.opened.map_or(Interim::Open, Interim::Since)
+        }
+    }
+
+    fn update(&mut self, change: impl FnOnce(&mut Self)) {
+        let before = self.interim();
+        change(self);
+        if before == Interim::Pending && self.interim() != Interim::Pending {
+            self.opened = Some(Instant::now());
+        }
+    }
+}
+
+fn gate() -> std::sync::MutexGuard<'static, LiveGate> {
+    static GATE: std::sync::LazyLock<Mutex<LiveGate>> = std::sync::LazyLock::new(Default::default);
+    GATE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+pub(crate) fn interim() -> Interim {
+    gate().interim()
 }
 
 /// Arms the gate for a Live conversation, or no longer (`live_gate_on`).
 pub fn arm_live(models_root: &Path, owner_guard: bool) {
-    LIVE.store(true, Ordering::Relaxed);
-    guard_owner(owner_guard);
-    arm(live_gate_on(models_root, owner_guard));
+    let mut live = gate();
+    let cfg = config(models_root);
+    live.update(|g| {
+        g.live = true;
+        g.owner_guard = owner_guard;
+        g.configure(&cfg);
+        g.awake = false;
+    });
 }
 
-/// The Live conversation ended: the gate is no longer its.
+/// A failed stop may leave recognition running, or a new recording may already own the gate.
 pub fn disarm_live() {
-    LIVE.store(false, Ordering::Relaxed);
-    arm(false);
+    let mut live = gate();
+    if crate::listening::recognition::heard_at(0.0).is_none() {
+        *live = LiveGate::default();
+    }
 }
 
 /// Whether a Live conversation holds the gate.
 pub fn live() -> bool {
-    LIVE.load(Ordering::Relaxed)
+    gate().live
 }
 
-static LIVE: AtomicBool = AtomicBool::new(false);
+impl Config {
+    fn wake_phrase(&self) -> Option<&str> {
+        self.wake_word.as_deref().map(str::trim).filter(|w| !w.is_empty())
+    }
+
+    fn gates_live(&self, owner_guard: bool) -> bool {
+        self.enabled || owner_guard || self.wake_phrase().is_some()
+    }
+}
 
 /// Whether a Live conversation is gated: the person turned on the owner's-voice gate, set a wake word, or the echo
 /// guard keeps the studio from hearing itself by the owner's voice (`owner_guard`).
 pub fn live_gate_on(models_root: &Path, owner_guard: bool) -> bool {
-    let cfg = config(models_root);
-    cfg.enabled || owner_guard || cfg.wake_word.as_deref().map(str::trim).is_some_and(|w| !w.is_empty())
+    config(models_root).gates_live(owner_guard)
 }
 
 /// Whether a gated Live conversation is under way.
 pub fn is_armed() -> bool {
-    ARMED.load(Ordering::Relaxed)
+    gate().armed
 }
 
 /// Whether the wake word has already woken this conversation (or none is set).
 pub fn is_awake() -> bool {
-    AWAKE.load(Ordering::Relaxed)
+    gate().awake
 }
 
 /// The device the voice gate runs its ONNX models on: the GPU when the card chosen in the settings can run the
@@ -388,8 +484,8 @@ pub fn gate_line(models_root: &Path, samples: &[f32]) -> Option<bool> {
         return None;
     }
     let cfg = config(models_root);
-    let owner_gate = (cfg.enabled || OWNER_GUARD.load(Ordering::Relaxed)) && enrolled(models_root);
-    let wake = cfg.wake_word.as_deref().map(str::trim).filter(|w| !w.is_empty());
+    let owner_gate = (cfg.enabled || gate().owner_guard) && enrolled(models_root);
+    let wake = cfg.wake_phrase();
     if !owner_gate && wake.is_none() {
         return None;
     }
@@ -412,11 +508,7 @@ pub fn gate_line(models_root: &Path, samples: &[f32]) -> Option<bool> {
         if !is_awake() {
             let lang = cfg.wake_lang.as_deref().unwrap_or("");
             let woke = is_owner_voice && says_wake(models_root, gpu, lang, phrase, cfg.wake_threshold, samples).unwrap_or(false);
-            if woke {
-                AWAKE.store(true, Ordering::Relaxed);
-                return Some(true);
-            }
-            return Some(false);
+            return Some(woke && gate().accept_wake(phrase));
         }
     }
     Some(is_owner_voice)
@@ -427,10 +519,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn changing_live_settings_arms_and_reopens_only_for_new_phrases() {
+        let off = Config::default();
+        for cfg in [
+            Config { enabled: true, ..Config::default() },
+            Config { wake_word: Some("studio".into()), ..Config::default() },
+        ] {
+            let mut gate = LiveGate::default();
+            gate.update(|g| g.configure(&cfg));
+            assert!(!gate.armed, "an ordinary recording is not Live");
+            gate.live = true;
+            gate.update(|g| g.configure(&off));
+            assert_eq!(gate.interim(), Interim::Open);
+            gate.update(|g| g.configure(&cfg));
+            assert!(gate.armed);
+            assert_eq!(gate.interim(), Interim::Pending);
+            let before = Instant::now();
+            gate.update(|g| g.configure(&off));
+            assert!(!gate.armed);
+            assert!(matches!(gate.interim(), Interim::Since(at) if at >= before));
+            gate.owner_guard = true;
+            gate.update(|g| g.configure(&off));
+            assert!(gate.armed);
+            assert_eq!(gate.interim(), Interim::Pending);
+        }
+    }
+
+    #[test]
+    fn a_replacement_wake_phrase_must_be_heard_for_itself() {
+        let mut gate = LiveGate { live: true, ..LiveGate::default() };
+        let mut cfg = Config { wake_word: Some("studio".into()), ..Config::default() };
+        gate.update(|g| g.configure(&cfg));
+        assert!(gate.accept_wake("studio"));
+        let opened = gate.interim();
+        assert!(matches!(opened, Interim::Since(_)));
+        cfg.wake_word = Some(" studio ".into());
+        gate.update(|g| g.configure(&cfg));
+        assert_eq!(gate.interim(), opened);
+        cfg.wake_word = Some("listen".into());
+        gate.update(|g| g.configure(&cfg));
+        assert!(gate.armed && !gate.awake);
+        assert!(!gate.accept_wake("studio"));
+        assert_eq!(gate.interim(), Interim::Pending);
+        assert!(gate.accept_wake("listen"));
+        assert!(matches!(gate.interim(), Interim::Since(_)));
+    }
+
+    #[test]
+    fn waking_only_opens_interims_when_no_voice_check_remains() {
+        for (enabled, owner_guard) in [(false, false), (true, false), (false, true), (true, true)] {
+            let cfg = Config { enabled, wake_word: Some("studio".into()), ..Config::default() };
+            let mut gate = LiveGate { live: true, owner_guard, ..LiveGate::default() };
+            gate.configure(&cfg);
+            assert_eq!(gate.interim(), Interim::Pending);
+            assert!(gate.accept_wake("studio"));
+            if enabled || owner_guard {
+                assert_eq!(gate.interim(), Interim::Pending);
+            } else {
+                assert!(matches!(gate.interim(), Interim::Since(_)));
+            }
+        }
+        let mut gate = LiveGate { armed: true, owner_guard: true, ..LiveGate::default() };
+        assert_eq!(gate.interim(), Interim::Pending);
+        gate.update(|g| g.owner_guard = false);
+        assert!(matches!(gate.interim(), Interim::Since(_)));
+        assert_eq!(LiveGate::default().interim(), Interim::Open);
+    }
+
+    #[test]
     fn l2_makes_a_unit_vector() {
         let v = l2(vec![3.0, 4.0]);
         let n: f32 = v.iter().map(|x| x * x).sum::<f32>().sqrt();
         assert!((n - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn invalid_voice_print_is_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let gate = dir.path().join("voice-gate");
+        std::fs::create_dir_all(&gate).unwrap();
+        std::fs::write(model_path(dir.path()), b"fixture").unwrap();
+        let model = Some(source(dir.path()).unwrap().1);
+        let path = gate.join("owner.json");
+        let body = serde_json::to_vec(&Print { model, print: vec![0.0; EMB_DIM], speech_secs: 1.0 }).unwrap();
+        std::fs::write(&path, &body).unwrap();
+        assert!(stale(dir.path()));
+        assert!(!enrolled(dir.path()));
+        assert_eq!(std::fs::read(path).unwrap(), body);
     }
 
     #[test]
@@ -453,7 +628,9 @@ mod tests {
         std::fs::write(gate.join("owner.json"), serde_json::to_vec(&vec![0.1f32; EMB_DIM]).unwrap()).unwrap();
         assert!(stale(dir.path()));
         assert!(!enrolled(dir.path()), "the gate does not use it");
-        std::fs::write(gate.join("owner.json"), serde_json::to_vec(&Print { print: vec![0.1; EMB_DIM], speech_secs: 5.9 }).unwrap()).unwrap();
+        std::fs::write(model_path(dir.path()), b"fixture").unwrap();
+        let model = Some(source(dir.path()).unwrap().1);
+        std::fs::write(gate.join("owner.json"), serde_json::to_vec(&Print { model, print: vec![0.1; EMB_DIM], speech_secs: 5.9 }).unwrap()).unwrap();
         assert!(enrolled(dir.path()) && !stale(dir.path()));
         let x: Vec<f32> = (0..32_000).map(|i| i as f32).collect();
         let speech = speech_of(&x, &[(0.5, 1.0), (1.5, 1.75)]);

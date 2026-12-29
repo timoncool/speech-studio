@@ -198,7 +198,87 @@ fn a_definitive_failure_removes_the_handle_and_submission_errors_are_not_retried
     .unwrap();
     assert!(error.contains("submission answer lost"));
     assert_eq!(calls.get(), 1);
+    assert!(!path.exists());
     assert!(spending::spent(root.path()).is_empty());
+}
+
+#[tokio::test]
+async fn cancellation_after_one_poll_resumes_without_a_second_submit_or_charge() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("pending.json");
+    let owned = root.path().to_path_buf();
+    let handle = json!({"request_id": "paid"});
+    let submitted = handle.clone();
+    let (first_poll, polling) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    // The queue maps any worker error to CANCELLED after cancellation, including a panic.
+    let (report, actual) = tokio::sync::oneshot::channel();
+    let queue = crate::jobs::JobQueue::new();
+    let (id, done) = queue
+        .enqueue_awaitable(
+            crate::jobs::JobMeta::new(crate::jobs::JobKind::Synth, None),
+            Box::new(move |_| {
+                let path = owned.join("pending.json");
+                let run = Run {
+                    handle_file: &path,
+                    ..request(&owned)
+                };
+                let mut first_poll = Some(first_poll);
+                let result = run_with(
+                    Provider::Fal,
+                    "model",
+                    &form(),
+                    &Map::new(),
+                    &run,
+                    || Ok(Submitted::Pending { handle: submitted }),
+                    |seen| {
+                        first_poll.take().expect("unexpected second poll").send(seen.clone()).unwrap();
+                        gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                        Ok(Polled::Waiting { progress: None })
+                    },
+                )
+                .map(|_| json!(null));
+                report.send(result.clone()).unwrap();
+                result
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(polling.await.unwrap(), handle);
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(), handle);
+    queue.cancel(&id).await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(actual.await.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+    assert_eq!(done.await.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+    assert_eq!(serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap(), handle);
+    assert!(spending::spent(root.path()).is_empty());
+
+    let run = Run {
+        handle_file: &path,
+        ..request(root.path())
+    };
+    let resumed = run_with(
+        Provider::Fal,
+        "model",
+        &form(),
+        &Map::new(),
+        &run,
+        || panic!("must not submit the paid job again"),
+        |seen| {
+            assert_eq!(seen, &handle);
+            Ok(Polled::Done {
+                outputs: vec![Output::Text { text: "ready".into() }],
+                cost: Some(0.12),
+            })
+        },
+    )
+    .unwrap();
+    assert_eq!(resumed.outputs, [Output::Text { text: "ready".into() }]);
+    assert!(!path.exists());
+    let rows = spending::spent(root.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].cost, Some(0.12));
+    assert_eq!(rows[0].cost_source, "provider");
 }
 
 #[tokio::test]

@@ -1,0 +1,120 @@
+use super::*;
+use speech_setup::voxcpm_runner::{self, MODEL, MODEL_ID, MODEL_REVISION};
+use crate::components::packages::Snapshot;
+
+mod release_drama;
+
+#[cfg(test)]
+mod tests;
+
+type Model = (&'static str, &'static str, &'static str, &'static str, &'static [(&'static str, &'static str)]);
+
+const MODELS: &[Model] = &[
+    ("qwen3-tts-codec", "qwen-12hz", "gguf", "codec", &[
+            ("codec", "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf"),
+    ]),
+    ("qwen3-tts", "audiocpp-qwen", "gguf", "q4_k_m", &[
+            ("base", "qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf"),
+    ]),
+    ("qwen3-tts-customvoice", "qwentts", "7", "q4_k_m", &[
+            ("customvoice", "qwen3-tts/qwen-talker-1.7b-customvoice-Q4_K_M.gguf"),
+    ]),
+    ("qwen3-tts-design", "qwentts", "7", "q4_k_m", &[
+            ("voicedesign", "qwen3-tts/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf"),
+    ]),
+    ("qwen3-tts-q8_0", "audiocpp-qwen", "gguf", "q8_0", &[
+            ("base", "qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf"),
+    ]),
+    ("qwen3-tts-customvoice-q8_0", "qwentts", "7", "q8_0", &[
+            ("customvoice", "qwen3-tts/qwen-talker-1.7b-customvoice-Q8_0.gguf"),
+    ]),
+    ("qwen3-tts-design-q8_0", "qwentts", "7", "q8_0", &[
+            ("voicedesign", "qwen3-tts/qwen-talker-1.7b-voicedesign-Q8_0.gguf"),
+    ]),
+    ("supertonic3", "audiocpp-supertonic", "onnx", "int8", &[
+            ("license", "supertonic3/LICENSE"),
+            ("duration", "supertonic3/onnx/duration_predictor.onnx"),
+            ("encoder", "supertonic3/onnx/text_encoder.onnx"),
+            ("config", "supertonic3/onnx/tts.json"),
+            ("unicode", "supertonic3/onnx/unicode_indexer.json"),
+            ("estimator", "supertonic3/onnx/vector_estimator.onnx"),
+            ("vocoder", "supertonic3/onnx/vocoder.onnx"),
+            ("f1", "supertonic3/voice_styles/F1.json"),
+            ("f2", "supertonic3/voice_styles/F2.json"),
+            ("f3", "supertonic3/voice_styles/F3.json"),
+            ("f4", "supertonic3/voice_styles/F4.json"),
+            ("f5", "supertonic3/voice_styles/F5.json"),
+            ("m1", "supertonic3/voice_styles/M1.json"),
+            ("m2", "supertonic3/voice_styles/M2.json"),
+            ("m3", "supertonic3/voice_styles/M3.json"),
+            ("m4", "supertonic3/voice_styles/M4.json"),
+            ("m5", "supertonic3/voice_styles/M5.json"),
+    ]),
+    ("ruaccent", "ruaccent", "onnx", "tiny2", &[
+            ("accents", "ruaccent/dictionary/accents.json.gz"),
+            ("omographs", "ruaccent/dictionary/omographs.json.gz"),
+            ("yo-homographs", "ruaccent/dictionary/yo_homographs.json.gz"),
+            ("yo-words", "ruaccent/dictionary/yo_words.json.gz"),
+            ("config", "ruaccent/nn/nn_accent/config.json"),
+            ("accent", "ruaccent/nn/nn_accent/model.onnx"),
+            ("vocab", "ruaccent/nn/nn_accent/vocab.txt"),
+            ("tiny-model", "ruaccent/nn/nn_omograph/tiny2/model.onnx"),
+            ("tiny-tokenizer", "ruaccent/nn/nn_omograph/tiny2/tokenizer.json"),
+    ]),
+    ("ruaccent-omograph-big", "ruaccent", "onnx", "big-poetry", &[
+            ("big-model", "ruaccent/nn/nn_omograph/big_poetry/model.onnx"),
+            ("big-tokenizer", "ruaccent/nn/nn_omograph/big_poetry/tokenizer.json"),
+    ]),
+];
+
+
+pub(super) const CUDA: &str = if cfg!(windows) {
+    "models/qwen3-tts/ggml-cuda.dll"
+} else {
+    "models/qwen3-tts/libggml-cuda.so"
+};
+
+pub(super) fn register(registry: &mut Registry, build: Build) {
+    release_drama::register(registry);
+    if voxcpm_runner::SUPPORTED {
+        registry.register(Some(MODEL_ID), Kind::Model, "tts", "voxr-voxcpm2", "gguf", "q8_0",
+            file("weights", Root::Models, MODEL.dest_rel.strip_prefix("models/").unwrap(), Extract::None, &[]));
+    }
+    for &(owner, protocol, abi, variant, roles) in MODELS {
+        registry.owners.push(Some(owner));
+        registry.host.adapters.push(Adapter {
+            kind: Kind::Model, family: "tts".into(), protocol: protocol.into(),
+            abi: abi.into(), variant: variant.into(), training: None,
+            files: roles.iter().map(|(role, path)| file(role, Root::Models, path, Extract::None, &[])).collect(),
+        });
+    }
+    if cfg!(target_os = "macos") {
+        return;
+    }
+    let key = match build {
+        Build::Cuda12 => "qwen3-tts-cuda12",
+        Build::Cuda13 => "qwen3-tts-cuda13",
+        _ => return,
+    };
+    for owner in ["qwen3-tts-cuda", key] {
+        registry.register(Some(owner), Kind::Engine, "tts", "qwen3-tts", "ggml", "cuda",
+            file("module", Root::Models, CUDA.strip_prefix("models/").unwrap(), Extract::None, &[]));
+    }
+}
+
+impl Snapshot {
+    pub(crate) fn voxcpm_model_revision(&self) -> anyhow::Result<&'static str> {
+        let selection = self.resolve(Build::Cpu, &[MODEL_ID.into()],
+            &Default::default(), Default::default())?;
+        let [choice] = selection.choices() else { anyhow::bail!("unexpected_dependency") };
+        let [file] = selection.files() else { anyhow::bail!("unexpected_layout") };
+        let [build] = selection.builds() else { anyhow::bail!("unexpected_build") };
+        anyhow::ensure!(choice.release_id == MODEL_REVISION && build.os == "windows"
+            && build.arch == "x86_64" && build.backend == "cpu" && build.needs.is_empty()
+            && file.root.destination(&file.path) == MODEL.dest_rel && file.marker_bytes() == Some(MODEL.size)
+            && file.sha256 == MODEL.sha256 && file.url == MODEL.url
+            && file.mirrors.iter().all(|url| *url == speech_setup::mirror_url(MODEL.url)),
+            "voxcpm_model_pin_mismatch");
+        Ok(MODEL_REVISION)
+    }
+}

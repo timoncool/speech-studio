@@ -1,13 +1,17 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Bot, Check, CircleAlert, KeyRound, Loader2, Send, Square, Trash2, Wrench, X } from "lucide-react";
-import { ASSISTANT_CHANGED, chatModels, sendChat, stopChat, useChatStore, type ChatEntry, type ChatModel } from "../lib/chat";
+import {
+  ASSISTANT_CHANGED, assistantChanged, chatModels, DEFAULT_SERVER_URL, loadFailure, openConversation,
+  recipientKey, sendChat, stopChat, useChatStore, validServerUrl, type ChatEntry, type ChatModels, type Provider,
+} from "../lib/chat";
+import { api, ApiError, slot } from "../lib/api";
 import { openSettings } from "../lib/settingsNav";
 import { openProjectId } from "../lib/openProject";
 import { useEscapeLayer } from "../lib/escape";
+import { currentUiZoom, UI_SCALE_EVENT } from "../lib/uiScale";
 import { askCloud } from "../lib/cloudConsent";
 import { named } from "../lib/a11y";
-import { errorText } from "../lib/voices";
 import { useStore } from "../store";
 import { Tip } from "./Hint";
 
@@ -44,16 +48,31 @@ function ToolChip({ tool }: { tool: ChatEntry["tools"][number] }) {
         : tool.state === "ok" ? <Check size={12} className="shrink-0 text-[var(--color-accent)]" aria-label={t("chat.toolDone")} />
         : <CircleAlert size={12} className="shrink-0 text-[var(--color-warn)]" aria-label={t("chat.toolFailed")} />}
       <Wrench size={12} className="shrink-0 text-[var(--color-muted)]" aria-hidden />
-      <span className="mono truncate">{tool.name}</span>
+      <span className="mono min-w-0">{tool.name}</span>
     </li>
   );
 }
 
-/**
- * The Assistant panel (VideoSOS chat): it works the studio with the tools an agent has over MCP, on the OpenRouter
- * key or through the connected agent, and the person sees each step; the conversation, the model and its cost stay
- * in the window.
- */
+type Catalog = ChatModels & { address?: string };
+type Source = Provider | "unknown";
+
+function validateCatalog(answer: ChatModels) {
+  if (!Array.isArray(answer.models) || answer.models.some(m => typeof m?.id !== "string" || !m.id.trim() || typeof m.name !== "string")
+    || typeof answer.has_key !== "boolean"
+    || (answer.default !== null && typeof answer.default !== "string")
+    || (answer.assistant === "agent" && (typeof answer.agent_connected !== "boolean" || typeof answer.agent_polling !== "boolean"))
+    || (answer.assistant === "server" && (typeof answer.server_id !== "string" || !answer.server_id.trim()))
+    || (answer.assistant !== "server" && "server_id" in answer))
+    throw new ApiError("invalid_response", "");
+}
+
+async function serverSettings() {
+  const { selection } = await api.capabilities();
+  const address = slot(selection, "srv_url") || DEFAULT_SERVER_URL;
+  if (selection?.assistant !== "server" || !validServerUrl(address)) throw new ApiError("invalid_response", "");
+  return { address, model: slot(selection, "assistant_server_model") };
+}
+
 export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
   useEscapeLayer(onClose, true, false);
@@ -62,71 +81,249 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const model = useChatStore((s) => s.model);
   const cost = useChatStore((s) => s.cost);
   const busy = useChatStore((s) => s.busy);
-  const [models, setModels] = useState<ChatModel[]>([]);
-  const [who, setWho] = useState<{ assistant: "openrouter" | "agent"; hasKey: boolean } | null>(null);
-  const [problem, setProblem] = useState<string | null>(null);
+  const localCount = useChatStore(s => s.localCount);
+  const [who, setWho] = useState<Catalog | null>(null);
+  const [problem, setProblem] = useState<{ source: Source; address?: string } | null>(null);
+  const [actionState, setActionState] = useState<"saveFailed" | "changed" | "sendFailed" | null>(null);
+  const [pending, setPending] = useState(false);
+  const current = useRef<Catalog | null>(null);
+  const retry = useRef<() => void>(() => {});
   const [draft, setDraft] = useState("");
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    document.documentElement.toggleAttribute("data-assistant", true);
-    return () => document.documentElement.removeAttribute("data-assistant");
+  const panel = useRef<HTMLElement>(null);
+  const history = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    const aside = panel.current!;
+    const viewport = window.visualViewport;
+    const measure = () => {
+      // The visual viewport is measured before the root's CSS zoom, fixed offsets after it.
+      const zoom = currentUiZoom();
+      const width = (viewport ? viewport.width : window.innerWidth) / zoom;
+      const height = (viewport ? viewport.height : window.innerHeight) / zoom;
+      const panelWidth = Math.min(420, width);
+      const top = height < 320 ? 0 : 56;
+      aside.style.left = `${(viewport ? viewport.offsetLeft / zoom : 0) + width - panelWidth}px`;
+      aside.style.top = `${(viewport ? viewport.offsetTop / zoom : 0) + top}px`;
+      aside.style.width = `${panelWidth}px`;
+      aside.style.height = `${height - top}px`;
+      root.style.setProperty("--assistant-space", width >= 1024 ? `${panelWidth}px` : "0px");
+    };
+    root.toggleAttribute("data-assistant", true);
+    measure();
+    window.addEventListener("resize", measure);
+    window.addEventListener(UI_SCALE_EVENT, measure);
+    viewport?.addEventListener("resize", measure);
+    viewport?.addEventListener("scroll", measure);
+    return () => {
+      window.removeEventListener("resize", measure);
+      window.removeEventListener(UI_SCALE_EVENT, measure);
+      viewport?.removeEventListener("resize", measure);
+      viewport?.removeEventListener("scroll", measure);
+      root.removeAttribute("data-assistant");
+      root.style.removeProperty("--assistant-space");
+    };
   }, []);
   useEffect(() => {
-    const load = () => chatModels().then((answer) => {
-      setModels(answer.models);
-      setWho({ assistant: answer.assistant, hasKey: answer.has_key });
+    let request: AbortController | undefined;
+    let timer: number | undefined;
+    let source: Source = "unknown";
+    let previous = useChatStore.getState().recipient;
+    const load = async (polling = false) => {
+      window.clearTimeout(timer);
+      request?.abort();
+      request = new AbortController();
+      const { signal } = request;
+      if (!polling) current.current = null;
+      let readingSettings = false;
+      try {
+        let answer = await chatModels(signal, polling);
+        if (signal.aborted) return;
+        if (answer?.assistant !== "server" && answer?.assistant !== "agent" && answer?.assistant !== "openrouter")
+          throw new ApiError("invalid_response", "");
+        source = answer.assistant;
+        validateCatalog(answer);
+        let address: string | undefined;
+        let serverModel = "";
+        if (answer.assistant === "server") {
+          readingSettings = true;
+          // The address and opaque ID come from separate endpoints. Bracket each read with the other.
+          const before = await serverSettings();
+          if (signal.aborted) return;
+          const confirmed = await chatModels(signal, true);
+          if (signal.aborted) return;
+          if (confirmed?.assistant !== "server" || confirmed.server_id !== answer.server_id)
+            throw new ApiError("invalid_response", "");
+          validateCatalog(confirmed);
+          const after = await serverSettings();
+          if (signal.aborted) return;
+          if (after.address !== before.address) throw new ApiError("invalid_response", "");
+          answer = confirmed;
+          address = after.address;
+          serverModel = after.model || confirmed.default || "";
+        }
+        const key = recipientKey(answer);
+        if (previous !== key) setDraft("");
+        previous = key;
+        openConversation(answer, serverModel);
+        current.current = { ...answer, address };
+        setWho(current.current);
+        setProblem(null);
+        if (source === "agent") timer = window.setTimeout(() => void load(true), 3000);
+      } catch (error) {
+        if (signal.aborted) return;
+        current.current = null;
+        let address: string | undefined;
+        if (error instanceof ApiError && error.code === "server_unreachable") source = "server";
+        if (!readingSettings && (source === "unknown" || source === "server") && !(error instanceof ApiError && error.code === "catalog")) {
+          try {
+            const { selection } = await api.capabilities();
+            if (signal.aborted) return;
+            const selected = selection?.assistant;
+            if (source === "unknown" && (selected === "agent" || selected === "server" || selected === "openrouter")) source = selected;
+            if (source === "server" && selected === "server") {
+              const configured = slot(selection, "srv_url") || DEFAULT_SERVER_URL;
+              if (validServerUrl(configured)) address = configured;
+            }
+          } catch {
+            if (signal.aborted) return;
+            address = undefined;
+          }
+        }
+        source = loadFailure(error, source);
+        if (source !== "agent") {
+          stopChat();
+          setWho(null);
+        }
+        setProblem({ source, address });
+      }
+    };
+    const changed = (event: Event) => {
+      stopChat();
+      source = "unknown";
+      setPending(false);
+      setActionState(event instanceof CustomEvent && event.detail?.conflict ? "changed" : null);
+      setWho(null);
       setProblem(null);
-      const current = useChatStore.getState().model;
-      if ((!current || !answer.models.some((each) => each.id === current)) && answer.default) useChatStore.getState().setModel(answer.default);
-    }, (e: unknown) => setProblem(errorText(e)));
+      void load();
+    };
+    retry.current = () => void load();
     void load();
-    window.addEventListener(ASSISTANT_CHANGED, load);
-    return () => window.removeEventListener(ASSISTANT_CHANGED, load);
+    window.addEventListener(ASSISTANT_CHANGED, changed);
+    return () => {
+      current.current = null;
+      request?.abort();
+      window.clearTimeout(timer);
+      window.removeEventListener(ASSISTANT_CHANGED, changed);
+    };
   }, []);
-  useEffect(() => { end.current?.scrollIntoView({ block: "end" }); }, [entries]);
+  useLayoutEffect(() => {
+    if (history.current) history.current.scrollTop = entries.length ? history.current.scrollHeight : 0;
+  }, [entries, who?.assistant]);
   const byAgent = who?.assistant === "agent";
+  const byServer = who?.assistant === "server";
+  const byCloud = who?.assistant === "openrouter";
+  const available = who && !problem && !pending && !busy && (byAgent || who.models.some(m => m.id === model));
+  const chooseModel = async (value: string) => {
+    if (!who || who !== current.current || !who.models.some(m => m.id === value)) return;
+    if (byServer) {
+      setPending(true);
+      try {
+        await api.setSelection("assistant_server_model", value);
+        if (who !== current.current) return;
+      } catch {
+        if (who === current.current) setActionState("saveFailed");
+        return;
+      } finally {
+        if (who === current.current) setPending(false);
+      }
+    }
+    setActionState(null);
+    useChatStore.getState().setModel(value);
+  };
   const send = async (text: string) => {
-    if (!text.trim() || busy) return;
-    if (!byAgent && !(await askCloud("assistant", "OpenRouter"))) return;
+    if (!text.trim() || !who || who !== current.current || !available) return;
+    if (byCloud) {
+      setPending(true);
+      try {
+        if (!(await askCloud("assistant", "OpenRouter")) || who !== current.current) return;
+        const { selection } = await api.capabilities();
+        if (who !== current.current) return;
+        if ((selection?.assistant || "openrouter") !== who.assistant) {
+          assistantChanged(true);
+          return;
+        }
+      } catch {
+        if (who === current.current) setActionState("sendFailed");
+        return;
+      } finally {
+        if (who === current.current) setPending(false);
+      }
+    }
+    if (useChatStore.getState().model !== model || useChatStore.getState().recipient !== recipientKey(who)) return;
+    setActionState(null);
     setDraft("");
-    void sendChat(text, mode === "talk" ? null : openProjectId(mode), i18n.language);
+    void sendChat(text, mode === "talk" ? null : openProjectId(mode), i18n.language, who);
   };
   const box = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
+  const recovery = (source: Source, message: string, address?: string) => (
+    <div className="shrink-0 space-y-2 p-3 text-[12px]">
+      {address && <p>{t("assistantProvider.destination", { address })}</p>}
+      <p role="alert" className="text-[var(--color-warn)]">{message}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={box} onClick={() => retry.current()}>{t("assistantProvider.retry")}</button>
+        <button type="button" className={box} onClick={() => openSettings(source === "openrouter" ? "cloud:key" : "agent")}>{t("assistantProvider.settings")}</button>
+      </div>
+    </div>
+  );
   const body = () => {
-    if (!who) return problem ? <p role="alert" className="p-4 text-[12px] text-[var(--color-warn)] break-words">{problem}</p> : <div className="p-6 grid place-items-center"><Loader2 size={16} className="animate-spin text-[var(--color-muted)]" /></div>;
-    if (!who.hasKey && !byAgent) return (
-      <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-[12px] text-[var(--color-muted)]">
-        <Bot size={28} className="text-[var(--color-accent)]" aria-hidden />
+    if (!who) return problem
+      ? recovery(problem.source, t(`assistantProvider.${problem.source}Failed`), problem.address)
+      : <div aria-busy="true" className="p-6 grid place-items-center"><Loader2 size={16} className="animate-spin text-[var(--color-muted)]" /></div>;
+    if (!who.has_key && byCloud) return (
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center-safe gap-3 overflow-y-auto p-4 text-center text-[12px] text-[var(--color-muted)]">
+        <Bot size={28} className="shrink-0 text-[var(--color-accent)]" aria-hidden />
         <p className="leading-relaxed">{t("chat.needsKey")}</p>
-        <div className="flex flex-wrap justify-center gap-2">
+        <div className="flex max-w-full flex-wrap justify-center gap-2">
           <button onClick={() => openSettings("cloud:key")} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] font-semibold"><KeyRound size={13} />{t("chat.openKeys")}</button>
           <button onClick={() => openSettings("agent")} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-[var(--color-border)] hover:border-[var(--color-accent)]"><Bot size={13} />{t("chat.useAgent")}</button>
         </div>
       </div>
     );
+    const models = who.models;
     return (
       <>
-        <div className="flex items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
+        {byServer && <div className="shrink-0 px-3 pt-2 text-[11px]">
+          {t("assistantProvider.destination", { address: who.address })}{" "}
+          <button className="underline" onClick={() => openSettings("agent")}>{t("assistantProvider.settings")}</button>
+        </div>}
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
           {byAgent ? (
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] text-[var(--color-muted)]"><Bot size={13} className="shrink-0 text-[var(--color-accent)]" aria-hidden /><span className="truncate">{t("chat.byAgent")}</span></span>
+            <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] text-[var(--color-muted)]"><Bot size={13} className="shrink-0 text-[var(--color-accent)]" aria-hidden />{t("chat.byAgent")}</span>
           ) : (
             <>
-              <select value={model} onChange={(e) => useChatStore.getState().setModel(e.target.value)} aria-label={t("chat.model")} className={`${box} min-w-0 flex-1`}>
-                {!models.some((m) => m.id === model) && <option value={model}>{model || t("chat.model")}</option>}
+              <select value={model} disabled={busy || pending || !!problem} onChange={e => void chooseModel(e.target.value)} aria-label={t("chat.model")} className={`${box} min-w-0 flex-1`}>
+                {!model && <option value="" disabled>{t("chat.model")}</option>}
                 {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
-              <Tip text={t("chat.costHint")} className="shrink-0 inline-flex"><span className="mono text-[11px] tabnum text-[var(--color-muted)]">{usd(cost)}</span></Tip>
+              {byCloud && <Tip text={t("chat.costHint")} className="shrink-0 inline-flex"><span className="mono text-[11px] tabnum text-[var(--color-muted)]">{usd(cost)}</span></Tip>}
             </>
           )}
           <button disabled={busy || entries.length === 0} onClick={() => useChatStore.getState().clear()} {...named(t("chat.clear"))} className="p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-warn)] disabled:opacity-40"><Trash2 size={14} /></button>
         </div>
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-3 py-3" aria-live="polite">
+        {problem ? recovery(problem.source, t(`assistantProvider.${problem.source}Failed`), problem.address)
+          : !byAgent && !model ? recovery(who.assistant, t(models.length ? "assistantProvider.choose" : byServer ? "providers.serverNoModels" : "assistantProvider.openrouterFailed"))
+          : byAgent && <p role="status" className="shrink-0 px-3 pt-2 text-[11px]">
+            {t(who.agent_connected ? "assistantProvider.connected" : "assistantProvider.disconnected")}{" "}
+            {t(who.agent_polling ? "assistantProvider.polling" : "assistantProvider.idle")}
+          </p>}
+        <div ref={history} className="min-h-12 flex-1 space-y-3 overflow-y-auto px-3 py-2" aria-live="polite">
+          {!!localCount && <p className="text-[11px] text-[var(--color-muted)]">{t("assistantProvider.localHistory")}</p>}
           {entries.length === 0 && (
             <div className="space-y-2 pt-1">
-              <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{t(byAgent ? "chat.introAgent" : "chat.intro")}</p>
+              <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{t(byServer ? "assistantProvider.shared" : byAgent ? "chat.introAgent" : "chat.intro")}</p>
               <div className="flex flex-col gap-1.5">
                 {SUGGESTIONS.map((key) => (
-                  <button key={key} type="button" onClick={() => send(t(`chat.suggestions.${key}`))} className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-1.5 text-left text-[12px] hover:border-[var(--color-accent)]">{t(`chat.suggestions.${key}`)}</button>
+                  <button key={key} type="button" disabled={!available} onClick={() => send(t(`chat.suggestions.${key}`))} className="rounded-md border border-[var(--color-border)] bg-[var(--color-surface-2)] px-2.5 py-1.5 text-left text-[12px] hover:border-[var(--color-accent)]">{t(`chat.suggestions.${key}`)}</button>
                 ))}
               </div>
             </div>
@@ -138,31 +335,31 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
               {entry.tools.length > 0 && <ul className="space-y-1" aria-label={t("chat.tools")}>{entry.tools.map((tool) => <ToolChip key={tool.id} tool={tool} />)}</ul>}
               {entry.text && <AnswerText text={entry.text} />}
               {!entry.text && !entry.error && busy && entry === entries[entries.length - 1] && entry.tools.every((tool) => tool.state !== "running") && <Loader2 size={14} className="animate-spin text-[var(--color-accent)]" aria-label={t("chat.thinking")} />}
-              {entry.error && <p role="alert" className="flex gap-1 break-words text-[11px] text-[var(--color-warn)]"><CircleAlert size={12} className="mt-px shrink-0" />{entry.error}</p>}
+              {entry.error && <p role="alert" className="flex gap-1 text-[11px] text-[var(--color-warn)]"><CircleAlert size={12} className="mt-px shrink-0" />{entry.error}</p>}
             </div>
           ))}
-          <div ref={end} />
         </div>
-        <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="border-t border-[var(--color-border)] p-2">
+        <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="shrink-0 border-t border-[var(--color-border)] p-2">
           <div className="flex items-end gap-2">
             <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }}
-              placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")} className={`${box} max-h-40 min-h-[52px] flex-1 resize-none`} />
+              placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")} className={`${box} min-w-0 max-h-40 min-h-[52px] flex-1 resize-none`} />
             {busy
               ? <button type="button" onClick={stopChat} {...named(t("chat.stop"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md border border-[var(--color-border)] hover:border-[var(--color-warn)]"><Square size={14} /></button>
-              : <button type="submit" disabled={!draft.trim() || (!model && !byAgent)} {...named(t("chat.send"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40"><Send size={14} /></button>}
+              : <button type="submit" disabled={!draft.trim() || !available} {...named(t("chat.send"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40"><Send size={14} /></button>}
           </div>
-          <p className="mt-1 text-[11px] text-[var(--color-muted)]">{t(byAgent ? "chat.footnoteAgent" : "chat.footnote")}</p>
+          <p className="mt-1 text-[11px] text-[var(--color-muted)]">{t(byServer ? "assistantProvider.serverNote" : byAgent ? "assistantProvider.agentNote" : "chat.footnote")}</p>
         </form>
       </>
     );
   };
   return (
-    <aside role="complementary" aria-label={t("chat.title")} className="fixed top-14 right-0 bottom-0 z-[45] w-[min(420px,100vw)] flex flex-col border-l border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl anim-fade">
-      <div className="flex items-center justify-between gap-2 px-3 h-11 border-b border-[var(--color-border)]">
-        <h2 className="inline-flex items-center gap-1.5 text-[13px] font-semibold"><Bot size={15} className="text-[var(--color-accent)]" />{t("chat.title")}</h2>
-        <button onClick={onClose} {...named(t("a11y.close"))} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={15} /></button>
+    <aside ref={panel} role="complementary" aria-label={t("chat.title")} className="fixed z-[45] flex flex-col overflow-y-auto overscroll-contain wrap-anywhere border-l border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl anim-fade [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]">
+      <div className="flex shrink-0 items-center justify-between gap-2 px-3 min-h-11 border-b border-[var(--color-border)]">
+        <h2 className="inline-flex min-w-0 items-center gap-1.5 text-[13px] font-semibold"><Bot size={15} className="shrink-0 text-[var(--color-accent)]" />{t("chat.title")}</h2>
+        <button onClick={onClose} {...named(t("a11y.close"))} className="grid size-9 shrink-0 place-items-center rounded text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={15} /></button>
       </div>
+      {actionState && <p role="alert" className="shrink-0 p-2 text-[11px] text-[var(--color-warn)]">{t(`assistantProvider.${actionState}`)}</p>}
       {body()}
     </aside>
   );

@@ -1,7 +1,18 @@
 //! The build of the audio.cpp server this computer runs, and the components that download a build.
 
 use acpp_server::asset::Build;
-use speech_sys::hw::CudaBuild;
+use speech_sys::hw::{cuda_build, CudaBuild};
+
+pub fn build_for_card(compute: (u32, u32), cuda_driver: u32) -> Option<Build> {
+    cuda_build(compute, cuda_driver).map(audio_build)
+}
+
+fn audio_build(build: CudaBuild) -> Build {
+    match build {
+        CudaBuild::Cuda13 => Build::Cuda13,
+        CudaBuild::Cuda12 => Build::Cuda12,
+    }
+}
 
 /// The build of the server a backend choice runs: `cpu`; `vulkan`; `gpu` (the card's CUDA build: 13, else 12.9); or
 /// «auto»: the card's CUDA build, else Vulkan on a card of another make, else the processor. An NVIDIA card runs Vulkan
@@ -12,17 +23,18 @@ pub fn build_for(choice: &str) -> Result<Build, String> {
         return Ok(mac);
     }
     let report = speech_sys::hw::gpu_report();
-    let cuda = report.cuda_build.map(|b| match b {
-        CudaBuild::Cuda13 => Build::Cuda13,
-        CudaBuild::Cuda12 => Build::Cuda12,
-    });
+    choose(choice, report.cuda_build.map(audio_build), || {
+        speech_sys::hw::display_adapter().is_some_and(|name| !name.to_ascii_lowercase().contains("nvidia"))
+    })
+}
+
+pub fn choose(choice: &str, cuda: Option<Build>, other_make: impl FnOnce() -> bool) -> Result<Build, String> {
     match choice {
         "cpu" => Ok(Build::Cpu),
         "vulkan" => Ok(Build::Vulkan),
         "gpu" | "cuda" => cuda.ok_or_else(|| t!("acpp-no-cuda-build")),
         _ => Ok(cuda.unwrap_or_else(|| {
-            let other_make = speech_sys::hw::display_adapter().is_some_and(|name| !name.to_ascii_lowercase().contains("nvidia"));
-            if other_make { Build::Vulkan } else { Build::Cpu }
+            if other_make() { Build::Vulkan } else { Build::Cpu }
         })),
     }
 }
@@ -35,7 +47,11 @@ pub fn build() -> Build {
 /// The component that downloads a build: `higgs-engine` is the build «auto» runs here, the others are fetched when a
 /// stage is set to them.
 pub fn component(build: Build) -> &'static str {
-    if build == self::build() {
+    component_for(build, self::build())
+}
+
+pub fn component_for(build: Build, automatic: Build) -> &'static str {
+    if build == automatic {
         return "higgs-engine";
     }
     match build {
@@ -53,5 +69,19 @@ pub fn runtime_component(build: Build) -> Option<&'static str> {
         Build::Cuda13 => Some("cuda-runtime"),
         Build::Cuda12 => Some("cuda12-runtime"),
         Build::Vulkan | Build::Cpu | Build::Metal => None,
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    #[test]
+    fn compute_and_driver_select_the_runtime_per_card() {
+        assert!(build_for_card((6, 1), 13000) == Some(Build::Cuda12));
+        assert!(build_for_card((8, 6), 13000) == Some(Build::Cuda13));
+        assert!(build_for_card((8, 6), 12080) == Some(Build::Cuda12));
+        assert!(build_for_card((8, 6), 11080).is_none());
+        assert!(build_for_card((5, 0), 13000).is_none());
     }
 }

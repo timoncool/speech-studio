@@ -1,0 +1,56 @@
+{
+  "en": {
+    "settings": {
+      "higgsModel": "External Higgs Audio v3 model folder",
+      "higgsModelHint": "Enter the absolute path to the folder. The server checks that it contains exactly one .gguf file, plus config.json and tokenizer.json.",
+      "higgsModelSaved": "Saved folder:",
+      "higgsModelApply": "Apply",
+      "higgsModelClear": "Clear selection"
+    }
+  },
+  "ru": {
+    "settings": {
+      "higgsModel": "Папка внешней модели Higgs Audio v3",
+      "higgsModelHint": "Укажите абсолютный путь к папке. Сервер проверит, что в ней есть ровно один файл .gguf, а также config.json и tokenizer.json.",
+      "higgsModelSaved": "Сохранённая папка:",
+      "higgsModelApply": "Применить",
+      "higgsModelClear": "Снять выбор"
+    }
+  },
+  "zh": {
+    "settings": {
+      "higgsModel": "外部 Higgs Audio v3 模型文件夹",
+      "higgsModelHint": "请输入文件夹的绝对路径。服务器将检查该文件夹中是否有且仅有一个 .gguf 文件，以及是否包含 config.json 和 tokenizer.json。",
+      "higgsModelSaved": "已保存的文件夹：",
+      "higgsModelApply": "应用",
+      "higgsModelClear": "取消选择"
+    }
+  },
+  "es": {
+    "settings": {
+      "higgsModel": "Carpeta del modelo externo Higgs Audio v3",
+      "higgsModelHint": "Introduce la ruta absoluta de la carpeta. El servidor comprobará que contiene exactamente un archivo .gguf, además de config.json y tokenizer.json.",
+      "higgsModelSaved": "Carpeta guardada:",
+      "higgsModelApply": "Aplicar",
+      "higgsModelClear": "Quitar selección"
+    }
+  },
+  "pt": {
+    "settings": {
+      "higgsModel": "Pasta do modelo externo Higgs Audio v3",
+      "higgsModelHint": "Informe o caminho absoluto da pasta. O servidor verificará se ela contém exatamente um arquivo .gguf, além de config.json e tokenizer.json.",
+      "higgsModelSaved": "Pasta salva:",
+      "higgsModelApply": "Aplicar",
+      "higgsModelClear": "Desmarcar pasta"
+    }
+  },
+  "fr": {
+    "settings": {
+      "higgsModel": "Dossier du modèle externe Higgs Audio v3",
+      "higgsModelHint": "Indiquez le chemin absolu du dossier. Le serveur vérifiera que le dossier contient exactement un fichier .gguf, ainsi que config.json et tokenizer.json.",
+      "higgsModelSaved": "Dossier enregistré :",
+      "higgsModelApply": "Appliquer",
+      "higgsModelClear": "Désélectionner le dossier"
+    }
+  }
+}

@@ -24,15 +24,53 @@ pub const PORT_ENV: &str = "SPEECH_STUDIO_PORT";
 
 static APP_VERSION: OnceLock<String> = OnceLock::new();
 static LISTEN_PORT: OnceLock<u16> = OnceLock::new();
+static ACTING_API: OnceLock<axum::Router> = OnceLock::new();
 
-/// Версия приложения знает только оболочка (tauri.conf.json); вызывается до старта сервиса.
-pub fn set_app_version(version: impl Into<String>) {
-    let _ = APP_VERSION.set(version.into());
+pub(super) fn connect_acting(api: &axum::Router) {
+    if bound_port().is_some() && ACTING_API.set(api.clone()).is_err() {
+        tracing::error!("acting settings already connected");
+    }
 }
 
-/// Версия оболочки, а у standalone speech-server — версия воркспейса.
+/// Native IPC only: the shell must verify the calling webview is the main author window.
+/// None reads; Some submits the complete PUT body. No credential crosses the wire.
+pub async fn author_acting_settings(update: Option<Value>) -> Result<Value, String> {
+    use tower::ServiceExt;
+
+    let api = ACTING_API.get().ok_or("acting_unavailable")?;
+    let port = bound_port().ok_or("acting_unavailable")?;
+    let request = super::acting_settings::author_request(port, update);
+    let response = api.clone().oneshot(request).await.expect("infallible router");
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 4096).await.map_err(|_| "acting_response")?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|_| "acting_response")?;
+    if status.is_success() {
+        Ok(value)
+    } else {
+        Err(value["error"].as_str().ok_or("acting_response")?.to_owned())
+    }
+}
+
+/// Оболочка сообщает версию приложения до старта сервиса.
+pub fn set_app_version(version: impl Into<String>) {
+    let version = version.into();
+    if !version.trim().is_empty() {
+        let _ = APP_VERSION.set(version);
+    }
+}
+
+/// Отдельный кэш для standalone: раннее чтение не занимает слот оболочки.
 pub fn app_version() -> &'static str {
-    APP_VERSION.get().map(String::as_str).unwrap_or(env!("CARGO_PKG_VERSION"))
+    static STANDALONE: OnceLock<String> = OnceLock::new();
+    if let Some(version) = APP_VERSION.get() {
+        return version;
+    }
+    STANDALONE.get_or_init(|| {
+        let conf: Value =
+            serde_json::from_str(include_str!("../../../../desktop/src-tauri/tauri.conf.json")).expect("tauri.conf.json is JSON");
+        conf["version"].as_str().filter(|v| !v.trim().is_empty())
+            .expect("tauri.conf.json names the app's version").to_owned()
+    })
 }
 
 /// Порт сервиса: `SPEECH_STUDIO_PORT`, иначе 8797. Неразборчивое значение — ошибка, а не молчаливый дефолт.

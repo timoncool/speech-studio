@@ -31,6 +31,49 @@ const NOISY_SNR_DB: f64 = 20.0;
 const CLIP_LEVEL: f32 = 0.995;
 const CLIPPED_SHARE: f64 = 0.001;
 const FRAME_SECS: f64 = 0.020;
+const CJK_ENDS: [char; 7] = ['。', '！', '？', '；', '：', '｡', '．'];
+
+fn without_closers(text: &str) -> &str {
+    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '”' | '’' | '»' | '」' | '』' | '）' | '】' | '"'))
+}
+
+pub(super) fn cjk_timed_reference(words: &[Word]) -> bool {
+    words.iter().any(|w| without_closers(&w.word).ends_with(CJK_ENDS))
+}
+
+pub(super) fn join_reference_words<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    let words: Vec<_> = words.into_iter().map(str::trim).filter(|w| !w.is_empty()).collect();
+    words
+        .chunk_by(|left, right| !(left.ends_with([',', '.', '!', '?', ':', ';']) && right.starts_with(char::is_alphabetic)))
+        .map(|chunk| dub_asr::join_text(chunk.iter().copied()))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn timed_words(words: &[Word], total: f64, reject_invalid: bool) -> Option<Vec<&Word>> {
+    let mut sorted = Vec::new();
+    for word in words.iter().filter(|w| !w.word.trim().is_empty()) {
+        if word.start >= 0.0 && word.start < word.end && word.end <= total {
+            sorted.push(word);
+        } else if reject_invalid {
+            return None;
+        }
+    }
+    sorted.sort_by(|a, b| a.start.total_cmp(&b.start));
+    Some(sorted)
+}
+
+pub(super) fn whole_words_in(words: &[Word], total: f64, start: f64, end: f64) -> Option<Vec<&Word>> {
+    if !(total.is_finite() && 0.0 <= start && start < end && end <= total) {
+        return None;
+    }
+    let mut inside = timed_words(words, total, true)?;
+    inside.retain(|w| w.start < end && w.end > start);
+    if inside.is_empty() || inside.iter().any(|w| w.start < start || w.end > end) {
+        return None;
+    }
+    Some(inside)
+}
 
 fn frame_rms(samples: &[f32], sr: u32, start: f64, end: f64) -> Vec<f64> {
     let frame = ((sr as f64) * FRAME_SECS).max(1.0) as usize;
@@ -64,28 +107,62 @@ fn clipping(samples: &[f32], sr: u32, start: f64, end: f64) -> f64 {
     samples[a..b].iter().filter(|x| x.abs() >= CLIP_LEVEL).count() as f64 / (b - a) as f64
 }
 
-/// Куски рефа длиной от `min_len` до `max_len` секунд, лучший первым, не больше `limit`, без сильных перекрытий.
+/// Для обычной речи лимит относится к словам, для CJK — ко всему куску вместе с тишиной.
 pub fn candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
-    let n = words.len();
-    if n == 0 || sr == 0 {
+    pick_candidates(words, samples, sr, min_len, max_len, limit, false)
+}
+
+pub(super) fn bounded_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
+    pick_candidates(words, samples, sr, min_len, max_len, limit, true)
+}
+
+fn pick_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize, bounded: bool) -> Vec<Candidate> {
+    if words.is_empty() || samples.is_empty() || sr == 0 || limit == 0
+        || !min_len.is_finite() || !max_len.is_finite() || min_len < 0.0 || max_len <= 0.0 || min_len > max_len
+    {
         return Vec::new();
     }
     let total = samples.len() as f64 / sr as f64;
-    let gap_before = |i: usize| if i == 0 { words[0].start } else { (words[i].start - words[i - 1].end).max(0.0) };
-    let gap_after = |j: usize| if j + 1 == n { (total - words[j].end).max(0.0) } else { (words[j + 1].start - words[j].end).max(0.0) };
-    let sentence_end = |j: usize| words[j].word.trim_end().ends_with(['.', '!', '?', '…', ';', ':']);
-    let boundary_after = |j: usize| j + 1 == n || gap_after(j) >= BOUNDARY_GAP || sentence_end(j);
+    let cjk = cjk_timed_reference(words);
+    let Some(words) = timed_words(words, total, cjk) else { return Vec::new() };
+    let n = words.len();
+    // Короткая вложенная единица не завершает речь, начавшуюся раньше неё.
+    let mut last_end = 0.0_f64;
+    let ends: Vec<_> = words.iter().map(|w| {
+        last_end = last_end.max(w.end);
+        last_end
+    }).collect();
+    let gap_after = |j: usize| if j + 1 == n { total - ends[j] } else { words[j + 1].start - ends[j] };
+    let boundary_after = |j: usize| {
+        if j + 1 == n || words[j + 1].start >= ends[j] + BOUNDARY_GAP {
+            return true;
+        }
+        let text = without_closers(&words[j].word);
+        words[j].end == ends[j] && gap_after(j) >= 0.0 && (text.ends_with(CJK_ENDS) || text.ends_with(['.', '!', '?', '…', ';', ':']))
+    };
     let mut all = Vec::new();
     for i in (0..n).filter(|&i| i == 0 || boundary_after(i - 1)) {
         let best_end = (i..n)
+            .take_while(|&j| ends[j] - words[i].start <= max_len)
             .filter(|&j| boundary_after(j))
-            .take_while(|&j| words[j].end - words[i].start <= max_len)
-            .filter(|&j| words[j].end - words[i].start >= min_len)
+            .filter(|&j| ends[j] - words[i].start >= min_len)
             .last();
         let Some(j) = best_end else { continue };
-        let start = (words[i].start - (gap_before(i) / 2.0).min(0.15)).max(0.0);
-        let end = (words[j].end + (gap_after(j) / 2.0).min(0.2)).min(total.max(words[j].end));
-        let max_pause = (i + 1..=j).map(|k| (words[k].start - words[k - 1].end).max(0.0)).fold(0.0, f64::max);
+        let gap_before = if i == 0 { words[i].start } else { gap_after(i - 1) };
+        let mut start = words[i].start - (gap_before / 2.0).min(0.15);
+        let mut end = ends[j] + (gap_after(j) / 2.0).min(0.20);
+        if bounded || cjk {
+            // При округлении внутрь сдвигаем только тишину, сначала оставляя место для речи.
+            start = start.max((ends[j] - max_len).min(words[i].start));
+            if ends[j] - start > max_len {
+                start = start.next_up();
+            }
+            end = end.min((start + max_len).max(ends[j]));
+            if end - start > max_len {
+                end = end.next_down();
+            }
+        }
+        let max_pause = (i..j).map(gap_after).fold(0.0, f64::max);
         let snr = snr_db(samples, sr, start, end);
         let clip = clipping(samples, sr, start, end);
         let duration = end - start;
@@ -103,7 +180,7 @@ pub fn candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_le
             issues.push("short");
         }
         let score = duration / max_len * 40.0 + snr.min(40.0) - max_pause * 10.0 - clip * 2000.0;
-        let text = words[i..=j].iter().map(|w| w.word.trim()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
+        let text = join_reference_words(words[i..=j].iter().map(|w| w.word.as_str()));
         all.push(Candidate { start, end, duration, max_pause, snr_db: snr, clipping: clip, text, score, issues });
     }
     all.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
@@ -216,6 +293,133 @@ mod tests {
         let c = candidates(&words, &x, 16_000, 4.0, 12.0, 3);
         assert!(!c.is_empty());
         assert!(c[0].text.ends_with('.') && c[0].duration <= 12.4, "{:?}", c[0]);
+    }
+
+    #[test]
+    fn mandarin_phrases_share_the_silence_at_the_sentence_boundary() {
+        let words = [
+            w("今天早上,", 0.40, 5.04),
+            w("天气很好,", 5.12, 8.72),
+            w("我们去公园。", 8.80, 11.84),
+            w("公园里有很多人。", 11.92, 17.946125),
+        ];
+        let samples = audio(&words, 17.946125, 16_000, 0.001);
+        assert_eq!(samples.len(), 287_138);
+        let pieces = candidates(&words, &samples, 16_000, 4.8, 12.0, 5);
+        assert_eq!(pieces.len(), 2);
+        for (piece, (start, end, text)) in pieces.iter().zip([
+            (0.25, 11.88, "今天早上, 天气很好, 我们去公园。"),
+            (11.88, 17.946125, "公园里有很多人。"),
+        ]) {
+            assert!((piece.start - start).abs() < 1e-9 && (piece.end - end).abs() < 1e-9, "{piece:?}");
+            assert_eq!(piece.text, text);
+        }
+    }
+
+    #[test]
+    fn touching_han_tokens_stay_together_until_the_quoted_stop() {
+        let words = [w("好", 1.0, 1.5), w("「你", 0.0, 0.5), w("吗？」 ", 0.5, 1.0), w("啊。", 1.5, 2.0)];
+        let pieces = candidates(&words, &[0.0; 2000], 1000, 1.0, 1.0, 2);
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(pieces[0].text, "「你吗？」");
+        assert_eq!(pieces[1].text, "好啊。");
+    }
+
+    #[test]
+    fn only_terminal_marks_or_a_real_pause_separate_timed_units() {
+        let samples = [0.0; 2000];
+        for mark in ['。', '！', '？', '；', '：', '｡', '．', '.', '!', '?', '…', ';', ':'] {
+            let words = [w(&format!("甲{mark}」】 ” "), 0.0, 1.0), w("乙", 1.01, 2.0)];
+            assert_eq!(cjk_timed_reference(&words), "。！？；：｡．".contains(mark));
+            assert_eq!(candidates(&words, &samples, 1000, 0.5, 1.1, 2).len(), 2);
+        }
+        for text in ["甲,", "甲，", "甲、", "甲。乙", "甲?乙", "甲」"] {
+            let mut words = [w(text, 0.0, 1.0), w("丙", 1.149, 2.0)];
+            assert!(!cjk_timed_reference(&words));
+            assert!(candidates(&words, &samples, 1000, 0.5, 1.1, 2).is_empty());
+            words[1].start = 1.15;
+            assert_eq!(candidates(&words, &samples, 1000, 0.5, 1.1, 2).len(), 2);
+        }
+    }
+
+    #[test]
+    fn reference_text_preserves_asr_spacing_and_ascii_separators() {
+        for tokens in [["你", "好", "世界"], ["Hello", "there", "friend."], ["Привет,", "мой", "друг!"]] {
+            assert_eq!(join_reference_words(tokens), dub_asr::join_text(tokens.into_iter()));
+        }
+        assert_eq!(join_reference_words(["你", "好", "，", "世", "界", "。"]), "你好，世界。");
+        assert_eq!(join_reference_words(["甲,", "乙.", "丙!", "丁?", "戊:", "己;", "庚"]), "甲, 乙. 丙! 丁? 戊: 己; 庚");
+    }
+
+    #[test]
+    fn neither_a_pause_nor_punctuation_can_cut_through_an_earlier_word() {
+        let samples = [0.0; 4000];
+        for words in [
+            [w("甲", 0.0, 3.5), w("乙。", 0.5, 1.0), w("丙。", 2.0, 4.0)],
+            [w("甲。", 0.0, 2.1), w("乙。", 0.5, 2.0), w("丙。", 2.0, 4.0)],
+            [w("甲。", 0.0, 1.0), w("乙。", 0.0, 3.0), w("丙。", 2.0, 4.0)],
+        ] {
+            assert!(candidates(&words, &samples, 1000, 0.5, 2.0, 3).is_empty());
+            assert!(whole_words_in(&words, 4.0, 2.0, 4.0).is_none());
+            let whole = candidates(&words, &samples, 1000, 0.5, 4.0, 3);
+            assert_eq!(whole.len(), 1);
+            assert_eq!(whole[0].max_pause, 0.0);
+        }
+    }
+
+    #[test]
+    fn strict_padding_spends_the_remaining_time_on_the_lead_first() {
+        let samples = [0.0; 14_000];
+        let latin = [w("Hello.", 0.5, 12.5)];
+        let legacy = candidates(&latin, &samples, 1000, 4.8, 12.0, 1);
+        assert_eq!((legacy[0].start, legacy[0].end), (0.35, 12.7));
+        let bounded = bounded_candidates(&latin, &samples, 1000, 4.8, 12.0, 1);
+        assert_eq!((bounded[0].start, bounded[0].end), (0.5, 12.5));
+        for (spoken_end, start, end) in [(12.5, 0.5, 12.5), (12.4, 0.4, 12.4), (12.3, 0.35, 12.35)] {
+            let words = [w("你好。", 0.5, spoken_end)];
+            let pieces = candidates(&words, &samples, 1000, 4.8, 12.0, 1);
+            let piece = &pieces[0];
+            assert!(piece.duration <= 12.0 && piece.start <= 0.5 && piece.end >= spoken_end);
+            assert!((piece.start - start).abs() < 1e-9 && (piece.end - end).abs() < 1e-9);
+        }
+        assert!(candidates(&[w("你好。", 0.5, 12.500001)], &samples, 1000, 4.8, 12.0, 1).is_empty());
+    }
+
+    #[test]
+    fn invalid_timings_cannot_manufacture_a_cjk_pause() {
+        let samples = [0.0; 3000];
+        for (start, end) in [(f64::NAN, 1.0), (1.0, f64::NAN), (1.0, f64::INFINITY), (-0.1, 1.0), (1.2, 1.1), (1.0, 1.0), (1.0, 3.1)] {
+            let mut words = [w("甲", 0.0, 1.0), w("乙", start, end), w("丙。", 2.0, 3.0)];
+            assert!(candidates(&words, &samples, 1000, 0.5, 1.0, 2).is_empty());
+            assert!(whole_words_in(&words, 3.0, 0.0, 1.0).is_none());
+            words[2].word = "Last.".into();
+            assert_eq!(candidates(&words, &samples, 1000, 0.5, 1.0, 2).len(), 2);
+        }
+    }
+
+    #[test]
+    fn empty_audio_and_invalid_limits_yield_no_candidates() {
+        let samples = [0.0; 1000];
+        let words = [w("One.", 0.0, 1.0)];
+        assert!(candidates(&words, &[], 1000, 0.5, 1.0, 1).is_empty());
+        assert!(candidates(&words, &samples, 0, 0.5, 1.0, 1).is_empty());
+        assert!(candidates(&words, &samples, 1000, 0.5, 1.0, 0).is_empty());
+        for (min, max) in [(f64::NAN, 1.0), (0.5, f64::INFINITY), (-1.0, 1.0), (0.0, 0.0), (1.5, 1.0)] {
+            assert!(candidates(&words, &samples, 1000, min, max, 1).is_empty());
+        }
+    }
+
+    #[test]
+    fn exact_selection_excludes_a_short_neighbour_and_rejects_partial_words() {
+        let words = [w("next", 6.01, 6.04), w("two", 4.0, 6.0), w(" ", -1.0, 0.0), w("one", 1.0, 4.0)];
+        for end in [6.005, 6.01] {
+            assert_eq!(whole_words_in(&words, 7.0, 1.0, end).unwrap(), [&words[3], &words[1]]);
+        }
+        assert_eq!(whole_words_in(&words, 7.0, 4.0, 6.0).unwrap(), [&words[1]]);
+        for (start, end) in [(1.0, 6.03), (1.1, 6.0), (6.0, 6.01), (-0.1, 6.0), (1.0, 7.1), (2.0, 2.0), (6.0, 1.0), (f64::NAN, 6.0)] {
+            assert!(whole_words_in(&words, 7.0, start, end).is_none());
+        }
+        assert!(whole_words_in(&words, f64::INFINITY, 1.0, 6.0).is_none());
     }
 
     #[test]

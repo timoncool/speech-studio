@@ -1,0 +1,134 @@
+{
+  "en": {
+    "voiceviews": {
+      "any": "Any transcript status",
+      "with": "With transcript",
+      "without": "Without transcript",
+      "global": "Transcribe missing texts across the library ({{n}})",
+      "create": "Save filters as a view",
+      "name": "View name",
+      "list": "Saved views",
+      "empty": "No saved views yet",
+      "apply": "Apply view",
+      "rename": "Rename view",
+      "remove": "Delete rule only",
+      "read": "Cannot read local views.",
+      "write": "Cannot save views locally.",
+      "invalid": "Saved view data is damaged.",
+      "version": "Unsupported view format version.",
+      "duplicate": "A view already has this name.",
+      "required": "Enter a view name.",
+      "changed": "This view no longer exists."
+    }
+  },
+  "ru": {
+    "voiceviews": {
+      "any": "Любой статус расшифровки",
+      "with": "С расшифровкой",
+      "without": "Без расшифровки",
+      "global": "Расшифровать все голоса без текста во всей библиотеке ({{n}})",
+      "create": "Сохранить фильтры как подборку",
+      "name": "Название подборки",
+      "list": "Подборки",
+      "empty": "Пока нет подборок",
+      "apply": "Применить подборку",
+      "rename": "Переименовать подборку",
+      "remove": "Удалить только правило",
+      "read": "Не удалось прочитать локальные подборки.",
+      "write": "Не удалось сохранить подборки на устройстве.",
+      "invalid": "Данные подборок повреждены.",
+      "version": "Версия формата подборок не поддерживается.",
+      "duplicate": "Такое название уже занято.",
+      "required": "Введите название подборки.",
+      "changed": "Этой подборки больше нет."
+    }
+  },
+  "zh": {
+    "voiceviews": {
+      "any": "不限转写状态",
+      "with": "有转写文本",
+      "without": "无转写文本",
+      "global": "转写整个语音库中缺少文本的语音（{{n}}）",
+      "create": "将筛选条件保存为视图",
+      "name": "视图名称",
+      "list": "已保存的视图",
+      "empty": "暂无已保存的视图",
+      "apply": "应用视图",
+      "rename": "重命名视图",
+      "remove": "仅删除规则",
+      "read": "无法读取本地视图。",
+      "write": "无法在本地保存视图。",
+      "invalid": "视图数据已损坏。",
+      "version": "不支持此视图格式版本。",
+      "duplicate": "此视图名称已被使用。",
+      "required": "请输入视图名称。",
+      "changed": "该视图已不存在。"
+    }
+  },
+  "es": {
+    "voiceviews": {
+      "any": "Cualquier estado de transcripción",
+      "with": "Con transcripción",
+      "without": "Sin transcripción",
+      "global": "Transcribir las voces sin texto de toda la biblioteca ({{n}})",
+      "create": "Guardar filtros como vista",
+      "name": "Nombre de la vista",
+      "list": "Vistas guardadas",
+      "empty": "Aún no hay vistas guardadas",
+      "apply": "Aplicar vista",
+      "rename": "Renombrar vista",
+      "remove": "Eliminar solo la regla",
+      "read": "No se pueden leer las vistas locales.",
+      "write": "No se pueden guardar las vistas localmente.",
+      "invalid": "Los datos de las vistas están dañados.",
+      "version": "Versión del formato de vistas no compatible.",
+      "duplicate": "Ya existe una vista con ese nombre.",
+      "required": "Escribe un nombre para la vista.",
+      "changed": "Esta vista ya no existe."
+    }
+  },
+  "pt": {
+    "voiceviews": {
+      "any": "Qualquer estado de transcrição",
+      "with": "Com transcrição",
+      "without": "Sem transcrição",
+      "global": "Transcrever as vozes sem texto de toda a biblioteca ({{n}})",
+      "create": "Salvar filtros como visualização",
+      "name": "Nome da visualização",
+      "list": "Visualizações salvas",
+      "empty": "Nenhuma visualização salva",
+      "apply": "Aplicar visualização",
+      "rename": "Renomear visualização",
+      "remove": "Excluir apenas a regra",
+      "read": "Não foi possível ler as visualizações locais.",
+      "write": "Não foi possível salvar as visualizações no dispositivo.",
+      "invalid": "Os dados das visualizações estão corrompidos.",
+      "version": "Versão do formato de visualizações incompatível.",
+      "duplicate": "Já existe uma visualização com esse nome.",
+      "required": "Digite um nome para a visualização.",
+      "changed": "Esta visualização não existe mais."
+    }
+  },
+  "fr": {
+    "voiceviews": {
+      "any": "Tous les états de transcription",
+      "with": "Avec transcription",
+      "without": "Sans transcription",
+      "global": "Transcrire les voix sans texte de toute la bibliothèque ({{n}})",
+      "create": "Enregistrer les filtres comme vue",
+      "name": "Nom de la vue",
+      "list": "Vues enregistrées",
+      "empty": "Aucune vue enregistrée",
+      "apply": "Appliquer la vue",
+      "rename": "Renommer la vue",
+      "remove": "Supprimer uniquement la règle",
+      "read": "Lecture des vues locales impossible.",
+      "write": "Enregistrement local des vues impossible.",
+      "invalid": "Les données des vues sont endommagées.",
+      "version": "Version du format des vues non prise en charge.",
+      "duplicate": "Une vue porte déjà ce nom.",
+      "required": "Saisissez un nom de vue.",
+      "changed": "Cette vue n’existe plus."
+    }
+  }
+}

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use axum::http::Method;
 use serde_json::{json, Value};
 
+use super::speech_tools::{list_scope, list_scope_schema, Dictionary};
 use super::{body_without, composite, file_name, get, given, id_only, nothing, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
 
 /// A file on this computer an agent names, checked before it is sent.
@@ -130,8 +131,58 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "project_block_fragment",
             description: "Voice again only the words of a char range of one block: `text` replaces those characters of the block's text (Unicode scalar indices from its start; a range that cuts through a word takes the whole word) and is voiced in the block's voice and direction, put in place of the words it replaced in the block's active take by the word times the recognition check heard. A take not checked is checked first. The words are placed by the block's prepared reading: a word a dictionary rule or the number normalizer expands keeps the source characters it stands for, and the phrase inherits the delivery the prepared block gives that place and the source take's native engine tempo. A take voiced for another text, or a block whose text, voice or take was changed meanwhile, is refused whole. The result is a new take in the block and the corrected phrase in its text; `adopted` is false when the take in place was kept and the block's text was left as it was.",
-            schema: || object(json!({ "pid": pid(), "bid": { "type": "string", "description": "block id (project_get)" }, "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" }, "to": { "type": "integer", "minimum": 1, "description": "char after the last one to replace (Unicode scalar index)" }, "text": { "type": "string", "description": "the phrase as it should read; it replaces the chars from..to" } }), &["pid", "bid", "from", "to", "text"]),
-            call: |args| post(project_path(args, &format!("/blocks/{}/fragment", segment(&text(args, "bid")?)))?, body_without(args, &["pid", "bid"])),
+            schema: || {
+                let mut schema = object(json!({
+                    "pid": pid(),
+                    "bid": { "type": "string", "description": "block id (project_get)" },
+                    "from": { "type": "integer", "minimum": 0, "description": "first char to replace (Unicode scalar index)" },
+                    "to": { "type": "integer", "minimum": 1, "description": "exclusive end of the range (Unicode scalar index, greater than from)" },
+                    "text": { "type": "string", "minLength": 1, "description": "non-blank phrase to replace the chars from..to" },
+                    "expect_text": { "type": "string", "description": "Exact full block text used to measure the range. Send with expect_take to reject a stale snapshot. Omit both to snapshot the current text and active take before queuing." },
+                    "expect_take": { "type": ["integer", "null"], "minimum": 0, "maximum": u32::MAX, "description": "Active take number from the same snapshot as expect_text, or explicit null if there was no active take." }
+                }), &["pid", "bid", "from", "to", "text"]);
+                schema["dependentRequired"] = json!({ "expect_text": ["expect_take"], "expect_take": ["expect_text"] });
+                schema
+            },
+            call: |args| {
+                let id = |name: &str| {
+                    let value = text(args, name)?;
+                    if matches!(value.as_str(), "." | "..") {
+                        return Err(format!("'{name}' must not be a dot segment"));
+                    }
+                    Ok(segment(&value))
+                };
+                let path = format!("/projects/{}/blocks/{}/fragment", id("pid")?, id("bid")?);
+                let index = |name: &str| {
+                    args.get(name).and_then(Value::as_u64)
+                        .and_then(|value| usize::try_from(value).ok())
+                        .ok_or_else(|| format!("'{name}' must be a non-negative Unicode scalar index"))
+                };
+                let from = index("from")?;
+                let to = index("to")?;
+                if from >= to {
+                    return Err("'from' must be less than 'to'".into());
+                }
+                let phrase = args.get("text").and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty()).ok_or("'text' must be a non-blank string")?;
+                let mut body = json!({ "from": from, "to": to, "text": phrase });
+                match (args.get("expect_text"), args.get("expect_take")) {
+                    (None, None) => {}
+                    (Some(source), Some(take)) => {
+                        let original = source.as_str().ok_or("'expect_text' must be a string")?;
+                        if to > original.chars().count() {
+                            return Err("'to' exceeds the Unicode scalar count of 'expect_text'".into());
+                        }
+                        if !take.is_null() && take.as_u64().and_then(|n| u32::try_from(n).ok()).is_none() {
+                            return Err("'expect_take' must be a u32 or null".into());
+                        }
+                        body["expect_text"] = source.clone();
+                        body["expect_take"] = take.clone();
+                    }
+                    _ => return Err("Provide both 'expect_text' and 'expect_take' or neither".into()),
+                }
+                post(path, body)
+            },
         },
         Tool {
             name: "project_text_replace",
@@ -141,15 +192,15 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_dictionary_get",
-            description: "The pronunciation dictionary of one project: its own entries in the order they apply, before the studio's global dictionary (dictionary_get). Each entry has find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since project_dictionary_set replaces the whole list.",
-            schema: || object(json!({ "pid": pid(), "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &["pid"]),
-            call: |args| get(project_path(args, "/dictionary")?),
+            description: "The project's pronunciation entries in order, applied before the global dictionary (dictionary_get): find, say, kind (word, regex or phonemes), whole_word, case_sensitive, lang, voice, engine, enabled and review. Each page has entries, total, next, more and rev. While more is true, pass from=next and the first rev. An oversized entry returns empty entries and a chunk instead: follow offset as described below. Read all pages before project_dictionary_set replaces the whole list.",
+            schema: || Dictionary::Project.get_schema(),
+            call: |args| Dictionary::Project.get(args),
         },
         Tool {
             name: "project_dictionary_set",
             description: "Save a project's own pronunciation dictionary whole (every page of project_dictionary_get, as it gives them; the studio's global dictionary is dictionary_set). The window reads a project without its dictionary, so rules of a project are changed with this tool, not with project_update.",
-            schema: || object(json!({ "pid": pid(), "entries": { "type": "array", "items": { "type": "object" } } }), &["pid", "entries"]),
-            call: |args| send(Method::PUT, project_path(args, "/dictionary")?, json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+            schema: || Dictionary::Project.set_schema(),
+            call: |args| Dictionary::Project.set(args),
         },
         Tool {
             name: "dictionary_try",
@@ -342,9 +393,17 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "history_list",
-            description: "The takes voiced, across projects or in one (pid): the project, the block, its speaker and text, the take's number and file, when it was made, its length, how long it took (rtf), the first sound (first_ms), the seed and sampling, the voice and engine, its recognition error (wer) and whether it is the block's active take.",
-            schema: || object(json!({ "pid": pid() }), &[]),
-            call: |args| get(format!("/history{}", query(&[("pid", given(args, "pid"))]))),
+            description: "The takes voiced, across projects or in one (pid): the project, the block, its speaker and text, the take's number and file, when it was made, its length, how long it took (rtf), the first sound (first_ms), the seed and sampling, the voice and engine, its recognition error (wer) and whether it is the block's active take. Defaults to the library. Use scope=live for Live sessions or scope=all for both. A pid alone selects exactly that project, even a Live session; an explicit scope further limits it.",
+            schema: || object(json!({ "pid": pid(), "scope": list_scope_schema() }), &[]),
+            call: |args| {
+                let scope = list_scope(args)?;
+                let project = match args.get("pid") {
+                    None => None,
+                    Some(Value::String(id)) if !id.trim().is_empty() => Some(id.clone()),
+                    Some(_) => return Err("'pid' must be a non-blank string".into()),
+                };
+                get(format!("/history{}", query(&[("pid", project), ("scope", scope)])))
+            },
         },
         Tool {
             name: "speech_live_watch",
@@ -354,8 +413,8 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "say_start",
-            description: "Start speaking aloud in the studio as you write: say_text sends your text piece by piece while you write it, each finished phrase is voiced at once and heard from the studio's window, without waiting for the end. voice is a voice of voices_list or an engine's own voice, engine an id of engines_list (default qwen3-tts: the first sound in about 0.1 s), lang a code or auto, direction how it should sound. Refused when the studio's window is not open, there being nothing to play it on. Answers the session id.",
-            schema: || object(json!({ "voice": { "type": "string" }, "engine": { "type": "string" }, "lang": { "type": "string" }, "direction": { "type": "string" } }), &[]),
+            description: "Start speaking aloud in the studio as you write: say_text sends your text piece by piece while you write it, each finished phrase is voiced at once and heard from the studio's window, without waiting for the end. voice is a voice of voices_list or an engine's own voice, engine an id of engines_list (default qwen3-tts: the first sound in about 0.1 s), lang a code or auto, direction how it should sound. Refused when the studio's window is not open, there being nothing to play it on. reading: literal (default) or markdown (send unchanged pieces; reads completed headings, paragraphs, items and link labels without destinations, URLs, tables or code blocks). Answers the session id.",
+            schema: || object(json!({ "reading": { "type": "string", "enum": ["literal", "markdown"], "default": "literal" }, "voice": { "type": "string" }, "engine": { "type": "string" }, "lang": { "type": "string" }, "direction": { "type": "string" } }), &[]),
             call: |args| post("/speech/say".into(), args.clone()),
         },
         Tool {
@@ -493,7 +552,7 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "say_state",
-            description: "A say_start session: each phrase with whether it was said, is waiting, was interrupted or failed, the wait the person heard from its text arriving to its first sound (heard_ms: loading the engine and the queue included), the engine's own time to the first sound (first_ms), its length, and queue_wait_ms - the silence the person heard before it because it was not ready when the phrase before it ended (0: ready in time; none for the session's first phrase); at the top the longest such silence (queue_wait_ms) and how many were over gaps_over_ms (300: heard as the studio stopping mid-thought); the text not yet a phrase; whether the session is open. last gives only the last N phrases.",
+            description: "A say_start session: each phrase's generation state (said, waiting, interrupted or failed), length, first_ms (engine to first sound), heard_ms (from text arrival, including load and queue), queue_wait_ms (estimated gap before this phrase; zero if ready in time, none for the first), longest such gap and count over gaps_over_ms (300), waiting text and whether input is open. last limits the list to the last N phrases. Generation and timings do not prove playback. Optional played gives the attempt, confirmed continuous frames from zero, status (unknown, partial, complete or interrupted) and prefix. Missing means unknown. When asked to repeat what was heard, repeat only the confirmed prefix, not the last action. Interrupted speech does not mean an action was cancelled. If unsure, check its result instead of running it again.",
             schema: || object(json!({ "session": { "type": "string" }, "last": { "type": "integer", "minimum": 1 } }), &["session"]),
             call: |args| get(format!("/speech/say/{}{}", segment(&text(args, "session")?), query(&[("last", args.get("last").and_then(Value::as_u64).map(|v| v.to_string()))]))),
         },
@@ -625,15 +684,100 @@ pub(super) fn tools() -> Vec<Tool> {
         // ---------------------------------------------------------------- the Assistant panel
         Tool {
             name: "assistant_models",
-            description: "The OpenRouter models the studio's Assistant panel can work with (those that call tools), the one chosen, and who answers there: a model, or the connected agent.",
+            description: "Who answers in the Assistant panel (assistant), chosen independently of the director. agent: models:[], default:null, has_key:false. agent_connected means recent activity; only agent_polling means an agent is waiting now. The external agent calls assistant_requests_wait and replies with assistant_request_answer; the studio does not start polling for it. server: models:[{id,name}], default is a model id or null, has_key says whether an optional key is bound to this server. Keep the nonempty opaque server_id for assistant_chat. openrouter: models that support tools, with pricing, default and has_key; calls are billed to the user's OpenRouter key.",
             schema: nothing,
             call: |_| get("/chat/models".into()),
         },
         Tool {
             name: "assistant_chat",
-            description: "Talk to the studio's Assistant panel as the user does: messages (role user or assistant, content) go to model (assistant_models) with project_id and language for context; answers what it said, the tools it ran and what it cost, read for seconds or until it finished. It pays from the user's OpenRouter key.",
-            schema: || object(json!({ "model": { "type": "string" }, "messages": { "type": "array", "items": { "type": "object", "properties": { "role": { "type": "string" }, "content": { "type": "string" } }, "required": ["role", "content"] } }, "project_id": { "type": "string" }, "language": { "type": "string" }, "seconds": seconds() }), &["model", "messages"]),
-            call: |args| stream(Method::POST, "/chat".into(), Some(body_without(args, &["seconds"])), args),
+            description: "Send messages to the Assistant panel and read its replies and tool events for seconds or until it finishes. Check assistant_models first: assistant confirms the expected recipient, it does not switch it. agent needs no model. server needs both model and server_id from the same catalog. openrouter needs a model and uses the user's paid OpenRouter key. A model alone cannot confirm a server. On 409 assistant_changed, stop and check assistant_models and the recipient again. Never retry automatically, substitute a default or a new id, or switch providers. Resend only after explicit confirmation.",
+            schema: || {
+                let mut schema = object(json!({
+                    "assistant": { "type": "string", "enum": ["agent", "server", "openrouter"], "description": "Expected recipient from assistant_models, not a setting." },
+                    "model": { "type": "string", "pattern": "\\S", "description": "Model id from assistant_models; required for server and openrouter." },
+                    "server_id": { "type": "string", "pattern": "\\S", "description": "Only for assistant=server: copy the opaque recipient id from assistant_models exactly. It is not a URL or a key." },
+                    "messages": {
+                        "type": "array", "minItems": 1,
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "role": { "type": "string", "enum": ["user", "assistant"] },
+                                "content": { "type": "string" }
+                            },
+                            "required": ["role", "content"]
+                        },
+                        "contains": { "properties": { "content": { "pattern": "\\S" } } }
+                    },
+                    "project_id": { "type": "string" },
+                    "language": { "type": "string" },
+                    "seconds": seconds()
+                }), &["messages"]);
+                schema["additionalProperties"] = json!(false);
+                schema["allOf"] = json!([
+                    {
+                        "if": { "required": ["assistant"], "properties": { "assistant": { "const": "server" } } },
+                        "then": { "required": ["model", "server_id"] },
+                        "else": { "not": { "required": ["server_id"] } }
+                    },
+                    {
+                        "if": { "required": ["assistant"], "properties": { "assistant": { "const": "openrouter" } } },
+                        "then": { "required": ["model"] }
+                    }
+                ]);
+                schema
+            },
+            call: |args| {
+                let assistant = match args.get("assistant") {
+                    None => None,
+                    Some(Value::String(name)) if matches!(name.as_str(), "agent" | "server" | "openrouter") => Some(name.as_str()),
+                    _ => return Err("'assistant' must be agent, server or openrouter".into()),
+                };
+                if assistant == Some("server") {
+                    if args.get("server_id").is_none() {
+                        return Err("assistant=server requires 'server_id' from assistant_models".into());
+                    }
+                } else if args.get("server_id").is_some() {
+                    return Err("'server_id' is only valid with assistant=server".into());
+                }
+                if matches!(assistant, Some("server" | "openrouter")) && args.get("model").is_none() {
+                    return Err("server and openrouter require 'model' from assistant_models".into());
+                }
+                let messages = args["messages"].as_array().ok_or("'messages' must be an array")?;
+                let mut has_content = false;
+                for message in messages {
+                    if !matches!(message["role"].as_str(), Some("user" | "assistant"))
+                        || !message.as_object().is_some_and(|fields| fields.len() == 2)
+                    {
+                        return Err("Each message must have only 'role' (user or assistant) and 'content'".into());
+                    }
+                    let content = message["content"].as_str().ok_or("Message 'content' must be a string")?;
+                    has_content |= !content.trim().is_empty();
+                }
+                if !has_content {
+                    return Err("'messages' needs at least one non-blank message".into());
+                }
+                let mut body = json!({ "messages": messages });
+                for (name, value) in args.as_object().ok_or("assistant_chat expects an object")? {
+                    match name.as_str() {
+                        "messages" => continue,
+                        "seconds" => {
+                            if !matches!(value.as_u64(), Some(1..=55)) {
+                                return Err("'seconds' must be an integer from 1 to 55".into());
+                            }
+                            continue;
+                        }
+                        "assistant" | "model" | "server_id" | "project_id" | "language" => {
+                            let field = value.as_str().ok_or_else(|| format!("'{name}' must be a string"))?;
+                            if matches!(name.as_str(), "model" | "server_id") && field.trim().is_empty() {
+                                return Err(format!("'{name}' must be a non-blank id from assistant_models"));
+                            }
+                            body[name] = value.clone();
+                        }
+                        _ => return Err("Unsupported assistant_chat argument".into()),
+                    }
+                }
+                stream(Method::POST, "/chat".into(), Some(body), args)
+            },
         },
         // ---------------------------------------------------------------- diagnostics and the journal
         Tool {
@@ -793,4 +937,316 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
         files.push(json!({ "project": project, "block": block, "file": file.to_string_lossy(), "seconds": samples.len() as f64 / f64::from(rate) }));
     }
     Ok(json!({ "events": events, "files": files, "ended": read["ended"] }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn history_list_keeps_pid_with_and_without_scope() {
+        let tools = tools();
+        let history = tools.iter().find(|tool| tool.name == "history_list").unwrap();
+        assert_eq!((history.schema)()["properties"]["pid"], pid());
+        for (args, expected) in [
+            (json!({"pid":"session"}), "/history?pid=session"),
+            (json!({"pid":"session","scope":"library"}), "/history?pid=session&scope=library"),
+            (json!({"pid":"session","scope":"all"}), "/history?pid=session&scope=all"),
+            (json!({"pid":"p /?&scope=all#%","scope":"live"}), "/history?pid=p%20%2F%3F%26scope%3Dall%23%25&scope=live"),
+        ] {
+            let call = (history.call)(&args).unwrap();
+            assert_eq!(call.method, Method::GET);
+            assert_eq!(call.path, expected);
+            assert!(matches!(call.payload, Payload::None));
+        }
+        assert!((history.call)(&json!({"pid":"session","scope":null})).is_err());
+        for invalid in [json!(null), json!(" "), json!([]), json!(false), json!(1)] {
+            assert!((history.call)(&json!({"pid":invalid,"scope":"all"})).is_err());
+        }
+    }
+
+    #[test]
+    fn assistant_models_describes_each_recipient_without_starting_a_poll() {
+        let tools = tools();
+        let models = tools.iter().find(|tool| tool.name == "assistant_models").unwrap();
+        assert_eq!((models.schema)(), nothing());
+        let call = (models.call)(&json!({})).unwrap();
+        assert_eq!(call.method, Method::GET);
+        assert_eq!(call.path, "/chat/models");
+        assert!(matches!(call.payload, Payload::None));
+        for term in [
+            "models:[]", "default:null", "has_key:false", "agent_connected", "recent activity", "agent_polling",
+            "assistant_requests_wait", "assistant_request_answer", "models:[{id,name}]", "optional key",
+            "opaque server_id", "openrouter", "OpenRouter key",
+        ] {
+            assert!(models.description.contains(term), "{term}");
+        }
+    }
+
+    #[test]
+    fn assistant_chat_schema_requires_only_the_selected_recipients_fields() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        for term in ["assistant_models", "does not switch", "409 assistant_changed", "Never retry automatically"] {
+            assert!(chat.description.contains(term), "{term}");
+        }
+        let schema = (chat.schema)();
+        assert_eq!(schema["required"], json!(["messages"]));
+        assert_eq!(schema["additionalProperties"], false);
+        let fields = &schema["properties"];
+        assert_eq!(fields.as_object().unwrap().len(), 7);
+        assert_eq!(fields["assistant"]["enum"], json!(["agent", "server", "openrouter"]));
+        for name in ["assistant", "model", "server_id", "project_id", "language"] {
+            assert_eq!(fields[name]["type"], "string");
+        }
+        for name in ["model", "server_id"] {
+            assert_eq!(fields[name]["pattern"], r"\S");
+            assert!(fields[name]["description"].as_str().unwrap().contains("assistant_models"));
+        }
+        assert_eq!(fields["seconds"], seconds());
+        let messages = &fields["messages"];
+        assert_eq!(messages["type"], "array");
+        assert_eq!(messages["minItems"], 1);
+        assert_eq!(messages["contains"]["properties"]["content"]["pattern"], r"\S");
+        let item = &messages["items"];
+        assert_eq!(item["required"], json!(["role", "content"]));
+        assert_eq!(item["additionalProperties"], false);
+        assert_eq!(item["properties"]["role"]["enum"], json!(["user", "assistant"]));
+        assert_eq!(item["properties"]["content"]["type"], "string");
+        for (index, mode, required) in [(0, "server", json!(["model", "server_id"])), (1, "openrouter", json!(["model"]))] {
+            let rule = &schema["allOf"][index];
+            assert_eq!(rule["if"]["required"], json!(["assistant"]));
+            assert_eq!(rule["if"]["properties"]["assistant"]["const"], mode);
+            assert_eq!(rule["then"]["required"], required);
+        }
+        assert_eq!(schema["allOf"][0]["else"]["not"]["required"], json!(["server_id"]));
+    }
+
+    #[test]
+    fn assistant_chat_stream_preserves_history_and_recipient_without_substitution() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        let messages = json!([{"role":"assistant","content":"Hello"}, {"role":"user","content":" Hi "}]);
+        for (mut expected, timeout) in [
+            (json!({"assistant":"agent"}), None),
+            (json!({"assistant":"openrouter", "model":"org/chat"}), Some(1)),
+            (json!({"assistant":"server", "model":"chat", "server_id":" id:/?#% ", "project_id":"p", "language":"ru"}), Some(55)),
+            (json!({"assistant":"server", "model":"chat", "server_id":"other-server"}), Some(17)),
+            (json!({"model":"legacy"}), None),
+        ] {
+            expected["messages"] = messages.clone();
+            let mut args = expected.clone();
+            if let Some(seconds) = timeout {
+                args["seconds"] = json!(seconds);
+            }
+            let call = (chat.call)(&args).unwrap();
+            assert_eq!(call.method, Method::POST);
+            assert_eq!(call.path, "/chat");
+            let Payload::Stream { body: Some(body), seconds } = call.payload else { panic!("expected chat stream") };
+            assert_eq!(body, expected);
+            assert_eq!(seconds, timeout.unwrap_or(10));
+        }
+    }
+
+    #[test]
+    fn assistant_chat_rejects_missing_or_conflicting_recipient_fields() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        let base = json!({"messages":[{"role":"user","content":"Hi"}], "model":"chat"});
+        for invalid in [json!("unknown"), json!(" server "), json!(null), json!(1)] {
+            let mut args = base.clone();
+            args["assistant"] = invalid;
+            assert!((chat.call)(&args).is_err());
+        }
+        for mode in [None, Some("agent"), Some("openrouter")] {
+            let mut args = base.clone();
+            if let Some(mode) = mode {
+                args["assistant"] = json!(mode);
+            }
+            for id in [json!("id"), json!(null), json!("")] {
+                args["server_id"] = id;
+                assert!((chat.call)(&args).is_err(), "{args}");
+            }
+        }
+        let mut server = base.clone();
+        server["assistant"] = json!("server");
+        server["server_id"] = json!("id");
+        let mut cloud = base;
+        cloud["assistant"] = json!("openrouter");
+        for (mut args, field) in [(server.clone(), "server_id"), (server, "model"), (cloud, "model")] {
+            args.as_object_mut().unwrap().remove(field);
+            assert!((chat.call)(&args).is_err(), "missing {field}");
+            for invalid in [json!(null), json!(""), json!(" "), json!("\t\n"), json!(1), json!(true)] {
+                args[field] = invalid;
+                assert!((chat.call)(&args).is_err(), "{args}");
+            }
+        }
+    }
+
+    #[test]
+    fn assistant_chat_rejects_invalid_messages_and_unsupported_arguments() {
+        let tools = tools();
+        let chat = tools.iter().find(|tool| tool.name == "assistant_chat").unwrap();
+        let mut args = json!({"assistant":"agent"});
+        assert!((chat.call)(&args).is_err());
+        for messages in [
+            json!(null), json!({}), json!([]), json!(["text"]), json!([{"role":"user"}]), json!([{"content":"Hi"}]),
+            json!([{"role":"system","content":"Hi"}]), json!([{"role":"user","content":false}]),
+            json!([{"role":"user","content":" "}]), json!([{"role":"user","content":"Hi","token":"synthetic"}]),
+        ] {
+            args["messages"] = messages;
+            assert!((chat.call)(&args).is_err(), "{args}");
+        }
+        args["messages"] = json!([{"role":"user","content":"Hi"}]);
+        for field in ["url", "srv_url", "token", "tokens", "password", "passwords", "api_key", "extra"] {
+            let mut invalid = args.clone();
+            invalid[field] = json!("synthetic");
+            let Err(error) = (chat.call)(&invalid) else { panic!("accepted {field}") };
+            assert!(!error.contains("synthetic"));
+        }
+        for (field, value) in [("project_id", json!({})), ("language", json!(1)), ("seconds", json!(0)), ("seconds", json!(56))] {
+            let mut invalid = args.clone();
+            invalid[field] = value;
+            assert!((chat.call)(&invalid).is_err(), "{field}");
+        }
+    }
+
+    #[test]
+    fn project_dictionary_pages_keep_the_escaped_pid_and_zero_revision_across_chunks() {
+        let tools = tools();
+        let get = tools.iter().find(|tool| tool.name == "project_dictionary_get").unwrap();
+        let schema = (get.schema)();
+        assert_eq!(schema["required"], json!(["pid"]));
+        assert_eq!(schema["properties"]["pid"]["type"], "string");
+        assert!((get.call)(&json!({})).is_err());
+        for (args, query) in [
+            (json!({"pid": "p/a?"}), "from=0"),
+            (json!({"pid": "p/a?", "offset": 0}), "from=0&offset=0"),
+            (json!({"pid": "p/a?", "from": 7, "limit": 1, "rev": 0}), "from=7&limit=1&rev=0"),
+            (json!({"pid": "p/a?", "from": 7, "limit": 1, "offset": 28000, "rev": 0}),
+                "from=7&limit=1&offset=28000&rev=0"),
+            (json!({"pid": "p/a?", "from": 8, "rev": 0}), "from=8&rev=0"),
+        ] {
+            let call = (get.call)(&args).unwrap();
+            assert_eq!(call.method, Method::GET);
+            assert_eq!(call.path, format!("/projects/p%2Fa%3F/dictionary?{query}"));
+            assert!(matches!(call.payload, Payload::None));
+        }
+    }
+
+    #[test]
+    fn project_dictionary_revision_is_a_safe_integer_on_read_and_replacement() {
+        let tools = tools();
+        let get = tools.iter().find(|tool| tool.name == "project_dictionary_get").unwrap();
+        let set = tools.iter().find(|tool| tool.name == "project_dictionary_set").unwrap();
+        assert_eq!((set.schema)()["required"], json!(["pid", "entries"]));
+        assert!((set.call)(&json!({"entries": []})).is_err());
+        for rev in [json!(null), json!("0"), json!(false), json!(-1), json!(0.5),
+            json!([]), json!({}), json!(9_007_199_254_740_992u64)] {
+            assert!((get.call)(&json!({"pid": "p", "rev": rev})).is_err(), "{rev}");
+            assert!((set.call)(&json!({"pid": "p", "rev": rev, "entries": []})).is_err(), "{rev}");
+        }
+        let mut args = json!({"pid": "p", "rev": 9_007_199_254_740_991u64});
+        assert_eq!((get.call)(&args).unwrap().path, "/projects/p/dictionary?from=0&rev=9007199254740991");
+        args["entries"] = json!([]);
+        let call = (set.call)(&args).unwrap();
+        assert_eq!(call.method, Method::PUT);
+        assert_eq!(call.path, "/projects/p/dictionary?rev=9007199254740991");
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(body, json!({"entries": []}));
+    }
+
+    fn fragment() -> &'static Tool {
+        super::super::tools().iter().find(|tool| tool.name == "project_block_fragment").unwrap()
+    }
+
+    fn assert_fragment(args: &Value, path: &str, expected: Value) {
+        let call = (fragment().call)(args).unwrap();
+        assert_eq!(call.method, Method::POST);
+        assert_eq!(call.path, path);
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(body, expected);
+    }
+
+    #[test]
+    fn fragment_schema_and_route_sample_require_a_nonempty_range() {
+        let tool = fragment();
+        let schema = (tool.schema)();
+        assert_eq!(schema["required"], json!(["pid", "bid", "from", "to", "text"]));
+        assert_eq!(schema["properties"]["expect_text"]["type"], "string");
+        let take = &schema["properties"]["expect_take"];
+        assert_eq!(take["type"], json!(["integer", "null"]));
+        assert_eq!(take["minimum"], 0);
+        assert_eq!(take["maximum"], u32::MAX);
+
+        let mut args = json!({
+            "pid": "x1", "bid": "x1", "from": 0, "to": 1, "text": "x1", "expect_text": "x1", "expect_take": 1
+        });
+        assert_fragment(
+            &args,
+            "/projects/x1/blocks/x1/fragment",
+            json!({"from": 0, "to": 1, "text": "x1", "expect_text": "x1", "expect_take": 1}),
+        );
+        args["from"] = json!(1);
+        assert!((tool.call)(&args).is_err());
+    }
+
+    #[test]
+    fn fragment_forwards_the_supplied_snapshot_for_server_staleness_checks() {
+        let original = " Я\u{1F600}кот";
+        for take in [Value::Null, json!(0), json!(u32::MAX)] {
+            let mut args = json!({
+                "pid": "p", "bid": "b", "from": 4, "to": 6, "text": " ит ",
+                "expect_text": original, "expect_take": take
+            });
+            assert_fragment(
+                &args,
+                "/projects/p/blocks/b/fragment",
+                json!({"from": 4, "to": 6, "text": " ит ", "expect_text": original, "expect_take": take}),
+            );
+            args["to"] = json!(7);
+            assert!((fragment().call)(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn fragment_without_snapshot_escapes_ids_and_only_sends_the_edit() {
+        let args = json!({
+            "pid": "p/a", "bid": "b?#%", "from": 2, "to": 5, "text": "new",
+            "path": "/other", "file": "other.wav"
+        });
+        assert_fragment(
+            &args,
+            "/projects/p%2Fa/blocks/b%3F%23%25/fragment",
+            json!({"from": 2, "to": 5, "text": "new"}),
+        );
+    }
+
+    #[test]
+    fn fragment_rejects_invalid_arguments_before_routing() {
+        let call = fragment().call;
+        let valid = json!({
+            "pid": "p", "bid": "b", "from": 1, "to": 2, "text": "new", "expect_text": "old", "expect_take": null
+        });
+        for key in ["pid", "bid", "from", "to", "text", "expect_text", "expect_take"] {
+            let mut args = valid.clone();
+            args.as_object_mut().unwrap().remove(key);
+            assert!(call(&args).is_err(), "missing {key}");
+        }
+        for (key, invalid) in [
+            ("pid", json!(["", "..", null, 1])),
+            ("bid", json!([" ", ".", false])),
+            ("from", json!([-1, 0.5, "0", null, false, 3, u64::MAX])),
+            ("to", json!([0, -1, 2.5, "2", null, true, u64::MAX])),
+            ("text", json!(["", " \n\t", null, 1])),
+            ("expect_text", json!(["", null, 1, false, ["old"]])),
+            ("expect_take", json!([-1, 1.5, "1", true, {}, [], 4294967296u64, u64::MAX])),
+        ] {
+            for value in invalid.as_array().unwrap() {
+                let mut args = valid.clone();
+                args[key] = value.clone();
+                assert!(call(&args).is_err(), "{key} = {value}");
+            }
+        }
+    }
 }

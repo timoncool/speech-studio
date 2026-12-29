@@ -336,7 +336,7 @@ where
             .map_err(|e| server(format!("{}: {e}", path.display())))?;
     }
     let args = json!({ "path": path, "format": file_format, "lang": language });
-    let done = match call(args).await {
+    let mut done = match call(args).await {
         Ok(v) if v["done"] == true => v,
         Ok(_) => {
             return Err(Failure {
@@ -347,28 +347,34 @@ where
         }
         Err(e) => return Err(invalid(e)),
     };
-    let body = done["transcript"].as_str().unwrap_or_default().to_string();
+    if done.get("cut").is_some_and(|cut| cut != false) {
+        return Err(server("the studio returned an incomplete transcript (cut)"));
+    }
+    let Value::String(body) = done["transcript"].take() else {
+        return Err(server("the studio returned no transcript string"));
+    };
     if matches!(format.as_str(), "srt" | "vtt") {
         return Ok(([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], body).into_response());
     }
     let parsed: Value = serde_json::from_str(&body).map_err(|e| server(format!("the transcript is not JSON: {e}")))?;
-    Ok(transcript_answer(&format, &language, &parsed))
+    transcript_answer(&format, &language, &parsed)
 }
 
 /// The transcript in the response_format OpenAI's clients read: json {text}, text, or verbose_json with segments and words.
-fn transcript_answer(format: &str, language: &str, parsed: &Value) -> Response {
-    let lines = parsed["lines"].as_array().cloned().unwrap_or_default();
-    let text = lines.iter().filter_map(|l| l["text"].as_str()).collect::<Vec<_>>().join(" ");
-    match format {
+fn transcript_answer(format: &str, language: &str, parsed: &Value) -> Result<Response, Failure> {
+    let lines = parsed["lines"].as_array().ok_or_else(|| server("the transcript has no lines array"))?;
+    let text = lines.iter().map(|line| line["text"].as_str()).collect::<Option<Vec<_>>>()
+        .ok_or_else(|| server("a transcript line has no text string"))?.join(" ");
+    Ok(match format {
         "text" => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         "verbose_json" => Json(json!({
             "task": "transcribe", "language": language, "duration": parsed["duration"], "text": text,
             "segments": lines.iter().enumerate().map(|(i, l)| json!({ "id": i, "start": l["start"], "end": l["end"], "text": l["text"], "speaker": l["speaker"] })).collect::<Vec<_>>(),
-            "words": lines.iter().flat_map(|l| l["words"].as_array().cloned().unwrap_or_default()).map(|w| json!({ "word": w["text"], "start": w["start"], "end": w["end"] })).collect::<Vec<_>>(),
+            "words": lines.iter().flat_map(|l| l["words"].as_array().into_iter().flatten()).map(|w| json!({ "word": w["text"], "start": w["start"], "end": w["end"] })).collect::<Vec<_>>(),
         }))
         .into_response(),
         _ => Json(json!({ "text": text })).into_response(),
-    }
+    })
 }
 
 // ---------------------------------------------------------------- the API page
@@ -421,7 +427,7 @@ pub async fn clear_requests() -> Response {
 }
 
 #[cfg(test)]
-mod boundary_tests;
+pub(super) mod boundary_tests;
 
 #[cfg(test)]
 mod tests {
@@ -466,11 +472,11 @@ mod tests {
     fn verbose_json_carries_segments_and_words() {
         let parsed = json!({ "duration": 2.0, "lines": [{ "text": "Привет мир", "start": 0.0, "end": 1.0, "speaker": "S1", "words": [{ "text": "Привет", "start": 0.0, "end": 0.5 }] }] });
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let v = rt.block_on(body_json(transcript_answer("verbose_json", "ru", &parsed)));
+        let v = rt.block_on(body_json(transcript_answer("verbose_json", "ru", &parsed).ok().unwrap()));
         assert_eq!(v["text"], "Привет мир");
         assert_eq!(v["segments"][0]["end"], 1.0);
         assert_eq!(v["words"][0]["word"], "Привет");
-        let j = rt.block_on(body_json(transcript_answer("json", "ru", &parsed)));
+        let j = rt.block_on(body_json(transcript_answer("json", "ru", &parsed).ok().unwrap()));
         assert_eq!(j, json!({ "text": "Привет мир" }));
     }
 

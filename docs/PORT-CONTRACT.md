@@ -1,12 +1,107 @@
+# Spelling numerals
+
+`POST /text/spell-numerals` spells numbers, dates and degrees in selected blocks.
+Supply the UI `locale` and each block's effective `lang` and `engine` ID:
+`{"locale":"en-US","blocks":[{"text":"2","lang":"ru","engine":"supertonic"},{"text":"2","lang":"de","engine":"supertonic"},{"text":"2","lang":"en","engine":"supertonic"}]}`.
+The response is `{"blocks":["два",null,"two"]}`. Positions and length are preserved, including an empty list.
+Unsupported languages return null; supported text without replacements is unchanged.
+Supported languages are ru, en, es, fr, pt and zh. An empty language or auto uses Russian or Chinese script when detected, otherwise the UI locale.
+All fields are required; malformed batches return 4xx. Nothing is saved; use a separate project update to keep reviewed changes.
+
+# Fish Audio S2 Pro batch preview
+
+Authenticated `POST /audio-tools/fish/batch` accepts JSON
+`{"requests":[{"text":"Hello","voice":"Anna","seed":0},{"text":"World"}]}`.
+Supply 1–4 items with nonblank text (at most 1200 Unicode characters, no NUL).
+Only optional fields are a uint32 seed and a library voice name with audio and
+a nonblank transcript. Paths, extra fields and invalid inputs return 400.
+Missing or wrong-size weights, invalid settings or unavailable CUDA runtime
+return 503; internal preparation failures return 500. HTTP errors use
+`{"error":{"message":"…"}}`. This tool requires CUDA 12 or 13 even in auto
+mode. Its selection keys are `fish_audio_backend` (auto/default or gpu),
+`fish_audio_codec_window` (0, 32/default, 64) and `fish_audio_cache` (0/default or 1).
+
+200 `text/event-stream`: each data event is
+`{"type":"task.batch.result","index":0,"result":{"audio":"<base64 WAV>"}}`
+with a unique zero-based request index, in any order. Success requires all
+results followed by `{"type":"task.batch.done"}` then literal `[DONE]`.
+Sidecar startup, transport and validation errors (including events over
+32 MiB) end the stream with `{"type":"error","error":{"message":"…"}}`
+instead of completion. EOF without both terminators is not success.
+Disconnecting cancels the wait or playback request; no persistent job is created.
+
 # Signed component catalogue
 
-`GET /setup/catalogue` returns the state of the signed component channel: `revision`, `updated_at`, `source` (`built-in` or `downloaded`), `can_rollback`, `status`, and `overrides_count`. The catalogue overrides the pinned `url`, `size` and `sha256` of component files used by the setup manifest.
+### Versioned packages
 
-`POST /setup/catalogue/refresh` downloads `docs/components/1/components.json` and its minisign signature from the published channel addresses. The new catalogue is installed only when its signature verifies for Speech Studio, `product` is `speech-studio`, `schema` is `1`, and `revision` is strictly newer than the active one. On success the replaced verified snapshot is retained as `components.previous.snapshot`. A bad signature, another product, or a stale revision is an explicit error and leaves the active catalogue unchanged.
+`GET /setup/status` adds `packages` (empty when the signed catalogue has no packages).
+Each compatible release/variant has `unitId, kind, family, label` (language map),
+`digest` (64 lowercase hex characters), `releaseId, version, variant, backend`,
+nullable `installedReleaseId, selectedReleaseId, runningReleaseId, previousReleaseId`,
+`held, busy, restartRequired, reason` (nullable), `downloadBytes`,
+`dependencies` (array of `{unitId,releaseId,variant}`) and `actions`.
+Use release IDs, not version string comparisons.
 
-`POST /setup/catalogue/rollback` restores the verified `components.previous.snapshot`. The snapshot being replaced becomes the previous one, so the rollback itself can be rolled back.
+POST `/setup/download` accepts exactly one target: the existing ids, requirement or
+queue control, or `{"package":{"unitId":"primary","releaseId":"a","variant":"q8_0","digest":"<digest>","action":"install","offline":false}}`.
+Actions: install, update, select, hold, unhold, repair, rollback. Offline forbids
+network transfer. Install stages a generation; select chooses it. Update asks to
+select after verification; selection can wait for unload or restart.
+
+POST `/setup/import` also accepts `{"path":"<absolute folder>","package":<same package object>}`
+with offline true and install, update or repair. Supply the signed files (including
+original archives) at their root-relative paths in that folder. The direct import
+form `{path,id?}` retains its existing report.
+
+Package success is HTTP 200 with exactly `{"download":<DownloadJob>}` for queued
+work (same item schema as status.queue.items; control by id and attempt), or
+`{"status":<GET /setup/status response>}` for synchronous actions including import.
+Package mutations are local-window only (403 window_required for an agent header
+or foreign Origin). Errors use `{code,detail}`: 400 invalid_request, 409 digest_changed,
+package_incompatible, busy, held, not_installed, selection_changed, dependency_busy,
+rollback_unavailable, offline_missing or offline_import_failed, 507 disk_space.
+
+### Catalogue metadata
+
+`GET /setup/catalogue` reads the signed component channel without starting a check. All five routes return the same state on success (HTTP 200), not the file table:
+
+- Active catalogue: `revision`, `digest` (SHA-256 of the signed JSON), `updated_at`, `source` (`built-in` or `downloaded`), `overrides_count`, `status` (`built-in`, `updated` or `error`), `can_rollback`, `built_in_revision` and `highest_revision` (highest confirmed revision).
+- Check: `check_status` (`idle`, `repaired`, `offline`, `current`, `available`, `unavailable`, `rejected`, `conflict` or `stale`), nullable `checked_at` (Unix seconds), `checked_url` (public channel address), `refresh_error` (diagnostic) and `candidate` (null or `{revision, digest, updated_at, overrides_count}`).
+
+All four POST actions are window controls, not agent tools. A request with any `x-speech-agent` header (even `0`) or a foreign Origin is refused with 403 before body parsing, including JSON requests. The normal local Host guard still applies.
+
+`POST /setup/catalogue/check` takes `{"offline": true}` for a strictly local check: no transport, no publication, and no clearing of the prior candidate or network diagnostics. With `{}` or `{"offline": false}`, the window explicitly checks the published channels for `components.json` and its matching minisign signature. A candidate must verify for `speech-studio`, schema 1, and be newer than **highest_revision**, not merely the active revision. A matching active copy is current. A check never activates a candidate. Read `check_status` and `refresh_error`: even `unavailable`, `rejected`, `conflict` and `stale` are check results (200), not successful updates.
+
+`POST /setup/catalogue/accept` takes exactly `{revision, digest}` from the reviewed candidate: a positive unsigned 64-bit integer and 64 lowercase hexadecimal characters. It publishes that verified pair without downloading again, saving the replaced snapshot for rollback. Repeating the exact active pair returns 200 without rewriting it. A missing or changed candidate, or a superseded check, returns 409 `catalogue_changed`; check again.
+
+Both actions require an `application/json` object of at most 1024 bytes, with no other fields (including addresses, paths, pins or commands). Errors use `{code, detail}`: 400 `bad_catalogue_request`, 413 `catalogue_body_too_large`, 415 `catalogue_json_required`, or for other check/accept failures respectively 502 `catalogue_check_failed` and 500 `catalogue_accept_failed`.
+
+`POST /setup/catalogue/refresh` (no body required) performs an online check and accepts an available candidate in one action, without review. A current catalogue needs no change. Failure returns 502 `catalogue_refresh_failed`.
+
+`POST /setup/catalogue/rollback` (no body required) swaps the active metadata with the verified `components.previous.snapshot`, so the swap itself can be reversed. It does not lower `highest_revision`. Missing previous metadata returns 409 `no_rollback`; other failures return 500 `rollback_failed`. These routes only affect catalogue metadata (the setup manifest's download URL, size and SHA-256 pins). They do not install or roll back binaries or models, or change the selected model.
 
 # Speech export
+
+### Verified playback
+
+Use the existing `/projects/{pid}/exports/{file}` URL with the URL-encoded export ID
+from `GET /renders` (including for nested files), not a filesystem path. The list
+does not fingerprint audio. Ordinary downloads, recipes and the MCP tool are unchanged.
+
+1. For the selected audio only, send `HEAD ?render_probe=1` with caching disabled.
+   On 200 read `X-Speech-Render-Revision` (opaque 64 hexadecimal characters, bound
+   to project, export ID and all bytes). Compare it with the saved value before
+   resuming. This is neither a project revision nor an access token.
+2. Set the media URL to the same path with `?render_rev=<URL-encoded revision>`.
+   GET supports 200, a single byte range (206), or 416 with `Content-Range: bytes */size`.
+   HEAD on this URL rechecks the version without a response body. Both variants
+   send `Cache-Control: no-store`; the studio origin can read the revision header.
+3. On playback failure recheck with that conditional HEAD. 409 means changed
+   (`render_changed` on GET), 404 missing, 423 unfinished import (`import_pending`),
+   503 verification unavailable, 403 access denied. Never switch to an unchecked URL.
+   Empty, duplicate, combined or malformed parameters, paths, non-audio probes and
+   GET with `render_probe` return 400. If an already streaming file changes,
+   the stream can terminate early; no unverified block is sent.
 
 `POST /projects/{pid}/export` returns a job ID. By default it exports the entire project. Pass `chapter` for a chapter, `ids` for a set of block IDs, or both for their intersection. Blocks follow project order. Hidden and non-speaking blocks are skipped. Additional timeline tracks are included only in whole-project exports.
 
@@ -15,6 +110,23 @@ With `per_block: true`, the job encodes each take as its own file. An optional `
 Both filename templates (`export_name` and `clip_name`) accept a width from 1 to 20 after `n`. For the first file, `{n3}` gives `001` and `{n5}` gives `00001`. The width is a minimum. Plain `{n}` uses two digits for joined exports and three for separate clips.
 
 `GET /jobs/{job_id}/events` streams progress and the terminal result. Separate-file progress includes the output `folder` and a `saved` count. `POST /jobs/{job_id}/cancel` requests cancellation. Files that have already been saved remain in the output directory.
+
+# Exact voice copies
+
+`POST /voices/exact-copies` takes JSON `{"names":["A","B"],"expected_audio":["…","…"]}`.
+Use a nonempty ordered list of unique literal local library names, not display labels or paths.
+The window supplies the optional parallel array of full `audio_revision` values from /voices.
+Bad input or unequal array lengths return 400; stale revisions or changed snapshots (including
+variant parents) return 409 `voice_source_changed`. MCP `voices_exact_copies` forwards only names.
+
+200 example: `{"groups":[{"names":["A","B"],"different":["consent"]}],"checked":2,"skipped":[]}`.
+Groups of two or more and their members follow selection order. Comparison covers current
+recordings only: native sample format, rate, ordered channels and all decoded frames.
+Flags: transcript, source (including revision), consent, license, variant (parent or label).
+Checked includes singletons; every other input occurs once in skipped as {name,reason}:
+unavailable (including hidden), unsupported, invalid_audio or read_failed.
+No audio, transcripts, paths or fingerprints returned. Read only: neither identity evidence
+nor permission to merge, delete or transfer rights.
 
 # Voice library transfer
 

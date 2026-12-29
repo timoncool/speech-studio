@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "ab_glyph"
-version = "0.2.32"
+version = "0.2.33"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "01c0457472c38ea5bd1c3b5ada5e368271cb550be7a4ca4a0b4634e9913f6cc2"
+checksum = "b197ad61b81eb8cd7e6feaab2e6c3bbca6c3a6f0ab37555c193658a7ff2bffe9"
 dependencies = [
  "ab_glyph_rasterizer",
  "owned_ttf_parser",
@@ -24,7 +24,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-tcpp",
  "hound",
  "libc",
@@ -221,7 +221,7 @@ checksum = "1254ebf6529f3763c491acfb5ab6e960809e3c75a38584cc664f8c5667fb7107"
 [[package]]
 name = "audio-post"
 version = "0.1.0"
-source = "git+https://github.com/timoncool/YuE2-Studio?rev=a9924fbe415443fc33a0016f8acb61af5444e470#a9924fbe415443fc33a0016f8acb61af5444e470"
+source = "git+https://github.com/timoncool/YuE2-Studio?rev=ccd4e701b5dfa3331bc09963774ba36806fc89c9#ccd4e701b5dfa3331bc09963774ba36806fc89c9"
 dependencies = [
  "anyhow",
  "audioadapter",
@@ -265,15 +265,6 @@ name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
-
-[[package]]
-name = "autotools"
-version = "0.2.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef941527c41b0fc0dd48511a8154cd5fc7e29200a0ff8b7203c5d777dbc795cf"
-dependencies = [
- "cc",
-]
 
 [[package]]
 name = "aws-lc-rs"
@@ -1187,7 +1178,7 @@ dependencies = [
  "acpp-server",
  "audioadapter",
  "audioadapter-buffers",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-tcpp",
  "hound",
  "ort",
@@ -1206,7 +1197,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "ab_glyph",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1216,22 +1207,6 @@ dependencies = [
 name = "dub-core"
 version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
-dependencies = [
- "iced-x86",
- "libc",
- "num-bigint",
- "num2words2-core",
- "object",
- "ort",
- "regex",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "dub-core"
-version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323#c0cf76214fcc6faf36742fdbc115539dfce7e323"
 dependencies = [
  "iced-x86",
  "libc",
@@ -1250,7 +1225,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "dub-asr",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "hound",
  "image",
  "ndarray",
@@ -1268,7 +1243,7 @@ source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968
 dependencies = [
  "anyhow",
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "hound",
  "http",
  "hyper-util",
@@ -1286,7 +1261,7 @@ name = "dub-sep"
 version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "thiserror 2.0.21",
  "tracing",
  "windows-sys 0.61.2",
@@ -1306,7 +1281,7 @@ version = "2.0.0"
 source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
 dependencies = [
  "base64 0.23.1",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-llm",
  "hound",
  "regex",
@@ -1404,9 +1379,9 @@ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "espeak-ng"
-version = "0.2.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "213ed87669515192b61f34dc6d6c36adeb75ae424b63e32612a65a1e21e9bee3"
+checksum = "e585b54be683907d450a188657fc03c48e009595b2731b4ea50a2145737f5c50"
 dependencies = [
  "bitflags 2.13.2",
  "espeak-ng-data-dict-ar",
@@ -1430,99 +1405,99 @@ dependencies = [
 
 [[package]]
 name = "espeak-ng-data-dict-ar"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0cc5a68c7b647a8985e0f30d46b7818fdfe9407183b802f3df4a2a426e0ba58"
+checksum = "c9a1b51fcbb4e5351209841d16df6f08ef5b80de7f032f966ac1eae4741c24e2"
 
 [[package]]
 name = "espeak-ng-data-dict-cmn"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eeedf7da774b411a2f7d891595471e087629792bc5bbe763c3359f8a2dc0bf06"
+checksum = "5c6bdb87f48e6bda3a7ff788a02bd3efd4c161034004ba6b93f4014e10514d30"
 
 [[package]]
 name = "espeak-ng-data-dict-de"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f57e3d0c224fecad5bce06b846339d3107c24ee8b67aeb2a595856b2110f25a"
+checksum = "2c5975aa062bc7d7609e53e0f9dbe3d91d1af8cacfd030a2a2327880c4bd61dd"
 
 [[package]]
 name = "espeak-ng-data-dict-en"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f231805f816e50caa02fc9266ba9e7ba842bc1439ed5dc4adc8aa09a745aa4a"
+checksum = "e68c36e5f6fa31d0da74b66bd356478540ae87dba31a3f43fe24966797f5aa0f"
 
 [[package]]
 name = "espeak-ng-data-dict-es"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e125e5571d38d2e3ac752fd72d4bcf2119a4d9af95cb0cd97a4d8d2692567c5f"
+checksum = "1fdd289d5e5709b88e9a3afa74047598b768d5e85353d83725fd1323b1948be2"
 
 [[package]]
 name = "espeak-ng-data-dict-fr"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22bfa135ac45c5c58e0f254144845add795bdab2d4aea094c70f9d5352e15684"
+checksum = "69ad3bcfac67a80ad1254850f477cb5e0b9ed4a19ce83d1e9cd460fda40389f4"
 
 [[package]]
 name = "espeak-ng-data-dict-hi"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "762416ba3206136f1833c02714e3263e8270c48d20a42b3d664aaf298502b722"
+checksum = "a056bbce78df43498eb55547eb7f965a33f0db3311bbdef6b05328d797dd617f"
 
 [[package]]
 name = "espeak-ng-data-dict-it"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "28d10cde865ed26b37f96652dd8b9a42170facc3bea8a0272fd5f197fb693d50"
+checksum = "fb526dedbeeae716cce99332bda8407006e66f706ce1e94c0afb69e4122bbef4"
 
 [[package]]
 name = "espeak-ng-data-dict-ja"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90c619c0b59c3c94206420e5f1cd49629cf5dfe19e89b317451764688fafd1d9"
+checksum = "82db40c3a4b0bce66376684730326484f8b40ca6114e18e55cbaa36f3b36c30b"
 
 [[package]]
 name = "espeak-ng-data-dict-ko"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "257489d49ea6a828321d84daba2ff4a1a6b129ae637a652b39ba74b7721462c9"
+checksum = "04fe6a3a306c1a71fc9404f3aa98a5c14645f4c57ad5c75b9b1dd568b5f0be2a"
 
 [[package]]
 name = "espeak-ng-data-dict-pl"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c350c7a8297e64649aba862eda10affcade5a0e1b7041db2898baf95d77ba18"
+checksum = "7ee67f3705c5faffef9435aaa818b06c5aab4f2376bc7980a6fba0aca951ec27"
 
 [[package]]
 name = "espeak-ng-data-dict-pt"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ebda03d7c45f5536bb4d186a269eddf3d884162bea6f93f29ccc34c5a1623af"
+checksum = "45a6ee2309ff3f69b823fc49d21eae7b02328a45b37d252b58e0d830ea2e87b8"
 
 [[package]]
 name = "espeak-ng-data-dict-ru"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a3fdd2e2de742f9212265f96df0bff7ad4f8d866493d121b5c922ce65be88277"
+checksum = "4c6c490e9eba3d9a3af6117c23a17e11ba41f641f218002add4c41a5470290c9"
 
 [[package]]
 name = "espeak-ng-data-dict-tr"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82c35a4f92f5a0fff0ad51e7c3e46564a394443d73a4d3fcdb015d37e565432e"
+checksum = "f4fc78a25655dc6783f13fab9dcbb6180e10c1ba94b491c21a03feb7c9fd22bf"
 
 [[package]]
 name = "espeak-ng-data-dict-uk"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1254487cf3945687c214ca3e5688c45e5c6c97d6a74770d7d93916111eb1b68e"
+checksum = "d8372eee4424953c0bcbbfd2127b05432f331f317011505fef44ca4a7d3de7c2"
 
 [[package]]
 name = "espeak-ng-data-phonemes"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "73639acc81fa0d350dd6fef933d4a935b6f8b93ef74455c9eebf1f3873253e0d"
+checksum = "2316cb62b29064ff7cfdde58c1562630a85f9d0bdd44d5c07bfe5a07840a7553"
 
 [[package]]
 name = "euclid"
@@ -2087,6 +2062,19 @@ name = "hashbrown"
 version = "0.12.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a9ee70c43aaf417c914396645a0fa852624801b24ebb7ae78fe8272889ac888"
+
+[[package]]
+name = "hashbrown"
+version = "0.16.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "841d1cc9bed7f9236f321df977030373f4a4163ae1a7dbfe1a51a2c1a51d9100"
+dependencies = [
+ "allocator-api2",
+ "equivalent",
+ "foldhash",
+ "serde",
+ "serde_core",
+]
 
 [[package]]
 name = "hashbrown"
@@ -2700,12 +2688,13 @@ dependencies = [
 
 [[package]]
 name = "js-sys"
-version = "0.3.107"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a"
+checksum = "33915f1f0a132c7128a9498205a2a52446ad796544e3e3b95dda059c48b7a849"
 dependencies = [
  "cfg-if",
  "futures-util",
+ "tokio",
  "wasm-bindgen",
 ]
 
@@ -2786,9 +2775,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libflac-sys"
@@ -2943,9 +2932,9 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lzma-rust2"
-version = "0.25.0"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef1d73c59a56771343712b22ea5615092c612c16ba291c0979e3105dfeec4890"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
 dependencies = [
  "sha2 0.11.3",
 ]
@@ -3075,9 +3064,9 @@ checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
 
 [[package]]
 name = "minisign-verify"
-version = "0.3.0"
+version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "871285dc19d8d0ebe0eef3d0e99a205f2a71363b122632cbbfa4a6c370a960ce"
+checksum = "beec7eed7f5c4e28fcd0d431e33deda1cc005573e05cf652d00039e7a8877075"
 
 [[package]]
 name = "miniz_oxide"
@@ -3144,22 +3133,20 @@ dependencies = [
 
 [[package]]
 name = "mp3lame-encoder"
-version = "0.2.5"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "60cb9bdd89806317373e36ff745f264b7ed7ffc5bc5aab02dc7d1b837c16a8d4"
+checksum = "a768064bbfe7e0853bda4d0fd9c2ee65e4642f9a4d085265a2a12702a8d30f78"
 dependencies = [
  "mp3lame-sys",
 ]
 
 [[package]]
 name = "mp3lame-sys"
-version = "0.1.11"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54e3b1772db47828840702e5a2e05694527f731abadf9b931355d54035f019d8"
+checksum = "a01c8bcc75d256a40b8e3c8dfefbbebe704eef1615cab5025bf362ba2a55f0c0"
 dependencies = [
- "autotools",
  "cc",
- "libc",
 ]
 
 [[package]]
@@ -3649,9 +3636,9 @@ checksum = "1a80800c0488c3a21695ea981a54918fbb37abf04f4d0720c453632255e2ff0e"
 
 [[package]]
 name = "owned_ttf_parser"
-version = "0.25.1"
+version = "0.25.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36820e9051aca1014ddc75770aab4d68bc1e9e632f0f5627c4086bc216fb583b"
+checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
@@ -4216,7 +4203,7 @@ dependencies = [
  "percent-encoding",
  "quick-xml 0.42.0",
  "thiserror 2.0.21",
- "zip 9.9.0",
+ "zip 9.10.1",
 ]
 
 [[package]]
@@ -4430,18 +4417,18 @@ dependencies = [
 
 [[package]]
 name = "roxmltree"
-version = "0.21.2"
+version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9da7f59328b09405b181fee1018925fad50f157afb43c0c0f5c522c256dd5907"
+checksum = "4a9cd7b33b8883867a277a43930e18c9ba8a6e0c4950fddc95e4bab50609787a"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "rubato"
-version = "5.1.0"
+version = "5.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b4da228e06632d025557f798114057cf27a4c6a71d40024c84d6db82fa5ef4a"
+checksum = "bea0c5a5abf647b38a9b1965cc00189af6a9988721a04e87a71c1721ea2ebff1"
 dependencies = [
  "audioadapter",
  "audioadapter-buffers",
@@ -4617,6 +4604,19 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "safetensors"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "79b079b829cb27a1c3c374341345ed2e8b2c0c839034522cee576c140bd7f846"
+dependencies = [
+ "hashbrown 0.16.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "same-file"
@@ -4985,6 +4985,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "speech-ipa-proposal"
+version = "0.1.0"
+dependencies = [
+ "uccharan",
+ "unicode-normalization",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "speech-server"
 version = "0.5.0"
 dependencies = [
@@ -5005,7 +5014,7 @@ dependencies = [
  "drama",
  "dub-asr",
  "dub-captions",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-faces",
  "dub-llm",
  "dub-sep",
@@ -5029,6 +5038,7 @@ dependencies = [
  "mime_guess",
  "minisign-verify",
  "num-bigint",
+ "num2words2-core",
  "nvml-wrapper",
  "ort",
  "pdf-extract",
@@ -5042,16 +5052,18 @@ dependencies = [
  "roxmltree",
  "rubato",
  "rust-genai",
+ "safetensors",
  "scraper",
  "serde",
  "serde_json",
  "sha2 0.11.3",
  "speech-engines",
  "speech-i18n",
+ "speech-ipa-proposal",
  "speech-setup",
  "speech-sys",
  "speech-text",
- "studio-hub-client 0.1.0 (git+https://github.com/timoncool/studio-hub-client?rev=096595d4c4b9ac07dcc5221d79aaa41b4667c36e)",
+ "studio-hub-client",
  "subtle",
  "sysinfo",
  "tar",
@@ -5070,7 +5082,7 @@ dependencies = [
  "uuid",
  "vs-providers",
  "windows-sys 0.61.2",
- "zip 9.9.0",
+ "zip 9.10.1",
 ]
 
 [[package]]
@@ -5079,7 +5091,7 @@ version = "0.5.0"
 dependencies = [
  "acpp-server",
  "dub-asr",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30)",
+ "dub-core",
  "dub-llm",
  "dub-tcpp",
  "flate2",
@@ -5091,20 +5103,20 @@ dependencies = [
  "sha2 0.11.3",
  "speech-i18n",
  "speech-sys",
- "studio-hub-client 0.1.0 (git+https://github.com/timoncool/studio-hub-client?rev=365c2b757bfddd45fff67e7264b41f4f961a0032)",
+ "studio-hub-client",
  "tar",
  "tempfile",
  "tracing",
  "ureq",
  "uuid",
- "zip 9.9.0",
+ "zip 9.10.1",
 ]
 
 [[package]]
 name = "speech-sys"
 version = "0.5.0"
 dependencies = [
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323)",
+ "dub-core",
  "libc",
  "nvml-wrapper",
  "serde",
@@ -5118,7 +5130,7 @@ name = "speech-text"
 version = "0.5.0"
 dependencies = [
  "blake3",
- "dub-core 2.0.0 (git+https://github.com/timoncool/dub-studio?rev=c0cf76214fcc6faf36742fdbc115539dfce7e323)",
+ "dub-core",
  "fancy-regex 0.20.2",
  "flate2",
  "fst",
@@ -5254,25 +5266,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "studio-hub-client"
-version = "0.1.0"
-source = "git+https://github.com/timoncool/studio-hub-client?rev=365c2b757bfddd45fff67e7264b41f4f961a0032#365c2b757bfddd45fff67e7264b41f4f961a0032"
-dependencies = [
- "axum",
- "chrono",
- "hmac",
- "machine-uid",
- "regex",
- "reqwest 0.13.5",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5371,9 +5364,9 @@ dependencies = [
 
 [[package]]
 name = "tar"
-version = "0.4.46"
+version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3f6221d9a6003c78398e3b239969f352578258df48c8eb051caadae0015bc840"
+checksum = "371538b942cd836601a670383ddda29bd103594ebfeec5b0aa66e3de8365287c"
 dependencies = [
  "filetime",
  "libc",
@@ -5564,19 +5557,18 @@ dependencies = [
 
 [[package]]
 name = "tokio"
-version = "1.54.1"
+version = "1.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b52fd3255258d26fac7264ab5a76b53c13367136dc011d3d6ad4f8ed070396a3"
+checksum = "ecb21a858e7bdbe77dd1bc4a733743458aa1264d26f127ee7de297c57de2af1e"
 dependencies = [
  "bytes",
  "libc",
  "mio",
- "parking_lot",
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
  "tokio-macros",
- "windows-sys 0.61.2",
+ "windows-link 0.101.0",
 ]
 
 [[package]]
@@ -5765,9 +5757,9 @@ checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
 
 [[package]]
 name = "tracing"
-version = "0.1.44"
+version = "0.1.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "63e71662fa4b2a2c3a26f570f037eb95bb1f85397f3cd8076caed2f026a6d100"
+checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "log",
  "pin-project-lite",
@@ -5777,13 +5769,13 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -5809,9 +5801,9 @@ dependencies = [
 
 [[package]]
 name = "tracing-subscriber"
-version = "0.3.23"
+version = "0.3.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
+checksum = "9e98ad6ef3fc67ef03a0d0907ced80cb96de58862a9bcca4cb7b97405178c213"
 dependencies = [
  "matchers",
  "nu-ansi-term",
@@ -5837,21 +5829,17 @@ dependencies = [
 
 [[package]]
 name = "trash"
-version = "5.4.0"
+version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7363f9516b65bd2e855f4e6c3338b1a98efc2773c25349c958908897e1170ded"
+checksum = "9e1720ba5e47e99caccf9c4ffa27fff6721ef3739be724bca9f1cff22e6a4e79"
 dependencies = [
  "jiff 1.1.1",
  "libc",
  "log",
  "objc2",
  "objc2-foundation",
- "once_cell",
- "percent-encoding",
- "scopeguard",
  "urlencoding",
  "windows",
- "windows-core",
 ]
 
 [[package]]
@@ -5920,6 +5908,11 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "uccharan"
+version = "1.2.2"
+source = "git+https://github.com/alexeydott/uccharan?rev=d9ca4bc84fd3495da21cfc37f867153e277841d6#d9ca4bc84fd3495da21cfc37f867153e277841d6"
 
 [[package]]
 name = "unic-langid"
@@ -6119,9 +6112,9 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "uuid"
-version = "1.29.3"
+version = "1.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+checksum = "22fba122fa19a06b197404c06a270ca3f71336b6be37e3caacbb1f8060bd844b"
 dependencies = [
  "getrandom 0.4.4",
  "js-sys",
@@ -6230,9 +6223,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c"
+checksum = "18e5f814917065b8ddd19846d13f505774b4a5467eecb0bbe8d4b09212855868"
 dependencies = [
  "cfg-if",
  "rustversion",
@@ -6242,20 +6235,19 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-futures"
-version = "0.4.80"
+version = "0.4.81"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e14e0327cb5368ad60ccb22d04a9827a693c95a926d8d125e9fa39e0baec501"
+checksum = "251b574f4957d9436b8af2536b4a26570593b4d752187881b07d9e231d5e608c"
 dependencies = [
  "js-sys",
- "tokio",
  "wasm-bindgen",
 ]
 
 [[package]]
 name = "wasm-bindgen-macro"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9"
+checksum = "d872aa2e0562d356030319721e531a8ed7d9a5993665fdbec34164f39b91b1a8"
 dependencies = [
  "quote",
  "wasm-bindgen-macro-support",
@@ -6263,9 +6255,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-macro-support"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a"
+checksum = "7ee02243e690d838d8614750216a99a50c90d06273916bfe0fc863c708b95fe1"
 dependencies = [
  "bumpalo",
  "proc-macro2",
@@ -6276,9 +6268,9 @@ dependencies = [
 
 [[package]]
 name = "wasm-bindgen-shared"
-version = "0.2.130"
+version = "0.2.131"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e"
+checksum = "dade1fafdb9d96e4fe7a4797eab844745770c213fed7782d44f9315167bc87b4"
 dependencies = [
  "unicode-ident",
 ]
@@ -6311,9 +6303,9 @@ dependencies = [
 
 [[package]]
 name = "web-sys"
-version = "0.3.107"
+version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88"
+checksum = "9c9d4be7b2cd23cc3846041f92aad9858065ac34a8c384770c82e5f6a5a2f937"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
@@ -6826,9 +6818,9 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "9.9.0"
+version = "9.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
+checksum = "2818a6b0a5ec71ca380f55ac6af397b26bfdb8e3764115e2e628245e096a6611"
 dependencies = [
  "constant_time_eq",
  "crc32fast",

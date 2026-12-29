@@ -13,6 +13,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use crate::app::component_sessions::JobSnapshot;
+use crate::audio::media;
 
 /// Компонент менеджера моделей.
 pub const COMPONENT: &str = "ytdlp";
@@ -136,21 +138,11 @@ fn record_path(repo_root: &Path) -> PathBuf {
     dir(repo_root).join(RECORD)
 }
 
-/// ffmpeg, которым пользуется студия: скачанный компонент или найденный в PATH (как у рендера).
-fn ffmpeg_dir(repo_root: &Path) -> Option<PathBuf> {
-    let own = repo_root.join("tools").join("ffmpeg");
-    let name = format!("ffmpeg{SUFFIX}");
-    if own.join(&name).is_file() && own.join(format!("ffprobe{SUFFIX}")).is_file() {
-        return Some(own);
-    }
-    std::env::var_os("PATH").and_then(|paths| std::env::split_paths(&paths).find(|d| d.join(&name).is_file()))
-}
-
 // ─── Обновления рядом с закреплённой версией ────────────────────────────────
 
 /// tools/yt-dlp/update.json: проверенная новая версия (если есть) и когда смотрели релизы.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-struct UpdateRecord {
+pub(crate) struct UpdateRecord {
     /// Версия, прошедшая проверку, и её файл в tools/yt-dlp/update.
     version: Option<String>,
     file: Option<String>,
@@ -165,14 +157,18 @@ struct UpdateRecord {
     last_error_code: Option<String>,
 }
 
-fn read_record(repo_root: &Path) -> UpdateRecord {
+pub(crate) fn read_record(repo_root: &Path) -> UpdateRecord {
     let path = record_path(repo_root);
     match std::fs::read_to_string(&path) {
         Ok(text) => serde_json::from_str(&text).unwrap_or_else(|e| {
             tracing::warn!("{} is unreadable ({e}); yt-dlp updates are not taken into account", path.display());
             UpdateRecord::default()
         }),
-        Err(_) => UpdateRecord::default(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => UpdateRecord::default(),
+        Err(e) => {
+            tracing::warn!("{}: {e}", path.display());
+            UpdateRecord { last_error: Some(e.to_string()), last_error_code: Some("io".into()), ..Default::default() }
+        }
     }
 }
 
@@ -197,24 +193,32 @@ fn newer(candidate: &str, than: &str) -> bool {
 
 /// Рабочий exe: проверенное обновление, если его файл цел, иначе закреплённый. `problem` — почему обновление,
 /// записанное как рабочее, не взято.
-struct Active {
-    exe: PathBuf,
-    version: String,
-    updated: bool,
-    problem: Option<String>,
+pub(crate) struct Active {
+    pub(crate) exe: PathBuf,
+    pub(crate) version: String,
+    pub(crate) updated: bool,
+    pub(crate) problem: Option<String>,
 }
 
-fn active(repo_root: &Path, rec: &UpdateRecord) -> Active {
+pub(crate) fn active(repo_root: &Path, rec: &UpdateRecord) -> Active {
     let pinned = Active { exe: pinned_exe(repo_root), version: PINNED_VERSION.to_string(), updated: false, problem: None };
+    active_with(repo_root, rec, pinned)
+}
+
+fn active_with(repo_root: &Path, rec: &UpdateRecord, pinned: Active) -> Active {
     let (Some(version), Some(file), Some(size)) = (&rec.version, &rec.file, rec.size) else { return pinned };
     // Студия с тех пор закрепила версию не старше обновления: оно просто устарело.
-    if !newer(version, PINNED_VERSION) {
+    if !newer(version, &pinned.version) {
         return pinned;
     }
     let exe = updates_dir(repo_root).join(file);
-    let len = std::fs::metadata(&exe).map(|m| m.len()).ok();
-    if len != Some(size) {
-        let problem = t!("ytdlp-update-missing", version = version.clone(), path = exe.display().to_string(), pinned = PINNED_VERSION);
+    if !valid_tag(version) || file != &format!("yt-dlp-{version}{SUFFIX}")
+        || !exe.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == size)
+        || media::executable(&exe).is_err()
+        || !rec.sha256.as_ref().is_some_and(|expected|
+            speech_setup::sha256_file(&exe, &|| false).is_ok_and(|hash| hash.as_ref() == Some(expected)))
+    {
+        let problem = t!("ytdlp-update-missing", version = version.clone(), path = exe.display().to_string(), pinned = pinned.version.clone());
         return Active { problem: Some(problem), ..pinned };
     }
     Active { exe, version: version.clone(), updated: true, problem: None }
@@ -247,18 +251,71 @@ pub struct ToolStatus {
     pub last_error_code: Option<String>,
 }
 
+struct Installation {
+    snapshot: JobSnapshot,
+    pinned: Active,
+    deno: PathBuf,
+    managed: bool,
+}
+
+fn installation(root: &Path, version: impl FnOnce(&Path) -> Result<String, String>) -> Result<Installation, String> {
+    let snapshot = media::tool_snapshot(root)?;
+    let mut legacy = crate::setup::manifest().into_iter().find(|c| c.id == COMPONENT)
+        .ok_or_else(|| "missing ytdlp component".to_string())?;
+    let files = legacy.files;
+    let markers = legacy.markers;
+    let mut managed = false;
+    let mut resolve = |unit, name: &str, archive: &str| -> Result<PathBuf, String> {
+        let relative = format!("{DIR}/{name}");
+        let path = match snapshot.acquire(unit) {
+            Ok(lease) => {
+                managed = true;
+                let path = lease.lookup(&relative).map_err(|e| e.to_string())?;
+                lease.confirm(lease.generation(), true).map_err(|e| e.to_string())?;
+                path
+            }
+            Err(e) if e.to_string() == "not_selected" => {
+                let file = files.iter().find(|f| f.dest_rel == format!("{DIR}/{archive}"))
+                    .ok_or_else(|| format!("missing pin: {archive}"))?;
+                let marker = markers.iter().find(|m| m.rel == relative)
+                    .ok_or_else(|| format!("missing marker: {relative}"))?;
+                legacy.files = std::slice::from_ref(file);
+                legacy.markers = std::slice::from_ref(marker);
+                if !crate::setup::component_status(root, &legacy).installed {
+                    return Err(t!("ytdlp-component-missing"));
+                }
+                root.join(&relative)
+            }
+            Err(e) => return Err(e.to_string()),
+        };
+        media::executable(&path)?;
+        Ok(path)
+    };
+    let exe = resolve(COMPONENT, EXE, EXE)?;
+    let deno = resolve("deno", DENO, "_deno.zip")?;
+    let version = if exe == pinned_exe(root) { PINNED_VERSION.into() } else { version(&exe)? };
+    if !valid_tag(&version) { return Err("invalid yt-dlp version".into()); }
+    let pinned = Active { exe, version, updated: false, problem: None };
+    Ok(Installation { snapshot, pinned, deno, managed })
+}
+
 pub fn status(repo_root: &Path) -> ToolStatus {
     let rec = read_record(repo_root);
-    let act = active(repo_root, &rec);
-    let installed = crate::setup::manifest()
-        .iter()
-        .find(|c| c.id == COMPONENT)
-        .is_some_and(|c| crate::setup::component_status(repo_root, c).installed);
+    let (installed, pinned_version, act) = match installation(repo_root, run_version) {
+        Ok(base) => (true, base.pinned.version.clone(), active_with(repo_root, &rec, base.pinned)),
+        Err(error) => {
+            tracing::debug!("yt-dlp unavailable: {error}");
+            let mut act = active(repo_root, &rec);
+            act.updated = false;
+            act.version = PINNED_VERSION.into();
+            (false, PINNED_VERSION.to_string(), act)
+        }
+    };
     ToolStatus {
         installed,
         update_available: rec.latest.as_deref().is_some_and(|l| newer(l, &act.version)),
         version: act.version,
-        pinned_version: PINNED_VERSION.to_string(),
+        pinned_version,
         updated: act.updated,
         latest: rec.latest.clone(),
         checked_at: rec.checked_at,
@@ -274,7 +331,11 @@ pub fn update_in_background_if_due(repo_root: &Path) {
     if now_s().saturating_sub(rec.checked_at) < CHECK_EVERY_S || !pinned_exe(repo_root).is_file() {
         return;
     }
-    start_update(repo_root);
+    match installation(repo_root, run_version) {
+        Ok(base) if !base.managed => { start_update(repo_root); }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("yt-dlp background check skipped: {e}"),
+    }
 }
 
 /// Запустить проверку и установку обновления своим потоком. false — одно уже идёт.
@@ -321,9 +382,11 @@ fn sum_for(sums: &str, name: &str) -> Option<String> {
 /// Проверить релизы и, если есть новее рабочей, поставить её рядом. Ошибка остаётся в update.json и в статусе;
 /// попытка считается проверкой и при ошибке, иначе недоступный GitHub дёргали бы при каждой пробе ссылки.
 fn update(repo_root: &Path) -> Result<(), UrlError> {
+    let _permit = crate::model_storage::writer(repo_root).map_err(|e| UrlError::new("busy", e.code))?;
     let mut rec = read_record(repo_root);
     rec.checked_at = now_s();
-    let res = update_with(repo_root, &mut rec, RELEASES_API, DOWNLOAD_BASE);
+    let base = installation(repo_root, run_version).map_err(|e| UrlError::new("tool_missing", e))?;
+    let res = update_with(repo_root, &mut rec, RELEASES_API, DOWNLOAD_BASE, base.pinned, run_version);
     rec.last_error = res.as_ref().err().map(|e| e.detail.clone());
     rec.last_error_code = res.as_ref().err().map(|e| e.code.to_string());
     write_record(repo_root, &rec)?;
@@ -331,8 +394,15 @@ fn update(repo_root: &Path) -> Result<(), UrlError> {
 }
 
 /// `api` — последний релиз (GitHub API), `releases` — откуда качать файлы релиза по тегу.
-fn update_with(repo_root: &Path, rec: &mut UpdateRecord, api: &str, releases: &str) -> Result<(), UrlError> {
-    if !pinned_exe(repo_root).is_file() {
+fn update_with(
+    repo_root: &Path,
+    rec: &mut UpdateRecord,
+    api: &str,
+    releases: &str,
+    pinned: Active,
+    check_version: impl FnOnce(&Path) -> Result<String, String>,
+) -> Result<(), UrlError> {
+    if !pinned.exe.is_file() {
         return Err(UrlError::new("tool_missing", t!("url-ytdlp-missing")));
     }
     let client = http()?;
@@ -348,10 +418,10 @@ fn update_with(repo_root: &Path, rec: &mut UpdateRecord, api: &str, releases: &s
         return Err(UrlError::new("update_failed", t!("ytdlp-tag-not-version", tag = tag.clone())));
     }
     rec.latest = Some(tag.clone());
-    if rec.version.as_deref().is_some_and(|v| !newer(v, PINNED_VERSION)) {
+    if rec.version.as_deref().is_some_and(|v| !newer(v, &pinned.version)) {
         drop_stale_update(repo_root, rec);
     }
-    let current = active(repo_root, rec);
+    let current = active_with(repo_root, rec, pinned);
     if !newer(&tag, &current.version) {
         return Ok(());
     }
@@ -383,7 +453,7 @@ fn update_with(repo_root: &Path, rec: &mut UpdateRecord, api: &str, releases: &s
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).map_err(|e| UrlError::new("io", format!("{}: {e}", dest.display())))?;
     }
-    let said = run_version(&dest);
+    let said = check_version(&dest);
     if said.as_deref() != Ok(tag.as_str()) {
         let _ = std::fs::remove_file(&dest);
         let why = match said {
@@ -396,20 +466,14 @@ fn update_with(repo_root: &Path, rec: &mut UpdateRecord, api: &str, releases: &s
     rec.file = Some(file.clone());
     rec.sha256 = Some(want);
     rec.size = Some(size);
-    for old in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let name = old.file_name().to_string_lossy().into_owned();
-        if name != file {
-            if let Err(e) = std::fs::remove_file(old.path()) {
-                tracing::warn!("the old yt-dlp update {} was not removed (held by a running download?): {e}", old.path().display());
-            }
-        }
-    }
+    // A queued Tool can still hold the previous path before its first spawn.
     Ok(())
 }
 
 /// Обновление не новее закреплённой версии уходит из записи и с диска.
 fn drop_stale_update(repo_root: &Path, rec: &mut UpdateRecord) {
-    if let Some(file) = rec.file.take() {
+    if let Some(file) = rec.file.take().filter(|file| rec.version.as_ref().is_some_and(|tag|
+        valid_tag(tag) && file == &format!("yt-dlp-{tag}{SUFFIX}"))) {
         let path = updates_dir(repo_root).join(file);
         if path.is_file() {
             if let Err(e) = std::fs::remove_file(&path) {
@@ -496,6 +560,7 @@ fn dir_cache(repo_root: &Path) -> PathBuf {
 
 /// Готовый к запуску yt-dlp: рабочий exe, deno и ffmpeg студии.
 pub struct Tool {
+    _snapshot: JobSnapshot,
     exe: PathBuf,
     deno: PathBuf,
     ffmpeg: PathBuf,
@@ -504,16 +569,14 @@ pub struct Tool {
 }
 
 pub fn tool(repo_root: &Path) -> Result<Tool, UrlError> {
-    let st = status(repo_root);
-    if !st.installed {
-        return Err(UrlError::new("tool_missing", t!("ytdlp-component-missing")));
-    }
-    let act = active(repo_root, &read_record(repo_root));
+    let base = installation(repo_root, run_version).map_err(|e| UrlError::new("tool_missing", e))?;
+    let act = active_with(repo_root, &read_record(repo_root), base.pinned);
     if let Some(problem) = &act.problem {
         tracing::warn!("{problem}");
     }
-    let ffmpeg = ffmpeg_dir(repo_root).ok_or_else(|| UrlError::new("ffmpeg_missing", t!("ytdlp-no-ffmpeg")))?;
-    Ok(Tool { exe: act.exe, deno: deno_exe(repo_root), ffmpeg, cache: dir_cache(repo_root), version: act.version })
+    let ffmpeg = media::media_directory(Some(repo_root), Some(&base.snapshot))
+        .map_err(|e| UrlError::new("ffmpeg_missing", e))?;
+    Ok(Tool { _snapshot: base.snapshot, exe: act.exe, deno: base.deno, ffmpeg, cache: dir_cache(repo_root), version: act.version })
 }
 
 impl Tool {
@@ -1046,6 +1109,49 @@ mod tests {
     use super::*;
 
     #[test]
+    fn missing_tool_stops_before_ffmpeg_or_a_process_request() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Студия без загрузчика 音声");
+        let file = format!("yt-dlp-2099.01.01{SUFFIX}");
+        let rec = UpdateRecord {
+            version: Some("2099.01.01".into()),
+            file: Some(file.clone()),
+            size: Some(1),
+            ..Default::default()
+        };
+        write_record(&root, &rec).unwrap();
+        assert!(!updates_dir(&root).join(file).exists());
+        let selected = active(&root, &read_record(&root));
+        assert_eq!(selected.exe, pinned_exe(&root));
+        assert!(!selected.exe.exists());
+        let st = status(&root);
+        assert!(!st.installed && !st.updated);
+        assert_eq!(st.last_error_code.as_deref(), Some("update_failed"));
+
+        let mut requested = false;
+        let result = tool(&root).and_then(|tool| {
+            requested = true;
+            tool.command("https://example.invalid/video", &root)
+        });
+        assert!(!requested);
+        assert_eq!(result.unwrap_err().code, "tool_missing");
+    }
+
+    #[test]
+    fn the_verified_media_directory_is_one_yt_dlp_argument() {
+        use crate::audio::media::smoke;
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Студия 音声 с пробелами");
+        let own = smoke::installed_pair(&root, true);
+        let selected = smoke::ffmpeg_dir(&root, &[], smoke::matching_version).unwrap();
+        assert_eq!(selected, own);
+        let args = base_args(&deno_exe(&root), &selected, &dir_cache(&root));
+        let at = args.iter().position(|arg| arg == "--ffmpeg-location").unwrap();
+        assert_eq!(args[at + 1], own.as_os_str());
+        assert_eq!(args[at + 2], "--cache-dir");
+    }
+
+    #[test]
     fn a_probe_is_read_with_manual_and_automatic_subtitles_apart() {
         let info = json!({
             "id": "abc", "title": "Клип", "duration": 125.5, "webpage_url": "https://www.youtube.com/watch?v=abc",
@@ -1201,8 +1307,16 @@ mod tests {
         let a = active(root.path(), &none);
         assert_eq!((a.version.as_str(), a.updated, a.problem.is_none()), (PINNED_VERSION, false, true));
         std::fs::create_dir_all(updates_dir(root.path())).unwrap();
-        std::fs::write(updates_dir(root.path()).join("yt-dlp-2099.01.01.exe"), b"exe!").unwrap();
-        let rec = UpdateRecord { version: Some("2099.01.01".into()), file: Some("yt-dlp-2099.01.01.exe".into()), size: Some(4), ..Default::default() };
+        let file = format!("yt-dlp-2099.01.01{SUFFIX}");
+        let path = updates_dir(root.path()).join(&file);
+        std::fs::write(&path, b"exe!").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let sha256 = speech_setup::sha256_file(&path, &|| false).unwrap();
+        let rec = UpdateRecord { version: Some("2099.01.01".into()), file: Some(file), sha256, size: Some(4), ..Default::default() };
         let a = active(root.path(), &rec);
         assert_eq!((a.version.as_str(), a.updated), ("2099.01.01", true));
         write_record(root.path(), &rec).unwrap();
@@ -1233,7 +1347,12 @@ mod tests {
 
         let server = serve(vec![Reply::json(200, latest), Reply::bytes(200, "text/plain", sums.clone().into_bytes()), Reply::bytes(200, "application/octet-stream", body.clone())]);
         let mut rec = UpdateRecord::default();
-        let e = update_with(root.path(), &mut rec, &format!("{}/latest", server.base()), &server.base()).unwrap_err();
+        let pinned = || active(root.path(), &UpdateRecord::default());
+        let e = update_with(root.path(), &mut rec, &format!("{}/latest", server.base()), &server.base(), pinned(), |path| {
+            assert_eq!(path, updates_dir(root.path()).join(format!("yt-dlp-2099.01.01{SUFFIX}")));
+            assert_eq!(std::fs::read(path).unwrap(), body);
+            Err("version check failed".into())
+        }).unwrap_err();
         assert_eq!(e.code, "update_failed", "{e}");
         assert!(e.detail.contains(PINNED_VERSION), "it says which version stays: {e}");
         assert_eq!((rec.version.as_deref(), rec.latest.as_deref()), (None, Some("2099.01.01")));
@@ -1241,17 +1360,18 @@ mod tests {
 
         let bad = format!("{}  {ASSET}\n", "0".repeat(64));
         let server = serve(vec![Reply::json(200, latest), Reply::bytes(200, "text/plain", bad.into_bytes()), Reply::bytes(200, "application/octet-stream", body)]);
-        let e = update_with(root.path(), &mut rec, &format!("{}/latest", server.base()), &server.base()).unwrap_err();
+        let unexpected = |_: &Path| -> Result<String, String> { panic!("no version query expected") };
+        let e = update_with(root.path(), &mut rec, &format!("{}/latest", server.base()), &server.base(), pinned(), unexpected).unwrap_err();
         assert!(e.detail.contains("SHA-256"), "{e}");
         assert_eq!(std::fs::read_dir(updates_dir(root.path())).unwrap().count(), 0, "nor a file of another hash");
         assert!(active(root.path(), &rec).exe == pinned_exe(root.path()));
 
         let server = serve(vec![Reply::json(200, &format!(r#"{{"tag_name":"{PINNED_VERSION}"}}"#))]);
         let mut same = UpdateRecord::default();
-        update_with(root.path(), &mut same, &format!("{}/latest", server.base()), &server.base()).unwrap();
+        update_with(root.path(), &mut same, &format!("{}/latest", server.base()), &server.base(), pinned(), unexpected).unwrap();
         assert_eq!((same.latest.as_deref(), same.version.as_deref()), (Some(PINNED_VERSION), None), "nothing newer, nothing downloaded");
         let server = serve(vec![Reply::json(200, r#"{"tag_name":"../../evil"}"#)]);
-        assert_eq!(update_with(root.path(), &mut same, &format!("{}/latest", server.base()), &server.base()).unwrap_err().code, "update_failed");
+        assert_eq!(update_with(root.path(), &mut same, &format!("{}/latest", server.base()), &server.base(), pinned(), unexpected).unwrap_err().code, "update_failed");
     }
 
     #[test]

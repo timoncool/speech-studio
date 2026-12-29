@@ -5,20 +5,23 @@
 //! last, and a move stopped or failed leaves the folder where it was.
 
 use std::fs;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
+use crate::setup::{DlError, MoveWriter};
+use axum::{http::StatusCode, response::{IntoResponse, Response}, Json};
+
+#[cfg(test)]
+mod coordination_tests;
 
 /// The folder made inside the one a person picks, so the models never mix with what is already there.
 const HOME: &str = "Speech Studio models";
-const STAGED: &str = ".arriving";
-const LEAVING: &str = ".leaving";
-/// A download writes its `.part` every few seconds; one touched this recently means the job is still running.
-const PART_FRESH: std::time::Duration = std::time::Duration::from_secs(30);
+const WITNESS: &str = ".speech-models-home";
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.file_name().map(|name| name.to_os_string()).unwrap_or_default();
@@ -107,10 +110,12 @@ mod junction {
 
     /// Link `link` to `target` as a directory junction; needs no rights.
     pub fn make(target: &std::path::Path, link: &std::path::Path) -> std::io::Result<()> {
+        // mklink parses forward slashes as switches. Keep both native paths
+        // out of the command text so names containing % or & stay literal.
         let out = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(link)
-            .arg(target)
+            .env("STUDIO_LINK", std::path::absolute(link)?)
+            .env("STUDIO_TARGET", std::path::absolute(target)?)
+            .raw_arg(r#"/D /V:OFF /C mklink /J "%STUDIO_LINK%" "%STUDIO_TARGET%""#)
             .creation_flags(CREATE_NO_WINDOW)
             .output()?;
         if out.status.success() {
@@ -138,9 +143,10 @@ pub fn tree_bytes(root: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(root) else { return 0 };
     entries
         .flatten()
-        .map(|entry| match entry.file_type() {
-            Ok(kind) if kind.is_dir() => tree_bytes(&entry.path()),
-            Ok(kind) if kind.is_file() => entry.metadata().map(|meta| meta.len()).unwrap_or(0),
+        .map(|entry| match entry.metadata() {
+            Ok(meta) if linked(&meta) => 0,
+            Ok(meta) if meta.is_dir() => tree_bytes(&entry.path()),
+            Ok(meta) if meta.is_file() => meta.len(),
             _ => 0,
         })
         .sum()
@@ -148,7 +154,8 @@ pub fn tree_bytes(root: &Path) -> u64 {
 
 /// Where the studio's models are now: where their link leads, or <repo_root>/models when nothing moved.
 pub fn current_dir(repo_root: &Path) -> PathBuf {
-    link_target(&repo_root.join("models")).unwrap_or_else(|| repo_root.join("models"))
+    let models = crate::app::models_root(repo_root);
+    link_target(&models).unwrap_or(models)
 }
 
 /// The folder made inside the one a person picks, so the studio's own models never mix with what is there.
@@ -162,170 +169,412 @@ pub fn home_in(picked: &Path) -> PathBuf {
 
 /// Free bytes on the volume that holds `path`, walking up to the nearest existing directory.
 pub fn space(path: &Path) -> Option<u64> {
-    let existing = path.ancestors().find(|candidate| candidate.exists()).unwrap_or(path);
-    crate::setup::free_bytes(existing)
+    crate::setup::storage_free_bytes(path)
 }
 
-/// What is asked of a folder picked for the models, before anything moves: it is a full path outside the studio
-/// folder, it can be written to, and it is not a home already made for another studio.
+pub(crate) fn linked(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(unix)]
+    meta.is_symlink()
+}
+
+fn inspect(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("inspect {}", path.display())),
+    }
+}
+
+fn vacant(path: &Path) -> Result<()> {
+    if inspect(path)?.is_some() {
+        bail!("target folder {} is not empty or already exists", path.display());
+    }
+    Ok(())
+}
+
+fn rename(from: &Path, to: &Path) -> Result<()> {
+    vacant(to)?;
+    fs::rename(from, to).with_context(|| format!("rename {} to {}", from.display(), to.display()))
+}
+
 pub fn check_place(repo_root: &Path, picked: &Path) -> Result<PathBuf> {
-    if !picked.is_absolute() {
+    if !picked.is_absolute() || picked.components().any(|c| c == std::path::Component::ParentDir) {
         bail!("choose a full path, not a relative folder");
     }
     let home = home_in(picked);
-    let inside = |path: &Path, root: &Path| {
-        fs::canonicalize(root)
-            .ok()
-            .is_some_and(|root| fs::canonicalize(path.ancestors().find(|p| p.exists()).unwrap_or(path)).is_ok_and(|path| path.starts_with(root)))
-    };
-    if inside(&home, repo_root) || inside(&repo_root.join("models"), &home) {
-        bail!("choose a folder outside the studio folder, not inside the studio");
+    let root = repo_root.canonicalize()?;
+    for ancestor in home.ancestors() {
+        if let Some(meta) = inspect(ancestor)? {
+            if linked(&meta) || !meta.is_dir() || ancestor.canonicalize()?.starts_with(&root) {
+                bail!("choose a folder outside the studio folder, not inside the studio or a link");
+            }
+            break;
+        }
     }
     fs::create_dir_all(&home).with_context(|| format!("create {}", home.display()))?;
-    let probe = home.join(".studio-write-probe");
-    fs::write(&probe, b"probe").with_context(|| format!("write into {}", home.display()))?;
-    let _ = fs::remove_file(&probe);
+    if root.starts_with(home.canonicalize()?) || home.canonicalize()?.starts_with(root) {
+        bail!("choose a folder outside the studio folder, not inside the studio");
+    }
+    let probe = home.join(format!(".studio-write-probe-{}", uuid::Uuid::new_v4()));
+    drop(fs::File::create_new(&probe).with_context(|| format!("write into {}", home.display()))?);
+    fs::remove_file(probe)?;
     Ok(home)
 }
 
-/// Copies the tree at `source` to `staging`, file by file, telling how far it has got; a link inside refuses the
-/// whole tree — its target is somebody else's folder to move.
-fn copy_tree(source: &Path, staging: &Path, cancel: &AtomicBool, done: &mut u64, tell: &mut dyn FnMut(u64)) -> Result<()> {
-    fs::create_dir_all(staging).with_context(|| format!("create {}", staging.display()))?;
-    for entry in fs::read_dir(source).with_context(|| format!("read {}", source.display()))? {
-        let entry = entry?;
-        let (from, to) = (entry.path(), staging.join(entry.file_name()));
-        let kind = entry.file_type()?;
-        if kind.is_symlink() || link_target(&from).is_some() {
-            bail!("{} is a link to another place; a folder with one is not moved", from.display());
+fn checkpoint(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(Ordering::Acquire) {
+        bail!("move cancelled");
+    }
+    Ok(())
+}
+
+type Inventory = BTreeMap<PathBuf, Option<String>>;
+
+fn inventory(root: &Path, hash: bool, cancel: &AtomicBool) -> Result<Inventory> {
+    let mut files = BTreeMap::new();
+    let mut dirs = vec![PathBuf::new()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(root.join(&dir))? {
+            checkpoint(cancel)?;
+            let entry = entry?;
+            let rel = dir.join(entry.file_name());
+            if dir.as_os_str().is_empty() && matches!(rel.to_str(), Some(".speech-txn" | "active.json" | "active.json.tmp")) {
+                continue;
+            }
+            let meta = entry.metadata()?;
+            if linked(&meta) || !(meta.is_file() || meta.is_dir()) || entry.file_name().to_string_lossy().eq_ignore_ascii_case(".speech-txn") {
+                bail!("unsafe model entry: {}", rel.display());
+            }
+            if meta.is_dir() {
+                dirs.push(rel.clone());
+                files.insert(rel, None);
+            } else {
+                let digest = if hash {
+                    crate::setup::sha256_file(&entry.path(), &|| cancel.load(Ordering::Acquire))?
+                        .context("move cancelled")?
+                } else {
+                    String::new()
+                };
+                files.insert(rel, Some(digest));
+            }
         }
-        if kind.is_dir() {
-            copy_tree(&from, &to, cancel, done, tell)?;
+    }
+    Ok(files)
+}
+
+fn copy_tree(source: &Path, stage: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64), created: &mut Vec<PathBuf>) -> Result<()> {
+    let mut done = 0;
+    let mut buffer = vec![0; 4 << 20];
+    for (rel, file) in inventory(source, false, cancel)? {
+        checkpoint(cancel)?;
+        let to = stage.join(&rel);
+        let from = source.join(&rel);
+        if linked(&fs::symlink_metadata(&from)?) {
+            bail!("link in models: {}", from.display());
+        }
+        if file.is_none() {
+            fs::create_dir(&to)?;
+            created.push(rel);
             continue;
         }
-        let mut reader = fs::File::open(&from).with_context(|| format!("open {}", from.display()))?;
-        let mut writer = fs::File::create(&to).with_context(|| format!("create {}", to.display()))?;
-        let mut buffer = vec![0u8; 4 << 20];
+        let mut reader = fs::File::open(&from)?;
+        let mut writer = fs::File::create_new(&to)?;
+        created.push(rel);
         loop {
-            if cancel.load(Ordering::Relaxed) {
-                bail!("cancelled");
-            }
-            let read = reader.read(&mut buffer).with_context(|| format!("read {}", from.display()))?;
+            checkpoint(cancel)?;
+            let read = reader.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
-            writer.write_all(&buffer[..read]).with_context(|| format!("write {}", to.display()))?;
-            *done += read as u64;
-            tell(*done);
+            writer.write_all(&buffer[..read])?;
+            done += read as u64;
+            tell(done);
         }
-        writer.sync_all().with_context(|| format!("write {}", to.display()))?;
-        let (written, wanted) = (fs::metadata(&to)?.len(), entry.metadata()?.len());
-        if written != wanted {
-            bail!("{} was copied as {written} bytes, not {wanted}", to.display());
-        }
+        writer.sync_all()?;
+        #[cfg(unix)]
+        writer.set_permissions(reader.metadata()?.permissions())?;
+    }
+    if inventory(source, true, cancel)? != inventory(stage, true, cancel)? {
+        bail!("model files changed during copy");
     }
     Ok(())
 }
 
-/// Puts the tree at `source` at `target`. Answers whether `source` is still there: it is gone when a rename was
-/// enough (the same volume), left untouched when the tree had to be copied.
-fn carry(source: &Path, target: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<bool> {
-    if target.exists() {
-        if fs::read_dir(target).map(|mut entries| entries.next().is_some()).unwrap_or(true) {
-            bail!("target folder {} is not empty", target.display());
-        }
-        fs::remove_dir(target).with_context(|| format!("replace the empty {}", target.display()))?;
+fn selection(root: &Path, name: &str) -> Result<Option<Vec<u8>>> {
+    let path = root.join(name);
+    match inspect(&path)? {
+        None => Ok(None),
+        Some(meta) if meta.is_file() && !linked(&meta) => Ok(Some(fs::read(path)?)),
+        Some(_) => bail!("unsafe settings file: {name}"),
     }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    if fs::rename(source, target).is_ok() {
-        return Ok(false);
-    }
-    let staging = sibling(target, STAGED);
-    if staging.exists() {
-        fs::remove_dir_all(&staging).with_context(|| format!("clear what an earlier move left at {}", staging.display()))?;
-    }
-    let mut done = 0;
-    if let Err(error) = copy_tree(source, &staging, cancel, &mut done, tell) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(error);
-    }
-    fs::rename(&staging, target).with_context(|| format!("publish {}", target.display()))?;
-    Ok(true)
 }
 
-/// Moves <repo_root>/models into `home` and leaves a link where it was; on failure everything goes back.
-pub fn move_out(repo_root: &Path, home: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
-    if cancel.load(Ordering::Relaxed) {
-        bail!("move cancelled");
+fn create_file(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut file = fs::File::create_new(path)?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        drop(file);
+        fs::remove_file(path).with_context(|| format!("{error}; remove incomplete {}", path.display()))?;
+        return Err(error.into());
     }
-    let place = repo_root.join("models");
-    let target = home.join("models");
-    let copied = carry(&place, &target, cancel, tell)?;
-    let aside = sibling(&place, LEAVING);
-    let linked = (|| -> Result<()> {
-        if copied {
-            fs::rename(&place, &aside).with_context(|| format!("a file in {} is in use: close what uses it, or restart the studio, and move again", place.display()))?;
+    Ok(())
+}
+
+fn retire(writer: MoveWriter, path: &Path, staged: bool, files: &[PathBuf]) -> Result<()> {
+    writer.verify(path, staged)?;
+    inventory(path, false, &AtomicBool::new(false))?;
+    for rel in files.iter().rev() {
+        let entry = path.join(rel);
+        let meta = fs::symlink_metadata(&entry)?;
+        if linked(&meta) {
+            bail!("unexpected link in retired storage: {}", rel.display());
         }
-        make_link(&target, &place).with_context(|| format!("link {} to {}", place.display(), target.display()))
-    })();
-    if let Err(error) = linked {
-        if copied {
-            if aside.exists() && !place.exists() {
-                let _ = fs::rename(&aside, &place);
-            }
-            let _ = fs::remove_dir_all(&target);
+        if meta.is_dir() {
+            fs::remove_dir(entry)?;
         } else {
-            let _ = fs::rename(&target, &place);
+            fs::remove_file(entry)?;
         }
-        return Err(error);
     }
-    if copied {
-        fs::remove_dir_all(&aside).with_context(|| format!("the folder moved, but its old copy at {} could not be removed; it is removed when the studio starts", aside.display()))?;
-    }
+    writer.retire_empty(path, staged)?;
     Ok(())
 }
 
-/// Brings the moved folder back into the studio folder, where its link was. The link stays until the folder is
-/// whole beside it, so a move cut off leaves the studio reading the folder where it has been.
-pub fn move_back(repo_root: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
-    let place = repo_root.join("models");
-    let Some(target) = link_target(&place) else { return Ok(()) };
-    let arriving = sibling(&place, STAGED);
-    if arriving.exists() {
-        fs::remove_dir_all(&arriving).with_context(|| format!("clear what an earlier move left at {}", arriving.display()))?;
+struct Movement {
+    writer: MoveWriter,
+    place: PathBuf,
+    source: PathBuf,
+    target: PathBuf,
+    witness: PathBuf,
+    returning: bool,
+    copy: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Boundary {
+    Published,
+    Switched,
+    Restored,
+}
+
+impl Movement {
+    fn prepare(root: &Path, picked: Option<&Path>) -> Result<Option<Self>> {
+        let place = root.join("models");
+        let witness = root.join(WITNESS);
+        let returning = picked.is_none();
+        let moved = inspect(&place)?.is_some_and(|m| linked(&m));
+        if moved && !returning {
+            bail!("bring the models back before choosing another folder");
+        }
+        let source = if moved {
+            let source = link_target(&place).context("unresolved models link")?;
+            if !source.is_absolute() || source.file_name().is_none_or(|n| n != "models")
+                || source.parent().and_then(Path::file_name).is_none_or(|n| !n.to_string_lossy().eq_ignore_ascii_case(HOME))
+                || selection(root, WITNESS)? != Some(ownership(&source, &MoveWriter::stored_identity(&source)?)?)
+            {
+                bail!("unmanaged models link");
+            }
+            source
+        } else {
+            place.clone()
+        };
+        let mut writer = MoveWriter::claim(root)?;
+        writer.verify(&source, false)?;
+        if returning && !moved {
+            return Ok(None);
+        }
+        let target = if let Some(picked) = picked {
+            vacant(&witness)?;
+            let home = check_place(root, picked)?;
+            writer.protect_home(&home)?;
+            let target = home.join("models");
+            if inspect(&target)?.is_some_and(|meta| meta.is_dir() && !linked(&meta))
+                && inspect(&target.join(".speech-txn"))?.is_some()
+            {
+                return Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "target has its own storage writer").into());
+            }
+            vacant(&target)?;
+            target
+        } else {
+            if fs::read(&witness)? != ownership(&source, &writer.identity(false)?)? {
+                bail!("models link does not belong to this profile");
+            }
+            writer.protect_home(source.parent().unwrap())?;
+            place.clone()
+        };
+        let copy = !crate::setup::same_storage_volume(&source, target.parent().unwrap());
+        Ok(Some(Self { writer, place, source, target, witness, returning, copy }))
     }
-    let renamed = fs::rename(&target, &arriving).is_ok();
-    if !renamed {
-        let mut done = 0;
-        if let Err(error) = copy_tree(&target, &arriving, cancel, &mut done, tell) {
-            let _ = fs::remove_dir_all(&arriving);
+
+    fn verify_entry(&self, physical: &Path, staged: bool, moved: bool) -> Result<()> {
+        self.writer.verify(physical, staged)?;
+        if linked(&fs::symlink_metadata(&self.place)?) != moved || self.place.canonicalize()? != physical.canonicalize()? {
+            bail!("models entry changed");
+        }
+        Ok(())
+    }
+
+    fn run(mut self, cancel: &AtomicBool, tell: &mut dyn FnMut(u64), hook: &mut dyn FnMut(Boundary) -> Result<()>) -> Result<()> {
+        checkpoint(cancel)?;
+        let id = uuid::Uuid::new_v4();
+        let stage = sibling(&self.target, &format!(".arriving-{id}"));
+        let aside = sibling(&self.place, &format!(".leaving-{id}"));
+        let incoming = if self.copy { &stage } else { &self.source };
+        if self.copy {
+            self.writer.create_stage(&stage)?;
+        }
+        let mut published = false;
+        let mut detached = false;
+        let mut installed = false;
+        let mut witnessed = false;
+        let mut created = Vec::new();
+        let result = (|| -> Result<()> {
+            if self.copy {
+                copy_tree(&self.source, &stage, cancel, tell, &mut created)?;
+                self.writer.verify(&stage, true)?;
+            } else {
+                inventory(&self.source, false, cancel)?;
+            }
+            checkpoint(cancel)?;
+            let _settings = crate::engines::models::selection_writes();
+            self.verify_entry(&self.source, false, self.returning)?;
+            for name in ["active.json", "active.json.tmp"] {
+                if let Some(bytes) = selection(&self.source, name)? {
+                    if self.copy {
+                        create_file(&stage.join(name), &bytes)?;
+                        created.push(PathBuf::from(name));
+                        if selection(&stage, name)?.as_ref() != Some(&bytes) {
+                            bail!("settings copy failed verification");
+                        }
+                    }
+                }
+            }
+            checkpoint(cancel)?;
+            let switch = (|| -> Result<()> {
+                if self.returning {
+                    rename(&self.place, &aside)?;
+                    detached = true;
+                }
+                self.writer.rename_area(incoming, &self.target, self.copy)?;
+                published = true;
+                hook(Boundary::Published)?;
+                checkpoint(cancel)?;
+                self.writer.verify(&self.target, self.copy)?;
+                if !self.returning {
+                    if self.copy {
+                        self.writer.rename_area(&self.place, &aside, false)?;
+                        detached = true;
+                    }
+                    let proof = ownership(&self.target, &self.writer.identity(self.copy)?)?;
+                    create_file(&self.witness, &proof)?;
+                    witnessed = true;
+                    make_link(&self.target, &self.place)?;
+                    installed = true;
+                }
+                hook(Boundary::Switched)?;
+                self.verify_entry(&self.target, self.copy, !self.returning)?;
+                if self.copy {
+                    let old = if self.returning { &self.source } else { &aside };
+                    self.writer.verify(old, false)?;
+                    for name in ["active.json", "active.json.tmp"] {
+                        if selection(old, name)? != selection(&self.target, name)? {
+                            bail!("settings changed during publication");
+                        }
+                    }
+                }
+                checkpoint(cancel)
+            })();
+            if let Err(error) = switch {
+                let rollback = (|| -> Result<()> {
+                    if installed {
+                        self.verify_entry(&self.target, self.copy, true)?;
+                        remove_link(&self.place)?;
+                    }
+                    if published {
+                        self.writer.rename_area(&self.target, incoming, self.copy)?;
+                        published = false;
+                    }
+                    if detached {
+                        if self.returning {
+                            rename(&aside, &self.place)?;
+                        } else {
+                            self.writer.rename_area(&aside, &self.place, false)?;
+                        }
+                        detached = false;
+                    }
+                    self.verify_entry(&self.source, false, self.returning)?;
+                    if witnessed {
+                        fs::remove_file(&self.witness)?;
+                    }
+                    hook(Boundary::Restored)
+                })();
+                if let Err(recovery) = rollback {
+                    bail!("{error:#}; rollback failed: {recovery:#}");
+                }
+                return Err(error);
+            }
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            if self.copy && !published && !detached {
+                self.verify_entry(&self.source, false, self.returning)?;
+                retire(self.writer, &stage, true, &created).with_context(|| format!("{error:#}; cleanup {}", stage.display()))?;
+            }
             return Err(error);
         }
+        let cleanup = || -> Result<()> {
+            if self.returning {
+                remove_link(&aside)?;
+                fs::remove_file(&self.witness)?;
+            }
+            if self.copy {
+                let old = if self.returning { &self.source } else { &aside };
+                self.writer.verify(old, false)?;
+                self.verify_entry(&self.target, true, !self.returning)?;
+                let committed = AtomicBool::new(false);
+                if inventory(old, true, &committed)? != inventory(&self.target, true, &committed)? {
+                    bail!("model contents differ; preserving the original at {}", old.display());
+                }
+                retire(self.writer, old, false, &created)?;
+            }
+            Ok(())
+        };
+        cleanup().context("storage move committed; cleanup failed")
     }
-    let swapped = remove_link(&place)
-        .with_context(|| format!("remove the link at {}", place.display()))
-        .and_then(|()| fs::rename(&arriving, &place).with_context(|| format!("put the folder back at {}", place.display())));
-    if let Err(error) = swapped {
-        if renamed {
-            let _ = fs::rename(&arriving, &target);
-        } else {
-            let _ = fs::remove_dir_all(&arriving);
-        }
-        if link_target(&place).is_none() && !place.exists() {
-            let _ = make_link(&target, &place);
-        }
-        return Err(error);
-    }
-    if !renamed {
-        fs::remove_dir_all(&target).with_context(|| format!("the folder is back, but its copy at {} could not be removed", target.display()))?;
+}
+
+fn ownership(target: &Path, identity: &str) -> Result<Vec<u8>> {
+    let mut proof = identity.as_bytes().to_vec();
+    proof.push(0);
+    proof.extend_from_slice(target.canonicalize()?.as_os_str().as_encoded_bytes());
+    Ok(proof)
+}
+
+#[cfg(test)]
+fn move_out(root: &Path, home: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
+    run_move(root, Some(home), cancel, tell)
+}
+
+#[cfg(test)]
+fn move_back(root: &Path, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
+    run_move(root, None, cancel, tell)
+}
+
+#[cfg(test)]
+fn run_move(root: &Path, picked: Option<&Path>, cancel: &AtomicBool, tell: &mut dyn FnMut(u64)) -> Result<()> {
+    let _permit = reserve(root).map_err(|e| anyhow::anyhow!("{e}"))?;
+    if let Some(movement) = Movement::prepare(root, picked)? {
+        movement.run(cancel, tell, &mut |_| Ok(()))?;
     }
     Ok(())
 }
 
 /// Where a move stands, for the window to poll.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct MoveState {
     pub running: bool,
     pub copied_bytes: u64,
@@ -335,156 +584,127 @@ pub struct MoveState {
     pub ended_at: Option<u64>,
 }
 
-fn job() -> &'static Mutex<(MoveState, Arc<AtomicBool>)> {
-    static JOB: OnceLock<Mutex<(MoveState, Arc<AtomicBool>)>> = OnceLock::new();
-    JOB.get_or_init(|| Mutex::new((MoveState::default_now(), Arc::new(AtomicBool::new(false)))))
-}
-
 #[derive(serde::Deserialize)]
 pub struct MoveRequest {
     pub target: Option<String>,
 }
 
-pub async fn storage_status(axum::extract::State(st): axum::extract::State<crate::app::AppState>) -> axum::response::Response {
-    use axum::response::IntoResponse;
-    let root = st.repo_root.clone();
+#[derive(Default)]
+struct Profile {
+    sessions: OnceLock<Arc<crate::app::component_sessions::Sessions>>,
+    access: Arc<tokio::sync::RwLock<()>>,
+    job: Mutex<MoveState>,
+}
+
+fn profile(root: &Path) -> Arc<Profile> {
+    static PROFILES: OnceLock<Mutex<HashMap<PathBuf, Arc<Profile>>>> = OnceLock::new();
+    let profiles = PROFILES.get_or_init(Default::default);
+    let mut profiles = profiles.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    profiles.entry(root.to_owned()).or_default().clone()
+}
+
+pub(crate) fn sessions(root: &Path) -> Arc<crate::app::component_sessions::Sessions> {
+    profile(root).sessions.get_or_init(|| crate::app::component_sessions::Sessions::open(root)).clone()
+}
+
+pub(crate) fn writer(root: &Path) -> Result<tokio::sync::OwnedRwLockReadGuard<()>, DlError> {
+    profile(root).access.clone().try_read_owned().map_err(|_| DlError::new("busy", "Model storage is moving"))
+}
+
+pub(crate) fn reserve(root: &Path) -> Result<tokio::sync::OwnedRwLockWriteGuard<()>, &'static str> {
+    let profile = profile(root);
+    profile.access.clone().try_write_owned().map_err(|_| {
+        if profile.access.try_read().is_err() { "move_in_progress" } else { "busy" }
+    })
+}
+
+impl Profile {
+    fn state(&self) -> std::sync::MutexGuard<'_, MoveState> {
+        self.job.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+pub async fn storage_status(axum::extract::State(st): axum::extract::State<crate::app::AppState>) -> Response {
     let payload = tokio::task::spawn_blocking(move || {
-        let default_path = root.join("models");
-        let current = current_dir(&root);
-        let moved = link_target(&default_path).is_some();
-        let free_bytes = space(&current).unwrap_or(0);
-        let used_bytes = tree_bytes(&current);
+        let default_path = st.repo_root.join("models");
+        let moved = st.models_root == default_path && link_target(&default_path).is_some();
+        let current = if moved { current_dir(&st.repo_root) } else { st.models_root };
         serde_json::json!({
             "path": current.to_string_lossy(),
             "default_path": default_path.to_string_lossy(),
             "moved": moved,
-            "free_bytes": free_bytes,
-            "used_bytes": used_bytes,
-            "job": move_job(),
+            "free_bytes": space(&current),
+            "used_bytes": tree_bytes(&current),
+            "job": profile(&st.repo_root).state().clone(),
         })
     })
     .await
     .unwrap_or_else(|_| serde_json::json!({ "error": "storage_status_failed" }));
-    axum::Json(payload).into_response()
+    Json(payload).into_response()
+}
+
+fn refusal(status: StatusCode, code: &str, detail: &str) -> Response {
+    (status, Json(serde_json::json!({ "error": code, "detail": detail }))).into_response()
 }
 
 pub async fn storage_move(
     axum::extract::State(st): axum::extract::State<crate::app::AppState>,
-    axum::Json(body): axum::Json<MoveRequest>,
-) -> axum::response::Response {
-    use axum::http::StatusCode;
-    use axum::response::IntoResponse;
-    if st.downloads.active().is_some_and(|j| serde_json::to_value(&j.status).ok().as_ref().and_then(serde_json::Value::as_str) == Some("downloading")) || download_running(&st.repo_root) {
-        return (StatusCode::CONFLICT, axum::Json(serde_json::json!({ "error": "busy", "detail": "Wait for running downloads and jobs to finish before moving models." }))).into_response();
+    Json(body): Json<MoveRequest>,
+) -> Response {
+    let root = st.repo_root;
+    if st.models_root != root.join("models") || std::env::var_os("SPEECH_STUDIO_MODELS_ROOT").is_some() {
+        return refusal(StatusCode::CONFLICT, "external_root", "An explicit models root cannot be moved.");
     }
-    let root = st.repo_root.clone();
+    let permit = match reserve(&root) {
+        Ok(permit) => permit,
+        Err(code) => return refusal(StatusCode::CONFLICT, code, "Model storage is in use."),
+    };
+    if st.jobs.list(None).await.iter().any(|job| matches!(job["status"].as_str(), Some("queued" | "running"))) {
+        return refusal(StatusCode::CONFLICT, "busy", "Wait for running jobs to finish before moving models.");
+    }
     let target = body.target.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(PathBuf::from);
-    let total = match &target {
-        Some(picked) => match check_place(&root, picked) {
-            Ok(home) => bytes_to_copy(&root, &home),
-            Err(e) => return (StatusCode::BAD_REQUEST, axum::Json(serde_json::json!({ "error": "invalid_target", "detail": e.to_string() }))).into_response(),
-        },
-        None => tree_bytes(&current_dir(&root)),
-    };
-    let Some(cancel) = begin_move(total) else {
-        return (StatusCode::CONFLICT, axum::Json(serde_json::json!({ "error": "move_in_progress", "detail": "A model storage move is already running." }))).into_response();
-    };
-    tokio::task::spawn_blocking(move || {
-        let mut progress = |done: u64| note_progress(done);
-        let res = match target {
-            Some(picked) => check_place(&root, &picked).and_then(|home| move_out(&root, &home, &cancel, &mut progress)),
-            None => move_back(&root, &cancel, &mut progress),
-        };
-        note_done(res.err().map(|e| e.to_string()));
-    });
-    (StatusCode::ACCEPTED, axum::Json(serde_json::json!({ "ok": true, "job": move_job() }))).into_response()
-}
-
-impl MoveState {
-    fn default_now() -> Self {
-        Self { running: false, copied_bytes: 0, total_bytes: 0, error: None, ended_at: None }
-    }
-}
-
-pub fn move_job() -> MoveState {
-    lock().0.clone()
-}
-
-fn lock() -> MutexGuard<'static, (MoveState, Arc<AtomicBool>)> {
-    job().lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Begin a background move: claims the job slot, returns the cancel flag. None when a move already runs.
-pub fn begin_move(total_bytes: u64) -> Option<Arc<AtomicBool>> {
-    let mut guard = lock();
-    if guard.0.running {
-        return None;
-    }
-    let cancel = Arc::new(AtomicBool::new(false));
-    guard.0 = MoveState { running: true, copied_bytes: 0, total_bytes, error: None, ended_at: None };
-    guard.1 = cancel.clone();
-    Some(cancel)
-}
-
-/// Record how far the copy has got, and when the move ended.
-pub fn note_progress(done: u64) {
-    let mut guard = lock();
-    guard.0.copied_bytes = done;
-}
-
-pub fn note_done(error: Option<String>) {
-    let mut guard = lock();
-    guard.0 = MoveState {
-        running: false,
-        copied_bytes: 0,
-        total_bytes: 0,
-        error,
-        ended_at: Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)),
-    };
-}
-
-/// A download is writing into the studio folder right now: a `.part` touched within the last seconds.
-pub fn download_running(repo_root: &Path) -> bool {
-    let models = repo_root.join("models");
-    let root = link_target(&models).unwrap_or(models);
-    fn fresh(dir: &Path, depth: usize) -> bool {
-        let Ok(entries) = fs::read_dir(dir) else { return false };
-        entries.flatten().any(|entry| {
-            let path = entry.path();
-            if path.is_dir() {
-                return depth > 0 && fresh(&path, depth - 1);
+    let profile = profile(&root);
+    let prepared = tokio::task::spawn_blocking(move || {
+        let movement = Movement::prepare(&root, target.as_deref())?;
+        let total = movement.as_ref().filter(|m| m.copy).map_or(0, |m| tree_bytes(&m.source));
+        Ok::<_, anyhow::Error>((permit, movement, total))
+    }).await;
+    let (permit, movement, total_bytes) = match prepared {
+        Ok(Ok(ready)) => ready,
+        Ok(Err(error)) => {
+            if error.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::WouldBlock) {
+                return refusal(StatusCode::CONFLICT, "busy", &format!("{error:#}"));
             }
-            path.extension().is_some_and(|ext| ext == "part")
-                && entry.metadata().ok().and_then(|m| m.modified().ok()).and_then(|at| at.elapsed().ok()).is_some_and(|age| age < PART_FRESH)
-        })
-    }
-    fresh(&root, 6)
+            return refusal(StatusCode::BAD_REQUEST, "invalid_target", &format!("{error:#}"));
+        }
+        Err(e) => return refusal(StatusCode::INTERNAL_SERVER_ERROR, "storage_move_failed", &e.to_string()),
+    };
+    let job = MoveState { running: true, total_bytes, ..Default::default() };
+    *profile.state() = job.clone();
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            if let Some(movement) = movement {
+                movement.run(&AtomicBool::new(false), &mut |done| profile.state().copied_bytes = done, &mut |_| Ok(()))?;
+            }
+            Ok::<_, anyhow::Error>(())
+        }));
+        *profile.state() = MoveState {
+            error: match result {
+                Ok(result) => result.err().map(|e| format!("{e:#}")),
+                Err(_) => Some("storage worker panicked".to_string()),
+            },
+            ended_at: Some(std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_secs()),
+            ..Default::default()
+        };
+    });
+    (StatusCode::ACCEPTED, Json(serde_json::json!({ "ok": true, "job": job }))).into_response()
 }
 
-/// How much of what is in the studio folder would have to be copied to `home`: zero on the same volume.
-pub fn bytes_to_copy(repo_root: &Path, home: &Path) -> u64 {
-    let same_volume = |a: &Path, b: &Path| -> bool {
-        #[cfg(windows)]
-        {
-            let root_of = |path: &Path| {
-                fs::canonicalize(path.ancestors().find(|p| p.exists()).unwrap_or(path))
-                    .ok()
-                    .and_then(|p| p.components().next().map(|c| c.as_os_str().to_os_string()))
-            };
-            root_of(a).is_some() && root_of(a) == root_of(b)
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            let dev_of = |path: &Path| {
-                let existing = path.ancestors().find(|p| p.exists()).unwrap_or(path);
-                fs::canonicalize(existing).ok().and_then(|p| fs::metadata(&p).ok()).map(|m| m.dev())
-            };
-            dev_of(a).is_some() && dev_of(a) == dev_of(b)
-        }
-    };
+#[cfg(test)]
+fn bytes_to_copy(repo_root: &Path, home: &Path) -> u64 {
     let real = current_dir(repo_root);
-    if same_volume(&real, home) { 0 } else { tree_bytes(&real) }
+    if crate::setup::same_storage_volume(&real, home) { 0 } else { tree_bytes(&real) }
 }
 
 #[cfg(test)]

@@ -1,5 +1,5 @@
 //! Очередь джоб: ОДИН воркер обрабатывает GPU-задачи строго последовательно (GPU не трогается
-//! конкурентно — как в backend/app.py). Прогресс стримится по SSE; последнее событие хранится на джобе
+//! конкурентно — как в backend/app.py). Прогресс стримится по SSE; последнее общее событие хранится на джобе
 //! и отдаётся первым позднему подписчику. Завершённые джобы остаются в истории (TTL + ограниченный
 //! хвост), поэтому результат не теряется, если его первым прочитал кто-то другой.
 //!
@@ -17,11 +17,12 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, Mutex};
 
 use crate::jobs::store as job_store;
+use crate::app::component_sessions::{Sessions, JobSnapshot};
 
 /// Функция джобы: получает колбэк прогресса (msg + произвольные поля), возвращает JSON-результат.
 pub type JobFn = Box<dyn FnOnce(ProgressFn) -> Result<Value, String> + Send + 'static>;
@@ -168,6 +169,7 @@ impl JobKind {
 
 /// Что ставим: вид, проект и (для персистентных) каталог проекта + аргументы для повтора.
 pub struct JobMeta {
+    probe: bool,
     pub kind: JobKind,
     pub pid: Option<String>,
     pub store: Option<(PathBuf, Value)>,
@@ -175,12 +177,16 @@ pub struct JobMeta {
 
 impl JobMeta {
     pub fn new(kind: JobKind, pid: Option<&str>) -> Self {
-        JobMeta { kind, pid: pid.map(str::to_string), store: None }
+        JobMeta { probe: false, kind, pid: pid.map(str::to_string), store: None }
+    }
+
+    pub fn probe(pid: Option<&str>) -> Self {
+        Self { probe: true, ..Self::new(JobKind::Synth, pid) }
     }
 
     /// Джоба проекта с записью workspace/<pid>/job.json (переживает рестарт, её можно продолжить).
     pub fn persistent(kind: JobKind, pid: &str, dir: PathBuf, args: Value) -> Self {
-        JobMeta { kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
+        JobMeta { probe: false, kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
     }
 }
 
@@ -232,12 +238,76 @@ pub(crate) struct JobCompletion {
     pub pid: Option<String>,
 }
 
-type CompletionObserver = Arc<dyn Fn(&JobCompletion) + Send + Sync>;
+thread_local! {
+    static COMPLETION_MODELS: RefCell<Option<(String, Vec<String>)>> = const { RefCell::new(None) };
+}
 
-fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobCompletion) {
+impl JobCompletion {
+    pub(crate) fn actual_models(&self) -> Option<Vec<String>> {
+        if !matches!(self.kind, JobKind::VoiceTranscript | JobKind::Analyze) || self.status != JobStatus::Done {
+            return None;
+        }
+        COMPLETION_MODELS.with(|slot| {
+            let binding = slot.borrow();
+            let (id, models) = binding.as_ref()?;
+            (id == &self.job_id).then(|| models.clone())
+        })
+    }
+}
+
+fn voice_models(result: &Value) -> Option<Vec<String>> {
+    // Only absence of the ASR field denotes an older result. Never report an arbitrary result string.
+    let id = result.get("asr")?.get("id").and_then(Value::as_str);
+    let key = match id {
+        Some("parakeet-v3") => "asr:parakeet-int8",
+        Some("parakeet-ultra") => "asr:parakeet-ultra-int8",
+        Some("nemotron") => "asr:nemotron-3.5-int8",
+        Some("gigaam-v4") => "asr:gigaam-v4",
+        Some("gigaam-multilingual") => "asr:gigaam-multilingual-v2",
+        Some("whisper" | "crisperwhisper" | "crisperwhisper-turbo") => "asr:crisperwhisper-turbo",
+        _ => return Some(Vec::new()),
+    };
+    Some(vec![key.to_owned()])
+}
+
+type CompletionObserver = Arc<dyn Fn(&JobCompletion) + Send + Sync>;
+type ActivityObserver = Arc<dyn Fn(bool) + Send + Sync>;
+static ACTIVITY: OnceLock<ActivityObserver> = OnceLock::new();
+
+pub(crate) fn observe_activity(observer: impl Fn(bool) + Send + Sync + 'static) {
+    assert!(ACTIVITY.set(Arc::new(observer)).is_ok());
+}
+
+// One matched pair for a whole FIFO run, even if the worker exits or the running job is removed.
+struct Busy(ActivityObserver);
+
+impl Busy {
+    fn begin(observer: ActivityObserver) -> Self {
+        let busy = Self(observer);
+        busy.notify(true);
+        busy
+    }
+
+    fn notify(&self, running: bool) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| (self.0)(running))).is_err() {
+            tracing::error!(running, "job activity observer panicked");
+        }
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        self.notify(false);
+    }
+}
+
+fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobCompletion, models: Option<Vec<String>>) {
     let Some(observer) = observer else { return };
+    let previous = COMPLETION_MODELS.replace(models.map(|keys| (completion.job_id.clone(), keys)));
     // The job is already committed; an observer must not abort result delivery.
-    if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(completion))) {
+    let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| observer(completion)));
+    COMPLETION_MODELS.replace(previous);
+    if let Err(panic) = observed {
         let cause = panic.downcast_ref::<String>().map(String::as_str)
             .or_else(|| panic.downcast_ref::<&str>().copied())
             .unwrap_or("non-string panic");
@@ -248,9 +318,12 @@ fn notify_completion(observer: Option<&CompletionObserver>, completion: &JobComp
 /// Управление джобой, общее для воркера, HTTP-ручек и тела джобы: флаг отмены, дочерние процессы,
 /// последнее событие, SSE-канал и запись стадии в job.json.
 pub struct JobCtl {
+    pub(crate) components: std::sync::Mutex<Option<JobSnapshot>>,
+    sessions: Option<Arc<Sessions>>,
+    pub(crate) probe: bool,
     cancel: AtomicBool,
     children: std::sync::Mutex<HashSet<u32>>,
-    last: std::sync::Mutex<Option<Value>>,
+    publication: std::sync::Mutex<Publication>,
     tx: broadcast::Sender<Value>,
     /// Каталог проекта и id джобы для job.json (обновляется, только пока запись принадлежит этой джобе).
     store: Option<(PathBuf, String)>,
@@ -258,19 +331,29 @@ pub struct JobCtl {
 }
 
 #[derive(Default)]
-struct StageWrite {
+struct Publication {
+    preview_committed: bool,
+    last: Option<Value>,
     stage: String,
+    finished: bool,
+}
+
+#[derive(Default)]
+struct StageWrite {
     written: String,
     at: Option<Instant>,
 }
 
 impl JobCtl {
-    fn new(store: Option<(PathBuf, String)>) -> Self {
+    fn new(store: Option<(PathBuf, String)>, probe: bool) -> Self {
         let (tx, _rx) = broadcast::channel(256);
         JobCtl {
+            components: Default::default(),
+            sessions: None,
+            probe,
             cancel: AtomicBool::new(false),
             children: std::sync::Mutex::new(HashSet::new()),
-            last: std::sync::Mutex::new(None),
+            publication: std::sync::Mutex::new(Publication::default()),
             tx,
             store,
             stage_write: std::sync::Mutex::new(StageWrite::default()),
@@ -281,19 +364,41 @@ impl JobCtl {
         self.cancel.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn probe_stop(&self) -> Option<&AtomicBool> {
+        self.probe.then_some(&self.cancel)
+    }
+
     /// Взвести отмену и убить дочерние процессы джобы.
-    fn request_cancel(&self) {
+    fn request_cancel(&self) -> Result<(), CancelError> {
+        let publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        if publication.preview_committed {
+            return Err(CancelError::Finished);
+        }
         self.cancel.store(true, Ordering::SeqCst);
+        drop(publication);
         let pids: Vec<u32> = self.children.lock().unwrap_or_else(|p| p.into_inner()).iter().copied().collect();
         for pid in pids {
             kill_pid(pid);
         }
+        Ok(())
+    }
+
+    // The queue normally honours a successful return even after cancellation.
+    // Linearize the preview's visibility with the last cancellable instant.
+    pub(crate) fn commit_preview(&self, publish: impl FnOnce()) -> Result<(), String> {
+        let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        if self.is_cancelled() {
+            return Err(CANCELLED.into());
+        }
+        publish();
+        publication.preview_committed = true;
+        Ok(())
     }
 
     /// Событие, которое становится «последним» (его первым получит поздний подписчик).
     fn publish_last(&self, ev: Value) {
-        let mut last = self.last.lock().unwrap_or_else(|p| p.into_inner());
-        *last = Some(ev.clone());
+        let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+        publication.last = Some(ev.clone());
         let _ = self.tx.send(ev);
     }
 
@@ -307,42 +412,61 @@ impl JobCtl {
             }
         };
         obj.insert("type".into(), json!("progress"));
-        let stage = obj.get("stage").and_then(Value::as_str).map(str::to_string);
-        // each new step goes to the log: after a crash its last line says where the work was
-        if let Some(msg) = obj.get("msg").and_then(Value::as_str).filter(|m| !m.is_empty()) {
-            let before = self.last.lock().unwrap_or_else(|p| p.into_inner()).as_ref().and_then(|l| l.get("msg").and_then(Value::as_str).map(str::to_string));
-            if before.as_deref() != Some(msg) {
-                tracing::info!("[{}] {msg}", stage.as_deref().unwrap_or("job"));
+        let stage = obj.get("stage").and_then(Value::as_str).map(str::to_owned);
+        let message = {
+            let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+            if publication.finished || (self.probe && self.is_cancelled()) {
+                return;
             }
+            // Завершение дубля нужно только живым подписчикам, это не стадия задания.
+            if stage.as_deref() == Some("speech_block_done") {
+                let _ = self.tx.send(Value::Object(obj));
+                return;
+            }
+            if let Some(stage) = &stage {
+                publication.stage.clone_from(stage);
+            }
+            let before = publication.last.as_ref().and_then(|v| v.get("msg")).and_then(Value::as_str);
+            let message = obj.get("msg").and_then(Value::as_str)
+                .filter(|&msg| !msg.is_empty() && Some(msg) != before)
+                .map(str::to_owned);
+            let ev = Value::Object(obj);
+            publication.last = Some(ev.clone());
+            let _ = self.tx.send(ev);
+            message
+        };
+        if let Some(msg) = message {
+            tracing::info!("[{}] {msg}", stage.as_deref().unwrap_or("job"));
         }
-        self.publish_last(Value::Object(obj));
-        if let Some(stage) = stage {
-            self.note_stage(&stage);
+        if stage.is_some() {
+            self.note_stage();
         }
     }
 
-    fn note_stage(&self, stage: &str) {
+    fn note_stage(&self) {
         let Some((dir, id)) = &self.store else { return };
         let mut sw = self.stage_write.lock().unwrap_or_else(|p| p.into_inner());
-        sw.stage = stage.to_string();
-        if sw.written == sw.stage {
-            return;
-        }
         if sw.at.is_some_and(|t| t.elapsed() < STAGE_WRITE_EVERY) {
             return;
         }
-        match job_store::update_owned(dir, id, |r| r.stage = stage.to_string()) {
+        // Читаем актуальную стадию после захвата права записи: колбэки могут прийти из разных потоков.
+        let stage = {
+            let publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+            if publication.finished || publication.stage == sw.written {
+                return;
+            }
+            publication.stage.clone()
+        };
+        match job_store::update_owned(dir, id, |r| r.stage = stage.clone()) {
             Ok(()) => {
-                sw.written = sw.stage.clone();
+                sw.written = stage;
                 sw.at = Some(Instant::now());
             }
             Err(e) => eprintln!("[jobs] job.json stage: {e}"),
         }
     }
 
-    fn mark_running(&self) {
-        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = None;
-        let _ = self.tx.send(json!({ "type": "running" }));
+    fn store_running(&self) {
         if let Some((dir, id)) = &self.store {
             if let Err(e) = job_store::update_owned(dir, id, |r| r.state = job_store::STATE_RUNNING.into()) {
                 eprintln!("[jobs] job.json running: {e}");
@@ -352,8 +476,14 @@ impl JobCtl {
 
     /// Терминал: job.json (состояние + последняя стадия + ошибка) и событие подписчикам.
     fn finish(&self, status: JobStatus, error: Option<&str>, ev: Value) {
+        let stage = {
+            let mut publication = self.publication.lock().unwrap_or_else(|p| p.into_inner());
+            publication.finished = true;
+            std::mem::take(&mut publication.stage)
+        };
         if let Some((dir, id)) = &self.store {
-            let stage = self.stage_write.lock().map(|s| s.stage.clone()).unwrap_or_default();
+            // Дождаться уже начатой записи, не удерживая замок публикации.
+            drop(self.stage_write.lock().unwrap_or_else(|p| p.into_inner()));
             let state = match status {
                 JobStatus::Done => job_store::STATE_DONE,
                 JobStatus::Cancelled => job_store::STATE_CANCELLED,
@@ -453,12 +583,41 @@ fn child_hook(pid: u32, alive: bool) {
     }
 }
 
-fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
+pub(crate) fn carry_current() -> Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send> {
     let ctl = current();
-    Box::new(move || Box::new(ctl.map(enter)))
+    let components = current_components();
+    Box::new(move || {
+        let previous = CARRIED.replace(components);
+        Box::new((Entered(CURRENT.replace(ctl)), Carried(previous)))
+    })
+}
+
+thread_local! {
+    static CARRIED: RefCell<Option<JobSnapshot>> = const { RefCell::new(None) };
+}
+
+struct Carried(Option<JobSnapshot>);
+
+impl Drop for Carried {
+    fn drop(&mut self) {
+        CARRIED.replace(self.0.take());
+    }
+}
+
+pub(crate) fn current_components() -> Option<JobSnapshot> {
+    let ctl = current()?;
+    let snapshot = ctl.components.lock().unwrap().clone();
+    snapshot.or_else(|| CARRIED.with(|slot| slot.borrow().clone()))
+}
+
+struct VoiceSelection {
+    actor: String,
+    name: String,
+    plan: Arc<std::sync::OnceLock<Arc<crate::voices::SelectionPlan>>>,
 }
 
 struct Job {
+    voice_selection: Option<VoiceSelection>,
     kind: JobKind,
     pid: Option<String>,
     created_at: u64,
@@ -524,7 +683,7 @@ impl Inner {
 
     fn snapshot(&self, id: &str) -> Option<Value> {
         let j = self.jobs.get(id)?;
-        let last = j.ctl.last.lock().map(|l| l.clone()).unwrap_or(None);
+        let last = j.ctl.publication.lock().unwrap_or_else(|p| p.into_inner()).last.clone();
         let field = |k: &str| {
             last.as_ref()
                 .filter(|v| v.get("type").and_then(Value::as_str) == Some("progress"))
@@ -559,11 +718,19 @@ impl Inner {
         let j = self.jobs.get(id)?;
         match j.status {
             JobStatus::Done => Some(json!({ "type": "done", "result": j.result })),
-            JobStatus::Error => Some(json!({ "type": "error", "error": j.error.clone().unwrap_or_default() })),
+            JobStatus::Error => Some(error_event(j.kind, j.error.as_deref().unwrap_or_default())),
             JobStatus::Cancelled => Some(json!({ "type": "cancelled" })),
             _ => None,
         }
     }
+}
+
+fn error_event(kind: JobKind, error: &str) -> Value {
+    let mut event = json!({ "type": "error", "error": error });
+    if error == "voice_source_changed" {
+        event["kind"] = json!(kind.as_str());
+    }
+    event
 }
 
 /// Подписка на события джобы: первое событие (терминал, если уже завершена, иначе последнее
@@ -576,6 +743,7 @@ pub struct Subscription {
 
 #[derive(Clone)]
 pub struct JobQueue {
+    sessions: Option<Arc<Sessions>>,
     inner: Arc<Mutex<Inner>>,
     submit_tx: tokio::sync::mpsc::UnboundedSender<(String, JobFn)>,
 }
@@ -583,17 +751,20 @@ pub struct JobQueue {
 impl JobQueue {
     /// Создать очередь и запустить единственный воркер.
     pub fn new() -> Self {
-        Self::start(None)
+        Self::start(None, || None)
     }
 
     /// Observes work that ran, after its terminal event and before result delivery.
-    /// Queued cancellations never reach the worker and do not notify this observer.
+    /// Queued cancellations do not run and do not notify this observer.
     /// Runs synchronously outside the queue lock; the worker continues when it returns.
     pub(crate) fn with_completion_observer(observer: impl Fn(&JobCompletion) + Send + Sync + 'static) -> Self {
-        Self::start(Some(Arc::new(observer)))
+        Self::start(Some(Arc::new(observer)), || ACTIVITY.get().cloned())
     }
 
-    fn start(observer: Option<CompletionObserver>) -> Self {
+    pub(crate) fn start(
+        observer: Option<CompletionObserver>,
+        activity: impl Fn() -> Option<ActivityObserver> + Send + 'static,
+    ) -> Self {
         dub_core::proc::set_hook(child_hook);
         dub_core::proc::set_carry(carry_current);
         let inner: Arc<Mutex<Inner>> = Arc::new(Mutex::new(Inner::default()));
@@ -601,6 +772,7 @@ impl JobQueue {
 
         let worker_inner = inner.clone();
         tokio::spawn(async move {
+            let mut busy = None;
             while let Some((job_id, fn_)) = submit_rx.recv().await {
                 let (ctl, kind) = {
                     let mut g = worker_inner.lock().await;
@@ -609,31 +781,53 @@ impl JobQueue {
                         Some(j) if j.status == JobStatus::Queued => {
                             j.status = JobStatus::Running;
                             j.started_at = Some(now_ms());
+                            j.ctl.publish_last(json!({ "type": "running" }));
                             Some((j.ctl.clone(), j.kind))
                         }
                         _ => None, // отменена в очереди или удалена
                     };
-                    let Some(picked) = picked else { continue };
+                    let Some(picked) = picked else {
+                        if g.queue.is_empty() {
+                            drop(g);
+                            busy = None;
+                        }
+                        continue;
+                    };
                     g.running = Some(job_id.clone());
                     g.announce_positions();
                     picked
                 };
-                ctl.mark_running();
+                if busy.is_none() {
+                    busy = activity().map(Busy::begin);
+                }
+                ctl.store_running();
 
                 let ctl_p = ctl.clone();
                 let progress: ProgressFn = Arc::new(move |ev: Value| ctl_p.progress(ev));
                 let ctl_b = ctl.clone();
                 // Тело джобы синхронное и тяжёлое -> в блокирующий пул, поток привязан к джобе.
                 let res = tokio::task::spawn_blocking(move || {
+                    if ctl_b.probe && ctl_b.is_cancelled() {
+                        return Err(CANCELLED.into());
+                    }
+                    if let Some(sessions) = &ctl_b.sessions {
+                        let snapshot = sessions.pin().map_err(|e| e.to_string())?;
+                        *ctl_b.components.lock().unwrap() = Some(snapshot);
+                    }
                     let _entered = enter(ctl_b);
                     fn_(progress)
                 })
                 .await
                 .unwrap_or_else(|e| Err(format!("job panicked: {e}")));
-                let cancelled = ctl.is_cancelled() && res.as_ref().is_err_and(|e| !e.starts_with(ENGINE_STUCK));
-
+                let snapshot = ctl.components.lock().unwrap().take();
+                drop(snapshot);
+                let cancelled;
                 let (completion, sender) = {
                     let mut g = worker_inner.lock().await;
+                    cancelled = ctl.is_cancelled() && match &res {
+                        Err(error) => !error.starts_with(ENGINE_STUCK),
+                        Ok(_) => ctl.probe,
+                    };
                     g.running = None;
                     if let Some(j) = g.jobs.get_mut(&job_id) {
                         j.finished_at = Some(now_ms());
@@ -656,12 +850,13 @@ impl JobQueue {
                                 Err(e) => {
                                     tracing::warn!("[ERROR] job {job_id} ({kind:?}) failed: {e}");
                                     j.error = Some(e.clone());
-                                    (JobStatus::Error, Some(e.clone()), json!({ "type": "error", "error": e }))
+                                    (JobStatus::Error, Some(e.clone()), error_event(kind, e))
                                 }
                             }
                         };
                         j.status = status;
                         ctl.finish(status, err.as_deref(), ev);
+                        let voice_selection = j.voice_selection.is_some();
                         let completion = JobCompletion {
                             job_id: job_id.clone(),
                             kind,
@@ -669,13 +864,21 @@ impl JobQueue {
                             error: err,
                             pid: j.pid.clone(),
                         };
-                        (Some(completion), j.result_sender.take())
+                        (Some((completion, voice_selection)), j.result_sender.take())
                     } else {
                         (None, None)
                     }
                 };
-                if let Some(completion) = &completion {
-                    notify_completion(observer.as_ref(), completion);
+                if let Some((completion, voice_selection)) = &completion {
+                    let models = match (kind, completion.status, &res) {
+                        (JobKind::VoiceTranscript, JobStatus::Done, Ok(result)) => voice_models(result),
+                        // A reference search without an ASR receipt reused saved timings.
+                        (JobKind::Analyze, JobStatus::Done, Ok(result)) if *voice_selection => {
+                            Some(voice_models(result).unwrap_or_default())
+                        }
+                        _ => None,
+                    };
+                    notify_completion(observer.as_ref(), completion, models);
                 }
                 let drop_frame = if let Some(sender) = sender {
                     let delivered = if cancelled {
@@ -693,16 +896,26 @@ impl JobQueue {
                 }
                 g.announce_positions();
                 g.prune();
+                if g.queue.is_empty() {
+                    drop(g);
+                    busy = None;
+                }
             }
         });
 
-        JobQueue { inner, submit_tx }
+        JobQueue { inner, submit_tx, sessions: None }
+    }
+
+    pub(crate) fn with_sessions(mut self, sessions: Arc<Sessions>) -> Self {
+        self.sessions = Some(sessions);
+        self
     }
 
     async fn insert(
         &self,
         meta: JobMeta,
         result_sender: Option<oneshot::Sender<Result<Value, String>>>,
+        voice_selection: Option<VoiceSelection>,
     ) -> Result<String, EnqueueError> {
         let mut g = self.inner.lock().await;
         g.prune();
@@ -720,10 +933,13 @@ impl JobQueue {
             }
             None => None,
         };
-        let ctl = Arc::new(JobCtl::new(store_dir));
+        let mut ctl = JobCtl::new(store_dir, meta.probe);
+        ctl.sessions = self.sessions.clone();
+        let ctl = Arc::new(ctl);
         g.jobs.insert(
             job_id.clone(),
             Job {
+                voice_selection,
                 kind: meta.kind,
                 pid: meta.pid,
                 created_at: now_ms(),
@@ -749,7 +965,7 @@ impl JobQueue {
     /// Поставить джобу в очередь; вернуть job_id. Персистентная джоба сначала пишет job.json. Её сохранения
     /// проекта — автора запроса, который её поставил (app::context::carry_job).
     pub async fn enqueue(&self, meta: JobMeta, fn_: JobFn) -> Result<String, EnqueueError> {
-        let job_id = self.insert(meta, None).await?;
+        let job_id = self.insert(meta, None, None).await?;
         let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
         Ok(job_id)
     }
@@ -761,9 +977,77 @@ impl JobQueue {
         fn_: JobFn,
     ) -> Result<(String, oneshot::Receiver<Result<Value, String>>), EnqueueError> {
         let (res_tx, res_rx) = oneshot::channel();
-        let job_id = self.insert(meta, Some(res_tx)).await?;
+        let probe = meta.probe;
+        let job_id = self.insert(meta, Some(res_tx), None).await?;
+        let res_rx = if probe {
+            let queue = self.clone();
+            let id = job_id.clone();
+            let (mut reply, receiver) = oneshot::channel();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = reply.closed() => {
+                        // Completion can win the queue lock before we observe the disconnect.
+                        if let Err(reason) = queue.cancel(&id).await {
+                            tracing::debug!(job_id = %id, ?reason, "disconnected probe no longer active");
+                        }
+                    }
+                    result = res_rx => {
+                        match result {
+                            Ok(answer) => { let _ = reply.send(answer); }
+                            Err(error) => tracing::error!(job_id = %id, %error, "probe result channel closed"),
+                        }
+                    }
+                }
+            });
+            receiver
+        } else {
+            res_rx
+        };
         let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
         Ok((job_id, res_rx))
+    }
+
+    pub(crate) async fn enqueue_voice_selection(
+        &self, name: String,
+        work: impl FnOnce(ProgressFn) -> Result<(Value, crate::voices::SelectionPlan), String> + Send + 'static,
+    ) -> Result<String, EnqueueError> {
+        let plan = Arc::new(std::sync::OnceLock::new());
+        let origin = VoiceSelection { actor: crate::app::current_actor(), name, plan: plan.clone() };
+        let id = self.insert(JobMeta::new(JobKind::Analyze, None), None, Some(origin)).await?;
+        let job: JobFn = Box::new(move |progress| {
+            let (result, saved) = work(progress)?;
+            check_cancelled()?;
+            plan.set(Arc::new(saved)).map_err(|_| "duplicate voice selection".to_string())?;
+            Ok(result)
+        });
+        let _ = self.submit_tx.send((id.clone(), Box::new(crate::app::carry_job(job))));
+        Ok(id)
+    }
+
+    pub(crate) async fn voice_selection(&self, id: &str, name: &str) -> Option<Arc<crate::voices::SelectionPlan>> {
+        let actor = crate::app::current_actor();
+        // Agent/API requests share their actor across unrelated clients.
+        if !actor.starts_with("window:") {
+            return None;
+        }
+        let mut inner = self.inner.lock().await;
+        inner.prune();
+        let job = inner.jobs.get(id)?;
+        let origin = job.voice_selection.as_ref()?;
+        if job.kind != JobKind::Analyze || job.status != JobStatus::Done || job.ctl.is_cancelled()
+            || origin.actor != actor || origin.name != name {
+            return None;
+        }
+        origin.plan.get().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn expire_voice_selection(&self, id: &str) {
+        let mut inner = self.inner.lock().await;
+        let job = inner.jobs.get_mut(id).unwrap();
+        assert!(job.voice_selection.is_some() && job.status.terminal());
+        job.finished = Some(Instant::now() - HISTORY_TTL);
     }
 
     /// Подписаться на события джобы. None — джобы нет (или уже вытеснена из истории).
@@ -773,9 +1057,9 @@ impl JobQueue {
         if let Some(ev) = g.terminal_event(job_id) {
             return Some(Subscription { first: Some(ev), terminal: true, rx: j.ctl.tx.subscribe() });
         }
-        let last = j.ctl.last.lock().unwrap_or_else(|p| p.into_inner());
+        let publication = j.ctl.publication.lock().unwrap_or_else(|p| p.into_inner());
         let rx = j.ctl.tx.subscribe();
-        Some(Subscription { first: last.clone(), terminal: false, rx })
+        Some(Subscription { first: publication.last.clone(), terminal: false, rx })
     }
 
     pub async fn snapshot(&self, job_id: &str) -> Option<Value> {
@@ -841,7 +1125,7 @@ impl JobQueue {
                 }
             }
             JobStatus::Running => {
-                j.ctl.request_cancel();
+                j.ctl.request_cancel()?;
                 return Ok(json!({ "id": job_id, "status": "cancelling" }));
             }
             _ => return Err(CancelError::Finished),
@@ -877,6 +1161,69 @@ mod completion_tests;
 mod tests {
     use super::*;
     use std::sync::mpsc;
+
+    #[tokio::test]
+    async fn actual_voice_models_are_scoped_to_the_confirmed_job() {
+        let (send, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let queue = JobQueue::with_completion_observer(move |completion| {
+            let mut other = completion.clone();
+            other.job_id.push('x');
+            send.send((completion.clone(), completion.actual_models(), other.actual_models())).unwrap();
+        });
+        for (kind, answer, expected) in [
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"parakeet-v3"}, "transcript":"private"})), Some(vec!["asr:parakeet-int8"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"parakeet-ultra"}})), Some(vec!["asr:parakeet-ultra-int8"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"gigaam-v4"}})), Some(vec!["asr:gigaam-v4"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"gigaam-multilingual"}})), Some(vec!["asr:gigaam-multilingual-v2"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"whisper"}})), Some(vec!["asr:crisperwhisper-turbo"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"crisperwhisper-turbo"}})), Some(vec!["asr:crisperwhisper-turbo"])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":"private/path"}})), Some(vec![])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":{"id":""}})), Some(vec![])),
+            (JobKind::VoiceTranscript, Ok(json!({"asr":null})), Some(vec![])),
+            (JobKind::VoiceTranscript, Ok(json!({"transcript":"legacy"})), None),
+            (JobKind::VoiceTranscript, Err("failed".to_string()), None),
+            (JobKind::Analyze, Ok(json!({"asr":{"id":"nemotron"}})), None),
+        ] {
+            let result = answer.clone();
+            let (id, delivered) = queue.enqueue_awaitable(JobMeta::new(kind, None), Box::new(move |_| result)).await.unwrap();
+            assert_eq!(delivered.await.unwrap(), answer);
+            let (completion, actual, wrong_id) = received.try_recv().unwrap();
+            assert_eq!(completion.job_id, id);
+            assert_eq!(actual, expected.map(|keys| keys.into_iter().map(String::from).collect()));
+            assert_eq!(wrong_id, None);
+            assert_eq!(completion.actual_models(), None);
+        }
+    }
+
+    #[test]
+    fn source_conflicts_identify_the_operation_without_changing_unrelated_errors() {
+        for kind in [JobKind::Analyze, JobKind::VoiceTranscript, JobKind::VoiceClean] {
+            assert_eq!(error_event(kind, "voice_source_changed"),
+                json!({"type":"error","error":"voice_source_changed","kind":kind.as_str()}));
+            assert_eq!(error_event(kind, "other"), json!({"type":"error","error":"other"}));
+        }
+    }
+
+    #[test]
+    fn recognition_models_are_scoped_to_the_matching_completion_callback() {
+        let completion = JobCompletion {
+            job_id: "reference".into(),
+            kind: JobKind::Analyze,
+            status: JobStatus::Done,
+            error: None,
+            pid: None,
+        };
+        let other = JobCompletion { job_id: "project".into(), ..completion.clone() };
+        let (send, received) = mpsc::channel();
+        let observer: CompletionObserver = Arc::new(move |event| {
+            send.send((event.clone(), event.actual_models(), other.actual_models())).unwrap();
+        });
+        for models in [Some(vec!["asr:crisperwhisper-turbo".to_owned()]), Some(Vec::new()), None] {
+            notify_completion(Some(&observer), &completion, models.clone());
+            assert_eq!(received.try_recv().unwrap(), (completion.clone(), models, None));
+            assert_eq!(completion.actual_models(), None);
+        }
+    }
 
     /// Джоба, которая ждёт сигнала (или отмены) — держит воркер занятым.
     fn gated(rx: mpsc::Receiver<()>) -> JobFn {
@@ -950,6 +1297,43 @@ mod tests {
         assert!(!ran.load(Ordering::SeqCst));
         assert_eq!(q.snapshot(&second).await.unwrap()["status"], "cancelled");
         assert_eq!(q.cancel(&second).await, Err(CancelError::Finished));
+    }
+
+    #[tokio::test]
+    async fn losing_a_probe_waiter_cancels_only_its_job() {
+        let queue = JobQueue::new();
+        let (_hold, gate) = mpsc::channel();
+        let (active, first) = queue.enqueue_awaitable(JobMeta::probe(None), gated(gate)).await.unwrap();
+        until_status(&queue, &active, "running").await;
+        let (queued, second) = queue.enqueue_awaitable(JobMeta::probe(None),
+            Box::new(|_| panic!("abandoned probe started"))).await.unwrap();
+        drop(second);
+        until_status(&queue, &queued, "cancelled").await;
+        assert_eq!(queue.snapshot(&active).await.unwrap()["status"], "running");
+        drop(first);
+        until_status(&queue, &active, "cancelled").await;
+    }
+
+    #[tokio::test]
+    async fn cancelled_probes_neither_start_from_the_queue_nor_publish_a_late_success() {
+        let queue = JobQueue::new();
+        let (job, started, release) = controlled_job(false);
+        let (active, result) = queue.enqueue_awaitable(JobMeta::probe(Some("active")), job).await.unwrap();
+        let progress = started.await.unwrap();
+        let (queued, pending) = queue.enqueue_awaitable(JobMeta::probe(Some("pending")),
+            Box::new(|_| panic!("cancelled probe started"))).await.unwrap();
+        assert_eq!(queue.cancel(&queued).await.unwrap()["status"], "cancelled");
+        assert_eq!(pending.await.unwrap().unwrap_err(), CANCELLED);
+        let mut events = queue.subscribe(&active).await.unwrap();
+        assert_eq!(queue.cancel(&active).await.unwrap()["status"], "cancelling");
+        progress(json!({"stage":"speech_block_done"}));
+        release.send(()).unwrap();
+        assert_eq!(result.await.unwrap().unwrap_err(), CANCELLED);
+        assert_eq!(events.rx.try_recv().unwrap(), json!({"type":"cancelled"}));
+        assert!(queue.snapshot(&active).await.unwrap().get("result").is_none());
+        let (_, next) = queue.enqueue_awaitable(JobMeta::new(JobKind::Synth, Some("pending")),
+            Box::new(|_| Ok(json!(current().unwrap().probe)))).await.unwrap();
+        assert_eq!(next.await.unwrap().unwrap(), json!(false));
     }
 
     #[tokio::test]
@@ -1039,5 +1423,172 @@ mod tests {
         tx.send(()).unwrap();
         let snap = q.wait(&id, 5).await.unwrap();
         assert_eq!(snap["status"], "done");
+    }
+
+    fn controlled_job(cooperate: bool) -> (JobFn, oneshot::Receiver<ProgressFn>, mpsc::Sender<()>) {
+        let (started, progress) = oneshot::channel();
+        let (release, gate) = mpsc::channel();
+        let job: JobFn = Box::new(move |report| {
+            assert!(started.send(report.clone()).is_ok(), "progress receiver dropped");
+            gate.recv_timeout(Duration::from_secs(5)).expect("job not released");
+            if cooperate {
+                check_cancelled()?;
+            }
+            Ok(json!({"done": 2}))
+        });
+        (job, progress, release)
+    }
+
+    #[tokio::test]
+    async fn takes_are_live_only_and_qc_replaces_synth_progress() {
+        let root = tempfile::tempdir().unwrap();
+        let q = JobQueue::new();
+        let (job, started, release) = controlled_job(true);
+        let meta = JobMeta::persistent(JobKind::Synth, "p1", root.path().into(), json!({}));
+        let (id, result) = q.enqueue_awaitable(meta, job).await.unwrap();
+        let progress = started.await.unwrap();
+        let mut live = q.subscribe(&id).await.unwrap();
+        let started_at = q.snapshot(&id).await.unwrap()["started_at"].as_u64().unwrap();
+        let synth = json!({"type":"progress", "stage":"speech_synth", "msg":"block 4", "pct":37});
+        progress(synth.clone());
+        assert_eq!(live.rx.try_recv().unwrap(), synth);
+        for ignored in [json!({}), json!({"stress":true})] {
+            let take = json!({"type":"progress", "stage":"speech_block_done", "block":"b4", "ignored":ignored});
+            progress(take.clone());
+            assert_eq!(live.rx.try_recv().unwrap(), take);
+        }
+        let other = q.enqueue(JobMeta::new(JobKind::Synth, Some("p2")), Box::new(|_| Ok(json!(1)))).await.unwrap();
+        assert_eq!(q.subscribe(&other).await.unwrap().first.unwrap(), json!({"type":"queued","position":1}));
+        let mut late = q.subscribe(&id).await.unwrap();
+        assert!(!late.terminal);
+        assert_eq!(late.first.unwrap(), synth);
+        for snap in [q.snapshot(&id).await.unwrap(), q.list(Some("p1")).await.remove(0), q.wait(&id, 0).await.unwrap()] {
+            assert_eq!(snap["id"], id);
+            assert_eq!(snap["status"], "running");
+            assert_eq!(snap["started_at"], started_at);
+            for key in ["stage", "msg", "pct"] {
+                assert_eq!(snap[key], synth[key]);
+            }
+        }
+        assert_eq!(job_store::read(root.path()).unwrap().unwrap().stage, "speech_synth");
+        for qc in [
+            json!({"type":"progress", "stage":"speech_qc", "msg":"checking"}),
+            json!({"type":"progress", "stage":"speech_qc", "msg":"check 1", "pct":0}),
+        ] {
+            progress(qc.clone());
+            assert_eq!(live.rx.try_recv().unwrap(), qc);
+            assert_eq!(late.rx.try_recv().unwrap(), qc);
+            assert_eq!(q.subscribe(&id).await.unwrap().first.unwrap(), qc);
+            let snap = q.snapshot(&id).await.unwrap();
+            assert_eq!(snap["started_at"], started_at);
+            assert_eq!(snap["stage"], "speech_qc");
+            assert_eq!(snap["msg"], qc["msg"]);
+            assert_eq!(snap.get("pct").unwrap(), &qc["pct"]);
+        }
+        release.send(()).unwrap();
+        let done = json!({"type":"done","result":result.await.unwrap().unwrap()});
+        assert_eq!(live.rx.try_recv().unwrap(), done);
+        assert_eq!(late.rx.try_recv().unwrap(), done);
+        let history = q.subscribe(&id).await.unwrap();
+        assert!(history.terminal);
+        assert_eq!(history.first.unwrap(), done);
+        assert_eq!(job_store::read(root.path()).unwrap().unwrap().stage, "speech_qc");
+    }
+
+    #[tokio::test]
+    async fn running_replays_before_general_progress_and_stages_need_no_percentage() {
+        let q = JobQueue::new();
+        let root = tempfile::tempdir().unwrap();
+        let (job, started, release) = controlled_job(true);
+        let meta = JobMeta::persistent(JobKind::Synth, "p1", root.path().into(), json!({}));
+        let (id, result) = q.enqueue_awaitable(meta, job).await.unwrap();
+        let mut live = q.subscribe(&id).await.unwrap();
+        assert_eq!(live.first.unwrap(), json!({"type":"queued","position":0}));
+        let progress = started.await.unwrap();
+        let running = json!({"type":"running"});
+        assert_eq!(live.rx.try_recv().unwrap(), running);
+        let mut late = q.subscribe(&id).await.unwrap();
+        assert_eq!(late.first.unwrap(), running);
+        let take = json!({"type":"progress","stage":"speech_block_done","block":"b1","ignored":{}});
+        progress(take.clone());
+        assert_eq!(live.rx.try_recv().unwrap(), take);
+        assert_eq!(late.rx.try_recv().unwrap(), take);
+        assert_eq!(q.subscribe(&id).await.unwrap().first.unwrap(), running);
+        let snap = q.snapshot(&id).await.unwrap();
+        for key in ["stage", "msg", "pct"] {
+            assert_eq!(snap.get(key), Some(&Value::Null));
+        }
+        assert!(job_store::read(root.path()).unwrap().unwrap().stage.is_empty());
+        release.send(()).unwrap();
+        result.await.unwrap().unwrap();
+        progress(json!({"stage":"speech_synth","pct":10}));
+        assert!(job_store::read(root.path()).unwrap().unwrap().stage.is_empty());
+
+        let (job, started, release) = controlled_job(true);
+        let (id, result) = q.enqueue_awaitable(JobMeta::new(JobKind::Render, Some("p2")), job).await.unwrap();
+        let progress = started.await.unwrap();
+        progress(json!({"stage":"tts","pct":88}));
+        let mix = json!({"type":"progress","stage":"mix","msg":"mixing"});
+        progress(mix.clone());
+        assert_eq!(q.subscribe(&id).await.unwrap().first.unwrap(), mix);
+        let snap = q.snapshot(&id).await.unwrap();
+        assert_eq!(snap["stage"], "mix");
+        assert_eq!(snap["msg"], "mixing");
+        assert_eq!(snap.get("pct"), Some(&Value::Null));
+        release.send(()).unwrap();
+        result.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn retained_progress_cannot_follow_either_running_cancellation_outcome() {
+        for cooperate in [true, false] {
+            let root = tempfile::tempdir().unwrap();
+            let (observed, mut completions) = tokio::sync::mpsc::unbounded_channel();
+            let q = JobQueue::with_completion_observer(move |completion| {
+                observed.send(completion.clone()).unwrap();
+            });
+            let (job, started, release) = controlled_job(cooperate);
+            let meta = JobMeta::persistent(JobKind::Synth, "p1", root.path().into(), json!({}));
+            let (id, result) = q.enqueue_awaitable(meta, job).await.unwrap();
+            let progress = started.await.unwrap();
+            progress(json!({"stage":"speech_synth","msg":"block 2","pct":42}));
+            let before = q.snapshot(&id).await.unwrap();
+            let take = json!({"type":"progress","stage":"speech_block_done","block":"b2","ignored":{}});
+            progress(take.clone());
+            let mut live = q.subscribe(&id).await.unwrap();
+            assert_eq!(q.cancel(&id).await.unwrap()["status"], "cancelling");
+            release.send(()).unwrap();
+            let (status, state, terminal) = if cooperate {
+                assert_eq!(result.await.unwrap().unwrap_err(), CANCELLED);
+                (JobStatus::Cancelled, job_store::STATE_CANCELLED, json!({"type":"cancelled"}))
+            } else {
+                assert_eq!(result.await.unwrap().unwrap(), json!({"done":2}));
+                (JobStatus::Done, job_store::STATE_DONE, json!({"type":"done","result":{"done":2}}))
+            };
+            assert_eq!(live.rx.try_recv().unwrap(), terminal);
+            let record = job_store::read(root.path()).unwrap().unwrap();
+            assert_eq!(record.state, state);
+            assert_eq!(record.stage, "speech_synth");
+            let finished = q.snapshot(&id).await.unwrap();
+            assert_eq!(finished["status"], status.as_str());
+            for key in ["stage", "msg", "pct", "started_at"] {
+                assert_eq!(finished[key], before[key]);
+            }
+            progress(take);
+            progress(json!({"stage":"speech_qc","msg":"late","pct":99}));
+            assert_eq!(live.rx.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+            let mut history = q.subscribe(&id).await.unwrap();
+            assert!(history.terminal);
+            assert_eq!(history.first.unwrap(), terminal);
+            assert_eq!(history.rx.try_recv(), Err(broadcast::error::TryRecvError::Empty));
+            assert_eq!(q.snapshot(&id).await.unwrap(), finished);
+            let after = job_store::read(root.path()).unwrap().unwrap();
+            assert_eq!(after.state, state);
+            assert_eq!(after.stage, record.stage);
+            let completion = completions.try_recv().unwrap();
+            assert_eq!(completion.job_id, id);
+            assert_eq!(completion.status, status);
+            assert!(completions.try_recv().is_err());
+        }
     }
 }

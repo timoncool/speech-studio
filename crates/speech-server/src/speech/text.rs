@@ -27,6 +27,21 @@ pub(super) fn check_adapter(engine: &str) -> Adapter {
     }
 }
 
+/// Project prepared text, not engine_text: each spoken piece goes through the adapter once.
+pub(super) fn projected_speech(text: &str, lang: &str, engine: &str, checking: bool) -> String {
+    let adapter = if checking { check_adapter(engine) } else { adapter(engine) };
+    let mut speech = Vec::new();
+    for piece in pieces(text) {
+        if let Piece::Say(say) = piece {
+            let (spoken, _) = adapter.apply(&say, lang);
+            if !spoken.is_empty() {
+                speech.push(spoken);
+            }
+        }
+    }
+    speech.join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

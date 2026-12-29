@@ -30,6 +30,9 @@ pub struct Check {
     /// The take's speech without the silence at its edges and its loudness, for the usual of its voice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub speech_secs: Option<f64>,
+    /// Part of speech_secs occupied by inserted silence in the measured range, after fitting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inserted_inner_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub lufs: Option<f64>,
     /// Syllables of the take's text as it was said, which `speech_secs` is divided by for the voice's pace.
@@ -200,25 +203,104 @@ pub fn repeated(expected: &[String], heard: &[String]) -> bool {
 /// Дефекты дубля по таймингам слов распознавания; `speech_end` — где в дубле кончается звук (а не файл), `pause_secs`
 /// — самая длинная пауза, заданная в тексте блока (разметкой или многоточием).
 pub fn timing_issues(words: &[crate::voices::ref_pick::Word], speech_end: f64, pause_secs: f64) -> Vec<String> {
+    timing_at(words, speech_end, |_| pause_secs)
+}
+
+pub(crate) fn timing_at(words: &[crate::voices::ref_pick::Word], speech_end: f64, pause_after: impl Fn(usize) -> f64) -> Vec<String> {
     let mut issues = Vec::new();
     let Some(last) = words.last() else { return issues };
     if speech_end - last.end > TAIL_SECS {
         issues.push("tail".to_string());
     }
     // a number heard in digits stands for several spoken words, so its length says nothing of stretching
-    if words.iter().filter(|w| !w.word.chars().any(|c| c.is_ascii_digit())).any(|w| {
+    if words.iter().enumerate().filter(|(_, w)| !w.word.chars().any(|c| c.is_ascii_digit())).any(|(i, w)| {
         let letters = w.word.chars().filter(|c| c.is_alphabetic()).count().max(1) as f64;
         let d = w.end - w.start;
         // a pause written in the text (an ellipsis is 0.8 s, a [pause 3s] is longer) lets a word beside it sound longer:
         // recognition gives the pause to the word before it, so the word may carry it whole
-        d > STRETCH_SECS + pause_secs.min(3.0) && d > letters * STRETCH_PER_LETTER
+        d > STRETCH_SECS + pause_after(i).min(3.0) && d > letters * STRETCH_PER_LETTER
     }) {
         issues.push("stretched".to_string());
     }
-    if words.windows(2).any(|w| w[1].start - w[0].end > GAP_SECS + pause_secs) {
+    if words.windows(2).enumerate().any(|(i, w)| w[1].start - w[0].end > GAP_SECS + pause_after(i)) {
         issues.push("gap".to_string());
     }
     issues
+}
+
+/// A pause belongs to the preceding word. Align tokens rather than indexing the ASR result by
+/// written word count: one ASR word may cover several tokens, or a word may be missing altogether.
+pub(crate) fn pauses_after(
+    text: &str,
+    lang: &str,
+    words: &[crate::voices::ref_pick::Word],
+    pace: f64,
+    pauses: &mut crate::text::markup::WrittenPause,
+    quiet: &[(f64, f64)],
+) -> Vec<f64> {
+    use crate::text::markup::{pieces, Piece, ELLIPSIS_PAUSE_MS};
+    let mut after = vec![0.0f64; words.len()];
+    if words.is_empty() || (pauses.inserted_s == 0.0 && !text.contains("...") && !text.contains('…')) {
+        return after;
+    }
+    let mut expected = Vec::new();
+    let mut marks = Vec::new();
+    for piece in pieces(text) {
+        match piece {
+            Piece::Say(s) => {
+                let visible = crate::text::markup::visible(&s);
+                for (i, part) in visible.replace('…', "...").split("...").enumerate() {
+                    if i > 0 {
+                        marks.push((expected.len(), None));
+                    }
+                    expected.extend(normalize_in(part, lang));
+                }
+            }
+            Piece::Pause(ms) => marks.push((expected.len(), Some(ms as f64 / 1000.0 / pace))),
+            Piece::Rate(_) => {}
+        }
+    }
+    let mut heard = Vec::new();
+    let mut owner = Vec::new();
+    for (i, word) in words.iter().enumerate() {
+        heard.extend(normalize_in(&word.word, lang));
+        owner.resize(heard.len(), i);
+    }
+    let mut aligned = Vec::new();
+    let mut j = 0;
+    for op in word_diff(&expected, &heard) {
+        if op.expected.is_some() {
+            aligned.push((op.op == "same").then(|| owner[j]));
+        }
+        j += usize::from(op.heard.is_some());
+    }
+    let mut room = vec![0.0f64; words.len()];
+    for &(a, z) in quiet {
+        let i = words.partition_point(|w| w.start <= (a + z) / 2.0);
+        if i > 0 && i < words.len() {
+            room[i - 1] = room[i - 1].max(z - a);
+        }
+    }
+    let mut remaining = pauses.inserted_inner_s;
+    for (boundary, inserted) in marks {
+        let Some(i) = boundary.checked_sub(1).and_then(|k| aligned[k]) else { continue };
+        let allowance = match inserted {
+            None => ELLIPSIS_PAUSE_MS as f64 / 1000.0 / pace,
+            Some(s) if boundary == expected.len() && i + 1 == words.len() => s.min(pauses.trailing_s),
+            Some(s) if boundary < expected.len() && i + 1 < words.len() => {
+                // A repair records only a total. A missing gap must not consume another boundary's share.
+                let kept = s.min(remaining).min(room[i]);
+                remaining -= kept;
+                room[i] -= kept;
+                kept
+            }
+            Some(_) => 0.0,
+        };
+        after[i] = after[i].max(allowance);
+    }
+    pauses.inserted_inner_s -= remaining;
+    pauses.inserted_s -= remaining;
+    after
 }
 
 /// Сколько бы ни было слов, больше половины с лишним ошибок — уже не та фраза.
@@ -227,15 +309,36 @@ const MAX_THRESHOLD: f64 = 0.6;
 /// Порог WER по строгости (`strict`, `normal`, `lenient`): в коротком блоке допускается слово-другое.
 /// Музыка или шум вместо речи (open-tts-eval): в громкой части клипа (кадры VAD не тише −30 дБ от пика) речь по
 /// Silero VAD — меньше половины. Меньше трети секунды громкого звука — судить не по чему.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SpeechEvidence {
+    Speech,
+    Noise,
+    Inconclusive,
+}
+
+pub(crate) fn speech_evidence(samples: &[f32], probs: &[f32], frame: usize) -> SpeechEvidence {
+    if frame == 0 || samples.is_empty() || probs.len() != samples.len().div_ceil(frame)
+        || probs.iter().any(|p| !(0.0..=1.0).contains(p))
+        || samples.iter().any(|x| !x.is_finite()) || !samples.iter().any(|x| *x != 0.0)
+    {
+        return SpeechEvidence::Inconclusive;
+    }
+    classify_speech(samples, probs, frame)
+}
+
 pub fn non_speech(samples: &[f32], probs: &[f32], frame: usize) -> bool {
+    classify_speech(samples, probs, frame) == SpeechEvidence::Noise
+}
+
+fn classify_speech(samples: &[f32], probs: &[f32], frame: usize) -> SpeechEvidence {
     let rms: Vec<f32> = samples.chunks(frame).map(|c| (c.iter().map(|v| v * v).sum::<f32>() / c.len().max(1) as f32).sqrt()).collect();
     let peak = rms.iter().cloned().fold(0.0f32, f32::max);
     let loud: Vec<usize> = (0..rms.len().min(probs.len())).filter(|&i| rms[i] >= peak * 0.0316).collect();
     if loud.len() < 10 {
-        return false;
+        return SpeechEvidence::Inconclusive;
     }
     let speech = loud.iter().filter(|&&i| probs[i] >= 0.5).count();
-    (speech as f64) < loud.len() as f64 * 0.5
+    if (speech as f64) < loud.len() as f64 * 0.5 { SpeechEvidence::Noise } else { SpeechEvidence::Speech }
 }
 
 pub fn threshold(words: usize, strictness: &str) -> f64 {
@@ -283,6 +386,36 @@ mod tests {
         assert!(!spoken.contains("speaking"), "even a long direction is not spoken: {spoken}");
         let from_spoken = check(&spoken, said, "normal", "ru");
         assert!(from_spoken.passed && from_spoken.deleted == 0 && from_spoken.wer == 0.0, "the engine says {spoken:?}: {from_spoken:?}");
+    }
+
+    #[test]
+    fn an_ellipsis_only_relaxes_its_own_word_and_gap() {
+        let words = [("ну", 0.0, 1.4), ("да", 3.4, 3.7), ("нет", 3.7, 4.0)]
+            .map(|(word, start, end)| crate::voices::ref_pick::Word { word: word.into(), start, end });
+        let issues = |text: &str| {
+            let mut pauses = crate::text::markup::written_pause(text);
+            let after = pauses_after(text, "ru", &words, 1.0, &mut pauses, &[(1.4, 3.4)]);
+            timing_at(&words, 4.0, |i| after[i])
+        };
+        assert!(issues("Ну… да нет.").is_empty());
+        assert!(issues("Ну... да нет.").is_empty());
+        assert_eq!(issues("…Ну да нет."), ["stretched", "gap"]);
+        assert_eq!(issues("Ну да... нет."), ["stretched", "gap"]);
+        assert_eq!(issues("Ну да нет [pause 4s]"), ["stretched", "gap"]);
+        assert_eq!(issues("Ну да [pause 4s] нет"), ["stretched", "gap"]);
+    }
+
+    #[test]
+    fn a_repaired_pause_budget_is_spent_at_the_surviving_boundary() {
+        let words = [("one", 0.0, 0.3), ("two", 0.3, 2.6), ("three", 2.6, 3.0)]
+            .map(|(word, start, end)| crate::voices::ref_pick::Word { word: word.into(), start, end });
+        let text = "missing one [pause 3s] two [pause 3s] three";
+        let mut pauses = crate::text::markup::WrittenPause { inserted_inner_s: 2.0, inserted_s: 2.0, ..Default::default() };
+        let after = pauses_after(text, "en", &words, 1.5, &mut pauses, &[(0.6, 2.6)]);
+        assert_eq!(after, [0.0, 2.0, 0.0]);
+        assert!(timing_at(&words, 3.0, |i| after[i]).is_empty());
+        let removed = pauses_after(text, "en", &words, 1.5, &mut Default::default(), &[(0.6, 2.6)]);
+        assert_eq!(timing_at(&words, 3.0, |i| removed[i]), ["stretched"]);
     }
 
     #[test]

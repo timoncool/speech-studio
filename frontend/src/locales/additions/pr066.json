@@ -1,0 +1,98 @@
+{
+  "en": {
+    "voices": {
+      "pieceSource": "Audio source",
+      "pieceCurrent": "Current recording",
+      "pieceOriginal": "Original recording",
+      "pieceAuto": "Automatic",
+      "originalAvailable": "The original is available.",
+      "originalUnavailable": "No original was saved.",
+      "pieceResult": "{{source}} · {{duration}} s · Up to {{limit}} s per clip",
+      "pieceName": "New voice name for a separate copy",
+      "pieceSaved": "Saved as {{name}}.",
+      "pieceKeep": "Save separately",
+      "piecesChanged": "The recording has changed. Search for clips again.",
+      "piecesTimings": "Clips require word timings for the selected recording. {{reason}}"
+    }
+  },
+  "ru": {
+    "voices": {
+      "pieceSource": "Источник звука",
+      "pieceCurrent": "Текущая запись",
+      "pieceOriginal": "Оригинал",
+      "pieceAuto": "Автоматически",
+      "originalAvailable": "Оригинал доступен.",
+      "originalUnavailable": "Оригинал не сохранён.",
+      "pieceResult": "{{source}} · {{duration}} с · Отрезки до {{limit}} с",
+      "pieceName": "Имя нового голоса для отдельной копии",
+      "pieceSaved": "Сохранено под именем «{{name}}».",
+      "pieceKeep": "Сохранить отдельно",
+      "piecesChanged": "Запись изменилась. Найдите отрезки заново.",
+      "piecesTimings": "Для поиска нужны метки времени слов именно в выбранной записи. {{reason}}"
+    }
+  },
+  "zh": {
+    "voices": {
+      "pieceSource": "音频来源",
+      "pieceCurrent": "当前录音",
+      "pieceOriginal": "原始录音",
+      "pieceAuto": "自动选择",
+      "originalAvailable": "原始录音可用。",
+      "originalUnavailable": "未保存原始录音。",
+      "pieceResult": "{{source}} · {{duration}} 秒 · 每段最长 {{limit}} 秒",
+      "pieceName": "另存为新声音的名称",
+      "pieceSaved": "已另存为“{{name}}”。",
+      "pieceKeep": "单独保存",
+      "piecesChanged": "录音已更改，请重新查找片段。",
+      "piecesTimings": "查找片段需要所选录音自身的逐词时间戳。{{reason}}"
+    }
+  },
+  "es": {
+    "voices": {
+      "pieceSource": "Fuente de audio",
+      "pieceCurrent": "Grabación actual",
+      "pieceOriginal": "Grabación original",
+      "pieceAuto": "Automática",
+      "originalAvailable": "El original está disponible.",
+      "originalUnavailable": "No se guardó el original.",
+      "pieceResult": "{{source}} · {{duration}} s · Hasta {{limit}} s por fragmento",
+      "pieceName": "Nombre de la nueva voz para la copia",
+      "pieceSaved": "Se guardó como «{{name}}».",
+      "pieceKeep": "Guardar por separado",
+      "piecesChanged": "La grabación ha cambiado. Vuelve a buscar fragmentos.",
+      "piecesTimings": "Para buscar fragmentos hacen falta marcas de tiempo de las palabras de la propia grabación. {{reason}}"
+    }
+  },
+  "pt": {
+    "voices": {
+      "pieceSource": "Fonte de áudio",
+      "pieceCurrent": "Gravação atual",
+      "pieceOriginal": "Gravação original",
+      "pieceAuto": "Automática",
+      "originalAvailable": "O original está disponível.",
+      "originalUnavailable": "O original não foi salvo.",
+      "pieceResult": "{{source}} · {{duration}} s · Até {{limit}} s por trecho",
+      "pieceName": "Nome da nova voz para a cópia",
+      "pieceSaved": "Salvo como “{{name}}”.",
+      "pieceKeep": "Salvar separadamente",
+      "piecesChanged": "A gravação mudou. Busque os trechos novamente.",
+      "piecesTimings": "A busca requer as marcações de tempo das palavras da própria gravação. {{reason}}"
+    }
+  },
+  "fr": {
+    "voices": {
+      "pieceSource": "Source audio",
+      "pieceCurrent": "Enregistrement actuel",
+      "pieceOriginal": "Enregistrement original",
+      "pieceAuto": "Automatique",
+      "originalAvailable": "L’original est disponible.",
+      "originalUnavailable": "L’original n’a pas été conservé.",
+      "pieceResult": "{{source}} · {{duration}} s · Extraits de {{limit}} s maximum",
+      "pieceName": "Nom de la nouvelle voix pour la copie",
+      "pieceSaved": "Copie enregistrée sous le nom « {{name}} ».",
+      "pieceKeep": "Enregistrer séparément",
+      "piecesChanged": "L’enregistrement a changé. Relancez la recherche d’extraits.",
+      "piecesTimings": "La recherche nécessite les repères temporels des mots de l’enregistrement choisi. {{reason}}"
+    }
+  }
+}

@@ -1,4 +1,5 @@
 use crate::engines::models;
+use anyhow::Context;
 pub use speech_text::ort_runtime::set_ort_dylib_env;
 pub(crate) use speech_text::ort_runtime::{ort_session, point_ort};
 use std::path::Path;
@@ -6,10 +7,82 @@ use std::path::PathBuf;
 
 /// Корень моделей: env SPEECH_STUDIO_MODELS_ROOT, иначе <repo_root>/models.
 pub(crate) fn models_root(repo_root: &Path) -> PathBuf {
-    std::env::var("SPEECH_STUDIO_MODELS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| repo_root.join("models"))
+    library_path(repo_root, models_override())
 }
+
+fn models_override() -> Option<std::ffi::OsString> {
+    std::env::var_os("SPEECH_STUDIO_MODELS_ROOT")
+}
+
+fn library_path(repo_root: &Path, setting: Option<std::ffi::OsString>) -> PathBuf {
+    setting.map(PathBuf::from).unwrap_or_else(|| repo_root.join("models"))
+}
+
+pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
+    prepare_with(
+        repo_root,
+        models_override(),
+        |root, models| {
+            crate::setup::recover_installation(root, models)?;
+            crate::components::load_downloaded(root);
+            let sessions = crate::model_storage::sessions(root);
+            sessions.drain(true).map_err(std::io::Error::other)?;
+            crate::audio::media::set_service_root(root)?;
+            if std::env::var_os("ORT_DYLIB_PATH").is_none() {
+                let snapshot = sessions.pin().map_err(std::io::Error::other)?;
+                match snapshot.acquire("onnxruntime") {
+                    Ok(lease) => {
+                        let cpu = dub_core::runtime::ort_candidates(&root.join("models"))
+                            .pop().ok_or_else(|| std::io::Error::other("unsupported ORT platform"))?;
+                        let relative = cpu.strip_prefix(root).map_err(std::io::Error::other)?
+                            .to_str().context("invalid ORT path").map_err(std::io::Error::other)?
+                            .replace('\\', "/");
+                        let path = lease.lookup(&relative).map_err(std::io::Error::other)?;
+                        // ORT loads lazily and cannot be unloaded between jobs.
+                        lease.confirm(lease.generation(), false).map_err(std::io::Error::other)?;
+                        std::env::set_var("ORT_DYLIB_PATH", path);
+                    }
+                    Err(error) if error.to_string() == "not_selected" => {}
+                    Err(error) => return Err(std::io::Error::other(error)),
+                }
+            }
+            Ok(())
+        },
+        apply_gpu_choice,
+        augment_path_for_tools,
+        init_proxy_route,
+        set_ort_dylib_env,
+        |root| crate::AppState::new(root),
+    )
+}
+
+fn prepare_with<T>(
+    repo_root: &Path,
+    setting: Option<std::ffi::OsString>,
+    recover: impl FnOnce(&Path, &Path) -> std::io::Result<()>,
+    gpu: impl FnOnce(&Path),
+    tools: impl FnOnce(&Path),
+    proxy: impl FnOnce(&Path),
+    ort: impl FnOnce(&Path),
+    state: impl FnOnce(&Path) -> T,
+) -> anyhow::Result<T> {
+    anyhow::ensure!(
+        setting.as_ref().is_none_or(|path| path.to_str().is_some()),
+        "Восстановление установки: SPEECH_STUDIO_MODELS_ROOT не является путём Unicode"
+    );
+    let models = library_path(repo_root, setting);
+    recover(repo_root, &models).with_context(|| {
+        format!("Не удалось восстановить установку (данные: {}, модели: {})", repo_root.display(), models.display())
+    })?;
+    gpu(repo_root);
+    tools(repo_root);
+    proxy(repo_root);
+    ort(repo_root);
+    Ok(state(repo_root))
+}
+
+#[cfg(test)]
+mod recovery_tests;
 
 /// Linux: CUDA-библиотеки «Первого запуска» (models/higgs-engine) нужны и самому процессу — CUDA-провайдер
 /// onnxruntime связан с cuBLAS и cuRAND без RUNPATH, — а загрузчик читает LD_LIBRARY_PATH только при старте.
@@ -20,7 +93,7 @@ pub fn ensure_library_path(repo_root: &Path) {
     {
         use std::os::unix::process::CommandExt;
 
-        let dir = models_root(repo_root).join("higgs-engine");
+        let dir = repo_root.join("models/higgs-engine");
         let current = std::env::var_os("LD_LIBRARY_PATH");
         if current.as_ref().is_some_and(|v| std::env::split_paths(v).any(|p| p == dir)) {
             return;
@@ -89,7 +162,30 @@ pub fn apply_gpu_choice(repo_root: &Path) {
 /// Маршрут прокси из models/active.json для всех HTTP-клиентов приложения (dub_llm::net): вызывать на старте.
 /// Сохранение формы прокси перестраивает его сразу, без рестарта.
 pub fn init_proxy_route(repo_root: &Path) {
-    models::apply_proxy_route(&repo_root.join("models"));
+    models::apply_proxy_route(&models_root(repo_root));
 }
 
 pub(super) const UI_LANG_FILE: &str = "ui-lang.txt";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn override_and_space() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let dir = tmp.path().join("библиотека").join("new");
+        assert_eq!(library_path(&data, None), data.join("models"));
+        let root = library_path(&data, Some(dir.clone().into_os_string()));
+        assert_eq!(root, dir);
+        assert!(crate::model_storage::space(&root).is_some());
+        assert!(!root.exists());
+        std::fs::write(dir.parent().unwrap(), b"blocked").unwrap();
+        assert!(crate::model_storage::space(&root).is_none());
+        assert!(!data.exists());
+        let models = library_path(&data, Some(tmp.path().as_os_str().into()));
+        std::fs::write(models.join("active.json"), br#"{"hf_mirror":"mirror"}"#).unwrap();
+        assert_eq!(super::super::bootstrap::hf_mirror_saved(&models), "mirror");
+    }
+}

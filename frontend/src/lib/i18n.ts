@@ -1,15 +1,9 @@
 // i18n — 6 languages, auto-detected from the browser/OS locale (navigator.language), EN fallback, manual switch.
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
-import en from "../locales/en.json";
-import ru from "../locales/ru.json";
-import zh from "../locales/zh.json";
-import es from "../locales/es.json";
-import pt from "../locales/pt.json";
-import fr from "../locales/fr.json";
+import { bundles, LANGS, type Lang } from "../locales/additions";
 
-export const LANGS = ["en", "ru", "zh", "es", "pt", "fr"] as const;
-export type Lang = (typeof LANGS)[number];
+export { LANGS, type Lang };
 
 // Языки КОНТЕНТА (источник/цель дубляжа) — шире локалей интерфейса. Полный набор Whisper large-v3 (99):
 // весь стек их тянет — Whisper распознаёт источник (99), Gemma-4 переводит (100+), Higgs TTS v3
@@ -84,8 +78,7 @@ const detect = (): Lang => {
 };
 
 // Обёртку namespace { t: ... } применяем один раз ко всем бандлам (а не 6 раз вручную).
-const BUNDLES = { en, ru, zh, es, pt, fr };
-const resources = Object.fromEntries(Object.entries(BUNDLES).map(([k, v]) => [k, { t: v }]));
+const resources = Object.fromEntries(Object.entries(bundles).map(([k, v]) => [k, { t: v }]));
 
 i18n.use(initReactI18next).init({
   resources,

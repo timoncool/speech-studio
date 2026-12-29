@@ -1,4 +1,6 @@
+import { useCallback, useEffect, useRef, useState } from "react";
 import i18n from "./i18n";
+import type { EngineCaps } from "./speech";
 import type en from "../locales/en.json";
 // Speech Studio API client. dev: Vite (5173) -> speech-server (8797, SPEECH_STUDIO_PORT). desktop/portable: the
 // server serves the SPA itself, so calls are same-origin (""). VITE_API overrides both.
@@ -9,14 +11,152 @@ export const WINDOW_ID = crypto.randomUUID();
 
 // Ревизия копии проекта в окне и ревизия словаря проекта — разные снимки: ответ словаря не может поднять ревизию
 // проекта, чей снимок ещё старый, иначе PUT проекта обойдёт проверку и затрёт чужое сохранение.
-const revisions = new Map<string, number>();
-const dictionaryRevisions = new Map<string, number>();
+type Revision = { order: number; rev: number };
+const revisions = new Map<string, Revision>();
+const listenRevisions = new Map<string, Revision>();
+const LISTEN_ROUTE = /^\/listen\/(?!(?:watch|upload)$)([A-Za-z0-9]{1,40})$/;
+const dictionaryRevisions = new Map<string, Revision>();
+let globalDictionaryRevision: { order: number; rev: string } | undefined;
 const REV_HEADER = "x-project-rev";
-const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]+)(\/|$)/;
+const DICTIONARY_HEADER = "x-dictionary-rev";
+const DICTIONARY_TOKEN = /^[0-9a-f]{64}$/;
+const PROJECT_ROUTE = /^\/projects\/([A-Za-z0-9]{1,40})(?:\/(dictionary|text))?$/;
+let generation = 0;
+let requestOrder = 0;
+type SnapshotRequest = {
+  listening: boolean;
+  pid: string | null; dictionary: boolean; generation: number; order: number;
+  method: string; base: number | undefined;
+};
+const requests = new WeakMap<Response, SnapshotRequest>();
+type Snapshot = SnapshotRequest & { rev: number | string };
+const snapshots = new WeakMap<object, Snapshot>();
+const dictionarySources = new WeakMap<unknown[], Snapshot>();
+
+export function resetProjectRevisions(): void {
+  generation++;
+  revisions.clear();
+  listenRevisions.clear();
+  dictionaryRevisions.clear();
+  globalDictionaryRevision = undefined;
+}
 
 /** The revision the window's copy of a project is at, as far as it knows. */
 export function projectRev(pid: string): number | undefined {
-  return revisions.get(pid);
+  return revisions.get(pid)?.rev;
+}
+
+function snapshotOf(value: unknown): Snapshot | undefined {
+  return value !== null && typeof value === "object" ? snapshots.get(value) : undefined;
+}
+
+/** A late answer still has its own revision, but a revision from a previous service session is unusable. */
+export function snapshotRev(value: unknown): number | undefined {
+  const snapshot = snapshotOf(value);
+  return snapshot?.generation === generation && typeof snapshot.rev === "number" ? snapshot.rev : undefined;
+}
+
+export function dictionarySnapshotRev(value: unknown): string | number | undefined {
+  const snapshot = snapshotOf(value);
+  return snapshot?.dictionary && snapshot.generation === generation ? snapshot.rev : undefined;
+}
+
+export function isObsoleteSnapshot(value: unknown): boolean {
+  const snapshot = snapshotOf(value);
+  if (!snapshot) return false;
+  if (snapshot.generation !== generation) return true;
+  if (snapshot.pid === null) return globalDictionaryRevision !== undefined && snapshot.order < globalDictionaryRevision.order;
+  const current = (snapshot.listening ? listenRevisions : snapshot.dictionary ? dictionaryRevisions : revisions).get(snapshot.pid);
+  return current !== undefined && (snapshot.order < current.order || (typeof snapshot.rev === "number" && snapshot.rev < current.rev));
+}
+
+function parseRevision(raw: string | null): number | undefined {
+  if (raw === null || !/^[0-9]+$/.test(raw)) return undefined;
+  const rev = Number(raw);
+  return Number.isSafeInteger(rev) ? rev : undefined;
+}
+
+function recordSnapshot(value: object, request: SnapshotRequest, rev: string | number, entries?: unknown[]): boolean {
+  const snapshot = { ...request, rev };
+  snapshots.set(value, snapshot);
+  if (entries) dictionarySources.set(entries, snapshot);
+  return !isObsoleteSnapshot(value);
+}
+
+export function recognitionGeneration(project: unknown): number {
+  if (!project || typeof project !== "object" || !("kind" in project) || project.kind !== "listening") {
+    throw new ApiError("invalid_response", "kind");
+  }
+  if (!("recognition_generation" in project)) return 0;
+  const value = project.recognition_generation;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new ApiError("invalid_response", "recognition_generation");
+  }
+  return value;
+}
+
+export async function putListening<T extends object>(pid: string, project: T, base?: number): Promise<T> {
+  recognitionGeneration(project);
+  const path = `/listen/${pid}`;
+  const source = snapshotOf(project);
+  if (!LISTEN_ROUTE.test(path) || (source && (!source.listening || source.pid !== pid || source.generation !== generation))) {
+    throw new ApiError("invalid_revision", REV_HEADER);
+  }
+  const revision = base === undefined ? source?.rev ?? listenRevisions.get(pid)?.rev : base;
+  if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 0) {
+    throw new ApiError("invalid_revision", REV_HEADER);
+  }
+  return sendCoded("PUT", path, project, { [REV_HEADER]: String(revision) });
+}
+
+async function decodeJson<T>(response: Response): Promise<T> {
+  const value: T = await response.json();
+  const request = requests.get(response);
+  if (!request) return value;
+  if (request.listening) recognitionGeneration(value);
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    if (request.dictionary) throw new ApiError("invalid_response", "entries");
+    return value;
+  }
+  const { pid, dictionary, method, base, order } = request;
+  const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+  const raw = response.headers.get(header);
+  let entries: unknown[] | undefined;
+  if (dictionary) {
+    const partial = "more" in value || "next" in value || "total" in value;
+    if (("kind" in value && value.kind === "speech") || !("entries" in value) || !Array.isArray(value.entries)) {
+      throw new ApiError("invalid_response", "entries");
+    }
+    if (partial) {
+      if (method === "GET") return value;
+      throw new ApiError("invalid_response", "entries");
+    }
+    entries = value.entries;
+  }
+  if (pid === null) {
+    if (raw === null || !DICTIONARY_TOKEN.test(raw)) throw new ApiError("invalid_revision", header);
+    if (recordSnapshot(value, request, raw, entries)) globalDictionaryRevision = { order, rev: raw };
+    return value;
+  }
+  if (raw === null && !request.listening && !dictionary && !("kind" in value && value.kind === "speech")) return value;
+  const rev = parseRevision(raw);
+  if (rev === undefined) throw new ApiError("invalid_revision", header);
+  if (!recordSnapshot(value, request, rev, entries)) return value;
+  if (request.listening) {
+    listenRevisions.set(pid, { order, rev });
+    return value;
+  }
+  const copies = dictionary ? dictionaryRevisions : revisions;
+  copies.set(pid, { order, rev });
+
+  // PUT checks its actual base. A text replacement has no precondition, so a gap could hide a foreign save.
+  const confirmed = method === "PUT" || (method === "POST" && base !== undefined && rev === base + 1);
+  if (confirmed && base !== undefined && rev > base) {
+    const other = dictionary ? revisions : dictionaryRevisions;
+    const peer = other.get(pid);
+    if (peer?.rev === base && peer.order < order) other.set(pid, { order, rev });
+  }
+  return value;
 }
 
 /**
@@ -28,31 +168,42 @@ export function projectRev(pid: string): number | undefined {
 export function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
   return fetch(input, init);
 }
-function fetch(input: string, init: RequestInit = {}): Promise<Response> {
+function fetch(input: string, init: RequestInit = {}, projectPatch = false): Promise<Response> {
   const headers = new Headers(init.headers);
   headers.set("x-speech-window", WINDOW_ID);
-  const path = new URL(input, window.location.href).pathname;
-  const pid = PROJECT_ROUTE.exec(path)?.[1];
-  const dictionary = pid !== undefined && path === `/projects/${pid}/dictionary`;
-  const known = pid === undefined ? undefined : (dictionary ? dictionaryRevisions : revisions).get(pid);
-  // the whole project and its dictionary are replaced as a whole: each carries the revision its own state was read at
-  const replacing = init.method === "PUT" && pid !== undefined && (path === `/projects/${pid}` || dictionary);
-  if (replacing && known !== undefined && !headers.has(REV_HEADER)) headers.set(REV_HEADER, String(known));
-  return globalThis.fetch(input, { ...init, headers }).then((r) => {
-    const rev = r.headers.get(REV_HEADER);
-    if (pid === undefined || !r.ok || rev === null) return r;
-    const revision = Number(rev);
-    const mutation = init.method !== undefined && init.method !== "GET" && known !== undefined;
-    if (dictionary) {
-      dictionaryRevisions.set(pid, revision);
-      // the dictionary save writes the whole project too: a project copy that was at the save's base is at this revision
-      if (mutation && revisions.get(pid) === known) revisions.set(pid, revision);
-    } else if (path === `/projects/${pid}` || path === `/projects/${pid}/text`) {
-      revisions.set(pid, revision);
-      // an edit of the project does not change the dictionary: a dictionary copy at the base is still the current one
-      if (mutation && dictionaryRevisions.get(pid) === known) dictionaryRevisions.set(pid, revision);
+  const url = new URL(input, window.location.href);
+  const route = PROJECT_ROUTE.exec(url.pathname);
+  const method = init.method?.toUpperCase() ?? "GET";
+  const listen = method === "GET" || method === "PUT" ? LISTEN_ROUTE.exec(url.pathname) : null;
+  const globalDictionary = url.pathname === "/dictionary";
+  const dictionary = globalDictionary || route?.[2] === "dictionary";
+  const documentMethod = route?.[2] === "text" ? method === "POST" : method === "GET" || method === "PUT" || projectPatch;
+  const explicit = url.searchParams.getAll("rev");
+  const pid = listen?.[1] ?? route?.[1] ?? null;
+  if (dictionary && method === "PUT") {
+    const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+    const current = pid === null ? globalDictionaryRevision : dictionaryRevisions.get(pid);
+    if (!current || url.searchParams.size !== 0) return Promise.reject(new ApiError("invalid_revision", header));
+    if (!headers.has(header)) headers.set(header, String(current.rev));
+  }
+  if ((!route && !globalDictionary && !listen) || !documentMethod || (dictionary && url.searchParams.size !== 0)) {
+    return globalThis.fetch(input, { ...init, headers });
+  }
+  const known = pid === null ? undefined : (listen ? listenRevisions : dictionary ? dictionaryRevisions : revisions).get(pid)?.rev;
+  let base = known;
+  if (method === "PUT" && pid !== null) {
+    const header = headers.get(REV_HEADER);
+    if (header !== null) explicit.push(header);
+    if (explicit.length) {
+      base = explicit.length === 1 ? parseRevision(explicit[0]) : undefined;
+    } else if (known !== undefined) {
+      headers.set(REV_HEADER, String(known));
     }
-    return r;
+  }
+  const request = { pid, dictionary, listening: !!listen, generation, order: ++requestOrder, method, base };
+  return globalThis.fetch(input, { ...init, headers }).then(response => {
+    if (response.ok) requests.set(response, request);
+    return response;
   });
 }
 
@@ -137,6 +288,7 @@ export type ProjectSummary = {
 };
 // Снапшот джобы из очереди сервера (GET /jobs, GET /jobs/{id}).
 export type JobSnapshot = {
+  started_at?: number | null; created_at?: number | null;
   id: string; kind: JobKind; pid: string | null;
   status: "queued" | "running" | "done" | "error" | "cancelled";
   stage: string | null; msg: string | null; pct: number | null; position?: number | null;
@@ -151,6 +303,7 @@ export type ProjectJob = {
 export class JobCancelledError extends Error {
   constructor() { super("job cancelled"); this.name = "JobCancelledError"; }
 }
+export class JobStreamError extends Error {}
 // 409 при постановке: по проекту уже идёт джоба того же класса (или любая — для resume/удаления).
 export class JobConflictError extends Error {
   readonly jobId: string;
@@ -191,7 +344,20 @@ export type Capabilities = {
   // Видимые лимиты RAM (настройки): prefill-батч Gemma + длина реф-клипа клона.
   llama_ubatches?: string[]; higgs_ref_secs_opts?: string[];
 };
-export type JobEvent = { type: "queued" | "running" | "progress" | "done" | "error" | "cancelled"; stage?: string; pct?: number; msg?: string; result?: unknown; error?: string; component?: string; downloaded?: number; total?: number; parts?: { component: string; pct: number }[]; position?: number; resumed?: boolean };
+export type JobEvent = {
+  type: JobSnapshot["status"] | "progress"; kind?: JobKind; stage?: string; pct?: number; msg?: string; result?: unknown; error?: string;
+  component?: string; downloaded?: number; total?: number; parts?: { component: string; pct: number }[];
+  phase?: string; speed_bps?: number; speed_mbps?: number; waiting_s?: number;
+  position?: number; resumed?: boolean; block?: string;
+  ignored?: Partial<import("./speech").Prepared["ignored"]> | null;
+  started_at?: number | null; created_at?: number | null;
+};
+
+export function jobEvent(snapshot: JobSnapshot): JobEvent {
+  const { status, stage, msg, pct, position, started_at, created_at, result, error } = snapshot;
+  return { type: status, ...(status === "error" ? { kind: snapshot.kind } : {}), stage: stage ?? undefined, msg: msg ?? undefined, pct: pct ?? undefined,
+    position: position ?? undefined, started_at, created_at, result, error };
+}
 
 // Кастинг персонажей (#115): бэк детектит лица (SCRFD)+эмбеддинги (LVFace)+active-speaker (LR-ASD),
 // кластеризует в персонажей. GET отдаёт список; POST сохраняет имя/заметку о речи/голос дубляжа.
@@ -213,14 +379,17 @@ export type SetupComponent = {
   missing: string[]; detail?: string | null; externalUrl?: string | null; vram?: number; fitsVram?: boolean | null; takenFrom?: string | null;
 };
 // Фоновая закачка (мимо GPU-очереди): её состояние приходит в /setup/status.active, опрос вместо SSE.
-export type DownloadStatus = "downloading" | "completed" | "paused" | "interrupted" | "failed";
+export type DownloadStatus = "downloading" | "completed" | "paused" | "interrupted" | "failed" | "queued" | "cancelled";
 export type DownloadPhase = "" | "waiting" | "verify" | "download" | "extract";
 export type DownloadJob = {
+  requirement?: string | null;
   id: string; ids: string[]; status: DownloadStatus; phase: DownloadPhase;
   downloaded: number; total: number; speedBps: number; waitingS: number;
   parts: { id: string; done: number; total: number }[];
   errorCode?: string | null; error?: string | null; startedAt: number; updatedAt: number;
 };
+export type QueueJob = DownloadJob & { attempt: number; position: number | null };
+export type QueueAction = "pause" | "cancel" | "resume" | "retry";
 // Видеокарта против требований CUDA 13 (драйвер 580+, compute capability 7.5+).
 export type GpuReason = "no_nvidia" | "no_device" | "cuda_init" | "driver_old" | "gpu_old" | "gpu_missing";
 export type GpuCard = { index: number; name: string; memoryMb: number };
@@ -230,11 +399,13 @@ export type GpuReport = {
   pciBusId?: string | null; cards: GpuCard[]; chosen?: number | null;
 };
 export type SetupStatus = {
+  requirements?: import("./requirements").Requirement[];
   components: SetupComponent[]; ready: boolean;
   /** The required components this release replaces on a computer that has their earlier version, with the reason. */
   updates: { id: string; name: string; reason: string }[];
   downloadPending: number; driverOk: boolean; llamaBuild: string; llamaNote: string | null;
   modelsDir: string; freeBytes: number | null; gpu: GpuReport; active: DownloadJob | null;
+  queue?: { revision: number; items: QueueJob[] };
 };
 export type ImportResult = { imported: string[]; files: number; errors: string[]; status: SetupStatus };
 
@@ -272,11 +443,45 @@ export type VoiceCard = {
   lufs?: number;
 };
 export type VoiceEntry = { name: string; audio: string; size: number; transcript: string | null; photo: string | null; original: boolean;
+  revision?: string; audio_revision?: string;
   /** Its reference is measured quiet: its clones would come out quiet. */
   quiet?: boolean; card: VoiceCard };
 export type RefIssue = "long_pause" | "noisy" | "clipped" | "short";
 export type RefCandidate = { start: number; end: number; duration: number; max_pause: number; snr_db: number; clipping: number; text: string; score: number; issues: RefIssue[] };
+export type ReferenceModel = { id: string; label: string };
+export type ReferenceReceipt = ReferenceModel & { language: string };
+export type TransferReferenceRequest = {
+  name: string; source: "current" | "original"; span: { start: number; end: number }; lang: string; draft?: string;
+};
+export type TransferReference = Omit<TransferReferenceRequest, "draft"> & {
+  reference_id: string; rate: number; draft: string | null; max_samples: number; expires_in_s: number;
+  modes: { engine: string; mode: "timbre" | "ref_text"; max_samples: number }[];
+};
+export type ReferenceOptions = { language: string | null; models: ReferenceModel[]; preferred: string | null };
+export type ReferencePieces = {
+  name: string; max_len: number; duration: number; candidates: RefCandidate[];
+  source: "current" | "original"; revision: string; target_revision?: string; audio_revision: string; asr?: ReferenceReceipt;
+};
+type ReferenceApply = { source: ReferencePieces["source"]; expected_revision: string; keep_as?: string }
+  & ({ job_id: string; index: number } | { job_id?: never; index?: never });
 export type VoiceListing = { voices: VoiceEntry[]; broken: { name: string; error: string }[] };
+export type VoiceCatalogSnapshot = {
+  revision?: string;
+  fallback_reason?: "revision_unavailable" | null;
+  voices: {
+    name: string;
+    file?: string;
+    displayName?: string;
+    gender?: string | null;
+    age_group?: string | null;
+    language?: string | null;
+    description?: string | null;
+    duration_s?: number | null;
+    birth_year?: number | null;
+    url: string;
+    txt_size?: number | null;
+  }[];
+};
 export type HwSnapshot = {
   gpuName: string; totalVram: number; usedVram: number; freeVram: number;
   gpuUtilization: number; temperature: number; powerDraw: number; powerLimit: number;
@@ -291,7 +496,7 @@ async function j<T>(r: Response): Promise<T> {
     throw new Error(`409 ${body}`);
   }
   if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
-  return r.json() as Promise<T>;
+  return decodeJson<T>(r);
 }
 function parseConflict(body: string): { job_id: string; kind: JobKind } | null {
   if (!body.startsWith("{")) return null;
@@ -321,8 +526,9 @@ const getPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { hea
 const postJson = <T>(path: string, body: unknown): Promise<T> =>
   fetch(`${BASE}${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) }).then(j<T>);
 // POST маршрутов /setup/*: отказ приходит {code, detail} -> SetupError (тело не JSON — код по HTTP-статусу).
-async function setupPost<T>(path: string, body: unknown): Promise<T> {
-  const r = await fetch(`${BASE}${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) });
+async function setupPost<T>(path: string, body: unknown, target?: string): Promise<T> {
+  const headers = target ? { ...JSON_HEADERS, "X-Setup-Target": target } : JSON_HEADERS;
+  const r = await fetch(`${BASE}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
   if (r.ok) return r.json() as Promise<T>;
   const text = await r.text();
   const parsed = ((): { code?: string; detail?: string } => { try { return JSON.parse(text); } catch { return {}; } })();
@@ -342,7 +548,7 @@ export class ApiError extends Error {
   }
 }
 export async function coded<T>(r: Response): Promise<T> {
-  if (r.ok) return r.json() as Promise<T>;
+  if (r.ok) return decodeJson<T>(r);
   const text = await r.text();
   let body: { error?: unknown; detail?: unknown; args?: unknown } | null;
   try { body = JSON.parse(text) as { error?: unknown; detail?: unknown; args?: unknown }; } catch { body = null; }
@@ -352,13 +558,98 @@ export async function coded<T>(r: Response): Promise<T> {
   }
   throw new ApiError(`http_${r.status}`, text);
 }
-export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> =>
-  fetch(`${BASE}${path}`, body === undefined
-    ? { method, ...(headers ? { headers } : {}) }
+type QueueRemoval = (n: number | undefined, started: number) => void;
+const queueRemovals = new Set<{ pid: string; removed: QueueRemoval }>();
+const queueDeletions = new Map<string, Set<Promise<unknown>>>();
+export function onQueueRemoved(pid: string, removed: QueueRemoval) {
+  const listener = { pid, removed };
+  queueRemovals.add(listener);
+  return () => { queueRemovals.delete(listener); };
+}
+
+export const sendCoded = <T>(method: "POST" | "PUT" | "DELETE", path: string, body?: unknown, headers?: Record<string, string>): Promise<T> => {
+  // Capture the queue visible at DELETE start. Its follow-up GET can fail or see reused numbers.
+  const removal = method === "DELETE" && /^\/projects\/([^/]+)\/queue(?:\/(\d+))?$/.exec(path);
+  const listeners = removal && [...queueRemovals].filter(listener => listener.pid === removal[1]);
+  const started = listeners && listeners.length ? jobProgressVersion() : 0;
+  const request = fetch(`${BASE}${path}`, body === undefined
+    ? { method, ...(headers ? { headers } : {}), ...(removal ? { signal: AbortSignal.timeout(10000) } : {}) }
     : { method, headers: { ...JSON_HEADERS, ...headers }, body: JSON.stringify(body) }).then(coded<T>);
+  if (!removal || !listeners) return request;
+  const confirmed = request.then(result => {
+    for (const listener of listeners) listener.removed(removal[2] == null ? undefined : Number(removal[2]), started);
+    return result;
+  });
+  // Both DELETE routes can be followed by an indistinguishable replacement item.
+  const queuePath = `/projects/${removal[1]}/queue`;
+  const pending = queueDeletions.get(queuePath) ?? new Set<Promise<unknown>>();
+  queueDeletions.set(queuePath, pending);
+  pending.add(confirmed);
+  return confirmed.finally(() => {
+    pending.delete(confirmed);
+    if (!pending.size) queueDeletions.delete(queuePath);
+  });
+};
+
+export async function putDictionary<T>(pid: string | null, entries: T[], base?: string | number): Promise<{ entries: T[] }> {
+  if (!Array.isArray(entries)) throw new ApiError("invalid_request", "entries");
+  const header = pid === null ? DICTIONARY_HEADER : REV_HEADER;
+  // A conflict read must not rebase the original array. Edited copies can name their base explicitly.
+  const source = dictionarySources.get(entries);
+  if (base === undefined && source) {
+    if (source.pid !== pid || source.generation !== generation) throw new ApiError("invalid_revision", header);
+    base = source.rev;
+  }
+  if (base !== undefined) {
+    const valid = pid === null
+      ? typeof base === "string" && DICTIONARY_TOKEN.test(base)
+      : typeof base === "number" && Number.isSafeInteger(base) && base >= 0;
+    if (!valid) throw new ApiError("invalid_revision", header);
+  }
+  const path = pid === null ? "/dictionary" : `/projects/${pid}/dictionary`;
+  if (pid !== null && !PROJECT_ROUTE.test(path)) throw new ApiError("invalid_revision", header);
+  return sendCoded("PUT", path, { entries }, base === undefined ? undefined : { [header]: String(base) });
+}
+
 export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
+// speechApi.queue returns the poll promise directly. Bind cancellation to that particular
+// request rather than to the pid, which can have several independent readers.
+const queueRequests = new WeakMap<Promise<unknown>, AbortController>();
+const queueTickets = new WeakMap<object, number>();
+export function queueResponseTicket(queue: unknown[]) {
+  return queueTickets.get(queue);
+}
+export function bindQueueSignal<T>(request: Promise<T>, signal: AbortSignal): Promise<T> {
+  const controller = queueRequests.get(request);
+  if (!controller) return request;
+  const cancel = () => controller.abort(signal.reason);
+  if (signal.aborted) cancel();
+  else signal.addEventListener("abort", cancel, { once: true });
+  return request.finally(() => signal.removeEventListener("abort", cancel));
+}
+
 /** `getCoded` for a read the window makes by itself (see `POLLED`). */
-export const getCodedPolled = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`, { headers: POLLED }).then(coded<T>);
+export function getCodedPolled<T>(path: string): Promise<T> {
+  const url = `${BASE}${path}`;
+  if (!/^\/projects\/[^/]+\/queue$/.test(path)) return fetch(url, { headers: POLLED }).then(coded<T>);
+  const controller = new AbortController();
+  const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]);
+  const request = (async () => {
+    while (queueDeletions.has(path)) {
+      signal.throwIfAborted();
+      await Promise.allSettled(queueDeletions.get(path)!);
+    }
+    signal.throwIfAborted();
+    const ticket = jobProgressVersion();
+    const answer = await fetch(url, { headers: POLLED, signal }).then(coded<T>);
+    if (answer && typeof answer === "object" && "queue" in answer && Array.isArray(answer.queue)) {
+      queueTickets.set(answer.queue, ticket);
+    }
+    return answer;
+  })();
+  queueRequests.set(request, controller);
+  return request;
+}
 export const postCoded = <T>(path: string, body: unknown): Promise<T> =>
   fetch(`${BASE}${path}`, { method: "POST", headers: JSON_HEADERS, body: JSON.stringify(body) }).then(coded<T>);
 
@@ -433,16 +724,427 @@ export const llmProviderOf = (sel: Selection | undefined, stage: "llm" | "vision
 
 /** Fired after the server took a new engine, model or device choice. */
 export const SELECTION_CHANGED = "speech:selection-changed";
+export function useSpeechChoice(engines: EngineCaps[] | null, isCloud: (id: string) => boolean, key: string) {
+  const inventory = usePresetInventory();
+  const { mac, data, error, loading } = inventory;
+  const { load } = inventory;
+  useEffect(() => {
+    window.addEventListener(SELECTION_CHANGED, load);
+    return () => window.removeEventListener(SELECTION_CHANGED, load);
+  }, [load]);
+  const [saved, setSaved] = useState(() => {
+    try { return { id: localStorage.getItem(key), error: null as string | null }; }
+    catch (e) { return { id: null, error: String(e) }; }
+  });
+  const [picked, setPicked] = useState<string | null>(null);
+  const engine = picked ?? (!data || mac ? saved.id ?? "" : "higgs");
+  const supported = (item: EngineCaps) => !item.unavailable &&
+    (!mac || isCloud(item.id) || data?.hardware.ready_tts?.includes(item.id) === true);
+  const confirmed = engines?.some((item) => item.id === engine && supported(item)) === true;
+  const blocked = loading || !!error || !data || (mac && (!confirmed || data.hardware.ffmpeg_available !== true));
+  const choose = (id: string) => {
+    if (!engines?.some((item) => item.id === id && supported(item))) return false;
+    if (mac) {
+      try {
+        localStorage.setItem(key, id);
+        setSaved({ id, error: null });
+      } catch (e) {
+        setSaved({ id, error: String(e) });
+      }
+    }
+    setPicked(id);
+    return true;
+  };
+  return { ...inventory, engines, engine, supported, confirmed, blocked, choose, storageError: mac && saved.error };
+}
+
+export type HardwarePresets = {
+  presets: {
+    id: string; title: string; subtitle: string;
+    availability?: { state: "ready" | "unconfirmed" | "unavailable"; reason: string | null; tts: string | null; llm: string | null };
+  }[];
+  hardware: {
+    gpuName: string; totalVramGb: number; totalRamGb: number; hasGpu: boolean; recommended: string; reason: string;
+    platform?: string; ffmpeg_available?: boolean; ready_tts?: string[];
+  };
+  current: string;
+};
+
+export function usePresetInventory() {
+  const [data, setData] = useState<HardwarePresets | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const generation = useRef(0);
+  const load = useCallback(async () => {
+    const request = ++generation.current;
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.hwPresets();
+      if (request !== generation.current) return;
+      setData(next);
+      return next;
+    } catch (e) {
+      if (request === generation.current) setError(String(e));
+    } finally {
+      if (request === generation.current) setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+    return () => { generation.current++; };
+  }, [load]);
+  return { data, loading, error, load, mac: data?.hardware.platform === "macos-arm64" };
+}
 const selectionChanged = <T,>(answer: T): T => {
   window.dispatchEvent(new Event(SELECTION_CHANGED));
   return answer;
 };
 
+export type JobCheckpoint = { replay?: JobEvent; version: number; firstPass: boolean; interrupted?: boolean };
+type JobListener = {
+  checkpoint?: JobCheckpoint;
+  receive: (event: JobEvent, version: number, displayOnly?: boolean, projection?: JobEvent) => void;
+  fail: (error: unknown) => void;
+  connection: (problem: JobStreamError | null) => void;
+};
+// The status bar needs read ordering and clock corrections, neither of which is a new public job event.
+type JobCallback = ((event: JobEvent) => void) & { ordered?: JobListener["receive"]; checkpoint?: JobCheckpoint };
+const streams = new Map<string, ReturnType<typeof openJobStream>>();
+export { i18n as jobI18n };
+
+let progressVersion = 0;
+
+/** Order foreground changes, discovery and stream reads even in the same millisecond. */
+export function jobProgressVersion(): number {
+  return ++progressVersion;
+}
+
+export function jobFailure(error?: string, kind?: JobKind): Error {
+  if (error !== "voice_source_changed") return new Error(error ?? i18n.t("common.streamLost"));
+  const conflict = new ApiError(error, "");
+  conflict.message = i18n.t(kind === "analyze" ? "voices.piecesChanged" : "voices.editConflict");
+  return conflict;
+}
+
+function validPercentage(value: number): boolean {
+  return Number.isFinite(value) && value >= 0 && value <= 100;
+}
+
+function validProgressFields(value: JobSnapshot | JobEvent): boolean {
+  return (value.stage == null || typeof value.stage === "string") && (value.msg == null || typeof value.msg === "string") &&
+    (value.pct == null || validPercentage(value.pct)) && (value.error == null || typeof value.error === "string") &&
+    (value.position == null || (Number.isSafeInteger(value.position) && value.position >= 0)) &&
+    (value.started_at == null || Number.isFinite(value.started_at)) &&
+    (value.created_at == null || Number.isFinite(value.created_at));
+}
+
+function validJobEvent(event: JobEvent): boolean {
+  if (!event || !["queued", "running", "progress", "done", "error", "cancelled"].includes(event.type) ||
+      !validProgressFields(event)) return false;
+  const { ignored, parts } = event;
+  return (event.block == null || typeof event.block === "string") &&
+    (event.component == null || typeof event.component === "string") &&
+    (event.downloaded == null || Number.isFinite(event.downloaded)) &&
+    (event.total == null || Number.isFinite(event.total)) &&
+    (event.resumed == null || typeof event.resumed === "boolean") &&
+    (parts == null || (Array.isArray(parts) && parts.every(part =>
+      typeof part?.component === "string" && validPercentage(part.pct)))) &&
+    (ignored == null || (typeof ignored === "object" && !Array.isArray(ignored) &&
+      [ignored.stress, ignored.accent, ignored.phonemes].every(flag => flag == null || typeof flag === "boolean") &&
+      (ignored.unknown_tags == null || (Array.isArray(ignored.unknown_tags) && ignored.unknown_tags.every(tag => typeof tag === "string")))));
+}
+
+export function validJobSnapshot(value: JobSnapshot): boolean {
+  return !!value && typeof value.id === "string" && value.id.length > 0 &&
+    ["queued", "running", "done", "error", "cancelled"].includes(value.status) && validProgressFields(value);
+}
+
+export function reconcileJobProgress(snapshot: JobSnapshot, started: number): boolean {
+  const stream = streams.get(snapshot.id);
+  if (!stream) return false;
+  return stream.reconcile(snapshot, started);
+}
+
+function openJobStream(jobId: string) {
+  let es: EventSource | undefined;
+  let connectionProblem: JobStreamError | null = null;
+  const listeners = new Set<JobListener>();
+  const poll = new AbortController();
+  let lastEvent = Date.now();
+  let sequence = 0;
+  let connection = 0;
+  let sourceGeneration = 0;
+  let checking = false;
+  let pendingCheck = false;
+  let failures = 0;
+  let replay: JobEvent | undefined;
+  let version = 0;
+  let firstPass = true;
+  let interrupted = false;
+
+  function disconnect() {
+    if (es) {
+      es.onmessage = null;
+      es.onopen = null;
+      es.onerror = null;
+      es.close();
+      es = undefined;
+    }
+  }
+  function close() {
+    if (poll.signal.aborted) return;
+    streams.delete(jobId);
+    disconnect();
+    poll.abort();
+    window.clearInterval(timer);
+  }
+  function fail(error: unknown) {
+    close();
+    for (const listener of listeners) {
+      if (listener.checkpoint) Object.assign(listener.checkpoint, { replay: structuredClone(replay), version, firstPass, interrupted: true });
+      listener.fail(error);
+    }
+  }
+  function progressReplay(event: JobEvent): JobEvent {
+    if (!replay || event.type === "queued" || replay.type === "queued" ||
+        (event.stage && event.stage !== replay.stage)) return event;
+    const type = event.pct == null && replay.pct != null ? replay.type : event.type;
+    return { ...event, type, stage: event.stage || replay.stage, pct: event.pct ?? replay.pct, msg: event.msg || replay.msg };
+  }
+  function receive(event: JobEvent, ticket: number, projection?: JobEvent) {
+    failures = 0;
+    if (event.type === "done" || event.type === "cancelled" || event.type === "error") close();
+    else if (event.stage !== "speech_block_done" && (event.type !== "queued" || !replay || replay.type === "queued")) {
+      version = ticket;
+      const next = projection ?? progressReplay(event);
+      if (replay && replay.type !== "queued") {
+        if ((replay.stage && next.stage && replay.stage !== next.stage) ||
+            (replay.pct != null && next.pct != null && next.pct < replay.pct)) firstPass = false;
+        replay = { ...next, stage: next.stage || replay.stage,
+          started_at: firstPass ? next.started_at ?? replay.started_at : undefined };
+      } else replay = next;
+    }
+    // Raw snapshot consumers need a complete projection. Followers journal only supplied text.
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) listener.receive(event, ticket, false, projection);
+    }
+  }
+  function refreshDisplay() {
+    if (!replay) return;
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) listener.receive(replay, version, true);
+    }
+  }
+  function correctTiming(event: JobEvent) {
+    if (!replay || replay.type === "queued" || !firstPass || (event.stage && event.stage !== replay.stage)) return;
+    const start = event.started_at;
+    if (start == null || !Number.isSafeInteger(start) || start <= 0 || start > Date.now()) return;
+    if (replay.started_at != null && Number.isSafeInteger(replay.started_at) &&
+        replay.started_at > 0 && replay.started_at <= Date.now()) return;
+    replay = { ...replay, started_at: start };
+    return true;
+  }
+  function livePayload(event: JobEvent) {
+    // Display fields are compared after inheritance; clocks are reconciled separately.
+    const payload = { ...event, stage: undefined, msg: undefined, pct: undefined,
+      position: undefined, started_at: undefined, created_at: undefined };
+    return JSON.stringify(payload, (_, value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return value;
+      return Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]]));
+    });
+  }
+  function retainUnchanged(event: JobEvent, ticket: number, live = false) {
+    if (!replay || (replay.type === "queued") !== (event.type === "queued")) return false;
+    if (live && livePayload(event) !== livePayload(replay)) return false;
+    const next = progressReplay(event);
+    if ((replay.stage || "") !== (next.stage || "") || (replay.msg || "") !== (next.msg || "") ||
+        (replay.pct ?? null) !== (next.pct ?? null) || (replay.position ?? null) !== (event.position ?? null)) return false;
+    failures = 0;
+    version = ticket;
+    if (event.type === "queued") replay = { ...replay, created_at: event.created_at ?? replay.created_at };
+    else correctTiming(event);
+    refreshDisplay();
+    return true;
+  }
+  function reconcile(snapshot: JobSnapshot, started: number, fallback = false) {
+    if (!validJobSnapshot(snapshot) || snapshot.id !== jobId) {
+      throw new ApiError("invalid_response", "job");
+    }
+    const event = jobEvent(snapshot);
+    if (event.type === "done" || event.type === "error" || event.type === "cancelled") {
+      markInterrupted();
+      receive(event, started);
+      return true;
+    }
+    const queued = event.type === "queued";
+    if (version > started) {
+      // A live percentage supersedes the read, not the original stage's server clock.
+      if (!queued && correctTiming(event)) refreshDisplay();
+      return false;
+    }
+    if (queued && replay && replay.type !== "queued") return false;
+    // A queued snapshot may precede the very first SSE message. That message can
+    // already be terminal, without the intervening running transition.
+    if (queued) markInterrupted();
+    failures = 0;
+    if (event.stage === "speech_block_done") return false;
+    version = started;
+    if (retainUnchanged(event, started)) return false;
+    if (queued) {
+      receive(event, started);
+    } else {
+      const meaningful = !!event.stage || !!event.msg || event.pct != null;
+      if (replay?.type === "queued" || (!replay && (fallback || !meaningful))) receive(event, started);
+      if (!poll.signal.aborted && version === started && meaningful) {
+        receive({ ...event, type: "progress" }, started, { ...progressReplay(event), type: "progress" });
+      } else if (!meaningful && correctTiming(event)) refreshDisplay();
+    }
+    return true;
+  }
+  async function checkStatus(replacement = false) {
+    if (checking || poll.signal.aborted) return;
+    checking = true;
+    const started = sequence;
+    const source = connection;
+    const physical = sourceGeneration;
+    const ticket = jobProgressVersion();
+    // Recheck once across a reopen. Only real newer evidence can invalidate that
+    // replacement read; a silent socket isn't proof of a healthy service.
+    const superseded = () => poll.signal.aborted || started !== sequence || version > ticket;
+    const stale = () => superseded() || physical !== sourceGeneration || (!replacement && source !== connection);
+    const deadline = AbortSignal.timeout(5_000);
+    try {
+      const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, deadline]) });
+      if (stale()) return;
+      if (r.status === 404 && source === connection) {
+        fail(new JobStreamError(i18n.t("common.streamLost")));
+        return;
+      }
+      // A proxy response is not a job error. Never pass its body to the activity journal.
+      if (!r.ok) throw new ApiError(`http_${r.status}`, "");
+      const snap = await j<JobSnapshot>(r);
+      if (stale()) return;
+      // Only the single-job endpoint identifies a compact voice conflict without an id.
+      if (snap?.id === undefined && snap?.status === "error" && snap.error === "voice_source_changed" &&
+          (snap.kind === "analyze" || snap.kind === "voice_transcript" || snap.kind === "voice_clean")) {
+        snap.id = jobId;
+      }
+      reconcile(snap, ticket, true);
+      pendingCheck = false;
+    } catch (e) {
+      // A deadline measures silence across sockets, not a response from an obsolete socket.
+      const timedOut = deadline.aborted || (e instanceof Error && e.name === "TimeoutError");
+      if ((timedOut ? !superseded() : !stale()) && ++failures >= 3) {
+        const detail = e instanceof Error && !(e instanceof SyntaxError) && !(e instanceof ApiError) ? e.message : "";
+        fail(new JobStreamError(i18n.t("common.streamLost") + (detail ? `: ${detail}` : "")));
+      }
+    } finally {
+      checking = false;
+      if (pendingCheck && !poll.signal.aborted) {
+        pendingCheck = false;
+        void checkStatus(true);
+      }
+    }
+  }
+  const timer = window.setInterval(() => {
+    if (!es) connect();
+    if (Date.now() - lastEvent >= 5_000) void checkStatus();
+  }, 5_000);
+  function onMessage(m: MessageEvent) {
+    if (poll.signal.aborted) return;
+    pendingCheck = false;
+    sequence++;
+    lastEvent = Date.now();
+    try {
+      const event = JSON.parse(m.data) as JobEvent;
+      if (!validJobEvent(event)) {
+        throw new ApiError("invalid_response", "job event");
+      }
+      const ticket = jobProgressVersion();
+      if (event.stage !== "speech_block_done" && retainUnchanged(event, ticket, true)) return;
+      receive(event, ticket);
+    } catch (error) {
+      const detail = error instanceof SyntaxError ? "" : `: ${error instanceof Error ? error.message : String(error)}`;
+      fail(new JobStreamError(i18n.t("common.streamLost") + detail));
+    }
+  }
+  function markInterrupted() {
+    interrupted = true;
+    for (const listener of listeners) {
+      if (listener.checkpoint) listener.checkpoint.interrupted = true;
+    }
+  }
+  function newConnection() {
+    connection++;
+    // Coalesce a replacement read rather than losing every poll to the reconnect interval.
+    pendingCheck = checking;
+  }
+  function connect() {
+    try {
+      const source = new EventSource(`${BASE}/jobs/${jobId}/events`);
+      sourceGeneration++;
+      // A GET started by the previous source cannot settle the replacement, even before its first message.
+      newConnection();
+      es = source;
+      source.onmessage = event => { if (es === source) onMessage(event); };
+      source.onerror = () => {
+        if (es !== source) return;
+        markInterrupted();
+        // CONNECTING retries automatically; CLOSED needs a new source on the next tick.
+        if (source.readyState === 2) disconnect();
+        else source.onopen = () => { if (es === source) newConnection(); };
+        if (checking) pendingCheck = true;
+        else void checkStatus();
+      };
+      connectionProblem = null;
+    } catch (error) {
+      markInterrupted();
+      connectionProblem = new JobStreamError(`${i18n.t("common.streamLost")}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    for (const listener of listeners) listener.connection(connectionProblem);
+  }
+  connect();
+  return {
+    reconcile,
+    add(listener: JobListener) {
+      // The logical subscription can outlive the EventSource and its polling timer.
+      const saved = listener.checkpoint;
+      if (saved && interrupted) saved.interrupted = true;
+      if (saved?.replay && (!replay || saved.version > version)) {
+        replay = structuredClone(saved.replay);
+        version = saved.version;
+        firstPass = saved.firstPass;
+      }
+      listeners.add(listener);
+      if (connectionProblem) listener.connection(connectionProblem);
+      if (replay && listeners.has(listener)) listener.receive(replay, version);
+    },
+    remove(listener: JobListener) {
+      listeners.delete(listener);
+      if (!listeners.size) close();
+    },
+  };
+}
+
+let detailedReaders = 0;
+export function requestSetupDetails() {
+  detailedReaders++;
+  return () => { detailedReaders--; };
+}
+
 export const api = {
   capabilities: () => getJson<Capabilities>("/engine/capabilities"),
-  setupStatus: () => getPolled<SetupStatus>("/setup/status"),
+  setupStatus: () => fetch(`${BASE}${detailedReaders ? "/setup/status" : "/setup/status?summary=1"}`,
+    { headers: POLLED, signal: AbortSignal.timeout(10_000) }).then(j<SetupStatus>),
   setupDownload: (ids: string[]) => setupPost<{ download: DownloadJob }>("/setup/download", { ids }),
+  setupRequirement: (requirement: string, target?: string) => setupPost<{ download: DownloadJob }>("/setup/download", { requirement }, target),
+  resumeRequirement: (resume: string) => setupPost<{ download: DownloadJob }>("/setup/download", { resume }),
   setupCancel: () => setupPost<{ paused: boolean }>("/setup/cancel", {}),   // пауза: скачанное остаётся, «Продолжить» докачивает
+  setupQueueAction: (job: QueueJob, action: QueueAction) => setupPost<{ download: DownloadJob }>(
+    action === "pause" || action === "cancel" ? "/setup/cancel" : "/setup/download",
+    { id: job.id, attempt: job.attempt, action },
+  ),
   setupRemove: (ids: string[]) => setupPost<{ removed: string[]; freedBytes: number; errors: string[]; status: SetupStatus }>("/setup/remove", { ids }),
   setupOpenModels: () => setupPost<{ path: string }>("/setup/open-models", {}),
   hwSnapshot: () => getPolled<HwSnapshot>("/hw/snapshot"),
@@ -485,7 +1187,7 @@ export const api = {
   // Прокси: проверить связность до HF (закачка моделей) и OpenRouter при таком режиме/адресе — до сохранения.
   proxyTest: (form: { mode: ProxyMode; kind: ProxyKind; url: string; password?: string }) => postJson<ProxyProbe>("/engine/proxy/test", form),
   // Пресеты железа: список + детект GPU/VRAM + рекомендация; применение пишет кванты/облако в active.json.
-  hwPresets: () => getJson<{ presets: { id: string; title: string; subtitle: string }[]; hardware: { gpuName: string; totalVramGb: number; totalRamGb: number; hasGpu: boolean; recommended: string; reason: string }; current: string }>("/engine/presets"),
+  hwPresets: () => getJson<HardwarePresets>("/engine/presets"),
   applyPreset: (id: string) => postJson<{ ok: boolean; id: string; applied: { key: string; value: string }[] }>("/engine/preset", { id }).then(selectionChanged),
   voices: () => getCoded<VoiceListing>("/voices"),
   // Дефолты запуска дубляжа (форма стартового экрана) хранит сервис: одни на все окна и агента.
@@ -501,18 +1203,21 @@ export const api = {
   recordDevices: () => getJson<{ devices: string[] }>("/record/devices"),
   recordLevel: () => getPolled<{ level: number }>("/record/level"),
   recordStart: (name: string, device?: string) => postJson<{ ok: boolean; name?: string; error?: string }>("/record/start", { name, device }),
-  recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null }>("/record/stop", opts),
+  recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null; processing_problem?: string | null }>("/record/stop", opts),
   voicesDownloadPack: () => fetch(`${BASE}/voices/download-pack`, { method: "POST" }).then(j<{ job_id: string }>),
-  voicesCatalog: () => getCoded<{ voices: { name: string; gender: string; url: string }[] }>("/voices/catalog"),
-  voicesGet: (name: string) => postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string }>("/voices/get", { name }),
-  voiceSampleUrl: (name: string, original = false, rev = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${rev}`,
+  voicesCatalog: () => getCoded<VoiceCatalogSnapshot>("/voices/catalog"),
+  voicesGet: (name: string, revision?: string) =>
+    postJson<{ ok: boolean; voices?: VoiceEntry[]; error?: string }>("/voices/get", { name, revision }),
+  voiceSampleUrl: (name: string, original = false, rev: number | string = 0) => `${BASE}/voices/sample?name=${encodeURIComponent(name)}${original ? "&original=1" : ""}&rev=${encodeURIComponent(rev)}`,
   voicePhotoUrl: (name: string, rev: number) => `${BASE}/voices/photo?name=${encodeURIComponent(name)}&rev=${rev}`,
   voicesRename: (from: string, to: string) => postCoded<VoiceListing>("/voices/rename", { from, to }),
   voicesDelete: (name: string) => postCoded<VoiceListing>("/voices/delete", { name }),
   voicesDeleteMany: (names: string[]) => postCoded<VoiceListing & { deleted: string[] }>("/voices/delete", { names }),
-  voiceSetCard: (name: string, card: Partial<VoiceCard>) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card }),
-  voiceSetTranscript: (name: string, text: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text }),
-  voiceTranscribe: (name: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name }),
+  voiceSetCard: (name: string, card: Partial<VoiceCard>, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/card", { name, card, expected_revision }),
+  voiceSetTranscript: (name: string, text: string, expected_revision?: string) => postCoded<{ voice: VoiceEntry }>("/voices/transcript", { name, text, expected_revision }),
+  voiceAsrOptions: (name: string, signal?: AbortSignal) =>
+    fetch(`${BASE}/voices/asr-options?name=${encodeURIComponent(name)}`, { signal }).then(coded<ReferenceOptions>),
+  voiceTranscribe: (name: string, asr?: string) => postCoded<{ job_id: string }>("/voices/transcribe", { name, asr }),
   voiceClean: (name: string) => postCoded<{ job_id: string }>("/voices/clean", { name }),
   voiceDenoise: (name: string, db: number) => postCoded<{ job_id: string }>("/voices/denoise", { name, db }),
   voiceDesign: (description: string, sample: string, lang: string, count: number) => postCoded<{ job_id: string }>("/voices/design", { description, sample, lang, count }),
@@ -520,12 +1225,33 @@ export const api = {
   voiceDesignKeep: (body: { id: string; k: number; name: string; description: string; sample: string; lang: string }) => postCoded<{ voice: VoiceEntry }>("/voices/design/keep", body),
   voiceTransfer: (source: string, lang: string, text: string) => postCoded<{ job_id: string }>("/voices/transfer", { source, lang, text }),
   voiceTransferSampleUrl: (id: string) => `${BASE}/voices/transfer/sample?id=${encodeURIComponent(id)}`,
-  voiceTransferKeep: (id: string, name: string) => postCoded<{ voice: VoiceEntry }>("/voices/transfer/keep", { id, name }),
+  voiceTransferReference: (body: TransferReferenceRequest) => postCoded<TransferReference>("/voices/transfer/reference", body),
+  voiceTransferAudio: async (id: string, kind: "reference" | "sample", signal: AbortSignal): Promise<Blob> => {
+    const url = kind === "reference"
+      ? `${BASE}/voices/transfer/reference?reference_id=${encodeURIComponent(id)}`
+      : api.voiceTransferSampleUrl(id);
+    const response = await apiFetch(url, { signal, cache: "no-store" });
+    if (!response.ok) return coded<never>(response);
+    return response.blob();
+  },
+  voiceTransferKeep: (id: string, name: string, link?: { variant_of: string; variant: string }) =>
+    postCoded<{ voice: VoiceEntry }>("/voices/transfer/keep", { id, name, ...link }),
   voiceRestore: (name: string) => postCoded<{ voice: VoiceEntry }>("/voices/restore", { name }),
   /** The reference's loudness; `measure` only measures it, otherwise it is brought to -20 LUFS (the original kept). */
   voiceLevel: (name: string, measure: boolean) => postCoded<{ name: string; lufs: number; quiet: boolean }>("/voices/level", { name, measure }),
-  voiceRefCandidates: (name: string) => postCoded<{ name: string; max_len: number; duration: number; candidates: RefCandidate[] }>("/voices/ref-candidates", { name }),
-  voiceRefApply: (name: string, start: number, end: number) => postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { name, start, end }),
+  voiceRefCandidates: (name: string, source?: "current" | "original" | "auto") =>
+    postCoded<ReferencePieces>("/voices/ref-candidates", { name, source }),
+  voiceRefSelect: (name: string, source: "current" | "original" | "auto", asr?: string) =>
+    postCoded<{ job_id: string }>("/voices/ref-select", { name, source, asr }),
+  voiceRefApply: (name: string, start: number, end: number, opts?: ReferenceApply) => {
+    const body = { name, start, end };
+    if (!opts) return postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", body);
+    const { source, expected_revision, keep_as, job_id, index } = opts;
+    if ((job_id !== undefined || index !== undefined) && (!job_id?.trim() || index === undefined || !Number.isSafeInteger(index) || index < 0)) {
+      throw new ApiError("invalid_request", "job_id/index");
+    }
+    return postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { ...body, source, expected_revision, keep_as, job_id, index });
+  },
   voiceImport: (files: File[], opts: { name?: string; clean: boolean; transcribe: boolean }) => {
     const form = new FormData();
     if (opts.name) form.append("name", opts.name);
@@ -592,7 +1318,7 @@ export const api = {
       method: "PUT", headers: base === undefined ? JSON_HEADERS : { ...JSON_HEADERS, [REV_HEADER]: String(base) }, body: JSON.stringify(project),
     }).then(coded<Project>)),
   patch: (pid: string, edit: Record<string, unknown>) =>   // run after the previous patch settles (ok or failed)
-    _chain(() => fetch(`${BASE}/projects/${pid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(edit) }).then(j<Project>)),
+    _chain(() => fetch(`${BASE}/projects/${pid}`, { method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify(edit) }, true).then(j<Project>)),
   alignProject: (pid: string) => fetch(`${BASE}/projects/${pid}/align`, { method: "POST" }).then(j<{ job_id: string; project_id: string }>),
   render: (pid: string) => fetch(`${BASE}/projects/${pid}/render`, { method: "POST" }).then(j<{ job_id: string }>),
   // Экспорт-уровень мультиязыка: клон отредактированного проекта на язык lang (наследует раскладку/стиль/
@@ -618,7 +1344,11 @@ export const api = {
   saveOutput: (pid: string, dir: string, name: string) => postJson<{ ok: boolean; path?: string }>(`/projects/${pid}/save-output`, { dir, name }),   // копия готового output в dir под именем оригинала
   dubUrl: (pid: string, rev = 0) => `${BASE}/projects/${pid}/dub?rev=${rev}`,   // playable dubbed video (frames + dub audio)
   // Джобы: активные и недавние по проекту (+ его job.json), снапшот, отмена, продолжение с места остановки.
-  jobs: (pid: string) => getJson<{ jobs: JobSnapshot[]; project_job: ProjectJob | null }>(`/jobs?pid=${encodeURIComponent(pid)}`),
+  jobs: (pid: string, signal?: AbortSignal) => fetch(`${BASE}/jobs?pid=${encodeURIComponent(pid)}`, { signal })
+    .then(j<{ jobs: JobSnapshot[]; project_job: ProjectJob | null }>).then(answer => {
+      if (!Array.isArray(answer?.jobs) || !answer.jobs.every(validJobSnapshot)) throw new ApiError("invalid_response", "jobs");
+      return answer;
+    }),
   job: (jobId: string) => getJson<JobSnapshot>(`/jobs/${jobId}`),
   // Long-poll: снапшот при завершении джобы или через `secs` (≤55); null — джобы уже нет в истории.
   waitJob: (jobId: string, secs: number) => fetch(`${BASE}/jobs/${jobId}?wait=${secs}`).then((r) => (r.status === 404 ? null : j<JobSnapshot>(r))),
@@ -629,69 +1359,41 @@ export const api = {
   mcpStatus: () => getPolled<McpStatus>("/mcp/status"),
   // SSE job progress -> onEvent per message; resolves on done, rejects on error
   // signal: the watcher went away (unmount, project switch) — the stream closes, the promise rejects with AbortError.
-  watchJob: (jobId: string, onEvent: (e: JobEvent) => void, signal?: AbortSignal) =>
+  watchJob: (jobId: string, onEvent: JobCallback, signal?: AbortSignal, onConnection?: JobListener["connection"]) =>
     new Promise<unknown>((resolve, reject) => {
       if (signal?.aborted) { reject(new DOMException("aborted", "AbortError")); return; }
-      const es = new EventSource(`${BASE}/jobs/${jobId}/events`);
-      const poll = new AbortController();
-      let lastEvent = Date.now();
-      let checking = false;
-      let failures = 0;
+      const stream = streams.get(jobId) ?? openJobStream(jobId);
+      streams.set(jobId, stream);
+      let finished = false;
       const finish = (settle: () => void) => {
-        if (poll.signal.aborted) return;
-        es.close();
-        poll.abort();
-        window.clearInterval(timer);
+        if (finished) return;
+        finished = true;
+        stream.remove(listener);
         signal?.removeEventListener("abort", abort);
         settle();
       };
       const abort = () => finish(() => reject(new DOMException("aborted", "AbortError")));
-      const receive = (event: JobEvent) => {
-        if (poll.signal.aborted) return;
-        try { onEvent(event); } catch (e) {
-          finish(() => reject(e instanceof Error ? e : new Error(String(e))));
+      const receive: JobListener["receive"] = (event, version, displayOnly, projection) => {
+        try {
+          if (onEvent.ordered) onEvent.ordered(structuredClone(event), version, displayOnly);
+          else if (!displayOnly) onEvent(structuredClone(projection ?? event));
+        } catch (e) {
+          finish(() => reject(e));
           return;
         }
-        if (event.type === "done") finish(() => resolve(event.result));
-        else if (event.type === "error") finish(() => reject(new Error(event.error ?? i18n.t("common.streamLost"))));
+        if (event.type === "done") finish(() => resolve(structuredClone(event.result)));
+        else if (event.type === "error") finish(() => reject(jobFailure(event.error, event.kind)));
         else if (event.type === "cancelled") finish(() => reject(new JobCancelledError()));
       };
-      const checkStatus = async () => {
-        if (checking || poll.signal.aborted) return;
-        checking = true;
-        try {
-          const r = await fetch(`${BASE}/jobs/${jobId}`, { signal: AbortSignal.any([poll.signal, AbortSignal.timeout(5_000)]) });
-          if (poll.signal.aborted) return;
-          if (r.status === 404) {
-            finish(() => reject(new Error(i18n.t("common.streamLost"))));
-            return;
-          }
-          const snap = await j<JobSnapshot>(r);
-          if (poll.signal.aborted) return;
-          failures = 0;
-          if (snap.status === "done" || snap.status === "cancelled" || snap.status === "error") {
-            receive({ type: snap.status, result: snap.result, error: snap.error });
-          }
-        } catch (e) {
-          if (!poll.signal.aborted && ++failures >= 3) {
-            finish(() => reject(new Error(`${i18n.t("common.streamLost")}: ${e instanceof Error ? e.message : String(e)}`)));
-          }
-        } finally {
-          checking = false;
-        }
+      const listener: JobListener = {
+        checkpoint: onEvent.checkpoint,
+        receive, fail: error => finish(() => reject(error)),
+        connection: problem => {
+          try { onConnection?.(problem); } catch (error) { finish(() => reject(error)); }
+        },
       };
-      const timer = window.setInterval(() => {
-        if (Date.now() - lastEvent >= 5_000) void checkStatus();
-      }, 5_000);
       signal?.addEventListener("abort", abort, { once: true });
-      es.onmessage = (m) => {
-        try {
-          lastEvent = Date.now();
-          failures = 0;
-          receive(JSON.parse(m.data) as JobEvent);
-        } catch (err) { finish(() => reject(err instanceof Error ? err : new Error(String(err)))); }
-      };
-      es.onerror = () => { void checkStatus(); };
+      stream.add(listener);
     }),
 };
 

@@ -112,7 +112,7 @@ pub fn log_to_file(root: &Path) {
             return;
         }
     }
-    to_file(&format!("==== Speech Studio {} started {} (pid {})", env!("CARGO_PKG_VERSION"), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id()));
+    to_file(&startup_line());
     let earlier = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
@@ -121,6 +121,10 @@ pub fn log_to_file(root: &Path) {
     }));
     #[cfg(windows)]
     crash::watch();
+}
+
+fn startup_line() -> String {
+    format!("==== Speech Studio {} started {} (pid {})", super::service::app_version(), chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), std::process::id())
 }
 
 /// The log file, the one of the last start moved aside when it has grown past `LOG_FILE_MAX` (`rotate_big`).
@@ -179,7 +183,7 @@ mod crash {
     }
 
     /// The module holding `addr` and the offset in it, as the Windows event log names a crash.
-    fn module_of(addr: usize) -> (String, usize) {
+    pub(super) fn module_of(addr: usize) -> (String, usize) {
         let mut module: HMODULE = std::ptr::null_mut();
         // SAFETY: the address is only looked up; the module's refcount is left as it is.
         let found = unsafe { GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, addr as *const u16, &mut module) } != 0;
@@ -226,6 +230,42 @@ fn recent_log() -> Vec<String> {
     LOG.lock().unwrap_or_else(|p| p.into_inner()).iter().cloned().collect()
 }
 
+pub(super) fn report_log() -> Option<String> {
+    stage_excerpt(&recent_log())
+}
+
+fn stage_excerpt(lines: &[String]) -> Option<String> {
+    // A tracing event may contain arbitrary multiline user text. Only its structured prefix is trusted.
+    static EVENT: OnceLock<regex::Regex> = OnceLock::new();
+    let event = EVENT.get_or_init(|| regex::Regex::new(concat!(
+        r"^[0-9-]{10} [0-9:]{8}  (?:",
+        r"INFO speech_server::jobs: \[([a-z_]+)\] (?:([0-9]{1,2}|100)%$)?|",
+        r"WARN speech_server::jobs: \[ERROR\] job [0-9a-f]{12} \(",
+        r"(Analyze|Retranslate|Remix|DubAudio|Render|ExportLang|Download|VoicesPack|Frame|Align|Separate|",
+        r"DetectText|Shorten|Glossary|VoiceTranscript|VoiceClean|VoiceDesign|VoiceTransfer|Synth|Export|Write|Cast|Enrich|Music)",
+        r"\) failed: )"
+    )).expect("job log prefix"));
+    let mut excerpt = Vec::new();
+    for line in lines {
+        let Some(fields) = event.captures(line) else { continue };
+        if let Some(kind) = fields.get(3) {
+            excerpt.push(format!("stage={} error=job_failed", kind.as_str()));
+            continue;
+        }
+        let stage = &fields[1];
+        if crate::jobs::JobKind::parse(stage).is_none() && !matches!(stage, "asr" | "tts" | "sep" | "llm" | "diar" | "vision") {
+            continue;
+        }
+        let mut entry = format!("stage={stage}");
+        if let Some(percent) = fields.get(2) {
+            entry.push_str(&format!(" progress={}%", percent.as_str()));
+        }
+        excerpt.push(entry);
+    }
+    excerpt.dedup();
+    (!excerpt.is_empty()).then(|| excerpt[excerpt.len().saturating_sub(40)..].join("\n"))
+}
+
 /// The diagnostics as data.
 fn report(root: &Path) -> Value {
     let gpu = crate::engines::hw::gpu_report();
@@ -242,8 +282,7 @@ fn report(root: &Path) -> Value {
     };
     #[cfg(not(windows))]
     let dll = json!([]);
-    json!({
-        "version": env!("CARGO_PKG_VERSION"),
+    versioned_report(json!({
         "os": format!("{} ({})", sysinfo::System::long_os_version().or_else(|_| sysinfo::System::name()).unwrap_or_else(|_| std::env::consts::OS.to_string()), std::env::consts::ARCH),
         "gpu": gpu,
         "memory": { "vram_total": hw.total_vram, "vram_free": hw.free_vram, "ram_total": hw.total_ram, "ram_used": hw.used_ram },
@@ -254,7 +293,20 @@ fn report(root: &Path) -> Value {
         "components": components,
         "dll_missing": dll,
         "data_dir": root.to_string_lossy(),
-    })
+    }))
+}
+
+fn versioned_report(mut data: Value) -> Value {
+    data["version"] = json!(super::service::app_version());
+    data
+}
+
+#[cfg(test)]
+pub(crate) fn assert_diagnostic_version(expected: &str) {
+    let report = versioned_report(json!({}));
+    assert_eq!(report["version"], expected);
+    assert!(text(&report, &[]).starts_with(&format!("Speech Studio {expected}\n")));
+    assert!(startup_line().starts_with(&format!("==== Speech Studio {expected} started ")));
 }
 
 /// The diagnostics as text to paste into an issue.
@@ -302,8 +354,7 @@ pub async fn get(State(st): State<AppState>) -> Response {
     }
 }
 
-fn pack(root: &Path) -> Result<PathBuf, String> {
-    let report = report(root);
+fn pack(root: &Path, report: Value) -> Result<PathBuf, String> {
     let log = recent_log();
     let dir = root.join("reports");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -317,8 +368,15 @@ fn pack(root: &Path) -> Result<PathBuf, String> {
     };
     put("diagnostics.txt", text(&report, &log).as_bytes())?;
     put("diagnostics.json", serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?.as_bytes())?;
-    if let Ok(journal) = std::fs::read_to_string(root.join("journal.jsonl")) {
-        put("journal.jsonl", masked(&journal).as_bytes())?;
+    let journal_path = root.join("journal.jsonl");
+    match std::fs::read(&journal_path) {
+        Ok(data) => {
+            let (lines, _) = super::journal::parse_rows(&data);
+            let journal = super::journal::encode_lines(&lines)?;
+            put("journal.jsonl", masked(&journal).as_bytes())?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!("journal.jsonl omitted from diagnostics: read failed ({:?})", error.kind()),
     }
     for name in [LOG_FILE_OLD, LOG_FILE] {
         if let Ok(log) = std::fs::read(root.join("logs").join(name)) {
@@ -332,7 +390,7 @@ fn pack(root: &Path) -> Result<PathBuf, String> {
 /// POST /diagnostics/report: packs the bug report into the data folder and answers its path.
 pub async fn make_report(State(st): State<AppState>) -> Response {
     let root = st.repo_root.clone();
-    match tokio::task::spawn_blocking(move || pack(&root)).await {
+    match tokio::task::spawn_blocking(move || pack(&root, report(&root))).await {
         Ok(Ok(path)) => Json(json!({ "path": path.to_string_lossy() })).into_response(),
         Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": "report_failed", "detail": e }))).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response(),
@@ -368,12 +426,144 @@ pub async fn reveal_logs(State(st): State<AppState>) -> Response {
 mod tests {
     use super::*;
 
+    #[cfg(windows)]
+    #[test]
+    fn crash_address_resolves_to_loaded_system_dll_and_offset() {
+        use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+
+        // GetModuleHandleW borrows the already loaded module without changing its reference count.
+        let module = unsafe { GetModuleHandleW(windows_sys::w!("kernel32.dll")) };
+        assert!(!module.is_null(), "GetModuleHandleW: {}", std::io::Error::last_os_error());
+        let (name, offset) = crash::module_of(module as usize + 1);
+        assert!(name.to_ascii_lowercase().ends_with(r"\kernel32.dll"), "{name}");
+        assert_eq!(offset, 1);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn crash_address_outside_loaded_modules_keeps_the_original_address() {
+        let local = 0u8;
+        let address = (&raw const local) as usize;
+        assert_eq!(crash::module_of(address), ("?".to_string(), address));
+    }
+
+    #[test]
+    fn public_excerpt_reconstructs_only_job_codes_and_bounded_progress() {
+        let prefix = "2026-12-25 12:34:56  INFO speech_server::jobs: ";
+        let private = r"Book text Alice project voice.wav \\host\share C:\Users\Bob /home/user 10.0.0.1 https://user:pass@host/?key=secret sk-or-token";
+        let lines = [
+            format!("{prefix}[tts] {private}\n{prefix}[asr] 15%"),
+            format!("{prefix}[Bob] 90%"),
+            format!("{prefix}[project] {private}"),
+            format!("{prefix}[render] 99%"),
+            format!("{prefix}[asr] 101%"),
+            format!("{prefix}[llm] 10% {private}"),
+            format!("2026-12-25 12:34:56  WARN speech_server::jobs: [ERROR] job abc012345678 (Synth) failed: {private}"),
+            format!("2026-12-25 12:34:56  INFO other: [tts] {private}"),
+        ];
+        assert_eq!(stage_excerpt(&lines).as_deref(), Some("stage=tts\nstage=render progress=99%\nstage=asr\nstage=llm\nstage=Synth error=job_failed"));
+        assert!(stage_excerpt(&lines[1..3]).is_none());
+    }
+
     #[test]
     fn keys_are_masked_in_the_log() {
         assert_eq!(masked("key sk-or-v1-abcdef1234567890 used"), "key [key] used");
         assert_eq!(masked("Authorization: Bearer abcdefghijklmnop"), "Authorization: [key]");
         assert_eq!(masked("AIzaSyA1234567890abcdefghijk ok"), "[key] ok");
         assert_eq!(masked("block 12 voiced in 3.2 s"), "block 12 voiced in 3.2 s");
+    }
+
+    #[tokio::test]
+    async fn finished_job_keeps_masked_fields_in_recent_log_and_report() {
+        use crate::jobs::{JobKind, JobMeta, JobQueue};
+        use std::io::Read;
+        use tracing_subscriber::layer::SubscriberExt;
+
+        const TOKEN: &str = "mock_123-456.789_tail";
+        let root = tempfile::tempdir().unwrap();
+        let queue = JobQueue::new();
+        let (_, result) = queue
+            .enqueue_awaitable(JobMeta::new(JobKind::Write, None), Box::new(|_| {
+                let subscriber = tracing_subscriber::registry().with(RecentLog);
+                tracing::subscriber::with_default(subscriber, || {
+                    tracing::info!(authorization = %format_args!("Bearer {TOKEN}"), "Глава {}/12: 98.5%", 7);
+                });
+                Ok(json!({"finished":true}))
+            }))
+            .await
+            .unwrap();
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(5), result).await.unwrap().unwrap();
+        assert_eq!(answer.unwrap(), json!({"finished":true}));
+
+        let expected = "Глава 7/12: 98.5% authorization=[key]";
+        let log = recent_log();
+        assert!(log.iter().any(|line| line.contains(expected)));
+        assert!(log.iter().all(|line| !line.contains("mock_123") && !line.contains("789_tail")));
+        let archive = pack(root.path(), json!({})).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        let mut report = String::new();
+        zip.by_name("diagnostics.txt").unwrap().read_to_string(&mut report).unwrap();
+        assert!(report.contains(expected));
+        assert!(!report.contains("mock_123") && !report.contains("789_tail"));
+    }
+
+    #[test]
+    fn zip_redacts_unmigrated_journal_entries_and_omits_broken_rows() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        let long = "plainOpaqueValue".repeat(10);
+        let data = [
+            json!({"id":1,"source":"agent","kind":"key","target":long,"text":"shortSecret"}).to_string(),
+            r#"{"target":"brokenSecret""#.to_string(),
+            json!({"id":2,"source":"agent","kind":"proxy","target":"socks5://user:proxySecret@host","text":"proxySecret"}).to_string(),
+            json!({"id":3,"source":"studio","text":"ordinary text sk-or-v1-abcdef1234567890 (Bearer mock_123-456.789_tail)"}).to_string(),
+            json!({"id":4,"source":"agent","kind":"setting","target":"voice_speed"}).to_string(),
+        ].join("\n");
+        let path = root.path().join("journal.jsonl");
+        std::fs::write(&path, &data).unwrap();
+        let archive = pack(root.path(), json!({})).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        let mut journal = String::new();
+        zip.by_name("journal.jsonl").unwrap().read_to_string(&mut journal).unwrap();
+        for secret in [&long[..80], "shortSecret", "brokenSecret", "proxySecret"] {
+            assert!(!journal.contains(secret));
+        }
+        let rows: Vec<Value> = journal.lines().map(|row| serde_json::from_str(row).unwrap()).collect();
+        assert_eq!(rows.len(), 4);
+        for row in &rows[..2] {
+            assert_eq!(row["target"], "");
+            assert_eq!(row["text"], "");
+        }
+        assert_eq!(rows[2]["text"], "ordinary text [key] ([key])");
+        assert_eq!(rows[3]["target"], "voice_speed");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), data);
+    }
+
+    #[test]
+    fn unreadable_journal_does_not_prevent_packing_diagnostics_and_logs() {
+        use std::io::Read;
+
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir(root.path().join("journal.jsonl")).unwrap();
+        let logs = root.path().join("logs");
+        std::fs::create_dir(&logs).unwrap();
+        for name in [LOG_FILE_OLD, LOG_FILE] {
+            std::fs::write(logs.join(name), "ordinary log line: Bearer mock_123-456.789_tail").unwrap();
+        }
+        let report = json!({"version":"test-version"});
+        let archive = pack(root.path(), report.clone()).unwrap();
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(archive).unwrap()).unwrap();
+        assert!(!zip.file_names().any(|name| name.expect("valid ZIP entry") == "journal.jsonl"));
+        let mut read = |name: &str| {
+            let mut contents = String::new();
+            zip.by_name(name).unwrap().read_to_string(&mut contents).unwrap();
+            contents
+        };
+        assert_eq!(serde_json::from_str::<Value>(&read("diagnostics.json")).unwrap(), report);
+        assert!(read("diagnostics.txt").contains("Speech Studio test-version"));
+        assert_eq!(read(LOG_FILE_OLD), "ordinary log line: [key]");
+        assert_eq!(read(LOG_FILE), "ordinary log line: [key]");
     }
 
     #[test]

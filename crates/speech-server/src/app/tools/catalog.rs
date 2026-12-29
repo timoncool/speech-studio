@@ -1,5 +1,89 @@
 use super::*;
 
+mod director;
+
+fn reference_body(args: &Value, fields: &[&str]) -> Result<Value, String> {
+    let mut body = json!({"name":text(args, "name")?});
+    for &field in fields {
+        if let Some(raw) = args.get(field) {
+            let value = raw.as_str().filter(|s| !s.trim().is_empty()).ok_or_else(|| format!("invalid {field}"))?;
+            if field == "source" && !matches!(value, "current" | "original" | "auto") {
+                return Err("invalid source".into());
+            }
+            body[field] = raw.clone();
+        }
+    }
+    Ok(body)
+}
+
+fn apply_reference(args: &Value) -> Result<Call, String> {
+    let mut body = reference_body(args, &["source","expected_revision","keep_as","job_id"])?;
+    for key in ["start","end"] {
+        body[key] = json!(args[key].as_f64().ok_or_else(|| format!("invalid {key}"))?);
+    }
+    let paired = args.get("job_id").is_some();
+    if paired != args.get("index").is_some() {
+        return Err("job_id and index must be provided together".into());
+    }
+    if paired {
+        body["index"] = json!(args["index"].as_u64().ok_or("invalid index")?);
+    }
+    if paired || ["source","expected_revision","keep_as"].iter().any(|key| args.get(*key).is_some()) {
+        if !matches!(body["source"].as_str(), Some("current" | "original")) || body.get("expected_revision").is_none() {
+            return Err("use the returned source and expected_revision".into());
+        }
+    }
+    post("/voices/ref-apply".into(), body)
+}
+
+fn model_schema(cancel: bool) -> Value {
+    let mut schema = object(json!({
+        "id":{"type":"string","minLength":1},
+        "attempt":{"type":"integer","minimum":1},
+        "action":{"type":"string","enum":if cancel { ["pause","cancel"] } else { ["resume","retry"] }}
+    }), &[]);
+    schema["additionalProperties"] = json!(false);
+    let control = json!({"required":["id","attempt","action"],"maxProperties":3});
+    schema["oneOf"] = if cancel {
+        json!([{"maxProperties":0},control])
+    } else {
+        schema["properties"]["ids"] = json!({"type":"array","minItems":1,"items":{"type":"string","minLength":1}});
+        schema["properties"]["requirement"] = json!({"type":"string","minLength":1});
+        json!([{"required":["ids"],"maxProperties":1},{"required":["requirement"],"maxProperties":1},control])
+    };
+    schema
+}
+
+fn model_call(args: &Value, cancel: bool) -> Result<Call, String> {
+    let fields = args.as_object().ok_or("Expected a download request object")?;
+    let control = fields.len() == 3 && fields.contains_key("id") && fields.contains_key("attempt") && fields.contains_key("action");
+    if control {
+        let actions = if cancel { ["pause", "cancel"] } else { ["resume", "retry"] };
+        if !args["id"].as_str().is_some_and(model_key)
+            || !args["attempt"].as_u64().is_some_and(|n| n > 0)
+            || !args["action"].as_str().is_some_and(|action| actions.contains(&action))
+        {
+            return Err("Invalid download id, attempt or action".into());
+        }
+    } else if cancel {
+        if !fields.is_empty() {
+            return Err("Pass id, attempt and action together, or {} to pause the active download".into());
+        }
+    } else if fields.len() != 1 || !(args["requirement"].as_str().is_some_and(model_key)
+        || args["ids"].as_array().is_some_and(|ids| !ids.is_empty() && ids.iter().all(|id| id.as_str().is_some_and(model_key))))
+    {
+        return Err("Pass only ids, requirement, or id with attempt and action".into());
+    }
+    // A legacy cancel handler ignores the body and would pause the wrong download.
+    // execute_tool prepares calls on a blocking thread; catalog inspection has no router.
+    if control && API.get().is_some() {
+        let runtime = tokio::runtime::Handle::try_current().map_err(|_| "Cannot check download queue support")?;
+        let setup = runtime.block_on(fetch("/setup/status")).map_err(|_| "Cannot read model download status")?;
+        queue_items(&setup)?;
+    }
+    post(if cancel { "/setup/cancel" } else { "/setup/download" }.into(), args.clone())
+}
+
 pub(super) fn tools() -> &'static [Tool] {
     static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
     TOOLS.get_or_init(|| {
@@ -13,9 +97,23 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "studio_wait",
-                description: "Wait for work to finish instead of polling: a job (job_id, as project_synth, project_export, project_cast_characters, project_enrich, podcast_write, listen_transcribe, listen_cut, voice_transcribe, voice_clean, voices_download_pack or a one-call tool answering done false returned it, or the fetch.id of a download by link), or until one kind of work is over - synth, export, analyze (recognition), remix (cut by text), write (podcast script), cast (characters), enrich (the director's tags), voice_transcript, voice_clean, separate, download, voices_pack - or everything (until: idle, the default). Returns when it is done or after seconds (30 by default, at most 55, under the minute clients allow a call) with how far it got; call it again to keep waiting.",
-                schema: || object(json!({ "job_id": { "type": "string" }, "until": { "type": "string", "enum": ["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "separate", "download", "voices_pack"] }, "seconds": { "type": "integer" } }), &[]),
-                call: |_| composite("wait"),
+                description: "Wait by job_id (including fetch.id for a link), by download_id (models_download download.id, optional attempt, latest at first check), or until a kind finishes (download includes queued models and links; idle waits for everything by default). After 30 seconds by default, at most 55, repeat with the returned attempt if done is false. For models done means the attempt ended; only completed means installed. Check status and errorCode.",
+                schema: || json!({
+                    "type":"object", "additionalProperties":false,
+                    "properties":{
+                        "job_id":{"type":"string","minLength":1}, "download_id":{"type":"string","minLength":1},
+                        "attempt":{"type":"integer","minimum":1}, "seconds":{"type":"integer"},
+                        "until":{"type":"string","enum":["idle", "synth", "export", "analyze", "remix", "write", "cast", "enrich", "music", "voice_transcript", "voice_clean", "voice_design", "voice_transfer", "separate", "download", "voices_pack"]}
+                    },
+                    "oneOf":[
+                        {"required":["download_id"],"not":{"anyOf":[{"required":["job_id"]},{"required":["until"]}]}},
+                        {"not":{"anyOf":[{"required":["download_id"]},{"required":["attempt"]}]}}
+                    ]
+                }),
+                call: |args| {
+                    wait_download(args)?;
+                    composite("wait")
+                },
             },
             Tool {
                 name: "studio_system",
@@ -51,21 +149,21 @@ pub(super) fn tools() -> &'static [Tool] {
             // ---------------------------------------------------------------- models and settings
             Tool {
                 name: "models_status",
-                description: "Every model and engine the studio uses: whether it is installed, its size, what is on disk, the video memory it takes, whether it is required, and whether the required set is ready (ready, driver_ok). Download what is missing with models_download.",
+                description: "Installed models and engines, sizes, VRAM, required set readiness and download queue. queue.items includes past attempts, status, position (one-based while queued), progress and errorCode. Use id and attempt for control or studio_wait download_id. Without queue only legacy controls are available.",
                 schema: nothing,
                 call: |_| get("/setup/status".into()),
             },
             Tool {
                 name: "models_download",
-                description: "Download components by id (from models_status): models, their quantisations, engines and runtimes. It runs in the background beside the jobs, not as a job: studio_wait until download waits for it, models_status shows it. Resumes what is partly there; every file is checked against its pinned SHA-256.",
-                schema: || object(json!({ "ids": ids("component ids from models_status") }), &["ids"]),
-                call: |args| post("/setup/download".into(), json!({ "ids": args.get("ids").cloned().unwrap_or_default() })),
+                description: "Queue exactly one: component ids from models_status, a requirement key (e.g. qwen-base:Q4_K_M), or id + attempt + action (resume paused/interrupted, retry failed). Repeats of live requests reuse them. Follow download.id and download.attempt with studio_wait download_id and attempt; until download waits for all.",
+                schema: || model_schema(false),
+                call: |args| model_call(args, false),
             },
             Tool {
                 name: "models_cancel_download",
-                description: "Pause the running models download: what came is kept, and models_download with the same ids continues from there.",
-                schema: nothing,
-                call: |_| post("/setup/cancel".into(), json!({})),
+                description: "Pass {} to pause the active model download, or id + attempt + action from models_status: pause the running attempt or cancel a queued or running attempt. Partial files are kept.",
+                schema: || model_schema(true),
+                call: |args| model_call(args, true),
             },
             Tool {
                 name: "models_remove",
@@ -351,6 +449,14 @@ pub(super) fn tools() -> &'static [Tool] {
             // ---------------------------------------------------------------- glossary
             // ---------------------------------------------------------------- voices
             Tool {
+                name: "voices_exact_copies",
+                description: "Compare complete current local recordings by exact library names. Returns groups and metadata difference flags, checked count and skipped names. No speaker identification or changes.",
+                schema: || object(json!({
+                    "names": {"type":"array", "items":{"type":"string"}, "minItems":1, "uniqueItems":true}
+                }), &["names"]),
+                call: |args| post("/voices/exact-copies".into(), json!({"names": args.get("names")})),
+            },
+            Tool {
                 name: "voices_list",
                 description: "The voices of the studio's library: each with its card (gender, age, lang, tags, source, consent, favorite, kind, cleaned, transcript_auto), the transcript of its reference and whether it has a photo and a kept original. broken lists a voice whose card file is damaged, with the reason. brief true answers only {\"voices\":[{\"name\",\"card\":{\"kind\",\"lang\",\"gender\"}}],\"broken\"}: the transcripts make the full answer large.",
                 schema: || object(json!({ "brief": { "type": "boolean" } }), &[]),
@@ -455,10 +561,16 @@ pub(super) fn tools() -> &'static [Tool] {
                 call: |args| post("/voices/transcript".into(), json!({ "name": text(args, "name")?, "text": args.get("text").and_then(Value::as_str).unwrap_or("") })),
             },
             Tool {
-                name: "voice_transcribe",
-                description: "Recognise the text spoken in a voice's reference with the recognition engine chosen in the settings: a job, follow it with studio_wait.",
+                name: "voice_asr_options",
+                description: "List installed local recognisers compatible with the saved voice language. Returns language, models (id and label), preferred. An unset language returns null, [], null without detection.",
                 schema: || id_only("name", "voice name from voices_list"),
-                call: |args| post("/voices/transcribe".into(), json!({ "name": text(args, "name")? })),
+                call: |args| get(format!("/voices/asr-options{}", query(&[("name", Some(text(args,"name")?))]))),
+            },
+            Tool {
+                name: "voice_transcribe",
+                description: "Recognise and save reference text and timings. asr: auto (default) or a compatible installed id from voice_asr_options. Follow job_id with studio_wait for transcript and actual asr (id, label, language).",
+                schema: || object(json!({"name":{"type":"string"},"asr":{"type":"string","minLength":1}}), &["name"]),
+                call: |args| post("/voices/transcribe".into(), reference_body(args, &["asr"])?),
             },
             Tool {
                 name: "voice_clean",
@@ -498,15 +610,33 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "voice_ref_candidates",
-                description: "The best pieces of a voice's reference for cloning, best first: windows cut at pauses between the recognised words, no longer than the engine's reference limit, each with its duration, longest pause inside, signal-to-noise (snr_db), clipping share and issues (long_pause, noisy, clipped, short). Needs the reference text recognised first (voice_transcribe).",
-                schema: || id_only("name", "voice name from voices_list"),
-                call: |args| post("/voices/ref-candidates".into(), json!({ "name": text(args, "name")? })),
+                description: "Rank reference pieces synchronously from saved word timings only (default current). Returns candidates, actual source, revision, audio_revision and target_revision. Check target_revision against the current voice before applying. No recognition.",
+                schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["current","original","auto"]}}), &["name"]),
+                call: |args| post("/voices/ref-candidates".into(), reference_body(args, &["source"])?),
+            },
+            Tool {
+                name: "voice_ref_select",
+                description: "Preview pieces without modifying the voice. Omit asr to reuse saved timings when available, or request auto or an installed id from voice_asr_options. Follow job_id with studio_wait for candidates, source, revision, audio_revision, target_revision and actual asr only if recognised. MCP jobs are previews, not apply permissions. Hand the source, model and proposed times to the user to review and select in the voice editor. For saved timings use voice_ref_candidates and its own revision instead.",
+                schema: || object(json!({"name":{"type":"string"},"source":{"type":"string","enum":["current","original","auto"]},
+                    "asr":{"type":"string","minLength":1}}), &["name","source"]),
+                call: |args| {
+                    let body = reference_body(args, &["source","asr"])?;
+                    if body.get("source").is_none() {
+                        return Err("source is required".into());
+                    }
+                    post("/voices/ref-select".into(), body)
+                },
             },
             Tool {
                 name: "voice_ref_apply",
-                description: "Keep only the piece start..end (seconds) of a voice's reference: the sound is cut and its text and word timings follow; the original is kept and voice_restore brings it back.",
-                schema: || object(json!({ "name": { "type": "string" }, "start": { "type": "number" }, "end": { "type": "number" } }), &["name", "start", "end"]),
-                call: |args| post("/voices/ref-apply".into(), json!({ "name": text(args, "name")?, "start": args.get("start").and_then(Value::as_f64), "end": args.get("end").and_then(Value::as_f64) })),
+                description: "Trim manually by seconds, or use exact voice_ref_candidates start/end, source and expected_revision. keep_as creates a variant. Do not submit MCP preview jobs here: job_id and zero-based index are reserved for the originating editor window. Hand recognised previews to the voice editor for selection and application there. Never retry a conflict.",
+                schema: || object(json!({"name":{"type":"string"},"start":{"type":"number"},"end":{"type":"number"},
+                    "source":{"type":"string","enum":["current","original"]},"expected_revision":{"type":"string","minLength":1},
+                    "keep_as":{"type":"string","minLength":1},
+                    "job_id":{"type":"string","minLength":1,"description":"Originating window only; omit for MCP."},
+                    "index":{"type":"integer","minimum":0,"description":"Originating window only; omit for MCP."}
+                }), &["name","start","end"]),
+                call: apply_reference,
             },
             Tool {
                 name: "voice_import",
@@ -568,6 +698,8 @@ pub(super) fn tools() -> &'static [Tool] {
             },
         ];
         all.extend(speech_tools::tools());
+        all.extend(listen_process::tools());
+        all.extend(director::tools());
         all.extend(atomic::tools());
         all.extend(window::tools());
         all.extend(studio_tools::tools());
@@ -581,6 +713,9 @@ pub(super) fn tools() -> &'static [Tool] {
 
 /// MCP tool annotations, from what each tool does.
 pub(crate) fn annotations(name: &str) -> Value {
+    if let Some(hints) = director::annotations(name) {
+        return hints;
+    }
     const READS: &[&str] = &[
         "_get",
         "_status",
@@ -632,6 +767,7 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // reads whose names the rules above miss
     const READ_NAMES: &[&str] = &[
+        "voices_exact_copies",
         "studio_wait",
         "proxy_test",
         "openrouter_verify",
@@ -643,7 +779,9 @@ pub(crate) fn annotations(name: &str) -> Value {
         "studio_health",
         "engine_tags",
         "voice_sample",
+        "voice_asr_options",
         "voice_design_sample",
+        "dictionary_import",
         "dictionary_try_file",
         "project_dictionary_counts",
         "project_unknown_words",
@@ -654,6 +792,7 @@ pub(crate) fn annotations(name: &str) -> Value {
         "openai_api_log",
         "openai_api_models",
         "listen_audio",
+        "listen_process_audio",
         "project_queue",
         "history_list",
         "speech_live_watch",
@@ -685,10 +824,12 @@ pub(crate) fn annotations(name: &str) -> Value {
         "journal_clear",
         "project_queue_clear",
         "project_queue_remove",
+        "dictionary_set",
+        "project_dictionary_set",
         "project_text_replace",
         "window_command_drop",
     ];
-    let changes = CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
+    let changes = name == "listen_voices" || CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
     let read_only =
         READ_NAMES.contains(&name) || !changes && READS.iter().any(|part| name.ends_with(part) || name.contains(&format!("{part}_")));
     let destructive = name.ends_with("_delete")
@@ -719,7 +860,8 @@ pub(crate) fn annotations(name: &str) -> Value {
         );
     let title = name.replace('_', " ");
     // a one-call tool on a file finds its project again and answers from the finished work
-    let idempotent = read_only || name.ends_with("_set") || name.contains("_select") || name.ends_with("_file");
+    let idempotent = read_only || (name.ends_with("_set") && name != "block_ref_set")
+        || (name.contains("_select") && name != "voice_ref_select") || name.ends_with("_file");
     json!({ "title": title, "readOnlyHint": read_only, "destructiveHint": destructive, "idempotentHint": idempotent, "openWorldHint": open_world })
 }
 
@@ -869,7 +1011,105 @@ pub(super) fn moment(text: &str, end: bool) -> Result<i64, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::annotations;
+    use super::{annotations, tools, Call, Method, Payload, Value, json};
+
+    #[test]
+    fn reference_calls_project_only_declared_fields_and_preserve_legacy_shapes() {
+        let tool = |name: &str| tools().iter().find(|t| t.name == name).unwrap();
+        let options = tool("voice_asr_options");
+        assert_eq!((options.schema)()["required"],json!(["name"]));
+        let call = (options.call)(&json!({"name":"Я &?#","key":"ignore"})).unwrap();
+        assert_eq!(call.method,Method::GET);
+        assert_eq!(call.path,"/voices/asr-options?name=%D0%AF%20%26%3F%23");
+        assert!(matches!(call.payload,Payload::None));
+        let select = tool("voice_ref_select");
+        assert!(select.description.contains("MCP jobs are previews"));
+        assert_eq!((select.schema)()["required"],json!(["name","source"]));
+        for (name, read) in [("voice_asr_options",true),("voice_ref_select",false)] {
+            assert_eq!(annotations(name),json!({"title":name.replace('_'," "),"readOnlyHint":read,
+                "destructiveHint":false,"openWorldHint":false,"idempotentHint":read}));
+        }
+        let post = |call: Call, path: &str, expected: Value| {
+            assert_eq!(call.method,Method::POST);
+            assert_eq!(call.path,path);
+            let Payload::Json(body) = call.payload else { panic!("not JSON") };
+            assert_eq!(body,expected);
+        };
+        let base = json!({"name":"A"});
+        let candidates = tool("voice_ref_candidates");
+        let transcribe = tool("voice_transcribe");
+        post((candidates.call)(&base).unwrap(),"/voices/ref-candidates",base.clone());
+        post((transcribe.call)(&base).unwrap(),"/voices/transcribe",base.clone());
+        assert!((select.call)(&base).is_err());
+        for source in ["current","original","auto"] {
+            let args = json!({"name":"A","source":source});
+            post((candidates.call)(&args).unwrap(),"/voices/ref-candidates",args.clone());
+            post((select.call)(&args).unwrap(),"/voices/ref-select",args.clone());
+            for id in ["auto","gigaam-v4"] {
+                let extra = json!({"name":"A","source":source,"asr":id,"words":[],"path":"x","key":"x"});
+                post((select.call)(&extra).unwrap(),"/voices/ref-select",json!({"name":"A","source":source,"asr":id}));
+                post((transcribe.call)(&extra).unwrap(),"/voices/transcribe",json!({"name":"A","asr":id}));
+            }
+        }
+        for bad in [json!(null),json!(1),json!(" "),json!(""),json!([])] {
+            let args = json!({"name":"A","source":"auto","asr":bad});
+            assert!((select.call)(&args).is_err());
+            assert!((transcribe.call)(&args).is_err());
+            assert!((candidates.call)(&json!({"name":"A","source":bad})).is_err());
+        }
+        let apply = tool("voice_ref_apply");
+        assert!(apply.description.contains("voice_ref_candidates"));
+        for field in ["job_id", "index"] {
+            assert!((apply.schema)()["properties"][field]["description"].as_str().unwrap().contains("omit for MCP"));
+        }
+        assert_eq!((apply.schema)()["properties"]["index"]["minimum"],0);
+        let mut args = json!({"name":"A","start":0.25,"end":1.25});
+        post((apply.call)(&args).unwrap(),"/voices/ref-apply",args.clone());
+        args["source"] = json!("original");
+        assert!((apply.call)(&args).is_err());
+        args["expected_revision"] = json!("rev");
+        args["keep_as"] = json!("B");
+        post((apply.call)(&args).unwrap(),"/voices/ref-apply",args.clone());
+        args["job_id"] = json!("job");
+        assert!((apply.call)(&args).is_err());
+        for bad in [json!(null),json!(-1),json!(1.2),json!("0")] {
+            args["index"] = bad;
+            assert!((apply.call)(&args).is_err());
+        }
+        args["index"] = json!(0);
+        let mut extra = args.clone();
+        extra["text"] = json!("ignore");
+        post((apply.call)(&extra).unwrap(),"/voices/ref-apply",args.clone());
+        for key in ["source","expected_revision","job_id","keep_as"] {
+            let mut bad = args.clone();
+            bad[key] = json!(" ");
+            assert!((apply.call)(&bad).is_err());
+        }
+        args.as_object_mut().unwrap().remove("job_id");
+        assert!((apply.call)(&args).is_err());
+    }
+
+    #[test]
+    fn dictionary_parsing_only_reads_but_saving_replaces_the_dictionary() {
+        let parse = annotations("dictionary_import");
+        assert_eq!(parse["readOnlyHint"], true);
+        assert_eq!(parse["destructiveHint"], false);
+        for name in ["dictionary_set", "project_dictionary_set"] {
+            let save = annotations(name);
+            assert_eq!(save["readOnlyHint"], false, "{name}");
+            assert_eq!(save["destructiveHint"], true, "{name}");
+        }
+    }
+
+    #[test]
+    fn project_and_voice_changes_are_not_reads_or_safe_retries() {
+        for name in ["project_restore", "project_track_import", "project_track_upload", "block_ref_set", "listen_voices"] {
+            let hints = annotations(name);
+            assert_eq!(hints["readOnlyHint"], false, "{name}");
+            assert_eq!(hints["idempotentHint"], false, "{name}");
+        }
+        assert_eq!(annotations("openrouter_voices")["readOnlyHint"], true);
+    }
 
     #[test]
     fn replacing_a_projects_text_is_advertised_as_destructive() {

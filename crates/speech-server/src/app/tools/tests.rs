@@ -1,5 +1,310 @@
 use super::*;
 
+mod director;
+
+#[tokio::test]
+async fn transfer_job_uses_the_same_id_for_direct_status_and_batch_cancel() {
+    use crate::jobs::{JobKind, JobMeta};
+
+    if !crate::mcp::isolated_test("app::tools::tests::transfer_job_uses_the_same_id_for_direct_status_and_batch_cancel") {
+        return;
+    }
+    let wait = tools().iter().find(|tool| tool.name == "studio_wait").unwrap();
+    assert!((wait.schema)()["properties"]["until"]["enum"].as_array().unwrap().contains(&json!("voice_transfer")));
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(root.path());
+    let _api = crate::build_router(state.clone());
+    let (release, blocked) = std::sync::mpsc::channel::<()>();
+    let first = state.jobs.enqueue(JobMeta::new(JobKind::VoiceTransfer, None), Box::new(move |_| {
+        blocked.recv_timeout(Duration::from_secs(10)).map_err(|error| error.to_string())?;
+        Ok(json!({}))
+    })).await.unwrap();
+    let id = state.jobs.enqueue(JobMeta::new(JobKind::VoiceTransfer, Some("voice:transfer")),
+        Box::new(|_| panic!("cancelled preview ran"))).await.unwrap();
+    let args = json!({"job_id":id});
+    let get_job = tools().iter().find(|tool| tool.name == "job_get").unwrap();
+    let Answer::Json(job) = run_for_agent(get_job, &args).await.unwrap() else { panic!("expected job") };
+    assert_eq!(job["kind"], "voice_transfer");
+    assert_eq!(job["id"], id);
+    assert_eq!(job["status"], "queued");
+    let answer = chat_call("studio_batch", &json!({"calls":[
+        {"name":"job_cancel","arguments":args},
+        {"name":"studio_wait","arguments":args}
+    ]})).await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(state.jobs.wait(&first, 5).await.unwrap()["status"], "done");
+    let result: Value = serde_json::from_str(&answer.text).unwrap();
+    let terminal = &result["calls"][1]["result"];
+    assert_eq!(terminal["done"], true, "{result}");
+    assert_eq!(terminal["state"]["id"], id);
+    assert_eq!(terminal["state"]["status"], "cancelled");
+    assert!(terminal["state"]["result"].is_null());
+}
+
+#[test]
+fn say_reading_is_optional_and_pieces_are_verbatim() {
+    let start = tools().iter().find(|tool| tool.name == "say_start").unwrap();
+    let schema = (start.schema)();
+    assert_eq!(schema["properties"]["reading"]["enum"], json!(["literal", "markdown"]));
+    assert_eq!(schema["properties"]["reading"]["default"], "literal");
+    assert!(!schema["required"].as_array().is_some_and(|keys| keys.contains(&json!("reading"))));
+    for args in [json!({}), json!({"reading":"literal"}), json!({"reading":"markdown"})] {
+        let call = (start.call)(&args).unwrap();
+        assert_eq!(call.path, "/speech/say");
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(body, args);
+    }
+    let send = tools().iter().find(|tool| tool.name == "say_text").unwrap();
+    let piece = "  [пример](https://example.invalid)  \n\n ";
+    let call = (send.call)(&json!({"session":"sid","text":piece})).unwrap();
+    let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+    assert_eq!(body["text"], piece);
+}
+
+fn private_project() -> Value {
+    let nested = json!({
+        "wordNotes":"PRIVATE-words","IPA":"PRIVATE-ipa","ownRef":"PRIVATE-ref",
+        "mannerNote":"PRIVATE-manner","working_plan":"PRIVATE-plan","ref_text":"PRIVATE-text",
+        "referenceWords":"PRIVATE-timings","recording":"PRIVATE-clip","audio":"PRIVATE-audio",
+        "path":"PRIVATE-path","grant":"PRIVATE-grant","nonce":"PRIVATE-nonce","sessionKey":"PRIVATE-session",
+        "listen_proof":"PRIVATE-listen","applyRights":"PRIVATE-rights"
+    });
+    let legacy = json!({"id":"old","readingRevisions":{"x":"PRIVATE-old"},"nested":[nested]});
+    let block = json!({
+        "id":"b", "speaker":"performance", "text":"Grant, IPA, nonce: {\"performance\":\"prose\"}",
+        "status":"ready", "active":2, "direction":"soft",
+        "word_notes":[{"quote":"PRIVATE-quote","note":"PRIVATE-annotation"}], "note":"PRIVATE-note",
+        "own_ref":{"text":"PRIVATE-reference","file":"PRIVATE-file","whole":true},
+        "takes":[{"n":1,"key":"public-key","file":"normal.wav"},
+                 {"n":2,"source":"own","file":"PRIVATE-take","text":"PRIVATE-spoken","qc":{"heard":"PRIVATE-heard"}}],
+        "legacy_json":legacy.to_string()
+    });
+    json!({
+        "kind":"speech", "name":"IPA", "key":"book-key",
+        "cast":{"performance":"Grant","IPA":"Reader"}, "characters":{"nonce":{"age":"adult"}},
+        "settings":{"proxy_url":"http://me:PRIVATE-proxy@example.invalid", "or_key":"PRIVATE-key"},
+        "performance":{"future":{"opaque":"PRIVATE-performance"}},
+        "reading_revisions":[{"body":"PRIVATE-revision"}], "_managed_takes":{"b":"PRIVATE-managed"},
+        "chapters":[{"id":"c", "blocks":[block]}]
+    })
+}
+
+#[tokio::test]
+async fn tool_snapshot_projects_only_the_reply_and_keeps_the_saved_revision() {
+    let original = private_project();
+    let api = Router::new().route("/projects/book", axum::routing::get({
+        let original = original.clone();
+        move || async move { ([(REV_HEADER, "0")], Json(original)) }
+    }).put(|uri: axum::http::Uri, Json(body): Json<Value>| async move {
+        assert_eq!(uri.query(), Some("rev=0"));
+        assert_eq!(body, private_project());
+        ([(REV_HEADER, "1")], Json(body))
+    }));
+    for (name, rev) in [("project_get", 0), ("project_update", 1)] {
+        let args = json!({"pid":"book","project":original,"base_rev":0,"response_format":"detailed","caller":"window"});
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let mut writes = 0;
+        let result = route_answer(api.clone(), (tool.call)(&args).unwrap(), name, &args, |value| {
+            writes += 1;
+            assert_eq!(value.unwrap()["_studio_rev"], rev);
+        }).await.unwrap();
+        assert_eq!(writes, 1);
+        let Answer::Json(copy) = result else { panic!("expected project snapshot") };
+        assert!(!copy.to_string().contains("PRIVATE-"), "{copy}");
+        assert_eq!(copy["_studio_rev"], rev);
+        assert_eq!(copy["key"], "book-key");
+        assert_eq!(copy["cast"], original["cast"]);
+        assert_eq!(copy["characters"], original["characters"]);
+        assert_eq!(copy["settings"], json!({"proxy_url":"http://me@example.invalid","or_key_set":true}));
+        let block = &copy["chapters"][0]["blocks"][0];
+        assert_eq!(block["text"], original["chapters"][0]["blocks"][0]["text"]);
+        assert_eq!(block["speaker"], "performance");
+        assert_eq!(block["status"], "ready");
+        assert_eq!(block["takes"][0]["key"], "public-key");
+        assert_eq!(block["takes"][1]["n"], 2);
+        let legacy: Value = serde_json::from_str(block["legacy_json"].as_str().unwrap()).unwrap();
+        assert_eq!(legacy["id"], "old");
+        assert_eq!(redact(copy.clone()), copy);
+        assert_eq!(args["project"], original);
+        let local = api.clone().oneshot(Request::get("/projects/book").body(Body::empty()).unwrap()).await.unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&reply_of(local).await.unwrap().bytes).unwrap(), original);
+    }
+}
+
+#[tokio::test]
+async fn public_dictionaries_keep_their_own_snapshot_and_literals() {
+    for (name, header, rev) in [
+        ("dictionary_get", crate::app::text_api::DICTIONARY_REV_HEADER, json!("ab".repeat(32))),
+        ("project_dictionary_get", REV_HEADER, json!(0)),
+    ] {
+        let entries = json!([{"key":"nonce","note":"performance","find":"grant","say":"IPA","kind":"phonemes"}]);
+        let page = json!({"entries":entries,"rev":rev,"total":1,"next":1,"more":false});
+        let raw = page.clone();
+        let token = rev.as_str().map(str::to_owned).unwrap_or_else(|| rev.to_string());
+        let api = Router::new().fallback(move || async move { ([(header, token)], Json(raw)) });
+        let args = json!({"pid":"book"});
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let answer = route_answer(api, (tool.call)(&args).unwrap(), name, &args, |_| {}).await.unwrap();
+        let Answer::Json(value) = answer else { panic!("expected a dictionary page") };
+        assert_eq!(value, page);
+    }
+}
+
+#[tokio::test]
+async fn composites_atomic_and_nested_failures_share_the_agent_projection() {
+    if !crate::mcp::isolated_test("app::tools::tests::composites_atomic_and_nested_failures_share_the_agent_projection") {
+        return;
+    }
+    let job = || async {
+        Json(json!({"id":"j","kind":"export","status":"done","extra":"detail",
+            "result":{"project":private_project(),"path":"exports/public.wav","key":"result-key"},
+            "error":{"detail":json!({"grant":"PRIVATE-error","code":"kept"}).to_string()}}))
+    };
+    let api = Router::new()
+        .route("/jobs/j", axum::routing::get(job))
+        .route("/jobs", axum::routing::get(move || async move { Json(json!({"jobs":[job().await.0]})) }))
+        .route("/setup/status", axum::routing::get(|| async { Json(json!({"ready":true})) }))
+        .route("/url/fetches", axum::routing::get(|| async { Json(json!({"fetches":[]})) }))
+        .route("/projects/stale", axum::routing::get(|| async {
+            (StatusCode::CONFLICT, Json(json!({"error":"project_changed","detail":{"project":private_project()}})))
+        }))
+        .route("/separate", axum::routing::post(|| async { Json(json!({"job_id":"j"})) }))
+        .route("/jobs/bad", axum::routing::get(|| async { r#"failure: {"session_key":"PRIVATE-incomplete""# }));
+    install(api);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("sample.wav");
+    std::fs::write(&file, b"test").unwrap();
+    let atomic = json!({"path":file});
+    let full = one_call("separate_file", &atomic, std::time::Instant::now() + Duration::from_secs(1)).await.unwrap();
+    assert_eq!(full["project"], private_project());
+    for (name, args, path) in [
+        ("studio_status", json!({}), "/finished_jobs/0/result"),
+        ("studio_wait", json!({"job_id":"j"}), "/state/result"),
+        ("jobs_list", json!({}), "/jobs/0/result"),
+        ("job_get", json!({"job_id":"j"}), "/result"),
+        ("job_get", json!({"job_id":"j","response_format":"detailed"}), "/result"),
+        ("separate_file", atomic, ""),
+    ] {
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let Answer::Json(value) = run_for_agent(tool, &args).await.unwrap() else { panic!("{name}") };
+        assert!(!value.to_string().contains("PRIVATE-"), "{name}: {value}");
+        assert_eq!(value.pointer(path).unwrap()["path"], "exports/public.wav");
+        assert_eq!(value.pointer(path).unwrap()["key"], "result-key");
+        if name == "job_get" {
+            assert_eq!(value.get("extra").is_some(), args.get("response_format").is_some());
+        }
+    }
+    let tool = tools().iter().find(|tool| tool.name == "job_get").unwrap();
+    let Answer::Text(text) = run_for_agent(tool, &json!({"job_id":"bad"})).await.unwrap() else { panic!("expected text") };
+    assert!(text.contains("failure") && !text.contains("PRIVATE-"));
+    for keep_going in [false, true] {
+        let args = json!({"keep_going":keep_going,"calls":[
+            {"name":"job_get","arguments":{"job_id":"j"}},
+            {"name":"project_get","arguments":{"pid":"stale"}},
+            {"name":"studio_wait","arguments":{"job_id":"j"}}
+        ]});
+        let text = chat_call("studio_batch", &args).await.unwrap().text;
+        assert!(!text.contains("PRIVATE-"), "{text}");
+        let value: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(value["calls"].as_array().unwrap().len(), if keep_going { 3 } else { 2 });
+        assert_eq!(value["calls"][0]["result"]["result"]["path"], "exports/public.wav");
+        assert!(value["calls"][1]["error"].as_str().unwrap().contains("project_changed"));
+    }
+}
+
+#[test]
+fn only_a_known_guide_topic_is_visible_in_tool_steps() {
+    let marker = "copperOrchard";
+    let secret = marker.repeat(100);
+    let url = format!("host:8080:user:{secret}");
+    for (name, args) in [
+        ("google_set_key", json!({"key":secret})),
+        ("openrouter_set_key", json!({"key":secret})),
+        ("openrouter_verify", json!({"key":secret})),
+        ("cloud_set_key", json!({"provider":"test","api_key":secret})),
+        ("local_server_key_set", json!({"api_key":secret})),
+        ("proxy_test", json!({"url":url,"password":secret})),
+        ("proxy_settings_set", json!({"url":url,"password":secret})),
+        ("ui_type", json!({"value":secret})),
+        ("settings_set", json!({"settings":{"custom":secret}})),
+        ("url_probe_cookies_text", json!({"cookies_text":secret})),
+        ("url_probe", json!({"cookies":secret,"url":format!("https://example.invalid/{secret}")})),
+        ("project_create_from_url", json!({"cookies":secret,"url":format!("https://example.invalid/{secret}")})),
+        ("unrecognised_tool", json!({"topic":"tags","other":secret})),
+        ("studio_guide", json!({"topic":secret})),
+        ("studio_guide", json!({"topic":["tags",secret]})),
+        ("studio_batch", json!({"calls":[
+            {"name":"studio_guide","arguments":{"topic":"tags"}},
+            {"name":"google_set_key","arguments":{"key":secret}}
+        ]})),
+    ] {
+        let event = tool_step("one", name, &args);
+        assert!(!event.to_string().contains(marker), "{name}");
+        assert_eq!(event, json!({"type":"tool","id":"one","name":name,"args":null}));
+    }
+    for (topic, _) in guides::TOPICS {
+        let event = tool_step("guide", "studio_guide", &json!({"topic":topic,"extra":secret}));
+        assert_eq!(event["args"], json!({"topic":topic}));
+    }
+}
+
+#[test]
+fn one_time_key_is_not_part_of_either_completion_event() {
+    let marker = "blueHarbour";
+    let value = json!({"key":marker.repeat(100),"state":{"configured":true}});
+    let agent = Ok(Answer::Json(value.clone()));
+    let chat = Ok(ChatAnswer { text: value.to_string(), image: None });
+    let start = tool_step("create", "openai_api_key_create", &json!({}));
+    assert_eq!(start["args"], Value::Null);
+    for end in [tool_done("create", &agent), tool_done("create", &chat)] {
+        assert!(!end.to_string().contains(marker));
+        assert_eq!(end, json!({"type":"tool_done","id":"create","ok":true,"summary":""}));
+    }
+}
+
+#[tokio::test]
+async fn agent_steps_hide_results_and_errors_without_changing_the_direct_answer() {
+    static PROBE: Tool = Tool {
+        name: "test_agent_step_probe",
+        description: "",
+        schema: || json!({}),
+        call: |args| match args.get("fail").and_then(Value::as_str) {
+            Some(problem) => Err(problem.to_string()),
+            None => composite("batch"),
+        },
+    };
+    let marker = "amberValley";
+    let secret = marker.repeat(100);
+    let (sender, mut received) = tokio::sync::mpsc::channel(256);
+    let following = follow_agent_steps(sender);
+    let args = json!({"keep_going":true,"calls":[
+        {"name":"studio_guide","arguments":{"topic":secret}},
+        {"name":"studio_guide","arguments":{"topic":"tags"}}
+    ]});
+    let Ok(Answer::Json(result)) = run_for_agent(&PROBE, &args).await else {
+        panic!("expected the batch result");
+    };
+    assert!(result["calls"][0]["error"].as_str().unwrap().contains(&secret));
+    assert!(result["calls"][1]["result"].as_str().unwrap().contains("Expression tags"));
+    let Err(problem) = run_for_agent(&PROBE, &json!({"fail":marker})).await else {
+        panic!("expected a tool error");
+    };
+    assert_eq!(problem, marker);
+    drop(following);
+
+    // Other tests can publish unrelated calls to the same observer.
+    let mut events = std::iter::from_fn(|| received.try_recv().ok());
+    for ok in [true, false] {
+        let start = events.find(|event| event["name"] == PROBE.name).unwrap();
+        let id = start["id"].as_str().unwrap();
+        let end = events.find(|event| event["id"] == id).unwrap();
+        assert!(!start.to_string().contains(marker));
+        assert!(!end.to_string().contains(marker));
+        assert_eq!(start, json!({"type":"tool","id":id,"name":PROBE.name,"args":null}));
+        assert_eq!(end, json!({"type":"tool_done","id":id,"ok":ok,"summary":""}));
+    }
+}
+
 #[tokio::test]
 async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
     for keep_going in [false, true] {
@@ -19,6 +324,72 @@ async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
             assert!(result["calls"][1]["result"].as_str().unwrap().contains("Expression tags"));
         }
     }
+}
+
+#[test]
+fn chat_omits_only_key_creation_and_assistant_requests_from_the_agent_catalog() {
+    let mut expected = Vec::new();
+    assert!(tools().iter().any(|tool| tool.name == "openai_api_key_create"));
+    for tool in tools() {
+        assert!(Caller::Agent.allows(tool.name), "{}", tool.name);
+        let allowed = !tool.name.starts_with("assistant_") && tool.name != "openai_api_key_create";
+        assert_eq!(Caller::Chat.allows(tool.name), allowed, "{}", tool.name);
+        if allowed {
+            expected.push(tool.name);
+        }
+    }
+    let catalog = chat_tools();
+    let offered: Vec<_> = catalog.iter().map(|tool| tool["function"]["name"].as_str().unwrap()).collect();
+    assert_eq!(offered, expected);
+}
+
+#[tokio::test]
+async fn chat_rejects_key_creation_before_preparing_the_call_but_agents_can_run_it() {
+    static PREPARED: AtomicU64 = AtomicU64::new(0);
+    static PROBE: Tool = Tool {
+        name: "openai_api_key_create",
+        description: "",
+        schema: || json!({}),
+        call: |_| {
+            PREPARED.fetch_add(1, Ordering::Relaxed);
+            Err("synthetic preparation error".into())
+        },
+    };
+    let args = json!({"extra":"private argument"});
+    let denied = run_tool(&PROBE, &args, Caller::Chat).await;
+    assert_eq!(PREPARED.load(Ordering::Relaxed), 0);
+    assert_eq!(denied.err().unwrap(), "Create the API key in Speech Studio under Settings > API.");
+    let agent = run_for_agent(&PROBE, &args).await;
+    assert_eq!(agent.err().unwrap(), "synthetic preparation error");
+    assert_eq!(PREPARED.load(Ordering::Relaxed), 1);
+}
+
+#[tokio::test]
+async fn chat_rejects_key_creation_directly_and_in_mixed_batches() {
+    TEST_KEY_CREATOR
+        .scope(|_| panic!("chat reached the key creator"), async {
+            let name = "openai_api_key_create";
+            let args = json!({"extra":"private argument"});
+            let refusal = "Create the API key in Speech Studio under Settings > API.";
+            assert_eq!(chat_call(name, &args).await.err().unwrap(), refusal);
+            for keep_going in [false, true] {
+                let batch = json!({"keep_going":keep_going,"calls":[
+                    {"name":"studio_guide","arguments":{"topic":"tags"}},
+                    {"name":name,"arguments":args},
+                    {"name":"studio_guide","arguments":{"topic":"podcast"}}
+                ]});
+                let answer = chat_call("studio_batch", &batch).await.unwrap();
+                let result: Value = serde_json::from_str(&answer.text).unwrap();
+                let calls = result["calls"].as_array().unwrap();
+                assert_eq!(calls.len(), if keep_going { 3 } else { 2 });
+                assert!(calls[0]["result"].as_str().unwrap().contains("Expression tags"));
+                assert_eq!(calls[1], json!({"name":name,"error":refusal}));
+                if keep_going {
+                    assert!(calls[2]["result"].as_str().unwrap().contains("podcast scriptwriter"));
+                }
+            }
+        })
+        .await;
 }
 
 // ---------------------------------------------------------------- every route is a tool (as in Dub Studio)
@@ -90,10 +461,41 @@ fn route_of(pattern: &str, path: &str) -> bool {
 
 /// Routes an agent is not given, and why.
 const NOT_TOOLS: &[(&str, &str, &str)] = &[
+    ("POST", "/voices/transfer/suggest", "only the author window can approve sending this exact transfer text to the displayed recipient"),
+    ("POST", "/voices/transfer/reference", "the author window selects a temporary private reference and reviews its transcript"),
+    ("GET", "/voices/transfer/reference", "only the selecting window can listen to the temporary reference"),
+    ("GET", "/speech/live/archive/policy", "only the person in the window chooses how long new Live sessions are kept; retention is not an agent setting"),
+    ("PUT", "/speech/live/archive/policy", "only the person in the window chooses how long new Live sessions are kept; retention is not an agent setting"),
+    ("POST", "/speech/live/archive/{pid}/promote", "only the person in the window promotes a Live session into the ordinary library; an agent must not pin or convert it"),
+    ("POST", "/speech/live/archive/{pid}/lease", "Live archive leases belong to the real UI consumer that is reading or playing the session, not to an agent"),
+    ("GET", "/settings/acting", "only the trusted local author window may inspect acting preferences, never an agent"),
+    ("PUT", "/settings/acting", "only the trusted local author window may change acting preferences, never an agent"),
+    ("POST", "/books/imports/{id}/cancel", "private cancellation of an upload or import by its own window, not an agent action"),
+    ("POST", "/audio-tools/fish/batch", "interactive indexed WAV preview/download cancelled on window close, not a persistent job or MCP file"),
+    (
+        "GET",
+        "/mcp/profiles",
+        "only the window may read the editor snapshot; an agent cannot expand its context with other profiles' instructions",
+    ),
+    (
+        "PUT",
+        "/mcp/profiles",
+        "only the person may change profiles and the default; an agent must not expand its own tool context",
+    ),
     (
         "GET",
         "/setup/catalogue",
         "the component catalogue is maintained by the studio's signed update channel, not chosen by an agent",
+    ),
+    (
+        "POST",
+        "/setup/catalogue/check",
+        "checking the signed component channel for a candidate is initiated by the person in the window",
+    ),
+    (
+        "POST",
+        "/setup/catalogue/accept",
+        "only the person in the window may confirm the exact catalogue revision and digest they reviewed",
     ),
     (
         "POST",
@@ -120,6 +522,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
         "/setup/storage/move",
         "moving the models folder across disks changes local storage layout and is only started by the user in Settings",
     ),
+    ("POST", "/record/dictation", "private microphone and human input only, like /record/start"),
     (
         "POST",
         "/record/start",
@@ -154,6 +557,29 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
+    match tool.name {
+        "models_download" => return vec![
+            json!({"ids":["qwen"]}), json!({"requirement":"qwen-base:Q4_K_M"}),
+            json!({"id":"B","attempt":1,"action":"resume"}),
+            json!({"id":"B","attempt":2,"action":"retry"}),
+        ],
+        "models_cancel_download" => return vec![
+            json!({}), json!({"id":"B","attempt":1,"action":"pause"}),
+            json!({"id":"B","attempt":2,"action":"cancel"}),
+        ],
+        "studio_wait" => return vec![
+            json!({}), json!({"job_id":"j"}), json!({"job_id":"url123"}),
+            json!({"until":"download"}), json!({"until":"idle"}),
+            json!({"download_id":"B"}), json!({"download_id":"B","attempt":2}),
+        ],
+        "listen_process" => return vec![json!({
+            "pid":"recording1","operation":"isolate_speech","model":"roformer","rev":0,"start":0.0,"end":1.5
+        })],
+        "listen_process_audio" => return vec![json!({
+            "pid":"recording1","preview_id":"1e897d021304455bbf88d469da903fd7","index":0
+        })],
+        _ => {}
+    }
     let schema = (tool.schema)();
     let properties = schema["properties"].as_object().cloned().unwrap_or_default();
     let sample = |name: &str, property: &Value| -> Value {
@@ -165,11 +591,13 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
             other => other.as_str().unwrap_or("string").to_string(),
         };
         match (kind.as_str(), name) {
+            ("integer", "from") if tool.name == "project_block_fragment" => json!(0),
             ("integer", _) => json!(1),
             ("number", _) => json!(1.5),
             ("boolean", _) => json!(true),
             ("array", _) if property["items"]["type"] == "integer" => json!([1]),
             ("array", n) if n.ends_with("paths") => json!([file.to_string_lossy()]),
+            ("array", "messages") if tool.name == "assistant_chat" => json!([{"role":"user", "content":"Hi"}]),
             ("array", _) => json!(["x1"]),
             ("object", _) => json!({}),
             (_, n) if n.ends_with("path") || n == "file" => json!(file.to_string_lossy()),
@@ -188,7 +616,197 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
             all.push(Value::Object(other));
         }
     }
+    director::extend_samples(tool, &mut all);
     all
+}
+
+#[test]
+fn model_queue_calls_preserve_selectors_and_reject_mixtures() {
+    let tool = |name: &str| tools().iter().find(|tool| tool.name == name).unwrap();
+    for (name, path) in [
+        ("models_download", "/setup/download"), ("models_cancel_download", "/setup/cancel"),
+        ("studio_wait", "composite:wait"), ("models_status", "/setup/status"),
+    ] {
+        let tool = tool(name);
+        let schema = (tool.schema)();
+        if name != "models_status" {
+            assert_eq!(schema["properties"]["attempt"]["minimum"], 1);
+            assert!(schema["oneOf"].is_array());
+        }
+        for args in samples(tool, Path::new(".")) {
+            let call = (tool.call)(&args).unwrap();
+            assert_eq!(call.path, path);
+            if name.starts_with("models_") && name != "models_status" {
+                assert_eq!(call.method, Method::POST);
+                let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+                assert_eq!(body, args);
+            }
+        }
+    }
+    for args in [
+        json!({"ids":["x"],"requirement":"supertonic"}),
+        json!({"ids":["x"],"id":"B","attempt":1,"action":"retry"}),
+        json!({"requirement":"supertonic","id":"B","attempt":1,"action":"resume"}),
+        json!({"attempt":1}), json!({"id":"B"}), json!({"action":"pause"}),
+        json!({"id":"B","action":"cancel"}), json!({"id":"B","attempt":1}),
+        json!({"id":"B","attempt":0,"action":"cancel"}), json!({"ids":[]}),
+        json!({"id":"B","attempt":1,"action":"cancel","ids":["x"]}),
+        json!({"path":"private"}), json!(null),
+    ] {
+        for name in ["models_download","models_cancel_download"] {
+            assert!((tool(name).call)(&args).is_err(), "{name}: {args}");
+        }
+    }
+    for (name, action) in [("models_download","pause"), ("models_cancel_download","retry")] {
+        assert!((tool(name).call)(&json!({"id":"B","attempt":1,"action":action})).is_err());
+    }
+    for args in [
+        json!({"download_id":"B","job_id":"url1"}), json!({"download_id":"B","job_id":"j"}),
+        json!({"download_id":"B","until":"idle"}), json!({"attempt":1}),
+        json!({"download_id":"B","attempt":0}), json!({"download_id":"B","attempt":null}),
+        json!({"download_id":" "}), json!({"download_id":"B","fetch_id":"url1"}),
+    ] {
+        assert!((tool("studio_wait").call)(&args).is_err(), "{args}");
+    }
+}
+
+#[test]
+fn model_wait_tracks_one_attempt_through_handover_and_retry() {
+    let first = json!({"id":"A","attempt":1,"status":"downloading","position":null});
+    let waiting = json!({"id":"B","attempt":1,"status":"queued","position":1});
+    let start = json!({"active":first,"queue":{"revision":1,"items":[first,waiting]}});
+    let mut summary = json!({"jobs":[]});
+    append_models(&mut summary, &start).unwrap();
+    assert_eq!(busy(&summary,"idle").unwrap(), ["download","download"]);
+    assert_eq!(summary["jobs"][1]["position"],1);
+    let mut attempt = None;
+    let (done, state) = download_step(&start, "B", &mut attempt).unwrap();
+    assert_eq!(attempt, Some(1));
+    assert!(wait_answer(done, state.clone(), false).is_none());
+    let timeout = wait_answer(done, state, true).unwrap();
+    assert_eq!(timeout["done"],false);
+    assert_eq!(timeout["state"]["position"],1);
+    let ended = json!({"id":"A","attempt":1,"status":"completed"});
+    let gap = json!({"active":ended,"queue":{"revision":2,"items":[ended,waiting]}});
+    let mut summary = json!({"jobs":[]});
+    append_models(&mut summary, &gap).unwrap();
+    assert_eq!(busy(&summary,"download").unwrap(), ["download"]);
+    assert!(!download_step(&gap,"B",&mut attempt).unwrap().0);
+    let running = json!({"id":"B","attempt":1,"status":"downloading"});
+    let middle = json!({"active":running,"queue":{"revision":3,"items":[ended,running]}});
+    assert!(!download_step(&middle,"B",&mut attempt).unwrap().0);
+    let next = json!({"id":"C","attempt":1,"status":"downloading"});
+    let retry = json!({"id":"B","attempt":2,"status":"queued","position":1});
+    for status in ["completed","cancelled","paused","interrupted","failed"] {
+        let terminal = json!({"id":"B","attempt":1,"status":status,"errorCode":"network","error":"PRIVATE"});
+        let last = json!({"active":next,"queue":{"revision":5,"items":[ended,terminal,next,retry]}});
+        let (done, state) = download_step(&last,"B",&mut attempt).unwrap();
+        let answer = wait_answer(done, state, false).unwrap();
+        assert_eq!(answer["done"],true);
+        assert_eq!(answer["state"]["status"],status);
+        assert_eq!(answer["state"]["attempt"],1);
+        assert_eq!(answer["state"]["errorCode"],"network");
+        assert!(!answer.to_string().contains("PRIVATE"));
+        let mut latest = None;
+        assert!(!download_step(&last,"B",&mut latest).unwrap().0);
+        assert_eq!(latest, Some(2));
+        assert!(download_step(&last,"B",&mut Some(3)).is_err());
+    }
+    let gone = json!({"active":next,"queue":{"revision":6,"items":[next,retry]}});
+    assert!(download_step(&gone,"B",&mut attempt).is_err());
+    assert!(download_step(&gone,"X",&mut None).is_err());
+    let old = json!({"active":first});
+    assert!(download_step(&old,"A",&mut None).is_err());
+    let mut summary = json!({"jobs":[{"kind":"export"},fetch_row(&json!({"id":"url1","status":"downloading"}))]});
+    append_models(&mut summary,&old).unwrap();
+    assert_eq!(busy(&summary,"idle").unwrap(), ["export","download","download"]);
+    summary["models_error"] = json!("unavailable");
+    assert!(busy(&summary,"idle").is_err());
+    assert!(busy(&summary,"download").is_err());
+    assert!(busy(&summary,"export").is_ok());
+    assert!(finished(&fetch_row(&json!({"id":"url1","status":"completed"}))));
+}
+
+#[test]
+fn model_replies_project_progress_without_local_data() {
+    let job = json!({
+        "id":"B","attempt":3,"status":"failed","position":null,"ids":["qwen"],
+        "requirement":"qwen-base:Q4_K_M","phase":"verify","downloaded":4,"total":8,
+        "waitingS":1,"speedBps":2,"parts":[{"id":"qwen","done":4,"total":8,"path":"PRIVATE"}],
+        "errorCode":"hash_mismatch","error":"C:/PRIVATE","resumeTarget":"PRIVATE",
+        "transferTarget":"PRIVATE","url":"https://PRIVATE","settings":{"token":"PRIVATE"}
+    });
+    let setup = json!({"active":job,"queue":{"revision":9,"items":[job]},"manifest":"PRIVATE","modelsDir":"PRIVATE"});
+    for args in [json!({}),json!({"response_format":"detailed"})] {
+        let models = shape("models_status",&args,redact(setup.clone()));
+        assert_eq!(models["queue"]["revision"],9);
+        assert!(!models.to_string().contains("PRIVATE"));
+        let item = &models["queue"]["items"][0];
+        for key in ["id","attempt","position","status","ids","requirement","phase","downloaded","total","waitingS","speedBps","errorCode"] {
+            assert_eq!(item[key],job[key],"{key}");
+        }
+        assert_eq!(item["parts"],json!([{"id":"qwen","done":4,"total":8}]));
+        for name in ["models_download","models_cancel_download"] {
+            let result = shape(name,&args,json!({"download":job,"raw":"PRIVATE"}));
+            assert_eq!(&result["download"],item);
+            assert!(!result.to_string().contains("PRIVATE"));
+        }
+    }
+    assert_eq!(shape("models_cancel_download",&json!({}),json!({"paused":false})),json!({"paused":false}));
+    let error = agent_text(json!({"code":"io","detail":"C:/PRIVATE?key=PRIVATE"}).to_string());
+    assert!(error.contains("io") && !error.contains("PRIVATE"));
+}
+
+#[tokio::test]
+async fn old_model_server_never_receives_addressed_cancel() {
+    if !crate::mcp::isolated_test("app::tools::tests::old_model_server_never_receives_addressed_cancel") {
+        return;
+    }
+    install(Router::new()
+        .route("/setup/status", axum::routing::get(|| async { Json(json!({"active":null})) }))
+        .route("/setup/cancel", axum::routing::post(|| async { Json(json!({"paused":true})) })));
+    for (name,args) in [
+        ("models_cancel_download",json!({"id":"B","attempt":1,"action":"cancel"})),
+        ("models_download",json!({"id":"B","attempt":1,"action":"resume"})),
+        ("studio_wait",json!({"download_id":"B"})),
+    ] {
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let error = run_tool(tool,&args,Caller::Agent).await.err().unwrap();
+        assert!(error.contains("does not support"),"{error}");
+    }
+    let cancel = tools().iter().find(|tool| tool.name == "models_cancel_download").unwrap();
+    let args = json!({});
+    let answer = route_answer(studio_api().unwrap(), (cancel.call)(&args).unwrap(), cancel.name, &args, |_| {}).await.unwrap();
+    let Answer::Json(value) = answer else { panic!("expected JSON") };
+    assert_eq!(value,json!({"paused":true}));
+}
+
+#[tokio::test]
+async fn model_wait_reads_terminal_status_and_rejects_unavailable_snapshot() {
+    if !crate::mcp::isolated_test("app::tools::tests::model_wait_reads_terminal_status_and_rejects_unavailable_snapshot") {
+        return;
+    }
+    let requests = AtomicU64::new(0);
+    let requests = std::sync::Arc::new(requests);
+    install(Router::new().route("/setup/status", axum::routing::get(move || {
+        let n = requests.fetch_add(1, Ordering::Relaxed);
+        async move {
+            if n == 0 {
+                Json(json!({"queue":{"revision":2,"items":[
+                    {"id":"B","attempt":1,"status":"cancelled","error":"PRIVATE"},
+                    {"id":"B","attempt":2,"status":"downloading"}
+                ]}})).into_response()
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"code":"internal","detail":"PRIVATE"}))).into_response()
+            }
+        }
+    })));
+    let args = json!({"download_id":"B","attempt":1});
+    let result = wait_for(&args).await.unwrap();
+    assert_eq!(result["done"],true);
+    assert_eq!(result["state"]["status"],"cancelled");
+    assert!(!result.to_string().contains("PRIVATE"));
+    assert_eq!(wait_for(&args).await.unwrap_err(),"Cannot read model download status");
 }
 
 /// The routes a composite tool serves by running the studio's code itself.
@@ -222,6 +840,33 @@ fn reached_by(tool: &Tool, file: &std::path::Path) -> Vec<(String, String)> {
         reached.push((call.method.to_string(), call.path.clone()));
     }
     reached
+}
+
+#[test]
+fn book_tools_reach_only_the_public_book_routes() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("book.txt");
+    std::fs::write(&file, "One page.").unwrap();
+    let cancel = "/books/imports/{id}/cancel";
+    let exceptions: Vec<_> = NOT_TOOLS.iter().filter(|(_, path, _)| *path == cancel).collect();
+    assert_eq!(exceptions.len(), 1);
+    assert_eq!(exceptions[0].0, "POST");
+    assert!(!exceptions[0].2.trim().is_empty());
+    for (name, method, pattern) in [
+        ("book_preview", "POST", "/books/preview"),
+        ("book_chapter", "GET", "/books/{id}/chapters/{index}"),
+        ("project_create_from_book", "POST", "/projects/from-book"),
+    ] {
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        assert!(reached_by(tool, &file).iter().any(|(verb, path)| verb == method && route_of(pattern, path)));
+    }
+    for tool in tools() {
+        assert!(!reached_by(tool, &file).iter().any(|(_, path)| route_of(cancel, path)), "{}", tool.name);
+    }
+    for name in ["book_import_cancel", "cancel_book_import"] {
+        assert!(!tools().iter().any(|tool| tool.name == name));
+        assert!(!chat_tools().iter().any(|tool| tool["function"]["name"] == name));
+    }
 }
 
 #[test]
@@ -345,4 +990,123 @@ fn a_journal_line_names_what_the_agent_named() {
     assert_eq!(journal_target(&json!({ "pid": "abc", "name": " Глава 1 " })), "Глава 1");
     assert_eq!(journal_target(&json!({ "pid": "abc" })), "abc");
     assert_eq!(journal_target(&json!({})), "");
+}
+
+async fn invoke_export_route(api: &Router, name: &str, args: &Value) -> Result<Value, String> {
+    let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+    let call = (tool.call)(args)?;
+    let mut journaled = false;
+    let result = route_answer(api.clone(), call, name, args, |answer| {
+        assert!(answer.is_some());
+        journaled = true;
+    }).await;
+    assert_eq!(journaled, result.is_ok(), "{name}");
+    let Answer::Json(value) = result? else { panic!("{name} must return JSON") };
+    Ok(value)
+}
+
+#[tokio::test]
+async fn project_export_epub_returns_a_job_and_project_export_file_serves_the_ready_bytes() {
+    let root = tempfile::tempdir().unwrap();
+    let state = crate::AppState::new(root.path());
+    let workspace = state.workspace.clone();
+    let pid = "epubmcp";
+    let original = crate::speech::from_text("Book & <", "Hello world.", "Narrator");
+    let chapter = original.chapters[0].id.clone();
+    crate::speech::save(&workspace, pid, &original).unwrap();
+    let takes = workspace.join(pid).join("takes");
+    std::fs::create_dir_all(&takes).unwrap();
+    let project_file = workspace.join(pid).join("project.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&project_file).unwrap()).unwrap();
+    document["settings"]["loudness"] = json!("off");
+    document["settings"]["tidy_pauses"] = json!(false);
+    document["settings"]["level_pieces"] = json!(false);
+    document["settings"]["breaths"] = json!(false);
+    let samples: Vec<f32> = (0..24_000).map(|i| 0.15 * (i as f32 * 0.08).sin()).collect();
+    for block in document["chapters"].as_array_mut().unwrap().iter_mut().flat_map(|c| c["blocks"].as_array_mut().unwrap()) {
+        let id = block["id"].as_str().unwrap();
+        let text = block["text"].as_str().unwrap().to_string();
+        let file = format!("{id}.wav");
+        crate::audio::wavio::write_mono_f32(&takes.join(&file), &samples, 24_000).unwrap();
+        block["active"] = json!(1);
+        block["review"] = json!("approved");
+        block["approved_take"] = json!(1);
+        block["takes"] = json!([{
+            "n": 1, "file": file, "duration": 1.0, "text": text,
+            "bytes": std::fs::metadata(takes.join(&file)).unwrap().len(),
+        }]);
+    }
+    std::fs::write(&project_file, serde_json::to_vec_pretty(&document).unwrap()).unwrap();
+    let api = crate::build_router(state.clone());
+    let export_tool = tools().iter().find(|t| t.name == "project_export").unwrap();
+    let schema = (export_tool.schema)();
+    assert_eq!(schema["properties"]["format"]["enum"], json!(["wav", "flac", "mp3", "ogg", "m4a", "m4b", "epub"]));
+    assert!(schema["properties"]["chapter"]["description"].as_str().unwrap().contains("project_get"));
+    assert_eq!(schema["allOf"][0]["if"]["properties"]["format"]["const"], "epub");
+    assert_eq!(schema["allOf"][0]["then"]["properties"]["per_block"]["const"], false);
+    assert_eq!(schema["allOf"][0]["then"]["not"]["anyOf"][0]["required"], json!(["part_minutes"]));
+    let valid = json!({ "pid": pid, "format": "epub", "chapter": chapter });
+    let call = (export_tool.call)(&valid).unwrap();
+    assert_eq!(call.method, Method::POST);
+    assert_eq!(call.path, format!("/projects/{pid}/export"));
+    let Payload::Json(body) = call.payload else { panic!("expected export JSON") };
+    assert_eq!(body, json!({ "format": "epub", "chapter": chapter }));
+    let started = invoke_export_route(&api, "project_export", &valid).await.unwrap();
+    let job_id = started["job_id"].as_str().expect("job id");
+    let done = state.jobs.wait(job_id, 10).await.unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    let result = &done["result"];
+    assert_eq!(result.as_object().unwrap().len(), 4, "{result}");
+    assert_eq!(result["file"].as_str().unwrap().ends_with(".epub"), true);
+    assert_eq!(result["manifest"].as_str().unwrap().ends_with(".sha256"), true);
+    assert!(result["duration"].as_f64().unwrap() > 0.0);
+    assert!(!result["file"].as_str().unwrap().chars().any(|c| c == '/' || c == '\\'));
+    assert!(!result["manifest"].as_str().unwrap().chars().any(|c| c == '/' || c == '\\'));
+    let file = result["file"].as_str().unwrap().to_string();
+    let call = (tools().iter().find(|t| t.name == "project_export_file").unwrap().call)(
+        &json!({ "pid": pid, "file": file }),
+    ).unwrap();
+    assert_eq!(call.method, Method::GET);
+    let response = respond_with(api.clone(), call).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    assert_eq!(response.headers()[axum::http::header::CONTENT_TYPE], "application/octet-stream");
+    let reply = reply_of(response).await.unwrap();
+    let saved = std::fs::read(workspace.join(pid).join("exports").join(&file)).unwrap();
+    assert_eq!(&reply.bytes[..], saved.as_slice());
+
+    let mp3_args = json!({ "pid": pid, "format": "mp3" });
+    let mp3_call = (export_tool.call)(&mp3_args).unwrap();
+    assert_eq!(mp3_call.method, Method::POST);
+    assert_eq!(mp3_call.path, format!("/projects/{pid}/export"));
+    let Payload::Json(mp3_body) = mp3_call.payload else { panic!("expected export JSON") };
+    assert_eq!(mp3_body, json!({ "format": "mp3" }));
+    let started = invoke_export_route(&api, "project_export", &mp3_args).await.unwrap();
+    let done = state.jobs.wait(started["job_id"].as_str().unwrap(), 10).await.unwrap();
+    assert_eq!(done["status"], "done", "{done}");
+    assert!(done["result"]["file"].as_str().unwrap().ends_with(".mp3"));
+
+    let unknown = invoke_export_route(&api, "project_export", &json!({ "pid": pid, "format": "not-a-format" })).await.unwrap_err();
+    assert!(unknown.contains("bad_format"), "{unknown}");
+    for conflict in [
+        json!({ "format": "epub", "per_block": true }),
+        json!({ "format": "epub", "per_chapter": true }),
+        json!({ "format": "epub", "stems": true }),
+        json!({ "format": "epub", "allow_unvoiced": true }),
+        json!({ "format": "epub", "part_minutes": 60 }),
+        json!({ "format": "epub", "sample_rate": 48_000 }),
+        json!({ "format": "epub", "bits": 16 }),
+        json!({ "format": "epub", "kbps": 192 }),
+        json!({ "format": "epub", "chapter": "" }),
+        json!({ "format": "epub", "chapter": 1 }),
+        json!({ "format": "epub", "chapter": "unknown-chapter" }),
+        json!({ "format": "epub", "per_block": "yes" }),
+        json!({ "format": "epub", "allow_duration": 1 }),
+        json!({ "format": "epub", "part_minutes": "60" }),
+        json!({ "format": "epub", "sample_rate": "48000" }),
+    ] {
+        let mut args = conflict;
+        args["pid"] = json!(pid);
+        let error = invoke_export_route(&api, "project_export", &args).await.unwrap_err();
+        assert!(error.contains("bad_request"), "{args}: {error}");
+    }
 }

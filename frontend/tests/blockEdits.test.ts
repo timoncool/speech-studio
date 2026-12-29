@@ -1,6 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { chapterVoiceEngine, chapterVoiceOf, cloneProject, duplicateBlocks, emptyBlock, insertBlock, removeBlocks, setChapterVoice } from "../src/lib/blockEdits";
 import type { Block, SpeechProject } from "../src/lib/speech";
+
+// These are pure edits. Do not initialize the UI language service (it sends a PUT).
+vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
+const network = vi.hoisted(() => {
+  const fail = vi.fn(() => { throw new Error("Unexpected request during block editing"); });
+  vi.stubGlobal("fetch", fail);
+  return fail;
+});
+afterAll(() => {
+  vi.unstubAllGlobals();
+  expect(network).not.toHaveBeenCalled();
+});
 
 const project = (blocks: Block[]): SpeechProject => ({
   kind: "speech", version: 1, name: "Book", created: 0,

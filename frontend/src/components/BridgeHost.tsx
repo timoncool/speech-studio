@@ -1,15 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { Bot } from "lucide-react";
 import { api, type JobKind } from "../lib/api";
+import { followJob } from "../lib/followJob";
 import en from "../locales/en.json";
 import { useStore, MODES, type Mode } from "../store";
 import { playSfx } from "../lib/sfx";
 import { speechApi } from "../lib/speech";
 import { requestOpen } from "../lib/openProject";
-import { openEditor } from "../lib/editorBridge";
-import { AGENT_ACTION, JOBS_CHANGED, bridgeError, isMine, label, boolArg, numberArg, settle, takeArgs, textArg, useBridgeCommand, type BridgeArgs, type ChangeNotice } from "../lib/mcpBridge";
+import { openEditor, publicEditorState } from "../lib/editorBridge";
+import { AGENT_ACTION, JOBS_CHANGED, bridgeError, isMine, boolArg, numberArg, settle, takeArgs, textArg, useBridgeCommand, type BridgeArgs, type ChangeNotice } from "../lib/mcpBridge";
 
 let voiceSample: { name: string; audio: HTMLAudioElement } | null = null;
 let voiceVolume = 1;
@@ -30,8 +31,7 @@ function actionLabel(t: TFunction<"t">, command: string, args: BridgeArgs): stri
     const view = args.view;
     return typeof view === "string" && (MODES as readonly string[]).includes(view) ? t("bridge.do.navigate", { name: t(`modes.${view as Mode}`) }) : null;
   }
-  const target = typeof args.ref === "string" ? document.querySelector(`[data-mcp-ref="${CSS.escape(args.ref)}"]`) : null;
-  const name = target ? label(target) : typeof args.text === "string" ? args.text : "";
+  const name = typeof args.text === "string" ? args.text : "";
   const named = ["click", "type", "select"].includes(command);
   if (named && !name) return null;
   return t(`bridge.do.${command as Shown}`, { name });
@@ -40,21 +40,6 @@ function actionLabel(t: TFunction<"t">, command: string, args: BridgeArgs): stri
 // Продолжение джобы не знает заранее, какую джобу продолжит.
 const jobLabel = (t: TFunction<"t">, kind: string | undefined): string =>
   kind === "resume" ? t("bridge.job.resume") : kind !== undefined && kind in en.jobs.kind ? t(`jobs.kind.${kind as JobKind}`) : t("bridge.job.other");
-
-/** Follows a job an agent (or another window) started: its progress in the status bar. */
-async function follow(t: TFunction<"t">, notice: ChangeNotice & { job_id: string }): Promise<void> {
-  const kind = jobLabel(t, notice.kind);
-  useStore.getState().pushActivity(t("bridge.jobStarted", { kind }), "agent");
-  try {
-    await api.watchJob(notice.job_id, (event) => {
-      if (event.type !== "progress") return;
-      useStore.getState().setProgress(event.stage || "", event.msg || "", event.pct ?? null);
-    });
-    useStore.getState().setProgress("done", t("bridge.jobDone", { kind }), null);
-  } catch (problem) {
-    useStore.getState().setProgress("error", t("bridge.jobFailed", { kind, error: problem instanceof Error ? problem.message : String(problem) }), null);
-  }
-}
 
 // Окно для агента на уровне приложения: режимы, сообщения пользователю, подпись к каждому действию агента и
 // прогресс джоб, которые агент запустил мимо окна.
@@ -68,6 +53,15 @@ export default function BridgeHost() {
     return () => window.clearTimeout(timer);
   }, [shown]);
 
+  const observers = useRef(new Map<string, { controller: AbortController; retry?: () => void }>());
+  useEffect(() => {
+    const active = observers.current;
+    return () => {
+      for (const { controller } of active.values()) controller.abort();
+      active.clear();
+    };
+  }, []);
+
   useEffect(() => {
     const onAction = (e: Event) => {
       const { command, args } = (e as CustomEvent<{ command: string; args: BridgeArgs }>).detail;
@@ -76,8 +70,43 @@ export default function BridgeHost() {
     };
     const onJob = (e: Event) => {
       const notice = (e as CustomEvent<ChangeNotice>).detail;
-      if (isMine(notice) || !notice.job_id) return;
-      void follow(t, { ...notice, job_id: notice.job_id });
+      const id = notice.job_id;
+      if (isMine(notice) || !id || useStore.getState().terminalJobs.has(id)) return;
+      const existing = observers.current.get(id);
+      if (existing) {
+        existing.retry?.();
+        return;
+      }
+      const controller = new AbortController();
+      const entry: { controller: AbortController; retry?: () => void } = { controller };
+      observers.current.set(id, entry);
+      const kind = notice.kind && notice.kind in en.jobs.kind ? notice.kind as JobKind : undefined;
+      let attempt = 0;
+      const observe = (allowRetry: boolean) => {
+        const current = ++attempt;
+        void followJob(id, kind, {
+          signal: controller.signal, agentLabel: jobLabel(t, notice.kind), pid: notice.pid ?? notice.project_id ?? undefined,
+          retryBridge: shared => {
+            if (!shared && !allowRetry) return;
+            const resume = () => {
+              if (entry.retry !== resume || controller.signal.aborted) return;
+              window.clearTimeout(timer);
+              entry.retry = undefined;
+              observe(shared);
+            };
+            // The editor's discovery opens the shared stream. Only a solo retry needs a timer.
+            const timer = shared ? undefined : window.setTimeout(resume, 5000);
+            entry.retry = resume;
+            return { resume, cancel: () => {
+              window.clearTimeout(timer);
+              if (entry.retry === resume && observers.current.get(id) === entry) observers.current.delete(id);
+            } };
+          },
+        }).finally(() => {
+          if (attempt === current && !entry.retry && observers.current.get(id) === entry) observers.current.delete(id);
+        });
+      };
+      observe(true);
     };
     window.addEventListener(AGENT_ACTION, onAction);
     window.addEventListener(JOBS_CHANGED, onJob);
@@ -114,7 +143,7 @@ export default function BridgeHost() {
   useBridgeCommand("editor_state", (args) => {
     takeArgs("editor_state", args, []);
     const editor = openEditor();
-    return { mode: useStore.getState().mode, open: editor ? { kind: editor.kind, pid: editor.pid, ...editor.state() } : null };
+    return { mode: useStore.getState().mode, open: editor ? { kind: editor.kind, pid: editor.pid, ...publicEditorState(editor.state()) } : null };
   });
 
   useBridgeCommand("editor_select", (args) => {
@@ -151,9 +180,9 @@ export default function BridgeHost() {
       audio.onended = () => { if (voiceSample?.audio === audio) voiceSample = null; };
       try {
         await audio.play();
-      } catch (e) {
+      } catch {
         voiceSample = null;
-        throw bridgeError("failed", { command: "player_play", reason: `the sample of ${voice} does not play: ${e instanceof Error ? e.message : String(e)}` });
+        throw bridgeError("failed", { command: "player_play", reason: "the voice sample does not play" });
       }
       return { playing: { voice } };
     }

@@ -11,9 +11,11 @@ export const QUEUE_POLL_MS = 300;
  * elsewhere) or skipped, wait while a voicing run may still voice it, and stop the queue when nothing is coming.
  * Waiting has to keep a timer behind it: a head left with no move and no timer stops the queue for good.
  */
-export function queueMove(head: { state: BlockState; hasTake: boolean } | null, jobRunning: boolean): QueueMove {
+export function queueMove(head: { state: BlockState; hasTake: boolean } | null, jobRunning: boolean, existingOnly = false): QueueMove {
   if (!head || head.state === "skipped") return "skip";
-  if (head.state === "ready" && head.hasTake) return "play";
+  // hasTake means a current take, including one whose QC failed, never just an older active file.
+  if ((head.state === "ready" || head.state === "failed") && head.hasTake) return "play";
+  if (existingOnly) return "skip";
   return jobRunning ? "wait" : "stop";
 }
 

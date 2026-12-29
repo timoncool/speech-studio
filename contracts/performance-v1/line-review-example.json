@@ -1,0 +1,85 @@
+{
+  "schema": 1,
+  "context": {
+    "projectId": "line-fixture",
+    "blockId": "b17",
+    "sampleId": "line-17",
+    "sampleRev": 1,
+    "audio": {
+      "hash": "697a928663886ab662cbe72c86e878f7ff497ee96fa0d96f9bdbf7baaec9e2ee",
+      "format": "pcm_s16le_mono",
+      "from": 320,
+      "to": 20000,
+      "sampleRate": 16000
+    },
+    "transcriptRev": 2,
+    "transcriptDigest": "810ba1d64673ac076a6c04ca7253cf3558ffd55a96a33596f2de71eb6083bd6d",
+    "original": {
+      "id": "b17",
+      "rev": 1,
+      "digest": "810ba1d64673ac076a6c04ca7253cf3558ffd55a96a33596f2de71eb6083bd6d"
+    },
+    "selected": {
+      "id": "b17",
+      "rev": 1,
+      "digest": "810ba1d64673ac076a6c04ca7253cf3558ffd55a96a33596f2de71eb6083bd6d"
+    },
+    "preparedDigest": "276b2d96c4dee0523e8547964f755806e5cf910e18de2a8ec9215fb18fc86c03",
+    "languagePlanDigest": "23261edfdf076dac42bc55af437f200adc22200c9adb1c112693f8a37ce46745",
+    "languagePlanRev": 3
+  },
+  "units": [
+    {
+      "source": [
+        0,
+        1
+      ],
+      "transcript": [
+        0,
+        1
+      ],
+      "frames": [
+        500,
+        1800
+      ],
+      "speechLang": "ru"
+    },
+    {
+      "source": [
+        2,
+        4
+      ],
+      "transcript": [
+        2,
+        4
+      ],
+      "frames": [
+        3000,
+        4800
+      ],
+      "speechLang": "ru"
+    },
+    {
+      "source": [
+        5,
+        12
+      ],
+      "transcript": [
+        5,
+        12
+      ],
+      "frames": [
+        5600,
+        18000
+      ],
+      "speechLang": "ru"
+    }
+  ],
+  "pronunciationConfirmed": true,
+  "anchors": [
+    {
+      "after": 4,
+      "frame": 5000
+    }
+  ]
+}

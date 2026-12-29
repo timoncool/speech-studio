@@ -6,7 +6,12 @@ use super::*;
 pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("project_create", "create", "project"),
     ("project_update", "update", "project"),
+    ("project_director_compare_decision", "update", "project"),
     ("project_delete", "delete", "project"),
+    ("project_restore", "restore", "project"),
+    ("project_track_import", "update", "project"),
+    ("project_track_upload", "update", "project"),
+    ("block_ref_set", "update", "project"),
     ("project_synth", "synth", "project"),
     ("project_export", "export", "project"),
     ("project_cast_characters", "cast", "project"),
@@ -21,9 +26,9 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("listen_cut", "cut", "listening"),
     ("listen_export", "export", "listening"),
     ("listen_check", "verify", "listening"),
+    ("listen_voices", "create", "voices"),
     ("listen_to_speech", "create", "project"),
     ("dictionary_set", "update", "dictionary"),
-    ("dictionary_import", "import", "dictionary"),
     ("project_text_replace", "update", "project"),
     ("project_dictionary_set", "update", "dictionary"),
     ("voice_download", "download", "voice"),
@@ -94,6 +99,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
 /// The name a journal line gives what a tool changed: a name the agent passed, else the project's name, else the id it
 /// named. Taken before the call, while a project about to be deleted still has its name.
 pub(super) fn journal_target(args: &Value) -> String {
+    let args = redact(args.clone());
     const NAMED: &[&str] = &["name", "new_name", "title", "voice", "model"];
     const IDS: &[&str] = &["id", "key", "provider", "path", "pid", "project_id", "job_id", "fetch_id"];
     let text = |key: &&str| {
@@ -114,10 +120,37 @@ pub(super) fn journal_target(args: &Value) -> String {
         .find_map(text)
         .or_else(project)
         .or_else(|| IDS.iter().find_map(text))
+        .map(agent_text)
         .unwrap_or_default()
         .chars()
         .take(80)
         .collect()
+}
+
+pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answer: Option<&Value>) -> Option<&'a str> {
+    if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
+        return None;
+    }
+    if name == "listen_voices" && answer.and_then(|a| a.get("made")?.as_array()).is_none_or(Vec::is_empty) {
+        return None;
+    }
+    Some(match name {
+        "project_director_compare_decision" => {
+            let reply = answer?;
+            if reply["changed"] != true || !reply["active"].is_u64() || !reply["job_id"].is_null() || !reply["error"].is_null() {
+                return None;
+            }
+            ""
+        }
+        "project_restore" | "project_track_import" | "project_track_upload" | "block_ref_set" | "listen_voices" => {
+            if answer.is_some_and(|a| !a["job_id"].is_null()) {
+                return None;
+            }
+            ""
+        }
+        _ if matches!(kind, "key" | "proxy") => "",
+        _ => target,
+    })
 }
 
 /// Journals a tool's change once it succeeded; work an agent still waits for (`done: false`) is journaled when it is
@@ -126,10 +159,10 @@ pub(super) fn journal_call(name: &str, target: &str, answer: Option<&Value>) {
     let Some((_, verb, kind)) = JOURNAL.iter().find(|(tool, _, _)| *tool == name) else {
         return;
     };
-    if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
+    let Some(target) = completed_target(name, kind, target, answer) else {
         return;
-    }
-    crate::app::journal::agent_change(verb, kind, target);
+    };
+    crate::app::journal::agent_change(verb, kind, &agent_text(target.to_owned()));
 }
 
 // ---------------------------------------------------------------- origin and agent
@@ -155,7 +188,7 @@ pub(super) fn agent() -> &'static Agent {
 pub(super) const AGENT_PRESENT: Duration = Duration::from_secs(600);
 
 pub(crate) fn seen(what: &str) {
-    *agent().last_call.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((std::time::Instant::now(), what.to_string()));
+    *agent().last_call.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((std::time::Instant::now(), agent_text(what.into())));
     agent().calls.fetch_add(1, Ordering::Relaxed);
 }
 
@@ -182,5 +215,170 @@ pub async fn status() -> Json<Value> {
 }
 
 pub(crate) fn name_agent(name: &str) {
-    *agent().name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(name.chars().take(60).collect());
+    *agent().name.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(agent_text(name.into()).chars().take(60).collect());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::journal;
+    use axum::body::to_bytes;
+
+    #[test]
+    fn service_metadata_cannot_supply_a_target_or_a_download_description() {
+        let event = json!({"status":"running","sessionParameters":{"token":"hidden-token"},
+            "name":"hidden-name","title":"hidden-title","phase":"hidden-phase","error":"hidden-error",
+            "progress":{"label":"hidden-label"},"result":{"path":"hidden-path"}});
+        assert_eq!(journal_target(&event), "");
+        for summary in [compact_job(&event), fetch_row(&event)] {
+            assert_eq!(summary["status"], "running");
+            assert!(!summary.to_string().contains("hidden-"));
+        }
+    }
+
+    #[test]
+    fn private_labels_never_become_short_targets_or_job_descriptions() {
+        let label = json!({"label":"closed-label".repeat(20),"session_key":"closed-key"}).to_string();
+        assert!(!journal_target(&json!({"name":label})).contains("closed-"));
+        let job = json!({"kind":"performance","stage":"closed-stage","msg":"closed-msg",
+            "error":"closed-error","result":{"path":"closed-path"},"status":"running"});
+        assert_eq!(compact_job(&job)["status"], "running");
+        assert!(!compact_job(&job).to_string().contains("closed-"));
+        assert!(!describe_job(&job).contains("closed-"));
+    }
+
+    fn in_journal_child(test: &str) -> bool {
+        const CHILD: &str = "SPEECH_TEST_JOURNAL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+        false
+    }
+
+    #[tokio::test]
+    async fn only_completed_changes_write_one_safe_line_each() {
+        if !in_journal_child("app::tools::activity::tests::only_completed_changes_write_one_safe_line_each") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        journal::open(root.path());
+        let marker = "syntheticPrivate4829";
+        let args = json!({
+            "name": marker, "path": format!("{marker}.wav"), "voice": marker, "transcript": marker,
+            "url": format!("https://example.invalid/{marker}"), "password": marker, "cookies": marker,
+            "token": marker, "key": marker
+        });
+        let target = journal_target(&args);
+        assert_eq!(target, marker);
+        let restore = tools().iter().find(|tool| tool.name == "project_restore").unwrap();
+        assert_eq!(run_tool(restore, &args, Caller::Agent).await.err().unwrap(), "'pid' is required");
+        journal_call("dictionary_import", &target, Some(&json!({"entries": [{"find": marker}]})));
+        for answer in [json!({"made": [], "skipped": [marker]}), json!({}), json!({"made": marker})] {
+            journal_call("listen_voices", &target, Some(&answer));
+        }
+        journal_call("listen_voices", &target, None);
+        for name in ["project_track_music", "project_block_fragment", "project_track_import"] {
+            journal_call(name, &target, Some(&json!({"job_id": "pending"})));
+        }
+        journal_call("project_track_upload", &target, Some(&json!({"done": false})));
+        let reused = atomic::reused_export(
+            &json!({"existing": true, "project_id": "p42"}),
+            &json!({"dir": "exports", "files": [{"file": "chapter.flac"}]}),
+            "flac",
+        ).unwrap();
+        assert_eq!(reused["reused"], true);
+        journal_call("speak_text", &target, Some(&reused));
+        let path = root.path().join("journal.jsonl");
+        assert!(!path.exists());
+
+        let expected = [
+            ("project_restore", "restore", "project"),
+            ("project_track_import", "update", "project"),
+            ("project_track_upload", "update", "project"),
+            ("block_ref_set", "update", "project"),
+            ("listen_voices", "create", "voices"),
+        ];
+        for (name, _, _) in expected {
+            journal_call(name, &target, Some(&json!({"made": [{"voice": marker}], "name": marker})));
+        }
+        let disk = std::fs::read_to_string(path).unwrap();
+        assert!(!disk.contains(marker));
+        assert_eq!(disk.lines().count(), expected.len());
+        for (row, (name, verb, kind)) in disk.lines().zip(expected) {
+            let line: Value = serde_json::from_str(row).unwrap();
+            assert_eq!(line["verb"], verb, "{name}");
+            assert_eq!(line["kind"], kind, "{name}");
+            assert_eq!(line["target"], "", "{name}");
+            assert_eq!(line["text"], "", "{name}");
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_calls_and_http_journal_keep_only_safe_changes() {
+        if !in_journal_child("app::tools::activity::tests::tool_calls_and_http_journal_keep_only_safe_changes") {
+            return;
+        }
+
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("workspace/p42");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("project.json"), json!({"name":"Глава 1"}).to_string()).unwrap();
+        journal::open(root.path());
+
+        let long = "opaqueValue123".repeat(12);
+        let password = "hiddenPass17";
+        let url = format!("http://user:{password}@example.invalid:8080");
+        assert_eq!(journal_target(&json!({"key":long})), &long[..80]);
+        for (tool, args) in [
+            ("google_set_key", json!({"key":"opaqueShort"})),
+            ("openrouter_set_key", json!({"key":long})),
+            ("local_server_key_set", json!({"api_key":long, "name":"privateName"})),
+            ("cloud_set_key", json!({"key":long, "provider":"privateProvider"})),
+            ("openai_api_key_create", json!({"name":"privateName"})),
+            ("openai_api_key_delete", json!({"id":"privateId"})),
+            ("proxy_settings_set", json!({"password":password, "url":url, "path":url})),
+        ] {
+            journal_call(tool, &journal_target(&args), None);
+        }
+        journal_call("settings_set", &journal_target(&json!({"key":"voice_speed"})), Some(&json!({"done":true})));
+        journal_call("project_delete", &journal_target(&json!({"pid":"p42"})), None);
+        journal_call("project_update", "pending", Some(&json!({"done":false})));
+        journal_call("project_update", "unchanged", Some(&json!({"reused":true})));
+
+        for kind in ["key", "proxy"] {
+            let response = journal::write(Json(journal::Line {
+                source: "agent".into(), verb: "update".into(), kind: kind.into(),
+                target: long.clone(), text: url.clone(), ..Default::default()
+            })).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let posted: Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(posted["target"], "");
+            assert_eq!(posted["text"], "");
+        }
+        let response = journal::read().await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let lines: Vec<Value> = serde_json::from_slice(&body).unwrap();
+        let disk = std::fs::read_to_string(root.path().join("journal.jsonl")).unwrap();
+        for secret in ["opaqueShort", &long[..80], password, "privateName", "privateId", "privateProvider"] {
+            assert!(!disk.contains(secret));
+            assert!(!std::str::from_utf8(&body).unwrap().contains(secret));
+        }
+        assert_eq!(lines.len(), 11);
+        assert_eq!(lines, disk.lines().map(|row| serde_json::from_str::<Value>(row).unwrap()).collect::<Vec<_>>());
+        for line in lines[..7].iter().chain(&lines[9..]) {
+            assert_eq!(line["target"], "");
+            assert_eq!(line["text"], "");
+        }
+        assert_eq!(lines[7]["target"], "voice_speed");
+        assert_eq!(lines[8]["target"], "Глава 1");
+    }
 }

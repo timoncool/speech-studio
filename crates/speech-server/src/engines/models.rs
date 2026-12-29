@@ -10,23 +10,39 @@
 //! Пишется при завершении скачки компонента (setup) и при смене в дропдауне (POST /engine/select).
 
 pub use super::asr::AsrChoice;
+pub(crate) mod custom_higgs;
+pub use custom_higgs::higgs_source;
+mod voxcpm;
+pub(crate) use voxcpm::{voxcpm_source, VoxSource};
 
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 
 /// Прочитать сохранённый выбор вариантов (models/active.json). Нет файла/битый → пусто (=авто).
 pub fn load_selection(mroot: &Path) -> Value {
-    std::fs::read_to_string(mroot.join("active.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()))
+    try_load_selection(mroot).unwrap_or_else(|_| Value::Object(Default::default()))
 }
 
-
+/// A missing selection has defaults; an unreadable one must not route a conversation to the cloud.
+pub(crate) fn try_load_selection(mroot: &Path) -> std::io::Result<Value> {
+    use std::io::{Error, ErrorKind};
+    let text = match std::fs::read_to_string(mroot.join("active.json")) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Value::Object(Default::default())),
+        Err(e) => return Err(e),
+    };
+    let selection: Value = serde_json::from_str(&text)?;
+    if !selection.is_object() {
+        return Err(Error::new(ErrorKind::InvalidData, "expected a selection object"));
+    }
+    Ok(selection)
+}
 
 /// The chosen Qwen3-TTS talker quantisation; the first of `qwen_tts::QUANTS` when none is chosen.
 pub fn qwen_quant(mroot: &Path) -> String {
+    if let Some(quant) = super::qwen_runtime::catalogue_quant(mroot) {
+        return quant;
+    }
     load_selection(mroot)
         .get("qwen_tts_quant")
         .and_then(|v| v.as_str())
@@ -37,8 +53,11 @@ pub fn qwen_quant(mroot: &Path) -> String {
 
 /// Записать/обновить один слот выбора (engine -> variant) атомарно.
 pub fn set_selection(mroot: &Path, engine: &str, variant: &str) -> std::io::Result<()> {
+    if engine == "higgs_model" {
+        return custom_higgs::select(mroot, engine, variant, || false);
+    }
     let _held = selection_writes();
-    let mut v = load_selection(mroot);
+    let mut v = try_load_selection(mroot)?;
     v.as_object_mut()
         .expect("load_selection returns object")
         .insert(engine.to_string(), Value::String(variant.to_string()));
@@ -119,6 +138,11 @@ pub(crate) fn redact_selection(selection: &Value, or_key_set: bool, proxy_passwo
     let mut slots = selection.as_object().cloned().unwrap_or_default();
     slots.remove("or_key");
     slots.remove("google_key");
+    slots.remove("srv_key");
+    slots.remove("higgs_model_error");
+    if slots.contains_key("srv_url") && assistant_server_url(selection).is_none() {
+        slots.remove("srv_url");
+    }
     let mut inline_password = false;
     if let Some(url) = slots.get("proxy_url").and_then(Value::as_str).map(str::to_owned) {
         let (bare, password) = split_proxy_password(&url);
@@ -157,7 +181,7 @@ pub fn voice_clean_default(mroot: &Path) -> bool {
 pub fn is_selection_key(key: &str) -> bool {
     matches!(
         key,
-        "tts" | "asr" | "mt" | "sep" | "asr_engine"
+        "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine"
             // Backend КАЖДОЙ локальной стадии независимо (auto|gpu|cpu): любой движок на любой инстанс.
             // gpu = CUDA, cpu = без NVIDIA. sep=сепарация(BSRoformer CUDA/CPU-сборка), diar=диаризация
             // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (transcribe.cpp / CrisperWhisper в audiocpp_server).
@@ -196,14 +220,16 @@ pub fn is_selection_key(key: &str) -> bool {
             | "or_vision"       // id vision-модели (пусто -> or_llm, если он принимает картинки)
             | "or_tts_on"       // "1" -> TTS через облако вместо локального Higgs
             | "tts_provider" | "google_tts_model" | "google_tts_mode"
-            | "assistant"       // кто отвечает в панели «Ассистент»: openrouter (модель на ключе) или agent (подключённый MCP-агент)
+            | "assistant"       // openrouter | server | agent
             | "assistant_model" // модель OpenRouter ассистента
+            | "assistant_server_model"
             | "tts_idle_unload_min" // через сколько минут простоя выгружать модель озвучки (0 — никогда)
             | "tts_keep_loaded" // "1" — держать модель озвучки в памяти, даже когда распознавание, разделение или режиссёр просят места
             | "live_interrupt"  // кто обрывает речь студии, когда человек говорит поверх: always | agent | never
             | "live_interrupt_ms" // сколько ждать решения агента, мс, прежде чем студия замолчит сама
             | "live_echo_guard" // как Live не слышит саму студию: gate | duplex | text
             | "live_turn"       // как Live слышит конец фразы: timer (пауза) | smart_turn (пауза и Smart Turn)
+            | "fish_audio_backend" | "fish_audio_codec_window" | "fish_audio_cache"
             | "qwen_tts_quant"  // квант Qwen3-TTS CustomVoice: Q4_K_M или Q8_0
             | "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" // разрешил ли человек отправлять стадию в облако
             | "clone_terms_ok" // принял ли человек условия клонирования голоса
@@ -221,14 +247,21 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        "higgs_model" => value == "none" || custom_higgs::local(value),
+        "tts" => matches!(value, "q8_0" | "q6_k" | "q4_k_m"),
+        "mt" => GEMMA.iter().any(|model| model.quant == value),
         "llm_provider" | "vision_provider" => LlmBackend::parse(value).is_some(),
         "tts_provider" => matches!(value, "local" | "openrouter" | "google"),
         "google_tts_mode" => matches!(value, "standard" | "batch" | "auto"),
-        "assistant" => matches!(value, "openrouter" | "agent"),
+        "assistant" => matches!(value, "openrouter" | "server" | "agent"),
+        "assistant_server_model" => !value.trim().is_empty(),
         "cloud_ok_speech" | "cloud_ok_listening" | "cloud_ok_director" | "cloud_ok_assistant" | "clone_terms_ok" => matches!(value, "0" | "1"),
         "tts_idle_unload_min" => matches!(value, "0" | "5" | "15" | "30" | "60"),
         "tts_keep_loaded" => matches!(value, "0" | "1"),
         "qwen_tts_quant" => crate::engines::qwen_tts::QUANTS.iter().any(|(q, _, _)| *q == value),
+        "fish_audio_backend" => matches!(value, "auto" | "gpu"),
+        "fish_audio_codec_window" => matches!(value, "0" | "32" | "64"),
+        "fish_audio_cache" => matches!(value, "0" | "1"),
         "voice_clean" => matches!(value, "0" | "1"),
         "gpu_index" => value == "auto" || value.parse::<u32>().is_ok_and(|i| i < 64),
         "drama_vram_gb" => value.parse::<u32>().is_ok_and(|gb| gb == 0 || (DRAMA_MIN_LIMIT_GB..=256).contains(&gb)),
@@ -294,6 +327,9 @@ pub fn build_name(build: acpp_server::asset::Build) -> &'static str {
 /// build, Vulkan or the processor's.
 pub fn sep_cli(repo_root: &Path, mroot: &Path) -> Result<PathBuf, String> {
     let build = crate::engines::acpp::build_for(server_choice(mroot, "sep_backend"))?;
+    if crate::jobs::current_components().is_some() {
+        selected_sep(mroot, &load_selection(mroot)).map_err(|error| format!("BS-Roformer: {error:#}"))?;
+    }
     Ok(dub_sep::engine_cli_of(repo_root, build_name(build)))
 }
 
@@ -492,7 +528,26 @@ pub const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:11434";
 
 /// Адрес локального сервера из настроек или адрес по умолчанию.
 pub fn server_url(mroot: &Path) -> String {
-    pick(&load_selection(mroot), "srv_url").unwrap_or(DEFAULT_SERVER_URL).to_string()
+    server_url_from(&load_selection(mroot)).to_string()
+}
+
+fn server_url_from(selection: &Value) -> &str {
+    pick(selection, "srv_url").unwrap_or(DEFAULT_SERVER_URL)
+}
+
+pub(crate) fn assistant_server_url(selection: &Value) -> Option<&str> {
+    if selection.get("srv_url").is_some() && pick(selection, "srv_url").is_none() {
+        return None;
+    }
+    let address = server_url_from(selection);
+    let url = reqwest::Url::parse(address).ok()?;
+    (matches!(url.scheme(), "http" | "https")
+        && url.has_host()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+        .then_some(address)
 }
 
 /// Модель локального сервера для стадии "llm" | "vision". Пусто — не выбрана.
@@ -669,9 +724,28 @@ pub fn drama_vram_limit_mb(mroot: &Path) -> u32 {
     pick(&load_selection(mroot), "drama_vram_gb").and_then(|v| v.parse::<u32>().ok()).map_or(0, |gb| gb.saturating_mul(1024))
 }
 
-/// Веса и движок Drama 3 на месте (последний слой весов и DLL).
+pub(crate) fn tts_generation(
+    unit: &str, member: &str,
+) -> Result<Option<(PathBuf, std::sync::Arc<crate::app::component_sessions::Lease>)>, String> {
+    let Some(snapshot) = crate::jobs::current_components() else { return Ok(None) };
+    let lease = match snapshot.acquire(unit) {
+        Ok(lease) => lease,
+        Err(error) if error.to_string() == "not_selected" => return Ok(None),
+        Err(error) => return Err(format!("{unit}: {error:#}")),
+    };
+    let path = lease.lookup(&format!("models/{member}")).map_err(|e| format!("{unit}: {e:#}"))?;
+    let root = path.ancestors().nth(Path::new(member).components().count())
+        .ok_or_else(|| format!("{unit}: invalid generation path"))?;
+    Ok(Some((root.to_owned(), lease)))
+}
+
 pub fn drama_installed(mroot: &Path) -> bool {
-    mroot.join(DRAMA_TTS).join("layer39.safetensors").is_file() && drama_dll(mroot).is_file()
+    let weights = mroot.join(DRAMA_TTS);
+    drama_dll(mroot).is_file()
+        && [".gitattributes", "LICENSE", "NOTICE", "README.md", "codec.safetensors",
+            "drama.json", "globals.safetensors", "tokenizer.json", "tower.safetensors"]
+            .iter().all(|name| weights.join(name).is_file())
+        && (0..40).all(|layer| weights.join(format!("layer{layer:02}.safetensors")).is_file())
 }
 
 pub fn drama_dll(mroot: &Path) -> PathBuf {
@@ -704,72 +778,126 @@ pub fn drama_unavailable(mroot: &Path) -> Option<String> {
     None
 }
 
-/// Roformer сепарация: models/bsroformer/voc_fv6-{Q8_0,Q5_0,Q4_0}.gguf (все в одном каталоге).
+pub(crate) const SEP_WEIGHTS: [(&str, &str, &str); 3] = [
+    ("Q8_0", "roformer", "bsroformer/voc_fv6-Q8_0.gguf"),
+    ("Q5_0", "roformer-q5", "bsroformer/voc_fv6-Q5_0.gguf"),
+    ("Q4_0", "roformer-q4", "bsroformer/voc_fv6-Q4_0.gguf"),
+];
+
 /// Env SPEECH_STUDIO_BSROFORMER_MODEL имеет приоритет.
 pub fn resolve_sep(mroot: &Path, sel: &Value) -> PathBuf {
-    if let Ok(env) = std::env::var("SPEECH_STUDIO_BSROFORMER_MODEL") {
-        return PathBuf::from(env);
-    }
-    let f = |q: &str| mroot.join("bsroformer").join(format!("voc_fv6-{q}.gguf"));
-    if let Some(q) = pick(sel, "sep") {
-        let p = f(q);
-        if p.is_file() {
-            return p;
-        }
-    }
-    for q in ["Q8_0", "Q5_0", "Q4_0"] {
-        let p = f(q);
-        if p.is_file() {
-            return p;
-        }
-    }
-    f("Q8_0")
+    selected_sep(mroot, sel).unwrap_or_else(|error| {
+        tracing::error!("BS-Roformer: {error:#}");
+        PathBuf::new()
+    })
 }
 
-/// Gemma MT + vision: папки mt-q8_0/mt-q6_k/mt-q5_0 + mt (q4_0-дефолт). Возврат (модель, mmproj).
-/// Каталог годится, только если есть И модель, И mmproj (полускачанный игнорируется). Имя файла не
-/// важно — берём любой .gguf (mmproj по подстроке). Env-root уже учтён в mroot.
+fn selected_sep(mroot: &Path, sel: &Value) -> anyhow::Result<PathBuf> {
+    if let Some(path) = std::env::var_os("SPEECH_STUDIO_BSROFORMER_MODEL") {
+        return Ok(path.into());
+    }
+    let snapshot = crate::jobs::current_components();
+    sep_weights(mroot, sel, |unit, path| {
+        let Some(snapshot) = &snapshot else { return Ok(None) };
+        match snapshot.acquire(unit) {
+            Ok(lease) => lease.lookup(&format!("models/{path}")).map(Some),
+            Err(error) if error.to_string() == "not_selected" => Ok(None),
+            Err(error) => Err(error),
+        }
+    })
+}
+
+pub(crate) fn sep_weights(
+    mroot: &Path, sel: &Value,
+    mut managed: impl FnMut(&str, &str) -> anyhow::Result<Option<PathBuf>>,
+) -> anyhow::Result<PathBuf> {
+    let mut weights = SEP_WEIGHTS;
+    weights.sort_by_key(|(quant, _, _)| Some(*quant) != pick(sel, "sep"));
+    for (_, unit, path) in weights {
+        if let Some(verified) = managed(unit, path)? {
+            return Ok(verified);
+        }
+        let legacy = mroot.join(path);
+        if legacy.is_file() { return Ok(legacy); }
+    }
+    Ok(mroot.join(SEP_WEIGHTS[0].2))
+}
+
+pub(crate) struct Gemma {
+    pub unit: &'static str,
+    pub projector: &'static str,
+    pub quant: &'static str,
+    pub abi: &'static str,
+    pub weights: &'static str,
+    pub mmproj: &'static str,
+}
+
+pub(crate) const GEMMA: &[Gemma] = &[
+    Gemma {
+        unit: "gemma", projector: "gemma-mmproj", quant: "q4_0", abi: "gguf-2b318d6ebebf",
+        weights: "mt/gemma-4-12b-it-qat-q4_0.gguf",
+        mmproj: "mt/mmproj-gemma-4-12b-it-qat-q4_0.gguf",
+    },
+    Gemma {
+        unit: "gemma-q5_0", projector: "gemma-q5_0-mmproj", quant: "q5_0", abi: "gguf-d997c805aafe",
+        weights: "mt-q5_0/gemma-4-12b-it-Q5_K_M.gguf",
+        mmproj: "mt-q5_0/mmproj-F16.gguf",
+    },
+    Gemma {
+        unit: "gemma-q6_k", projector: "gemma-q6_k-mmproj", quant: "q6_k", abi: "gguf-d997c805aafe",
+        weights: "mt-q6_k/gemma-4-12b-it-Q6_K.gguf",
+        mmproj: "mt-q6_k/mmproj-F16.gguf",
+    },
+    Gemma {
+        unit: "gemma-q8_0", projector: "gemma-q8_0-mmproj", quant: "q8_0", abi: "gguf-d997c805aafe",
+        weights: "mt-q8_0/gemma-4-12b-it-Q8_0.gguf",
+        mmproj: "mt-q8_0/mmproj-F16.gguf",
+    },
+];
+
+use crate::app::component_sessions::JobSnapshot;
+
+pub(crate) fn analysis_path(root: &Path, snapshot: Option<&JobSnapshot>, unit: &str, path: &str)
+    -> anyhow::Result<PathBuf>
+{
+    if let Some(snapshot) = snapshot {
+        match snapshot.acquire(unit) {
+            Ok(lease) => return lease.lookup(&format!("models/{path}")),
+            Err(error) if error.to_string() == "not_selected" => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(root.join(path))
+}
+
+pub(crate) fn gemma_paths(root: &Path, sel: &Value, snapshot: Option<&JobSnapshot>, vision: bool)
+    -> anyhow::Result<(PathBuf, PathBuf)>
+{
+    let selected = sel.get("mt");
+    for model in GEMMA.iter().rev() {
+        if selected.is_some_and(|q| q != model.quant) {
+            continue;
+        }
+        let weights = analysis_path(root, snapshot, model.unit, model.weights)?;
+        if selected.is_none() && model.quant != "q4_0" && !weights.is_file() {
+            continue;
+        }
+        let projector = if vision {
+            analysis_path(root, snapshot, model.projector, model.mmproj)?
+        } else {
+            root.join(model.mmproj)
+        };
+        return Ok((weights, projector));
+    }
+    anyhow::bail!("invalid Gemma quantization in active.json")
+}
+
 pub fn resolve_mt(mroot: &Path, sel: &Value) -> (PathBuf, PathBuf) {
-    let dir_for = |q: &str| {
-        if q == "q4_0" { mroot.join("mt") } else { mroot.join(format!("mt-{q}")) }
-    };
-    let find = |dir: &Path, want_mmproj: bool| -> Option<PathBuf> {
-        let mut hit: Option<PathBuf> = None;
-        for e in std::fs::read_dir(dir).ok()?.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("gguf") {
-                continue;
-            }
-            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
-            if name.contains("mmproj") == want_mmproj
-                && hit.as_ref().map(|h| p < *h).unwrap_or(true)
-            {
-                hit = Some(p);
-            }
-        }
-        hit
-    };
-    let try_dir = |q: &str| {
-        let d = dir_for(q);
-        match (find(&d, false), find(&d, true)) {
-            (Some(m), Some(mm)) => Some((m, mm)),
-            _ => None,
-        }
-    };
-    if let Some(q) = pick(sel, "mt") {
-        if let Some(r) = try_dir(q) {
-            return r;
-        }
-    }
-    for q in ["q8_0", "q6_k", "q5_0", "q4_0"] {
-        if let Some(r) = try_dir(q) {
-            return r;
-        }
-    }
-    (
-        mroot.join("mt").join("gemma-4-12b-it-qat-q4_0.gguf"),
-        mroot.join("mt").join("mmproj-gemma-4-12b-it-qat-q4_0.gguf"),
-    )
+    gemma_paths(mroot, sel, crate::jobs::current_components().as_ref(), false)
+        .unwrap_or_else(|error| {
+            tracing::error!("Gemma: {error:#}");
+            (PathBuf::new(), PathBuf::new())
+        })
 }
 
 #[cfg(test)]
@@ -896,6 +1024,154 @@ mod secret_tests {
         assert!(is_selection_value("vision_provider", "server") && !is_selection_value("llm_provider", "ollama"));
         assert!(is_selection_value("tts_keep_loaded", "1") && is_selection_value("tts_keep_loaded", "0"));
         assert!(!is_selection_value("tts_keep_loaded", "2") && !is_selection_value("tts_keep_loaded", ""));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn voxcpm_missing_never_uses_other_models() {
+        let root = tempfile::tempdir().unwrap();
+        let path = speech_engines::voxcpm::gguf(root.path());
+        std::fs::create_dir(path.parent().unwrap()).unwrap();
+        std::fs::write(path.with_file_name("other.gguf"), b"GGUFdata").unwrap();
+        let missing = voxcpm_source(root.path()).unwrap_err();
+        assert_eq!(missing, t!("render-voxcpm-model-missing", path = path.display().to_string()));
+        assert!(missing.contains("voxcpm2-q8_0.gguf"));
+        std::fs::create_dir(&path).unwrap();
+        assert_ne!(voxcpm_source(root.path()).unwrap_err(), missing);
+        std::fs::remove_dir(&path).unwrap();
+        for bytes in ["", "not a GGUF"] {
+            std::fs::write(&path, bytes).unwrap();
+            assert_ne!(voxcpm_source(root.path()).unwrap_err(), missing);
+        }
+    }
+
+    #[test]
+    fn voxcpm_content_not_path_size_or_mtime_identifies_snapshot() {
+        use std::fs::{self, File};
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let mut data = vec![0; 512 * 1024];
+        data[..4].copy_from_slice(b"GGUF");
+        for dir in [root.path(), other.path()] {
+            fs::create_dir(speech_engines::voxcpm::dir(dir)).unwrap();
+            fs::write(speech_engines::voxcpm::gguf(dir), &data).unwrap();
+        }
+        let first: VoxSource = voxcpm_source(root.path()).unwrap();
+        assert_eq!(first.gguf, root.path().join("voxcpm2/voxcpm2-q8_0.gguf"));
+        assert_eq!(first.key, voxcpm_source(other.path()).unwrap().key);
+        assert_eq!(first, voxcpm_source(root.path()).unwrap());
+        first.verify().unwrap();
+        let modified = fs::metadata(&first.gguf).unwrap().modified().unwrap();
+        for byte in [1, 0] {
+            data[320_000] = byte;
+            fs::write(&first.gguf, &data).unwrap();
+            File::options().write(true).open(&first.gguf).unwrap().set_modified(modified).unwrap();
+            assert_eq!(fs::metadata(&first.gguf).unwrap().modified().unwrap(), modified);
+            let next = voxcpm_source(root.path()).unwrap();
+            assert_eq!(first.key == next.key, byte == 0);
+            assert_eq!(first.verify().is_ok(), byte == 0);
+        }
+        fs::remove_file(&first.gguf).unwrap();
+        assert!(first.verify().is_err());
+    }
+
+    #[test]
+    fn fish_settings_are_closed_sets() {
+        for (key, allowed) in [
+            ("fish_audio_backend", &["auto", "gpu"][..]),
+            ("fish_audio_codec_window", &["0", "32", "64"][..]),
+            ("fish_audio_cache", &["0", "1"][..]),
+        ] {
+            assert!(is_selection_key(key));
+            for value in ["auto", "gpu", "cpu", "cuda", "vulkan", "0", "1", "32", "64", "2", ""] {
+                assert_eq!(is_selection_value(key, value), allowed.contains(&value));
+            }
+        }
+    }
+
+    #[test]
+    fn higgs_builtin_quants_keep_their_keys() {
+        let root = tempfile::tempdir().unwrap();
+        for quant in ["q8_0", "q6_k"] {
+            let dir = root.path().join(format!("higgs-{quant}"));
+            std::fs::create_dir(&dir).unwrap();
+            let path = dir.join(format!("{quant}.gguf"));
+            std::fs::write(&path, b"GGUF").unwrap();
+            set_selection(root.path(), "tts", quant).unwrap();
+            assert_eq!(higgs_source(root.path()).unwrap(), (path, quant.to_string()));
+        }
+    }
+
+    #[test]
+    fn higgs_invalid_selection_never_discovers_other_weights() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert!(is_selection_key("higgs_model"));
+        assert!(!is_selection_key("higgs_model_error"));
+        assert!(is_selection_value("higgs_model", "none"));
+        for path in ["", ".", "../weights", "//host/share", r"\\?\C:\weights", r"\\.\C:\weights", r"\\host\share"] {
+            assert!(!is_selection_value("higgs_model", path));
+        }
+        for selection in ["{", "null", r#"{"higgs_model":123}"#, r#"{"higgs_model":"relative"}"#] {
+            std::fs::write(root.join("active.json"), selection).unwrap();
+            assert!(higgs_source(root).is_err());
+        }
+        std::fs::write(root.join("active.json"), "{").unwrap();
+        assert!(set_selection(root, "higgs_model", "none").is_err());
+        assert_eq!(std::fs::read_to_string(root.join("active.json")).unwrap(), "{");
+    }
+
+    #[test]
+    fn assistant_server_selection() {
+        assert!(is_selection_key("assistant"));
+        for provider in ["server", "agent", "openrouter"] {
+            assert!(is_selection_value("assistant", provider));
+        }
+        for invalid in ["", "local", "ollama", "SERVER"] {
+            assert!(!is_selection_value("assistant", invalid));
+        }
+        assert!(is_selection_key("assistant_server_model"));
+        assert!(is_selection_value("assistant_server_model", "chat:7b"));
+        assert!(!is_selection_value("assistant_server_model", " "));
+        assert!(!is_selection_key("srv_key"));
+    }
+
+    #[test]
+    fn separate_assistant_models() {
+        let root = tempfile::tempdir().unwrap();
+        let selection = json!({
+            "assistant":"server", "assistant_model":"cloud/chat", "assistant_server_model":"chat:7b",
+            "llm_provider":"server", "srv_llm":"director", "srv_url":"http://localhost:1234/v1/"
+        });
+        std::fs::write(root.path().join("active.json"), selection.to_string()).unwrap();
+        let saved = try_load_selection(root.path()).unwrap();
+        assert_eq!(saved["assistant_server_model"], "chat:7b");
+        assert_eq!(saved["assistant_model"], "cloud/chat");
+        assert_eq!(llm_backend(root.path(), "llm"), LlmBackend::Server);
+        assert_eq!(server_model(root.path(), "llm"), "director");
+        assert_eq!(server_url(root.path()), "http://localhost:1234/v1/");
+        assert_eq!(dub_llm::server_base(assistant_server_url(&saved).unwrap()), "http://localhost:1234");
+    }
+
+    #[test]
+    fn server_url_privacy() {
+        let mut selection = json!({"assistant":"server","srv_key":"synthetic-secret","or_key":"cloud-secret"});
+        for url in ["http://localhost:1234/v1", "http://localhost:5678"] {
+            selection["srv_url"] = json!(url);
+            let public = redact_selection(&selection, false, false);
+            assert_eq!(public["srv_url"], url);
+            assert!(!public.to_string().contains("secret"));
+        }
+        for url in ["http://user:secret@localhost", "http://localhost?key=secret", "http://localhost/#secret", " "] {
+            selection["srv_url"] = json!(url);
+            assert!(assistant_server_url(&selection).is_none());
+            assert!(!redact_selection(&selection, false, false).to_string().contains("secret"));
+        }
     }
 }
 

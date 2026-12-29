@@ -259,6 +259,19 @@ pub struct Done {
     pub outputs: Vec<Output>,
     pub cost: Option<f64>,
     pub estimate: Option<f64>,
+    pub submitted: bool,
+}
+
+#[cfg(test)]
+impl Run<'_> {
+    pub(crate) fn expect_no_submission(&self, provider: Provider) -> String {
+        let form: ModelForm = serde_json::from_value(json!({
+            "provider":"fal", "id":"model", "fields":[], "delivery":"async",
+            "price":{"rates":[{"amount":0.25,"unit":"output"}]}
+        })).unwrap();
+        run_with(provider, "model", &form, &Map::new(), self,
+            || panic!("obsolete paid request"), |_| panic!("unexpected poll")).err().expect("rejected")
+    }
 }
 
 fn run(cloud: &Cloud, provider: Provider, id: &str, form: &ModelForm, values: &Map<String, Value>, r: &Run) -> Result<Done, String> {
@@ -287,7 +300,7 @@ fn run_with(
     let handle: Option<Value> = std::fs::read_to_string(r.handle_file)
         .ok()
         .and_then(|t| serde_json::from_str(&t).ok());
-    let finish = |outputs: Vec<Output>, cost: Option<f64>| {
+    let finish = |outputs: Vec<Output>, cost: Option<f64>, submitted: bool| {
         let _ = std::fs::remove_file(r.handle_file);
         record(
             r.repo_root,
@@ -311,21 +324,24 @@ fn run_with(
                 origin: crate::app::context::current_actor(),
             },
         );
-        Done { outputs, cost, estimate }
+        Done { outputs, cost, estimate, submitted }
     };
-    let handle = match handle {
-        Some(h) => h,
+    let (handle, submitted) = match handle {
+        Some(h) => (h, false),
         None => {
             check_limit(r.repo_root, r.models_root, estimate)?;
-            let submitted = submit().map_err(|e| t!("cloud-failed", provider = provider.as_str(), error = e.to_string()))?;
-            match submitted {
-                Submitted::Done { outputs, cost } => return Ok(finish(outputs, cost)),
+            if r.task == Task::Speech {
+                crate::speech::SpeechPaths::check_dispatch()?;
+            }
+            let result = submit().map_err(|e| t!("cloud-failed", provider = provider.as_str(), error = e.to_string()))?;
+            match result {
+                Submitted::Done { outputs, cost } => return Ok(finish(outputs, cost, true)),
                 Submitted::Pending { handle } => {
                     if let Some(dir) = r.handle_file.parent() {
                         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
                     }
                     crate::platform::fs::write_atomic(r.handle_file, handle.to_string().as_bytes())?;
-                    handle
+                    (handle, true)
                 }
             }
         }
@@ -338,7 +354,7 @@ fn run_with(
         let polled = poll(&handle).map_err(|e| t!("cloud-failed", provider = provider.as_str(), error = e.to_string()))?;
         match polled {
             Polled::Waiting { .. } => std::thread::sleep(POLL_EVERY),
-            Polled::Done { outputs, cost } => return Ok(finish(outputs, cost)),
+            Polled::Done { outputs, cost } => return Ok(finish(outputs, cost, submitted)),
             Polled::Failed { message } => {
                 let _ = std::fs::remove_file(r.handle_file);
                 return Err(t!("cloud-failed", provider = provider.as_str(), error = message));
@@ -363,6 +379,7 @@ pub fn speak(r: &Run, provider: &str, id: &str, values: &Map<String, Value>, tex
     let src = dir.path().join("out.bin");
     let wav = dir.path().join("out.wav");
     std::fs::write(&src, &bytes).map_err(|e| e.to_string())?;
+    crate::speech::SpeechPaths::check_dispatch()?;
     crate::audio::media::extract_audio(&src, &wav, 24_000, 1)?;
     let (samples, _) = crate::audio::wavio::read_mono_f32(&wav)?;
     Ok((samples, done))
@@ -420,6 +437,22 @@ mod boundary_tests;
 mod tests {
     use super::*;
 
+    fn origin_form() -> ModelForm {
+        serde_json::from_value(json!({"provider":"fal","id":"model","fields":[],"delivery":"async",
+            "price":{"rates":[{"amount":0.25,"unit":"output"}]}}))
+        .unwrap()
+    }
+
+    fn origin_run<'a>(root: &'a Path, handle_file: &'a Path) -> Run<'a> {
+        Run {
+            repo_root: root,
+            models_root: root,
+            project: "p",
+            task: Task::Speech,
+            handle_file,
+        }
+    }
+
     #[test]
     fn the_shipped_catalogues_hold_speech_and_recognition_models() {
         let fal: ProviderCatalog = serde_json::from_str(shipped(Provider::Fal)).unwrap();
@@ -428,5 +461,150 @@ mod tests {
             fal.entries.iter().any(|e| e.tasks.contains(&Task::Transcribe)) && fal.entries.iter().any(|e| e.tasks.contains(&Task::Speech))
         );
         assert!(!runware.entries.is_empty() && ours(runware.entries.clone()).len() == runware.entries.len());
+    }
+
+    #[test]
+    fn cloud_origin_immediate_done_marks_a_new_submission() {
+        let root = tempfile::tempdir().unwrap();
+        let handle = root.path().join("cloud-origin-done.json");
+        let run = origin_run(root.path(), &handle);
+        let submits = std::cell::Cell::new(0);
+        let done = run_with(
+            Provider::Fal,
+            "model",
+            &origin_form(),
+            &Map::new(),
+            &run,
+            || {
+                submits.set(submits.get() + 1);
+                Ok(Submitted::Done {
+                    outputs: vec![Output::Text { text: "ready".into() }],
+                    cost: Some(0.12),
+                })
+            },
+            |_| panic!("an immediate result must not be polled"),
+        )
+        .unwrap();
+        assert!(done.submitted);
+        assert_eq!(submits.get(), 1);
+        assert!(!handle.exists());
+    }
+
+    #[test]
+    fn cloud_origin_new_pending_order_marks_submitted_after_polling() {
+        let root = tempfile::tempdir().unwrap();
+        let handle = root.path().join("cloud-origin-pending.json");
+        let run = origin_run(root.path(), &handle);
+        let paid = json!({"request_id": "fresh"});
+        let seen = paid.clone();
+        let submits = std::cell::Cell::new(0);
+        let polls = std::cell::Cell::new(0);
+        let done = run_with(
+            Provider::Fal,
+            "model",
+            &origin_form(),
+            &Map::new(),
+            &run,
+            || {
+                submits.set(submits.get() + 1);
+                Ok(Submitted::Pending { handle: paid.clone() })
+            },
+            |handle_now| {
+                polls.set(polls.get() + 1);
+                assert_eq!(handle_now, &seen);
+                assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&handle).unwrap()).unwrap(), seen);
+                Ok(Polled::Done {
+                    outputs: vec![Output::Text { text: "ready".into() }],
+                    cost: Some(0.12),
+                })
+            },
+        )
+        .unwrap();
+        assert!(done.submitted);
+        assert_eq!((submits.get(), polls.get()), (1, 1));
+        assert!(!handle.exists());
+    }
+
+    #[test]
+    fn cloud_origin_restored_handle_is_polled_without_submit() {
+        let root = tempfile::tempdir().unwrap();
+        let handle = root.path().join("cloud-origin-restored.json");
+        let paid = json!({"request_id": "paid-earlier"});
+        std::fs::write(&handle, paid.to_string()).unwrap();
+        let run = origin_run(root.path(), &handle);
+        let submits = std::cell::Cell::new(0);
+        let done = run_with(
+            Provider::Fal,
+            "model",
+            &origin_form(),
+            &Map::new(),
+            &run,
+            || {
+                submits.set(submits.get() + 1);
+                Err("a restored order must not be submitted again".into())
+            },
+            |seen| {
+                assert_eq!(seen, &paid);
+                Ok(Polled::Done {
+                    outputs: vec![Output::Text { text: "restored".into() }],
+                    cost: Some(0.12),
+                })
+            },
+        )
+        .unwrap();
+        assert!(!done.submitted);
+        assert_eq!(submits.get(), 0);
+        assert!(!handle.exists());
+    }
+
+    #[test]
+    fn cloud_origin_errors_do_not_claim_a_result_or_repeat_submit() {
+        let root = tempfile::tempdir().unwrap();
+        let handle = root.path().join("cloud-origin-error.json");
+        let run = origin_run(root.path(), &handle);
+        std::fs::write(&handle, json!({"request_id": "paid"}).to_string()).unwrap();
+        let submits = std::cell::Cell::new(0);
+        let error = match run_with(
+            Provider::Fal,
+            "model",
+            &origin_form(),
+            &Map::new(),
+            &run,
+            || {
+                submits.set(submits.get() + 1);
+                Err("must not submit a saved handle".into())
+            },
+            |_| {
+                Ok(Polled::Failed {
+                    message: "provider refused".into(),
+                })
+            },
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("expected a provider refusal"),
+        };
+        assert!(error.contains("provider refused"));
+        assert_eq!(submits.get(), 0);
+        assert!(!handle.exists());
+
+        let submits = std::cell::Cell::new(0);
+        let error = match run_with(
+            Provider::Fal,
+            "model",
+            &origin_form(),
+            &Map::new(),
+            &run,
+            || {
+                submits.set(submits.get() + 1);
+                Err("submission answer lost".into())
+            },
+            |_| panic!("a failed submission has no handle to poll"),
+        ) {
+            Err(error) => error,
+            Ok(_) => panic!("a failed submission must return an error"),
+        };
+        assert!(error.contains("submission answer lost"));
+        assert_eq!(submits.get(), 1);
+        assert!(!handle.exists());
     }
 }

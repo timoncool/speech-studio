@@ -169,9 +169,49 @@ mod tests {
         ("bsroformer-engine", "cublasLt64_13.dll", "cuda-runtime", false),
         ("onnxruntime-gpu", "cublas64_13.dll", "cuda-runtime", false),
         ("onnxruntime-gpu", "cublasLt64_13.dll", "cuda-runtime", false),
+        ("onnxruntime-gpu", "MSVCP140_ATOMIC_WAIT.dll", "vcruntime", false),
         ("onnxruntime-gpu", "cufft64_12.dll", "cuda-runtime", true),
         ("onnxruntime-gpu", "cudnn64_9.dll", "cudnn", true),
     ];
+
+    #[test]
+    fn ort_cuda_directly_imports_atomic_wait_from_the_complete_vc_bundle() {
+        assert!(CROSS_COMPONENT.iter().any(|&(importer, dll, provider, runtime)| {
+            importer == "onnxruntime-gpu"
+                && dll.eq_ignore_ascii_case("MSVCP140_ATOMIC_WAIT.dll")
+                && provider == "vcruntime"
+                && !runtime
+        }));
+
+        let root = Path::new("R");
+        let manifest = setup::manifest();
+        let vc = manifest.iter().find(|c| c.id == "vcruntime").unwrap();
+        assert_eq!(vc.requirement, setup::Requirement::Required);
+        assert_eq!(vc.delivery, Delivery::Bundled);
+        assert_eq!(vc.size, 1_187_464);
+        assert!(vc.files.is_empty());
+        assert_eq!(vc.markers.len(), 6);
+        assert!(vc.markers.iter().all(|marker| marker.expect == 0));
+
+        let dir = root.join("models/higgs-engine");
+        assert!(search_dirs(root).contains(&dir));
+        let mut names = Vec::new();
+        for (name, parent, provider) in manifest_basenames(root, &manifest) {
+            if provider == vc.id {
+                assert_eq!(parent, dir, "{name}");
+                names.push(name);
+            }
+        }
+        names.sort_unstable();
+        assert_eq!(names, [
+            "msvcp140.dll",
+            "msvcp140_1.dll",
+            "msvcp140_atomic_wait.dll",
+            "vcomp140.dll",
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+        ]);
+    }
 
     /// Юнит-тест по манифесту: каждая точка входа — скачиваемый компонент в своём каталоге, а каждая DLL, которую
     /// точка входа берёт из чужого компонента, этим компонентом и ставится (маркер) туда, где ищет загрузчик.
@@ -211,7 +251,8 @@ mod tests {
     }
 
     /// Проверка настоящих архивов: штатная закачка закреплённых zip/whl в пустой корень SPEECH_DLL_STAGING и обход
-    /// импортов. Тяжёлая (~3 ГБ), запускается скриптом scripts/check-dll-imports.ps1.
+    /// импортов. Скачивает компоненты целиком (один drama3 с весами — более 22 ГБ).
+    /// Запускается скриптом scripts/check-dll-imports.ps1.
     #[test]
     #[ignore]
     fn downloaded_runtime_can_be_loaded() {

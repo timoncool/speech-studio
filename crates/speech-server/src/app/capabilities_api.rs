@@ -10,10 +10,18 @@ use serde_json::Value;
 
 pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
     let o = &st.opts;
-    let ffmpeg = which_ffmpeg();
+    let ffmpeg = which_ffmpeg(&st).await;
     // Текущий выбор вариантов (active.json) — фронт рисует по нему селекторы движка/модели/кванта ASR.
     // Без секретов: вместо ключа OpenRouter и пароля прокси — флаги or_key_set / proxy_password_set.
-    let sel = crate::speech::floor_settings::with_defaults(crate::app::cloud_tts::with_defaults(models::public_selection(&st.models_root)));
+    let mut sel = crate::speech::floor_settings::with_defaults(crate::app::cloud_tts::with_defaults(models::public_selection(&st.models_root)));
+    if sel.get("higgs_model").is_some() {
+        let selection = sel.clone();
+        match tokio::task::spawn_blocking(move || models::custom_higgs::status(&selection)).await {
+            Ok(Some(error)) => sel["higgs_model_error"] = error.into(),
+            Ok(None) => {}
+            Err(_) => sel["higgs_model_error"] = t!("render-model-changed").into(),
+        }
+    }
     // Языки контента = полный набор Whisper (99). Единый источник — dub_translate::WHISPER_LANGS.
     let langs: Vec<&str> = dub_translate::WHISPER_LANGS.iter().map(|(c, _)| *c).collect();
     let tts_provider = models::tts_provider(&st.models_root);
@@ -30,7 +38,9 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         models::LlmBackend::OpenRouter => models::openrouter_model(&st.models_root, "llm"),
         models::LlmBackend::Agent => String::new(),
     };
+    let engine_capabilities = crate::components::capabilities::snapshot(&st, sel.clone()).await;
     Json(json!({
+        "engine_capabilities": engine_capabilities,
         "device": o.device,
         "tts_quant": o.tts_quant,
         "asr_model": o.asr_model,
@@ -57,8 +67,22 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
     }))
 }
 
-pub(super) fn which_ffmpeg() -> bool {
-    setup::ffmpeg_on_path()
+pub(super) async fn which_ffmpeg(st: &AppState) -> bool {
+    if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        return setup::ffmpeg_on_path();
+    }
+    let root = st.repo_root.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let snapshot = crate::audio::media::tool_snapshot(&root)?;
+        crate::audio::media::media_directory(Some(&root), Some(&snapshot))
+    }).await.map_err(|error| error.to_string()).and_then(|result| result);
+    match result {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("ffmpeg unavailable: {error}");
+            false
+        }
+    }
 }
 
 /// PUT /settings/hf-mirror {"source":"official"|"mirror"}: where huggingface.co downloads go (official host or
@@ -78,4 +102,49 @@ pub(super) async fn set_hf_mirror_source(State(st): State<AppState>, Json(body):
 /// GET /hw/snapshot — снимок GPU/VRAM/темп/мощность + RAM для монитора ресурсов.
 pub(super) async fn hw_snapshot() -> Json<hw::HardwareSnapshot> {
     Json(tokio::task::spawn_blocking(hw::snapshot).await.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn capabilities_keeps_cloud_selection_and_adds_local_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let mut state = AppState::new(root.path());
+        state.models_root = root.path().join("isolated");
+        std::fs::create_dir_all(&state.models_root).unwrap();
+        std::fs::write(state.models_root.join("active.json"), json!({
+            "tts_provider":"google", "google_tts_model":"private-choice", "asr_engine":"parakeet",
+            "asr":"ultra-int8", "tts_backend":"cpu", "asr_backend":"cpu"
+        }).to_string()).unwrap();
+        let Json(response) = capabilities(State(state)).await;
+        assert_eq!(response["models"]["tts"], "private-choice");
+        assert_eq!(response["tts_provider"], "google");
+        assert_eq!(response["selection"]["asr"], "ultra-int8");
+        assert_eq!(response["modes"], json!(["speech","listening"]));
+        let caps = &response["engine_capabilities"];
+        assert_eq!(caps["schema"], 1);
+        assert!(!caps.to_string().contains("private-choice"));
+        let routes = caps["routes"].as_array().unwrap();
+        let ids: std::collections::HashSet<_> = routes.iter().map(|r| r["route_id"].as_str().unwrap()).collect();
+        assert_eq!(ids.len(), routes.len());
+        for row in routes {
+            assert!(row["targets"].is_array());
+            for key in ["runningTargetId", "pendingTargetId", "restartRequired"] {
+                assert_eq!(row.get(key), Some(&Value::Null));
+            }
+            for target in row["targets"].as_array().unwrap() {
+                assert_ne!(target["state"], "ready");
+                assert!(target["reason"].is_string());
+                assert!(target["targetId"].as_str().unwrap().starts_with("t1-"));
+                assert!(target.get("ordinal").is_none() && target.get("name").is_none());
+            }
+        }
+        assert!(routes.iter().any(|r| r["engine"] == "audio.cpp" && r["targets"][0].is_object()));
+        assert!(routes.iter().all(|r| r["selectable"] == false && r["selection_reason"].is_string()));
+        assert!(!caps.to_string().contains("isolated"));
+        assert!(routes.iter().any(|r| r["model"] == "parakeet-ultra" && r["selected"] == true));
+        assert!(!routes.iter().any(|r| r["task"] == "tts" && r["selected"] == true));
+    }
 }

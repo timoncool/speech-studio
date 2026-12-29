@@ -8,6 +8,8 @@ use nvml_wrapper::Nvml;
 use serde::Serialize;
 use sysinfo::{Pid, System};
 
+pub mod cards;
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HardwareSnapshot {
@@ -25,9 +27,16 @@ pub struct HardwareSnapshot {
     pub message: String,
 }
 
-fn nvml() -> &'static Mutex<Option<Nvml>> {
-    static N: OnceLock<Mutex<Option<Nvml>>> = OnceLock::new();
-    N.get_or_init(|| Mutex::new(None))
+fn nvml() -> Result<&'static Nvml, cards::Error> {
+    static N: OnceLock<Nvml> = OnceLock::new();
+    if let Some(n) = N.get() {
+        return Ok(n);
+    }
+    let n = Nvml::init().map_err(|e| {
+        tracing::warn!("NVML init: {e}");
+        cards::Error::Nvml
+    })?;
+    Ok(N.get_or_init(|| n))
 }
 
 fn sysinfo() -> &'static Mutex<System> {
@@ -38,43 +47,34 @@ fn sysinfo() -> &'static Mutex<System> {
 pub fn snapshot_with(no_nvidia: &str) -> HardwareSnapshot {
     let mut snap = HardwareSnapshot::default();
 
-    // GPU через NVML (ленивая инициализация на первом опросе); карта — та, что у CUDA.
-    let pci = gpu_report().pci_bus_id;
-    let mut ng = nvml().lock().unwrap();
-    if ng.is_none() {
-        match Nvml::init() {
-            Ok(n) => *ng = Some(n),
-            Err(e) => snap.message = format!("NVML init: {e}"),
-        }
-    }
-    if let Some(n) = ng.as_ref() {
-        match our_device(n, pci.as_deref()) {
-            Ok(d) => {
-                snap.gpu_name = d.name().unwrap_or_else(|_| "NVIDIA GPU".into());
-                if let Ok(m) = d.memory_info() {
-                    snap.total_vram = m.total;
-                    snap.used_vram = m.used;
-                    snap.free_vram = m.free;
-                }
-                if let Ok(u) = d.utilization_rates() {
-                    snap.gpu_utilization = u.gpu as f64;
-                }
-                if let Ok(t) = d.temperature(TemperatureSensor::Gpu) {
-                    snap.temperature = t as f64;
-                }
-                if let Ok(p) = d.power_usage() {
-                    snap.power_draw = p as f64 / 1000.0;
-                }
-                if let Ok(l) = d.power_management_limit() {
-                    snap.power_limit = l as f64 / 1000.0;
-                }
+    if let Err(error) = cards::our_device(|d| {
+        snap.gpu_name = d.name().unwrap_or_else(|_| "NVIDIA GPU".into());
+        match d.memory_info() {
+            Ok(m) => {
+                snap.total_vram = m.total;
+                snap.used_vram = m.used;
+                snap.free_vram = m.free;
             }
-            Err(e) => snap.message = format!("NVML device: {e}"),
+            Err(e) => snap.message = format!("NVML memory: {e}"),
         }
-    } else if snap.message.is_empty() {
-        snap.message = no_nvidia.to_owned();
+        if let Ok(u) = d.utilization_rates() {
+            snap.gpu_utilization = u.gpu as f64;
+        }
+        if let Ok(t) = d.temperature(TemperatureSensor::Gpu) {
+            snap.temperature = t as f64;
+        }
+        if let Ok(p) = d.power_usage() {
+            snap.power_draw = p as f64 / 1000.0;
+        }
+        if let Ok(l) = d.power_management_limit() {
+            snap.power_limit = l as f64 / 1000.0;
+        }
+    }) {
+        snap.message = match error {
+            cards::Error::NoDriver | cards::Error::NoDevice => no_nvidia.to_owned(),
+            _ => format!("NVML device: {error:?}"),
+        };
     }
-    drop(ng);
 
     // RAM системы + процесса через sysinfo.
     let mut sg = sysinfo().lock().unwrap();
@@ -97,17 +97,12 @@ pub fn total_ram() -> u64 {
     sg.total_memory()
 }
 
-/// Видеопамять карты, на которой считает CUDA, байт (NVML); 0 — карты нет или NVML не ответил.
+/// Видеопамять карты CUDA 0, байт; в старом интерфейсе 0 означает отсутствие данных.
 pub fn total_vram() -> u64 {
-    let pci = gpu_report().pci_bus_id;
-    let mut ng = nvml().lock().unwrap();
-    if ng.is_none() {
-        *ng = Nvml::init().ok();
-    }
-    ng.as_ref()
-        .and_then(|n| our_device(n, pci.as_deref()).ok())
-        .and_then(|d| d.memory_info().ok())
-        .map_or(0, |m| m.total)
+    cards::inventory().ok()
+        .and_then(|inventory| inventory.cards.into_iter().find(|card| card.ordinal == 0))
+        .and_then(|card| card.total_bytes)
+        .unwrap_or(0)
 }
 
 // ── Видеокарта против требований CUDA 13 ─────────────────────────────────────
@@ -115,8 +110,7 @@ pub fn total_vram() -> u64 {
 // Весь GPU-стек (llama.cpp, Higgs, onnxruntime CUDA-EP, BSRoformer) собран под CUDA 13: ему нужен драйвер,
 // поддерживающий CUDA 13 (ветка 580+, «minor version compatibility» NVIDIA), и карта не старше Turing
 // (compute capability 7.5: CUDA 13 убрала Maxwell, Pascal и Volta). Решение берётся у самого драйвера CUDA
-// (nvcuda.dll: cuDriverGetVersion и атрибуты устройства 0 — той карты, что возьмут движки); NVML — только
-// имя карты и версия драйвера для показа.
+// (cuDriverGetVersion и атрибуты каждого устройства); NVML не определяет порядок или совместимость.
 
 /// Bytes in the gigabyte memory is counted in: a "24 GB" card has 24 × 2³⁰ bytes, not 24 × 10⁹.
 pub const GIB: f64 = (1u64 << 30) as f64;
@@ -169,9 +163,9 @@ pub struct GpuReport {
     pub reason: Option<&'static str>,
     pub min_driver: u32,
     pub min_compute: String,
-    /// PCI bus id of the card CUDA uses, by which NVML names it: NVML does not follow CUDA_VISIBLE_DEVICES.
+    /// Reserved for wire compatibility; hardware identifiers stay out of the report.
     pub pci_bus_id: Option<String>,
-    /// Every NVIDIA card in PCI bus order, the order CUDA_VISIBLE_DEVICES counts in with CUDA_DEVICE_ORDER=PCI_BUS_ID.
+    /// Visible cards with a provable CUDA_DEVICE_ORDER=PCI_BUS_ID selection index.
     pub cards: Vec<GpuCard>,
     /// The card chosen in the settings, when one is.
     pub chosen: Option<u32>,
@@ -290,103 +284,37 @@ fn probe_adapter() -> Option<String> {
     None
 }
 
-/// Отчёт о видеокарте (считается один раз за процесс: драйвер не меняется без перезапуска приложения).
+/// Отчёт о карте CUDA 0, с которой работают движки без явного выбора устройства.
 pub fn gpu_report() -> GpuReport {
-    static R: OnceLock<GpuReport> = OnceLock::new();
-    R.get_or_init(probe_gpu).clone()
+    cards::report()
 }
 
-fn probe_gpu() -> GpuReport {
-    let mut r = GpuReport { min_driver: CUDA13_DRIVER, min_compute: format!("{}.{}", CUDA13_OLDEST.0, CUDA13_OLDEST.1), ..Default::default() };
-    r.chosen = chosen_card();
-    match cuda_driver_probe() {
-        CudaProbe::NoDriver => {
-            r.reason = Some("no_nvidia");
-            return r;
-        }
-        CudaProbe::NoDevice => {
-            r.nvidia = true;
-            r.reason = Some("no_device");
-        }
-        CudaProbe::Failed(what) => {
-            r.nvidia = true;
-            tracing::warn!("the CUDA driver does not answer: {what}");
-            r.reason = Some("cuda_init");
-        }
-        CudaProbe::Ok { version, compute, pci } => {
-            r.nvidia = true;
-            r.pci_bus_id = pci;
-            r.cuda_driver = Some(format!("{}.{}", version / 1000, (version % 1000) / 10));
-            r.compute = Some(format!("{}.{}", compute.0, compute.1));
-            match cuda13_verdict(compute, version) {
-                Ok(()) => r.cuda13_ok = true,
-                Err(why) => r.reason = Some(why),
-            }
-            r.cuda_build = cuda_build(compute, version);
-        }
-    }
-    let mut ng = nvml().lock().unwrap_or_else(|e| e.into_inner());
-    if ng.is_none() {
-        match Nvml::init() {
-            Ok(n) => *ng = Some(n),
-            Err(e) => tracing::warn!("NVML init: {e}; the card name and driver version are not shown"),
-        }
-    }
-    if let Some(n) = ng.as_ref() {
-        r.driver_version = n.sys_driver_version().ok();
-        let count = n.device_count().unwrap_or(0);
-        r.cards = (0..count)
-            .filter_map(|i| {
-                let d = n.device_by_index(i).ok()?;
-                Some(GpuCard { index: i, name: d.name().ok()?, memory_mb: d.memory_info().map(|m| m.total >> 20).unwrap_or(0) })
-            })
-            .collect();
-        r.name = our_device(n, r.pci_bus_id.as_deref()).and_then(|d| d.name()).ok();
-        if let Some(i) = r.chosen.filter(|i| *i >= count) {
-            tracing::warn!("the graphics card {i} chosen in the settings is not in this computer ({count} NVIDIA cards)");
-            r.reason = Some("gpu_missing");
-            r.cuda13_ok = false;
-            r.cuda_build = None;
-        }
-    }
-    r
+struct CudaDevice {
+    ordinal: u32,
+    uuid: Option<[u8; 16]>,
+    pci: Option<cards::PciId>,
+    name: Option<String>,
+    total_bytes: Option<u64>,
+    compute: Option<(u32, u32)>,
 }
 
-/// The card chosen in the settings, as the process environment carries it (see app::runtime::apply_gpu_choice).
-fn chosen_card() -> Option<u32> {
-    (std::env::var("CUDA_DEVICE_ORDER").as_deref() == Ok("PCI_BUS_ID"))
-        .then(|| std::env::var("CUDA_VISIBLE_DEVICES").ok()?.trim().parse().ok())
-        .flatten()
-}
-
-/// The NVML device of the card CUDA uses: by its PCI bus id; with no id (a driver without cuDeviceGetPCIBusId) only a
-/// single card is unambiguous.
-fn our_device<'a>(n: &'a Nvml, pci: Option<&str>) -> Result<nvml_wrapper::Device<'a>, nvml_wrapper::error::NvmlError> {
-    match pci {
-        Some(id) => n.device_by_pci_bus_id(id),
-        None if n.device_count()? == 1 => n.device_by_index(0),
-        None => Err(nvml_wrapper::error::NvmlError::NotFound),
-    }
-}
-
-enum CudaProbe {
-    NoDriver,
-    NoDevice,
-    Failed(String),
-    Ok { version: u32, compute: (u32, u32), pci: Option<String> },
+struct CudaProbe {
+    version: Option<u32>,
+    devices: Vec<CudaDevice>,
+    complete: bool,
 }
 
 #[cfg(windows)]
-fn cuda_driver_probe() -> CudaProbe {
+fn load_driver() -> Result<DriverApi, cards::Error> {
     use std::os::windows::ffi::OsStrExt;
 
     let wide: Vec<u16> = std::ffi::OsStr::new("nvcuda.dll").encode_wide().chain(std::iter::once(0)).collect();
     // Модуль не выгружаем: движки процесса всё равно работают через тот же драйвер.
     let module = unsafe { LoadLibraryW(wide.as_ptr()) };
     if module.is_null() {
-        return CudaProbe::NoDriver;
+        return Err(cards::Error::NoDriver);
     }
-    driver_api_probe(|name| unsafe { GetProcAddress(module, name.as_ptr()) })
+    unsafe { DriverApi::load(|name| GetProcAddress(module, name.as_ptr())) }
 }
 
 #[cfg(windows)]
@@ -396,73 +324,133 @@ extern "system" {
 }
 
 /// Linux: тот же API драйвера из libcuda.so.1, которую ставит драйвер NVIDIA.
-#[cfg(not(windows))]
-fn cuda_driver_probe() -> CudaProbe {
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn load_driver() -> Result<DriverApi, cards::Error> {
     // Модуль не выгружаем: движки процесса всё равно работают через тот же драйвер.
     let module = unsafe { libc::dlopen(c"libcuda.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
     if module.is_null() {
-        return CudaProbe::NoDriver;
+        return Err(cards::Error::NoDriver);
     }
-    driver_api_probe(|name| unsafe { libc::dlsym(module, name.as_ptr().cast()) })
+    unsafe { DriverApi::load(|name| libc::dlsym(module, name.as_ptr().cast())) }
 }
 
-/// Версия драйвера, наличие карты и compute capability карты 0 через CUDA driver API; `sym` даёт адрес функции
-/// по имени с нулём на конце.
-fn driver_api_probe(sym: impl Fn(&[u8]) -> *mut std::ffi::c_void) -> CudaProbe {
-    use std::ffi::c_void;
-    type CuInit = unsafe extern "system" fn(u32) -> i32;
-    type CuDriverGetVersion = unsafe extern "system" fn(*mut i32) -> i32;
-    type CuDeviceGetCount = unsafe extern "system" fn(*mut i32) -> i32;
-    type CuDeviceGetAttribute = unsafe extern "system" fn(*mut i32, i32, i32) -> i32;
-    // CUdevice_attribute из cuda.h.
-    const COMPUTE_CAPABILITY_MAJOR: i32 = 75;
-    const COMPUTE_CAPABILITY_MINOR: i32 = 76;
+#[cfg(target_os = "macos")]
+fn load_driver() -> Result<DriverApi, cards::Error> {
+    Err(cards::Error::NoDriver)
+}
 
-    let (init, version, count, attr) = (sym(b"cuInit\0"), sym(b"cuDriverGetVersion\0"), sym(b"cuDeviceGetCount\0"), sym(b"cuDeviceGetAttribute\0"));
-    if init.is_null() || version.is_null() || count.is_null() || attr.is_null() {
-        return CudaProbe::Failed("the CUDA driver library without the driver API functions".into());
+fn cuda_driver_probe() -> Result<CudaProbe, cards::Error> {
+    static DRIVER: OnceLock<Result<DriverApi, cards::Error>> = OnceLock::new();
+    driver_api_probe(DRIVER.get_or_init(load_driver).as_ref().map_err(|e| *e)?)
+}
+
+type CuInt = unsafe extern "system" fn(*mut i32) -> i32;
+type CuText = unsafe extern "system" fn(*mut u8, i32, i32) -> i32;
+
+struct DriverApi {
+    init: unsafe extern "system" fn(u32) -> i32,
+    count: CuInt,
+    get: unsafe extern "system" fn(*mut i32, i32) -> i32,
+    version: Option<CuInt>,
+    attr: Option<unsafe extern "system" fn(*mut i32, i32, i32) -> i32>,
+    uuid: Option<unsafe extern "system" fn(*mut [u8; 16], i32) -> i32>,
+    bus: Option<CuText>,
+    name: Option<CuText>,
+    total: Option<unsafe extern "system" fn(*mut usize, i32) -> i32>,
+}
+
+impl DriverApi {
+    /// The resolver must supply the named CUDA driver functions with process lifetime.
+    unsafe fn load(sym: impl Fn(&[u8]) -> *mut std::ffi::c_void) -> Result<Self, cards::Error> {
+        macro_rules! function {
+            ($name:literal, $ty:ty) => {{
+                let ptr = sym(concat!($name, "\0").as_bytes());
+                (!ptr.is_null()).then(|| unsafe { std::mem::transmute::<*mut std::ffi::c_void, $ty>(ptr) })
+            }};
+        }
+        Ok(Self {
+            init: function!("cuInit", unsafe extern "system" fn(u32) -> i32).ok_or(cards::Error::CudaInit)?,
+            count: function!("cuDeviceGetCount", CuInt).ok_or(cards::Error::CudaInit)?,
+            get: function!("cuDeviceGet", unsafe extern "system" fn(*mut i32, i32) -> i32).ok_or(cards::Error::CudaInit)?,
+            version: function!("cuDriverGetVersion", CuInt),
+            attr: function!("cuDeviceGetAttribute", unsafe extern "system" fn(*mut i32, i32, i32) -> i32),
+            // Only v2 distinguishes MIG instances from their physical parent.
+            uuid: function!("cuDeviceGetUuid_v2", unsafe extern "system" fn(*mut [u8; 16], i32) -> i32),
+            bus: function!("cuDeviceGetPCIBusId", CuText),
+            name: function!("cuDeviceGetName", CuText),
+            total: function!("cuDeviceTotalMem_v2", unsafe extern "system" fn(*mut usize, i32) -> i32),
+        })
     }
-    unsafe {
-        let init = std::mem::transmute::<*mut c_void, CuInit>(init);
-        let version = std::mem::transmute::<*mut c_void, CuDriverGetVersion>(version);
-        let count = std::mem::transmute::<*mut c_void, CuDeviceGetCount>(count);
-        let attr = std::mem::transmute::<*mut c_void, CuDeviceGetAttribute>(attr);
-        let mut v = 0i32;
-        let rc = version(&mut v);
-        if rc != 0 {
-            return CudaProbe::Failed(format!("cuDriverGetVersion: CUresult {rc}"));
+}
+
+fn driver_api_probe(api: &DriverApi) -> Result<CudaProbe, cards::Error> {
+    use cards::Error;
+    let mut count = 0;
+    match unsafe { (api.init)(0) } {
+        0 => (),
+        100 => return Err(Error::NoDevice),
+        rc => {
+            tracing::warn!("cuInit: CUresult {rc}");
+            return Err(Error::CudaInit);
         }
-        let rc = init(0);
-        if rc == 100 {
-            return CudaProbe::NoDevice; // CUDA_ERROR_NO_DEVICE
-        }
-        if rc != 0 {
-            return CudaProbe::Failed(format!("cuInit: CUresult {rc}"));
-        }
-        let mut n = 0i32;
-        let rc = count(&mut n);
-        if rc != 0 {
-            return CudaProbe::Failed(format!("cuDeviceGetCount: CUresult {rc}"));
-        }
-        if n < 1 {
-            return CudaProbe::NoDevice;
-        }
-        let (mut major, mut minor) = (0i32, 0i32);
-        let rc = attr(&mut major, COMPUTE_CAPABILITY_MAJOR, 0);
-        let rc2 = attr(&mut minor, COMPUTE_CAPABILITY_MINOR, 0);
-        if rc != 0 || rc2 != 0 {
-            return CudaProbe::Failed(format!("cuDeviceGetAttribute: CUresult {rc}/{rc2}"));
-        }
-        let bus = sym(b"cuDeviceGetPCIBusId\0");
-        let pci = (!bus.is_null()).then(|| {
-            type CuDeviceGetPciBusId = unsafe extern "system" fn(*mut u8, i32, i32) -> i32;
-            let bus = std::mem::transmute::<*mut c_void, CuDeviceGetPciBusId>(bus);
-            let mut buf = [0u8; 32];
-            (bus(buf.as_mut_ptr(), buf.len() as i32, 0) == 0)
-                .then(|| String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(buf.len())]).into_owned())
-        }).flatten();
-        CudaProbe::Ok { version: v.max(0) as u32, compute: (major.max(0) as u32, minor.max(0) as u32), pci }
     }
+    let rc = unsafe { (api.count)(&mut count) };
+    if rc == 100 || (rc == 0 && count == 0) {
+        return Err(Error::NoDevice);
+    }
+    if rc != 0 || count < 0 {
+        tracing::warn!("cuDeviceGetCount: CUresult {rc}");
+        return Err(Error::CudaInit);
+    }
+    let version = api.version.and_then(|get| {
+        let mut version = 0;
+        (unsafe { get(&mut version) } == 0 && version > 0).then_some(version as u32)
+    });
+    let mut devices = Vec::new();
+    for ordinal in 0..count {
+        let mut device = 0;
+        let rc = unsafe { (api.get)(&mut device, ordinal) };
+        if rc != 0 {
+            tracing::warn!("cuDeviceGet: CUresult {rc}");
+            continue;
+        }
+        let text = |read: CuText| {
+            let mut buf = [0; 256];
+            if unsafe { read(buf.as_mut_ptr(), buf.len() as i32, device) } != 0 {
+                return None;
+            }
+            let end = buf.iter().position(|b| *b == 0)?;
+            (end != 0).then(|| String::from_utf8_lossy(&buf[..end]).into_owned())
+        };
+        let compute = api.attr.and_then(|attr| {
+            const COMPUTE_CAPABILITY_MAJOR: i32 = 75;
+            const COMPUTE_CAPABILITY_MINOR: i32 = 76;
+            let (mut major, mut minor) = (0, 0);
+            let rc = unsafe { attr(&mut major, COMPUTE_CAPABILITY_MAJOR, device) };
+            let rc2 = unsafe { attr(&mut minor, COMPUTE_CAPABILITY_MINOR, device) };
+            (rc == 0 && rc2 == 0 && major > 0 && minor >= 0).then_some((major as u32, minor as u32))
+        });
+        let uuid = api.uuid.and_then(|get| {
+            let mut bytes = [0; 16];
+            (unsafe { get(&mut bytes, device) } == 0 && bytes != [0; 16]).then_some(bytes)
+        });
+        let total_bytes = api.total.and_then(|get| {
+            let mut bytes = 0;
+            (unsafe { get(&mut bytes, device) } == 0 && bytes > 0).then_some(bytes as u64)
+        });
+        devices.push(CudaDevice {
+            ordinal: ordinal as u32,
+            uuid,
+            pci: api.bus.and_then(text).as_deref().and_then(cards::pci_id),
+            name: api.name.and_then(text),
+            total_bytes,
+            compute,
+        });
+    }
+    if devices.is_empty() {
+        return Err(Error::CudaInit);
+    }
+    Ok(CudaProbe { version, complete: devices.len() == count as usize, devices })
 }
 
 

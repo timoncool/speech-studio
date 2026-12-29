@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { WINDOW_ID } from "../src/lib/api";
-import { PROJECT_CHANGED, SETTINGS_CHANGED, maskSecret, readPage, showChosenOptions, startBridge, takeArgs } from "../src/lib/mcpBridge";
+import { AGENT_ACTION, PRONUNCIATION, PROJECT_CHANGED, SETTINGS_CHANGED, label, maskSecret, readPage, showChosenOptions, startBridge, takeArgs } from "../src/lib/mcpBridge";
+
+vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 
 /** The stream the studio opens to the page, driven by the test. */
 class FakeStream {
@@ -121,6 +123,58 @@ describe("the page's side of the bridge", () => {
 });
 
 describe("what the agent reads of the page", () => {
+  it("uses the base even for a partial word, linked and nearby labels, and a nested private root", () => {
+    const marker = "private-reading-810";
+    const ruby = `a<ruby title="${marker}" data-ipa="${marker}">bc<rp>(</rp><rt>${marker}</rt><rp>)</rp><rtc><rt>${marker}</rt></rtc></ruby>d`;
+    document.body.innerHTML = `
+      <h2>${ruby}</h2>
+      <div data-mcp-secret><div id="private"><button title="${marker}">${marker}</button><input value="${marker}"></div></div>
+      <span id="linked">${ruby}<span aria-hidden="true">${marker}</span></span>
+      <button aria-labelledby="private linked"></button>
+      <label>${ruby}<input value="ordinary"></label>
+      <section><span>${ruby}</span><textarea></textarea></section>
+      <div ${PRONUNCIATION}><input placeholder="${marker}"><span ${PRONUNCIATION}="hint"><button>${marker}</button></span></div>
+      <button aria-label="Ordinary"><svg aria-hidden="true"></svg></button>`;
+    const source = document.body.innerHTML;
+    expect(label(document.querySelector("#private")!)).toBe("");
+    const page = readPage();
+    expect(page).not.toContain(marker);
+    expect(page).toContain("Page: abcd");
+    expect(page).toContain('button "abcd"');
+    expect(page).toContain('input text "abcd" value="ordinary"');
+    expect(page).toContain('textarea "abcd"');
+    expect(page).toContain('button "Ordinary"');
+    expect(document.body.innerHTML).toBe(source);
+  });
+
+  it("only reports public names and options to actions, replies and errors", async () => {
+    const marker = "private-option-269";
+    document.body.innerHTML = `<button title="${marker}"><ruby>Go<rt>${marker}</rt></ruby></button>
+      <select aria-label="Choice"><option value="plain">Plain</option><option data-mcp-secret value="${marker}">${marker}</option></select>`;
+    const actions: unknown[] = [];
+    const listen = (event: Event) => actions.push((event as CustomEvent).detail);
+    window.addEventListener(AGENT_ACTION, listen);
+    try {
+      const stream = FakeStream.last!;
+      await stream.send({ window: 7 });
+      posted.length = 0;
+      const page = readPage();
+      expect(page).toContain('options=["plain"]');
+      const ref = page.match(/(e\d+) button "Go"/)![1];
+      await stream.send({ id: "read", window: 7, command: "read_page" });
+      await stream.send({ id: "go", window: 7, command: "click", args: { ref } });
+      await stream.send({ id: "option", window: 7, command: "select", args: { text: "Choice", value: marker } });
+      await stream.send({ id: "missing", window: 7, command: "click", args: { text: marker } });
+      expect(actions).toContainEqual({ command: "click", args: { text: "Go" } });
+      expect(posted[1].body.result).toEqual({ text: "Clicked Go." });
+      expect(posted[2].body.error).toContain("plain");
+      expect(posted[3].body.error).toBeTruthy();
+      expect(JSON.stringify({ posted, actions })).not.toContain(marker);
+    } finally {
+      window.removeEventListener(AGENT_ACTION, listen);
+    }
+  });
+
   it("lists an open dialog first and a list's row as one line with its fields' values", () => {
     document.body.innerHTML = `
       <div data-mcp-context="segment s1 0:01.0→0:02.0 SPK 1: Hi"><button title="Play"><svg></svg></button><textarea>Привет</textarea></div>
@@ -191,5 +245,81 @@ describe("what the agent reads of the page", () => {
   it("refuses unknown arguments by name", () => {
     expect(() => takeArgs("editor_seek", { secs: 3 }, ["seconds", "segment_id"])).toThrow("editor_seek does not take secs; it takes seconds, segment_id.");
     expect(takeArgs("editor_seek", { seconds: 3 }, ["seconds"])).toEqual({ seconds: 3 });
+  });
+});
+
+describe("copying pronunciation text", () => {
+  function copy(range: Range, target: Element) {
+    const selection = document.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    const before = [selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset, document.activeElement];
+    const clipboardData = new DataTransfer();
+    const event = new ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData });
+    target.dispatchEvent(event);
+    expect([selection.anchorNode, selection.anchorOffset, selection.focusNode, selection.focusOffset, document.activeElement]).toEqual(before);
+    selection.removeAllRanges();
+    return { handled: event.defaultPrevented, text: clipboardData.getData("text/plain") };
+  }
+
+  it("keeps adjacent text, repeated words, astral characters and CRLF at the actual range offsets", () => {
+    document.body.innerHTML = `<p>word <ruby>word<rt>private-reading</rt></ruby><span ${PRONUNCIATION}>漢<span ${PRONUNCIATION}="hint">private-ipa</span>字</span></p>`;
+    const root = document.querySelector("p")!;
+    const last = root.appendChild(document.createTextNode("\r\n\u{1F600}!"));
+    const source = root.outerHTML;
+    const range = document.createRange();
+    range.setStart(root.firstChild!, 1);
+    range.setEnd(last, 4);
+    expect(copy(range, root)).toEqual({ handled: true, text: "ord word漢字\r\n\u{1F600}" });
+    range.setStart(root.querySelector("ruby")!.firstChild!, 2);
+    range.setEnd(root.querySelector("rt")!.firstChild!, 3);
+    expect(copy(range, root)).toEqual({ handled: true, text: "rd" });
+    expect(root.outerHTML).toBe(source);
+  });
+
+  it("checks stylesheet ancestors in the live document for labels and partial copies", () => {
+    const style = document.head.appendChild(document.createElement("style"));
+    style.textContent = `
+      .transcript > p ruby .dup { display: none }
+      .transcript > p ruby .annotation { visibility: hidden }
+    `;
+    try {
+      document.body.innerHTML = `<section class="transcript"><p id="caption">ab<ruby>字<span class="dup"><b id="private">HIDDEN_IPA</b></span><span class="annotation"><i>PRIVATE</i></span><rt>reading</rt>語</ruby>cd</p></section>
+        <button aria-labelledby="caption private"></button><button>Three steps: start, turn, finish.</button>
+        <input aria-label="Records: Jazz Collection" value="Three steps: start, turn, finish.">`;
+      const root = document.querySelector("p")!;
+      const source = document.body.innerHTML;
+      const page = readPage();
+      expect(page).toContain('button "ab字語cd"');
+      expect(page).toContain('button "Three steps: start, turn, finish."');
+      expect(page).toContain('input text "Records: Jazz Collection" value="Three steps: start, turn, finish."');
+      expect(page).not.toMatch(/HIDDEN_IPA|PRIVATE|reading/);
+      const range = document.createRange();
+      range.setStart(root.firstChild!, 1);
+      range.setEnd(root.lastChild!, 1);
+      expect(copy(range, root)).toEqual({ handled: true, text: "b字語c" });
+      const hidden = root.querySelector("b")!.firstChild!;
+      range.setStart(hidden, 2);
+      expect(copy(range, root)).toEqual({ handled: true, text: "語c" });
+      range.setEnd(hidden, 5);
+      expect(copy(range, root)).toEqual({ handled: true, text: "" });
+      expect(document.body.innerHTML).toBe(source);
+    } finally {
+      style.remove();
+    }
+  });
+
+  it("excludes a selection rooted inside a hint or secret and leaves unrelated personal copies alone", () => {
+    document.body.innerHTML = `<ruby>base<rt><span>hidden</span></rt><span data-mcp-secret>secret</span></ruby><p>plain</p><input value="mine">`;
+    const range = document.createRange();
+    for (const part of Array.from(document.querySelectorAll("span"))) {
+      range.selectNodeContents(part.firstChild!);
+      expect(copy(range, part)).toEqual({ handled: true, text: "" });
+    }
+    const plain = document.querySelector("p")!;
+    range.selectNodeContents(plain);
+    expect(copy(range, plain).handled).toBe(false);
+    range.selectNodeContents(document.querySelector("ruby")!);
+    expect(copy(range, document.querySelector("input")!).handled).toBe(false);
   });
 });

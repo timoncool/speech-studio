@@ -1,0 +1,74 @@
+{
+  "en": {
+    "quality": {
+      "recognitionAdvisory": "Review the recognized text",
+      "recognitionAdvisoryHint": "Speech recognition may pick up a different word even if the take passed the check. Only saved results are shown here. Listen to the audio to judge what was said and how. Speech recognition can make mistakes and cannot verify stress, tones or pauses.",
+      "recognitionAdvisoryUnavailable": "Review is unavailable until the editor has an up-to-date saved state.",
+      "recognitionAdvisoryNone": "There are no saved substitutions for the current takes that passed the word check.",
+      "recognitionAdvisoryJump": "Go to block {{block}} (take {{take}})",
+      "recognitionAdvisoryPartial": "Only some of the substitutions in this take are shown.",
+      "recognitionAdvisoryNoExamples": "The check flagged substitutions, but no examples are available.",
+      "recognitionAdvisoryLimit": "Hidden takes with substitutions: {{n}}."
+    }
+  },
+  "ru": {
+    "quality": {
+      "recognitionAdvisory": "Сверить распознанный текст",
+      "recognitionAdvisoryHint": "Распознаватель может услышать другое слово, даже если дубль прошёл проверку. Здесь только сохранённые результаты. Слушайте, чтобы решить, что и как произнесено: распознавание может ошибаться и не подтверждает ударения, тоны или паузы.",
+      "recognitionAdvisoryUnavailable": "Сверка недоступна, пока в редакторе нет актуального сохранённого состояния.",
+      "recognitionAdvisoryNone": "У текущих дублей, прошедших проверку слов, нет сохранённых замен.",
+      "recognitionAdvisoryJump": "К блоку {{block}} (дубль {{take}})",
+      "recognitionAdvisoryPartial": "Показана только часть замен этого дубля.",
+      "recognitionAdvisoryNoExamples": "Проверка отметила замены, но примеры недоступны.",
+      "recognitionAdvisoryLimit": "Скрыто дублей с заменами: {{n}}."
+    }
+  },
+  "zh": {
+    "quality": {
+      "recognitionAdvisory": "核对识别出的文本",
+      "recognitionAdvisoryHint": "即使配音通过了检查，语音识别系统也可能把某个词听成另一个词。这里只显示已保存的结果。请听录音，自己判断说了什么、是怎么说的。语音识别可能出错，也无法确认重音、声调或停顿是否正确。",
+      "recognitionAdvisoryUnavailable": "编辑器尚未保存当前状态，暂时无法核对。",
+      "recognitionAdvisoryNone": "当前通过词语检查的配音没有已保存的词语替换记录。",
+      "recognitionAdvisoryJump": "跳转到块 {{block}}（第 {{take}} 条配音）",
+      "recognitionAdvisoryPartial": "这里只显示了这条配音中的部分词语替换。",
+      "recognitionAdvisoryNoExamples": "检查发现了词语替换，但没有可用的示例。",
+      "recognitionAdvisoryLimit": "另有 {{n}} 条存在词语替换的配音未显示。"
+    }
+  },
+  "es": {
+    "quality": {
+      "recognitionAdvisory": "Revisar el texto reconocido",
+      "recognitionAdvisoryHint": "El sistema de reconocimiento de voz puede interpretar una palabra como otra aunque la toma haya superado la comprobación. Aquí solo se muestran los resultados guardados. Escucha el audio para determinar qué se dijo y cómo. El reconocimiento de voz puede equivocarse y no permite confirmar la acentuación, los tonos ni las pausas.",
+      "recognitionAdvisoryUnavailable": "La revisión no está disponible hasta que se guarde el estado actual del editor.",
+      "recognitionAdvisoryNone": "No hay sustituciones guardadas para las tomas actuales que superaron la comprobación de palabras.",
+      "recognitionAdvisoryJump": "Ir al bloque {{block}} (toma {{take}})",
+      "recognitionAdvisoryPartial": "Solo se muestran algunas de las sustituciones de esta toma.",
+      "recognitionAdvisoryNoExamples": "La comprobación detectó sustituciones, pero no hay ejemplos disponibles.",
+      "recognitionAdvisoryLimit": "Tomas ocultas con sustituciones: {{n}}."
+    }
+  },
+  "pt": {
+    "quality": {
+      "recognitionAdvisory": "Conferir o texto reconhecido",
+      "recognitionAdvisoryHint": "O sistema de reconhecimento de fala pode confundir uma palavra com outra mesmo que a tomada tenha passado na verificação. Aqui só aparecem os resultados salvos. Ouça o áudio para avaliar o que foi dito e como. O reconhecimento de fala pode errar e não permite confirmar a acentuação, os tons nem as pausas.",
+      "recognitionAdvisoryUnavailable": "A conferência só estará disponível quando o estado atual do editor estiver salvo.",
+      "recognitionAdvisoryNone": "Não há substituições salvas para as tomadas atuais que passaram na verificação de palavras.",
+      "recognitionAdvisoryJump": "Ir para o bloco {{block}} (tomada {{take}})",
+      "recognitionAdvisoryPartial": "Apenas parte das substituições desta tomada é exibida.",
+      "recognitionAdvisoryNoExamples": "A verificação apontou substituições, mas não há exemplos disponíveis.",
+      "recognitionAdvisoryLimit": "Tomadas ocultas com substituições: {{n}}."
+    }
+  },
+  "fr": {
+    "quality": {
+      "recognitionAdvisory": "Vérifier le texte reconnu",
+      "recognitionAdvisoryHint": "Le système de reconnaissance vocale peut confondre un mot avec un autre même si la prise a passé le contrôle. Seuls les résultats enregistrés s’affichent ici. Écoutez l’audio pour déterminer ce qui a été dit et comment. La reconnaissance vocale peut se tromper et ne permet pas de confirmer l’accentuation, les tons ni les pauses.",
+      "recognitionAdvisoryUnavailable": "La vérification est indisponible tant que l’état actuel de l’éditeur n’a pas été enregistré.",
+      "recognitionAdvisoryNone": "Aucune substitution n’a été enregistrée pour les prises actuelles qui ont passé le contrôle des mots.",
+      "recognitionAdvisoryJump": "Aller au bloc {{block}} (prise {{take}})",
+      "recognitionAdvisoryPartial": "Seule une partie des substitutions de cette prise est affichée.",
+      "recognitionAdvisoryNoExamples": "Le contrôle a signalé des substitutions, mais aucun exemple n’est disponible.",
+      "recognitionAdvisoryLimit": "Prises masquées avec des substitutions : {{n}}."
+    }
+  }
+}

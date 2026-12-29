@@ -1,0 +1,62 @@
+{
+  "en": {
+    "speech": {
+      "deliveryOpen": "Edit delivery",
+      "deliveryTitle": "Block delivery",
+      "deliveryConflict": "The block or project changed. Close this window and reopen it to edit the latest version.",
+      "deliveryNeedsRender": "To hear changes to text, tags or direction, render a new take.",
+      "deliveryPlaybackOnly": "Playback and export only",
+      "deliveryApply": "Apply"
+    }
+  },
+  "ru": {
+    "speech": {
+      "deliveryOpen": "Изменить подачу",
+      "deliveryTitle": "Подача блока",
+      "deliveryConflict": "Блок или проект изменился. Закройте окно и откройте заново, чтобы править актуальную версию.",
+      "deliveryNeedsRender": "Чтобы услышать изменения текста, тегов или указаний, озвучьте блок заново.",
+      "deliveryPlaybackOnly": "Только прослушивание и экспорт",
+      "deliveryApply": "Применить"
+    }
+  },
+  "zh": {
+    "speech": {
+      "deliveryOpen": "调整朗读方式",
+      "deliveryTitle": "文本块朗读方式",
+      "deliveryConflict": "文本块或项目已更改。请关闭并重新打开此窗口，以编辑最新版本。",
+      "deliveryNeedsRender": "修改文字、标签或朗读指示后，需重新合成才能听到效果。",
+      "deliveryPlaybackOnly": "仅影响播放和导出",
+      "deliveryApply": "应用"
+    }
+  },
+  "es": {
+    "speech": {
+      "deliveryOpen": "Editar la interpretación",
+      "deliveryTitle": "Interpretación del bloque",
+      "deliveryConflict": "El bloque o el proyecto ha cambiado. Cierra esta ventana y vuelve a abrirla para editar la última versión.",
+      "deliveryNeedsRender": "Para oír los cambios en el texto, las etiquetas o las indicaciones, genera una nueva toma.",
+      "deliveryPlaybackOnly": "Solo reproducción y exportación",
+      "deliveryApply": "Aplicar"
+    }
+  },
+  "pt": {
+    "speech": {
+      "deliveryOpen": "Editar interpretação",
+      "deliveryTitle": "Interpretação do bloco",
+      "deliveryConflict": "O bloco ou o projeto mudou. Feche e reabra esta janela para editar a versão mais recente.",
+      "deliveryNeedsRender": "Para ouvir as alterações no texto, nas etiquetas ou nas instruções, gere uma nova tomada.",
+      "deliveryPlaybackOnly": "Apenas reprodução e exportação",
+      "deliveryApply": "Aplicar"
+    }
+  },
+  "fr": {
+    "speech": {
+      "deliveryOpen": "Modifier l’interprétation",
+      "deliveryTitle": "Interprétation du bloc",
+      "deliveryConflict": "Le bloc ou le projet a changé. Fermez et rouvrez cette fenêtre pour modifier la dernière version.",
+      "deliveryNeedsRender": "Pour entendre les modifications du texte, des balises ou des consignes, générez une nouvelle prise.",
+      "deliveryPlaybackOnly": "Lecture et exportation uniquement",
+      "deliveryApply": "Appliquer"
+    }
+  }
+}

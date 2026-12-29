@@ -3,9 +3,11 @@
 use std::path::PathBuf;
 
 use axum::http::Method;
+use axum::response::Response;
 use serde_json::{json, Value};
 
-use super::{body_without, get, object, pid, post, project_only, project_path, segment, send, text, Call, Payload, Tool};
+use super::{body_without, get, object, pid, post, project_only, project_path, query, segment, send, text, Call, Payload, Tool};
+use crate::app::{revisions::parse_revision, text_api::DICTIONARY_REV_HEADER};
 
 fn listen_pid() -> Value {
     json!({ "type": "string", "description": "recording id (listen_create_from_file, projects_list with kind listening)" })
@@ -27,14 +29,186 @@ fn local_file(args: &Value, name: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
+const LIST_SCOPES: [&str; 3] = ["library", "live", "all"];
+
+pub(super) fn list_scope_schema() -> Value {
+    json!({
+        "type": "string", "enum": LIST_SCOPES,
+        "description": "library excludes Live sessions; live selects only sessions with a Live marker; all includes both. Older projects without a marker stay in the library regardless of name."
+    })
+}
+
+pub(super) fn list_scope(args: &Value) -> Result<Option<String>, String> {
+    let fields = args.as_object().ok_or("List arguments must be an object")?;
+    match fields.get("scope") {
+        None => Ok(None),
+        Some(Value::String(scope)) if LIST_SCOPES.contains(&scope.as_str()) => Ok(Some(scope.clone())),
+        Some(_) => Err("bad_scope: 'scope' must be library, live or all".into()),
+    }
+}
+
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
+fn dictionary_number(args: &Value, name: &str, minimum: u64) -> Result<Option<u64>, String> {
+    let Some(value) = args.get(name) else { return Ok(None) };
+    value.as_u64()
+        .filter(|number| (minimum..=MAX_SAFE_INTEGER).contains(number))
+        .map(Some)
+        .ok_or_else(|| format!("'{name}' must be an integer from {minimum} to {MAX_SAFE_INTEGER}"))
+}
+
+pub(super) enum Dictionary {
+    Global,
+    Project,
+}
+
+impl Dictionary {
+    fn path(&self, args: &Value) -> Result<String, String> {
+        match self {
+            Self::Global => Ok("/dictionary".into()),
+            Self::Project => project_path(args, "/dictionary"),
+        }
+    }
+
+    fn revision_schema(&self) -> Value {
+        match self {
+            Self::Global => json!({
+                "type": "string", "minLength": 1,
+                "description": "Global dictionary snapshot (64 lowercase SHA-256 hex digits). Pass the first page's rev on subsequent pages and replacement; a mismatch returns 409 dictionary_changed."
+            }),
+            Self::Project => json!({
+                "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
+                "description": "Project revision. Pass the first page's rev on subsequent pages and replacement; a mismatch returns 409 project_changed."
+            }),
+        }
+    }
+
+    pub(super) fn get_schema(&self) -> Value {
+        let mut properties = json!({
+            "from": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER, "default": 0,
+                "description": "Entry index, starting at 0. Use next from the previous page; at the end next equals total." },
+            "limit": { "type": "integer", "minimum": 1, "maximum": MAX_SAFE_INTEGER,
+                "description": "Maximum entries per page. Pretty JSON targets 40000 bytes and never exceeds 60000." },
+            "offset": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
+                "description": "Byte offset within one oversized entry, not an entry index. For a non-null chunk.next_offset, repeat from=chunk.index with that offset and the same rev (required for nonzero offset). Decode each chunk.data_base64 (standard Base64) and join the bytes up to chunk.total_bytes before parsing compact UTF-8 JSON. When next_offset is null, next advances by one; omit offset for the next entry." },
+            "rev": self.revision_schema()
+        });
+        match self {
+            Self::Global => object(properties, &[]),
+            Self::Project => {
+                properties["pid"] = pid();
+                object(properties, &["pid"])
+            }
+        }
+    }
+
+    pub(super) fn set_schema(&self) -> Value {
+        let mut properties = json!({
+            "entries": { "type": "array", "items": { "type": "object" },
+                "description": "All entries in order. An explicit empty array clears the dictionary." },
+            "rev": self.revision_schema()
+        });
+        match self {
+            Self::Global => object(properties, &["entries"]),
+            Self::Project => {
+                properties["pid"] = pid();
+                object(properties, &["pid", "entries"])
+            }
+        }
+    }
+
+    fn revision(&self, args: &Value) -> Result<Option<String>, String> {
+        match self {
+            Self::Global => match args.get("rev") {
+                None => Ok(None),
+                Some(Value::String(token)) if !token.trim().is_empty() => Ok(Some(token.clone())),
+                Some(_) => Err("'rev' must be a non-empty string".into()),
+            },
+            Self::Project => Ok(dictionary_number(args, "rev", 0)?.map(|rev| rev.to_string())),
+        }
+    }
+
+    pub(super) fn get(&self, args: &Value) -> Result<Call, String> {
+        if !args.is_object() {
+            return Err("Dictionary arguments must be an object".into());
+        }
+        let path = self.path(args)?;
+        let from = dictionary_number(args, "from", 0)?.unwrap_or(0);
+        let limit = dictionary_number(args, "limit", 1)?;
+        let offset = dictionary_number(args, "offset", 0)?;
+        let rev = self.revision(args)?;
+        if offset.is_some_and(|bytes| bytes != 0) && rev.is_none() {
+            return Err("A nonzero 'offset' requires 'rev'".into());
+        }
+        let page = query(&[
+            ("from", Some(from.to_string())),
+            ("limit", limit.map(|count| count.to_string())),
+            ("offset", offset.map(|bytes| bytes.to_string())),
+            ("rev", rev),
+        ]);
+        get(format!("{path}{page}"))
+    }
+
+    pub(super) fn set(&self, args: &Value) -> Result<Call, String> {
+        let path = self.path(args)?;
+        if args.get("base_rev").is_some() {
+            return Err("Use 'rev', not 'base_rev', to replace a dictionary".into());
+        }
+        let entries = args.get("entries").and_then(Value::as_array)
+            .ok_or("'entries' is required and must be an array")?;
+        let snapshot = query(&[("rev", self.revision(args)?)]);
+        send(Method::PUT, format!("{path}{snapshot}"), json!({ "entries": entries }))
+    }
+}
+
+pub(super) async fn snapshot(response: Response, read: &str, writing: bool) -> Result<Value, String> {
+    let global = read == "dictionary_get";
+    let header = if global { DICTIONARY_REV_HEADER } else { super::REV_HEADER };
+    let mut headers = response.headers().get_all(header).into_iter();
+    let raw = headers.next().ok_or_else(|| format!("missing {header}"))?;
+    if headers.next().is_some() {
+        return Err(format!("repeated {header}"));
+    }
+    let invalid = || format!("invalid {header}");
+    let revision = if global {
+        let token = raw.to_str().map_err(|_| invalid())?;
+        if token.len() != 64 || !token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(invalid());
+        }
+        Value::from(token)
+    } else {
+        Value::from(parse_revision(raw.as_bytes()).ok_or_else(invalid)?)
+    };
+
+    let reply = super::reply_of(response).await?;
+    let mut value: Value = serde_json::from_slice(&reply.bytes).map_err(|error| format!("invalid snapshot JSON: {error}"))?;
+    let fields = value.as_object_mut().ok_or("expected a snapshot object")?;
+    let key = if read == "project_get" {
+        "_studio_rev"
+    } else {
+        if !fields.get("entries").is_some_and(Value::is_array) {
+            return Err("expected dictionary entries".into());
+        }
+        if !writing && !fields.contains_key("rev") {
+            return Err("missing dictionary page revision".into());
+        }
+        "rev"
+    };
+    if fields.get(key).is_some_and(|body| *body != revision) {
+        return Err(format!("{key} does not match {header}"));
+    }
+    fields.insert(key.into(), revision);
+    Ok(value)
+}
+
 pub(super) fn tools() -> Vec<Tool> {
     vec![
         // ---------------------------------------------------------------- Speech projects
         Tool {
             name: "projects_list",
-            description: "The projects: Speech scripts (kind speech: name, blocks, ready) and Listening recordings (kind listening: name, duration, lines, speakers, transcribed), the newest first.",
-            schema: super::nothing,
-            call: |_| get("/projects".into()),
+            description: "The projects: Speech scripts (kind speech: name, blocks, ready) and Listening recordings (kind listening: name, duration, lines, speakers, transcribed), the newest first. Defaults to the library. Use scope=live for Live sessions or scope=all for both.",
+            schema: || object(json!({ "scope": list_scope_schema() }), &[]),
+            call: |args| get(format!("/projects{}", query(&[("scope", list_scope(args)?)]))),
         },
         Tool {
             name: "project_create",
@@ -50,15 +224,33 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_get",
-            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error). The project's pronunciation dictionary is not part of it: project_dictionary_get reads its rules.",
+            description: "A Speech project whole: settings, cast (speaker -> voice), chapters with blocks, each block with its text, speaker, voice, direction, takes (with their check: WER, similarity, issues) and status (new, stale, ready, error). Keep _studio_rev with this snapshot for project_update. The project's pronunciation dictionary is not part of it: project_dictionary_get reads its rules.",
             schema: project_only,
             call: |args| get(project_path(args, "")?),
         },
         Tool {
             name: "project_update",
-            description: "Save a Speech project as edited: send the whole project as project_get gave it with your changes (texts, speakers, cast, settings, blocks added or removed). Changed blocks go stale by themselves. The project's pronunciation dictionary is left as stored: its rules are changed with project_dictionary_set. Refused with project_changed when the window saved it meanwhile: read it again.",
-            schema: || object(json!({ "pid": pid(), "project": { "type": "object" } }), &["pid", "project"]),
-            call: |args| send(Method::PUT, project_path(args, "")?, args.get("project").cloned().ok_or("'project' is required")?),
+            description: "Save the whole Speech project from project_get with your edits. Keep project._studio_rev or pass it as base_rev to reject intervening saves; omitting both disables this check. On project_changed read again and reapply your edits. Returns the saved project with its new _studio_rev. Changed blocks go stale automatically. Only project_dictionary_set changes the project's pronunciation dictionary.",
+            schema: || object(json!({
+                "pid": pid(),
+                "project": { "type": "object" },
+                "base_rev": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
+                    "description": "Revision of the snapshot you edited. Must match project._studio_rev if both are supplied." }
+            }), &["pid", "project"]),
+            call: |args| {
+                let path = project_path(args, "")?;
+                if args.get("rev").is_some() {
+                    return Err("Use 'base_rev', not 'rev', for project_update".into());
+                }
+                let project = args.get("project").filter(|value| value.is_object()).ok_or("'project' must be an object")?;
+                let embedded = dictionary_number(project, "_studio_rev", 0)?;
+                let explicit = dictionary_number(args, "base_rev", 0)?;
+                if embedded.is_some() && explicit.is_some() && embedded != explicit {
+                    return Err("'base_rev' and 'project._studio_rev' must match".into());
+                }
+                let snapshot = query(&[("rev", embedded.or(explicit).map(|rev| rev.to_string()))]);
+                send(Method::PUT, format!("{path}{snapshot}"), body_without(project, &["_studio_rev"]))
+            },
         },
         Tool {
             name: "project_delete",
@@ -86,8 +278,41 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "project_export",
-            description: "Build the project's audio into one file (format wav, flac, mp3, ogg, m4a or m4b with chapters) with subtitles beside it (srt, vtt, ass and lrc) and optionally its sample_rate, bits and kbps, or with per_block one file per block: a job, follow it with studio_wait; its result names the files in the project's exports folder, among them player: an HTML page that plays the file beside it with the text, lighting the line and the word being read (a click on a line plays from it), and recipe: a JSON of how it was made (each block's take, engine, voice, seed and sampling, and the project's settings). It refuses while project_export_check lists problems; allow_duration lets only takes that do not fit their cue through, and allow_unvoiced exports the done part, leaving out and counting (result skipped) the blocks with no take.",
-            schema: || object(json!({ "pid": pid(), "format": { "type": "string", "enum": ["wav", "flac", "mp3", "ogg", "m4a", "m4b"] }, "per_block": { "type": "boolean" }, "chapter": { "type": "string" }, "part_minutes": { "type": "integer", "minimum": 1 }, "per_chapter": { "type": "boolean", "description": "a file per chapter, levelled as one book so the chapters keep their levels against each other" }, "stems": { "type": "boolean", "description": "also a ZIP (result stems) with a FLAC track per speaker, as long as the file, only that speaker's lines in their places with the file's gain, so the tracks add up to the file - for mixing" }, "allow_duration": { "type": "boolean" }, "allow_unvoiced": { "type": "boolean" }, "sample_rate": { "type": "integer", "enum": [16000, 22050, 24000, 32000, 44100, 48000], "description": "Hz; mp3 takes 32000, 44100 or 48000" }, "bits": { "type": "integer", "enum": [16, 24, 32], "description": "wav 16, 24 or 32 (float); flac 16 or 24" }, "kbps": { "type": "integer", "minimum": 64, "maximum": 320, "description": "mp3, ogg, m4a and m4b" } }), &["pid", "format"]),
+            description: "Build the project's audio into one file (format wav, flac, mp3, ogg, m4a or m4b with chapters) with subtitles beside it (srt, vtt, ass and lrc) and optionally its sample_rate, bits and kbps, or with per_block one file per block. With format epub build one synchronized EPUB 3 book (or the selected chapter id from project_get, never a title or ordinal): a job, follow it with studio_wait, then project_export_file with result.file only after success. The EPUB result is exactly file, manifest, duration and sync (word, phrase or mixed); the book is rebuilt from the actual montage and text-highlighting precision is reported honestly. EPUB is not an audio codec and refuses per_block, per_chapter, stems, allow_unvoiced, part_minutes and manual sample_rate, bits or kbps. Audio exports name the files in the project's exports folder, among them player: an HTML page that plays the file beside it with the text, lighting the line and the word being read (a click on a line plays from it), and recipe: a JSON of how it was made (each block's take, engine, voice, seed and sampling, and the project's settings). It refuses while project_export_check lists problems; allow_duration lets only takes that do not fit their cue through, and allow_unvoiced exports the done part, leaving out and counting (result skipped) the blocks with no take.",
+            schema: || {
+                let mut schema = object(json!({
+                    "pid": pid(),
+                    "format": { "type": "string", "enum": ["wav", "flac", "mp3", "ogg", "m4a", "m4b", "epub"], "description": "audio codec, or epub for a synchronized EPUB 3 book (not an audio codec)" },
+                    "per_block": { "type": "boolean", "description": "audio only; refused for epub" },
+                    "chapter": { "type": "string", "description": "optional chapter id from project_get, never a title or an ordinal; for format epub it exports only that chapter" },
+                    "part_minutes": { "type": "integer", "minimum": 1, "description": "audio only; refused for epub" },
+                    "per_chapter": { "type": "boolean", "description": "audio only, one file per chapter levelled as one book; refused for epub" },
+                    "stems": { "type": "boolean", "description": "audio only, also a ZIP (result stems) with a FLAC track per speaker; refused for epub" },
+                    "allow_duration": { "type": "boolean", "description": "explicit permission for takes that do not fit their cue; also accepted for epub" },
+                    "allow_unvoiced": { "type": "boolean", "description": "audio only; refused for epub" },
+                    "sample_rate": { "type": "integer", "enum": [16000, 22050, 24000, 32000, 44100, 48000], "description": "audio only; Hz; mp3 takes 32000, 44100 or 48000; refused for epub" },
+                    "bits": { "type": "integer", "enum": [16, 24, 32], "description": "audio only; wav 16, 24 or 32 (float), flac 16 or 24; refused for epub" },
+                    "kbps": { "type": "integer", "minimum": 64, "maximum": 320, "description": "audio only; mp3, ogg, m4a and m4b; refused for epub" }
+                }), &["pid", "format"]);
+                schema["allOf"] = json!([{
+                    "if": { "required": ["format"], "properties": { "format": { "const": "epub" } } },
+                    "then": {
+                        "properties": {
+                            "per_block": { "const": false },
+                            "per_chapter": { "const": false },
+                            "stems": { "const": false },
+                            "allow_unvoiced": { "const": false }
+                        },
+                        "not": { "anyOf": [
+                            { "required": ["part_minutes"] },
+                            { "required": ["sample_rate"] },
+                            { "required": ["bits"] },
+                            { "required": ["kbps"] }
+                        ] }
+                    }
+                }]);
+                schema
+            },
             call: |args| post(project_path(args, "/export")?, body_without(args, &["pid"])),
         },
         Tool {
@@ -182,6 +407,19 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| post("/text/prepare".into(), args.clone()),
         },
         Tool {
+            name: "text_spell_numerals",
+            description: "Spell numbers, dates and degrees in ru, en, es, fr, pt or zh without saving. Supply the UI locale and each block's effective language and engine ID. Returns blocks in order, null for unsupported languages.",
+            schema: || object(json!({
+                "locale": { "type": "string" },
+                "blocks": { "type": "array", "items": object(json!({
+                    "text": { "type": "string" },
+                    "lang": { "type": "string" },
+                    "engine": { "type": "string" }
+                }), &["text", "lang", "engine"]) }
+            }), &["locale", "blocks"]),
+            call: |args| post("/text/spell-numerals".into(), args.clone()),
+        },
+        Tool {
             name: "text_stress",
             description: "Stress marks and ё for a Russian text, with the homographs the model is unsure of and their variants.",
             schema: || object(json!({ "text": { "type": "string" }, "lang": { "type": "string" } }), &["text"]),
@@ -195,19 +433,19 @@ pub(super) fn tools() -> Vec<Tool> {
         },
         Tool {
             name: "dictionary_get",
-            description: "The global pronunciation dictionary: entries (word, regex or phonemes) with what to find, what to say and where they apply. A large dictionary comes in pages: total is how many entries there are, next where the following page starts (from) and more whether there is one - read every page before saving, since dictionary_set replaces the whole list.",
-            schema: || object(json!({ "from": { "type": "integer", "minimum": 0, "description": "the entry to start the page at: next of the previous page, 0 for the first" }, "limit": { "type": "integer", "minimum": 1, "description": "how many entries the page takes at most (it also stops at about 40 KB)" } }), &[]),
-            call: |_| get("/dictionary".into()),
+            description: "The global pronunciation dictionary: entries (word, regex or phonemes), total, next, more and rev. While more is true, pass from=next and the first rev. An oversized entry returns empty entries and a chunk instead: follow offset as described below. Read all pages before dictionary_set replaces the whole list.",
+            schema: || Dictionary::Global.get_schema(),
+            call: |args| Dictionary::Global.get(args),
         },
         Tool {
             name: "dictionary_set",
             description: "Save the global pronunciation dictionary whole (every page of dictionary_get, as it gives them; each finds `find` and says `say`, kind word, regex or phonemes, with whole_word, case_sensitive, lang, voice, engine, enabled and review: approved when checked by ear, fix, or empty). A project's own entries are read and saved with project_dictionary_get and project_dictionary_set.",
-            schema: || object(json!({ "entries": { "type": "array", "items": { "type": "object" } } }), &["entries"]),
-            call: |args| send(Method::PUT, "/dictionary".into(), json!({ "entries": args.get("entries").cloned().unwrap_or(Value::Array(Vec::new())) })),
+            schema: || Dictionary::Global.set_schema(),
+            call: |args| Dictionary::Global.set(args),
         },
         Tool {
             name: "dictionary_import",
-            description: "Import a Balabolka dictionary file of this computer (.dic, .rex or .bxd) into the global dictionary.",
+            description: "Read a local Balabolka dictionary file (.dic, .rex or .bxd): parse only. Returns entries without saving or changing any dictionary.",
             schema: || object(json!({ "path": { "type": "string" } }), &["path"]),
             call: |args| {
                 let path = local_file(args, "path")?;
@@ -331,4 +569,417 @@ pub(super) fn tools() -> Vec<Tool> {
             call: |args| post(listen_path(args, "/voices")?, body_without(args, &["pid"])),
         },
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::{route_answer, track, Answer, REV_HEADER};
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{header, Request, StatusCode};
+    use axum::response::IntoResponse;
+    use axum::{Extension, Json, Router};
+    use crate::app::revisions::{revision_at, save_with_revision, Workspace};
+    use tower::ServiceExt;
+
+    fn tool(name: &str) -> &'static Tool {
+        super::super::tools().iter().find(|tool| tool.name == name).unwrap()
+    }
+
+    async fn invoke(api: &Router, name: &str, args: &Value) -> Result<Value, String> {
+        let call = (tool(name).call)(args)?;
+        let mut journaled = false;
+        let result = route_answer(api.clone(), call, name, args, |answer| {
+            assert!(answer.is_some());
+            journaled = true;
+        }).await;
+        assert_eq!(journaled, result.is_ok(), "{name}");
+        let Answer::Json(value) = result? else { panic!("{name} must return JSON") };
+        Ok(value)
+    }
+
+    #[test]
+    fn projects_and_history_list_accept_only_explicit_known_scopes() {
+        for (name, path) in [("projects_list", "/projects"), ("history_list", "/history")] {
+            let list = tool(name);
+            let schema = (list.schema)();
+            assert_eq!(schema["required"], json!([]));
+            let scope = &schema["properties"]["scope"];
+            assert_eq!(scope["type"], "string");
+            assert_eq!(scope["enum"], json!(["library", "live", "all"]));
+            for (args, suffix) in [
+                (json!({}), ""),
+                (json!({"scope":"library"}), "?scope=library"),
+                (json!({"scope":"live"}), "?scope=live"),
+                (json!({"scope":"all"}), "?scope=all"),
+            ] {
+                let call = (list.call)(&args).unwrap();
+                assert_eq!(call.method, Method::GET);
+                assert_eq!(call.path, format!("{path}{suffix}"));
+                assert!(matches!(call.payload, Payload::None));
+            }
+            for invalid in [
+                json!(null), json!(false), json!(1), json!({}), json!(["live","all"]),
+                json!(""), json!(" live "), json!("LIVE"), json!("unknown"), json!("live&scope=all"),
+            ] {
+                let Err(error) = (list.call)(&json!({"scope":invalid})) else { panic!("{name}: {invalid}") };
+                assert!(error.contains("bad_scope"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn numeral_preview_preserves_authored_block_strings_like_http() {
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::app::text_api::router().with_state(crate::AppState::new(root.path()));
+        let args = json!({"locale":"en-US", "blocks":[
+            {"text":"Say {name} \"hello\"", "lang":"en", "engine":"other"},
+            {"text":"Say {name} \"hello\" 2", "lang":"en", "engine":"other"},
+            {"text":"2", "lang":"de", "engine":"other"}
+        ]});
+        let request = Request::post("/text/spell-numerals")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(args.to_string())).unwrap();
+        let reply = api.clone().oneshot(request).await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(reply.into_body(), 4096).await.unwrap();
+        let http: Value = serde_json::from_slice(&bytes).unwrap();
+        let preview: crate::app::text_api::NumeralResponse = serde_json::from_value(http.clone()).unwrap();
+        assert_eq!(preview.blocks.len(), args["blocks"].as_array().unwrap().len());
+        assert_eq!(serde_json::to_value(preview).unwrap(), http);
+        assert_eq!(http, json!({"blocks":["Say {name} \"hello\"", "Say {name} \"hello\" two", null]}));
+        assert_eq!(invoke(&api, "text_spell_numerals", &args).await.unwrap(), http);
+    }
+
+    #[test]
+    fn numeral_preview_rejects_metadata_and_nested_payloads() {
+        for value in [
+            json!({"blocks":["text"], "metadata":{"path":"private"}}),
+            json!({"blocks":[{"text":"nested"}]}),
+            json!({"blocks":[["nested"]]}),
+            json!({"error":"not a preview"}),
+        ] {
+            assert!(serde_json::from_value::<crate::app::text_api::NumeralResponse>(value).is_err());
+        }
+    }
+
+    #[test]
+    fn project_update_accepts_only_one_consistent_safe_base() {
+        let update = tool("project_update");
+        let schema = (update.schema)();
+        assert_eq!(schema["required"], json!(["pid", "project"]));
+        let base = &schema["properties"]["base_rev"];
+        assert_eq!(base["type"], "integer");
+        assert_eq!(base["minimum"], 0);
+        assert_eq!(base["maximum"], MAX_SAFE_INTEGER);
+        for (args, expected) in [
+            (json!({"pid":"p", "project":{}}), "/projects/p"),
+            (json!({"pid":"p", "project":{"_studio_rev":0}}), "/projects/p?rev=0"),
+            (json!({"pid":"p", "project":{}, "base_rev":MAX_SAFE_INTEGER}), "/projects/p?rev=9007199254740991"),
+            (json!({"pid":"p", "project":{"_studio_rev":5}, "base_rev":5}), "/projects/p?rev=5"),
+        ] {
+            let call = (update.call)(&args).unwrap();
+            assert_eq!(call.method, Method::PUT);
+            assert_eq!(call.path, expected);
+            let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+            assert_eq!(body, json!({}));
+        }
+        for args in [
+            json!({"pid":"p", "project":null}),
+            json!({"pid":"p", "project":[]}),
+            json!({"pid":"p", "project":{}, "rev":0}),
+            json!({"pid":"p", "project":{"_studio_rev":0}, "base_rev":1}),
+        ] {
+            assert!((update.call)(&args).is_err(), "{args}");
+        }
+        for bad in [json!(null), json!("0"), json!(false), json!(-1), json!(0.5), json!([]), json!({}), json!(MAX_SAFE_INTEGER + 1)] {
+            assert!((update.call)(&json!({"pid":"p", "project":{"_studio_rev":bad}, "base_rev":0})).is_err());
+            assert!((update.call)(&json!({"pid":"p", "project":{"_studio_rev":0}, "base_rev":bad})).is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn dictionary_replacements_return_their_own_revision_and_keep_server_chunks() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::AppState::new(root.path());
+        let workspace = state.workspace.clone();
+        crate::speech::save(&workspace, "mcpdict", &crate::speech::from_text("Book", "Hello", "Reader")).unwrap();
+        let api = crate::app::text_api::router()
+            .with_state(state)
+            .layer(axum::middleware::from_fn(track))
+            .layer(Extension(Workspace(workspace)));
+        let entries = json!([{"id":"rule", "find":"cat", "say":"kitten", "note":"x".repeat(70_000)}]);
+        for (read, write, args, conflict) in [
+            ("dictionary_get", "dictionary_set", json!({}), "dictionary_changed"),
+            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"mcpdict"}), "project_changed"),
+        ] {
+            let first = invoke(&api, read, &args).await.unwrap();
+            let mut replace = args.clone();
+            replace["entries"] = entries.clone();
+            replace["rev"] = first["rev"].clone();
+            let saved = invoke(&api, write, &replace).await.unwrap();
+            assert_eq!(saved["entries"][0]["note"], entries[0]["note"]);
+            assert_ne!(saved["rev"], first["rev"]);
+            if read == "dictionary_get" {
+                let token = saved["rev"].as_str().unwrap();
+                assert_eq!(token.len(), 64);
+                assert!(token.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+            } else {
+                assert_eq!(saved["rev"], first["rev"].as_u64().unwrap() + 1);
+            }
+            replace["entries"] = json!([]);
+            let error = invoke(&api, write, &replace).await.unwrap_err();
+            assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["error"], conflict);
+            let mut page = args;
+            page["rev"] = saved["rev"].clone();
+            page["offset"] = json!(100);
+            let chunk = invoke(&api, read, &page).await.unwrap();
+            assert_eq!(chunk["rev"], saved["rev"]);
+            assert_eq!(chunk["entries"], json!([]));
+            assert_eq!(chunk["total"], 1);
+            assert_eq!(chunk["next"], 0);
+            assert_eq!(chunk["more"], true);
+            assert_eq!(chunk["chunk"]["offset"], 100);
+            let raw = super::super::respond_with(api.clone(), (tool(read).call)(&page).unwrap()).await.unwrap();
+            let reply = super::super::reply_of(raw).await.unwrap();
+            assert_eq!(chunk, serde_json::from_slice::<Value>(&reply.bytes).unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_snapshots_and_unconfirmed_writes_are_not_successes() {
+        let digest = "ab".repeat(32);
+        for (read, write, args, header, valid, invalid) in [
+            ("project_get", "project_update", json!({"pid":"p", "project":{}}), REV_HEADER, "0", "9007199254740992"),
+            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"p", "entries":[]}), REV_HEADER, "0", "-1"),
+            ("dictionary_get", "dictionary_set", json!({"entries":[]}), DICTIONARY_REV_HEADER, digest.as_str(), "ABC"),
+        ] {
+            for (headers, body) in [
+                (vec![], r#"{"entries":[]}"#),
+                (vec![invalid], r#"{"entries":[]}"#),
+                (vec![valid, valid], r#"{"entries":[]}"#),
+                (vec![valid], "null"),
+                (vec![valid], "{"),
+                (vec![valid], r#"{"entries":[],"rev":1,"_studio_rev":1}"#),
+            ] {
+                let headers: Vec<_> = headers.into_iter().map(str::to_owned).collect();
+                let api = Router::new().fallback(move || async move {
+                    let mut response = Response::builder().header(header::CONTENT_TYPE, "application/json");
+                    for value in headers {
+                        response = response.header(header, value);
+                    }
+                    response.body(Body::from(body)).unwrap()
+                });
+                assert!(invoke(&api, read, &args).await.is_err());
+                let error = invoke(&api, write, &args).await.unwrap_err();
+                assert!(error.contains("may have succeeded") && error.contains(read), "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn project_snapshots_are_exact_across_agents_and_window_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("mcpsnapshot");
+        let file = dir.join("project.json");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(&file, br#"{"name":"original","settings":{"or_key":"synthetic"}}"#).unwrap();
+        let api = Router::new()
+            .route("/projects/{pid}", axum::routing::get(|State(dir): State<PathBuf>| async move {
+                Json(serde_json::from_slice::<Value>(&std::fs::read(dir.join("project.json")).unwrap()).unwrap())
+            }).put(|State(dir): State<PathBuf>, Json(body): Json<Value>| async move {
+                assert!(body.get("_studio_rev").is_none());
+                let saved = save_with_revision(&dir, || {
+                    std::fs::write(dir.join("project.json"), body.to_string()).map_err(|error| error.to_string())
+                });
+                match saved {
+                    Ok(()) => Json(body).into_response(),
+                    Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+                }
+            }))
+            .with_state(dir.clone())
+            .layer(axum::middleware::from_fn(track))
+            .layer(Extension(Workspace(root.path().to_owned())));
+        let args = json!({"pid":"mcpsnapshot"});
+        let mut a = invoke(&api, "project_get", &args).await.unwrap();
+        let b = invoke(&api, "project_get", &args).await.unwrap();
+        assert_eq!(a, json!({"name":"original", "settings":{"or_key_set":true}, "_studio_rev":0}));
+        assert_eq!(b, a);
+        a["name"] = json!("A");
+        let saved = invoke(&api, "project_update", &json!({"pid":"mcpsnapshot", "project":a})).await.unwrap();
+        assert_eq!(saved["_studio_rev"], 1);
+        let before = std::fs::read(&file).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&before).unwrap(), json!({"name":"A", "settings":{"or_key_set":true}}));
+        let error = invoke(&api, "project_update", &json!({"pid":"mcpsnapshot", "project":b})).await.unwrap_err();
+        assert_eq!(serde_json::from_str::<Value>(&error).unwrap()["error"], "project_changed");
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+        assert_eq!(revision_at(&dir).unwrap(), 1);
+        let fresh = invoke(&api, "project_get", &args).await.unwrap();
+        assert_eq!(fresh, saved);
+        let edit = json!({"pid":"mcpsnapshot", "project":fresh, "base_rev":1});
+        let updated = invoke(&api, "project_update", &edit).await.unwrap();
+        assert_eq!(updated["_studio_rev"], 2);
+
+        let window = Request::put("/projects/mcpsnapshot")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-speech-window", "editor")
+            .header(REV_HEADER, "2")
+            .body(Body::from(r#"{"name":"window"}"#)).unwrap();
+        let response = api.clone().oneshot(window).await.unwrap();
+        assert_eq!(response.headers()[REV_HEADER], "3");
+        let stale = json!({"pid":"mcpsnapshot", "project":updated});
+        assert!(invoke(&api, "project_update", &stale).await.unwrap_err().contains("project_changed"));
+        assert_eq!(invoke(&api, "project_get", &args).await.unwrap(), json!({"name":"window", "_studio_rev":3}));
+        let legacy = json!({"pid":"mcpsnapshot", "project":{"name":"legacy"}});
+        assert_eq!(invoke(&api, "project_update", &legacy).await.unwrap(), json!({"name":"legacy", "_studio_rev":4}));
+    }
+
+    #[test]
+    fn dictionary_schemas_describe_pages_and_whole_replacements() {
+        for (prefix, get_required, set_required) in [
+            ("", json!([]), json!(["entries"])),
+            ("project_", json!(["pid"]), json!(["pid", "entries"])),
+        ] {
+            let get = (tool(&format!("{prefix}dictionary_get")).schema)();
+            let set = (tool(&format!("{prefix}dictionary_set")).schema)();
+            assert_eq!(get["required"], get_required);
+            assert_eq!(set["required"], set_required);
+            assert_eq!(get["properties"]["from"]["default"], 0);
+            for (name, minimum) in [("from", 0), ("limit", 1), ("offset", 0)] {
+                let field = &get["properties"][name];
+                assert_eq!(field["type"], "integer");
+                assert_eq!(field["minimum"], minimum);
+                assert_eq!(field["maximum"], 9_007_199_254_740_991u64);
+                assert!(!field["description"].as_str().unwrap().is_empty());
+                assert!(set["properties"].get(name).is_none());
+            }
+            assert_eq!(set["properties"]["entries"]["type"], "array");
+            assert_eq!(set["properties"]["entries"]["items"]["type"], "object");
+            let rev = &get["properties"]["rev"];
+            assert_eq!(set["properties"]["rev"], *rev);
+            if prefix.is_empty() {
+                assert_eq!(rev["type"], "string");
+                assert_eq!(rev["minLength"], 1);
+            } else {
+                assert_eq!(rev["type"], "integer");
+                assert_eq!(rev["minimum"], 0);
+                assert_eq!(rev["maximum"], 9_007_199_254_740_991u64);
+            }
+        }
+    }
+
+    #[test]
+    fn dictionary_get_requests_the_first_page_and_follows_entry_and_byte_cursors() {
+        let get = tool("dictionary_get").call;
+        let rev = "ab".repeat(32);
+        for (args, expected) in [
+            (json!({}), "/dictionary?from=0".to_string()),
+            (json!({"from": 0, "limit": 1, "offset": 0}), "/dictionary?from=0&limit=1&offset=0".into()),
+            (json!({"from": 3, "rev": rev}), format!("/dictionary?from=3&rev={rev}")),
+            (json!({"from": 3, "limit": 2, "offset": 28000, "rev": rev}),
+                format!("/dictionary?from=3&limit=2&offset=28000&rev={rev}")),
+            (json!({"from": 4, "rev": rev}), format!("/dictionary?from=4&rev={rev}")),
+            (json!({"rev": " x1&limit=2?#% "}), "/dictionary?from=0&rev=%20x1%26limit%3D2%3F%23%25%20".into()),
+        ] {
+            let call = get(&args).unwrap();
+            assert_eq!(call.method, Method::GET);
+            assert_eq!(call.path, expected);
+            assert!(matches!(call.payload, Payload::None));
+        }
+    }
+
+    #[test]
+    fn dictionary_pages_reject_invalid_numbers_and_unpinned_offsets() {
+        for (name, mut args) in [
+            ("dictionary_get", json!({})),
+            ("project_dictionary_get", json!({"pid": "p"})),
+        ] {
+            let get = tool(name).call;
+            assert!(get(&json!([])).is_err());
+            args["offset"] = json!(1);
+            assert!(get(&args).is_err());
+            args["rev"] = if name == "dictionary_get" { json!("x1") } else { json!(0) };
+            for key in ["from", "limit", "offset"] {
+                for invalid in [json!(null), json!(-1), json!(1.5), json!("1"), json!(false),
+                    json!([]), json!({}), json!(9_007_199_254_740_992u64)] {
+                    args[key] = invalid;
+                    assert!(get(&args).is_err(), "{name}: {args}");
+                }
+                args[key] = json!(9_007_199_254_740_991u64);
+                assert!(get(&args).unwrap().path.contains(&format!("{key}=9007199254740991")));
+            }
+            args["limit"] = json!(0);
+            assert!(get(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn dictionary_replacements_require_explicit_arrays_and_reject_base_rev() {
+        for (name, mut args, path) in [
+            ("dictionary_set", json!({}), "/dictionary"),
+            ("project_dictionary_set", json!({"pid": "p"}), "/projects/p/dictionary"),
+        ] {
+            let set = tool(name).call;
+            assert!(set(&args).is_err());
+            for invalid in [json!(null), json!({}), json!("[]"), json!(0), json!(false)] {
+                args["entries"] = invalid;
+                assert!(set(&args).is_err(), "{name}: {args}");
+            }
+            args["entries"] = json!([]);
+            let call = set(&args).unwrap();
+            assert_eq!(call.method, Method::PUT);
+            assert_eq!(call.path, path);
+            let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+            assert_eq!(body, json!({"entries": []}));
+            args["base_rev"] = json!(0);
+            assert!(set(&args).is_err());
+        }
+    }
+
+    #[test]
+    fn dictionary_replacements_preserve_complete_rules_without_paging_the_body() {
+        for (name, mut args, path) in [
+            ("dictionary_set", json!({"rev": " x1&rev=other?#% "}), "/dictionary?rev=%20x1%26rev%3Dother%3F%23%25%20"),
+            ("project_dictionary_set", json!({"pid": "a/b", "rev": 0}), "/projects/a%2Fb/dictionary?rev=0"),
+        ] {
+            for phrase in ["ёж".to_string(), "ёж".repeat(20_000)] {
+                let entries = json!([{
+                    "find": "Ёж", "say": phrase, "kind": "word", "whole_word": true,
+                    "case_sensitive": false, "lang": "ru", "voice": "Анна", "engine": "higgs",
+                    "enabled": false, "review": "approved"
+                }, {"find": "猫", "say": "кот"}]);
+                args["entries"] = entries.clone();
+                let call = (tool(name).call)(&args).unwrap();
+                assert_eq!(call.method, Method::PUT);
+                assert_eq!(call.path, path);
+                let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+                assert_eq!(body, json!({"entries": entries}));
+            }
+        }
+    }
+
+    #[test]
+    fn dictionary_get_and_set_never_drop_an_invalid_revision() {
+        for rev in [json!(null), json!(""), json!("  "), json!(0), json!(true), json!([]), json!({})] {
+            assert!((tool("dictionary_get").call)(&json!({"rev": rev})).is_err());
+            assert!((tool("dictionary_set").call)(&json!({"rev": rev, "entries": []})).is_err());
+        }
+    }
+
+    #[test]
+    fn dictionary_import_is_parse_only() {
+        let import = tool("dictionary_import");
+        assert!(import.description.contains("parse only"));
+        assert_eq!((import.schema)()["required"], json!(["path"]));
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("sample.dic");
+        std::fs::write(&path, b"").unwrap();
+        let call = (import.call)(&json!({"path": path})).unwrap();
+        assert_eq!(call.method, Method::POST);
+        assert_eq!(call.path, "/dictionary/import");
+        let Payload::Form { fields, files } = call.payload else { panic!("expected file upload") };
+        assert!(fields.is_empty());
+        assert_eq!(files, vec![("file".to_string(), path, "sample.dic".to_string())]);
+    }
 }

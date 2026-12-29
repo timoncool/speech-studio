@@ -8,13 +8,16 @@ description = "Text preparation for speech synthesis: markup, adapters, SSML, pr
 [dependencies]
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
-dub-core = { git = "https://github.com/timoncool/dub-studio", rev = "c0cf76214fcc6faf36742fdbc115539dfce7e323", features = ["ort"] }
+dub-core = { workspace = true, features = ["ort"] }
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "tracing", "api-31", "cuda"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 regex = "1"
-fancy-regex = "0.20"
+# Совместимость REX: (?i)(.)\1 не заменяет KK, а (b?)+ на bb возвращает в $1 обе буквы.
+fancy-regex = "=0.20.2"
 fst = "0.4"
+# ruaccent::tokenizer_parity: после NFC «Те\u{308}мный» должен сохранить исходный диапазон байтов 0..14.
+# В tokenizers 1.0.1 у Encoding нет get_offsets(), а feature regex включает fancy-regex вместо onig.
 tokenizers = { version = "0.23", default-features = false, features = ["onig"] }
 flate2 = "1"
 tempfile = "3"

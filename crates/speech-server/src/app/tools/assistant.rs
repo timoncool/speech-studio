@@ -3,7 +3,7 @@
 //! `assistant_requests_wait`, does what it asks with its tools (the panel shows each call) and answers with
 //! `assistant_request_answer`.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -23,6 +23,7 @@ struct AgentQuestion {
 
 static QUESTIONS: Mutex<Vec<AgentQuestion>> = Mutex::new(Vec::new());
 static QUESTION_ID: AtomicU64 = AtomicU64::new(1);
+static ACTIVE_POLLS: AtomicUsize = AtomicUsize::new(0);
 static CHAT_STEPS: Mutex<Vec<(u64, tokio::sync::mpsc::Sender<Value>)>> = Mutex::new(Vec::new());
 static STEP_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -81,6 +82,13 @@ pub(crate) async fn ask_agent(question: Value) -> Result<String, String> {
 }
 
 async fn ask_agent_within(question: Value, wait: Duration) -> Result<String, String> {
+    struct PendingQuestion(String);
+    impl Drop for PendingQuestion {
+        fn drop(&mut self) {
+            QUESTIONS.lock().unwrap_or_else(|p| p.into_inner()).retain(|question| question.question["id"] != self.0.as_str());
+        }
+    }
+
     if !super::agent_present() {
         return Err(t!("assistant-no-agent"));
     }
@@ -89,12 +97,10 @@ async fn ask_agent_within(question: Value, wait: Duration) -> Result<String, Str
     let mut question = question;
     question["id"] = json!(id);
     QUESTIONS.lock().unwrap_or_else(|p| p.into_inner()).push(AgentQuestion { question, answer: sender });
+    let _pending = PendingQuestion(id);
     match tokio::time::timeout(wait, receiver).await {
         Ok(Ok(answer)) => Ok(answer),
-        _ => {
-            QUESTIONS.lock().unwrap_or_else(|p| p.into_inner()).retain(|question| question.question["id"] != id.as_str());
-            Err(t!("assistant-no-answer", minutes = (wait.as_secs() / 60) as i64))
-        }
+        _ => Err(t!("assistant-no-answer", minutes = (wait.as_secs() / 60) as i64)),
     }
 }
 
@@ -127,9 +133,22 @@ pub(crate) async fn agent_llm(axum::Json(body): axum::Json<Value>) -> axum::resp
     }
 }
 
+pub(crate) fn agent_polling() -> bool {
+    ACTIVE_POLLS.load(Ordering::Relaxed) > 0
+}
+
 pub(super) async fn wait_for_questions(args: &Value) -> Value {
+    struct ActivePoll;
+    impl Drop for ActivePoll {
+        fn drop(&mut self) {
+            ACTIVE_POLLS.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
     let seconds = args.get("seconds").and_then(Value::as_u64).unwrap_or(30).clamp(1, 55);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    ACTIVE_POLLS.fetch_add(1, Ordering::Relaxed);
+    let _poll = ActivePoll;
     loop {
         let waiting = open_questions();
         if !waiting.is_empty() {
@@ -165,6 +184,72 @@ pub(super) fn answer_question(args: &Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::poll;
+
+    #[tokio::test]
+    async fn polling_tracks_only_live_waits() {
+        // Other tests enqueue questions concurrently, which would complete these waits immediately.
+        const CHILD: &str = "SPEECH_TEST_ASSISTANT_POLL_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "app::tools::assistant::tests::polling_tracks_only_live_waits", "--nocapture"])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+            return;
+        }
+
+        super::super::seen("tools/list");
+        assert!(super::super::agent_present());
+        assert!(!agent_polling());
+        let args = json!({"seconds": 1});
+        let mut first = Box::pin(wait_for_questions(&args));
+        let mut second = Box::pin(wait_for_questions(&args));
+        assert!(poll!(&mut first).is_pending());
+        assert!(agent_polling());
+        assert!(poll!(&mut second).is_pending());
+        drop(first);
+        assert!(agent_polling());
+        drop(second);
+        assert!(!agent_polling());
+
+        assert_eq!(wait_for_questions(&args).await["requests"], json!([]));
+        assert!(!agent_polling());
+        let mut chat = Box::pin(ask_agent(json!({"target":"chat","request":"hello"})));
+        assert!(poll!(&mut chat).is_pending());
+        let requests = wait_for_questions(&args).await;
+        assert!(!agent_polling());
+        assert_eq!(requests["requests"][0]["target"], "chat");
+        answer_question(&json!({"request_id":requests["requests"][0]["id"],"answer":"hi"})).unwrap();
+        assert_eq!(chat.await.unwrap(), "hi");
+    }
+
+    #[tokio::test]
+    async fn cancellation_and_timeout_remove_only_their_question_without_a_poll() {
+        let queued = |request: &str| {
+            QUESTIONS.lock().unwrap().iter().any(|entry| entry.question["request"] == request)
+        };
+        super::super::seen("tools/list");
+        let mut other = Box::pin(ask_agent(json!({"target":"chat","request":"still waiting"})));
+        assert!(poll!(&mut other).is_pending());
+        let mut cancelled = Box::pin(ask_agent(json!({"target":"chat","request":"cancel me"})));
+        assert!(poll!(&mut cancelled).is_pending());
+        assert!(queued("cancel me"));
+        drop(cancelled);
+        assert!(!queued("cancel me"));
+        assert!(queued("still waiting"));
+
+        let mut timed = Box::pin(ask_agent_within(json!({"kind":"studio_model","request":"time out"}), Duration::from_millis(10)));
+        assert!(poll!(&mut timed).is_pending());
+        assert!(queued("time out"));
+        assert!(timed.await.is_err());
+        assert!(!queued("time out"));
+        assert!(queued("still waiting"));
+        drop(other);
+        assert!(!queued("still waiting"));
+    }
 
     #[tokio::test]
     async fn an_answer_reaches_the_question_it_names() {
@@ -173,6 +258,7 @@ mod tests {
         assert!(open_questions().iter().any(|q| q["id"] == "q-test"));
         assert!(answer_question(&json!({ "request_id": "q-nobody", "answer": "x" })).is_err());
         answer_question(&json!({ "request_id": "q-test", "answer": "привет" })).unwrap();
+        assert!(answer_question(&json!({ "request_id": "q-test", "answer": "again" })).is_err());
         assert_eq!(receiver.await.unwrap(), "привет");
         assert!(!open_questions().iter().any(|q| q["id"] == "q-test"));
     }
@@ -182,6 +268,8 @@ mod tests {
         super::super::seen("test");
         let schema = json!({ "type": "object", "properties": { "lines": { "type": "array" } } });
         let body = json!({ "model": "agent", "messages": [{ "role": "system", "content": "Write a podcast." }, { "role": "user", "content": [{ "type": "text", "text": "About tea." }] }], "response_format": { "type": "json_schema", "json_schema": { "name": "answer", "schema": schema } } });
+        let mut chat = Box::pin(ask_agent(json!({"target":"chat","request":"Tea or coffee?"})));
+        assert!(poll!(&mut chat).is_pending());
         let call = tokio::spawn(agent_llm(axum::Json(body)));
         let question = loop {
             if let Some(q) = open_questions().into_iter().find(|q| q["kind"] == "studio_model" && q["request"] == "About tea.") {
@@ -191,7 +279,12 @@ mod tests {
         };
         assert_eq!(question["instructions"], "Write a podcast.");
         assert_eq!(question["answer_schema"], schema);
+        let panel = open_questions().into_iter().find(|q| q["target"] == "chat" && q["request"] == "Tea or coffee?").unwrap();
+        assert_ne!(panel["id"], question["id"]);
         answer_question(&json!({ "request_id": question["id"], "answer": { "lines": [] } })).unwrap();
+        assert!(poll!(&mut chat).is_pending());
+        answer_question(&json!({"request_id":panel["id"],"answer":"Tea."})).unwrap();
+        assert_eq!(chat.await.unwrap(), "Tea.");
         let response = call.await.unwrap();
         assert_eq!(response.status(), axum::http::StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();

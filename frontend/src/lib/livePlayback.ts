@@ -1,6 +1,7 @@
-import { useEffect } from "react";
+import { useEffect, useLayoutEffect, useMemo } from "react";
 import { onTalkPrefs, talkPrefs, type TalkPrefs } from "./talkPrefs";
-import { BASE } from "./api";
+import { ApiError, BASE } from "./api";
+import { acquireArchive, talkApi, type Played } from "./talk";
 
 const KEY = "speech-live-playback";
 
@@ -13,9 +14,10 @@ export function setLivePlaybackEnabled(on: boolean): void {
 }
 
 export type LiveEvent =
-  | { kind: "start" | "restart"; project: string; block: string; aloud?: boolean; player?: number | null }
-  | { kind: "chunk"; project: string; block: string; sr: number; data: string; gain_db?: number; aloud?: boolean; player?: number | null }
-  | { kind: "end"; project: string; block: string; ok: boolean; first_ms: number | null; aloud?: boolean; player?: number | null }
+  | { kind: "start" | "restart"; project: string; block: string; attempt?: number; aloud?: boolean; player?: number | null }
+  | { kind: "rewind"; project: string; block: string; attempt: number; from: number; aloud?: boolean; player?: number | null }
+  | { kind: "chunk"; project: string; block: string; attempt?: number; from?: number; sr: number; data: string; gain_db?: number; aloud?: boolean; player?: number | null }
+  | { kind: "end"; project: string; block: string; attempt?: number; ok: boolean; first_ms: number | null; aloud?: boolean; player?: number | null }
   | { kind: "stop"; project: string; aloud: true }
   | { kind: "voice"; loading: string | null; aloud: true }
   | { kind: "chosen"; aloud: true }
@@ -33,10 +35,14 @@ function reconnect(): void {
   liveSource?.close();
   liveSource = null;
   if (!liveListeners.size) return;
-  liveSource = new EventSource(`${BASE}/speech/live${livePlayers > 0 ? "?aloud=1" : ""}`);
-  liveSource.onmessage = (msg: MessageEvent<string>) => {
+  const source = new EventSource(`${BASE}/speech/live${livePlayers > 0 ? "?aloud=1" : ""}`);
+  liveSource = source;
+  source.onmessage = (msg: MessageEvent<string>) => {
+    if (source !== liveSource) return;
     const ev = JSON.parse(msg.data) as LiveEvent;
-    for (const listen of [...liveListeners]) listen(ev);
+    for (const listen of [...liveListeners]) {
+      if (source === liveSource && liveListeners.has(listen)) listen(ev);
+    }
   };
 }
 
@@ -73,6 +79,38 @@ export function raise(samples: Float32Array, db: number): void {
   for (let i = 0; i < samples.length; i++) samples[i] *= k;
 }
 
+type Take = {
+  lease?: ReturnType<typeof acquireArchive>;
+  project: string;
+  block: string;
+  attempt?: number;
+  ended: boolean;
+  interrupted?: boolean;
+  next: number;
+  heard: number;
+  player?: number | null;
+  reported?: number;
+  reportAttempt?: number;
+  reports?: Promise<void>;
+  reportFailed?: boolean;
+  timer?: number;
+  ok?: boolean;
+  issued?: number;
+};
+
+type Piece = {
+  take: Take;
+  attempt?: number;
+  from: number;
+  samples: Float32Array<ArrayBuffer>;
+  rate: number;
+  at: number;
+  until: number;
+  node: AudioBufferSourceNode;
+  observed: number;
+  rendered: boolean;
+};
+
 /** Plays pieces back to back as they arrive: one project's blocks (`pid`), or with `null` whatever is voiced aloud on
  * any screen (an agent speaking through the studio); a restarted take or a stop drops what was queued. */
 export class LivePlayer {
@@ -81,8 +119,32 @@ export class LivePlayer {
   private gain: GainNode | null = null;
   private volume = 1;
   private sink = "";
-  private cursor = 0;
-  private playing: AudioBufferSourceNode[] = [];
+  private playing: Piece[] = [];
+  private takes = new Map<string, Take>();
+  private active = new Set<Take>();
+
+  private playbackError(error: unknown): void {
+    console.error("[ERROR] live playback:", error);
+    if (this.pid === null) window.dispatchEvent(new CustomEvent("speech:aloud-error", { detail: error }));
+  }
+
+  private finish(take: Take): void {
+    if (!take.ended || this.playing.some((piece) => piece.take === take) || !this.active.delete(take)) return;
+    this.sample(take);
+    this.report(take, take.ok ? "finished" : "interrupted");
+    if (take.timer !== undefined) window.clearInterval(take.timer);
+    void Promise.resolve(take.reports).then(() => take.lease).then((release) => release?.()).catch((error: unknown) => this.playbackError(error));
+  }
+
+  private cancel(matches: (take: Take) => boolean): void {
+    for (const take of this.active) if (matches(take)) { this.sample(take); take.ok = false; }
+    this.drop((piece) => matches(piece.take));
+    for (const take of this.active) {
+      if (!matches(take)) continue;
+      take.ended = true;
+      this.finish(take);
+    }
+  }
   private readonly pid: string | null;
   private readonly makeContext: () => AudioContext;
 
@@ -135,6 +197,7 @@ export class LivePlayer {
 
   /** How loud it plays, 0..1; the loudness `level` reports is taken before it, so a muted voice still moves the picture. */
   setVolume(volume: number): void {
+    for (const take of this.active) this.sample(take);
     this.volume = volume;
     this.applyGain();
   }
@@ -143,6 +206,7 @@ export class LivePlayer {
   private duck = 1;
 
   setDuck(db: number): void {
+    for (const take of this.active) this.sample(take);
     this.duck = 10 ** (db / 20);
     this.applyGain();
   }
@@ -168,12 +232,97 @@ export class LivePlayer {
     await ctx.setSinkId(this.sink);
   }
 
-  handle(ev: LiveEvent): void {
-    if (ev.kind === "hello") { this.me = ev.id; return; }
+  handle(ev: LiveEvent, reserved = false): void {
+    if (ev.kind === "hello") { for (const take of this.active) this.sample(take); this.me = ev.id; return; }
     if (ev.kind === "duck") { if (this.pid === null) this.setDuck(ev.db); return; }
     if (ev.kind === "lagged" || ev.kind === "voice" || ev.kind === "chosen" || ev.kind === "asr" || !this.accepts(ev)) return;
-    if (ev.kind === "restart" || ev.kind === "stop") { this.stop(); return; }
+    if (ev.kind === "stop") {
+      for (const take of this.takes.values()) {
+        if (take.project === ev.project) take.ended = true;
+      }
+      this.cancel((take) => take.project === ev.project);
+      return;
+    }
+    const key = JSON.stringify([ev.project, ev.block]);
+    let take = this.takes.get(key);
+    // A local stop retires the stream, including rewinds of its suffix. Only a new begin
+    // may reclaim that block; an unrelated block can still join mid-stream.
+    if (reserved || (take?.interrupted && ev.kind !== "start" && ev.kind !== "restart")) {
+      if (!take || (ev.attempt !== undefined && (take.attempt === undefined || ev.attempt > take.attempt))) {
+        this.takes.set(key, {
+          project: ev.project, block: ev.block, attempt: ev.attempt,
+          ended: true, interrupted: true, next: 0, heard: 0,
+        });
+      }
+      return;
+    }
+    if (take?.attempt !== undefined) {
+      if (ev.attempt === undefined || ev.attempt < take.attempt) return;
+      if (ev.attempt === take.attempt && (take.ended || ev.kind === "restart" || ev.kind === "rewind")) return;
+    }
+
+    if (ev.kind === "rewind" && take && !take.ended) {
+      try {
+        this.rewind(take, ev.from);
+        take.attempt = ev.attempt;
+        take.reported = Math.min(take.reported ?? 0, ev.from);
+        take.issued = ev.from;
+      } catch (error) {
+        take.ended = true;
+        this.cancel((other) => other === take);
+        this.playbackError(error);
+      }
+      return;
+    }
+    if (!take || ev.attempt !== take.attempt || ev.kind === "restart" || (take.ended && ev.kind === "start")) {
+      if (take && (!take.ended || ev.kind === "restart")) this.cancel((other) => other === take);
+      take = {
+        project: ev.project, block: ev.block, attempt: ev.attempt, ended: false,
+        next: ev.kind === "rewind" ? ev.from : 0, heard: 0, player: ev.player,
+      };
+      this.takes.set(key, take);
+      // A mid-stream join identifies its generation by attempt; a bare chunk has no session boundary.
+      if (ev.aloud && ev.kind !== "end" && (ev.kind === "start" || ev.kind === "restart" || ev.attempt !== undefined)) {
+        this.active.add(take);
+        const leasedTake = take;
+        take.lease = acquireArchive(ev.project, "player", true, (error) => {
+          leasedTake.reportFailed = true;
+          this.publish(leasedTake, undefined);
+          this.playbackError(error);
+        })
+          .catch((error: unknown) => {
+            leasedTake.reportFailed = true;
+            this.publish(leasedTake, undefined);
+            this.playbackError(error);
+            return null;
+          });
+        take.timer = window.setInterval(() => { this.sample(leasedTake); this.report(leasedTake, "progress"); this.drain(leasedTake); }, 250);
+      }
+    }
+    if (take.ended) return;
+    if (ev.kind === "end") {
+      take.ended = true;
+      take.ok = ev.ok;
+      this.finish(take);
+      return;
+    }
     if (ev.kind !== "chunk") return;
+    try {
+      this.enqueue(take, ev);
+    } catch (error) {
+      take.ended = true;
+      this.cancel((other) => other === take);
+      this.playbackError(error);
+    }
+  }
+
+  private enqueue(take: Take, ev: Extract<LiveEvent, { kind: "chunk" }>): void {
+    const from = ev.from ?? take.next;
+    const samples = samplesOf(ev.data);
+    take.issued = Math.max(take.issued ?? 0, from + samples.length);
+    const skip = Math.max(0, take.next - from);
+    if (skip >= samples.length) return;
+    if (ev.gain_db) raise(samples, ev.gain_db);
     this.ctx ??= this.makeContext();
     if (!this.out) {
       this.out = this.ctx.createAnalyser();
@@ -183,25 +332,137 @@ export class LivePlayer {
       this.out.connect(this.gain).connect(this.ctx.destination);
       if (this.sink) void this.applyOutput().catch((e: unknown) => console.error("[ERROR] aloud speaker:", e));
     }
-    if (this.ctx.state === "suspended") void this.ctx.resume();
-    const samples = samplesOf(ev.data);
-    if (ev.gain_db) raise(samples, ev.gain_db);
-    const buffer = this.ctx.createBuffer(1, samples.length, ev.sr);
+    if (this.ctx.state === "suspended") void this.ctx.resume().catch((error: unknown) => {
+      take.ended = true;
+      this.cancel((other) => other === take);
+      this.playbackError(error);
+    });
+    const at = Math.max(this.ctx.currentTime + 0.05, this.playing.at(-1)?.until ?? 0);
+    this.playing.push(this.schedule(take, from + skip, samples.subarray(skip), ev.sr, at));
+    take.next = from + samples.length;
+  }
+
+  private schedule(take: Take, from: number, samples: Float32Array<ArrayBuffer>, rate: number, at: number): Piece {
+    if (!this.ctx || !this.out) throw new Error("live audio graph is not connected");
+    const buffer = this.ctx.createBuffer(1, samples.length, rate);
     buffer.copyToChannel(samples, 0);
     const node = this.ctx.createBufferSource();
     node.buffer = buffer;
     node.connect(this.out);
-    const at = Math.max(this.ctx.currentTime + 0.05, this.cursor);
+    const piece: Piece = { take, attempt: take.attempt, from, samples, rate, at, until: at + buffer.duration, node, observed: 0, rendered: false };
+    node.onended = () => {
+      if (!this.playing.includes(piece)) return;
+      if (this.active.has(take)) {
+        piece.rendered = true;
+        this.sample(take);
+        this.drain(take);
+        return;
+      }
+      take.heard = Math.max(take.heard, from + samples.length);
+      this.playing = this.playing.filter((other) => other !== piece);
+      this.finish(take);
+    };
     node.start(at);
-    this.cursor = at + buffer.duration;
-    this.playing.push(node);
-    node.onended = () => { this.playing = this.playing.filter((s) => s !== node); };
+    return piece;
+  }
+
+  private rewind(take: Take, from: number): void {
+    this.sample(take);
+    const now = this.ctx?.currentTime ?? 0;
+    // Retained prefixes from earlier rewinds belong to the same take, unlike a completed prior begin.
+    this.playing = this.playing.flatMap((piece) => {
+      if (piece.take !== take || piece.from + piece.samples.length <= from) return [piece];
+      const elapsed = Math.round((now - piece.at) * piece.rate);
+      const played = Math.min(piece.samples.length, Math.max(0, elapsed));
+      if (played > 0 && !this.active.has(take)) take.heard = Math.max(take.heard, piece.from + played);
+      piece.node.stop();
+      const keep = from - piece.from;
+      if (keep <= played) return [];
+      const prefix = piece.samples.subarray(played, keep);
+      return [this.schedule(take, piece.from + played, prefix, piece.rate, Math.max(now, piece.at))];
+    });
+    take.next = Math.max(from, take.heard);
+  }
+
+  private drop(matches: (piece: Piece) => boolean): void {
+    this.playing = this.playing.filter((piece) => {
+      if (!matches(piece)) return true;
+      piece.node.stop();
+      return false;
+    });
+  }
+
+  private sample(take: Take): void {
+    if (!this.active.has(take) || !this.ctx) return;
+    const timestamp: number = typeof this.ctx.getOutputTimestamp === "function" ? Number(this.ctx.getOutputTimestamp().contextTime) : NaN;
+    const valid = this.ctx.state === "running" && this.volume > 0 && this.duck > 0 &&
+      (take.player == null || take.player === this.me) && Number.isFinite(timestamp);
+    const now = Number.isFinite(timestamp) ? timestamp : this.ctx.currentTime;
+    for (const piece of this.playing) {
+      if (piece.take !== take) continue;
+      const played = Math.min(piece.samples.length, Math.max(0, Math.floor((now - piece.at) * piece.rate)));
+      if (valid && piece.from + piece.observed <= take.heard) take.heard = Math.max(take.heard, piece.from + played);
+      piece.observed = Math.max(piece.observed, played);
+    }
+  }
+
+  private drain(take: Take): void {
+    const timestamp: number = this.ctx && typeof this.ctx.getOutputTimestamp === "function" ? Number(this.ctx.getOutputTimestamp().contextTime) : NaN;
+    this.playing = this.playing.filter((piece) => piece.take !== take || !piece.rendered || (Number.isFinite(timestamp) && timestamp < piece.until));
+    this.finish(take);
+  }
+
+  private report(take: Take, end: "progress" | "finished" | "interrupted"): void {
+    if (!take.lease || take.attempt === undefined || take.reportFailed) return;
+    if (take.reportAttempt !== take.attempt) {
+      take.reportAttempt = take.attempt;
+      take.reported = Math.min(take.reported ?? 0, take.heard);
+    }
+    const attempt = take.attempt;
+    const from = take.reported ?? 0;
+    const to = Math.min(take.heard, take.issued ?? 0);
+    if (end === "progress" && to <= from) return;
+    if (end === "finished" && (to !== take.next || to === 0)) end = "interrupted";
+    take.reported = to;
+    take.reports = Promise.resolve(take.reports).then(async () => {
+      if (take.reportFailed) return;
+      const release = await take.lease;
+      if (!release) { this.publish(take, undefined); return; }
+      const played = await release.played(take.block, attempt, from, to, end);
+      if (take.attempt === attempt) this.publish(take, played);
+    }).catch(async (error: unknown) => {
+      take.reportFailed = true;
+      this.playbackError(error);
+      if (error instanceof ApiError && error.code === "invalid_response") {
+        if (take.attempt === attempt) this.publish(take, undefined);
+        return;
+      }
+      try {
+        const session = await talkApi.session(take.project);
+        const played = session.phrases.find((phrase) => phrase.id === take.block)?.played;
+        if (take.attempt === attempt) this.publish(take, played?.attempt === attempt ? played : undefined);
+      } catch (reconcileError) {
+        this.playbackError(reconcileError);
+        if (take.attempt === attempt) this.publish(take, undefined);
+      }
+    });
+  }
+
+  private publish(take: Take, played: Played | undefined): void {
+    window.dispatchEvent(new CustomEvent("speech:played", { detail: { project: take.project, block: take.block, attempt: take.attempt, played } }));
+  }
+
+  interrupt(): void {
+    for (const take of this.takes.values()) {
+      take.ended = true;
+      take.interrupted = true;
+    }
+    this.cancel(() => true);
   }
 
   stop(): void {
-    for (const s of this.playing) s.stop();
-    this.playing = [];
-    this.cursor = 0;
+    this.cancel(() => true);
+    this.takes.clear();
   }
 
   close(): void {
@@ -214,17 +475,21 @@ export class LivePlayer {
 }
 
 /** Plays the blocks of project `pid` while the engine voices them, one after another, when the setting is on. */
-export function useLivePlayback(pid: string): void {
-  useEffect(() => {
-    const player = new LivePlayer(pid);
+export function useLivePlayback(pid: string, reserved?: () => boolean) {
+  const player = useMemo(() => new LivePlayer(pid), [pid]);
+  const controller = useMemo(() => ({
+    stop: () => player.interrupt(),
+    get speaking() { return player.speaking; },
+  }), [player]);
+  useLayoutEffect(() => {
     let off: (() => void) | null = null;
     const sync = () => {
       if (livePlaybackEnabled() && !off) {
-        off = onLiveEvents((ev) => player.handle(ev));
+        off = onLiveEvents((ev) => player.handle(ev, reserved?.()));
       } else if (!livePlaybackEnabled() && off) {
         off();
         off = null;
-        player.stop();
+        player.interrupt();
       }
     };
     sync();
@@ -234,7 +499,8 @@ export function useLivePlayback(pid: string): void {
       off?.();
       player.close();
     };
-  }, [pid]);
+  }, [player, reserved]);
+  return controller;
 }
 
 let aloudPlayer: LivePlayer | null = null;

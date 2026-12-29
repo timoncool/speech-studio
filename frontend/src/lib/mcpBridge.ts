@@ -11,7 +11,8 @@
  */
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { domToJpeg } from "modern-screenshot";
-import { BASE, WINDOW_ID } from "./api";
+import { BASE, resetProjectRevisions, WINDOW_ID } from "./api";
+import { publicCommandResult, publicText } from "./editorBridge";
 
 export type BridgeArgs = Record<string, unknown>;
 type Handler = (args: BridgeArgs) => unknown;
@@ -37,13 +38,13 @@ export function useBridgeCommand(command: string, handler: Handler): void {
 // ---------------------------------------------------------------- what the agent is told
 
 const MESSAGES = {
-  no_ref: (a: BridgeArgs) => `No element ${a.ref} on the page now; call ui_read_page again, refs change when the page does.`,
-  no_label: (a: BridgeArgs) => `No control labelled "${a.text}" is visible; call ui_read_page to see what is.`,
+  no_ref: () => "No such element on the page now; call ui_read_page again, refs change when the page does.",
+  no_label: () => "No control with that label is visible; call ui_read_page to see what is.",
   no_target: () => "Name the control by ref (from ui_read_page) or by its label in text.",
   not_text: () => "That element does not take text.",
   not_list: () => "That element is not a list; use ui_click on its options.",
   person_only: () => "Only the person turns the microphone on, with their own click in the window; ask them to.",
-  no_option: (a: BridgeArgs) => `The list has no option ${JSON.stringify(a.value)}; it has ${a.options}.`,
+  no_option: (a: BridgeArgs) => `No such option; the list has ${a.options}.`,
   hidden: () => "The studio's window is hidden - minimised or covered by other windows - so it draws nothing to copy. Ask the user to bring it to the front, or use ui_read_page, which works either way.",
   no_screen: (a: BridgeArgs) => `The window cannot do "${a.command}" on the screen it shows now; open the screen it belongs to first (editor_open for a project's editor).`,
   unknown_field: (a: BridgeArgs) => `${a.command} does not take ${a.field}; it takes ${a.known}.`,
@@ -63,9 +64,12 @@ const MESSAGES = {
 
 export type BridgeErrorCode = keyof typeof MESSAGES;
 
+class BridgeError extends Error {}
+
 /** An error the agent reads as the tool's answer. */
 export function bridgeError(code: BridgeErrorCode, params: BridgeArgs = {}): Error {
-  return new Error(MESSAGES[code](params));
+  const message = publicText(MESSAGES[code](params));
+  return new BridgeError(message || "The command failed with private details.");
 }
 
 /** The command's arguments, refusing one it does not take: a misspelt field must not pass unseen. */
@@ -102,13 +106,17 @@ export function textArg(command: string, args: BridgeArgs, field: string): strin
 
 /** A failure of the studio (a refused edit, a lost connection) as the command's answer. */
 export function failed(command: string, problem: unknown): Error {
-  return bridgeError("failed", { command, reason: problem instanceof Error ? problem.message : String(problem) });
+  return bridgeError("failed", { command, reason: problem instanceof BridgeError ? problem.message : "the studio refused the operation" });
 }
 
 // ---------------------------------------------------------------- showing the user what the agent does
 
 /** Every command the agent runs in the window, for the page to show it (see BridgeHost). */
 export const AGENT_ACTION = "speech:agent-action";
+
+function announce(command: string, args: BridgeArgs): void {
+  window.dispatchEvent(new CustomEvent(AGENT_ACTION, { detail: { command, args } }));
+}
 
 const FLASH = "mcp-agent-target";
 
@@ -140,19 +148,67 @@ export function showElement(selector: string): void {
 
 const INTERACTIVE = 'button, a[href], input, textarea, select, summary, [role="button"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="switch"], [role="slider"], [contenteditable="true"], [data-mcp-context]';
 
+/** The mark of a field whose value the agent never reads, even while its show button reveals it to the user. */
+export const SECRET = "data-mcp-secret";
+
+/** Mark the base-text region with this attribute and its non-ruby annotations with the value "hint". */
+export const PRONUNCIATION = "data-mcp-pronunciation";
+const annotated = `ruby, [${PRONUNCIATION}], [data-ipa]`;
+const hints = `rt, rp, rtc, [${PRONUNCIATION}="hint"], [role="tooltip"], [data-ipa-hint]`;
+const hidden = `${hints}, [hidden], [aria-hidden="true"], input[type="hidden"], script`;
+const excluded = `${hidden}, [${SECRET}], input[type="password"]`;
+
+function hiddenByStyle(element: Element): boolean {
+  // Screenshot clones are detached and carry computed styles inline.
+  const style = element.isConnected ? getComputedStyle(element) : element instanceof HTMLElement ? element.style : null;
+  return style?.display === "none" || style?.visibility === "hidden";
+}
+
+function closed(element: Element): boolean {
+  if (element.closest(excluded)) return true;
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    if (hiddenByStyle(node)) return true;
+  }
+  return false;
+}
+
+function publicControl(element: Element): boolean {
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    return !hiddenByStyle(element) && !element.matches(hidden) && !(element.parentElement && closed(element.parentElement));
+  }
+  return !closed(element);
+}
+
+function hasHints(element: Element): boolean {
+  if (element.closest(annotated)) return true;
+  if (element instanceof HTMLSelectElement) return false;
+  return !!element.querySelector(`${annotated}, ${hints}, [${SECRET}]:not(input):not(textarea)`);
+}
+
+function attribute(element: Element, name: string): string {
+  if (element.hasAttribute(SECRET) && name !== "aria-label" && name !== "aria-labelledby") return "";
+  return hasHints(element) ? "" : publicText(element.getAttribute(name) || "");
+}
+
+function rowName(element: Element): string {
+  const holder = element.closest("[data-mcp-context], [data-mcp-row]");
+  return holder ? attribute(holder, holder.hasAttribute("data-mcp-context") ? "data-mcp-context" : "data-mcp-row") : "";
+}
+
 function visible(element: Element): boolean {
+  if (!publicControl(element)) return false;
   // a closed <details> keeps a box for its content, though nothing but its summary is drawn
   const folded = element.closest("details:not([open])");
   if (folded && !element.closest("summary")) return false;
   const box = element.getBoundingClientRect();
-  if (box.width === 0 || box.height === 0) return false;
-  const style = getComputedStyle(element);
-  return style.visibility !== "hidden" && style.display !== "none";
+  return box.width !== 0 && box.height !== 0;
 }
 
 /** The name of a lucide icon a button shows instead of words. */
 function iconName(element: Element): string {
-  const classes = element.querySelector("svg")?.getAttribute("class") ?? "";
+  const iconElement = element.querySelector("svg");
+  if (!iconElement || iconElement.closest(`${hints}, [${SECRET}]`)) return "";
+  const classes = iconElement.getAttribute("class") ?? "";
   const icon = classes.split(/\s+/).find((name) => name.startsWith("lucide-"));
   return icon ? `${icon.slice("lucide-".length).replace(/-/g, " ")} icon` : "";
 }
@@ -163,7 +219,7 @@ function nearbyText(element: Element): string {
   for (let depth = 0; depth < 2 && node; depth += 1) {
     for (let sibling = node.previousElementSibling; sibling; sibling = sibling.previousElementSibling) {
       if (sibling.matches(INTERACTIVE) || sibling.querySelector(INTERACTIVE) || sibling.matches("h1, h2") || sibling.querySelector("h1, h2")) continue;
-      const text = (sibling.textContent || "").replace(/\s+/g, " ").trim();
+      const text = textOf(sibling, false);
       if (text && text.length <= 80) return text;
     }
     node = node.parentElement;
@@ -171,48 +227,55 @@ function nearbyText(element: Element): string {
   return "";
 }
 
-/** An element's words, its parts apart: a title and its caption in two spans read as two words, not one. */
-function textOf(element: Element): string {
-  const parts: string[] = [];
-  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    const text = (node.textContent || "").replace(/\s+/g, " ").trim();
-    if (text) parts.push(text);
+function baseText(node: Node, separator: string, skipFields = false, range?: Range): string {
+  if (range && !range.intersectsNode(node)) return "";
+  if (node instanceof Text) {
+    const start = node === range?.startContainer ? range.startOffset : 0;
+    const end = node === range?.endContainer ? range.endOffset : node.length;
+    return node.data.slice(start, end);
   }
-  return parts.join(" ");
+  if (node instanceof Element) {
+    if (closed(node) || node.matches("style") || (skipFields && node.matches("select, textarea, input, button, [role='listbox']"))) return "";
+    if (node.matches("br")) return "\n";
+  }
+  return Array.from(node.childNodes, (child) => baseText(child, separator, skipFields, range)).join(separator);
+}
+
+/** Adjacent captions are words apart, but a ruby can mark just part of a word. */
+function textOf(element: Element | null, separate = true, skipFields = false): string {
+  if (!element) return "";
+  const separator = separate && !hasHints(element) ? " " : "";
+  return publicText(baseText(element, separator, skipFields)).replace(/\s+/g, " ").trim();
 }
 
 /** A <label>'s own words, without the text of the fields it wraps (a list's options, a field's value). */
 function labelText(tag: HTMLLabelElement): string {
-  const copy = tag.cloneNode(true) as HTMLElement;
-  copy.querySelectorAll("select, textarea, input, button, [role='listbox']").forEach((field) => field.remove());
-  const parts: string[] = [];
-  const walker = document.createTreeWalker(copy, NodeFilter.SHOW_TEXT);
-  for (let node = walker.nextNode(); node; node = walker.nextNode()) parts.push(node.textContent ?? "");
-  return parts.join(" ").replace(/\s+/g, " ").trim();
+  return textOf(tag, true, true);
 }
 
 export function label(element: Element): string {
-  const named = (element.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean)
-    .map((id) => document.getElementById(id)?.textContent ?? "").join(" ").replace(/\s+/g, " ").trim();
+  if (!publicControl(element)) return "";
+  const named = attribute(element, "aria-labelledby").split(/\s+/).filter(Boolean)
+    .map((id) => textOf(document.getElementById(id), false)).join(" ").trim();
   if (named) return named.slice(0, 80);
-  const own = element.getAttribute("aria-label") || "";
+  const own = attribute(element, "aria-label");
   if (own) return own.slice(0, 80);
-  const title = element.getAttribute("title") || "";
+  const title = attribute(element, "title");
   if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) {
     const tied = element.labels?.[0] ? labelText(element.labels[0]) : "";
-    return (tied || title || nearbyText(element) || element.getAttribute("placeholder") || "").slice(0, 80);
+    return (tied || title || nearbyText(element) || attribute(element, "placeholder")).slice(0, 80);
   }
   return (textOf(element) || title || iconName(element) || nearbyText(element)).slice(0, 80);
 }
 
 let nextRef = 1;
+const refs = new WeakMap<Element, string>();
 
 function refOf(element: Element): string {
-  const existing = element.getAttribute("data-mcp-ref");
+  const existing = refs.get(element);
   if (existing) return existing;
   const ref = `e${nextRef++}`;
-  element.setAttribute("data-mcp-ref", ref);
+  refs.set(element, ref);
   return ref;
 }
 
@@ -222,9 +285,6 @@ function openDialog(): Element | null {
     .filter((element) => visible(element) && element.querySelector(INTERACTIVE) !== null);
   return dialogs.length ? dialogs[dialogs.length - 1] : null;
 }
-
-/** The mark of a field whose value the agent never reads, even while its show button reveals it to the user. */
-export const SECRET = "data-mcp-secret";
 
 /**
  * A key or a password: the agent's answers go to its model's provider, so of such a field it learns only
@@ -256,11 +316,72 @@ export function maskSecret(cloned: Node): void {
   if (cloned instanceof HTMLInputElement && cloned.hasAttribute(SECRET)) cloned.setAttribute("type", "password");
 }
 
+function prepareScreenshot(cloned: Node): void {
+  if (!(cloned instanceof Element)) return;
+  showChosenOptions(cloned);
+  // Collect both sets before removing any attributes: a hidden node can itself be a region.
+  const marked = Array.from(cloned.querySelectorAll(`${excluded}, [style]`))
+    .filter((element) => element.matches(excluded) || hiddenByStyle(element));
+  if (cloned.matches(excluded) || hiddenByStyle(cloned)) marked.unshift(cloned);
+  const regions = Array.from(cloned.querySelectorAll(annotated));
+  if (cloned.matches(annotated)) regions.unshift(cloned);
+  for (const region of regions) {
+    for (const part of [region, ...Array.from(region.querySelectorAll("*"))]) {
+      for (const name of part.getAttributeNames()) {
+        if (name !== "style") part.removeAttribute(name);
+      }
+    }
+    for (let parent = region.parentElement; parent; parent = parent.parentElement) {
+      for (const name of ["aria-label", "aria-description", "title", "data-mcp-context", "data-mcp-row", "data-mcp-page"]) parent.removeAttribute(name);
+    }
+  }
+  // Per-node hooks can run before the secret's text children have been cloned.
+  for (const element of marked) {
+    if (element instanceof HTMLOptionElement) element.closest("select")?.removeAttribute("value");
+    if (element !== cloned && element.matches("rt, rp, rtc")) {
+      element.remove();
+      continue;
+    }
+    element.replaceChildren();
+    for (const name of element.getAttributeNames()) element.removeAttribute(name);
+    if (element instanceof HTMLInputElement) element.type = "password";
+    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) element.value = "";
+  }
+}
+
+function copyBaseText(event: ClipboardEvent): void {
+  if (!event.clipboardData || event.defaultPrevented) return;
+  if (event.target instanceof Element && event.target.closest("input, textarea")) return;
+  const selection = document.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return;
+  const range = selection.getRangeAt(0);
+  const common = range.commonAncestorContainer;
+  const root = common instanceof Element ? common : common.parentElement;
+  if (!root || !(root.closest(annotated) || Array.from(root.querySelectorAll(annotated)).some((node) => range.intersectsNode(node)))) return;
+  // A cloned fragment loses ancestor selectors and inherited visibility at both endpoints.
+  const text = baseText(root, "", false, range);
+  event.clipboardData.setData("text/plain", text);
+  event.preventDefault();
+}
+
+function publicOptions(element: HTMLSelectElement): HTMLOptionElement[] {
+  return Array.from(element.options).filter((option) => {
+    if (closed(option) || hasHints(option) || option.querySelector(hidden)) return false;
+    return publicText(option.value) === option.value;
+  });
+}
+
 /** A field's value, as a line of the page shows it. */
-function valueOf(element: Element): string | null {
-  if (element instanceof HTMLInputElement && (element.type === "checkbox" || element.type === "radio")) return element.checked ? "checked" : "unchecked";
-  if ((element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) && secret(element)) return element.value ? "filled" : "empty";
-  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement || element instanceof HTMLSelectElement) return JSON.stringify(element.value.slice(0, 160));
+function valueOf(element: Element, limit = 160): string | null {
+  if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+    if (secret(element)) return element.value ? "filled" : "empty";
+    if (element instanceof HTMLInputElement && (element.type === "checkbox" || element.type === "radio")) return element.checked ? "checked" : "unchecked";
+    return JSON.stringify(publicText(element.value).slice(0, limit));
+  }
+  if (element instanceof HTMLSelectElement) {
+    const selected = publicOptions(element).find((option) => option.selected);
+    return JSON.stringify(selected ? selected.value.slice(0, limit) : "");
+  }
   return null;
 }
 
@@ -270,7 +391,8 @@ function valueOf(element: Element): string | null {
  */
 export function readPage(): string {
   const lines: string[] = [];
-  const title = document.querySelector("[data-mcp-page]")?.getAttribute("data-mcp-page")?.trim() || document.querySelector("h1, h2")?.textContent?.trim();
+  const page = document.querySelector("[data-mcp-page]");
+  const title = (page && !closed(page) && attribute(page, "data-mcp-page").trim()) || textOf(document.querySelector("h1, h2"), false);
   if (title) lines.push(`Page: ${title}`);
   const dialog = openDialog();
   if (dialog) lines.push("A dialog is open; its controls are listed first, then the page behind it.");
@@ -283,8 +405,7 @@ export function readPage(): string {
       seen.add(element);
       const tag = element.tagName.toLowerCase();
       const kind = element.getAttribute("role") || (tag === "input" ? `input ${(element as HTMLInputElement).type}` : tag === "summary" ? "section" : tag);
-      const holder = element.closest("[data-mcp-context], [data-mcp-row]");
-      const context = holder?.getAttribute("data-mcp-context") ?? holder?.getAttribute("data-mcp-row");
+      const context = rowName(element);
       const pressed = element.getAttribute("aria-checked") ?? element.getAttribute("aria-pressed") ?? element.getAttribute("aria-selected");
       const folding = tag === "summary" ? element.closest("details") : null;
       const state = folding ? (folding.open ? " open" : " closed") : pressed ? (pressed === "true" ? " on" : " off") : "";
@@ -301,16 +422,18 @@ export function readPage(): string {
         continue;
       }
       const parts = [refOf(element), kind, JSON.stringify(label(element))];
-      if (element instanceof HTMLInputElement && element.type === "range") {
+      if (element instanceof HTMLInputElement && element.type === "range" && !secret(element)) {
         parts.push(`value=${element.value}`, `range=${element.min || 0}..${element.max || 100}`, `step=${element.step || 1}`);
-      } else if (element instanceof HTMLInputElement && (element.type === "checkbox" || element.type === "radio")) {
-        parts.push(element.checked ? "checked" : "unchecked");
       } else if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-        if (element.value) parts.push(secret(element) ? "filled" : `value=${JSON.stringify(element.value.slice(0, 160))}`);
-        else parts.push("empty", ...(element.placeholder ? [`placeholder=${JSON.stringify(element.placeholder.slice(0, 80))}`] : []));
+        const value = valueOf(element);
+        if (secret(element) || value === "checked" || value === "unchecked") parts.push(String(value));
+        else if (element.value) parts.push(`value=${value}`);
+        else parts.push("empty");
+        const placeholder = attribute(element, "placeholder");
+        if (!element.value && placeholder) parts.push(`placeholder=${JSON.stringify(placeholder.slice(0, 80))}`);
       }
       if (element instanceof HTMLSelectElement) {
-        parts.push(`value=${JSON.stringify(element.value)}`, `options=${JSON.stringify(Array.from(element.options).map((option) => option.value))}`);
+        parts.push(`value=${valueOf(element, Infinity)}`, `options=${JSON.stringify(publicOptions(element).map((option) => option.value))}`);
       }
       lines.push(parts.join(" ") + state + disabled);
     }
@@ -324,7 +447,8 @@ function find(args: BridgeArgs): HTMLElement {
   const text = typeof args.text === "string" ? args.text.trim().toLowerCase() : "";
   if (!ref && !text) throw bridgeError("no_target");
   let element: Element | null = null;
-  if (ref) element = document.querySelector(`[data-mcp-ref="${CSS.escape(ref)}"]`);
+  if (ref) element = Array.from(document.querySelectorAll(INTERACTIVE)).find((candidate) => refs.get(candidate) === ref) ?? null;
+  if (element && !publicControl(element)) element = null;
   if (!element && text) {
     // an open dialog covers the page: a label is looked for among its controls, as the user can reach only those
     const root = openDialog() ?? document.body;
@@ -369,7 +493,11 @@ export const settle = () => new Promise((resolve) => setTimeout(resolve, 250));
 const logged: Array<{ level: string; text: string; at: string }> = [];
 
 function remember(level: string, parts: unknown[]): void {
-  const text = parts.map((part) => (part instanceof Error ? `${part.name}: ${part.message}` : typeof part === "string" ? part : JSON.stringify(part))).join(" ");
+  const text = publicText(parts.map((part) => {
+    if (part instanceof Error) return `${part.name}: ${part.message}`;
+    return typeof part === "object" || typeof part === "function" ? "[object]" : String(part);
+  }).join(" "));
+  if (!text) return;
   logged.push({ level, text: text.slice(0, 2000), at: new Date().toISOString() });
   if (logged.length > 100) logged.shift();
 }
@@ -414,7 +542,7 @@ const builtIn: Record<string, Handler> = {
     // a window that is minimised or covered draws no frames, and the copy waits for one
     if (document.visibilityState === "hidden") throw bridgeError("hidden");
     const scale = Math.min(1, (numberArg("ui_screenshot", args, "max_width") ?? 1600) / window.innerWidth);
-    const data = await domToJpeg(document.documentElement, { scale, quality: 0.9, width: window.innerWidth, height: window.innerHeight, backgroundColor: getComputedStyle(document.body).backgroundColor, onCloneEachNode: maskSecret, onCloneNode: showChosenOptions });
+    const data = await domToJpeg(document.documentElement, { scale, quality: 0.9, width: window.innerWidth, height: window.innerHeight, backgroundColor: getComputedStyle(document.body).backgroundColor, onCloneEachNode: maskSecret, onCloneNode: prepareScreenshot });
     return { image: data.replace(/^data:image\/jpeg;base64,/, ""), mime: "image/jpeg", text: `${window.innerWidth}x${window.innerHeight} window` };
   },
   read_page: (args) => {
@@ -431,8 +559,8 @@ const builtIn: Record<string, Handler> = {
     if (element.closest("[data-person-only]")) throw bridgeError("person_only");
     // named before the click: a play button of a row is renamed by its own click
     const name = label(element) || element.tagName.toLowerCase();
-    const holder = element.closest("[data-mcp-context], [data-mcp-row]");
-    const row = holder?.getAttribute("data-mcp-context") ?? holder?.getAttribute("data-mcp-row");
+    announce("click", { text: name });
+    const row = rowName(element);
     element.scrollIntoView({ block: "center" });
     flash(element);
     // an input opens its list on focus (the language pickers), as the user's click does
@@ -445,6 +573,7 @@ const builtIn: Record<string, Handler> = {
     takeArgs("ui_type", args, ["ref", "text", "value", "submit"]);
     if (typeof args.value !== "string") throw bridgeError("missing", { command: "ui_type", field: "value" });
     const element = find(args);
+    announce("type", { text: label(element) });
     element.scrollIntoView({ block: "center" });
     flash(element);
     focusIn(element);
@@ -460,14 +589,15 @@ const builtIn: Record<string, Handler> = {
     const element = find(args);
     if (!(element instanceof HTMLSelectElement)) throw bridgeError("not_list");
     const value = args.value;
-    const options = Array.from(element.options).map((option) => option.value);
+    const options = publicOptions(element).map((option) => option.value);
     if (!options.includes(value)) throw bridgeError("no_option", { value, options: JSON.stringify(options) });
+    announce("select", { text: label(element) });
     element.scrollIntoView({ block: "center" });
     flash(element);
     Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(element, value);
     element.dispatchEvent(new Event("change", { bubbles: true }));
     await settle();
-    return { text: `Selected ${element.value}.` };
+    return { text: `Selected ${value}.` };
   },
   async press_key(args) {
     takeArgs("ui_press_key", args, ["key"]);
@@ -566,10 +696,11 @@ function changed(notice: ChangeNotice): void {
 let started = false;
 
 export function startBridge(): void {
-  if (started || typeof window === "undefined" || typeof EventSource === "undefined") return;
+  if (started || typeof window === "undefined") return;
+  document.addEventListener("copy", copyBaseText);
+  if (typeof EventSource === "undefined") return;
   started = true;
   watchConsole();
-  let reconnecting = false;
   // the number the service gave this window, for the focus notices below
   let current: number | null = null;
   // an agent's command goes to the window the person turned to, not the one opened last
@@ -580,7 +711,7 @@ export function startBridge(): void {
   };
   window.addEventListener("focus", reportFocus);
   document.addEventListener("visibilitychange", reportFocus);
-  const connect = () => {
+  const connect = (reconnecting: boolean) => {
     const events = new EventSource(`${BASE}/mcp/window`);
     // the service names this window first; a command for another window is not ours
     let ours: number | null = null;
@@ -597,25 +728,33 @@ export function startBridge(): void {
         return;
       }
       if (data.id === undefined) {
-        ours = data.window ?? null;
+        if (typeof data.window !== "number" || !Number.isSafeInteger(data.window)) return;
+        const first = ours === null;
+        ours = data.window;
         current = ours;
         reportFocus();
         // what changed while the stream was down is read now
-        if (reconnecting) changed({ changed: "everything" });
+        if (reconnecting && first) {
+          resetProjectRevisions();
+          changed({ changed: "everything" });
+        }
         return;
       }
       if (data.window !== ours || !data.command) return;
       const { id, command } = data;
-      const handler = handlers.get(command) ?? builtIn[command];
+      const handler = handlers.get(command) ?? (Object.hasOwn(builtIn, command) ? builtIn[command] : undefined);
       let body: { id: string; result?: unknown; error?: string };
       if (!handler) {
         body = { id, error: bridgeError("no_screen", { command }).message };
       } else {
-        if (!LOOKING.has(command)) window.dispatchEvent(new CustomEvent(AGENT_ACTION, { detail: { command, args: data.args ?? {} } }));
+        if (!LOOKING.has(command) && !["click", "type", "select"].includes(command)) {
+          const view = data.args?.view;
+          announce(command, command === "navigate" && typeof view === "string" ? { view: publicText(view) } : {});
+        }
         try {
-          body = { id, result: (await handler(data.args ?? {})) ?? null };
+          body = { id, result: publicCommandResult(command, await handler(data.args ?? {})) };
         } catch (problem) {
-          body = { id, error: problem instanceof Error ? problem.message : String(problem) };
+          body = { id, error: problem instanceof BridgeError ? problem.message : `${command} failed.` };
         }
       }
       await fetch(`${BASE}/mcp/window/result`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
@@ -624,9 +763,8 @@ export function startBridge(): void {
     // the service restarting closes the stream; the page subscribes again
     events.onerror = () => {
       events.close();
-      reconnecting = true;
-      setTimeout(connect, 2000);
+      setTimeout(() => connect(true), 2000);
     };
   };
-  connect();
+  connect(false);
 }

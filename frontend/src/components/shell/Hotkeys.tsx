@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Keyboard, X } from "lucide-react";
 import { named } from "../../lib/a11y";
+import { useEscapeLayer } from "../../lib/escape";
 import { openHelp, openSettings } from "../../lib/settingsNav";
 import { useStore } from "../../store";
 import { useCommands } from "../../lib/commands";
@@ -23,10 +24,7 @@ function toggleFullscreen() {
 
 function ShortcutsHelp({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  useEffect(() => {
-    const h = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    window.addEventListener("keydown", h); return () => window.removeEventListener("keydown", h);
-  }, [onClose]);
+  useEscapeLayer(onClose);
   const keys = useShortcuts();
   const rows: [string, string][] = [
     [keys.modeSpeech, t("hotkeys.modeSpeech")],

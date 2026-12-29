@@ -1,7 +1,7 @@
 //! Проект Listening: запись (`source.<ext>` в папке проекта) и её транскрипт — строки со спикером и таймкодами, слова
 //! с таймкодами и пометкой «вырезать». Тот же `project.json` и те же ревизии, что у проекта Speech; вид — `listening`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,26 @@ pub struct Word {
     pub end: f64,
     /// Отмечено к удалению при монтаже по тексту.
     pub cut: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeakerMarkKind {
+    Together,
+    Uncertain,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct SpeakerMark {
+    pub generation: u64,
+    pub line_id: String,
+    pub word_index: usize,
+    pub start: f64,
+    pub end: f64,
+    pub kind: SpeakerMarkKind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub other_speaker: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -128,10 +148,17 @@ pub struct ListenProject {
     /// Ключ спикера → имя.
     pub speakers: BTreeMap<String, String>,
     pub lines: Vec<Line>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub speaker_marks: Vec<SpeakerMark>,
+    /// Граница проекта для всей разметки: номера строк и поколений локальны.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub speaker_marks_pid: String,
     pub fixes: Vec<Fix>,
     /// Эталонный текст для проверки озвучки.
     pub reference: String,
     pub made: Option<Made>,
+    #[serde(default)]
+    pub recognition_generation: u64,
     /// Ключ инструмента агента «одним вызовом» (файл и его размер и время): повторный вызов находит этот проект.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub key: String,
@@ -142,7 +169,93 @@ impl ListenProject {
         ListenProject { kind: KIND.into(), version: 1, name: name.to_string(), created: crate::platform::time::unix_seconds(), source: source.to_string(), origin: origin.to_string(), ..Default::default() }
     }
 
+    pub(super) fn validate_generation(&self) -> Result<(), String> {
+        if self.recognition_generation > 9_007_199_254_740_991 {
+            return Err("recognition_generation exceeds 9007199254740991".into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind_marks(&mut self, pid: &str) -> Result<(), String> {
+        if !self.speaker_marks_pid.is_empty() && self.speaker_marks_pid != pid {
+            return Err(format!("{}: speaker_marks belong to another project", crate::app::PROJECT_CHANGED));
+        }
+        if self.speaker_marks.is_empty() {
+            self.speaker_marks_pid.clear();
+        } else {
+            self.speaker_marks_pid = pid.into();
+        }
+        Ok(())
+    }
+
+    fn indexed_lines(&self) -> BTreeMap<&str, Option<&Line>> {
+        let mut lines = BTreeMap::new();
+        for line in &self.lines {
+            lines.entry(line.id.as_str()).and_modify(|slot| *slot = None).or_insert(Some(line));
+        }
+        lines
+    }
+
+    pub(super) fn validate_marks(&self) -> Result<(), String> {
+        if self.speaker_marks.is_empty() {
+            return Ok(());
+        }
+        let mut targets = BTreeSet::new();
+        let lines = self.indexed_lines();
+        for mark in &self.speaker_marks {
+            if mark.generation != self.recognition_generation {
+                return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("listen-recognition-changed")));
+            }
+            let Some(Some(line)) = lines.get(mark.line_id.as_str()) else {
+                return Err(format!("speaker_marks: missing or ambiguous line {}", mark.line_id));
+            };
+            if mark.line_id.trim().is_empty() || !targets.insert((&mark.line_id, mark.word_index)) {
+                return Err("speaker_marks: empty line id or duplicate word".into());
+            }
+            let Some(word) = line.words.get(mark.word_index) else {
+                return Err(format!("speaker_marks: invalid word index {}", mark.word_index));
+            };
+            if !mark.start.is_finite() || !mark.end.is_finite() || mark.start < 0.0 || mark.end <= mark.start
+                || mark.start != word.start || mark.end != word.end || word.text.trim().is_empty()
+                || (self.duration > 0.0 && mark.end > self.duration)
+            {
+                return Err(format!("speaker_marks: invalid word interval {}..{}", mark.start, mark.end));
+            }
+            if let Some(other) = &mark.other_speaker {
+                if other.trim().is_empty() || other == &line.speaker || !self.speakers.contains_key(other) {
+                    return Err("speaker_marks: expected a different registered speaker".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn check_mark_targets(&self, old: &Self) -> Result<(), String> {
+        if old.source != self.source || old.origin != self.origin || old.created != self.created
+            || old.duration != self.duration || old.recognition_generation != self.recognition_generation
+        {
+            return Err(format!("{}: speaker_marks belong to another recording", crate::app::PROJECT_CHANGED));
+        }
+        let previous = old.indexed_lines();
+        let current = self.indexed_lines();
+        for mark in &self.speaker_marks {
+            let id = mark.line_id.as_str();
+            let Some(word) = previous.get(id).copied().flatten().and_then(|line| line.words.get(mark.word_index)) else {
+                return Err("speaker_marks: missing or ambiguous saved target".into());
+            };
+            let Some(edited) = current.get(id).copied().flatten().and_then(|line| line.words.get(mark.word_index)) else {
+                return Err("speaker_marks: missing or ambiguous edited target".into());
+            };
+            if word.text != edited.text || word.start != mark.start || word.end != mark.end {
+                return Err("speaker_marks: target word changed".into());
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_generation()?;
+        self.validate_marks()?;
         let (s, v) = (&self.settings, &self.settings.vad);
         if !(0.05..=0.95).contains(&v.threshold) || !(0.0..=0.5).contains(&v.hysteresis) {
             return Err(format!("speech threshold {} and hysteresis {} must be within 0.05..0.95 and 0..0.5", v.threshold, v.hysteresis));
@@ -362,6 +475,53 @@ mod tests {
 
     fn w(text: &str, start: f64, end: f64, cut: bool) -> Word {
         Word { text: text.into(), start, end, cut }
+    }
+
+    #[test]
+    fn speaker_marks_require_one_exact_word_and_a_distinct_known_neighbour() {
+        let mut project = ListenProject::new("test", "source.wav", "");
+        project.speakers = [("a".into(), "Анна".into()), ("b".into(), "Lee".into())].into();
+        project.lines.push(Line { id: "l0".into(), speaker: "a".into(), end: 0.5,
+            words: vec![w("да", 0.0, 0.25, false), w("да", 0.25, 0.5, false)], ..Default::default() });
+        let mut doc = json!(project);
+        assert!(doc.get("speaker_marks").is_none());
+        let mark = json!({"line_id":"l0","generation":0,"word_index":1,"start":0.25,"end":0.5,
+            "kind":"together","other_speaker":"b"});
+        doc["speaker_marks"] = json!([mark]);
+        let valid: ListenProject = serde_json::from_value(doc.clone()).unwrap();
+        valid.validate().unwrap();
+        assert_eq!(json!(valid), doc);
+        for (field, value) in [
+            ("generation", json!(1)), ("word_index", json!(0)), ("word_index", json!(2)),
+            ("line_id", json!("other")), ("line_id", json!("")), ("start", json!(-1)),
+            ("end", json!(0.25)), ("end", json!(0.500001)), ("other_speaker", json!("a")),
+            ("other_speaker", json!("unknown")), ("other_speaker", json!("")),
+        ] {
+            let mut bad = doc.clone();
+            bad["speaker_marks"][0][field] = value;
+            assert!(serde_json::from_value::<ListenProject>(bad).unwrap().validate().is_err(), "{field}");
+        }
+        for bad in [Value::Null, json!({}), json!([{}]), json!([{"kind":"uncertain"}])] {
+            doc["speaker_marks"] = bad;
+            assert!(serde_json::from_value::<ListenProject>(doc.clone()).is_err());
+        }
+        for (field, value) in [("kind", json!("speaker")), ("text", json!("да")), ("word_index", json!(-1))] {
+            doc["speaker_marks"] = json!([mark]);
+            doc["speaker_marks"][0][field] = value;
+            assert!(serde_json::from_value::<ListenProject>(doc.clone()).is_err());
+        }
+        let mut bad = valid.clone();
+        bad.speaker_marks.push(valid.speaker_marks[0].clone());
+        assert!(bad.validate().is_err());
+        bad = valid.clone();
+        bad.lines.push(valid.lines[0].clone());
+        assert!(bad.validate().is_err());
+        for end in [f64::NAN, f64::INFINITY, 0.25] {
+            bad = valid.clone();
+            bad.lines[0].words[1].end = end;
+            bad.speaker_marks[0].end = end;
+            assert!(bad.validate().is_err());
+        }
     }
 
     #[test]

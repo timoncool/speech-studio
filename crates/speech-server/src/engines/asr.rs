@@ -2,7 +2,13 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, MutexGuard};
+
+use dub_asr::acpp::Language;
+
+use crate::engines::acpp;
+use crate::app::component_sessions::JobSnapshot;
+use crate::engines::tcpp_asr;
 
 /// Выбор ASR-движка для одной джобы: модель transcribe.cpp (Parakeet, Nemotron) либо Whisper (бинарь + модель + квант + девайс).
 #[derive(Debug, Clone)]
@@ -79,7 +85,7 @@ impl AsrChoice {
 
 /// A transcribe.cpp recogniser that unloads the process's model when its holder lets it go: a Listening job or a take
 /// check at its end, Live when it is switched off (it holds one recogniser for the whole conversation).
-struct Unloading(dub_asr::tcpp::TcppEngine);
+struct Unloading(dub_asr::tcpp::TcppEngine, JobSnapshot);
 
 impl Drop for Unloading {
     fn drop(&mut self) {
@@ -102,57 +108,171 @@ impl dub_asr::AsrEngine for Unloading {
     }
 }
 
+struct WhisperInputs {
+    engine_dir: PathBuf,
+    langid: PathBuf,
+    prompt: Option<String>,
+}
+
 /// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
 struct ServerUnloading {
-    engine: dub_asr::acpp::AcppAsr,
+    repo_root: PathBuf,
+    models_root: PathBuf,
+    build: acpp_server::asset::Build,
     id: &'static str,
-    gate: &'static str,
-    server: Arc<acpp_server::Server>,
+    snapshot: JobSnapshot,
+    whisper: Option<WhisperInputs>,
+    last: Option<Arc<acpp_server::Server>>,
     /// The stop flag of the Live conversation this recogniser hears, when it hears one.
-    stop: Option<Arc<AtomicBool>>,
+    stop: Option<Arc<LiveStop>>,
 }
 
 impl Drop for ServerUnloading {
     fn drop(&mut self) {
-        if self.stop.as_ref().is_some_and(|stop| stop.load(Ordering::Relaxed)) {
-            // Stop recording and a change of the Live recogniser join the listener that lets this recogniser go while a
-            // voicing request or an abandoned Audio8 worker may hold the gate: waiting for it here would make the stop
-            // wait for the other stage. The weights leave the server in a thread of its own, once the gate is free.
-            crate::engines::acpp::defer_unload_one(self.server.clone(), self.id);
+        let Some(server) = self.last.take() else { return };
+        if self.stop.is_some() {
+            // Stop and switch join the listener. Even before stop, an error drops this Live file recogniser
+            // before the phrase stream that may still own the same gate.
+            acpp::defer_unload_one(server, self.id);
             return;
         }
-        // Only the server that carried this recogniser is unloaded: the same model is also in the configuration of the
-        // other stage's server, and waiting for its gate would make Stop recording wait for unrelated voicing.
-        let _one = crate::engines::acpp::one_at_a_time(self.gate);
-        if let Err(e) = self.server.unload(&[self.id]) {
-            tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", self.server.pid(), self.id);
+        let backend = server.config().backend;
+        unload_batch(acpp::backend_key(backend), &server, || acpp_server::SERVERS.running(backend), |server| {
+            if let Err(e) = server.unload(&[self.id]) {
+                tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", server.pid(), self.id);
+            }
+        });
+    }
+}
+
+fn unload_batch<S>(
+    key: &str, last: &Arc<S>, running: impl FnOnce() -> Option<Arc<S>>, unload: impl FnOnce(&S),
+) {
+    let _held = acpp::one_at_a_time(key);
+    // A catalogue change can replace the process while Drop waits for its gate.
+    if running().is_some_and(|current| Arc::ptr_eq(last, &current)) {
+        unload(last);
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct LiveStop {
+    pub stopped: AtomicBool,
+    finishing: AtomicBool,
+}
+
+impl LiveStop {
+    pub fn finish(&self) {
+        self.finishing.store(true, Ordering::Relaxed);
+        self.stopped.store(true, Ordering::Release);
+    }
+
+    pub fn switched(&self) -> bool {
+        self.stopped.load(Ordering::Acquire) && !self.finishing.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) fn job_gate(
+    key: &str, check_cancelled: impl Fn() -> Result<(), String>,
+) -> Result<MutexGuard<'static, ()>, String> {
+    loop {
+        check_cancelled()?;
+        if let Some(held) = acpp::try_one_at_a_time(key) {
+            check_cancelled()?;
+            return Ok(held);
         }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+pub(crate) fn recognition_gate(key: &str, stop: Option<&LiveStop>) -> Result<std::sync::MutexGuard<'static, ()>, String> {
+    let Some(stop) = stop else {
+        return match crate::jobs::current() {
+            Some(_) => job_gate(key, crate::jobs::check_cancelled),
+            None => Ok(acpp::one_at_a_time(key)),
+        };
+    };
+    // Only a request entering after a normal finish may flush. Never restart an interrupted wait.
+    if stop.stopped.load(Ordering::Acquire) {
+        if stop.finishing.load(Ordering::Relaxed) {
+            return crate::engines::acpp::try_one_at_a_time(key).ok_or_else(|| crate::jobs::CANCELLED.to_string());
+        }
+        return Err(crate::jobs::CANCELLED.to_string());
+    }
+    let guard = crate::engines::acpp::one_at_a_time_or_cancel(key, &stop.stopped)?;
+    if stop.stopped.load(Ordering::SeqCst) {
+        return Err(crate::jobs::CANCELLED.to_string());
+    }
+    Ok(guard)
+}
+
+fn server_recognition<S, T>(
+    key: &str, stop: Option<&LiveStop>, last: &mut Option<Arc<S>>,
+    mut resolve: impl FnMut(&MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+    mut request: impl FnMut(Arc<S>) -> Result<T, dub_asr::AsrError>,
+) -> Result<T, dub_asr::AsrError> {
+    let held = recognition_gate(key, stop).map_err(dub_asr::AsrError::Parakeet)?;
+    let cancelled = || stop.map_or_else(crate::jobs::cancelled, LiveStop::switched);
+    let mut retried = false;
+    loop {
+        let server = resolve(&held).map_err(dub_asr::AsrError::Parakeet)?;
+        if cancelled() {
+            return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.to_string()));
+        }
+        *last = Some(server.clone());
+        match request(server) {
+            Err(e) if !retried && dropped(&e) && !cancelled() => {
+                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
+                retried = true;
+            }
+            other => return other,
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn test_recognition<T>(
+    key: &str, stop: Option<&LiveStop>, mut request: impl FnMut() -> Result<T, dub_asr::AsrError>,
+) -> Result<T, dub_asr::AsrError> {
+    server_recognition(key, stop, &mut None, |_| Ok(Arc::new(())), |_| request())
+}
+
+fn recognition_options(
+    id: &str, whisper: Option<&WhisperInputs>,
+) -> Result<(Language, Option<String>), dub_asr::AsrError> {
+    match id {
+        acpp::CRISPERWHISPER => {
+            let WhisperInputs { engine_dir, langid, prompt } = whisper.ok_or_else(||
+                dub_asr::AsrError::Parakeet("missing Whisper language inputs".into()))?;
+            Ok((Language::Whisper { engine_dir: engine_dir.clone(), langid: langid.clone() }, prompt.clone()))
+        }
+        acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => Ok((Language::Told, None)),
+        _ => Ok((Language::Own, None)),
+    }
+}
+
+impl ServerUnloading {
+    fn recognize<T>(
+        &mut self, mut request: impl FnMut(&mut dub_asr::acpp::AcppAsr) -> Result<T, dub_asr::AsrError>,
+    ) -> Result<T, dub_asr::AsrError> {
+        server_recognition(
+            acpp::backend_key(self.build.backend()), self.stop.as_deref(), &mut self.last,
+            |held| acpp::open_pinned(&self.repo_root, &self.models_root, self.build, self.id, held, &self.snapshot),
+            |server| {
+                let (language, prompt) = recognition_options(self.id, self.whisper.as_ref())?;
+                let mut engine = dub_asr::acpp::AcppAsr::new(server, self.id, language).with_prompt(prompt);
+                request(&mut engine)
+            },
+        )
     }
 }
 
 impl dub_asr::AsrEngine for ServerUnloading {
     fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
-        match self.engine.transcribe(wav, lang) {
-            // The request that makes the server load the model is answered with a dropped connection now and then; the
-            // same phrase asked again finds the weights in memory. Anything the server heard and refused is not asked
-            // again, so a broken file is not made slow as well.
-            Err(e) if dropped(&e) => {
-                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.engine.transcribe(wav, lang)
-            }
-            other => other,
-        }
+        self.recognize(|engine| engine.transcribe(wav, lang))
     }
     fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        let _alone = crate::engines::acpp::one_at_a_time(self.gate);
-        match self.engine.transcribe_turns(wav, turns, lang) {
-            Err(e) if dropped(&e) => {
-                tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
-                self.engine.transcribe_turns(wav, turns, lang)
-            }
-            other => other,
-        }
+        self.recognize(|engine| engine.transcribe_turns(wav, turns, lang))
     }
     /// The server takes one request at a time: the batch is asked file by file instead of all beside itself, whose
     /// parallel requests made the server drop every one but the first.
@@ -176,48 +296,61 @@ pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dy
 
 /// The Live conversation's recogniser: `stop` is the conversation's stop flag, so a recogniser let go on Stop recording
 /// or on a change of the recogniser does not wait for the gate another stage may hold (see `ServerUnloading::drop`).
-pub fn build_engine_live(choice: &AsrChoice, stop: Arc<AtomicBool>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+pub fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     build(choice, None, Some(stop))
 }
 
-fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<AtomicBool>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
+    let repo = match choice {
+        AsrChoice::Ggml { models_root, .. } => models_root.parent().ok_or("transcribe: missing studio root")?,
+        AsrChoice::CrisperWhisper { repo_root, .. } | AsrChoice::Server { repo_root, .. } => repo_root.as_path(),
+    };
+    let snapshot = acpp::audio_snapshot(repo)?;
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
-        AsrChoice::Ggml { models_root, build, model } => Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(models_root, *build, model))),
-        AsrChoice::CrisperWhisper { repo_root, models_root, choice, build } => {
-            let id = crate::engines::acpp::CRISPERWHISPER;
-            let acpp_build = crate::engines::acpp::build_for(choice)?;
-            let gate = crate::engines::acpp::backend_key(acpp_build.backend());
-            let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
-            let unload_server = server.clone();
-            let language = dub_asr::acpp::Language::Whisper {
-                engine_dir: dub_asr::tcpp::engine_dir(models_root, *build),
-                langid: dub_asr::tcpp::helper_path(models_root, &dub_asr::tcpp::LANGID),
-            };
-            return Ok(Box::new(LoadRetry(Box::new(ServerUnloading {
-                engine: dub_asr::acpp::AcppAsr::new(server, id, language).with_prompt(prompt),
-                id,
-                gate,
-                server: unload_server,
-                stop,
-            }))));
+        AsrChoice::Ggml { models_root, build, model } => {
+            let root = tcpp_asr::common_root(&snapshot, models_root, *build, Some(model))?;
+            Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(&root, *build, model), snapshot.clone()))
         }
-        AsrChoice::Server { repo_root, models_root, choice, model, .. } => {
-            let id = model.id;
-            // Nemotron and GigaAM Multilingual are told the language; Parakeet and GigaAM v4 find it themselves
-            let language = if matches!(id, crate::engines::acpp::NEMOTRON | crate::engines::acpp::GIGAAM_MULTILINGUAL) { dub_asr::acpp::Language::Told } else { dub_asr::acpp::Language::Own };
-            let acpp_build = crate::engines::acpp::build_for(choice)?;
-            let gate = crate::engines::acpp::backend_key(acpp_build.backend());
-            let server = crate::engines::acpp::server(repo_root, models_root, acpp_build, id)?;
-            let unload_server = server.clone();
-            Box::new(ServerUnloading { engine: dub_asr::acpp::AcppAsr::new(server, id, language), id, gate, server: unload_server, stop })
+        AsrChoice::CrisperWhisper { repo_root, models_root, choice: device, build: language_build }
+        | AsrChoice::Server { repo_root, models_root, choice: device, build: language_build, .. } => {
+            let id = if let AsrChoice::Server { model, .. } = choice {
+                model.id
+            } else {
+                acpp::CRISPERWHISPER
+            };
+            let build = acpp::build_for(device)?;
+            let whisper = if id == acpp::CRISPERWHISPER {
+                let (engine_dir, langid) = tcpp_asr::inputs(&snapshot, models_root, *language_build, None)?;
+                Some(WhisperInputs { engine_dir, langid, prompt })
+            } else {
+                None
+            };
+            let held = recognition_gate(acpp::backend_key(build.backend()), stop.as_deref())?;
+            // Validate at construction, but only a server that actually receives a request needs unloading.
+            acpp::open_pinned(repo_root, models_root, build, id, &held, &snapshot)?;
+            Box::new(ServerUnloading {
+                repo_root: repo_root.clone(),
+                models_root: models_root.clone(),
+                build,
+                id,
+                snapshot: snapshot.clone(),
+                whisper,
+                last: None,
+                stop,
+            })
         }
     };
     // The heard-language helper and the Parakeet/Nemotron engine both load transcribe.dll the first time recognition
     // needs them; LoadRetry re-attempts a recognition whose only failure was that transient load (#21).
     match choice {
         AsrChoice::Ggml { models_root, build, model } | AsrChoice::Server { models_root, build, model, .. } => {
-            Ok(Box::new(LoadRetry(dub_asr::tcpp::with_heard_language(engine, models_root, *build, model))))
+            let root = if dub_asr::tcpp::told_the_language(model) {
+                tcpp_asr::common_root(&snapshot, models_root, *build, None)?
+            } else {
+                models_root.clone()
+            };
+            Ok(Box::new(LoadRetry(dub_asr::tcpp::with_heard_language(engine, &root, *build, model))))
         }
         _ => Ok(Box::new(LoadRetry(engine))),
     }
@@ -295,6 +428,198 @@ impl dub_asr::AsrEngine for LoadRetry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stop_interrupts_a_live_gate_wait_but_a_batch_waits_for_release() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        const KEY: &str = "test-live-asr-stop";
+        let deadline = Duration::from_secs(5);
+        let stop = LiveStop::default();
+        std::thread::scope(|scope| {
+            let held = crate::engines::acpp::one_at_a_time(KEY);
+            let (ready, waiting) = channel();
+            let (live, live_result) = channel();
+            let (batch, batch_result) = channel();
+            let live_ready = ready.clone();
+            let flag = &stop;
+            scope.spawn(move || {
+                live_ready.send(()).unwrap();
+                let result: Result<(), _> = test_recognition(KEY, Some(flag), || panic!("transcribed after cancellation"));
+                live.send(matches!(result, Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED)).unwrap();
+            });
+            scope.spawn(move || {
+                ready.send(()).unwrap();
+                batch.send(recognition_gate(KEY, None).map(|_| ())).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            waiting.recv_timeout(deadline).unwrap();
+            let before_stop = live_result.recv_timeout(Duration::from_millis(150));
+            stop.stopped.store(true, Ordering::SeqCst);
+            let stopped = live_result.recv_timeout(deadline);
+            let before_release = batch_result.recv_timeout(Duration::from_millis(150));
+            drop(held);
+            assert_eq!(before_stop, Err(RecvTimeoutError::Timeout));
+            assert!(stopped.unwrap());
+            assert_eq!(before_release, Err(RecvTimeoutError::Timeout));
+            assert_eq!(batch_result.recv_timeout(deadline).unwrap(), Ok(()));
+        });
+        assert_eq!(recognition_gate(KEY, Some(&stop)).unwrap_err(), crate::jobs::CANCELLED);
+        stop.stopped.store(false, Ordering::SeqCst);
+        assert!(test_recognition(KEY, Some(&stop), || Ok(())).is_ok());
+    }
+
+    #[test]
+    fn the_last_file_recognition_runs_once_on_finish_only_if_the_server_is_free() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+
+        const KEY: &str = "test-live-file-flush";
+        let finish = LiveStop::default();
+        finish.finish();
+        let switch = LiveStop::default();
+        switch.stopped.store(true, Ordering::Release);
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = crate::engines::acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                let busy = test_recognition(KEY, Some(&finish), || Ok("unexpected"));
+                send.send(matches!(busy, Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED)).unwrap();
+            });
+            let cancelled = result.recv_timeout(Duration::from_secs(5));
+            drop(held);
+            assert!(cancelled.unwrap());
+        });
+        let mut calls = 0;
+        let mut recognize = || {
+            calls += 1;
+            assert!(crate::engines::acpp::try_one_at_a_time(KEY).is_none());
+            Ok("last words")
+        };
+        assert!(matches!(test_recognition(KEY, Some(&switch), &mut recognize),
+            Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED));
+        assert_eq!(test_recognition(KEY, Some(&finish), &mut recognize).unwrap(), "last words");
+        assert_eq!(calls, 1);
+        assert!(crate::engines::acpp::try_one_at_a_time(KEY).is_some());
+    }
+
+    #[test]
+    fn batch_unload_rechecks_the_process_after_waiting_for_the_gate() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+
+        const KEY: &str = "test-asr-batch-unload";
+        let last = Arc::new(7);
+        let deadline = Duration::from_secs(5);
+        let (ready, waiting) = channel();
+        let (send, result) = channel();
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(KEY);
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                unload_batch(KEY, &last, || {
+                    assert!(acpp::try_one_at_a_time(KEY).is_none());
+                    Some(Arc::new(7))
+                }, |_| panic!("unloaded a replaced process"));
+                send.send(()).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            let before_release = result.recv_timeout(Duration::from_millis(150));
+            drop(held);
+            assert_eq!(before_release, Err(RecvTimeoutError::Timeout));
+            result.recv_timeout(deadline).unwrap();
+        });
+        let mut unloaded = Vec::new();
+        unload_batch(KEY, &last, || Some(last.clone()), |server| {
+            assert!(acpp::try_one_at_a_time(KEY).is_none());
+            unloaded.push(*server);
+        });
+        assert_eq!(unloaded, [7]);
+        assert!(acpp::try_one_at_a_time(KEY).is_some());
+    }
+
+    #[test]
+    fn reconnect_preserves_language_inputs_and_whisper_prompt() {
+        let whisper = WhisperInputs {
+            engine_dir: "engine".into(),
+            langid: "langid".into(),
+            prompt: Some("studio".to_string()),
+        };
+        let mut attempts = 0;
+        server_recognition("test-asr-whisper-reconnect", None, &mut None, |_| Ok(Arc::new(())), |_| {
+            let (language, prompt) = recognition_options(acpp::CRISPERWHISPER, Some(&whisper))?;
+            let Language::Whisper { engine_dir, langid } = language else { panic!("wrong language mode") };
+            assert_eq!(engine_dir, whisper.engine_dir);
+            assert_eq!(langid, whisper.langid);
+            assert_eq!(prompt, whisper.prompt);
+            attempts += 1;
+            if attempts == 1 { Err(dub_asr::AsrError::Parakeet("connection closed".into())) } else { Ok(()) }
+        }).unwrap();
+        assert_eq!(attempts, 2);
+        assert!(recognition_options(acpp::CRISPERWHISPER, None).is_err());
+        for id in [acpp::NEMOTRON, acpp::GIGAAM_MULTILINGUAL] {
+            assert!(matches!(recognition_options(id, None), Ok((Language::Told, None))));
+        }
+        for id in [acpp::PARAKEET, acpp::GIGAAM] {
+            assert!(matches!(recognition_options(id, None), Ok((Language::Own, None))));
+        }
+    }
+
+    #[test]
+    fn recognition_refreshes_the_server_for_each_file_and_retries_only_one_drop() {
+        const KEY: &str = "test-asr-reconnect";
+        let mut last = Some(Arc::new(0));
+        let mut calls = Vec::new();
+        let mut servers = [1, 2, 3, 4, 5, 6].into_iter();
+        let mut resolve = |_: &MutexGuard<'_, ()>| {
+            assert!(acpp::try_one_at_a_time(KEY).is_none());
+            Ok(Arc::new(servers.next().unwrap()))
+        };
+        let mut transcribe = |server: Arc<i32>| {
+            assert!(acpp::try_one_at_a_time(KEY).is_none());
+            calls.push(*server);
+            match *server {
+                2 | 4 | 5 => Err(dub_asr::AsrError::Parakeet("connection closed".into())),
+                6 => Err(dub_asr::AsrError::Parakeet("bad audio".into())),
+                n => Ok(n),
+            }
+        };
+        assert_eq!(server_recognition(KEY, None, &mut last, &mut resolve, &mut transcribe).unwrap(), 1);
+        assert_eq!(server_recognition(KEY, None, &mut last, &mut resolve, &mut transcribe).unwrap(), 3);
+        assert_eq!(last.as_deref(), Some(&3));
+        assert!(server_recognition(KEY, None, &mut last, &mut resolve, &mut transcribe).is_err());
+        assert_eq!(last.as_deref(), Some(&5));
+        assert!(server_recognition(KEY, None, &mut last, &mut resolve, &mut transcribe).is_err());
+        assert_eq!(calls, [1, 2, 3, 4, 5, 6]);
+        assert_eq!(last.as_deref(), Some(&6));
+        assert!(acpp::try_one_at_a_time(KEY).is_some());
+    }
+
+    #[test]
+    fn a_switch_during_refresh_or_recognition_never_uses_another_server() {
+        const KEY: &str = "test-asr-switch";
+        let stop = LiveStop::default();
+        let mut last = None;
+        let cancelled: Result<(), _> = server_recognition(KEY, Some(&stop), &mut last, |_| {
+            stop.stopped.store(true, Ordering::Release);
+            Ok(Arc::new(1))
+        }, |_| panic!("transcribed after switch"));
+        assert!(matches!(cancelled, Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED));
+        assert!(last.is_none());
+        let stop = LiveStop::default();
+        let mut attempts = 0;
+        let dropped: Result<(), _> = server_recognition(KEY, Some(&stop), &mut last, |_| {
+            attempts += 1;
+            Ok(Arc::new(2))
+        }, |_| {
+            stop.stopped.store(true, Ordering::Release);
+            Err(dub_asr::AsrError::Parakeet("connection closed".into()))
+        });
+        assert!(dropped.is_err());
+        assert_eq!(attempts, 1);
+        assert_eq!(last.as_deref(), Some(&2));
+    }
 
     #[test]
     fn cache_labels_survive_relocation_and_distinguish_the_selected_build() {

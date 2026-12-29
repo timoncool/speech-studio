@@ -9,7 +9,42 @@ const appVersion = JSON.parse(readFileSync(new URL("../desktop/src-tauri/tauri.c
 
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), {
+    name: "acting-editor-entry",
+    generateBundle(_, bundle) {
+      const chunks = Object.values(bundle).filter(item => item.type === "chunk");
+      const stores = chunks.flatMap(chunk => chunk.moduleIds
+        .filter(id => /[/\\]src[/\\]store\.ts(?:[?#]|$)/.test(id))
+        .map(() => chunk.fileName));
+      const page = chunks.find(chunk => chunk.isEntry && chunk.name === "index");
+      const bridge = chunks.find(chunk => chunk.isEntry && chunk.fileName === "assets/acting-editor.js");
+      if (stores.length !== 1 || !page?.imports.includes(stores[0]) || !bridge?.imports.includes(stores[0])) {
+        this.error("The page and acting editor must import one shared store");
+      }
+    },
+    transformIndexHtml(_, context) {
+      if (!context.bundle) return;
+      // Standalone traces UI resources from index.html; preload without executing the editor.
+      return [{ tag: "link", attrs: { rel: "modulepreload", href: "./assets/acting-editor.js" } }];
+    },
+    configureServer(server) {
+      server.middlewares.use((request, response, next) => {
+        if (request.url?.split("?")[0] !== "/assets/acting-editor.js") return next();
+        response.setHeader("Content-Type", "text/javascript");
+        response.end('export * from "/src/acting-editor.ts";');
+      });
+    },
+  }],
+  build: {
+    rolldownOptions: {
+      input: { index: "index.html", "acting-editor": "src/acting-editor.ts" },
+      preserveEntrySignatures: "strict",
+      output: {
+        entryFileNames: chunk => chunk.name === "acting-editor"
+          ? "assets/acting-editor.js" : "assets/[name]-[hash].js",
+      },
+    },
+  },
   base: "./", // portable: assets load from any path (FastAPI-served / file://)
   server: {
     port: 5173,

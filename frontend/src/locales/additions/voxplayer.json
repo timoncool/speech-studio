@@ -1,0 +1,122 @@
+{
+  "en": {
+    "voxPlayer": {
+      "title": "Compare VoxCPM2 voices",
+      "invalid": "Comparison requires two distinct local recordings of the same line.",
+      "base": "A · {{name}} (without LoRA)",
+      "adapted": "B · Voice version: {{name}}",
+      "play": "Play",
+      "position": "Position in the line",
+      "volume": "Comparison volume",
+      "time": "{{time}} of {{duration}}",
+      "paused": "Paused",
+      "waiting": "Starting playback…",
+      "playing": "Playing",
+      "ended": "Playback finished",
+      "failed": "Playback failed",
+      "badDuration": "The recording has an invalid duration.",
+      "loadError": "Could not load the recording.",
+      "playError": "Could not play the recording. Press Play to retry."
+    }
+  },
+  "ru": {
+    "voxPlayer": {
+      "title": "Сравнение голосов VoxCPM2",
+      "invalid": "Для сравнения нужны две разные локальные записи одной реплики.",
+      "base": "A · {{name}} (без LoRA)",
+      "adapted": "B · Версия голоса: {{name}}",
+      "play": "Воспроизвести",
+      "position": "Позиция в реплике",
+      "volume": "Громкость сравнения",
+      "time": "{{time}} из {{duration}}",
+      "paused": "Пауза",
+      "waiting": "Запуск воспроизведения…",
+      "playing": "Идёт воспроизведение",
+      "ended": "Воспроизведение завершено",
+      "failed": "Ошибка воспроизведения",
+      "badDuration": "Некорректная длительность записи.",
+      "loadError": "Не удалось загрузить запись.",
+      "playError": "Не удалось воспроизвести запись. Чтобы повторить, нажмите «Воспроизвести»."
+    }
+  },
+  "zh": {
+    "voxPlayer": {
+      "title": "对比 VoxCPM2 音色",
+      "invalid": "请使用同一句台词的两段不同的本地录音进行对比。",
+      "base": "A · {{name}}（未使用 LoRA）",
+      "adapted": "B · 音色版本：{{name}}",
+      "play": "播放",
+      "position": "台词播放位置",
+      "volume": "对比音量",
+      "time": "已播放 {{time}}，共 {{duration}}",
+      "paused": "已暂停",
+      "waiting": "正在启动播放…",
+      "playing": "正在播放",
+      "ended": "播放完毕",
+      "failed": "播放失败",
+      "badDuration": "录音时长无效。",
+      "loadError": "无法加载录音。",
+      "playError": "无法播放录音。请按“播放”重试。"
+    }
+  },
+  "es": {
+    "voxPlayer": {
+      "title": "Comparar voces de VoxCPM2",
+      "invalid": "Para comparar se necesitan dos grabaciones locales distintas de la misma frase.",
+      "base": "A · {{name}} (sin LoRA)",
+      "adapted": "B · Versión de la voz: {{name}}",
+      "play": "Reproducir",
+      "position": "Posición en la frase",
+      "volume": "Volumen de comparación",
+      "time": "{{time}} de {{duration}}",
+      "paused": "En pausa",
+      "waiting": "Iniciando la reproducción…",
+      "playing": "En reproducción",
+      "ended": "Reproducción finalizada",
+      "failed": "Error de reproducción",
+      "badDuration": "La duración de la grabación no es válida.",
+      "loadError": "No se pudo cargar la grabación.",
+      "playError": "No se pudo reproducir la grabación. Pulsa «Reproducir» para volver a intentarlo."
+    }
+  },
+  "pt": {
+    "voxPlayer": {
+      "title": "Comparar vozes do VoxCPM2",
+      "invalid": "Para comparar, são necessárias duas gravações locais diferentes da mesma fala.",
+      "base": "A · {{name}} (sem LoRA)",
+      "adapted": "B · Versão da voz: {{name}}",
+      "play": "Reproduzir",
+      "position": "Posição na fala",
+      "volume": "Volume da comparação",
+      "time": "{{time}} de {{duration}}",
+      "paused": "Em pausa",
+      "waiting": "Iniciando a reprodução…",
+      "playing": "Reproduzindo",
+      "ended": "Reprodução concluída",
+      "failed": "Falha na reprodução",
+      "badDuration": "A duração da gravação é inválida.",
+      "loadError": "Não foi possível carregar a gravação.",
+      "playError": "Não foi possível reproduzir a gravação. Pressione «Reproduzir» para tentar novamente."
+    }
+  },
+  "fr": {
+    "voxPlayer": {
+      "title": "Comparer les voix de VoxCPM2",
+      "invalid": "La comparaison nécessite deux enregistrements locaux distincts de la même réplique.",
+      "base": "A · {{name}} (sans LoRA)",
+      "adapted": "B · Version de la voix : {{name}}",
+      "play": "Lire",
+      "position": "Position dans la réplique",
+      "volume": "Volume de comparaison",
+      "time": "{{time}} sur {{duration}}",
+      "paused": "En pause",
+      "waiting": "Démarrage de la lecture…",
+      "playing": "Lecture en cours",
+      "ended": "Lecture terminée",
+      "failed": "Échec de la lecture",
+      "badDuration": "La durée de l’enregistrement est incorrecte.",
+      "loadError": "Impossible de charger l’enregistrement.",
+      "playError": "Impossible de lire l’enregistrement. Appuyez sur « Lire » pour réessayer."
+    }
+  }
+}

@@ -1,5 +1,5 @@
 //! The ids, model files and catalogue of the audio.cpp server (`acpp-server`): CrisperWhisper and GigaAM v4 for
-//! recognition, Higgs, Supertonic 3 and Audio8 for speech, Smart Turn for the end of a turn. The same names and the
+//! recognition, Higgs, Supertonic 3, Audio8 and VoxCPM2 for speech, Smart Turn for the end of a turn. The same names and the
 //! same files as Speech Studio keeps under its models root, so the mod's companion carries the very set of models the
 //! studio's server does, and a model added there reaches the companion by its `rev`.
 //!
@@ -20,6 +20,7 @@ pub const GIGAAM: &str = "gigaam-v4";
 pub const GIGAAM_MULTILINGUAL: &str = "gigaam-multilingual";
 pub const SUPERTONIC: &str = "supertonic";
 pub const AUDIO8: &str = "audio8";
+pub const VOXCPM2: &str = crate::voxcpm::ENGINE;
 
 /// The models of transcribe.cpp's catalogue the server runs, reading their GGUF in place: Parakeet TDT v3, Nemotron
 /// 3.5 and GigaAM v4 and Multilingual v2. Parakeet Ultra stays on transcribe.cpp: audio.cpp does not read its built-in
@@ -81,6 +82,20 @@ pub fn server_models(models_root: &Path, higgs: Option<&Path>, diar: Option<&Pat
     }
     if crate::audio8::installed(models_root) {
         out.push(ModelEntry::audio8_tts(AUDIO8, &crate::audio8::gguf(models_root)));
+    }
+    if crate::voxcpm::installed(models_root) {
+        out.push(ModelEntry {
+            id: VOXCPM2.into(),
+            family: VOXCPM2.into(),
+            path: crate::voxcpm::gguf(models_root),
+            task: "tts".into(),
+            mode: acpp_server::Mode::Offline,
+            load_options: Map::new(),
+            session_options: Map::new(),
+            default_request_options: Map::new(),
+            busy_timeout_ms: None,
+            output_rate: Some(48_000),
+        });
     }
     let turn = smart_turn_gguf(models_root);
     if turn.is_file() {
@@ -151,6 +166,30 @@ mod tests {
         assert_eq!(live.family, "gigaam_asr");
         assert_eq!(live.session_options["gigaam_asr.future_context_ms"], serde_json::json!(LIVE_FUTURE_MS.to_string()));
         assert_eq!(live.mode, acpp_server::Mode::Streaming);
+    }
+
+    #[test]
+    fn voxcpm_offline_entry_requires_its_weights() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        touch(&crate::audio8::gguf(root));
+        let path = crate::voxcpm::gguf(root);
+        touch(&path);
+        let models = server_models(root, None, None);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, AUDIO8);
+        std::fs::write(&path, b"GGUFmodel").unwrap();
+        let models = server_models(root, None, None);
+        assert_eq!(models.len(), 2);
+        let entry = &models[1];
+        assert_eq!(entry.id, "voxcpm2");
+        assert_eq!(entry.family, "voxcpm2");
+        assert_eq!(entry.path, path);
+        assert_eq!(entry.task, "tts");
+        assert_eq!(entry.mode, acpp_server::Mode::Offline);
+        assert_eq!(entry.output_rate, Some(48_000));
+        assert!(entry.load_options.is_empty() && entry.session_options.is_empty() && entry.default_request_options.is_empty());
+        assert_eq!(entry.busy_timeout_ms, None);
     }
 
     /// Nothing downloaded carries nothing: the server refuses a model whose file is missing, and stops the rest with it.

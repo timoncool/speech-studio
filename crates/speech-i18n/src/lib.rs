@@ -1,6 +1,6 @@
 //! The server's words in the language the window shows. Every message a person reads - progress, an
 //! error, a setup status - is a key of the Fluent catalogues in `locales/<lang>/server.ftl`, looked up
-//! in the language the window last reported, so the six interface languages read the server too.
+//! in the language the window last reported.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -22,7 +22,7 @@ static_loader! {
 pub const CATALOGUES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/locales");
 
 /// The interface languages; the window reports one of these.
-pub const LANGUAGES: [&str; 6] = ["en", "ru", "es", "fr", "pt", "zh"];
+pub const LANGUAGES: [&str; 7] = ["en", "ru", "es", "fr", "pt", "zh", "tr"];
 
 static CURRENT: RwLock<Option<LanguageIdentifier>> = RwLock::new(None);
 
@@ -58,12 +58,35 @@ pub fn set_language(code: &str) -> Result<(), String> {
     Ok(())
 }
 
+thread_local! {
+    static SCOPED_LANGUAGE: std::cell::RefCell<Option<(&'static str, LanguageIdentifier)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Pin one message for a synchronous operation without changing the language of diagnostics or other threads.
+pub fn with_message_language<T>(key: &'static str, lang: &LanguageIdentifier, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(&'static str, LanguageIdentifier)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SCOPED_LANGUAGE.set(self.0.take());
+        }
+    }
+
+    let _restore = Restore(SCOPED_LANGUAGE.replace(Some((key, lang.clone()))));
+    run()
+}
+
 pub fn tr(key: &str, args: Vec<(&'static str, FluentValue<'static>)>) -> String {
+    let pinned = SCOPED_LANGUAGE.with_borrow(|scope| {
+        scope.as_ref().filter(|(name, _)| *name == key).map(|(_, lang)| lang.clone())
+    });
+    tr_in(&pinned.unwrap_or_else(language), key, args)
+}
+
+pub fn tr_in(lang: &LanguageIdentifier, key: &str, args: Vec<(&'static str, FluentValue<'static>)>) -> String {
     let map: HashMap<Cow<'static, str>, FluentValue<'static>> = args.into_iter().map(|(name, value)| (Cow::Borrowed(name), value)).collect();
-    let lang = language();
-    let text = LOCALES.try_lookup_with_args(&lang, key, &map).unwrap_or_else(|| key.to_string());
+    let text = LOCALES.try_lookup_with_args(lang, key, &map).unwrap_or_else(|| key.to_string());
     let en = english();
-    if lang != en {
+    if lang != &en {
         if let Some(english) = LOCALES.try_lookup_with_args(&en, key, &map) {
             remember_english(&text, english);
         }
@@ -123,6 +146,9 @@ macro_rules! t {
 }
 
 #[cfg(test)]
+mod reference_asr_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -148,5 +174,32 @@ mod tests {
         set_language("en").unwrap();
         assert_eq!(t!("asr-windowed", speakers = 1), "transcribing in windows on the GPU (1 speaker)");
         assert!(set_language("xx").is_err());
+    }
+
+    #[test]
+    fn turkish_messages_follow_the_window_and_keep_english_diagnostics() {
+        let _language = test_language("tr");
+        let messages = || [
+            t!("common-read", path = "ölçü.wav", error = "EIO"),
+            t!("higgs-merge-name-taken", name = "Işık"),
+            t!("voice-reference-asr-override", engine = "Parakeet", lang = "ja"),
+        ];
+        let turkish = messages();
+        assert_eq!(turkish, [
+            "ölçü.wav okunamadı: EIO",
+            "“Işık” adlı bir Higgs modeli zaten var. Başka bir ad seçin.",
+            "Seçilen Parakeet modeli ja dili için kullanılamıyor. Kurulumu kontrol edin veya başka bir model seçin.",
+        ]);
+        set_language("en").unwrap();
+        let english = messages();
+        assert_eq!(english[0], "reading ölçü.wav: EIO");
+        for (localized, original) in turkish.iter().zip(english) {
+            assert_ne!(localized, &original);
+            assert_eq!(in_english(localized), original);
+        }
+        set_language("tr").unwrap();
+        assert!(set_language("xx").is_err());
+        assert_eq!(language().to_string(), "tr");
+        assert_eq!(messages(), turkish);
     }
 }

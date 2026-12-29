@@ -11,7 +11,7 @@ import { ENGINES } from "./engines";
 import { LANG_CHOICES } from "../speech/langs";
 import { speechApi } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
-import { PROJECTS_CHANGED, useChanged } from "../../lib/mcpBridge";
+import { useRecentProjects } from "../../lib/useRecentProjects";
 import { named } from "../../lib/a11y";
 import UrlImport from "../UrlImport";
 import Hint, { Tip } from "../Hint";
@@ -48,9 +48,15 @@ function savedSource(): Source {
   }
 }
 
+async function readListeningProjects(signal: AbortSignal) {
+  const { projects } = await speechApi.list();
+  signal.throwIfAborted();
+  return projects.filter((p): p is ListenCard => p.kind === "listening");
+}
+
 export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => void }) {
   const { t, i18n } = useTranslation();
-  const [projects, setProjects] = useState<ListenCard[] | null>(null);
+  const { projects, loadError, load, removed: projectRemoved } = useRecentProjects(readListeningProjects);
   const [quick, setQuick] = useState(false);
   const [find, setFind] = useState("");
   const [busy, setBusy] = useState(false);
@@ -58,7 +64,11 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   const [drag, setDrag] = useState(false);
   const [removed, setRemoved] = useState<ListenCard | null>(null);
   const remove = async (card: ListenCard) => {
-    try { await speechApi.remove(card.pid); setRemoved(card); load(); } catch (e) { setError(errorText(e)); }
+    try {
+      await speechApi.remove(card.pid);
+      projectRemoved(card.pid);
+      setRemoved(card);
+    } catch (e) { setError(errorText(e)); }
   };
   const [batch, setBatch] = useState<BatchItem[] | null>(null);
   const [batchRunning, setBatchRunning] = useState(false);
@@ -74,11 +84,6 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
     setStart(next);
     try { localStorage.setItem(START, JSON.stringify(next)); } catch { /* the pick holds for this screen only */ }
   };
-  const load = () => {
-    speechApi.list().then((r) => setProjects(r.projects.filter((p): p is ListenCard => p.kind === "listening") as ListenCard[]), (e: unknown) => setError(errorText(e)));
-  };
-  useEffect(load, []);
-  useChanged(PROJECTS_CHANGED, load);
 
   const upload = async (files: File[]) => {
     if (!files.length) return;
@@ -105,7 +110,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
           await api.watchJob(job_id, (e) => { if (e.type === "progress") upd({ pct: e.pct ?? 0, detail: e.msg || undefined }); });
           upd({ status: "done", pct: 100, detail: undefined });
         } catch (e) { upd({ status: "error", error: errorText(e) }); }
-        load();
+        void load();
       }
       setBatchRunning(false);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
@@ -203,9 +208,17 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             <input value={find} onChange={(e) => setFind(e.target.value)} placeholder={t("speech.findProject")} aria-label={t("speech.findProject")}
               className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-3 py-1.5 text-[12px] focus:border-[var(--color-accent)] focus:outline-none" />
           )}
-          {projects === null ? <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" /> : projects.length === 0 ? (
+          {loadError !== null && (
+            <div role="alert" className="text-[12px] text-[var(--color-warn)] break-words">
+              <p>{loadError}</p>
+              <button onClick={load} className="text-[var(--color-accent)] underline">{t("url.retry")}</button>
+            </div>
+          )}
+          {projects === null && loadError === null && <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />}
+          {projects?.length === 0 && (
             <p className="text-[13px] text-[var(--color-muted)]">{t("listen.noProjects")}</p>
-          ) : (
+          )}
+          {projects !== null && projects.length > 0 && (
             <ul className="space-y-1.5">
               {projects.filter((p) => !find.trim() || p.name.toLowerCase().includes(find.trim().toLowerCase())).map((p) => (
                 <li key={p.pid} className="group flex items-center gap-2 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-accent)] transition-colors">
@@ -222,7 +235,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
           )}
         </section>
       </div>
-      {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); load(); }} onClose={() => setRemoved(null)} />}
+      {removed && <UndoToast key={removed.pid} text={t("undo.deleted", { name: removed.name || t("speech.untitled") })} onUndo={async () => { await speechApi.restore(removed.pid); void load(); }} onClose={() => setRemoved(null)} />}
     </main>
   );
 }

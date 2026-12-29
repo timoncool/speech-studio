@@ -1,596 +1,903 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import i18n from "./i18n";
-import { ApiError, projectRev } from "./api";
+import { ApiError, isObsoleteSnapshot, projectRev, snapshotRev } from "./api";
 import { speechApi, type SpeechProject } from "./speech";
-import { cloneProject } from "./blockEdits";
-import { rebaseProject } from "./projectMerge";
+import { cloneProject, patchReviewedBlock } from "./blockEdits";
+import { numeralPlan, numeralSnapshot } from "./numerals";
+import { planProjectMerge } from "./projectMerge";
+import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
 import { listenApi, type ListenProject } from "./listen";
-import { PROJECT_CHANGED, isMine, useChanged } from "./mcpBridge";
+import { differentTranscript, planListening, readableListening } from "./listenRecovery";
+import { PROJECT_CHANGED, isMine, useChanged, type ChangeNotice } from "./mcpBridge";
 import { errorText } from "./voices";
 
 const SAVE_DELAY = 500;
 const HISTORY = 100;
 
+type DirectedBook = SpeechProject & { director?: unknown };
+type DirectorReceiver = (pid: string, prior: SpeechProject, fresh: SpeechProject, director: unknown) => boolean;
+const directorReceivers = new WeakMap<SpeechProject, Set<DirectorReceiver>>();
+type BookReads = {
+  editors: Set<() => boolean>; pending: number; sequence: number;
+  highest: object | null;
+  latest: object | null;
+  noticeRev: number;
+};
+const sources = new WeakMap<object, { pid: string; contents: string }>();
+const bookReads = new Map<string, BookReads>();
+const bookWrites = new Map<string, number>();
+
+function readsFor(pid: string): BookReads {
+  let reads = bookReads.get(pid);
+  if (!reads) {
+    reads = { editors: new Set(), pending: 0, sequence: 0, highest: null, latest: null, noticeRev: 0 };
+    bookReads.set(pid, reads);
+  }
+  return reads;
+}
+
+// A closing editor can still flush after the last reader has unmounted.
+function beginBookWrite(bookId: string) {
+  const pid = bookId.toLowerCase();
+  bookWrites.set(pid, (bookWrites.get(pid) ?? 0) + 1);
+  const reads = bookReads.get(pid);
+  if (reads) {
+    reads.sequence++;
+    reads.latest = null;
+  }
+  return () => {
+    const count = bookWrites.get(pid)!;
+    if (count === 1) bookWrites.delete(pid);
+    else bookWrites.set(pid, count - 1);
+  };
+}
+
+// An older request can observe a newer write even when the shared cache ignores its answer.
+function observeRevision(pid: string, reads: BookReads, project: object) {
+  const revision = snapshotRev(project);
+  if (revision === undefined) return;
+  if ("kind" in project && project.kind === "speech" && !sources.has(project)) {
+    sources.set(project, { pid, contents: JSON.stringify(project) });
+  }
+  const highest = snapshotRev(reads.highest);
+  if (highest === undefined || revision >= highest) reads.highest = project;
+}
+
+// Keep a stable callable for consumers that retain the method before any editor mounts.
+function trackedRequest<T extends (pid: string, ...args: never[]) => Promise<object>>(method: T, mode: "get" | "read" | "write"): T {
+  return new Proxy(method, {
+    async apply(target, receiver, args: [string, ...unknown[]]) {
+      const pid = args[0].toLowerCase();
+      const reads = readsFor(pid);
+      const finish = mode === "write" ? beginBookWrite(pid) : undefined;
+      const eligible = mode === "get" && !bookWrites.has(pid) && reads.editors.size > 0;
+      const sequence = mode === "get" ? ++reads.sequence : reads.sequence;
+      reads.pending++;
+      if (mode === "get") reads.latest = null;
+      try {
+        const fresh: object = await Reflect.apply(target, receiver, args);
+        observeRevision(args[0], reads, fresh);
+        if (eligible && sequence === reads.sequence && snapshotRev(fresh) !== undefined) reads.latest = fresh;
+        return fresh;
+      } finally {
+        finish?.();
+        reads.pending--;
+        if (!reads.pending && !reads.editors.size) bookReads.delete(pid);
+      }
+    },
+  });
+}
+
+if (speechApi.get) speechApi.get = trackedRequest(speechApi.get, "get");
+if (speechApi.peek) speechApi.peek = trackedRequest(speechApi.peek, "read");
+if (speechApi.projectDictionary) speechApi.projectDictionary = trackedRequest(speechApi.projectDictionary, "read");
+if (speechApi.saveProjectDictionary) speechApi.saveProjectDictionary = trackedRequest(speechApi.saveProjectDictionary, "write");
+if (speechApi.put) speechApi.put = trackedRequest(speechApi.put, "write");
+if (speechApi.replaceText) speechApi.replaceText = trackedRequest(speechApi.replaceText, "write");
+if (speechApi.tracksUpload) speechApi.tracksUpload = trackedRequest(speechApi.tracksUpload, "write");
+if (speechApi.setOwnRef) speechApi.setOwnRef = trackedRequest(speechApi.setOwnRef, "write");
+if (speechApi.remove) speechApi.remove = trackedRequest(speechApi.remove, "write");
+if (speechApi.restore) speechApi.restore = trackedRequest(speechApi.restore, "write");
+
+function trackBookReads(bookId: string, isBusy: () => boolean) {
+  const pid = bookId.toLowerCase();
+  const reads = readsFor(pid);
+  reads.editors.add(isBusy);
+  return () => {
+    reads.editors.delete(isBusy);
+    if (!reads.editors.size) {
+      reads.sequence++;
+      reads.latest = null;
+      if (!reads.pending) bookReads.delete(pid);
+    }
+  };
+}
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function onlyFields(value: Record<string, unknown>, ...allowed: string[]) {
+  return Object.keys(value).every(key => allowed.includes(key));
+}
+
+function unsigned(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+}
+
+function validIntent(intent: unknown): boolean {
+  if (!record(intent)) return false;
+  switch (intent.kind) {
+    case "tempo": return onlyFields(intent, "kind", "target_wpm") && unsigned(intent.target_wpm) && intent.target_wpm > 0;
+    case "pause": return onlyFields(intent, "kind", "pause_ms") && unsigned(intent.pause_ms) && intent.pause_ms <= 10000;
+    case "note": return onlyFields(intent, "kind", "text") && typeof intent.text === "string" && !!intent.text.trim();
+    case "reference": return onlyFields(intent, "kind", "block_id", "take")
+      && typeof intent.block_id === "string" && !!intent.block_id.trim() && (intent.take == null || unsigned(intent.take));
+    default: return false;
+  }
+}
+
+function validDirector(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!record(value) || !onlyFields(value, "annotations", "decisions")) return false;
+  const { annotations, decisions } = value;
+  if (annotations !== undefined) {
+    if (!Array.isArray(annotations)) return false;
+    const ids = new Set<string>();
+    for (const item of annotations) {
+      if (!record(item) || !onlyFields(item, "id", "chapter", "start_id", "end_id", "intent", "take_binding")
+          || typeof item.id !== "string" || !item.id.trim() || ids.has(item.id)
+          || typeof item.chapter !== "string" || typeof item.start_id !== "string" || typeof item.end_id !== "string"
+          || (item.take_binding != null && typeof item.take_binding !== "string") || !validIntent(item.intent)) return false;
+      ids.add(item.id);
+    }
+  }
+  return decisions === undefined || (record(decisions) && Object.values(decisions).every(verdict =>
+    record(verdict) && onlyFields(verdict, "decision", "remark")
+    && (verdict.decision === "accept" || verdict.decision === "fix" || verdict.decision === "dismiss")
+    && (verdict.remark == null || typeof verdict.remark === "string")));
+}
+
+function equalJson(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left)) {
+    return Array.isArray(right) && left.length === right.length && left.every((item, i) => equalJson(item, right[i]));
+  }
+  if (!record(left) || !record(right) || Object.prototype.toString.call(right) !== "[object Object]") return false;
+  const keys = Object.keys(left);
+  return keys.length === Object.keys(right).length && keys.every(key => Object.hasOwn(right, key) && equalJson(left[key], right[key]));
+}
+
+export function acceptDirectorSnapshot(pid: string, prior: SpeechProject, fresh: SpeechProject): boolean {
+  const receivers = directorReceivers.get(prior);
+  const key = pid.toLowerCase();
+  const reads = bookReads.get(key);
+  const revision = snapshotRev(fresh);
+  const source = sources.get(fresh);
+  const predecessor = sources.get(prior);
+  if (receivers?.size !== 1 || !reads || reads.pending || bookWrites.has(key) || reads.latest !== fresh
+      || Array.from(reads.editors).some(isBusy => isBusy())
+      || revision === undefined || revision < reads.noticeRev || revision !== snapshotRev(reads.highest)
+      || source?.pid.toLowerCase() !== key || predecessor?.pid.toLowerCase() !== key
+      || projectRev(source.pid) !== revision) return false;
+  const [receive] = receivers;
+  let director: unknown;
+  try {
+    const previous: DirectedBook = structuredClone(prior);
+    const next: DirectedBook = structuredClone(fresh);
+    if (!equalJson(JSON.parse(predecessor.contents), previous) || !equalJson(JSON.parse(source.contents), next)
+        || !readableProject(next) || !validDirector(next.director) || equalJson(previous.director, next.director)) return false;
+    director = next.director;
+    delete previous.director;
+    delete next.director;
+    if (!equalJson(previous, next)) return false;
+  } catch {
+    // Callers can mutate a signed response into a cyclic or non-cloneable object.
+    return false;
+  }
+  return receive(key, prior, fresh, director);
+}
+
 type Doc<T> = {
+  beginWrite?: (pid: string) => () => void;
+  observeNotice?: (pid: string, notice: ChangeNotice) => void;
   get: (pid: string) => Promise<T>;
   /** `base` is the revision the state was read at: the studio refuses the save when someone else saved after it. */
   put: (pid: string, project: T, base?: number) => Promise<T>;
   /** What of the saved answer the window takes while newer local edits wait to be saved. */
-  keep: (cur: T, saved: T) => T;
+  keep?: (cur: T, saved: T) => T;
   /** A copy an edit may change: cheap for a book of thousands of blocks. */
   clone?: (project: T) => T;
   /** The window's edits put on top of an answer another author saved meanwhile (a job voiced a block): what this
    * window did not change comes from the server. */
-  rebase?: (base: T, local: T, server: T) => T;
-  /** The server's own changes carried into a locally edited state whose read was not taken: `before` is the state the read
-   * started from, `cur` the edited state, `read` the answer. */
-  merge: (before: T, cur: T, read: T) => T;
+  plan: (base: T, local: T, server: T) => { project: T; conflicts: string[] };
+  readable?: (project: T) => boolean;
+  boundary?: (before: T, server: T) => boolean;
 };
 
-const SPEECH: Doc<SpeechProject> = { get: speechApi.get, put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }), merge: mergeRead, clone: cloneProject, rebase: (base, local, server) => rebaseProject(base, local, server) };
-const LISTEN: Doc<ListenProject> = { get: listenApi.get, put: listenApi.put, keep: (cur) => cur, merge: mergeRead };
+const SPEECH: Doc<SpeechProject> = {
+  beginWrite: beginBookWrite,
+  observeNotice(pid, notice) {
+    const key = pid.toLowerCase();
+    if (notice.changed !== "everything" && notice.pid?.toLowerCase() !== key) return;
+    const reads = bookReads.get(key);
+    if (!reads) return;
+    if (notice.changed === "everything") {
+      reads.noticeRev = 0;
+      reads.highest = reads.latest = null;
+      reads.sequence++;
+    } else if (notice.changed === "project" && notice.rev !== undefined && Number.isSafeInteger(notice.rev)) {
+      reads.noticeRev = Math.max(reads.noticeRev, notice.rev);
+    }
+  },
+  get: pid => speechApi.get(pid), put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  plan: planProjectMerge, clone: cloneProject, readable: readableProject,
+};
+const LISTEN: Doc<ListenProject> = {
+  get: listenApi.get, put: listenApi.put,
+  plan: planListening, readable: readableListening, boundary: differentTranscript,
+};
 
 /**
  * One speech project in the window: read, edited locally, saved after a short pause (a PUT with the revision the
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  return useEditedProject(pid, SPEECH);
+  const { recovery, editor, batch, batchReady, advanceSnapshot } = useEditedProject(pid, SPEECH);
+  const project = editor.project;
+  const { isBusy } = recovery.diagnosticActivity;
+  useLayoutEffect(() => trackBookReads(pid, isBusy), [pid, isBusy]);
+  useLayoutEffect(() => {
+    const key = pid.toLowerCase();
+    if (!project || snapshotRev(project) === undefined || sources.get(project)?.pid.toLowerCase() !== key) return;
+    const receive: DirectorReceiver = (bookId, prior, fresh, director) => {
+      if (bookId !== key || prior !== project) return false;
+      return advanceSnapshot(prior, fresh, (entry: DirectedBook) => {
+        const updated = { ...entry };
+        if (director === undefined) delete updated.director;
+        else updated.director = structuredClone(director);
+        return updated;
+      });
+    };
+    const receivers = directorReceivers.get(project) ?? new Set<DirectorReceiver>();
+    receivers.add(receive);
+    directorReceivers.set(project, receivers);
+    return () => {
+      receivers.delete(receive);
+      if (!receivers.size) directorReceivers.delete(project);
+    };
+  }, [pid, project, advanceSnapshot]);
+  async function spellSelected(ids: readonly string[], locale: string): Promise<number | null> {
+    const start = batch.begin();
+    if (!start) return null;
+    const snapshot = numeralSnapshot(pid, start.generation, start.project, ids);
+    if (!snapshot.sources.length) return 0;
+    const blocks = snapshot.sources.map(({ text, lang, engine }) => ({ text, lang, engine }));
+    try {
+      const response = await speechApi.spellNumerals({ locale, blocks });
+      const current = batch.current(snapshot);
+      if (!current) return null;
+      const changes = numeralPlan(snapshot, current, response);
+      if (!changes.size) return 0;
+      batch.apply(project => {
+        for (const chapter of project.chapters) {
+          for (const block of chapter.blocks) {
+            const text = changes.get(block.id);
+            if (text !== undefined) patchReviewedBlock(block, { text });
+          }
+        }
+        return project;
+      });
+      return changes.size;
+    } catch (problem) {
+      if (!batch.current(snapshot)) return null;
+      throw problem;
+    }
+  }
+  return { ...editor, ...recovery, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
 export function useListenProject(pid: string) {
-  return useEditedProject(pid, LISTEN);
+  const { editor, recovery, trackJob } = useEditedProject(pid, LISTEN);
+  return { ...editor, ...recovery, trackJob };
 }
 
 function useEditedProject<T>(pid: string, doc: Doc<T>) {
-  const [project, setProject] = useState<T | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const past = useRef<T[]>([]);
-  const future = useRef<T[]>([]);
-  const latest = useRef<T | null>(null);
-  /** What the server holds as far as this window knows: the base of the merge a revision conflict recovers with. */
-  const lastSaved = useRef<T | null>(null);
-  const timer = useRef<number | null>(null);
-  /** The saves of this window, one after another; `flush` waits for the whole chain. */
-  const pending = useRef<Promise<void>>(Promise.resolve());
-  /** Saves queued or running: a background reload must not replace the state they are about to put. */
-  const busy = useRef(0);
-  /** A change notice that came while the saves were busy: the project is read again once the chain is done. */
-  const missed = useRef(false);
-  /**
-   * The save generation: a revision conflict drops the saves still queued for a state the server no longer has, and a
-   * whole-text replacement drops the ones queued for the old text.
-   */
-  const epoch = useRef(0);
-  /** A save failed without the studio's answer: its state is still unsaved, so a read of the project must not replace
-   * it and hide the failure; the deferred reload waits for a save that succeeds. */
-  const failed = useRef(false);
-  /** A recovery read the server or merged and then failed: the next save must read and merge again, never PUT the
-   * kept copy whole over the takes the other author saved. */
-  const recoverNext = useRef(false);
-  /** The revision the local state was read at: a save names it, so a save the window has not read yet is refused, not
-   * written over it. */
-  const baseRev = useRef<number | undefined>(projectRev(pid));
-  /** A read that a newer read, an install or a local edit has made obsolete: its answer is not installed. */
-  const read = useRef(0);
-  /** The failure the last save chain ended with, for an action that must not go on after a failed save. */
-  const failure = useRef<string | null>(null);
-  /** A whole-document request in flight (a text replaced as a whole): a save queued while it is on its way waits for its
-   * answer, and the install of the answer drops it - it carries the state that request replaced. */
-  const replacing = useRef<Promise<void> | null>(null);
-  /** Edits made while a whole-document request is in flight: they are not about the text it replaces, so they are applied
-   * to its answer instead of being dropped with the old state. */
-  const deferred = useRef<((p: T) => T)[]>([]);
-  const replaying = useRef(false);
-  const [history, setHistory] = useState({ undo: 0, redo: 0 });
-  const counted = () => setHistory({ undo: past.current.length, redo: future.current.length });
-
-  const load = useCallback(() => {
-    const at = epoch.current;
-    const seen = latest.current;
-    const started = ++read.current;
-    doc.get(pid).then(
-      (p) => {
-        // a replacement or a newer read has answered since this one started: its project is the one to keep
-        if (at !== epoch.current || started !== read.current) return;
-        // an edit made while the read was on its way is newer than the read, but the read may carry this window's own
-        // job's result (a take, a rewritten chapter, a transcript): merge it into the edited state rather than dropping
-        // it, or the next save (accepted over the job's, same window) would write the old result back
-        if (latest.current !== seen) {
-          if (latest.current) {
-            const merged = seen ? doc.merge(seen, latest.current, p) : latest.current;
-            latest.current = merged;
-            lastSaved.current = p;
-            setProject(merged);
-            // the response carries the revision the merged document is now based on, so the next edit's save is taken;
-            // the older undo/redo snapshots do not contain the server's part and would bring the old document back
-            baseRev.current = projectRev(pid);
-            past.current = [];
-            future.current = [];
-            counted();
-          }
-          return;
-        }
-        latest.current = p;
-        lastSaved.current = p;
-        setProject(p);
-        setError(null);
-        baseRev.current = projectRev(pid);
-      },
-      (e: unknown) => { if (at === epoch.current && started === read.current) setError(errorText(e)); },
-    );
-  }, [pid, doc]);
-  useEffect(() => { past.current = []; future.current = []; load(); }, [load]);
-  useEffect(() => () => { past.current = []; future.current = []; }, []);
-
-  const save = useCallback((): Promise<void> => {
-    if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
-    // Правка, ради которой зовут save, снимается сейчас: пока сохранение ждёт очереди, фоновое перечитывание не
-    // должно подменить latest.current более старым снимком и увести в PUT не ту правку.
-    const snapshot = latest.current;
-    const generation = epoch.current;
-    busy.current += 1;
-    // Сохранения этого окна идут по одному: следующее начинается, когда ответило предыдущее. Flush ждёт всю очередь,
-    // поэтому замена текста не может обогнать уже начатое сохранение и быть им перезаписанной.
-    const queued = pending.current.then(async () => {
-      try {
-      /**
-       * Saves the window's edits on top of the answer another author saved meanwhile: the server is read, the local state
-       * is rebased over it and written again, three tries at most. Typing that went on during the recovery is rebased once
-       * more over the saved answer, so no keystroke is lost either; the next save of it is scheduled then. Answers false
-       * when recovery cannot be done or keeps losing the race, and the caller falls back to rereading the project.
-       */
-      const recover = async (): Promise<"saved" | "keep" | "drop"> => {
-        const rebase = doc.rebase;
-        const base0 = lastSaved.current;
-        if (!rebase || !base0) return "drop";
-        for (let attempt = 0; attempt < 3; attempt++) {
-          const local0 = latest.current;
-          if (!local0) return "drop";
-          let server: T;
-          try {
-            server = await doc.get(pid);
-          } catch {
-            break;
-          }
-          const merged = rebase(base0, local0, server);
-          try {
-            const saved = await doc.put(pid, merged);
-            epoch.current += 1;
-            lastSaved.current = saved;
-            const cur = latest.current;
-            const final = cur && cur !== local0 ? rebase(local0, cur, saved) : saved;
-            latest.current = final;
-            setProject(final);
-            baseRev.current = projectRev(pid);
-            past.current = [];
-            future.current = [];
-            counted();
-            failed.current = false;
-            failure.current = null;
-            setError(null);
-            // Typing that went on during the recovery is unsaved: it does not wait out the typing pause, the merge
-            // itself is already saved, so the chain continues at once.
-            if (final !== saved) void save();
-            return "saved";
-          } catch (e2) {
-            if (!(e2 instanceof ApiError && e2.code === "project_changed")) break;
-          }
-        }
-        // The merge could not be written: the edits stay in the copy the window shows, and the next save reads the
-        // server and merges again instead of writing the copy whole over what the other author saved.
-        recoverNext.current = true;
-        failed.current = true;
-        failure.current = i18n.t("speech.changedElsewhere");
-        setError(failure.current);
-        return "keep";
-      };
-        // a whole-text request in flight answers with the project that replaces this snapshot: wait for it, and let the
-        // generation below drop the save if its answer was installed
-        const request = replacing.current;
-        if (request) await request;
-        // a conflict or a replacement since this save was queued: its snapshot is a state the server no longer has, and
-        // the read that followed the conflict has put the new revision in the window's cache: sending it would overwrite
-        // the very save it lost to.
-        if (generation !== epoch.current) return;
-        if (!snapshot) return;
-        // A recovery that could not write retries before any plain save: the copy it kept must never be PUT whole,
-        // or it would overwrite the takes the other author saved. A recovery that cannot merge at all falls through
-        // to the plain save, as before the merge existed.
-        if (recoverNext.current) {
-          recoverNext.current = false;
-          if ((await recover()) !== "drop") return;
-        }
-        // the revision is read when the save starts: an earlier save of this chain may have raised it since the snapshot
-        const base = baseRev.current;
-        setSaving(true);
-        try {
-          const saved = await doc.put(pid, snapshot, base);
-          lastSaved.current = saved;
-          recoverNext.current = false;
-          if (latest.current === snapshot) { latest.current = saved; setProject(saved); }
-          else setProject((cur) => (cur ? doc.keep(cur, saved) : cur));
-          baseRev.current = projectRev(pid);
-          failed.current = false;
-          failure.current = null;
-          setError(null);
-        } catch (e) {
-          if (e instanceof ApiError && e.code === "project_changed") {
-            // A voicing job (or an agent, another window) saved after the revision this state was read at: the edits
-            // are not dropped — they are rebased onto what the server holds now and saved again, the saves queued for
-            // the state before the merge dropping out with the generation bump.
-            const outcome = await recover();
-            if (outcome === "drop") {
-              epoch.current += 1;
-              failed.current = false;
-              failure.current = i18n.t("speech.changedElsewhere");
-              setError(failure.current);
-              load();
-            }
-          } else {
-            failed.current = true;
-            failure.current = errorText(e);
-            setError(failure.current);
-          }
-        } finally { setSaving(false); }
-      } finally {
-        busy.current -= 1;
-        if (busy.current === 0 && missed.current && timer.current === null && !failed.current) {
-          missed.current = false;
-          load();
-        }
-      }
-    });
-    pending.current = queued;
-    return queued;
-  }, [pid, load, doc]);
-
-  /** Save what waits now and wait for the chain; a failed save rejects with its cause, so an action that destroys state
-   * does not go on over an unsaved project (the failure is shown in the editor as well). */
-  const flushStrict = useCallback(async (): Promise<void> => {
-    await save();
-    if (failure.current) throw new Error(failure.current);
-  }, [save]);
-
-  /** Wait for every save of this window, starting the one the pause has not started yet: no save of the old state may be
-   * in flight when that state is replaced. A save can chain on the one being waited for while it is in flight (an edit
-   * whose pause runs out), and an edit made while the last save runs can start a new timer without touching the queue:
-   * the drain goes on until neither is left. */
-  const settle = useCallback(async (): Promise<void> => {
-    // a failed save left an unsaved snapshot: a new attempt saves it again instead of replaying the cached failure
-    if (failure.current) await save();
-    for (;;) {
-      if (timer.current) {
-        await save();
-      } else {
-        const waited = pending.current;
-        await waited;
-        if (waited === pending.current && !timer.current) break;
-      }
-    }
-    if (failure.current) throw new Error(failure.current);
-  }, [save]);
-
-  const schedule = useCallback(() => {
-    if (timer.current) window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => { void save(); }, SAVE_DELAY);
-  }, [save]);
-  useEffect(() => () => { if (timer.current) { window.clearTimeout(timer.current); void save(); } }, [save]);
-
-  const edit = useCallback((change: (p: T) => T) => {
-    const cur = latest.current;
-    if (!cur) return;
-    // `baseRev` stays at the revision of the project actually installed here: a read this edit did not take must not
-    // hand the save the revision of a state the edit has not seen
-    // Typing is one undo step: while a save of the same burst is pending, its snapshot stays the step to go back to;
-    // a full copy of the project is only taken then, not on every keystroke.
-    if (timer.current === null) {
-      past.current = [...past.current, structuredClone(cur)].slice(-HISTORY);
-      future.current = [];
-    }
-    const next = change(doc.clone ? doc.clone(cur) : structuredClone(cur));
-    latest.current = next;
-    setProject(next);
-    counted();
-    schedule();
-    // the replacement's answer has not been made yet: this edit is not in it, so it is applied to the answer too
-    if (replacing.current && !replaying.current) deferred.current.push(change);
-  }, [schedule, doc]);
-
-  const step = useCallback((from: React.MutableRefObject<T[]>, to: React.MutableRefObject<T[]>) => {
-    const cur = latest.current;
-    const target = from.current[from.current.length - 1];
-    if (!cur || !target) return;
-    from.current = from.current.slice(0, -1);
-    to.current = [...to.current, structuredClone(cur)].slice(-HISTORY);
-    latest.current = target;
-    setProject(target);
-    counted();
-    void save();
-  }, [save]);
-  const undo = useCallback(() => step(past, future), [step]);
-  const redo = useCallback(() => step(future, past), [step]);
-  /** The project was replaced as a whole: the old snapshots would bring the removed chapters back through Undo/Redo. */
-  const clearHistory = useCallback(() => {
-    past.current = [];
-    future.current = [];
-    setHistory({ undo: 0, redo: 0 });
-  }, []);
-  /** The server answered with the project as it stands now (a whole-text replacement): install it, so the old chapters
-   * cannot be edited and saved back while a read of the new ones is pending, and drop the saves of the old text. */
-  const install = useCallback((fresh: T) => {
-    epoch.current += 1;
-    failed.current = false;
-    failure.current = null;
-    clearHistory();
-    latest.current = fresh;
-    lastSaved.current = fresh;
-    setProject(fresh);
-    setError(null);
-    baseRev.current = projectRev(pid);
-  }, [pid, clearHistory]);
-
-  /** Replace the whole document (a project's text): what waits is saved first, so no save of the replaced state is left
-   * running, and the saves queued while the request is on its way wait for its answer and are dropped by the install -
-   * otherwise one of them would write the replaced text back after it. The edits made meanwhile are applied to the
-   * answer, which the studio made before it saw them. */
-  const replace = useCallback(async (request: () => Promise<T>): Promise<T> => {
-    await settle();
-    let release!: () => void;
-    replacing.current = new Promise<void>((resolve) => { release = resolve; });
-    try {
-      const fresh = await request();
-      const made = deferred.current;
-      deferred.current = [];
-      install(fresh);
-      // an edit made during the request (a cast assigned, a stress pass finished) came after the project the studio read
-      // for its answer: applying it to the answer keeps it, while an edit of the replaced text finds nothing to change
-      if (made.length) {
-        replaying.current = true;
-        try {
-          edit((project) => made.reduce((project, change) => change(project), project));
-        } finally {
-          replaying.current = false;
-        }
-      }
-      return fresh;
-    } catch (e) {
-      // the request made nothing: the edits are in the current state, and the saves waiting for it will write them
-      deferred.current = [];
-      throw e;
-    } finally {
-      replacing.current = null;
-      release();
-    }
-  }, [settle, install, edit]);
-
-  useChanged(PROJECT_CHANGED, (n) => {
-    if (n.pid !== pid) return;
-    if (n.deleted) {
-      if (timer.current) { window.clearTimeout(timer.current); timer.current = null; }
-      latest.current = null;
-      setProject(null);
-      setError(i18n.t("speech.projectGone"));
-      return;
-    }
-    if (isMine(n) && !n.job) return;
-    // the project was changed by an agent or another window: the old snapshots would undo their change too — before the
-    // deferred reload below, which is why they are dropped here and not after it
-    if (!isMine(n)) { past.current = []; future.current = []; counted(); }
-    // Пока сохранения ждут очереди или идут, их снимки новее прочитанного с сервера: перечитывание откладывается до
-    // конца цепочки, иначе оно подменит ещё не сохранённую правку. Правка, чьё сохранение не удалось, — тоже: пока
-    // удачное сохранение не сменит её, чтение стёрло бы её и спрятало причину отказа.
-    // Work kept from a failed recovery is unsaved: a read now would replace it with the server's copy. The next
-    // save reads and merges again instead, so the notice asks for that retry rather than a reload. It goes before
-    // the busy check: the recovery failure itself is what keeps the failed flag up here.
-    if (recoverNext.current && timer.current === null && busy.current === 0) { void save(); return; }
-    if (timer.current || busy.current > 0 || failed.current) { missed.current = true; return; }
-    load();
-  });
-
-  return { project, error, saving, edit, undo, redo, canUndo: history.undo > 0, canRedo: history.redo > 0, reload: load, clearHistory, install, replace, flush: save, flushStrict };
+  const [view, setView] = useState<EditorView<T> | null>(null);
+  // A closing writer can finish its last debounce without sharing its queue or undo stack with the next pid.
+  const editor = useMemo(() => createEditor(pid, doc, setView), [pid, doc]);
+  useEffect(() => editor.mount(), [editor]);
+  useChanged(PROJECT_CHANGED, editor.changed);
+  const current = view?.pid === pid ? view : null;
+  return {
+    trackJob: editor.trackJob,
+    advanceSnapshot: editor.advanceSnapshot,
+    batch: editor.batch,
+    batchReady: !!current?.batchReady,
+    editor: {
+      project: current ? current.project : null, error: current ? current.error : null,
+      saving: !!current?.saving, canUndo: !!current?.canUndo, canRedo: !!current?.canRedo,
+      ...editor.actions,
+      edit: doc.boundary ? (change: (p: T) => T) => editor.actions.edit(change, current?.project) : editor.actions.edit,
+    },
+    recovery: {
+      diagnosticActivity: editor.diagnosticActivity,
+      isDiagnosticCurrent: () => !!current && editor.isDiagnosticCurrent(current.project),
+      conflict: current?.conflict ?? null,
+      resolveConflict: (choice: ConflictChoice) => editor.resolveConflict(choice, current),
+    },
+  };
 }
 
-/**
- * A three-way merge for a document the window edits locally while the studio (a job, an agent, another window) writes
- * it: `before` is the state a read started from, `cur` the state after the local edits, `read` the answer of that read.
- * A value left as `before` takes the server's newer `read`; a value changed locally is kept. Arrays of objects with an
- * `id` (or a take's `n`) merge element by element, and an object with an `id` is merged with its counterpart wherever it
- * sits in the document, so a block moved to another chapter still gets the server's takes. Each block goes to the one
- * chapter its resolved move names, so a block both sides dragged is never in two. An array the person reordered keeps the
- * local order; one they did not follows the server's order. Omitted optional containers count as empty, so a local map
- * entry and a server one are both kept. Primitives changed on both sides are local.
- */
-function mergeRead<T>(before: T, cur: T, read: T): T {
-  const context: MergeContext = { before: byId(before), read: byId(read), destination: blockDestination(before, cur, read) };
-  return mergeValue(before, cur, read, context) as T;
+type EditorView<T> = {
+  batchReady: boolean;
+  pid: string; project: T | null; error: string | null; saving: boolean; canUndo: boolean; canRedo: boolean;
+  conflict: ProjectConflict | null;
+};
+
+function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>) => void) {
+  let active = false;
+  let latest: T | null = null;
+  // Keep the original response: neither a clone nor another consumer's read owns this revision.
+  let lastSaved: T | null = null;
+  let baseRev: number | undefined;
+  const past: T[] = [];
+  const future: T[] = [];
+  let timer: number | null = null;
+  let pending: Promise<void> | null = null;
+  let replacing = false;
+  let conflict: ProjectConflict | null = null;
+  let candidate: T | null = null;
+  let error: string | null = null;
+  let epoch = 0;
+  let batchGeneration = 0;
+  let separateNextEdit = false;
+  let session = 0;
+  let read = 0;
+  let reading: Promise<T> | null = null;
+  let missed = false;
+  let mergePending = false;
+  let ownJob: { id: string; before: T } | null = null;
+  const listeners = new Set<() => void>();
+
+  function isBusy() {
+    return !active || missed || reading !== null || timer !== null || pending !== null
+      || replacing || conflict !== null || error !== null || latest !== lastSaved;
+  }
+
+  const diagnosticActivity = {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    read: () => ({ busy: isBusy() }),
+    isBusy,
+  };
+
+  function isDiagnosticCurrent(project: T | null) {
+    return !isBusy() && project !== null && project === lastSaved && baseRev !== undefined
+      && snapshotRev(project) === baseRev && !isObsoleteSnapshot(project);
+  }
+
+  function notifyActivity() {
+    for (const listener of listeners) listener();
+  }
+
+  function batchReady() {
+    return active && latest !== null && !conflict && !replacing && !missed && !mergePending;
+  }
+
+  function show() {
+    notifyActivity();
+    const locked = !!conflict || replacing;
+    if (active) publish({ pid, project: latest, error, conflict, saving: pending !== null, batchReady: batchReady(),
+      canUndo: !locked && !!past.length, canRedo: !locked && !!future.length });
+  }
+
+  function clearHistory() {
+    batchGeneration++;
+    past.length = future.length = 0;
+    show();
+  }
+
+  function cancelTimer() {
+    if (timer !== null) window.clearTimeout(timer);
+    timer = null;
+  }
+
+  function invalidateRead() {
+    read++;
+    reading = null;
+  }
+
+  function stale(answer: T) {
+    return (doc.readable && !doc.readable(answer)) || isObsoleteSnapshot(answer)
+      || (baseRev !== undefined && snapshotRev(answer) === undefined);
+  }
+
+  function accept(answer: T, current: T) {
+    baseRev = snapshotRev(answer);
+    lastSaved = answer;
+    latest = current;
+    error = null;
+  }
+
+  function load(retryObsolete = true, expected?: ChangeNotice) {
+    if (!active || conflict) return;
+    missed = true;
+    show();
+    if (pending || replacing || latest !== lastSaved) return;
+    const started = ++read;
+    const before = latest;
+    reading = doc.get(pid);
+    reading.then(
+      answer => {
+        if (started !== read) return;
+        reading = null;
+        if (stale(answer)) {
+          if (retryObsolete) {
+            load(false, expected);
+            return;
+          }
+          error = i18n.t("speech.changedElsewhere");
+          show();
+          return;
+        }
+        let current = answer;
+        if (before && latest && doc.boundary?.(before, answer)) {
+          const own = expected && ownJob && expected.job_id === ownJob.id && expected.rev === snapshotRev(answer)
+            && before === ownJob.before && before === latest;
+          ownJob = null;
+          const plan = doc.plan(before, latest, answer);
+          if (!own || plan.conflicts.includes("invalid:source")) {
+            hold("recognitionChanged", answer, plan.conflicts);
+            return;
+          }
+        }
+        if (before && latest && latest !== before) {
+          const plan = doc.plan(before, latest, answer);
+          if (plan.conflicts.length) {
+            hold("merge", answer, plan.conflicts);
+            return;
+          }
+          current = plan.project;
+        }
+        accept(answer, current);
+        missed = false;
+        clearHistory();
+      },
+      problem => {
+        if (started !== read) return;
+        reading = null;
+        error = errorText(problem);
+        show();
+      },
+    );
+  }
+
+  function hold(kind: ProjectConflict["kind"], server: T | null, conflicts: string[], busy = false) {
+    batchGeneration++;
+    if (server && lastSaved && doc.boundary?.(lastSaved, server)) kind = "recognitionChanged";
+    cancelTimer();
+    invalidateRead();
+    candidate = server;
+    const verified = server !== null && snapshotRev(server) !== undefined && !stale(server);
+    conflict = {
+      kind, busy, canUseServer: verified,
+      canKeepLocal: verified && !conflicts.some(path => path.startsWith("invalid:")),
+    };
+    error = i18n.t(kind === "recognitionChanged" ? "speech.conflictRecognitionChanged"
+      : kind === "unknownWrite" ? "speech.conflictUnknownWrite" : "speech.conflictMerge");
+    show();
+  }
+
+  async function readConflict(kind: ProjectConflict["kind"]) {
+    hold(kind, null, [], true);
+    const started = read;
+    try {
+      const server = await doc.get(pid);
+      const rev = snapshotRev(server);
+      if (!active || started !== read || !latest || !lastSaved || rev === undefined || stale(server)) {
+        throw new Error(i18n.t("speech.changedElsewhere"));
+      }
+      const plan = doc.plan(lastSaved, latest, server);
+      if (kind === "unknownWrite" && rev === baseRev && snapshotRev(lastSaved) === rev
+          && same(lastSaved, server) && !plan.conflicts.length) {
+        candidate = null;
+        conflict = null;
+        missed = false;
+        accept(server, latest === lastSaved ? server : latest);
+        show();
+        return;
+      }
+      hold(kind, server, plan.conflicts);
+    } catch (problem) {
+      if (active && started === read && conflict) {
+        conflict = { ...conflict, busy: false };
+        error = errorText(problem);
+        show();
+      }
+      throw problem;
+    }
+  }
+
+  async function resolveConflict(choice: ConflictChoice, view: EditorView<T> | null): Promise<void> {
+    if (!active || !conflict || conflict.busy || pending || !latest || !lastSaved
+        || view?.conflict !== conflict || view.project !== latest) {
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+    if (choice === "retry") return readConflict(conflict.kind);
+    if (!candidate || !conflict.canUseServer || stale(candidate)) {
+      hold(conflict.kind, null, []);
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+    if (choice === "server") {
+      const server = candidate;
+      candidate = null;
+      conflict = null;
+      install(server, true);
+      return;
+    }
+    const plan = doc.plan(lastSaved, latest, candidate);
+    const base = snapshotRev(candidate);
+    if (base === undefined || !conflict.canKeepLocal || plan.conflicts.some(path => path.startsWith("invalid:"))) {
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+    conflict = { ...conflict, busy: true };
+    await save({ body: plan.project, base, snapshot: latest, version: read });
+    if (!active || conflict || error) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
+  }
+
+  function save(decision?: { body: T; base: number; snapshot: T; version: number }): Promise<void> {
+    cancelTimer();
+    if (conflict && !decision) return Promise.resolve();
+    if (pending) return pending;
+    if (replacing || (!decision && latest === lastSaved)) return Promise.resolve();
+    const queued = epoch;
+    const finishWrite = doc.beginWrite?.(pid);
+    pending = Promise.resolve().then(async () => {
+      let attempts = 0;
+      let rejectedBase = false;
+      try {
+        while (queued === epoch && latest && lastSaved && (decision || (!conflict && latest !== lastSaved))) {
+          cancelTimer();
+          const generation = epoch;
+          const connection = session;
+          const merging = !!decision || missed || (baseRev !== undefined && snapshotRev(lastSaved) === undefined);
+          // missed is cleared before PUT so a new notice can be distinguished from the one being merged.
+          if (mergePending !== merging) {
+            mergePending = merging;
+            show();
+          }
+          let recoveryRead: number | undefined;
+          let snapshot: T = latest;
+          try {
+            if (doc.readable && !doc.readable(snapshot)) {
+              hold("merge", lastSaved, ["invalid:project"]);
+              return;
+            }
+            let body: T = snapshot;
+            let base = baseRev;
+            if (decision) {
+              if (!active || !candidate || stale(candidate) || decision.version !== read || decision.snapshot !== latest) {
+                throw new Error(i18n.t("speech.changedElsewhere"));
+              }
+              body = decision.body;
+              base = decision.base;
+              missed = false;
+            } else if (merging) {
+              if (++attempts > 3) {
+                error = i18n.t("speech.changedElsewhere");
+                return;
+              }
+              // Take over an outstanding reload. Its callback must no longer install anything over this write.
+              const request = reading ?? doc.get(pid);
+              invalidateRead();
+              recoveryRead = read;
+              const server = await request;
+              if (!active && recoveryRead !== read) return;
+              if (generation !== epoch || recoveryRead !== read || stale(server)) continue;
+              recoveryRead = undefined;
+              snapshot = latest;
+              cancelTimer();
+              base = snapshotRev(server);
+              const plan = doc.plan(lastSaved, snapshot, server);
+              if (plan.conflicts.length) {
+                hold("merge", server, plan.conflicts);
+                return;
+              }
+              body = plan.project;
+              missed = false;
+            } else if (doc.readable) {
+              const plan = doc.plan(lastSaved, snapshot, lastSaved);
+              if (doc.boundary) body = plan.project;
+              if (plan.conflicts.some(path => path.startsWith("invalid:"))) {
+                hold("merge", lastSaved, plan.conflicts);
+                return;
+              }
+            }
+            const saved = await doc.put(pid, body, base);
+            if (generation !== epoch) continue;
+            if (!active && latest === snapshot) return;
+            // Another reader can supersede an acknowledgement in the shared cache, but only a session
+            // reset invalidates its own base. A previously signed copy must never become an unsigned PUT.
+            if (connection !== session || (doc.readable && !doc.readable(saved))
+                || (snapshotRev(saved) === undefined && (base !== undefined || isObsoleteSnapshot(saved)))) {
+              if (decision) throw new Error(i18n.t("speech.changedElsewhere"));
+              missed = true;
+              continue;
+            }
+            if (doc.boundary?.(body, saved)) {
+              hold("recognitionChanged", saved, doc.plan(lastSaved, latest, saved).conflicts);
+              return;
+            }
+            if (decision) {
+              decision = undefined;
+              candidate = null;
+              conflict = null;
+            }
+            let current: T = saved;
+            if (latest !== snapshot) {
+              if (merging || !doc.keep) {
+                const plan = doc.plan(snapshot, latest, saved);
+                if (plan.conflicts.length) {
+                  lastSaved = snapshot;
+                  hold("merge", saved, plan.conflicts);
+                  return;
+                }
+                current = plan.project;
+              } else current = doc.keep(latest, saved);
+            }
+            accept(saved, current);
+            rejectedBase = false;
+            attempts = 0;
+            if (merging) {
+              cancelTimer();
+              clearHistory();
+            } else {
+              show();
+            }
+          } catch (problem) {
+            if (generation !== epoch || (recoveryRead !== undefined && recoveryRead !== read)) continue;
+            if (!active && latest === snapshot) return;
+            if (merging) missed = true;
+            const collision = problem instanceof ApiError && ["project_changed", "http_409"].includes(problem.code) && !!doc.readable;
+            if (decision && conflict) {
+              if (collision && active) await readConflict("merge");
+              else {
+                hold(conflict.kind, null, []);
+                error = errorText(problem);
+              }
+              return;
+            }
+            // A conflict invalidates the base of the entire queue, even when the failed text has been superseded.
+            if (connection !== session || collision) {
+              rejectedBase = collision;
+              missed = true;
+              continue;
+            }
+            if ((rejectedBase || doc.boundary) && recoveryRead !== undefined) {
+              hold("merge", null, []);
+              error = errorText(problem);
+              return;
+            }
+            if (latest === snapshot) {
+              error = errorText(problem);
+              return;
+            }
+          }
+          // A timer that already fired, an undo, or a concurrent flush made the newer edit due immediately.
+          if (timer !== null) return;
+        }
+      } finally {
+        finishWrite?.();
+        mergePending = false;
+        pending = null;
+        show();
+        if (missed && latest === lastSaved && !reading) load();
+      }
+    });
+    show();
+    return pending;
+  }
+
+  async function settle(): Promise<void> {
+    if (!active || replacing || conflict) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
+    const generation = epoch;
+    // Only entry retries an earlier failure. Subsequent passes must have new work, not just a failed draft.
+    await save();
+    if (doc.boundary && reading) await reading;
+    while (active && !conflict && generation === epoch && (timer !== null || pending)) await save();
+    if (!active || generation !== epoch || conflict || replacing) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
+    if (error !== null) throw new Error(error);
+    if (doc.boundary && (missed || !latest || latest !== lastSaved || snapshotRev(latest) === undefined)) {
+      throw new Error(i18n.t("speech.changedElsewhere"));
+    }
+  }
+
+  function edit(change: (p: T) => T, from?: T | null, separate = false) {
+    if (!active || !latest || (doc.boundary && (!from || doc.boundary(from, latest)))) return;
+    // One full history copy per typing burst, not per keystroke.
+    if ((timer === null || separate || separateNextEdit) && !conflict && !replacing) {
+      past.push(structuredClone(latest));
+      if (past.length > HISTORY) past.shift();
+      future.length = 0;
+    }
+    latest = change(doc.clone ? doc.clone(latest) : structuredClone(latest));
+    separateNextEdit = separate;
+    cancelTimer();
+    if (conflict && candidate && lastSaved) {
+      const plan = doc.plan(lastSaved, latest, candidate);
+      hold(conflict.kind, candidate, plan.conflicts, conflict.busy);
+      return;
+    }
+    if (!replacing && !conflict) timer = window.setTimeout(() => { void save(); }, SAVE_DELAY);
+    show();
+  }
+
+  function step(from: T[], to: T[]) {
+    if (!active || !latest || !from.length || replacing || conflict) return;
+    batchGeneration++;
+    to.push(structuredClone(latest));
+    latest = from.pop()!;
+    void save();
+    show();
+  }
+
+  function install(fresh: T, confirmed = false) {
+    if (!active || conflict) return;
+    if (stale(fresh)) {
+      load();
+      return;
+    }
+    if (!confirmed && lastSaved && latest && doc.boundary?.(lastSaved, fresh)) {
+      hold("recognitionChanged", fresh, doc.plan(lastSaved, latest, fresh).conflicts);
+      return;
+    }
+    ownJob = null;
+    epoch++;
+    invalidateRead();
+    cancelTimer();
+    missed = false;
+    accept(fresh, fresh);
+    clearHistory();
+  }
+
+  async function replace(request: () => Promise<T>): Promise<T> {
+    batchGeneration++;
+    await settle();
+    if (!active || replacing || conflict || !latest || latest !== lastSaved) throw new Error(i18n.t("speech.changedElsewhere"));
+    const before = latest;
+    const generation = ++epoch;
+    batchGeneration++;
+    const connection = session;
+    invalidateRead();
+    replacing = true;
+    const finishWrite = doc.beginWrite?.(pid);
+    show();
+    let uncertain = false;
+    try {
+      const fresh = await request();
+      if (generation !== epoch || !active || connection !== session || stale(fresh)) {
+        throw new Error(i18n.t("speech.changedElsewhere"));
+      }
+      // Merge the delta by identity. Replaying callbacks can allocate ids twice or target a different chapter.
+      const plan = before === latest && !doc.boundary?.(before, fresh) ? null : doc.plan(before, latest, fresh);
+      if (plan?.conflicts.length) {
+        hold("merge", fresh, plan.conflicts);
+        throw new Error(i18n.t("speech.changedElsewhere"));
+      }
+      const refresh = missed;
+      install(fresh);
+      missed = refresh;
+      if (plan) latest = plan.project;
+      return fresh;
+    } catch (problem) {
+      if (doc.readable && active && generation === epoch && !conflict && !rejectedBeforeWrite(problem)) {
+        uncertain = true;
+        epoch++;
+        await readConflict("unknownWrite");
+      }
+      throw problem;
+    } finally {
+      finishWrite?.();
+      replacing = false;
+      show();
+      if (active && !conflict && !uncertain) {
+        if (latest !== lastSaved) timer = window.setTimeout(() => { void save(); }, SAVE_DELAY);
+        else if (missed && !pending) load();
+      }
+    }
+  }
+
+  function changed(notice: ChangeNotice) {
+    const reconnect = notice.changed === "everything";
+    doc.observeNotice?.(pid, notice);
+    if (!reconnect && notice.pid !== pid) return;
+    if (notice.deleted) {
+      epoch++;
+      invalidateRead();
+      cancelTimer();
+      latest = lastSaved = null;
+      candidate = null;
+      conflict = null;
+      baseRev = undefined;
+      missed = false;
+      error = i18n.t("speech.projectGone");
+      clearHistory();
+      return;
+    }
+    if (!reconnect && isMine(notice) && !notice.job) return;
+    if (reconnect) {
+      session++;
+      ownJob = null;
+    }
+    if (conflict) {
+      missed = true;
+      hold(conflict.kind, null, []);
+      return;
+    }
+    invalidateRead();
+    missed = true;
+    clearHistory();
+    if (latest === lastSaved) load(true, notice.job ? notice : undefined);
+    else if ((reconnect || doc.boundary) && !pending && !replacing) void save();
+  }
+
+  function mount() {
+    active = true;
+    load();
+    return () => {
+      active = false;
+      batchGeneration++;
+      notifyActivity();
+      invalidateRead();
+      if (conflict || replacing) {
+        epoch++;
+        cancelTimer();
+      } else if (timer !== null) void save();
+    };
+  }
+
+  return {
+    mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    advanceSnapshot(prior: T, fresh: T, updateHistory: (entry: T) => T) {
+      // The GET already superseded prior in the shared cache; its revision must still match our own base.
+      if (isBusy() || mergePending || prior !== lastSaved || baseRev === undefined || snapshotRev(prior) !== baseRev
+          || snapshotRev(fresh) !== baseRev + 1 || stale(fresh)) return false;
+      const updatedPast = past.map(updateHistory);
+      const updatedFuture = future.map(updateHistory);
+      past.splice(0, past.length, ...updatedPast);
+      future.splice(0, future.length, ...updatedFuture);
+      accept(fresh, fresh);
+      show();
+      return true;
+    },
+    batch: {
+      begin() {
+        const generation = ++batchGeneration;
+        return latest && batchReady() ? { generation, project: latest } : null;
+      },
+      current(snapshot: { pid: string; generation: number }) {
+        return batchReady() && snapshot.pid === pid
+          && snapshot.generation === batchGeneration ? latest : null;
+      },
+      apply: (change: (project: T) => T) => edit(change, undefined, true),
+      cancel() { batchGeneration++; },
+    },
+    trackJob() {
+      const before = latest;
+      return (id: string) => {
+        if (before && before === latest && !isBusy()) ownJob = { id, before };
+      };
+    },
+    actions: {
+      edit, undo: () => step(past, future), redo: () => step(future, past),
+      reload: () => { if (!doc.boundary || !reading) load(); },
+      clearHistory, install: (fresh: T) => install(fresh), replace, flush: () => save(), flushStrict: settle,
+    },
+  };
 }
 
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
-const objectLike = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-
-function idOf(value: unknown): string | null {
-  if (!objectLike(value)) return null;
-  const id = value.id;
-  return typeof id === "string" && id ? id : null;
-}
-
-function keyOf(value: unknown): string | null {
-  const id = idOf(value);
-  if (id) return `id:${id}`;
-  if (objectLike(value)) {
-    const n = value.n;
-    if (typeof n === "number") return `n:${n}`;
-  }
-  return null;
-}
-
-function byId(document: unknown): Map<string, unknown> {
-  const out = new Map<string, unknown>();
-  const walk = (value: unknown) => {
-    if (Array.isArray(value)) {
-      for (const item of value) walk(item);
-      return;
-    }
-    if (!objectLike(value)) return;
-    const id = idOf(value);
-    if (id && !out.has(id)) out.set(id, value);
-    for (const child of Object.values(value)) walk(child);
-  };
-  walk(document);
-  return out;
-}
-
-type Chaptered = { chapters?: { id?: string; blocks?: { id?: string }[] }[] };
-
-/** The chapter of each block in one document, by block id. */
-function chaptersOf(document: unknown): Map<string, string> {
-  const out = new Map<string, string>();
-  const chapters = (objectLike(document) ? (document as Chaptered).chapters : undefined) ?? [];
-  for (const chapter of chapters) {
-    for (const block of chapter.blocks ?? []) {
-      if (chapter.id && block.id) out.set(block.id, chapter.id);
-    }
-  }
-  return out;
-}
-
-/** Where each block belongs after resolving both moves: the server's move is the newer, then the person's. */
-function blockDestination(before: unknown, cur: unknown, read: unknown): Map<string, string> {
-  const was = chaptersOf(before);
-  const now = chaptersOf(cur);
-  const served = chaptersOf(read);
-  const out = new Map<string, string>();
-  for (const block of new Set([...was.keys(), ...now.keys(), ...served.keys()])) {
-    const here = was.get(block);
-    const local = now.get(block);
-    const server = served.get(block);
-    const destination = server !== undefined && server !== here ? server : local !== undefined && local !== here ? local : server ?? local ?? here;
-    if (destination !== undefined) out.set(block, destination);
-  }
-  return out;
-}
-
-function indexByIdentity(values: readonly unknown[]): Map<string, unknown> | null {
-  const out = new Map<string, unknown>();
-  for (const value of values) {
-    const key = keyOf(value);
-    if (!key) return null;
-    out.set(key, value);
-  }
-  return out;
-}
-
-/** The order of the identities both lists share: equal means the person did not reorder the array. */
-function sameOrder(before: readonly string[], cur: readonly string[]): boolean {
-  const common = new Set(before.filter((key) => cur.includes(key)));
-  const beforeCommon = before.filter((key) => common.has(key));
-  const curCommon = cur.filter((key) => common.has(key));
-  return beforeCommon.length === curCommon.length && beforeCommon.every((key, at) => key === curCommon[at]);
-}
-
-function mergeArray(before: readonly unknown[], cur: readonly unknown[], read: readonly unknown[], context: MergeContext, owner?: string): unknown[] {
-  const old = indexByIdentity(before);
-  const local = indexByIdentity(cur);
-  const server = indexByIdentity(read);
-  if (!old || !local || !server) return cur.slice();
-  const belongsHere = (id: string | null): boolean => {
-    if (!owner || !id) return true;
-    const destination = context.destination.get(id);
-    return destination === undefined || destination === owner;
-  };
-  const merged = (key: string) => {
-    const localItem = local.get(key);
-    if (localItem === undefined) return undefined;
-    const id = idOf(localItem);
-    // a block the person moved to another chapter is gone from this array but still itself in the document: merge it with
-    // its own before/read image wherever the server has it
-    if (!belongsHere(id)) return undefined;
-    const beforeItem = old.get(key) ?? (id ? context.before.get(id) : undefined);
-    const serverItem = server.get(key);
-    if (serverItem === undefined) {
-      const image = id ? context.read.get(id) : undefined;
-      if (image !== undefined) return mergeValue(beforeItem, localItem, image, context);
-      return beforeItem !== undefined && same(localItem, beforeItem) ? undefined : localItem;
-    }
-    return mergeValue(beforeItem, localItem, serverItem, context);
-  };
-  const out: unknown[] = [];
-  // a reordered array keeps the local order: a drag or a split by the person is newer than the server's order
-  if (!sameOrder([...old.keys()], [...local.keys()])) {
-    for (const key of local.keys()) {
-      const item = merged(key);
-      if (item !== undefined) out.push(item);
-    }
-  } else {
-    // the person did not reorder it: the server's order wins (another window may have dragged a block)
-    for (const key of server.keys()) {
-      const item = merged(key);
-      if (item !== undefined) out.push(item);
-    }
-  }
-  const place = () => new Map(out.map((item, at) => [keyOf(item) ?? `${at}`, at]));
-  const afterNeighbour = (list: readonly unknown[], item: unknown): number => {
-    const positions = place();
-    for (let at = list.indexOf(item) - 1; at >= 0; at--) {
-      const previous = keyOf(list[at]);
-      if (previous !== null && positions.has(previous)) return positions.get(previous)!;
-    }
-    return -1;
-  };
-  // additions only the person made keep their place after the element they follow locally
-  for (const [key, item] of local) {
-    if (old.has(key) || server.has(key)) continue;
-    // one the read already placed here (a block the server moved in) or that the reordered branch above emitted
-    if (out.some((present) => keyOf(present) === key)) continue;
-    const id = idOf(item);
-    if (!belongsHere(id)) continue;
-    const image = id ? context.read.get(id) : undefined;
-    const value = image === undefined ? item : mergeValue(id ? context.before.get(id) : undefined, item, image, context);
-    out.splice(afterNeighbour(cur, item) + 1, 0, value);
-  }
-  // additions only the server made go after the read element they follow
-  for (const item of read) {
-    const key = keyOf(item);
-    if (!key || old.has(key) || local.has(key) || out.some((present) => keyOf(present) === key)) continue;
-    if (!belongsHere(idOf(item))) continue;
-    out.splice(afterNeighbour(read, item) + 1, 0, item);
-  }
-  return out;
-}
-
-type MergeContext = { before: Map<string, unknown>; read: Map<string, unknown>; destination: Map<string, string> };
-
-function mergeValue(before: unknown, cur: unknown, read: unknown, context: MergeContext, owner?: string): unknown {
-  // an object with an id is merged with its own counterpart wherever it sits: a block moved to another chapter still gets
-  // the server's takes
-  const id = idOf(cur);
-  if (id) {
-    before = context.before.get(id) ?? before;
-    read = context.read.get(id) ?? read;
-  }
-  // nothing local changed since the read started: the server's value is the newer one
-  if (same(cur, before)) return read;
-  if (same(cur, read)) return cur;
-  if (Array.isArray(cur) && Array.isArray(read) && (before === undefined || Array.isArray(before))) {
-    return mergeArray((before ?? []) as readonly unknown[], cur, read, context, owner);
-  }
-  if (objectLike(cur) && objectLike(read) && (before === undefined || objectLike(before))) {
-    const beforeRecord = (before ?? {}) as Record<string, unknown>;
-    const out: Record<string, unknown> = { ...read };
-    for (const key of new Set([...Object.keys(cur), ...Object.keys(read)])) {
-      const oldValue = beforeRecord[key];
-      const localValue = cur[key];
-      if (same(localValue, oldValue)) out[key] = read[key];
-      else if (same(localValue, read[key])) out[key] = localValue;
-      else if (key in cur && !(key in read) && !(key in beforeRecord)) out[key] = localValue;
-      // a chapter's blocks know their owner so a block both sides dragged is placed once
-      else if (key === "blocks" && id) out[key] = mergeValue(oldValue, localValue, read[key], context, id);
-      else out[key] = mergeValue(oldValue, localValue, read[key], context);
-    }
-    return out;
-  }
-  return cur;
-}

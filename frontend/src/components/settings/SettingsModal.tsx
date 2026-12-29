@@ -83,10 +83,10 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
   const [label, hint] = LABEL[section];
 
   return (
-    <div className="fixed inset-0 z-[68] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
+    <div className="fixed inset-0 z-[68] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby={titleId}
-        className="w-[min(94vw,900px)] h-[min(88vh,760px)] flex rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
-        <nav aria-label={t("prefs.title")} className="hidden sm:flex w-56 shrink-0 flex-col gap-1 border-r border-[var(--color-border)] p-3 overflow-y-auto">
+        className="[container-type:size] min-w-0 min-h-0 w-[94%] max-w-[900px] h-[88%] max-h-[760px] flex rounded-xl glass-panel anim-pop overflow-hidden" onClick={(e) => e.stopPropagation()}>
+        <nav aria-label={t("prefs.title")} className="hidden @[680px]:flex w-56 shrink-0 flex-col gap-1 border-r border-[var(--color-border)] p-3 overflow-y-auto overscroll-contain wrap-anywhere">
           <h2 className="px-2 pt-1 pb-2 font-semibold">{t("prefs.title")}</h2>
           {available.map(({ id, icon: Icon }) => (
             <button key={id} type="button" onClick={() => choose(id)} aria-current={section === id ? "page" : undefined} title={t(LABEL[id][1])}
@@ -97,26 +97,26 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
           ))}
         </nav>
 
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border)] px-5 py-3.5">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overscroll-contain">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3.5 wrap-anywhere">
             <div className="min-w-0">
-              <h3 id={titleId} className="truncate font-semibold">{t(label)}</h3>
+              <h3 id={titleId} className="font-semibold">{t(label)}</h3>
               <p className="text-[11px] text-[var(--color-muted)]">{t(hint)}</p>
             </div>
             <button type="button" onClick={onClose} aria-label={t("prefs.close")} title={t("prefs.close")}
               className="shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] transition-colors"><X size={16} /></button>
           </div>
 
-          <div className="flex gap-1 overflow-x-auto border-b border-[var(--color-border)] px-3 py-2 sm:hidden">
+          <nav aria-label={t("prefs.title")} className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--color-border)] px-3 py-2 @[680px]:hidden">
             {available.map(({ id }) => (
               <button key={id} type="button" onClick={() => choose(id)} aria-current={section === id ? "page" : undefined}
                 className={`shrink-0 rounded-full px-3 py-1 text-[11px] font-medium border ${section === id ? "border-[var(--color-accent)] text-[var(--color-text)] bg-[var(--color-surface-2)]" : "border-[var(--color-border)] text-[var(--color-muted)]"}`}>
                 {t(LABEL[id][0])}
               </button>
             ))}
-          </div>
+          </nav>
 
-          <div ref={body} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+          <div ref={body} className="min-h-0 min-w-0 flex-1 overflow-y-auto [@container(max-height:360px)]:flex-none px-2 py-3 @[420px]:px-5 @[420px]:py-4">
             {section === "models" && panes.models}
             {section === "cloud" && panes.cloud}
             {section === "quality" && <QualitySection />}
@@ -129,7 +129,7 @@ export default function SettingsModal({ target, request, panes, onClose }: { tar
             {section === "about" && <AboutSection />}
           </div>
 
-          <div className="flex justify-end border-t border-[var(--color-border)] px-5 py-3">
+          <div className="flex shrink-0 justify-end border-t border-[var(--color-border)] px-3 py-2 @[420px]:px-5 @[420px]:py-3">
             <button type="button" onClick={onClose}
               className="px-5 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold hover:brightness-105 transition">
               {t("prefs.done")}

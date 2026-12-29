@@ -127,6 +127,141 @@ mod tests {
     use lofty::file::TaggedFileExt;
     use lofty::probe::Probe;
 
+    fn decode_stereo(path: &Path) -> [Vec<f32>; 2] {
+        let wav = path.with_extension("wav");
+        let output = dub_core::proc::host_command("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-xerror", "-y", "-protocol_whitelist", "file", "-i"])
+            .arg(path)
+            .args(["-map", "0:a:0", "-c:a", "pcm_f32le"])
+            .arg(&wav)
+            .output()
+            .expect("start local ffmpeg");
+        assert!(output.status.success(), "{}: {}", output.status, String::from_utf8_lossy(&output.stderr));
+        let mut reader = hound::WavReader::open(wav).unwrap();
+        assert_eq!(reader.spec().sample_rate, 48_000);
+        assert_eq!(reader.spec().channels, 2);
+        let frames = reader.duration() as usize;
+        // MP3 delay and padding belong to the encoded baseline, not the source signal.
+        assert!(frames >= 4800, "not enough decoded frames for a 100 ms tail: {frames}");
+        let mut channels = [Vec::with_capacity(frames), Vec::with_capacity(frames)];
+        for (index, sample) in reader.samples::<f32>().enumerate() {
+            channels[index % 2].push(sample.unwrap());
+        }
+        for channel in &channels {
+            assert_eq!(channel.len(), frames);
+            let tail = &channel[frames - 4800..];
+            assert!(tail.iter().map(|x| x * x).sum::<f32>() / 4800.0 > 0.001);
+        }
+        assert!(channels[0] != channels[1], "decoded stereo collapsed to mono");
+        channels
+    }
+
+    fn check_book_rewrites(extension: &str) {
+        use lofty::file::AudioFile;
+        use lofty::id3::v2::Frame;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("book.{extension}"));
+        let tone = |frequency: f32, amplitude: f32| {
+            (0..48_000)
+                .map(|i| amplitude * (std::f32::consts::TAU * frequency * i as f32 / 48_000.0).sin())
+                .collect()
+        };
+        let stereo = audio_post::Stereo::new(tone(440.0, 0.5), tone(730.0, 0.25), 48_000);
+        let encoded = match extension {
+            "mp3" => audio_post::encode::mp3(&stereo, 320).unwrap(),
+            "flac" => audio_post::encode::flac(&stereo).unwrap(),
+            _ => unreachable!(),
+        };
+        std::fs::write(&path, encoded).unwrap();
+        let original = decode_stereo(&path);
+        let peak = |channel: &[f32]| channel.iter().map(|x| x.abs()).fold(0.0, f32::max);
+        assert!(peak(&original[0]) > peak(&original[1]));
+
+        for edition in [1, 2] {
+            let mut cover = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(2, 2, image::Rgb([edition * 90, 40, 80]))
+                .write_to(&mut cover, image::ImageFormat::Png).unwrap();
+            let tags = TrackTags {
+                title: format!("Книга {edition}"),
+                artist: format!("Автор {edition}"),
+                cover: Some(("image/png".into(), cover.into_inner())),
+                ..TrackTags::default()
+            };
+            let chapters = [
+                (0.0, 0.215, format!("Вступление {edition}")),
+                (0.215, 0.673, format!("Рассказ {edition}")),
+                (0.673, 1.0, format!("Финал {edition}")),
+            ];
+            write_tags(&path, &tags).unwrap();
+            write_chapters(&path, &chapters).unwrap();
+
+            let file = Probe::open(&path).unwrap().read().unwrap();
+            let tag = file.primary_tag().unwrap();
+            assert!(tag.get_strings(ItemKey::TrackTitle).eq([tags.title.as_str()]));
+            assert!(tag.get_strings(ItemKey::TrackArtist).eq([tags.artist.as_str()]));
+            assert_eq!(tag.pictures().len(), 1);
+            let picture = &tag.pictures()[0];
+            assert_eq!(picture.pic_type(), PictureType::CoverFront);
+            assert_eq!(picture.mime_type(), Some(&MimeType::Png));
+            assert_eq!(picture.data(), tags.cover.as_ref().unwrap().1.as_slice());
+
+            let mut input = std::fs::File::open(&path).unwrap();
+            if extension == "mp3" {
+                let mpeg = lofty::mpeg::MpegFile::read_from(&mut input, ParseOptions::new()).unwrap();
+                let id3 = mpeg.id3v2().unwrap();
+                let mut marks = id3.iter().filter_map(|frame| match frame {
+                    Frame::Chapter(mark) => Some(mark),
+                    _ => None,
+                });
+                let mut tables = id3.iter().filter_map(|frame| match frame {
+                    Frame::TableOfContents(table) => Some(table),
+                    _ => None,
+                });
+                let table = tables.next().unwrap();
+                assert!(tables.next().is_none());
+                assert!(table.flags.top_level && table.flags.ordered);
+                assert_eq!(table.entries.len(), chapters.len());
+                for (index, times) in [0..215, 215..673, 673..1000].into_iter().enumerate() {
+                    let mark = marks.next().unwrap();
+                    assert_eq!(mark.id, format!("ch{index}"));
+                    assert_eq!(table.entries[index], mark.id);
+                    assert_eq!(mark.times, times);
+                    assert_eq!(mark.title(), Some(chapters[index].2.as_str()));
+                }
+                assert!(marks.next().is_none());
+            } else {
+                let flac = lofty::flac::FlacFile::read_from(&mut input, ParseOptions::new()).unwrap();
+                let comments = flac.vorbis_comments().unwrap();
+                let count = comments.items().filter(|(key, _)| key.to_ascii_uppercase().starts_with("CHAPTER")).count();
+                assert_eq!(count, chapters.len() * 2);
+                for (index, time) in ["00:00:00.000", "00:00:00.215", "00:00:00.673"].iter().enumerate() {
+                    let key = format!("CHAPTER{:03}", index + 1);
+                    assert_eq!(comments.get(&key), Some(*time));
+                    assert_eq!(comments.get(&format!("{key}NAME")), Some(chapters[index].2.as_str()));
+                }
+            }
+
+            let decoded = decode_stereo(&path);
+            for (index, channel) in decoded.iter().enumerate() {
+                let before = &original[index];
+                assert_eq!(channel.len(), before.len());
+                assert_eq!(peak(channel), peak(before));
+                assert!(channel == before, "{extension} edition {edition}: PCM changed in channel {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn mp3_book_rewrites_replace_metadata_and_preserve_stereo() {
+        check_book_rewrites("mp3");
+    }
+
+    #[test]
+    fn flac_book_rewrites_replace_metadata_and_preserve_stereo() {
+        check_book_rewrites("flac");
+    }
+
     /// Whether the file's own tag names the track. A FLAC always has a comment
     /// block, holding at least the encoder's name, so a block alone is not a tag.
     fn is_tagged(path: &Path) -> anyhow::Result<bool> {

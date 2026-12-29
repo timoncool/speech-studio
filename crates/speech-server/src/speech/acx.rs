@@ -35,7 +35,77 @@ fn db(x: f64) -> f64 {
 }
 
 fn rms(x: &[f32]) -> f64 {
-    super::live::rms(x) as f64
+    (x.iter().map(|&s| f64::from(s).powi(2)).sum::<f64>() / x.len().max(1) as f64).sqrt()
+}
+
+pub const HEAD: f64 = 0.8;
+const TAIL: f64 = 2.0;
+
+pub fn padding(sr: u32) -> usize {
+    (HEAD * sr as f64) as usize + (TAIL * sr as f64) as usize
+}
+
+pub fn master(samples: &mut Vec<f32>, sr: u32, ceiling: f64) -> Result<(), String> {
+    master_with_gains(samples, sr, ceiling, None)
+}
+
+pub(super) fn master_with_gains(
+    samples: &mut Vec<f32>, sr: u32, ceiling: f64, mut stems: Option<(&[f32], &mut [f32])>,
+) -> Result<(), String> {
+    use crate::audio::loudness::true_peak_db;
+    use crate::jobs::limiter;
+
+    // Count the entire padded duration, but keep the room tone out of the speech gain and limiter.
+    let padded = samples.len() + padding(sr);
+    let fraction = (samples.len() as f64 / padded as f64).sqrt();
+    let mut limit = ceiling - 0.5;
+    for _ in 0..8 {
+        let level = rms(samples) * fraction;
+        if level <= 1e-12 {
+            // A silent recording still gets its own room tone and a failing decoded-file report.
+            break;
+        }
+        let gain = (0.1 / level) as f32;
+        samples.iter_mut().for_each(|s| *s *= gain);
+        let threshold = 10f64.powf(limit / 20.0);
+        // Equal and opposite speakers can sum to exactly zero. A sub-threshold probe sees
+        // the limiter's gain without affecting its peak detector or the rendered signal.
+        let probe = (threshold * 0.5) as f32;
+        if let Some((input, _)) = &stems {
+            for (s, &original) in samples.iter_mut().zip(input.iter()) {
+                if original == 0.0 {
+                    *s = probe;
+                }
+            }
+        }
+        limiter::limit_mono(samples, sr, threshold, &limiter::SPEECH);
+        if let Some((input, gains)) = &mut stems {
+            for ((s, &original), g) in samples.iter_mut().zip(input.iter()).zip(gains.iter_mut()) {
+                if original == 0.0 {
+                    *g *= gain * (*s / probe);
+                    *s = 0.0;
+                } else {
+                    *g = *s / original;
+                }
+            }
+        }
+        let over = true_peak_db(samples, sr)? - ceiling;
+        if over > 0.0 {
+            limit -= over + 0.05;
+        } else if (db(rms(samples) * fraction) + 20.0).abs() < 0.1 {
+            break;
+        }
+    }
+    room_tone(samples, sr, HEAD, TAIL);
+    let over = true_peak_db(samples, sr)? - ceiling;
+    if over > 0.0 {
+        let gain = 10f64.powf(-(over + 0.05) / 20.0) as f32;
+        samples.iter_mut().for_each(|s| *s *= gain);
+        if let Some((_, gains)) = stems {
+            gains.iter_mut().for_each(|g| *g *= gain);
+        }
+    }
+    Ok(())
 }
 
 /// Окна по 50 мс: тихие ли они.
@@ -129,6 +199,23 @@ mod tests {
         room_tone(&mut x, SR, 0.8, 2.0);
         let r = report(&x, SR).unwrap();
         assert!(r.passed, "{:?}", r.checks);
+    }
+
+    #[test]
+    fn each_padded_file_targets_rms_and_respects_lossy_headroom() {
+        for level in [-42.0, -8.0] {
+            let mut x = tone(1.0, level);
+            x.extend(vec![0.0; 6 * SR as usize]);
+            x.extend(tone(1.0, level));
+            master(&mut x, SR, -4.0).unwrap();
+            let measured = report(&x, SR).unwrap();
+            let check = |name: &str| measured.checks.iter().find(|c| c.name == name).unwrap();
+            assert!((check("rms").value + 20.0).abs() < 0.15);
+            assert!(check("peak").value <= -4.0);
+            assert!(check("noise_floor").passed);
+            assert!(check("head").passed && check("tail").passed);
+            assert!(!check("inner_silence").passed && !measured.passed);
+        }
     }
 
     #[test]

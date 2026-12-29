@@ -1,0 +1,4318 @@
+{
+  "format": 1,
+  "files": [
+    {
+      "file_id": "qwen3-tts-codec-codec",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-tokenizer-12hz-Q8_0.gguf",
+      "bytes": 291150624,
+      "sha256": "1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94",
+      "marker": "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+      "contents": [],
+      "role": "codec",
+      "root": "models",
+      "path": "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-base",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q4_K_M.gguf",
+      "bytes": 1219245248,
+      "sha256": "ea393ebaf2167ea23ce9fc18b093822851358a950d7075cd47ab4f6ce23e887d",
+      "marker": "qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf",
+      "contents": [],
+      "role": "base",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-customvoice-customvoice",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
+      "bytes": 1182631296,
+      "sha256": "cc328834a631bc08bf9f43e62fa23f8a1383d9b429864ce6690cfb172077fc4a",
+      "marker": "qwen3-tts/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
+      "contents": [],
+      "role": "customvoice",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-design-voicedesign",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+      "bytes": 1182630816,
+      "sha256": "7605ed0cc5e72059f27468c27f70c070e05d1cc0c7b1c76bfb9cba717a59eee3",
+      "marker": "qwen3-tts/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+      "contents": [],
+      "role": "voicedesign",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-q8_0-base",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q8_0.gguf",
+      "bytes": 2079448256,
+      "sha256": "4b9a33a236908dd9435a42f7a396e38038329d053b704342a6413c08544c4fda",
+      "marker": "qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf",
+      "contents": [],
+      "role": "base",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-customvoice-q8_0-customvoice",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-customvoice-Q8_0.gguf",
+      "bytes": 2042834304,
+      "sha256": "cab2cff67a0a557310febe558dc83076b28ed790e491867eb2751759f4cd89fa",
+      "marker": "qwen3-tts/qwen-talker-1.7b-customvoice-Q8_0.gguf",
+      "contents": [],
+      "role": "customvoice",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-customvoice-Q8_0.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "qwen3-tts-design-q8_0-voicedesign",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-voicedesign-Q8_0.gguf",
+      "bytes": 2042833824,
+      "sha256": "575610ab1ddcca4dca6bd9a64bcd859d93bbad8764f9cab24e1dbc0c51f62276",
+      "marker": "qwen3-tts/qwen-talker-1.7b-voicedesign-Q8_0.gguf",
+      "contents": [],
+      "role": "voicedesign",
+      "root": "models",
+      "path": "qwen3-tts/qwen-talker-1.7b-voicedesign-Q8_0.gguf",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-license",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/LICENSE",
+      "bytes": 15007,
+      "sha256": "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f",
+      "marker": null,
+      "contents": [],
+      "role": "license",
+      "root": "models",
+      "path": "supertonic3/LICENSE",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-duration",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/duration_predictor.onnx",
+      "bytes": 3700147,
+      "sha256": "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+      "marker": null,
+      "contents": [],
+      "role": "duration",
+      "root": "models",
+      "path": "supertonic3/onnx/duration_predictor.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-encoder",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/text_encoder.onnx",
+      "bytes": 9734378,
+      "sha256": "67b0975e50689f599a7834255d53a7cfd72a9f028b0f56e0040ba7dc5007d9cf",
+      "marker": null,
+      "contents": [],
+      "role": "encoder",
+      "root": "models",
+      "path": "supertonic3/onnx/text_encoder.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-config",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/tts.json",
+      "bytes": 8253,
+      "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
+      "marker": null,
+      "contents": [],
+      "role": "config",
+      "root": "models",
+      "path": "supertonic3/onnx/tts.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-unicode",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/unicode_indexer.json",
+      "bytes": 277676,
+      "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f",
+      "marker": null,
+      "contents": [],
+      "role": "unicode",
+      "root": "models",
+      "path": "supertonic3/onnx/unicode_indexer.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-estimator",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/vector_estimator.onnx",
+      "bytes": 65769855,
+      "sha256": "f903a5ed046bb92cf1e557393623d7e709b527d338b042cc0bf9bce417185e5a",
+      "marker": "supertonic3/onnx/vector_estimator.onnx",
+      "contents": [],
+      "role": "estimator",
+      "root": "models",
+      "path": "supertonic3/onnx/vector_estimator.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-vocoder",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/vocoder.onnx",
+      "bytes": 25820373,
+      "sha256": "ab337d1a10ed54c24cb42e0ea9be3733603149517fa0a8f54d07ef816cb766df",
+      "marker": "supertonic3/onnx/vocoder.onnx",
+      "contents": [],
+      "role": "vocoder",
+      "root": "models",
+      "path": "supertonic3/onnx/vocoder.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-f1",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F1.json",
+      "bytes": 292046,
+      "sha256": "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2",
+      "marker": null,
+      "contents": [],
+      "role": "f1",
+      "root": "models",
+      "path": "supertonic3/voice_styles/F1.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-f2",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F2.json",
+      "bytes": 292423,
+      "sha256": "7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6",
+      "marker": null,
+      "contents": [],
+      "role": "f2",
+      "root": "models",
+      "path": "supertonic3/voice_styles/F2.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-f3",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F3.json",
+      "bytes": 290794,
+      "sha256": "12f6ef2573baa2defa1128069cb59f203e3ab67c92af77b42df8a0e3a2f7c6ab",
+      "marker": null,
+      "contents": [],
+      "role": "f3",
+      "root": "models",
+      "path": "supertonic3/voice_styles/F3.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-f4",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F4.json",
+      "bytes": 291808,
+      "sha256": "c2fa764c1225a76dfc3e2c73e8aa4f70d9ee48793860eb34c295fff01c2e032b",
+      "marker": null,
+      "contents": [],
+      "role": "f4",
+      "root": "models",
+      "path": "supertonic3/voice_styles/F4.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-f5",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F5.json",
+      "bytes": 291479,
+      "sha256": "45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d",
+      "marker": null,
+      "contents": [],
+      "role": "f5",
+      "root": "models",
+      "path": "supertonic3/voice_styles/F5.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-m1",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M1.json",
+      "bytes": 291748,
+      "sha256": "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b",
+      "marker": null,
+      "contents": [],
+      "role": "m1",
+      "root": "models",
+      "path": "supertonic3/voice_styles/M1.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-m2",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M2.json",
+      "bytes": 292055,
+      "sha256": "b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50",
+      "marker": null,
+      "contents": [],
+      "role": "m2",
+      "root": "models",
+      "path": "supertonic3/voice_styles/M2.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-m3",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M3.json",
+      "bytes": 290198,
+      "sha256": "ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b",
+      "marker": null,
+      "contents": [],
+      "role": "m3",
+      "root": "models",
+      "path": "supertonic3/voice_styles/M3.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-m4",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M4.json",
+      "bytes": 291522,
+      "sha256": "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303",
+      "marker": null,
+      "contents": [],
+      "role": "m4",
+      "root": "models",
+      "path": "supertonic3/voice_styles/M4.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "supertonic3-m5",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M5.json",
+      "bytes": 291469,
+      "sha256": "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2",
+      "marker": "supertonic3/voice_styles/M5.json",
+      "contents": [],
+      "role": "m5",
+      "root": "models",
+      "path": "supertonic3/voice_styles/M5.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-accents",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/accents.json.gz",
+      "bytes": 20954156,
+      "sha256": "aa460ebba90de00fbbf3d41d121961f605b98667e45efb7920f127473b15515e",
+      "marker": "ruaccent/dictionary/accents.json.gz",
+      "contents": [],
+      "role": "accents",
+      "root": "models",
+      "path": "ruaccent/dictionary/accents.json.gz",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-omographs",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/omographs.json.gz",
+      "bytes": 219047,
+      "sha256": "04a9e81c68d65f65ba493fe0110f99e79087548c2beeec3032e2b66e28706f36",
+      "marker": null,
+      "contents": [],
+      "role": "omographs",
+      "root": "models",
+      "path": "ruaccent/dictionary/omographs.json.gz",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-yo-homographs",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/yo_homographs.json.gz",
+      "bytes": 5747,
+      "sha256": "c4ee777bbbab87f9eac838f370ad92974e079d02b21903e480c54b5f0c8c60d1",
+      "marker": null,
+      "contents": [],
+      "role": "yo-homographs",
+      "root": "models",
+      "path": "ruaccent/dictionary/yo_homographs.json.gz",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-yo-words",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/yo_words.json.gz",
+      "bytes": 548914,
+      "sha256": "a19fa89a964a0691d9fe4ee384783e3934904891843d8f59a1c480d67947a82a",
+      "marker": null,
+      "contents": [],
+      "role": "yo-words",
+      "root": "models",
+      "path": "ruaccent/dictionary/yo_words.json.gz",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-config",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_accent/config.json",
+      "bytes": 841,
+      "sha256": "e377f159a8fc8673e211f100d4a237d5fe3dceb3b6789a5a738bf50bda23be49",
+      "marker": null,
+      "contents": [],
+      "role": "config",
+      "root": "models",
+      "path": "ruaccent/nn/nn_accent/config.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-accent",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_accent/model.onnx",
+      "bytes": 803402,
+      "sha256": "4e393144e45626f6f1062a0784ef06f921b97321a8e7b87ac2a09a892286500a",
+      "marker": null,
+      "contents": [],
+      "role": "accent",
+      "root": "models",
+      "path": "ruaccent/nn/nn_accent/model.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-vocab",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_accent/vocab.txt",
+      "bytes": 140,
+      "sha256": "242882b2f27800e49a6babf46867dabf6dc9b6535b600776a68815fe4d4f4382",
+      "marker": null,
+      "contents": [],
+      "role": "vocab",
+      "root": "models",
+      "path": "ruaccent/nn/nn_accent/vocab.txt",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-tiny-model",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_omograph/tiny2/model.onnx",
+      "bytes": 10528004,
+      "sha256": "c28840ab333be5870451a57b28839d3896e3332b791e8be29e75eb1c13338882",
+      "marker": null,
+      "contents": [],
+      "role": "tiny-model",
+      "root": "models",
+      "path": "ruaccent/nn/nn_omograph/tiny2/model.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-tiny-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_omograph/tiny2/tokenizer.json",
+      "bytes": 882532,
+      "sha256": "d39943ce113bf88db2556a096c7929080b8c6afedfeefa7e3c3c736ac1eb0090",
+      "marker": null,
+      "contents": [],
+      "role": "tiny-tokenizer",
+      "root": "models",
+      "path": "ruaccent/nn/nn_omograph/tiny2/tokenizer.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-omograph-big-big-model",
+      "url": "https://huggingface.co/nerualdreming/ruaccent-omograph-int8/resolve/d5c4eb6864d55cfc24ae45530eb4ef96843efb2b/big_poetry/model.onnx",
+      "bytes": 181553054,
+      "sha256": "028407ff85d499b56efd25c31c326ecb7bd6496399f52a002b11789a7fc63964",
+      "marker": "ruaccent/nn/nn_omograph/big_poetry/model.onnx",
+      "contents": [],
+      "role": "big-model",
+      "root": "models",
+      "path": "ruaccent/nn/nn_omograph/big_poetry/model.onnx",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "ruaccent-omograph-big-big-tokenizer",
+      "url": "https://huggingface.co/nerualdreming/ruaccent-omograph-int8/resolve/d5c4eb6864d55cfc24ae45530eb4ef96843efb2b/big_poetry/tokenizer.json",
+      "bytes": 3715061,
+      "sha256": "0f120fc8462d8684194e7fff76bd43a3b8535bb63df158ee7cd37b8ba5c92f03",
+      "marker": null,
+      "contents": [],
+      "role": "big-tokenizer",
+      "root": "models",
+      "path": "ruaccent/nn/nn_omograph/big_poetry/tokenizer.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama-engine-windows",
+      "url": "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/drama_engine.dll",
+      "bytes": 32075264,
+      "sha256": "677133f63605d72e3eceb148eb1fd3eee72f0aae02b65750da59bf60d041793f",
+      "marker": "drama-engine/drama_engine.dll",
+      "contents": [],
+      "role": "library",
+      "root": "models",
+      "path": "drama-engine/drama_engine.dll",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama-engine-linux",
+      "url": "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/libdrama_engine.so",
+      "bytes": 32642032,
+      "sha256": "b9beb23321fd63025facb2fa1d90087d3dd03069475aa60ad60c3fb3c97892b4",
+      "marker": "drama-engine/libdrama_engine.so",
+      "contents": [],
+      "role": "library",
+      "root": "models",
+      "path": "drama-engine/libdrama_engine.so",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-gitattributes",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/.gitattributes",
+      "bytes": 1570,
+      "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930",
+      "marker": null,
+      "contents": [],
+      "role": "gitattributes",
+      "root": "models",
+      "path": "drama3/gitattributes",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-license",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/LICENSE",
+      "bytes": 19685,
+      "sha256": "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
+      "marker": null,
+      "contents": [],
+      "role": "license",
+      "root": "models",
+      "path": "drama3/LICENSE",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-notice",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/NOTICE",
+      "bytes": 1121,
+      "sha256": "a513aae85e0f74a5d0a7a6ca4fe2627fd5556bdc0e0076412f21a2296e5d3fe0",
+      "marker": null,
+      "contents": [],
+      "role": "notice",
+      "root": "models",
+      "path": "drama3/NOTICE",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-readme",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/README.md",
+      "bytes": 3137,
+      "sha256": "e3c9172d892f7031663cb60c9fc616d8dca799b9d5b5c896dbfd1df0bc9551e8",
+      "marker": null,
+      "contents": [],
+      "role": "readme",
+      "root": "models",
+      "path": "drama3/README.md",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-codec",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/codec.safetensors",
+      "bytes": 837939684,
+      "sha256": "84bb73df0d9fe192018ecd5e5cddffebcad21b3c2f28e30ec2e1d5fc15083a41",
+      "marker": null,
+      "contents": [],
+      "role": "codec",
+      "root": "models",
+      "path": "drama3/codec.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-drama",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/drama.json",
+      "bytes": 5307,
+      "sha256": "4fe5640dd94e208e696935aeb19710b073caf3aafb726a4b3e667ee7f1f92a3f",
+      "marker": null,
+      "contents": [],
+      "role": "drama",
+      "root": "models",
+      "path": "drama3/drama.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-globals",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/globals.safetensors",
+      "bytes": 1050177916,
+      "sha256": "1b3dbea1286ac4a0cb9f75671c1aed6e0d51da2e0218c1586a8ffa9fb179f886",
+      "marker": null,
+      "contents": [],
+      "role": "globals",
+      "root": "models",
+      "path": "drama3/globals.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer00",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer00.safetensors",
+      "bytes": 491594072,
+      "sha256": "6541d5e1bd20cacd532a78ac46d19f5a3ef9c4ec880ada97f0eaa7f3f5db5c05",
+      "marker": null,
+      "contents": [],
+      "role": "layer00",
+      "root": "models",
+      "path": "drama3/layer00.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer01",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer01.safetensors",
+      "bytes": 491594072,
+      "sha256": "7000cc6aead0bffd686dcfd7c94d4e3cb8d04ec37d16576c42c883371725d0de",
+      "marker": null,
+      "contents": [],
+      "role": "layer01",
+      "root": "models",
+      "path": "drama3/layer01.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer02",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer02.safetensors",
+      "bytes": 491594072,
+      "sha256": "383b9d5afbedfcf058a63cebbb98130418b2015b3b408e8d02946d6fc4b4ec84",
+      "marker": null,
+      "contents": [],
+      "role": "layer02",
+      "root": "models",
+      "path": "drama3/layer02.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer03",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer03.safetensors",
+      "bytes": 484941240,
+      "sha256": "4734df7ad21bcedaa0566a730d932db54a08dd7a501937a693f07e87c15f833b",
+      "marker": null,
+      "contents": [],
+      "role": "layer03",
+      "root": "models",
+      "path": "drama3/layer03.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer04",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer04.safetensors",
+      "bytes": 491594072,
+      "sha256": "9a40ac54d3aba510eebc0956952e4e1c266e3796b9cf509c974023c5b529a532",
+      "marker": null,
+      "contents": [],
+      "role": "layer04",
+      "root": "models",
+      "path": "drama3/layer04.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer05",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer05.safetensors",
+      "bytes": 491594072,
+      "sha256": "bd0c8c665a7fcd31bdc8b1d0d7c0b7a2176d04b245234b13c2812189330495bd",
+      "marker": null,
+      "contents": [],
+      "role": "layer05",
+      "root": "models",
+      "path": "drama3/layer05.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer06",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer06.safetensors",
+      "bytes": 491594072,
+      "sha256": "a90d446c3a3f919da83002b871f132521064164b433b506becfdc6021b709caf",
+      "marker": null,
+      "contents": [],
+      "role": "layer06",
+      "root": "models",
+      "path": "drama3/layer06.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer07",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer07.safetensors",
+      "bytes": 484941240,
+      "sha256": "265ad99ec624e82f513d2263593b8bbc5fd51067f8eef948fed101f6dbee76d7",
+      "marker": null,
+      "contents": [],
+      "role": "layer07",
+      "root": "models",
+      "path": "drama3/layer07.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer08",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer08.safetensors",
+      "bytes": 491594072,
+      "sha256": "d428ad1704c59adfc9f4a703c3c1090dfb8acf925c4def6df2d8ce3ae427eae3",
+      "marker": null,
+      "contents": [],
+      "role": "layer08",
+      "root": "models",
+      "path": "drama3/layer08.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer09",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer09.safetensors",
+      "bytes": 491594072,
+      "sha256": "8a4650096f0ebf418bf348c2a12605bf552656c9497a0d5b5de9ed33c5a9eb32",
+      "marker": null,
+      "contents": [],
+      "role": "layer09",
+      "root": "models",
+      "path": "drama3/layer09.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer10",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer10.safetensors",
+      "bytes": 491594072,
+      "sha256": "2ec2fa321ff483b962be2db48369d0e867fb3bb853ba476867108ef9bbb8027e",
+      "marker": null,
+      "contents": [],
+      "role": "layer10",
+      "root": "models",
+      "path": "drama3/layer10.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer11",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer11.safetensors",
+      "bytes": 484941240,
+      "sha256": "2c734336b700fdf43cd4c5da21ffce819669b291b0f282482b4741d1e174c987",
+      "marker": null,
+      "contents": [],
+      "role": "layer11",
+      "root": "models",
+      "path": "drama3/layer11.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer12",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer12.safetensors",
+      "bytes": 491594072,
+      "sha256": "584c5c6c126c6c02247688afb7d8bdc20b62cb8318504e151a1f4f20431fb422",
+      "marker": null,
+      "contents": [],
+      "role": "layer12",
+      "root": "models",
+      "path": "drama3/layer12.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer13",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer13.safetensors",
+      "bytes": 491594072,
+      "sha256": "2b93cddc4718a0801d18153e6254f932df53bb65f923a454c63e22553d0d2998",
+      "marker": null,
+      "contents": [],
+      "role": "layer13",
+      "root": "models",
+      "path": "drama3/layer13.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer14",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer14.safetensors",
+      "bytes": 491594072,
+      "sha256": "3e2b5bcd065e2a3a8f23db7442fcc0ed2def45b9a45ef7733cb5cf5dcd567017",
+      "marker": null,
+      "contents": [],
+      "role": "layer14",
+      "root": "models",
+      "path": "drama3/layer14.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer15",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer15.safetensors",
+      "bytes": 484941240,
+      "sha256": "7ae3cd1138be5741c854bb5833a79b45f3a075da38da4d3091d05323a0f6f65c",
+      "marker": null,
+      "contents": [],
+      "role": "layer15",
+      "root": "models",
+      "path": "drama3/layer15.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer16",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer16.safetensors",
+      "bytes": 491594072,
+      "sha256": "c2a1f91e6dad93feaac77f2bfced4cb11eab64917cccc5b90da893c8cceb9303",
+      "marker": null,
+      "contents": [],
+      "role": "layer16",
+      "root": "models",
+      "path": "drama3/layer16.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer17",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer17.safetensors",
+      "bytes": 491594072,
+      "sha256": "9963861e30334e6e338af27fadbe09edac6a5e5a8e497703d0389b04d65fc7b9",
+      "marker": null,
+      "contents": [],
+      "role": "layer17",
+      "root": "models",
+      "path": "drama3/layer17.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer18",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer18.safetensors",
+      "bytes": 491594072,
+      "sha256": "a59bd2b492afdaaea1f8839dbf3917a61af7da9decccd3df95fa9762fdec9827",
+      "marker": null,
+      "contents": [],
+      "role": "layer18",
+      "root": "models",
+      "path": "drama3/layer18.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer19",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer19.safetensors",
+      "bytes": 484941240,
+      "sha256": "ab0aebd5f49d357e257f363dec847fd8a2acf1e9a9dd4b00673a20a1df6026aa",
+      "marker": null,
+      "contents": [],
+      "role": "layer19",
+      "root": "models",
+      "path": "drama3/layer19.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer20",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer20.safetensors",
+      "bytes": 491594072,
+      "sha256": "fad98d824c1a48fbd695b1478339d366bbec776ff2b81187ea6092103eb76c89",
+      "marker": null,
+      "contents": [],
+      "role": "layer20",
+      "root": "models",
+      "path": "drama3/layer20.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer21",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer21.safetensors",
+      "bytes": 491594072,
+      "sha256": "b9cfc9357749d2917601cbc46a36c21f2e6421071e26525a58bfb1219160ce1e",
+      "marker": null,
+      "contents": [],
+      "role": "layer21",
+      "root": "models",
+      "path": "drama3/layer21.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer22",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer22.safetensors",
+      "bytes": 491594072,
+      "sha256": "8047125966fae6c68c5877d32143468b0d1356315b4ad884085f12354bab2cef",
+      "marker": null,
+      "contents": [],
+      "role": "layer22",
+      "root": "models",
+      "path": "drama3/layer22.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer23",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer23.safetensors",
+      "bytes": 484941240,
+      "sha256": "2fb6032e99495b69c88f696f7b394cd173b4f6653c2e8821ea906f0c3b6ce6d4",
+      "marker": null,
+      "contents": [],
+      "role": "layer23",
+      "root": "models",
+      "path": "drama3/layer23.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer24",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer24.safetensors",
+      "bytes": 491594072,
+      "sha256": "8ab72775ec73f6a6d4c03563b5247a206ca43d68cc5a15d6b49866642ee4e829",
+      "marker": null,
+      "contents": [],
+      "role": "layer24",
+      "root": "models",
+      "path": "drama3/layer24.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer25",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer25.safetensors",
+      "bytes": 491594072,
+      "sha256": "7adb4c2e25aab02979a2a66f9e722750a81bc81b952759323a304fa50155051e",
+      "marker": null,
+      "contents": [],
+      "role": "layer25",
+      "root": "models",
+      "path": "drama3/layer25.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer26",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer26.safetensors",
+      "bytes": 491594072,
+      "sha256": "3183953c8f728446f070459f5339fe15ac97cb8d58a3dad3e4e035096ed39467",
+      "marker": null,
+      "contents": [],
+      "role": "layer26",
+      "root": "models",
+      "path": "drama3/layer26.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer27",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer27.safetensors",
+      "bytes": 484941240,
+      "sha256": "3bd9566925b16fdaebbafcfca7f87933388410eeefeeacbcc694b9f19c8c8c77",
+      "marker": null,
+      "contents": [],
+      "role": "layer27",
+      "root": "models",
+      "path": "drama3/layer27.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer28",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer28.safetensors",
+      "bytes": 491594072,
+      "sha256": "2095bc8e0b53ec8737605d73f41b392ddae53332d99cc6ca18c72c9c9c5967d4",
+      "marker": null,
+      "contents": [],
+      "role": "layer28",
+      "root": "models",
+      "path": "drama3/layer28.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer29",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer29.safetensors",
+      "bytes": 491594072,
+      "sha256": "ff9133c5fb2510d44bc86ff47861e8c7cab992b27be33768fb36c8c0754bdf54",
+      "marker": null,
+      "contents": [],
+      "role": "layer29",
+      "root": "models",
+      "path": "drama3/layer29.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer30",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer30.safetensors",
+      "bytes": 491594072,
+      "sha256": "31a56962fba00360cc4f8785d4530321bc65217ea9adc69e294edc85e09cd256",
+      "marker": null,
+      "contents": [],
+      "role": "layer30",
+      "root": "models",
+      "path": "drama3/layer30.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer31",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer31.safetensors",
+      "bytes": 484941240,
+      "sha256": "d6fb33473b61f81457318b2de4de5d6ff102a4db13fa27a42a7415a23232f909",
+      "marker": null,
+      "contents": [],
+      "role": "layer31",
+      "root": "models",
+      "path": "drama3/layer31.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer32",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer32.safetensors",
+      "bytes": 491594072,
+      "sha256": "d958faa82b5a713dbd0fc4d52b6190c23ce4bbb0b33a554c958bd96b2b4e58ab",
+      "marker": null,
+      "contents": [],
+      "role": "layer32",
+      "root": "models",
+      "path": "drama3/layer32.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer33",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer33.safetensors",
+      "bytes": 491594072,
+      "sha256": "9ae3497ec8f5098b86ab3449364476bf950b01c12b25334ba1af105705f65712",
+      "marker": null,
+      "contents": [],
+      "role": "layer33",
+      "root": "models",
+      "path": "drama3/layer33.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer34",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer34.safetensors",
+      "bytes": 491594072,
+      "sha256": "9d4b0aee182f40c2747708d3b8a6a05c5a93364a664e215559c63197d86d5a6d",
+      "marker": null,
+      "contents": [],
+      "role": "layer34",
+      "root": "models",
+      "path": "drama3/layer34.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer35",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer35.safetensors",
+      "bytes": 484941240,
+      "sha256": "1ef286bbb7bdf15cae350dc45dc43f89e8de435f88d8f18290d3c965c44b9eba",
+      "marker": null,
+      "contents": [],
+      "role": "layer35",
+      "root": "models",
+      "path": "drama3/layer35.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer36",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer36.safetensors",
+      "bytes": 491594072,
+      "sha256": "e097425a075c208948e558ded50c85fb3b680581d6c654e81ce1b657cbe385b5",
+      "marker": null,
+      "contents": [],
+      "role": "layer36",
+      "root": "models",
+      "path": "drama3/layer36.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer37",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer37.safetensors",
+      "bytes": 491594072,
+      "sha256": "050478806fbe737cf84a4ee57a1f99ebd8908e4b5dc474396079b6980118d7ae",
+      "marker": null,
+      "contents": [],
+      "role": "layer37",
+      "root": "models",
+      "path": "drama3/layer37.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer38",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer38.safetensors",
+      "bytes": 491594072,
+      "sha256": "16c4d89cf6421a66ab818bd70ae6ebb865f10fbb064b1bea7e4d55a13d92c77a",
+      "marker": null,
+      "contents": [],
+      "role": "layer38",
+      "root": "models",
+      "path": "drama3/layer38.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-layer39",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer39.safetensors",
+      "bytes": 484941240,
+      "sha256": "efadbb0557562ee96b1cdd0551b11c2cb390b31bbeb713e3fc33d4b76465ae0d",
+      "marker": "drama3/layer39.safetensors",
+      "contents": [],
+      "role": "layer39",
+      "root": "models",
+      "path": "drama3/layer39.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-tokenizer",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/tokenizer.json",
+      "bytes": 20791070,
+      "sha256": "0e9b9db76b2f0389b04b6ef057a2ac3b89100b7e96f2dd7034d19580a09654d6",
+      "marker": "drama3/tokenizer.json",
+      "contents": [],
+      "role": "tokenizer",
+      "root": "models",
+      "path": "drama3/tokenizer.json",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "drama3-tower",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/tower.safetensors",
+      "bytes": 1432245128,
+      "sha256": "52b5ad6ff0b85375e7ab30c84fe46828b17dfe390b8548024e304305102c6908",
+      "marker": null,
+      "contents": [],
+      "role": "tower",
+      "root": "models",
+      "path": "drama3/tower.safetensors",
+      "extract": "none",
+      "mirrors": []
+    },
+    {
+      "file_id": "voxcpm2-training-q8-weights",
+      "url": "https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf",
+      "bytes": 2814248320,
+      "sha256": "73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68",
+      "marker": "voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",
+      "contents": [],
+      "role": "weights",
+      "root": "models",
+      "path": "voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",
+      "extract": "none",
+      "mirrors": [
+        "https://hf-mirror.com/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf"
+      ]
+    }
+  ],
+  "proofs": [
+    {
+      "file_id": "qwen3-tts-codec-codec",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-tokenizer-12hz-Q8_0.gguf",
+      "bytes": 291150624,
+      "sha256": "1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94",
+      "marker": "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-base",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q4_K_M.gguf",
+      "bytes": 1219245248,
+      "sha256": "ea393ebaf2167ea23ce9fc18b093822851358a950d7075cd47ab4f6ce23e887d",
+      "marker": "qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-customvoice-customvoice",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
+      "bytes": 1182631296,
+      "sha256": "cc328834a631bc08bf9f43e62fa23f8a1383d9b429864ce6690cfb172077fc4a",
+      "marker": "qwen3-tts/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-design-voicedesign",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+      "bytes": 1182630816,
+      "sha256": "7605ed0cc5e72059f27468c27f70c070e05d1cc0c7b1c76bfb9cba717a59eee3",
+      "marker": "qwen3-tts/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-q8_0-base",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q8_0.gguf",
+      "bytes": 2079448256,
+      "sha256": "4b9a33a236908dd9435a42f7a396e38038329d053b704342a6413c08544c4fda",
+      "marker": "qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-customvoice-q8_0-customvoice",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-customvoice-Q8_0.gguf",
+      "bytes": 2042834304,
+      "sha256": "cab2cff67a0a557310febe558dc83076b28ed790e491867eb2751759f4cd89fa",
+      "marker": "qwen3-tts/qwen-talker-1.7b-customvoice-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-design-q8_0-voicedesign",
+      "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-voicedesign-Q8_0.gguf",
+      "bytes": 2042833824,
+      "sha256": "575610ab1ddcca4dca6bd9a64bcd859d93bbad8764f9cab24e1dbc0c51f62276",
+      "marker": "qwen3-tts/qwen-talker-1.7b-voicedesign-Q8_0.gguf",
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-license",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/LICENSE",
+      "bytes": 15007,
+      "sha256": "0d944a9110fed9a9602d60e0423a272903e7bd21ab060490774efc77c2275e9f",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-duration",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/duration_predictor.onnx",
+      "bytes": 3700147,
+      "sha256": "c3eb91414d5ff8a7a239b7fe9e34e7e2bf8a8140d8375ffb14718b1c639325db",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-encoder",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/text_encoder.onnx",
+      "bytes": 9734378,
+      "sha256": "67b0975e50689f599a7834255d53a7cfd72a9f028b0f56e0040ba7dc5007d9cf",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-config",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/tts.json",
+      "bytes": 8253,
+      "sha256": "42078d3aef1cd43ab43021f3c54f47d2d75ceb4e75f627f118890128b06a0d09",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-unicode",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/unicode_indexer.json",
+      "bytes": 277676,
+      "sha256": "9bf7346e43883a81f8645c81224f786d43c5b57f3641f6e7671a7d6c493cb24f",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-estimator",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/vector_estimator.onnx",
+      "bytes": 65769855,
+      "sha256": "f903a5ed046bb92cf1e557393623d7e709b527d338b042cc0bf9bce417185e5a",
+      "marker": "supertonic3/onnx/vector_estimator.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-vocoder",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/onnx/vocoder.onnx",
+      "bytes": 25820373,
+      "sha256": "ab337d1a10ed54c24cb42e0ea9be3733603149517fa0a8f54d07ef816cb766df",
+      "marker": "supertonic3/onnx/vocoder.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-f1",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F1.json",
+      "bytes": 292046,
+      "sha256": "bbdec6ee00231c2c742ad05483df5334cab3b52fda3ba38e6a07059c4563dbc2",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-f2",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F2.json",
+      "bytes": 292423,
+      "sha256": "7c722c6a72707b1a77f035d67f0d1351ba187738e06f7683e8c72b1df3477fc6",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-f3",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F3.json",
+      "bytes": 290794,
+      "sha256": "12f6ef2573baa2defa1128069cb59f203e3ab67c92af77b42df8a0e3a2f7c6ab",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-f4",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F4.json",
+      "bytes": 291808,
+      "sha256": "c2fa764c1225a76dfc3e2c73e8aa4f70d9ee48793860eb34c295fff01c2e032b",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-f5",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/F5.json",
+      "bytes": 291479,
+      "sha256": "45966e73316415626cf41a7d1c6f3b4c70dbc1ba2bee5c1978ef0ce33244fc8d",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-m1",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M1.json",
+      "bytes": 291748,
+      "sha256": "e35604687f5d23694b8e91593a93eec0e4eca6c0b02bb8ed69139ab2ea6b0a5b",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-m2",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M2.json",
+      "bytes": 292055,
+      "sha256": "b76cbf62bac707c710cf0ae5aba5e31eea1a6339a9734bfae33ab98499534a50",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-m3",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M3.json",
+      "bytes": 290198,
+      "sha256": "ea1ac35ccb91b0d7ecad533a2fbd0eec10c91513d8951e3b25fbba99954e159b",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-m4",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M4.json",
+      "bytes": 291522,
+      "sha256": "ca8eefad4fcd989c9379032ff3e50738adc547eeb5e221b82593a6d7b3bac303",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "supertonic3-m5",
+      "url": "https://huggingface.co/askurios8/supertonic-3-int8/resolve/95618f5d61cef4923c3b802a332fd603723718f7/voice_styles/M5.json",
+      "bytes": 291469,
+      "sha256": "dd22b92740314321f8ae11c5e87f8dd60d060f15dd3a632b5adf77f471f77af2",
+      "marker": "supertonic3/voice_styles/M5.json",
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-accents",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/accents.json.gz",
+      "bytes": 20954156,
+      "sha256": "aa460ebba90de00fbbf3d41d121961f605b98667e45efb7920f127473b15515e",
+      "marker": "ruaccent/dictionary/accents.json.gz",
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-omographs",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/omographs.json.gz",
+      "bytes": 219047,
+      "sha256": "04a9e81c68d65f65ba493fe0110f99e79087548c2beeec3032e2b66e28706f36",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-yo-homographs",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/yo_homographs.json.gz",
+      "bytes": 5747,
+      "sha256": "c4ee777bbbab87f9eac838f370ad92974e079d02b21903e480c54b5f0c8c60d1",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-yo-words",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/dictionary/yo_words.json.gz",
+      "bytes": 548914,
+      "sha256": "a19fa89a964a0691d9fe4ee384783e3934904891843d8f59a1c480d67947a82a",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-config",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_accent/config.json",
+      "bytes": 841,
+      "sha256": "e377f159a8fc8673e211f100d4a237d5fe3dceb3b6789a5a738bf50bda23be49",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-accent",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_accent/model.onnx",
+      "bytes": 803402,
+      "sha256": "4e393144e45626f6f1062a0784ef06f921b97321a8e7b87ac2a09a892286500a",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-vocab",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_accent/vocab.txt",
+      "bytes": 140,
+      "sha256": "242882b2f27800e49a6babf46867dabf6dc9b6535b600776a68815fe4d4f4382",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-tiny-model",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_omograph/tiny2/model.onnx",
+      "bytes": 10528004,
+      "sha256": "c28840ab333be5870451a57b28839d3896e3332b791e8be29e75eb1c13338882",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-tiny-tokenizer",
+      "url": "https://huggingface.co/ruaccent/accentuator/resolve/b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855/nn/nn_omograph/tiny2/tokenizer.json",
+      "bytes": 882532,
+      "sha256": "d39943ce113bf88db2556a096c7929080b8c6afedfeefa7e3c3c736ac1eb0090",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-omograph-big-big-model",
+      "url": "https://huggingface.co/nerualdreming/ruaccent-omograph-int8/resolve/d5c4eb6864d55cfc24ae45530eb4ef96843efb2b/big_poetry/model.onnx",
+      "bytes": 181553054,
+      "sha256": "028407ff85d499b56efd25c31c326ecb7bd6496399f52a002b11789a7fc63964",
+      "marker": "ruaccent/nn/nn_omograph/big_poetry/model.onnx",
+      "contents": []
+    },
+    {
+      "file_id": "ruaccent-omograph-big-big-tokenizer",
+      "url": "https://huggingface.co/nerualdreming/ruaccent-omograph-int8/resolve/d5c4eb6864d55cfc24ae45530eb4ef96843efb2b/big_poetry/tokenizer.json",
+      "bytes": 3715061,
+      "sha256": "0f120fc8462d8684194e7fff76bd43a3b8535bb63df158ee7cd37b8ba5c92f03",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama-engine-windows",
+      "url": "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/drama_engine.dll",
+      "bytes": 32075264,
+      "sha256": "677133f63605d72e3eceb148eb1fd3eee72f0aae02b65750da59bf60d041793f",
+      "marker": "drama-engine/drama_engine.dll",
+      "contents": []
+    },
+    {
+      "file_id": "drama-engine-linux",
+      "url": "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/libdrama_engine.so",
+      "bytes": 32642032,
+      "sha256": "b9beb23321fd63025facb2fa1d90087d3dd03069475aa60ad60c3fb3c97892b4",
+      "marker": "drama-engine/libdrama_engine.so",
+      "contents": []
+    },
+    {
+      "file_id": "drama3-gitattributes",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/.gitattributes",
+      "bytes": 1570,
+      "sha256": "34448b82c17d60fec9b65b1f093c115ddbaadc04beb1b0140b6bfed2e012a930",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-license",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/LICENSE",
+      "bytes": 19685,
+      "sha256": "733a32442087acbda12ecafe8e71eb8ee5890c89b50ce7ac4ea3777faa3c823e",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-notice",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/NOTICE",
+      "bytes": 1121,
+      "sha256": "a513aae85e0f74a5d0a7a6ca4fe2627fd5556bdc0e0076412f21a2296e5d3fe0",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-readme",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/README.md",
+      "bytes": 3137,
+      "sha256": "e3c9172d892f7031663cb60c9fc616d8dca799b9d5b5c896dbfd1df0bc9551e8",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-codec",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/codec.safetensors",
+      "bytes": 837939684,
+      "sha256": "84bb73df0d9fe192018ecd5e5cddffebcad21b3c2f28e30ec2e1d5fc15083a41",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-drama",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/drama.json",
+      "bytes": 5307,
+      "sha256": "4fe5640dd94e208e696935aeb19710b073caf3aafb726a4b3e667ee7f1f92a3f",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-globals",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/globals.safetensors",
+      "bytes": 1050177916,
+      "sha256": "1b3dbea1286ac4a0cb9f75671c1aed6e0d51da2e0218c1586a8ffa9fb179f886",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer00",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer00.safetensors",
+      "bytes": 491594072,
+      "sha256": "6541d5e1bd20cacd532a78ac46d19f5a3ef9c4ec880ada97f0eaa7f3f5db5c05",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer01",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer01.safetensors",
+      "bytes": 491594072,
+      "sha256": "7000cc6aead0bffd686dcfd7c94d4e3cb8d04ec37d16576c42c883371725d0de",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer02",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer02.safetensors",
+      "bytes": 491594072,
+      "sha256": "383b9d5afbedfcf058a63cebbb98130418b2015b3b408e8d02946d6fc4b4ec84",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer03",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer03.safetensors",
+      "bytes": 484941240,
+      "sha256": "4734df7ad21bcedaa0566a730d932db54a08dd7a501937a693f07e87c15f833b",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer04",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer04.safetensors",
+      "bytes": 491594072,
+      "sha256": "9a40ac54d3aba510eebc0956952e4e1c266e3796b9cf509c974023c5b529a532",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer05",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer05.safetensors",
+      "bytes": 491594072,
+      "sha256": "bd0c8c665a7fcd31bdc8b1d0d7c0b7a2176d04b245234b13c2812189330495bd",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer06",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer06.safetensors",
+      "bytes": 491594072,
+      "sha256": "a90d446c3a3f919da83002b871f132521064164b433b506becfdc6021b709caf",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer07",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer07.safetensors",
+      "bytes": 484941240,
+      "sha256": "265ad99ec624e82f513d2263593b8bbc5fd51067f8eef948fed101f6dbee76d7",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer08",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer08.safetensors",
+      "bytes": 491594072,
+      "sha256": "d428ad1704c59adfc9f4a703c3c1090dfb8acf925c4def6df2d8ce3ae427eae3",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer09",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer09.safetensors",
+      "bytes": 491594072,
+      "sha256": "8a4650096f0ebf418bf348c2a12605bf552656c9497a0d5b5de9ed33c5a9eb32",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer10",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer10.safetensors",
+      "bytes": 491594072,
+      "sha256": "2ec2fa321ff483b962be2db48369d0e867fb3bb853ba476867108ef9bbb8027e",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer11",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer11.safetensors",
+      "bytes": 484941240,
+      "sha256": "2c734336b700fdf43cd4c5da21ffce819669b291b0f282482b4741d1e174c987",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer12",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer12.safetensors",
+      "bytes": 491594072,
+      "sha256": "584c5c6c126c6c02247688afb7d8bdc20b62cb8318504e151a1f4f20431fb422",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer13",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer13.safetensors",
+      "bytes": 491594072,
+      "sha256": "2b93cddc4718a0801d18153e6254f932df53bb65f923a454c63e22553d0d2998",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer14",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer14.safetensors",
+      "bytes": 491594072,
+      "sha256": "3e2b5bcd065e2a3a8f23db7442fcc0ed2def45b9a45ef7733cb5cf5dcd567017",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer15",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer15.safetensors",
+      "bytes": 484941240,
+      "sha256": "7ae3cd1138be5741c854bb5833a79b45f3a075da38da4d3091d05323a0f6f65c",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer16",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer16.safetensors",
+      "bytes": 491594072,
+      "sha256": "c2a1f91e6dad93feaac77f2bfced4cb11eab64917cccc5b90da893c8cceb9303",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer17",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer17.safetensors",
+      "bytes": 491594072,
+      "sha256": "9963861e30334e6e338af27fadbe09edac6a5e5a8e497703d0389b04d65fc7b9",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer18",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer18.safetensors",
+      "bytes": 491594072,
+      "sha256": "a59bd2b492afdaaea1f8839dbf3917a61af7da9decccd3df95fa9762fdec9827",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer19",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer19.safetensors",
+      "bytes": 484941240,
+      "sha256": "ab0aebd5f49d357e257f363dec847fd8a2acf1e9a9dd4b00673a20a1df6026aa",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer20",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer20.safetensors",
+      "bytes": 491594072,
+      "sha256": "fad98d824c1a48fbd695b1478339d366bbec776ff2b81187ea6092103eb76c89",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer21",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer21.safetensors",
+      "bytes": 491594072,
+      "sha256": "b9cfc9357749d2917601cbc46a36c21f2e6421071e26525a58bfb1219160ce1e",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer22",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer22.safetensors",
+      "bytes": 491594072,
+      "sha256": "8047125966fae6c68c5877d32143468b0d1356315b4ad884085f12354bab2cef",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer23",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer23.safetensors",
+      "bytes": 484941240,
+      "sha256": "2fb6032e99495b69c88f696f7b394cd173b4f6653c2e8821ea906f0c3b6ce6d4",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer24",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer24.safetensors",
+      "bytes": 491594072,
+      "sha256": "8ab72775ec73f6a6d4c03563b5247a206ca43d68cc5a15d6b49866642ee4e829",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer25",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer25.safetensors",
+      "bytes": 491594072,
+      "sha256": "7adb4c2e25aab02979a2a66f9e722750a81bc81b952759323a304fa50155051e",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer26",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer26.safetensors",
+      "bytes": 491594072,
+      "sha256": "3183953c8f728446f070459f5339fe15ac97cb8d58a3dad3e4e035096ed39467",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer27",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer27.safetensors",
+      "bytes": 484941240,
+      "sha256": "3bd9566925b16fdaebbafcfca7f87933388410eeefeeacbcc694b9f19c8c8c77",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer28",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer28.safetensors",
+      "bytes": 491594072,
+      "sha256": "2095bc8e0b53ec8737605d73f41b392ddae53332d99cc6ca18c72c9c9c5967d4",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer29",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer29.safetensors",
+      "bytes": 491594072,
+      "sha256": "ff9133c5fb2510d44bc86ff47861e8c7cab992b27be33768fb36c8c0754bdf54",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer30",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer30.safetensors",
+      "bytes": 491594072,
+      "sha256": "31a56962fba00360cc4f8785d4530321bc65217ea9adc69e294edc85e09cd256",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer31",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer31.safetensors",
+      "bytes": 484941240,
+      "sha256": "d6fb33473b61f81457318b2de4de5d6ff102a4db13fa27a42a7415a23232f909",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer32",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer32.safetensors",
+      "bytes": 491594072,
+      "sha256": "d958faa82b5a713dbd0fc4d52b6190c23ce4bbb0b33a554c958bd96b2b4e58ab",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer33",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer33.safetensors",
+      "bytes": 491594072,
+      "sha256": "9ae3497ec8f5098b86ab3449364476bf950b01c12b25334ba1af105705f65712",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer34",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer34.safetensors",
+      "bytes": 491594072,
+      "sha256": "9d4b0aee182f40c2747708d3b8a6a05c5a93364a664e215559c63197d86d5a6d",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer35",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer35.safetensors",
+      "bytes": 484941240,
+      "sha256": "1ef286bbb7bdf15cae350dc45dc43f89e8de435f88d8f18290d3c965c44b9eba",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer36",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer36.safetensors",
+      "bytes": 491594072,
+      "sha256": "e097425a075c208948e558ded50c85fb3b680581d6c654e81ce1b657cbe385b5",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer37",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer37.safetensors",
+      "bytes": 491594072,
+      "sha256": "050478806fbe737cf84a4ee57a1f99ebd8908e4b5dc474396079b6980118d7ae",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer38",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer38.safetensors",
+      "bytes": 491594072,
+      "sha256": "16c4d89cf6421a66ab818bd70ae6ebb865f10fbb064b1bea7e4d55a13d92c77a",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "drama3-layer39",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/layer39.safetensors",
+      "bytes": 484941240,
+      "sha256": "efadbb0557562ee96b1cdd0551b11c2cb390b31bbeb713e3fc33d4b76465ae0d",
+      "marker": "drama3/layer39.safetensors",
+      "contents": []
+    },
+    {
+      "file_id": "drama3-tokenizer",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/tokenizer.json",
+      "bytes": 20791070,
+      "sha256": "0e9b9db76b2f0389b04b6ef057a2ac3b89100b7e96f2dd7034d19580a09654d6",
+      "marker": "drama3/tokenizer.json",
+      "contents": []
+    },
+    {
+      "file_id": "drama3-tower",
+      "url": "https://huggingface.co/apiplant/drama-q4/resolve/1fce9bd21d46a0311294aebfad19f994df90902f/tower.safetensors",
+      "bytes": 1432245128,
+      "sha256": "52b5ad6ff0b85375e7ab30c84fe46828b17dfe390b8548024e304305102c6908",
+      "marker": null,
+      "contents": []
+    },
+    {
+      "file_id": "voxcpm2-training-q8-weights",
+      "url": "https://huggingface.co/ml-rust/VoxCPM2-Q8_0-GGUF/resolve/c4e9349121809f40e16d9d1a7e254eff5aa7b2b5/VoxCPM2-Q8_0.gguf",
+      "bytes": 2814248320,
+      "sha256": "73c9c5c8a079f77fdda474b865b81b15f450b72a2dfd37a4c1dffc99dfcd9b68",
+      "marker": "voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",
+      "contents": []
+    }
+  ],
+  "units": [
+    {
+      "unit_id": "qwen3-tts-codec",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS · Codec",
+        "ru": "Qwen3-TTS · Кодек",
+        "zh": "Qwen3-TTS · 编解码器",
+        "fr": "Qwen3-TTS · Codec audio",
+        "pt": "Qwen3-TTS · Codec de áudio",
+        "es": "Qwen3-TTS · Códec"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "qwen-12hz",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "codec",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "codec",
+                  "file_id": "qwen3-tts-codec-codec"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "codec",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "codec",
+                  "file_id": "qwen3-tts-codec-codec"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "codec",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "metal",
+              "roles": [
+                {
+                  "role": "codec",
+                  "file_id": "qwen3-tts-codec-codec"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Q4_K_M · Voice cloning",
+        "ru": "Qwen3-TTS Q4_K_M · Клонирование голоса",
+        "zh": "Qwen3-TTS Q4_K_M · 声音克隆",
+        "fr": "Qwen3-TTS Q4_K_M · Clonage de voix",
+        "pt": "Qwen3-TTS Q4_K_M · Clonagem de voz",
+        "es": "Qwen3-TTS Q4_K_M · Clonación de voz"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "audiocpp-qwen",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q4_k_m",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "base",
+                  "file_id": "qwen3-tts-base"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-codec",
+                  "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+                  "abi": "gguf",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-customvoice",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Q4_K_M · Preset voices",
+        "ru": "Qwen3-TTS Q4_K_M · Готовые голоса",
+        "zh": "Qwen3-TTS Q4_K_M · 预设声音",
+        "fr": "Qwen3-TTS Q4_K_M · Voix prédéfinies",
+        "pt": "Qwen3-TTS Q4_K_M · Vozes predefinidas",
+        "es": "Qwen3-TTS Q4_K_M · Voces predefinidas"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "qwentts",
+          "abi": "7",
+          "builds": [
+            {
+              "variant": "q4_k_m",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "customvoice",
+                  "file_id": "qwen3-tts-customvoice-customvoice"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-codec",
+                  "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+                  "abi": "gguf",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-design",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Q4_K_M · Voice design",
+        "ru": "Qwen3-TTS Q4_K_M · Создание голоса",
+        "zh": "Qwen3-TTS Q4_K_M · 声音设计",
+        "fr": "Qwen3-TTS Q4_K_M · Création de voix",
+        "pt": "Qwen3-TTS Q4_K_M · Criação de voz",
+        "es": "Qwen3-TTS Q4_K_M · Diseño de voz"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "qwentts",
+          "abi": "7",
+          "builds": [
+            {
+              "variant": "q4_k_m",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "voicedesign",
+                  "file_id": "qwen3-tts-design-voicedesign"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-codec",
+                  "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+                  "abi": "gguf",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-q8_0",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Q8_0 · Voice cloning",
+        "ru": "Qwen3-TTS Q8_0 · Клонирование голоса",
+        "zh": "Qwen3-TTS Q8_0 · 声音克隆",
+        "fr": "Qwen3-TTS Q8_0 · Clonage de voix",
+        "pt": "Qwen3-TTS Q8_0 · Clonagem de voz",
+        "es": "Qwen3-TTS Q8_0 · Clonación de voz"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "audiocpp-qwen",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "base",
+                  "file_id": "qwen3-tts-q8_0-base"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-codec",
+                  "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+                  "abi": "gguf",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-customvoice-q8_0",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Q8_0 · Preset voices",
+        "ru": "Qwen3-TTS Q8_0 · Готовые голоса",
+        "zh": "Qwen3-TTS Q8_0 · 预设声音",
+        "fr": "Qwen3-TTS Q8_0 · Voix prédéfinies",
+        "pt": "Qwen3-TTS Q8_0 · Vozes predefinidas",
+        "es": "Qwen3-TTS Q8_0 · Voces predefinidas"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "qwentts",
+          "abi": "7",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "customvoice",
+                  "file_id": "qwen3-tts-customvoice-q8_0-customvoice"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-codec",
+                  "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+                  "abi": "gguf",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-design-q8_0",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS Q8_0 · Voice design",
+        "ru": "Qwen3-TTS Q8_0 · Создание голоса",
+        "zh": "Qwen3-TTS Q8_0 · 声音设计",
+        "fr": "Qwen3-TTS Q8_0 · Création de voix",
+        "pt": "Qwen3-TTS Q8_0 · Criação de voz",
+        "es": "Qwen3-TTS Q8_0 · Diseño de voz"
+      },
+      "releases": [
+        {
+          "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+          "version": "b7ee2e8c7459",
+          "order": 1,
+          "protocol": "qwentts",
+          "abi": "7",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "voicedesign",
+                  "file_id": "qwen3-tts-design-q8_0-voicedesign"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-codec",
+                  "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+                  "abi": "gguf",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "supertonic3",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Supertonic 3 · Speech synthesis",
+        "ru": "Supertonic 3 · Синтез речи",
+        "zh": "Supertonic 3 · 语音合成",
+        "fr": "Supertonic 3 · Synthèse vocale",
+        "pt": "Supertonic 3 · Síntese de voz",
+        "es": "Supertonic 3 · Síntesis de voz"
+      },
+      "releases": [
+        {
+          "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+          "version": "95618f5d61ce",
+          "order": 1,
+          "protocol": "audiocpp-supertonic",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "int8",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "license",
+                  "file_id": "supertonic3-license"
+                },
+                {
+                  "role": "duration",
+                  "file_id": "supertonic3-duration"
+                },
+                {
+                  "role": "encoder",
+                  "file_id": "supertonic3-encoder"
+                },
+                {
+                  "role": "config",
+                  "file_id": "supertonic3-config"
+                },
+                {
+                  "role": "unicode",
+                  "file_id": "supertonic3-unicode"
+                },
+                {
+                  "role": "estimator",
+                  "file_id": "supertonic3-estimator"
+                },
+                {
+                  "role": "vocoder",
+                  "file_id": "supertonic3-vocoder"
+                },
+                {
+                  "role": "f1",
+                  "file_id": "supertonic3-f1"
+                },
+                {
+                  "role": "f2",
+                  "file_id": "supertonic3-f2"
+                },
+                {
+                  "role": "f3",
+                  "file_id": "supertonic3-f3"
+                },
+                {
+                  "role": "f4",
+                  "file_id": "supertonic3-f4"
+                },
+                {
+                  "role": "f5",
+                  "file_id": "supertonic3-f5"
+                },
+                {
+                  "role": "m1",
+                  "file_id": "supertonic3-m1"
+                },
+                {
+                  "role": "m2",
+                  "file_id": "supertonic3-m2"
+                },
+                {
+                  "role": "m3",
+                  "file_id": "supertonic3-m3"
+                },
+                {
+                  "role": "m4",
+                  "file_id": "supertonic3-m4"
+                },
+                {
+                  "role": "m5",
+                  "file_id": "supertonic3-m5"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent · Russian stress",
+        "ru": "RUAccent · Русские ударения",
+        "zh": "RUAccent · 俄语重音",
+        "fr": "RUAccent · Accentuation russe",
+        "pt": "RUAccent · Acentuação russa",
+        "es": "RUAccent · Acentuación rusa"
+      },
+      "releases": [
+        {
+          "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+          "version": "b78ae5ea1e62",
+          "order": 1,
+          "protocol": "ruaccent",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "tiny2",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "accents",
+                  "file_id": "ruaccent-accents"
+                },
+                {
+                  "role": "omographs",
+                  "file_id": "ruaccent-omographs"
+                },
+                {
+                  "role": "yo-homographs",
+                  "file_id": "ruaccent-yo-homographs"
+                },
+                {
+                  "role": "yo-words",
+                  "file_id": "ruaccent-yo-words"
+                },
+                {
+                  "role": "config",
+                  "file_id": "ruaccent-config"
+                },
+                {
+                  "role": "accent",
+                  "file_id": "ruaccent-accent"
+                },
+                {
+                  "role": "vocab",
+                  "file_id": "ruaccent-vocab"
+                },
+                {
+                  "role": "tiny-model",
+                  "file_id": "ruaccent-tiny-model"
+                },
+                {
+                  "role": "tiny-tokenizer",
+                  "file_id": "ruaccent-tiny-tokenizer"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ruaccent-omograph-big",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "RUAccent · Homographs",
+        "ru": "RUAccent · Омографы",
+        "zh": "RUAccent · 同形异音词",
+        "fr": "RUAccent · Homographes",
+        "pt": "RUAccent · Homógrafos",
+        "es": "RUAccent · Homógrafos"
+      },
+      "releases": [
+        {
+          "release_id": "d5c4eb6864d55cfc24ae45530eb4ef96843efb2b",
+          "version": "d5c4eb6864d5",
+          "order": 1,
+          "protocol": "ruaccent",
+          "abi": "onnx",
+          "builds": [
+            {
+              "variant": "big-poetry",
+              "os": "any",
+              "arch": "any",
+              "backend": "any",
+              "roles": [
+                {
+                  "role": "big-model",
+                  "file_id": "ruaccent-omograph-big-big-model"
+                },
+                {
+                  "role": "big-tokenizer",
+                  "file_id": "ruaccent-omograph-big-big-tokenizer"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "ruaccent",
+                  "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+                  "abi": "onnx",
+                  "optional": false
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "drama3",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "Fish Audio Drama 3 Q4",
+        "ru": "Fish Audio Drama 3 Q4",
+        "zh": "Fish Audio Drama 3 Q4",
+        "es": "Fish Audio Drama 3 Q4",
+        "pt": "Fish Audio Drama 3 Q4",
+        "fr": "Fish Audio Drama 3 Q4"
+      },
+      "releases": [
+        {
+          "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+          "version": "1fce9bd21d46",
+          "order": 1,
+          "protocol": "drama-q4",
+          "abi": "safetensors-40",
+          "builds": [
+            {
+              "variant": "q4",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "requirements": {
+                "features": [
+                  "drama-cuda133"
+                ]
+              },
+              "roles": [
+                {
+                  "role": "gitattributes",
+                  "file_id": "drama3-gitattributes"
+                },
+                {
+                  "role": "license",
+                  "file_id": "drama3-license"
+                },
+                {
+                  "role": "notice",
+                  "file_id": "drama3-notice"
+                },
+                {
+                  "role": "readme",
+                  "file_id": "drama3-readme"
+                },
+                {
+                  "role": "codec",
+                  "file_id": "drama3-codec"
+                },
+                {
+                  "role": "drama",
+                  "file_id": "drama3-drama"
+                },
+                {
+                  "role": "globals",
+                  "file_id": "drama3-globals"
+                },
+                {
+                  "role": "layer00",
+                  "file_id": "drama3-layer00"
+                },
+                {
+                  "role": "layer01",
+                  "file_id": "drama3-layer01"
+                },
+                {
+                  "role": "layer02",
+                  "file_id": "drama3-layer02"
+                },
+                {
+                  "role": "layer03",
+                  "file_id": "drama3-layer03"
+                },
+                {
+                  "role": "layer04",
+                  "file_id": "drama3-layer04"
+                },
+                {
+                  "role": "layer05",
+                  "file_id": "drama3-layer05"
+                },
+                {
+                  "role": "layer06",
+                  "file_id": "drama3-layer06"
+                },
+                {
+                  "role": "layer07",
+                  "file_id": "drama3-layer07"
+                },
+                {
+                  "role": "layer08",
+                  "file_id": "drama3-layer08"
+                },
+                {
+                  "role": "layer09",
+                  "file_id": "drama3-layer09"
+                },
+                {
+                  "role": "layer10",
+                  "file_id": "drama3-layer10"
+                },
+                {
+                  "role": "layer11",
+                  "file_id": "drama3-layer11"
+                },
+                {
+                  "role": "layer12",
+                  "file_id": "drama3-layer12"
+                },
+                {
+                  "role": "layer13",
+                  "file_id": "drama3-layer13"
+                },
+                {
+                  "role": "layer14",
+                  "file_id": "drama3-layer14"
+                },
+                {
+                  "role": "layer15",
+                  "file_id": "drama3-layer15"
+                },
+                {
+                  "role": "layer16",
+                  "file_id": "drama3-layer16"
+                },
+                {
+                  "role": "layer17",
+                  "file_id": "drama3-layer17"
+                },
+                {
+                  "role": "layer18",
+                  "file_id": "drama3-layer18"
+                },
+                {
+                  "role": "layer19",
+                  "file_id": "drama3-layer19"
+                },
+                {
+                  "role": "layer20",
+                  "file_id": "drama3-layer20"
+                },
+                {
+                  "role": "layer21",
+                  "file_id": "drama3-layer21"
+                },
+                {
+                  "role": "layer22",
+                  "file_id": "drama3-layer22"
+                },
+                {
+                  "role": "layer23",
+                  "file_id": "drama3-layer23"
+                },
+                {
+                  "role": "layer24",
+                  "file_id": "drama3-layer24"
+                },
+                {
+                  "role": "layer25",
+                  "file_id": "drama3-layer25"
+                },
+                {
+                  "role": "layer26",
+                  "file_id": "drama3-layer26"
+                },
+                {
+                  "role": "layer27",
+                  "file_id": "drama3-layer27"
+                },
+                {
+                  "role": "layer28",
+                  "file_id": "drama3-layer28"
+                },
+                {
+                  "role": "layer29",
+                  "file_id": "drama3-layer29"
+                },
+                {
+                  "role": "layer30",
+                  "file_id": "drama3-layer30"
+                },
+                {
+                  "role": "layer31",
+                  "file_id": "drama3-layer31"
+                },
+                {
+                  "role": "layer32",
+                  "file_id": "drama3-layer32"
+                },
+                {
+                  "role": "layer33",
+                  "file_id": "drama3-layer33"
+                },
+                {
+                  "role": "layer34",
+                  "file_id": "drama3-layer34"
+                },
+                {
+                  "role": "layer35",
+                  "file_id": "drama3-layer35"
+                },
+                {
+                  "role": "layer36",
+                  "file_id": "drama3-layer36"
+                },
+                {
+                  "role": "layer37",
+                  "file_id": "drama3-layer37"
+                },
+                {
+                  "role": "layer38",
+                  "file_id": "drama3-layer38"
+                },
+                {
+                  "role": "layer39",
+                  "file_id": "drama3-layer39"
+                },
+                {
+                  "role": "tokenizer",
+                  "file_id": "drama3-tokenizer"
+                },
+                {
+                  "role": "tower",
+                  "file_id": "drama3-tower"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "drama-engine",
+                  "release_id": "engine-0.1.3",
+                  "abi": "c-load-ex-u32x3"
+                }
+              ]
+            },
+            {
+              "variant": "q4",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "requirements": {
+                "features": [
+                  "drama-cuda133"
+                ]
+              },
+              "roles": [
+                {
+                  "role": "gitattributes",
+                  "file_id": "drama3-gitattributes"
+                },
+                {
+                  "role": "license",
+                  "file_id": "drama3-license"
+                },
+                {
+                  "role": "notice",
+                  "file_id": "drama3-notice"
+                },
+                {
+                  "role": "readme",
+                  "file_id": "drama3-readme"
+                },
+                {
+                  "role": "codec",
+                  "file_id": "drama3-codec"
+                },
+                {
+                  "role": "drama",
+                  "file_id": "drama3-drama"
+                },
+                {
+                  "role": "globals",
+                  "file_id": "drama3-globals"
+                },
+                {
+                  "role": "layer00",
+                  "file_id": "drama3-layer00"
+                },
+                {
+                  "role": "layer01",
+                  "file_id": "drama3-layer01"
+                },
+                {
+                  "role": "layer02",
+                  "file_id": "drama3-layer02"
+                },
+                {
+                  "role": "layer03",
+                  "file_id": "drama3-layer03"
+                },
+                {
+                  "role": "layer04",
+                  "file_id": "drama3-layer04"
+                },
+                {
+                  "role": "layer05",
+                  "file_id": "drama3-layer05"
+                },
+                {
+                  "role": "layer06",
+                  "file_id": "drama3-layer06"
+                },
+                {
+                  "role": "layer07",
+                  "file_id": "drama3-layer07"
+                },
+                {
+                  "role": "layer08",
+                  "file_id": "drama3-layer08"
+                },
+                {
+                  "role": "layer09",
+                  "file_id": "drama3-layer09"
+                },
+                {
+                  "role": "layer10",
+                  "file_id": "drama3-layer10"
+                },
+                {
+                  "role": "layer11",
+                  "file_id": "drama3-layer11"
+                },
+                {
+                  "role": "layer12",
+                  "file_id": "drama3-layer12"
+                },
+                {
+                  "role": "layer13",
+                  "file_id": "drama3-layer13"
+                },
+                {
+                  "role": "layer14",
+                  "file_id": "drama3-layer14"
+                },
+                {
+                  "role": "layer15",
+                  "file_id": "drama3-layer15"
+                },
+                {
+                  "role": "layer16",
+                  "file_id": "drama3-layer16"
+                },
+                {
+                  "role": "layer17",
+                  "file_id": "drama3-layer17"
+                },
+                {
+                  "role": "layer18",
+                  "file_id": "drama3-layer18"
+                },
+                {
+                  "role": "layer19",
+                  "file_id": "drama3-layer19"
+                },
+                {
+                  "role": "layer20",
+                  "file_id": "drama3-layer20"
+                },
+                {
+                  "role": "layer21",
+                  "file_id": "drama3-layer21"
+                },
+                {
+                  "role": "layer22",
+                  "file_id": "drama3-layer22"
+                },
+                {
+                  "role": "layer23",
+                  "file_id": "drama3-layer23"
+                },
+                {
+                  "role": "layer24",
+                  "file_id": "drama3-layer24"
+                },
+                {
+                  "role": "layer25",
+                  "file_id": "drama3-layer25"
+                },
+                {
+                  "role": "layer26",
+                  "file_id": "drama3-layer26"
+                },
+                {
+                  "role": "layer27",
+                  "file_id": "drama3-layer27"
+                },
+                {
+                  "role": "layer28",
+                  "file_id": "drama3-layer28"
+                },
+                {
+                  "role": "layer29",
+                  "file_id": "drama3-layer29"
+                },
+                {
+                  "role": "layer30",
+                  "file_id": "drama3-layer30"
+                },
+                {
+                  "role": "layer31",
+                  "file_id": "drama3-layer31"
+                },
+                {
+                  "role": "layer32",
+                  "file_id": "drama3-layer32"
+                },
+                {
+                  "role": "layer33",
+                  "file_id": "drama3-layer33"
+                },
+                {
+                  "role": "layer34",
+                  "file_id": "drama3-layer34"
+                },
+                {
+                  "role": "layer35",
+                  "file_id": "drama3-layer35"
+                },
+                {
+                  "role": "layer36",
+                  "file_id": "drama3-layer36"
+                },
+                {
+                  "role": "layer37",
+                  "file_id": "drama3-layer37"
+                },
+                {
+                  "role": "layer38",
+                  "file_id": "drama3-layer38"
+                },
+                {
+                  "role": "layer39",
+                  "file_id": "drama3-layer39"
+                },
+                {
+                  "role": "tokenizer",
+                  "file_id": "drama3-tokenizer"
+                },
+                {
+                  "role": "tower",
+                  "file_id": "drama3-tower"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "drama-engine",
+                  "release_id": "engine-0.1.3",
+                  "abi": "c-load-ex-u32x3"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "drama-engine",
+      "kind": "engine",
+      "family": "tts",
+      "label": {
+        "en": "drama-rs CUDA 13.3",
+        "ru": "drama-rs CUDA 13.3",
+        "zh": "drama-rs CUDA 13.3",
+        "es": "drama-rs CUDA 13.3",
+        "pt": "drama-rs CUDA 13.3",
+        "fr": "drama-rs CUDA 13.3"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.1.3",
+          "version": "0.1.3",
+          "order": 1,
+          "protocol": "drama-rs",
+          "abi": "c-load-ex-u32x3",
+          "builds": [
+            {
+              "variant": "cuda133",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "requirements": {
+                "features": [
+                  "drama-cuda133"
+                ]
+              },
+              "roles": [
+                {
+                  "role": "library",
+                  "file_id": "drama-engine-windows"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "cuda133",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "requirements": {
+                "features": [
+                  "drama-cuda133"
+                ]
+              },
+              "roles": [
+                {
+                  "role": "library",
+                  "file_id": "drama-engine-linux"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "voxcpm2-training-q8",
+      "kind": "model",
+      "family": "tts",
+      "label": {
+        "en": "VoxCPM2 · Training (ml-rust Q8)",
+        "ru": "VoxCPM2 · Обучение (ml-rust Q8)",
+        "zh": "VoxCPM2 · 训练 (ml-rust Q8)",
+        "es": "VoxCPM2 · Entrenamiento (ml-rust Q8)",
+        "pt": "VoxCPM2 · Treinamento (ml-rust Q8)",
+        "fr": "VoxCPM2 · Entraînement (ml-rust Q8)"
+      },
+      "releases": [
+        {
+          "release_id": "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5",
+          "version": "c4e934912180",
+          "order": 1,
+          "protocol": "voxr-voxcpm2",
+          "abi": "gguf",
+          "builds": [
+            {
+              "variant": "q8_0",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "weights",
+                  "file_id": "voxcpm2-training-q8-weights"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "bindings": [
+    {
+      "platform": "windows",
+      "id": "qwen3-tts-engine",
+      "dest_rel": "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+      "alias": "qwen3-tts-engine@windows",
+      "unit_id": "qwen3-tts-codec",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "codec",
+      "file_id": "qwen3-tts-codec-codec"
+    },
+    {
+      "platform": "linux",
+      "id": "qwen3-tts-engine",
+      "dest_rel": "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+      "alias": "qwen3-tts-engine@linux",
+      "unit_id": "qwen3-tts-codec",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "codec",
+      "file_id": "qwen3-tts-codec-codec"
+    },
+    {
+      "platform": "macos",
+      "id": "qwen3-tts-engine",
+      "dest_rel": "models/qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
+      "alias": "qwen3-tts-engine@macos",
+      "unit_id": "qwen3-tts-codec",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "codec",
+      "file_id": "qwen3-tts-codec-codec"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-base-Q4_K_M.gguf",
+      "alias": "qwen3-tts",
+      "unit_id": "qwen3-tts",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "q4_k_m",
+      "file_id": "qwen3-tts-base"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-customvoice-Q4_K_M.gguf",
+      "alias": "qwen3-tts",
+      "unit_id": "qwen3-tts-customvoice",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "q4_k_m",
+      "file_id": "qwen3-tts-customvoice-customvoice"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts-design",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-voicedesign-Q4_K_M.gguf",
+      "alias": "qwen3-tts-design",
+      "unit_id": "qwen3-tts-design",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "q4_k_m",
+      "file_id": "qwen3-tts-design-voicedesign"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts-q8_0",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-base-Q8_0.gguf",
+      "alias": "qwen3-tts-q8_0",
+      "unit_id": "qwen3-tts-q8_0",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "q8_0",
+      "file_id": "qwen3-tts-q8_0-base"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts-q8_0",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-customvoice-Q8_0.gguf",
+      "alias": "qwen3-tts-q8_0",
+      "unit_id": "qwen3-tts-customvoice-q8_0",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "q8_0",
+      "file_id": "qwen3-tts-customvoice-q8_0-customvoice"
+    },
+    {
+      "platform": "all",
+      "id": "qwen3-tts-design-q8_0",
+      "dest_rel": "models/qwen3-tts/qwen-talker-1.7b-voicedesign-Q8_0.gguf",
+      "alias": "qwen3-tts-design-q8_0",
+      "unit_id": "qwen3-tts-design-q8_0",
+      "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
+      "variant": "q8_0",
+      "file_id": "qwen3-tts-design-q8_0-voicedesign"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/LICENSE",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-license"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/onnx/duration_predictor.onnx",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-duration"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/onnx/text_encoder.onnx",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-encoder"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/onnx/tts.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-config"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/onnx/unicode_indexer.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-unicode"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/onnx/vector_estimator.onnx",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-estimator"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/onnx/vocoder.onnx",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-vocoder"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/F1.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-f1"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/F2.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-f2"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/F3.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-f3"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/F4.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-f4"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/F5.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-f5"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/M1.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-m1"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/M2.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-m2"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/M3.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-m3"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/M4.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-m4"
+    },
+    {
+      "platform": "all",
+      "id": "supertonic3",
+      "dest_rel": "models/supertonic3/voice_styles/M5.json",
+      "alias": "supertonic3",
+      "unit_id": "supertonic3",
+      "release_id": "95618f5d61cef4923c3b802a332fd603723718f7",
+      "variant": "int8",
+      "file_id": "supertonic3-m5"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/dictionary/accents.json.gz",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-accents"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/dictionary/omographs.json.gz",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-omographs"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/dictionary/yo_homographs.json.gz",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-yo-homographs"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/dictionary/yo_words.json.gz",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-yo-words"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/nn/nn_accent/config.json",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-config"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/nn/nn_accent/model.onnx",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-accent"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/nn/nn_accent/vocab.txt",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-vocab"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/nn/nn_omograph/tiny2/model.onnx",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-tiny-model"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent",
+      "dest_rel": "models/ruaccent/nn/nn_omograph/tiny2/tokenizer.json",
+      "alias": "ruaccent",
+      "unit_id": "ruaccent",
+      "release_id": "b78ae5ea1e62beaf138bed1865cd8c3b0b5ca855",
+      "variant": "tiny2",
+      "file_id": "ruaccent-tiny-tokenizer"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent-omograph-big",
+      "dest_rel": "models/ruaccent/nn/nn_omograph/big_poetry/model.onnx",
+      "alias": "ruaccent-omograph-big",
+      "unit_id": "ruaccent-omograph-big",
+      "release_id": "d5c4eb6864d55cfc24ae45530eb4ef96843efb2b",
+      "variant": "big-poetry",
+      "file_id": "ruaccent-omograph-big-big-model"
+    },
+    {
+      "platform": "all",
+      "id": "ruaccent-omograph-big",
+      "dest_rel": "models/ruaccent/nn/nn_omograph/big_poetry/tokenizer.json",
+      "alias": "ruaccent-omograph-big",
+      "unit_id": "ruaccent-omograph-big",
+      "release_id": "d5c4eb6864d55cfc24ae45530eb4ef96843efb2b",
+      "variant": "big-poetry",
+      "file_id": "ruaccent-omograph-big-big-tokenizer"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/gitattributes",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-gitattributes"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/LICENSE",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-license"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/NOTICE",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-notice"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/README.md",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-readme"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/codec.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-codec"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/drama.json",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-drama"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/globals.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-globals"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer00.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer00"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer01.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer01"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer02.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer02"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer03.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer03"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer04.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer04"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer05.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer05"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer06.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer06"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer07.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer07"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer08.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer08"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer09.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer09"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer10.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer10"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer11.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer11"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer12.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer12"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer13.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer13"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer14.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer14"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer15.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer15"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer16.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer16"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer17.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer17"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer18.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer18"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer19.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer19"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer20.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer20"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer21.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer21"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer22.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer22"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer23.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer23"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer24.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer24"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer25.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer25"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer26.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer26"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer27.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer27"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer28.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer28"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer29.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer29"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer30.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer30"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer31.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer31"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer32.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer32"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer33.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer33"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer34.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer34"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer35.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer35"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer36.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer36"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer37.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer37"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer38.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer38"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer39.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer39"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/tokenizer.json",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-tokenizer"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama3/tower.safetensors",
+      "alias": "drama3@windows",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-tower"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/gitattributes",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-gitattributes"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/LICENSE",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-license"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/NOTICE",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-notice"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/README.md",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-readme"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/codec.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-codec"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/drama.json",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-drama"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/globals.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-globals"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer00.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer00"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer01.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer01"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer02.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer02"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer03.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer03"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer04.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer04"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer05.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer05"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer06.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer06"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer07.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer07"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer08.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer08"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer09.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer09"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer10.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer10"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer11.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer11"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer12.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer12"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer13.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer13"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer14.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer14"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer15.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer15"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer16.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer16"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer17.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer17"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer18.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer18"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer19.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer19"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer20.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer20"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer21.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer21"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer22.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer22"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer23.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer23"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer24.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer24"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer25.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer25"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer26.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer26"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer27.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer27"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer28.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer28"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer29.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer29"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer30.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer30"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer31.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer31"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer32.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer32"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer33.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer33"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer34.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer34"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer35.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer35"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer36.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer36"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer37.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer37"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer38.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer38"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/layer39.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-layer39"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/tokenizer.json",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-tokenizer"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama3/tower.safetensors",
+      "alias": "drama3@linux",
+      "unit_id": "drama3",
+      "release_id": "1fce9bd21d46a0311294aebfad19f994df90902f",
+      "variant": "q4",
+      "file_id": "drama3-tower"
+    },
+    {
+      "platform": "windows",
+      "id": "drama3",
+      "dest_rel": "models/drama-engine/drama_engine.dll",
+      "alias": "drama3@windows",
+      "unit_id": "drama-engine",
+      "release_id": "engine-0.1.3",
+      "variant": "cuda133",
+      "file_id": "drama-engine-windows"
+    },
+    {
+      "platform": "linux",
+      "id": "drama3",
+      "dest_rel": "models/drama-engine/libdrama_engine.so",
+      "alias": "drama3@linux",
+      "unit_id": "drama-engine",
+      "release_id": "engine-0.1.3",
+      "variant": "cuda133",
+      "file_id": "drama-engine-linux"
+    },
+    {
+      "platform": "windows",
+      "id": "voxcpm2-training-q8",
+      "dest_rel": "models/voxcpm2-training-q8/VoxCPM2-Q8_0.gguf",
+      "alias": "voxcpm2-training-q8@windows",
+      "unit_id": "voxcpm2-training-q8",
+      "release_id": "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5",
+      "variant": "q8_0",
+      "file_id": "voxcpm2-training-q8-weights"
+    }
+  ]
+}

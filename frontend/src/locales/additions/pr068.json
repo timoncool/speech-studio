@@ -1,0 +1,80 @@
+{
+  "en": {
+    "audition": {
+      "compare": "Compare",
+      "similar": "Find similar voices",
+      "contrast": "Find contrasting voices",
+      "relative": "Pitch and timbre are compared only within this filter, using up to the first 12 seconds. Listen to verify.",
+      "running": "Comparing voices…",
+      "unavailable": "Sample unavailable",
+      "invalid": "Cannot analyze these samples",
+      "empty": "No distinct match",
+      "changed": "Sample changed or unavailable. Refresh the library."
+    }
+  },
+  "ru": {
+    "audition": {
+      "compare": "Сравнить",
+      "similar": "Найти похожие",
+      "contrast": "Найти контрастные",
+      "relative": "Высота и тембр сравниваются только внутри фильтра по первым 12 секундам или меньше. Проверьте результат на слух.",
+      "running": "Сравнение голосов…",
+      "unavailable": "Образец недоступен",
+      "invalid": "Не удалось проанализировать образцы",
+      "empty": "Нет других подходящих голосов",
+      "changed": "Образец изменился или недоступен. Обновите библиотеку."
+    }
+  },
+  "zh": {
+    "audition": {
+      "compare": "比较",
+      "similar": "查找相似声音",
+      "contrast": "查找反差大的声音",
+      "relative": "仅在当前筛选结果中比较音高和音色，最多使用开头的 12 秒。请试听确认。",
+      "running": "正在比较声音…",
+      "unavailable": "样本不可用",
+      "invalid": "无法分析以下样本",
+      "empty": "没有其他合适的声音",
+      "changed": "样本已更改或不可用。请刷新语音库。"
+    }
+  },
+  "es": {
+    "audition": {
+      "compare": "Comparar",
+      "similar": "Buscar voces similares",
+      "contrast": "Buscar voces contrastantes",
+      "relative": "El tono y el timbre se comparan solo dentro de este filtro, con un máximo de 12 segundos iniciales. Escucha para comprobarlo.",
+      "running": "Comparando voces…",
+      "unavailable": "Muestra no disponible",
+      "invalid": "No se pudieron analizar estas muestras",
+      "empty": "No hay otras voces adecuadas",
+      "changed": "La muestra cambió o no está disponible. Actualiza la biblioteca."
+    }
+  },
+  "pt": {
+    "audition": {
+      "compare": "Comparar",
+      "similar": "Buscar vozes semelhantes",
+      "contrast": "Buscar vozes contrastantes",
+      "relative": "A altura e o timbre são comparados apenas neste filtro, usando até os primeiros 12 segundos. Ouça para conferir.",
+      "running": "Comparando vozes…",
+      "unavailable": "Amostra indisponível",
+      "invalid": "Não foi possível analisar estas amostras",
+      "empty": "Nenhuma outra voz adequada",
+      "changed": "A amostra mudou ou está indisponível. Atualize a biblioteca."
+    }
+  },
+  "fr": {
+    "audition": {
+      "compare": "Comparer",
+      "similar": "Voix similaires",
+      "contrast": "Voix contrastées",
+      "relative": "La hauteur et le timbre sont comparés uniquement dans cette sélection, sur les 12 premières secondes au maximum. Vérifiez à l’écoute.",
+      "running": "Comparaison en cours…",
+      "unavailable": "Extrait indisponible",
+      "invalid": "Impossible d’analyser ces extraits",
+      "empty": "Aucune autre voix adaptée",
+      "changed": "Extrait modifié ou indisponible. Actualisez la bibliothèque."
+    }
+  }
+}

@@ -1,78 +1,70 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, BookOpen, BookUp, ChartGantt, Check, CopyPlus, Download, Drama, FileText, History, ListOrdered, Loader2, MessagesSquare, PenLine, Play, Redo2, Search, Settings2, Sparkles, SpellCheck, Square, Trash2, Undo2, Users, Wand2, Wrench, X, ListChecks } from "lucide-react";
-import { api, ApiError, JobCancelledError } from "../../lib/api";
+import studioI18n from "../../lib/i18n";
+import { api, ApiError, bindQueueSignal, isObsoleteSnapshot, JobCancelledError, jobFailure, jobProgressVersion, JobStreamError, onQueueRemoved, projectRev, queueResponseTicket, reconcileJobProgress, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
-import { activeTake, engineOf, fxOf, newId, VOICE_FX, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
+import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
-import BookImport from "./BookImport";
+import { numeralBlocks } from "../../lib/numerals";
+import { savedProjectAction } from "../../lib/savedProjectAction";
+import { useBookPreview } from "../../lib/bookOperation";
+import VersionConflict from "../VersionConflict";
 import { sentenceAt, wordAt, wordTimes } from "../../lib/readAlong";
 import { useLivePlayback } from "../../lib/livePlayback";
 import { LAYER_OPENED, coveringLayerOpen, useEscapeLayer } from "../../lib/escape";
 import { useEngines } from "../../lib/engines";
 import { followJob } from "../../lib/followJob";
 import { errorText } from "../../lib/voices";
-import { named } from "../../lib/a11y";
-import EditorMore from "../EditorMore";
-import StepBar from "./StepBar";
-import LintDialog from "./LintDialog";
-import EngineAB from "./EngineAB";
-import QualityReport, { QualityButton } from "./QualityReport";
-import OwnParams from "./OwnParams";
 import { useSimpleMode } from "../../lib/simpleMode";
 import { useVoices } from "../../lib/voices";
 import { comboOf, matches, modalOpen, typingIn, unclaimedDelete, useShortcuts } from "../../lib/shortcuts";
-import { currentUiZoom, menuPlacement } from "../../lib/uiScale";
-import DirectorAsk from "./DirectorAsk";
-import EnrichDialog, { type EnrichChange, type EnrichMode } from "./EnrichDialog";
+import { currentUiZoom, menuPlacement, UI_SCALE_EVENT } from "../../lib/uiScale";
+import type { EnrichChange, EnrichMode } from "./EnrichDialog";
 import { cloudApi } from "../../lib/cloud";
-import Transport, { type TransportBlock } from "./Transport";
+import type { TransportBlock } from "./Transport";
 import { RATES } from "./rates";
 import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
-import ErrorNote from "../ErrorNote";
-import RecastDialog from "./RecastDialog";
 import { CLOUD_ENGINE_NAMES, askCloud, askDirector } from "../../lib/cloudConsent";
-import { JOBS_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
-import { closestCenter, DndContext, KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type UniqueIdentifier } from "@dnd-kit/core";
-import { SortableContext, sortableKeyboardCoordinates, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import BlockRow, { type BlockActions } from "./BlockRow";
-import LazyBlock from "./LazyBlock";
+import { JOBS_CHANGED, PROJECT_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
+import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type DragOverEvent, type DragPendingEvent, type DragStartEvent, type UniqueIdentifier } from "@dnd-kit/core";
+import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
+import type { BlockActions } from "./BlockRow";
+import { rowId, showBlockRow } from "./blockRows";
+import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
+import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
+import { useRowRetention } from "../../lib/rowRetention";
+import { DEFAULT_STAGE_FACT, FACT_STAGE, summarizeBookStages, visibleBlocks, type BookStage, type BookStageFact, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
+import { cloneProject, duplicateBlocks, insertBlock, patchReviewedBlock, planSpeechSplit, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
+import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
+import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
+import { currentPlaybackTake, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
+import { autoplayProject, autoplayRun, hasResult, type AutoplaySnapshot } from "../../lib/autoplaySnapshot";
+import { PlaybackSession, pausedBeforeStart } from "../../lib/playbackSession";
+import { renderEditor } from "./EditorView";
 
 /** Where the settings mend what keeps voicing from starting, by the studio's code for it. */
 const NOT_READY_SETTINGS: Record<string, string> = { no_key: "cloud:key", model_missing: "models", no_device: "models" };
-import { LAZY_FROM, showBlockRow } from "./blockRows";
-import { STATUS_FILTERS, visibleBlocks, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { chapterVoiceEngine, chapterVoiceOf, duplicateBlocks, insertBlock, removeBlocks, setChapterVoice } from "../../lib/blockEdits";
-import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
-import { runCovers, playbackModel, skipTarget, QUEUE_POLL_MS, dropSkipped, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
-import { changedBlocks, withLiveBlocks, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
-import VoicePicker from "./VoicePicker";
-import ProjectSettings from "./ProjectSettings";
-import FragmentRevoice from "./FragmentRevoice";
-import ProjectTextDialog from "./ProjectTextDialog";
-import ExportDialog from "./ExportDialog";
-import DictionaryDialog from "./DictionaryDialog";
-import SearchReplace from "./SearchReplace";
-import ProjectTimeline, { type Montage, type OverlapChoice } from "./ProjectTimeline";
-import MusicDialog from "./MusicDialog";
-import EngineSelect from "./EngineSelect";
-import HistoryDialog from "./HistoryDialog";
-import Hint, { Tip } from "../Hint";
 
 function blockList(p: SpeechProject): Block[] {
   return p.chapters.flatMap((c) => c.blocks);
 }
 
+function patchFromRow(current: Block, shown: Block, change: Partial<Block>) {
+  if (change.review === "approved" && (shown.id !== current.id || shown.pinned !== current.pinned
+    || !sameRecording(reviewableTake(shown), reviewableTake(current)))) return;
+  patchReviewedBlock(current, change);
+}
+
 /** The blocks as the player sees them: the kept part of the take each block sounds, and whether it sounds at all. */
 function transportOf(p: SpeechProject): TransportBlock[] {
   return p.chapters.flatMap((c) => c.blocks.map((b) => {
-    const take = p.status?.[b.id]?.state === "ready" ? activeTake(b) : null;
+    const take = currentPlaybackTake(p, b);
     // The player sounds the part of the take the block keeps: a take whose edges were moved counts from its cut.
     const duration = take ? (take.cut ? Math.max(0, take.cut[1] - take.cut[0]) : take.duration) : null;
-    // A hidden block never sounds: the player drops it from the queue, so the scale leaves it out too.
-    const skipped = (p.status?.[b.id]?.state ?? "pending") === "skipped";
+    const skipped = !take;
     return { id: b.id, speaker: b.speaker, text: b.text, duration, pauseAfter: b.pause_ms, from: take?.cut ? take.cut[0] : null, skipped, chapter: c.id };
   }));
 }
@@ -93,6 +85,45 @@ const FORGET_ROWS = "speech:forget-rows";
 const SEEK_THROTTLE_MS = 120;
 /** The inter-block pause is waited in slices of this length, so holding it can keep the part that is left. */
 const GAP_SLICE_MS = 250;
+// A request can outlive its editor. The local token identifies the attempt
+// without retaining the dialog, file or server operation ID.
+const detachedBookApplies = new Map<string, symbol>();
+const bookRefusals = new Set([
+  "project_changed", "book-refused", "book-invalid-selection", "book-import-cancelled",
+  "book-import-active", "invalid_revision", "bad_request", "forbidden",
+  "http_400", "http_403", "http_413", "http_415", "http_422",
+]);
+
+// BookImport calls the shared transport immediately after its void barrier.
+// Bind just that submission, not subsequent unconditional uses of this preview.
+function bindBookRevision(pid: string, preview: string, dryRun: boolean, rev: number, onRefused: () => void) {
+  const send = speechApi.fromBook;
+  const restore = () => {
+    if (speechApi.fromBook === submit) speechApi.fromBook = send;
+  };
+  const submit: typeof send = (body, request) => {
+    if (body.into !== pid || body.id !== preview || body.dry_run !== dryRun) return send(body, request);
+    restore();
+    const confirmed = { ...body, rev };
+    return send(confirmed, request).catch((problem: unknown) => {
+      if (!dryRun && problem instanceof ApiError && bookRefusals.has(problem.code)) onRefused();
+      throw problem;
+    });
+  };
+  speechApi.fromBook = submit;
+  return restore;
+}
+
+function bookCloseButton(dialog: HTMLElement | null) {
+  return dialog?.querySelector("#book-title")?.parentElement?.querySelector("button");
+}
+
+function bookCancelled(dialog: HTMLElement, cancelled: string) {
+  return [...dialog.querySelectorAll('[role="status"]')].some(
+    status => !status.closest("fieldset") && status.textContent === cancelled,
+  );
+}
+
 /** Whether the window is wide enough for the block panel to stand beside the list. */
 function useWide(): boolean {
   return useSyncExternalStore((change) => {
@@ -102,42 +133,210 @@ function useWide(): boolean {
   }, () => window.matchMedia(WIDE).matches);
 }
 
-/** A play() that a pause stopped before the sound started: the player is paused as asked, nothing failed. */
-function pausedBeforeStart(e: unknown): boolean {
-  return e instanceof DOMException && e.name === "AbortError";
+export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
+  const model = useEditorModel(pid, onBack);
+  return <>
+    {renderEditor(model)}
+    {model.pendingAutoplay && <button type="button" onClick={model.stopSynth}
+      className="fixed bottom-5 right-5 z-40 rounded-lg border border-[var(--color-warn)] bg-[var(--color-panel)] px-4 py-2 text-sm text-[var(--color-warn)] shadow-lg">
+      {model.t("speech.stop")}
+    </button>}
+    {model.conflict && <VersionConflict key={pid} conflict={model.conflict} onResolve={model.resolveConflict} />}
+  </>;
 }
 
-export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: () => void }) {
+export type EditorModel = ReturnType<typeof useEditorModel>;
+type Discovery = { snapshot: JobSnapshot; discoveryVersion: number };
+type Verification = { jobs: JobSnapshot[]; version: number };
+type Submission = {
+  gate: Promise<void> | null;
+  foreignJobs: Set<string>;
+  dispatch?: { at: number; version: number; predecessors: Set<string>; baseline: boolean; searchUntil: number; append: boolean };
+  adopted?: JobSnapshot;
+  retry?: (result: Verification) => void;
+  invalidate: () => void;
+  terminals: Map<string, Discovery>;
+};
+
+// A delayed response needs recent evidence, not every result ever seen in this session.
+function rememberTerminal(submission: Submission, snapshot: JobSnapshot, discoveryVersion: number) {
+  const history = submission.terminals;
+  history.delete(snapshot.id);
+  if (history.size >= 500) history.delete(history.keys().next().value!);
+  history.set(snapshot.id, { snapshot, discoveryVersion });
+}
+
+// DELETE targets a number; only a view-only list difference needs full scope identity.
+type QueueRemoval = QueuedSynth | number;
+function withoutRemoved(queue: QueuedSynth[], removed: QueueRemoval[]) {
+  if (!removed.length) return queue;
+  return queue.filter(item => !removed.some(old => typeof old === "number" ? old === item.n : old.n === item.n && old.added === item.added &&
+    old.scope.from === item.scope.from && old.scope.force === item.scope.force && old.scope.seed === item.scope.seed &&
+    JSON.stringify(old.scope.ids) === JSON.stringify(item.scope.ids)));
+}
+
+// Bound the wait as well as the transport: a late response must not resume a timed-out continuation.
+async function jobRead<T>(owner: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  owner.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(owner.reason);
+  owner.addEventListener("abort", abort, { once: true });
+  const timer = window.setTimeout(() => controller.abort(new JobStreamError(studioI18n.t("common.streamLost"))), 5000);
+  const { signal } = controller;
+  try {
+    const cancelled = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    return await Promise.race([read(signal), cancelled]);
+  } finally {
+    window.clearTimeout(timer);
+    owner.removeEventListener("abort", abort);
+  }
+}
+
+function useEditorModel(pid: string, onBack: () => void) {
   const { t, i18n } = useTranslation();
-  const { project, error, saving, edit, undo, redo, canUndo, canRedo, flush, flushStrict, reload, replace } = useSpeechProject(pid);
-  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean } | null>(null);
-  const [stoppingJob, setStoppingJob] = useState<string | null>(null);
-  const latestProject = useRef(project);
-  const latestJob = useRef(job);
-  // A run asked for here whose job has not reached setJob yet: the queue must wait for it instead of reading its
-  // unvoiced head as the end of the queue.
-  const runPending = useRef(false);
-  // The revision-neutral snapshot the completion autoplay read: the queue plays its remaining blocks from it while the
-  // editor's own copy may still be behind the takes the run wrote.
-  const autoplayFresh = useRef<SpeechProject | null>(null);
-  // The same snapshot as render state: the transport's own scale and the seek resolve from the data the queue plays.
-  const [autoplayView, setAutoplayView] = useState<SpeechProject | null>(null);
-  // The queued blocks the window edited while the run owns playback: their live copies stand in for the snapshot's, so a
-  // trim or a hidden toggle the reader made is what the run plays, while untouched queued blocks keep the job's fresh takes.
-  const [editedIds, setEditedIds] = useState<ReadonlySet<string>>(() => new Set());
-  // The callbacks that schedule playback (the gap timers, seeks, snapshot navigation) run outside this render: they read
-  // the edited blocks through this ref so they play the same reconciled model the transport shows.
-  const editedIdsRef = useRef(editedIds);
-  useEffect(() => { editedIdsRef.current = editedIds; }, [editedIds]);
-  useEffect(() => { latestProject.current = project; latestJob.current = job; }, [project, job]);
-  // The player's setting is read before the editor's error state: a window whose storage refuses the read says why in
-  // that state, and the setting then lasts for the session rather than being quietly off.
+  const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, clearHistory, replace, conflict, resolveConflict,
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling } = useSpeechProject(pid);
+  const audio = useRef<HTMLAudioElement | null>(null);
+  const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
+  type BookChoice = { session: PlaybackSession; file: File };
+  type CompletedBook = { choice: BookChoice; preview: BookPreview };
+  type Departure = { completed?: CompletedBook };
+  type Selection = {
+    latest: BookChoice;
+    retiring: boolean;
+    savedGeneration?: number;
+    completed?: CompletedBook;
+  };
+  const bookChoice = useRef<BookChoice | null>(null);
+  const activePreview = useRef<{ cancel: () => Promise<void> } | null>(null);
+  const countedRevision = useRef<number | undefined>(undefined);
+  const bookSubmission = useRef<symbol | null>(null);
+  const releaseSubmission = useRef<(() => void) | null>(null);
+  const pendingBook = useRef<Selection | null>(null);
+  const preparingSession = useRef<PlaybackSession | null>(null);
+  const departure = useRef<Departure | null>(null);
+  const leavingSession = useRef<PlaybackSession | null>(null);
+  const [bookHandoff, setHandoff] = useState<BookChoice | null>(null);
+  const publication = useRef<{ attempt: symbol; preview: string | null; phase: "applying" | "uncertain" | "saved"; duringSave?: number } | null>(null);
+  const bookDialog = useRef<HTMLDivElement>(null);
+  const [book, setBook] = useState<{ choice: BookChoice; preview: BookPreview | null; guardEscape?: boolean } | null>(null);
+  const currentBook = book?.choice.session === session ? book : null;
+  const roleRequest = useRef<symbol | null>(null);
+  const splitGeneration = useRef(0);
+  // Keep the player's initial storage error visible for this session.
   const [storedContinuous] = useState(() => readContinuous(() => window.localStorage));
   const [jobError, setJobError] = useState<string | null>(storedContinuous.error);
+  // Already running actions finish normally, including their edits. Count
+  // and apply drain them before flushing the existing document writer.
+  const pendingEdits = useRef(new Set<Promise<void>>());
+  useLayoutEffect(() => {
+    const actions = pendingEdits.current;
+    return () => { actions.clear(); };
+  }, [session]);
+  function editingAction<Args extends unknown[]>(action: (...args: Args) => Promise<void>) {
+    return async (...args: Args) => {
+      if (!session.active || bookDialog.current) return;
+      const work = action(...args);
+      pendingEdits.current.add(work);
+      try { await work; } finally { pendingEdits.current.delete(work); }
+    };
+  }
+  const latestProject = useRef(project);
+  // The writer changes its current snapshot synchronously, before React publishes the next project.
+  const edit = useCallback((change: Parameters<typeof writeEdit>[0]) => {
+    splitGeneration.current++;
+    writeEdit(draft => {
+      const next = change(draft);
+      latestProject.current = next;
+      return next;
+    });
+  }, [writeEdit]);
+  const undo = useCallback(() => {
+    if (bookDialog.current) return;
+    splitGeneration.current++;
+    stepBack();
+  }, [stepBack]);
+  const redo = useCallback(() => {
+    if (bookDialog.current) return;
+    splitGeneration.current++;
+    stepForward();
+  }, [stepForward]);
+  const reload = useCallback(() => { splitGeneration.current++; readProject(); }, [readProject]);
+  useLayoutEffect(() => () => { roleRequest.current = null; }, [pid]);
+  const [job, setJob] = useState<{ id: string; ids: string[] | null; suffix?: string[] | null; forced?: boolean; candidates?: ReadonlySet<string>; submittedAt?: number } | null>(null);
+  const [stoppingJob, setStoppingJob] = useState<string | null>(null);
+  const [pendingAutoplay, setPendingAutoplay] = useState(false);
+  const latestJob = useRef(job);
+  const jobObserver = useRef<AbortController | null>(null);
+  const retiring = useRef(new Set<AbortController>());
+  const submitting = useRef<Submission | null>(null);
+  const knownSynth = useRef<Set<string> | null>(null);
+  const pendingOutcomes = useRef(new Set<string>());
+  const confirmedScopes = useRef(new Map<string, NonNullable<typeof job>>());
+  const adoptedRun = useRef<{
+    submission: Submission | null; observer: AbortController; completion: Promise<void>;
+    restoreScope: (owner: NonNullable<typeof job>) => void;
+  } | null>(null);
+  const submissionEpoch = useRef(0);
+  const recovery = useRef<((found: Discovery | undefined) => void) | null>(null);
+  const replacement = useRef<string | null>(null);
+  const pendingNotice = useRef<{ id: string | null; decision: Promise<void>; settle: () => void; terminal?: boolean; completed?: string; streamError?: string } | null>(null);
+  const peeking = useRef<string | null>(null);
+  const handoff = useRef<AbortController | null>(null);
+  const [jobRevision, refreshJobs] = useState(0);
+  const discoveryRequest = useRef<{ reconnect: boolean } | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<string | null>(null);
+  const listenRevision = useRef(0);
+  const [waitingForJob, setWaitingForJob] = useState<string | null>(null);
+  const [autoplayView, setAutoplayView] = useState<AutoplaySnapshot | null>(null);
+  const generation = useRef(0);
+  const committedWriter = useRef(isDiagnosticCurrent);
+  const waitingForCommit = useRef<(() => void) | null>(null);
+  const [, requestCommit] = useState(0);
+  useLayoutEffect(() => { latestProject.current = project; }, [project]);
+  useLayoutEffect(() => {
+    committedWriter.current = isDiagnosticCurrent;
+    if (!waitingForCommit.current) return;
+    // Speech flushes settle writes, but a job-triggered refresh can still be reading.
+    if (diagnosticActivity.isBusy() && !error && !conflict) return;
+    waitingForCommit.current?.();
+    waitingForCommit.current = null;
+  });
+  const afterSave = useMemo(() => savedProjectAction(flushStrict, (message) => {
+    if (session.active) setJobError(message);
+  }), [flushStrict, session]);
+  const leaveProject = async () => {
+    if (bookDialog.current || departure.current) return;
+    departure.current = {};
+    if (leavingSession.current === session) return;
+    leavingSession.current = session;
+    try {
+      // A file selection supersedes Back. If Back wins again, give it its
+      // own flush once the previous invocation releases the transition key.
+      while (session.active && departure.current) {
+        const leaving: Departure = departure.current;
+        await afterSave("back", () => {
+          if (!session.active || departure.current !== leaving) return;
+          closeBook();
+          onBack();
+        });
+        if (departure.current !== leaving) continue;
+        departure.current = null;
+        if (session.active && leaving.completed) setBook(leaving.completed);
+      }
+    } finally {
+      if (leavingSession.current === session) leavingSession.current = null;
+    }
+  };
   const [playing, setPlaying] = useState<string | null>(null);
-  const [playingTake, setPlayingTake] = useState<number | null>(null);
-  const playingTakeNow = useRef(playingTake);
-  const [queue, setQueue] = useState<string[]>([]);
+  const [sounding, setSounding] = useState<Take | null>(null);
+  const playingTake = sounding?.n ?? null;
+  const [preview, setPreview] = useState(false);
+  const [remaining, setQueue] = useState<string[]>([]);
+  const followTail = useRef(false);
   const [settings, setSettings] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [dictionary, setDictionary] = useState(false);
@@ -145,7 +344,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [found, setFound] = useState<{ re: RegExp | null; current: string | null }>({ re: null, current: null });
   const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), []);
   // стабильная ссылка для окна словаря: новый колбэк на каждый рендер — лишняя зависимость его эффектов
-  const onDictionarySaved = useCallback(() => { void flush(); }, [flush]);
+  const onDictionarySaved = reload;
   const [timelineOpen, setTimelineOpen] = useState(false);
   const [musicOpen, setMusicOpen] = useState(false);
   const [history, setHistory] = useState(false);
@@ -156,7 +355,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // the character's variants (angry, whispering) a block can speak with, from the voice it gets from its speaker
   const variantsFor = (b: Block): { base: string; inherited: string | null; list: { name: string; variant: string }[] } | null => {
     if (!project) return null;
-    const inherited = (project.settings.one_voice ? null : project.cast[b.speaker]) || project.settings.voice || null;
+    const inherited = voiceOf(project, { ...b, voice: null });
     const own = voiceOf(project, b);
     if (!own) return null;
     const base = library?.voices.find((v) => v.name === own)?.card.variant_of || own;
@@ -168,17 +367,30 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [quality, setQuality] = useState(false);
   const [comparing, setComparing] = useState<string | null>(null);
   const [casting, setCasting] = useState(false);
+  const [splitting, setSplitting] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   const castCharacters = async () => {
-    if (!project) return;
+    if (!project || roleRequest.current || conflict || !session.active) return;
+    const request = Symbol();
+    roleRequest.current = request;
     setCasting(true);
     try {
-      if (!(await askDirector())) return;
-      flush();
+      if (!(await askDirector()) || roleRequest.current !== request) return;
+      await flushStrict();
       for (const c of project.chapters) {
+        if (roleRequest.current !== request) return;
         const { job_id } = await speechApi.castChapter(pid, c.id);
+        if (roleRequest.current !== request) return;
         await followJob(job_id, "cast");
       }
-    } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setCasting(false); }
+    } catch (e) {
+      if (roleRequest.current === request && !(e instanceof JobCancelledError)) setJobError(errorText(e));
+    } finally {
+      if (roleRequest.current === request) {
+        roleRequest.current = null;
+        setCasting(false);
+      }
+    }
   };
   const [enriching, setEnriching] = useState(false);
   const [shownReview, setShownReview] = useState<ReviewFilter>("all");
@@ -186,13 +398,19 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [shownState, setShownState] = useState<StatusFilter>("all");
   const [filterQuery, setFilterQuery] = useState("");
   const [matchAt, setMatchAt] = useState(0);
+  const [stageView, setStageView] = useState<{ stage: BookStage; fact: BookStageFact } | null>(null);
+  const [returnSelection, setReturnSelection] = useState<string[]>([]);
+  useLayoutEffect(() => {
+    setStageView(null);
+    setReturnSelection([]);
+  }, [pid]);
   const [enriched, setEnriched] = useState<{ changes: EnrichChange[]; refused: number; mode: EnrichMode } | null>(null);
   /** The director's tags for the selected blocks, or every block: shown to keep or drop before anything changes. */
   const enrich = async (ids: string[] | null, mode: "tags" | "punctuation" = "tags") => {
     setEnriching(true);
     try {
       if (!(await askDirector())) return;
-      await flush();
+      await flushStrict();
       const { job_id } = await speechApi.enrich(pid, ids, mode);
       setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
     } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setEnriching(false); }
@@ -200,14 +418,14 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const [asking, setAsking] = useState<{ mode: "extend" | "rewrite"; error: string | null } | null>(null);
   /** The director asked inside the project: the script's next lines are added after the last block, the chosen blocks
    * worded anew are shown to keep or drop. Either is one edit, so Undo takes it back. */
-  const direct = async (text: string, minutes: number) => {
+  const direct = editingAction(async (text: string, minutes: number) => {
     if (!asking) return;
     const mode = asking.mode;
     setEnriching(true);
     setAsking({ mode, error: null });
     try {
       if (!(await askDirector())) return;
-      await flush();
+      await flushStrict();
       if (mode === "rewrite") {
         const { job_id } = await speechApi.enrich(pid, selected, "rewrite", text);
         setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
@@ -225,39 +443,79 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       }
       setAsking(null);
     } catch (e) { if (!(e instanceof JobCancelledError)) setAsking({ mode, error: errorText(e) }); } finally { setEnriching(false); }
-  };
+  });
   // The selected blocks that still exist: a whole-text replacement made by another window or an agent reloads the
   // chapters under this one, and the removed ids must not stay and act on the new list.
   const [selectedIds, setSelected] = useState<string[]>([]);
-  const liveBlockIds = new Set((project?.chapters ?? []).flatMap((c) => c.blocks.map((b) => b.id)));
-  const selected = selectedIds.filter((id) => liveBlockIds.has(id));
+  const blocks = useMemo(() => (project ? blockList(project) : []), [project]);
+  // id -> flat index, so the block list does not do blocks.indexOf(b) per row (O(n^2) on 5000+ block books)
+  const blockIndex = useMemo(() => new Map(blocks.map((b, i) => [b.id, i])), [blocks]);
+  const selected = selectedIds.filter((id) => blockIndex.has(id));
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [fragment, setFragment] = useState<string | null>(null);
   const [textDialog, setTextDialog] = useState(false);
+  const spellRequest = useRef<symbol | null>(null);
+  const [spelling, setSpelling] = useState(false);
+  const selectionKey = JSON.stringify([...new Set(selected)].sort());
+  const bookOpen = !!currentBook?.preview;
+  useLayoutEffect(() => () => {
+    if (spellRequest.current) {
+      spellRequest.current = null;
+      cancelSpelling();
+      setSpelling(false);
+    }
+  }, [pid, selectionKey, cancelSpelling, conflict, textDialog]);
+  const canSpell = spellingReady && !textDialog && !bookOpen && !!project && selected.length > 0 && numeralBlocks(project, selected).size > 0;
+  const spellSelection = editingAction(async () => {
+    if (!canSpell || spellRequest.current) return;
+    const request = Symbol();
+    spellRequest.current = request;
+    setSpelling(true);
+    setJobError(null);
+    setNote(null);
+    try {
+      const n = await spellSelected([...selected], i18n.language);
+      if (request !== spellRequest.current || n === null) return;
+      if (n > 0) splitGeneration.current++;
+      setNote(n ? t("speech.spellNumeralsDone", { n: countText(n) }) : t("speech.spellNumeralsNone"));
+    } catch (problem) {
+      if (request === spellRequest.current) setJobError(errorText(problem));
+    } finally {
+      if (request === spellRequest.current) {
+        spellRequest.current = null;
+        setSpelling(false);
+      }
+    }
+  });
+  useLayoutEffect(() => { splitGeneration.current++; }, [project, conflict, textDialog]);
   const [menu, setMenu] = useState<{ left: number; top: number; id: string } | null>(null);
   // The player runs the book as one when asked: blocks with the project pauses between them, on one scale.
   const [continuous, setContinuous] = useState(storedContinuous.on);
-  const lastPlayedId = useRef<string | null>(null);
+  const [lastPlayedId, setLastPlayedId] = useState<string | null>(null);
+  const listening = useRef(false);
   const seekTimer = useRef<number | null>(null);
   const seekWanted = useRef<number | null>(null);
-  // How much of the pause between two blocks a seek landed in is still to be waited: the queue waits that instead of
-  // the whole pause after the block that played. The pause is timed from the moment its wait began, and a held pause
-  // keeps what is left.
-  const pauseLeft = useRef<number | null>(null);
   const gapLeft = useRef<number | null>(null);
+  const gapTotal = useRef(0);
   // The pause being waited now and when it began: what is left of it is measured from the clock, never from a slice
   // counted before its timer ran.
   const gapWait = useRef<PauseWait | null>(null);
   /** Where the project's own scale stands during a pause between blocks: the transport draws its slider from it. */
-  const [waitAt, setWaitAt] = useState<number | null>(null);
+  const [gapElapsed, setGapElapsed] = useState(0);
 
   const [synthQueue, setQueueList] = useState<QueuedSynth[]>([]);
+  const queueSubmission = useRef(0);
+  const [queueRevision, setQueueRevision] = useState(0);
+  const publishedQueueTicket = useRef(0);
+  const invalidatedQueueTicket = useRef(0);
+  const acknowledgedRemoval = useRef(0);
+  const removalTickets = useRef(new WeakMap<QueuedSynth[], number>());
+  const queueRead = useRef<{ owner: NonNullable<typeof job>; controller: AbortController; ticket: number; refresh: boolean; removed: QueueRemoval[] } | null>(null);
   const [queueOpen, setQueueOpen] = useState(false);
   const [notes, setNotes] = useState<Record<string, { text: string; words: StressWord[] }>>({});
   const [stressing, setStressing] = useState<string[] | null>(null);
   const [stressMissing, setStressMissing] = useState(false);
-  const audio = useRef<HTMLAudioElement | null>(null);
   const volume = useRef(1);
   const rate = useRef(1);
   const [speed, setSpeed] = useState(1);
@@ -271,6 +529,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
   useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (bookDialog.current) return;
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); return; }
       if (typingIn(e.target)) return;
       if (matches(e, "undo")) { e.preventDefault(); undo(); }
@@ -284,9 +543,19 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEscapeLayer(() => setMenu(null), menu !== null, false);
   useEffect(() => {
     if (!menu) return;
-    const scrolled = () => setMenu(null);
+    const close = () => setMenu(null);
+    const scrolled = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      close();
+    };
     window.addEventListener("scroll", scrolled, true);
-    return () => window.removeEventListener("scroll", scrolled, true);
+    window.addEventListener("resize", close);
+    window.addEventListener(UI_SCALE_EVENT, close);
+    return () => {
+      window.removeEventListener("scroll", scrolled, true);
+      window.removeEventListener("resize", close);
+      window.removeEventListener(UI_SCALE_EVENT, close);
+    };
   }, [menu]);
   // The menu takes the place of the browser's own context menu, so it takes the keyboard's focus and gives it back when
   // it closes: Shift+F10 on a row's button must reach the items instead of Enter toggling the panel underneath.
@@ -312,7 +581,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       e.preventDefault();
       // the last block stays, as in the menu and the row: a selection that would empty the project keeps itself
       if (held.size <= present.length) return;
-      edit((p) => { removeBlocks(p, present); return p; });
+      let removed = 0;
+      edit((p) => { removed = removeBlocks(p, present); return p; });
+      if (!removed) return;
       // The stored retention list is pruned where it is declared: this effect runs before those declarations.
       window.dispatchEvent(new CustomEvent(FORGET_ROWS, { detail: present }));
       setSelected([]);
@@ -320,14 +591,9 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
   }, [selected, edit, project]);
-  useEffect(() => () => { audio.current?.pause(); }, []);
-  // A voicing run followed after the editor went away must not start a sound no transport can stop.
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => { mounted.current = false; };
-  }, []);
-  useLivePlayback(pid);
+  const [playbackPid, setPlaybackPid] = useState(pid);
+  const reserved = useCallback(() => !!audio.current || listening.current, []);
+  const livePlayer = useLivePlayback(pid, reserved);
   const setSpeechEngine = useStore((s) => s.setSpeechEngine);
   const engines = useEngines();
   // the emotion tags the selected blocks' engines read, and one put at the start of each of those blocks
@@ -356,51 +622,63 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     return () => setSpeechEngine(null);
   }, [projectEngine, setSpeechEngine]);
 
-  const blocks = useMemo(() => (project ? blockList(project) : []), [project]);
-  // id -> flat index, so the block list does not do blocks.indexOf(b) per row (O(n^2) on 5000+ block books)
-  const blockIndex = useMemo(() => new Map(blocks.map((b, i) => [b.id, i])), [blocks]);
   const speakers = useMemo(() => [...new Set(blocks.map((b) => b.speaker).filter(Boolean))], [blocks]);
   const tintOf = (s: string) => SPEAKER_TINTS[Math.max(0, speakers.indexOf(s)) % SPEAKER_TINTS.length];
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
   // While a completion run's queue plays, its read snapshot is the player's model: the editor's copy may still be behind
   // the takes the run wrote, and the transport, its scale and seeks must all describe what is actually heard.
-  const playbackProject = useMemo(() => {
-    const model = autoplayView && project && editedIds.size ? withLiveBlocks(autoplayView, project, editedIds) : playbackModel(autoplayView, project);
-    // The pause the window set its project to is what a listen going on waits: the run's snapshot may predate that edit,
-    // and the transport's scale must keep describing the pauses the queue really inserts.
-    return autoplayView && project && model
-      ? { ...model, settings: { ...model.settings, pause_same_ms: project.settings.pause_same_ms, pause_switch_ms: project.settings.pause_switch_ms } }
-      : model;
-  }, [autoplayView, project, editedIds]);
-  // The run's model as the callbacks outside this render see it: its snapshot with the blocks the window edited meanwhile,
-  // which is what playback, navigation and seeks must all resolve against.
-  const reconciledModel = useCallback(() => {
-    const snapshot = autoplayFresh.current;
-    const live = latestProject.current;
-    if (!snapshot) return live;
-    if (!live) return snapshot;
-    // The same model the transport shows: the window's edits over the run's snapshot, with its pause settings, so the
-    // queue's waits and the slider's scale cannot disagree.
-    return {
-      ...withLiveBlocks(snapshot, live, editedIdsRef.current),
-      settings: { ...snapshot.settings, pause_same_ms: live.settings.pause_same_ms, pause_switch_ms: live.settings.pause_switch_ms },
-    };
-  }, []);
+  const playbackProject = useMemo(() => autoplayView?.pid === pid && project
+    ? autoplayProject(autoplayView, project) : project, [autoplayView, project, pid]);
   const transportBlocks = useMemo<TransportBlock[]>(() => (playbackProject ? transportOf(playbackProject) : []), [playbackProject]);
   const playbackBlocks = useMemo(() => (playbackProject ? blockList(playbackProject) : []), [playbackProject]);
+  const playbackById = useMemo(() => new Map(playbackBlocks.map((b) => [b.id, b])), [playbackBlocks]);
+  const queue = useMemo(() => {
+    if (!remaining.length || !playbackProject) return remaining;
+    const ids = new Set(remaining);
+    return playbackBlocks.filter(b => ids.has(b.id) && !b.hidden &&
+      (currentPlaybackTake(playbackProject, b) || (job && waitingForJob === job.id && job.candidates?.has(b.id) &&
+        playbackProject.status?.[b.id]?.state !== "skipped"))).map(b => b.id);
+  }, [remaining, playbackBlocks, playbackProject, job, waitingForJob]);
   // An A/B audition or an older take is not the project's scale: it sounds on the block's own clock, as a stale-take
   // preview does.
-  const auditioning = !!playing && playingTake != null && (() => {
-    const b = playbackBlocks.find((x) => x.id === playing);
-    return !!b && activeTake(b)?.n !== playingTake;
-  })();
+  const current = playing && playbackProject ? currentPlaybackTake(playbackProject, playbackById.get(playing)) : null;
+  const validSource = !!current && !!sounding && current.n === sounding.n && current.file === sounding.file &&
+    current.key === sounding.key && current.created === sounding.created &&
+    current.cut?.[0] === sounding.cut?.[0] && current.cut?.[1] === sounding.cut?.[1];
+  const auditioning = !!playing && (preview || !validSource);
   const timeline = useMemo(
     () => timelineOf(transportBlocks, { pause_same_ms: playbackProject?.settings.pause_same_ms ?? 300, pause_switch_ms: playbackProject?.settings.pause_switch_ms ?? 600 }, continuous),
     [transportBlocks, playbackProject?.settings.pause_same_ms, playbackProject?.settings.pause_switch_ms, continuous],
   );
+  const nextId = !playing && continuous ? queue[0] : null;
+  const gap = useMemo(() => {
+    if (!nextId || !playbackProject) return null;
+    const before = transportBlocks.find(b => b.id === lastPlayedId);
+    const next = transportBlocks.find(b => b.id === nextId);
+    const total = before && next ? pauseAfter(before, next, playbackProject.settings) : 0;
+    return { total, entry: timeline.entries.find(e => e.id === nextId) };
+  }, [lastPlayedId, nextId, playbackProject, transportBlocks, timeline]);
+  const waitAt = gap?.entry ? pausePosition(gap.entry, gap.total - gapElapsed) : null;
+  const cancelSeek = useCallback(() => {
+    if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
+    seekTimer.current = null;
+    seekWanted.current = null;
+  }, []);
   const toggleContinuous = () => {
-    pauseLeft.current = null;
+    if (!session.active) return;
     const next = !continuous;
+    cancelSeek();
+    followTail.current = next && !auditioning;
+    if (!next) {
+      if (!playing) stopAudio();
+      else {
+        setWaitingForJob(null);
+        setQueue([]);
+      }
+    } else if (playing && !auditioning && playbackProject && !queue.length) {
+      const at = playbackBlocks.findIndex((b) => b.id === playing);
+      setQueue(playbackBlocks.slice(at + 1).filter((b) => currentPlaybackTake(playbackProject, b)).map((b) => b.id));
+    }
     setContinuous(next);
     const problem = writeContinuous(() => window.localStorage, next);
     if (problem) setJobError(problem);
@@ -408,97 +686,111 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   // The deferred seek reads the player's state when it runs, not the render that scheduled it: a pause pressed during
   // the wait, or a covering layer that paused the sound, must keep it paused.
   const pausedNow = useRef(paused);
-  const playingNow = useRef(playing);
-  const queueNow = useRef(queue);
   // The pause between two blocks is timed on the project's own scale, and a seek that runs later needs that scale as it
   // is now: reading it from the effect's dependencies would restart the pause on every edit.
-  const timelineNow = useRef(timeline);
-  useEffect(() => {
+  const playbackNow = useRef({ timeline, playbackProject, playbackById });
+  useLayoutEffect(() => {
     pausedNow.current = paused;
-    playingNow.current = playing;
-    playingTakeNow.current = playingTake;
-    queueNow.current = queue;
-    timelineNow.current = timeline;
+    playbackNow.current = { timeline, playbackProject, playbackById };
   });
   /** Jumps to a moment of the continuous player's scale: the block that holds it plays from its offset on. A drag sends
    * many moments, so the take restarts for the latest one rather than for every step of the slider. A seek while paused
    * loads that block where the moment says and leaves the player paused; a moment inside the pause between two blocks
    * waits what is left of that pause before the next one starts. */
   const seekToProject = (at: number) => {
+    if (!session.active) return;
+    if (auditioning && audio.current) {
+      audio.current.currentTime = Math.max(0, Math.min(at, audio.current.duration || at));
+      return;
+    }
     seekWanted.current = Math.max(0, at);
     if (seekTimer.current !== null) return;
+    setPendingAutoplay(false);
+    const revision = ++listenRevision.current;
     seekTimer.current = window.setTimeout(() => {
+      if (!session.active || revision !== listenRevision.current || seekTimer.current === null) return;
       seekTimer.current = null;
       const goal = seekWanted.current;
       seekWanted.current = null;
       if (goal === null) return;
-      // A completion run's queue plays from its read snapshot: the seek resolves against the same reconciled model the
-      // transport shows, so an edited take or a trim made to it is found at the coordinates the slider displays.
-      const snapshot = autoplayFresh.current;
-      const model = snapshot ? reconciledModel() : null;
-      const seekTimeline = model
-        ? timelineOf(transportOf(model), { pause_same_ms: model.settings.pause_same_ms ?? 300, pause_switch_ms: model.settings.pause_switch_ms ?? 600 }, continuous)
-        : timelineNow.current;
-      const hit = seekProject(seekTimeline.entries, goal);
-      if (!hit) { stopAudio(); return; }
-      // The refresh that brought this timeline may also have brought takes: resolve the order, the block and its take
-      // against the project as it is when the seek runs, not the render that scheduled it.
-      const live = model ?? latestProject.current;
-      const source = live ? blockList(live) : blocks;
-      const order = source.map((b) => b.id);
-      const from = order.indexOf(hit.id);
-      if (from < 0) return;
-      const block = source[from];
-      const take = activeTake(block);
-      if (!take) {
-        const next = source.slice(from).find((b) => activeTake(b));
-        if (next) playBlock(next, order.slice(order.indexOf(next.id) + 1), undefined, 0, pausedNow.current);
-        return;
-      }
+      const { timeline, playbackProject, playbackById } = playbackNow.current;
+      const hit = seekProject(timeline.entries, goal);
+      if (!hit || !playbackProject) { stopAudio(); return; }
+      const block = playbackById.get(hit.id);
+      const take = currentPlaybackTake(playbackProject, block);
+      if (!block || !take) { stopAudio(); return; }
+      const from = timeline.entries.findIndex((entry) => entry.id === hit.id);
+      followTail.current = continuous || followTail.current;
+      const rest = followTail.current ? timeline.entries.slice(from + 1).map(entry => entry.id) : [];
+      setWaitingForJob(null);
       // A seek into the pause after this block waits there instead of sounding the end of the block: the queue sets out
       // from the block after it, and the held listen stays held.
       if (continuous && hit.pauseLeft > 0) {
-        audio.current?.pause();
+        livePlayer?.stop();
+        session.release();
+        listening.current = true;
+        setLastPlayedId(hit.id);
         setPlaying(null);
+        setSounding(null);
         setPaused(pausedNow.current);
         gapWait.current = null;
+        gapTotal.current = timeline.entries[from].pause * 1000;
         gapLeft.current = hit.pauseLeft * 1000;
-        pauseLeft.current = null;
-        setWaitAt(goal);
-        setQueue(order.slice(from + 1));
+        setGapElapsed(gapTotal.current - gapLeft.current);
+        setQueue(rest);
         return;
       }
-      const hold = pausedNow.current && (!!playingNow.current || queueNow.current.length > 0);
-      // A seek within the block that is auditioning another take keeps that take: only the position moves, so the seek's
-      // offset is put on that take's own trim rather than silently bringing the active take back.
-      const audition = playingNow.current === block.id && playingTakeNow.current != null ? playingTakeNow.current : null;
-      const heard = audition != null ? block.takes.find((tk) => tk.n === audition) ?? take : take;
-      playBlock(block, order.slice(from + 1), audition ?? undefined, (heard.cut ? heard.cut[0] : 0) + hit.offset, hold);
-      pauseLeft.current = hit.pauseLeft > 0 ? hit.pauseLeft : null;
+      startTake(block, take, rest, (take.cut?.[0] ?? 0) + hit.offset, pausedNow.current);
     }, SEEK_THROTTLE_MS);
   };
-  useEffect(() => () => { if (seekTimer.current !== null) window.clearTimeout(seekTimer.current); }, []);
   const counts = blocks.reduce<Record<string, number>>((acc, b) => { const s = stateOf(b); acc[s] = (acc[s] ?? 0) + 1; return acc; }, {});
+  const displayCounts = useMemo(() => {
+    let ready = 0;
+    let skipped = 0;
+    for (const block of blocks) {
+      if (block.hidden || project?.status?.[block.id]?.state === "skipped") skipped++;
+      else if (project && currentPlaybackTake(project, block)) ready++;
+    }
+    return { ready, skipped };
+  }, [blocks, project]);
+  const bookStages = useMemo(() => summarizeBookStages(project, engines), [project, engines]);
+  const primarySelected = selected[0] ?? null;
+  const stageResultIndex = useMemo(() => {
+    if (!stageView || selected.length !== 1 || !primarySelected) return -1;
+    return bookStages.ids[stageView.fact].indexOf(primarySelected);
+  }, [bookStages, primarySelected, selected.length, stageView]);
+  const liveReturnSelection = useMemo(
+    () => returnSelection.filter((id) => blockIndex.has(id)),
+    [blockIndex, returnSelection],
+  );
   // A row the reader is working in stays drawn whatever the filter says of its block: a status the save brings in must
   // not unmount the field that holds newer keystrokes. A row just inserted joins them until the caret leaves it.
   const [keptRows, setKeptRows] = useState<readonly string[]>([]);
-  // The stored list loses an id the project no longer has: a Delete leaves no blur, and an Undo must not resurrect the
-  // retention of a row that outlived its block.
-  const blockIndexRef = useRef(blockIndex);
-  useEffect(() => { blockIndexRef.current = blockIndex; }, [blockIndex]);
-  const keepRow = useCallback((id: string) => setKeptRows((cur) => {
-    const alive = cur.filter((x) => blockIndexRef.current.has(x));
-    return alive.includes(id) ? alive : [...alive, id];
-  }), []);
   const releaseRow = useCallback((id: string) => setKeptRows((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur)), []);
-  const forgetRows = useCallback((ids: readonly string[]) => setKeptRows((cur) => (cur.some((x) => ids.includes(x)) ? cur.filter((x) => !ids.includes(x)) : cur)), []);
-  // A row the pointer is about to leave for another row stays until the click lands, or the row it leads to can move under
-  // the pointer and lose the click. A keyboard move has no click to protect and gets a short fallback.
-  const releaseRowAfterClick = (id: string) => {
-    const release = () => { window.removeEventListener("pointerup", release, true); releaseRow(id); };
-    window.addEventListener("pointerup", release, true);
-    window.setTimeout(() => { window.removeEventListener("pointerup", release, true); releaseRow(id); }, 400);
-  };
+  const retention = useRowRetention(releaseRow);
+  const keepRow = useCallback((id: string) => {
+    retention.cancel(id);
+    setKeptRows((cur) => cur.includes(id) ? cur : [...cur, id]);
+  }, [retention]);
+  const forgetRows = useCallback((ids: readonly string[]) => {
+    retention.forget(ids);
+    setKeptRows((cur) => cur.some((id) => ids.includes(id)) ? cur.filter((id) => !ids.includes(id)) : cur);
+  }, [retention]);
+  const previousRows = useRef({ pid, blockIndex });
+  useLayoutEffect(() => {
+    const previous = previousRows.current;
+    if (previous.pid === pid && previous.blockIndex === blockIndex) return;
+    previousRows.current = { pid, blockIndex };
+    if (previous.pid !== pid) setQuality(false);
+    // An insertion can request retention before its first index arrives. Only forget rows that disappeared.
+    const gone = (id: string) => previous.pid !== pid || (previous.blockIndex.has(id) && !blockIndex.has(id));
+    const removed = keptRows.filter(gone);
+    if (removed.length) forgetRows(removed);
+    if (panel !== null && gone(panel)) setPanel(null);
+    if (anchor !== null && gone(anchor)) setAnchor(null);
+    if (menu && (previous.pid !== pid || !blockIndex.has(menu.id))) setMenu(null);
+    if (selectedIds.some(gone)) setSelected(selectedIds.filter((id) => !gone(id)));
+  }, [pid, blockIndex, keptRows, forgetRows, panel, anchor, selectedIds, menu]);
   const keptIds = useMemo(() => new Set(keptRows.filter((id) => blockIndex.has(id))), [keptRows, blockIndex]);
   useEffect(() => {
     const h = (e: Event) => forgetRows((e as CustomEvent<readonly string[]>).detail);
@@ -510,10 +802,12 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     () => visibleBlocks(blocks, (b) => project?.status?.[b.id]?.state ?? "pending", shownState, shownReview, filterQuery, keptIds),
     [blocks, project, shownState, shownReview, filterQuery, keptIds],
   );
-  const shownIds = useMemo(() => new Set(shownBlocks.map((b) => b.id)), [shownBlocks]);
+  const shownOrder = useMemo(() => shownBlocks.map((b) => b.id), [shownBlocks]);
+  const shownIds = useMemo(() => new Map(shownOrder.map((id, index) => [id, index])), [shownOrder]);
   // A jump asked for from outside the list — the search bar, the quality report, the timeline, another window — must
   // reach a block the filter hides: the filters that hide it are cleared, and the row is shown once the list has it.
   const [revealNonce, setRevealNonce] = useState(0);
+  const [revealKeep, setRevealKeep] = useState<string | null>(null);
   const revealWant = useRef<{ id: string; focus?: boolean } | null>(null);
   const revealBlock = useCallback((id: string, how: { focus?: boolean } = {}) => {
     if (!shownIds.has(id)) {
@@ -523,14 +817,20 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       setMatchAt(0);
     }
     revealWant.current = { id, focus: how.focus };
+    setRevealKeep(id);
     setRevealNonce((n) => n + 1);
   }, [shownIds]);
   useEffect(() => {
     const want = revealWant.current;
     if (!want || !shownIds.has(want.id)) return;
+    const row = document.getElementById(rowId(want.id));
+    if (!row || row.hasAttribute("data-cold-block")) return;
     revealWant.current = null;
     showBlockRow(want.id, { smooth: true, focus: want.focus });
-  }, [revealNonce, shownIds]);
+  }, [revealNonce, revealKeep, shownIds]);
+  useLayoutEffect(() => {
+    if (revealKeep && !blockIndex.has(revealKeep)) setRevealKeep(null);
+  }, [blockIndex, revealKeep]);
   // dnd-kit keeps its sortable items by the identity of the array: one walk per project or filter, not per list render.
   const chapterItemIds = useMemo(
     () => new Map((project?.chapters ?? []).map((c) => [c.id, c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)])),
@@ -599,11 +899,11 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       },
       play: ({ id, on, from, take }) => {
         if (from !== undefined) throw bridgeError("speech_from");
-        if (!id && playing && paused) return resumeAudio();
+        if (!id && paused && (playing || queue.length)) return resumeAudio();
         if (!id) throw bridgeError("missing", { command: "player_play", field: "id" });
         const b = blocks.find((x) => x.id === id);
         if (!b) throw bridgeError("no_line", { id });
-        if (on) return listenFrom(b.id);
+        if (on) return playFromHere(b.id);
         if (!activeTake(b)) throw bridgeError("no_take", { id });
         if (take === undefined) { playBlock(b, []); return; }
         if (!b.takes.some((tk) => tk.n === take)) throw bridgeError("no_such_take", { id, take });
@@ -626,34 +926,96 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     },
   });
 
-  // A stop ends the run of blocks: a new listen starts with no pause, not with the pause after the block that played
-  // in the previous one. A seek asked for a moment ago is dropped too, so the slider cannot start the sound again.
-  const stopAudio = useCallback(() => {
-    audio.current?.pause();
+  const resetListen = useCallback(() => {
+    setWaitingForJob(null);
     setPlaying(null);
+    setSounding(null);
+    setPreview(false);
     setPaused(false);
     setQueue([]);
-    lastPlayedId.current = null;
-    pauseLeft.current = null;
+    setLastPlayedId(null);
+    setAutoplayView(null);
+    setGapElapsed(0);
+  }, []);
+  const clearListen = useCallback(() => {
+    setPendingAutoplay(false);
+    listenRevision.current++;
+    listening.current = false;
+    followTail.current = false;
     gapLeft.current = null;
     gapWait.current = null;
-    autoplayFresh.current = null;
-    setAutoplayView(null);
-    setEditedIds(new Set());
-    setWaitAt(null);
-    if (seekTimer.current !== null) window.clearTimeout(seekTimer.current);
-    seekTimer.current = null;
-    seekWanted.current = null;
-  }, []);
+    cancelSeek();
+  }, [cancelSeek]);
+  const stopAudio = useCallback(() => {
+    if (!session.active) return;
+    livePlayer?.stop();
+    session.release();
+    clearListen();
+    resetListen();
+  }, [clearListen, resetListen, session, livePlayer]);
+
+  // Reconcile the transport before publishing it; the layout cleanup owns the actual audio element.
+  if (playbackPid !== pid) {
+    setPlaybackPid(pid);
+    setPendingAutoplay(false);
+    setDiscoveryError(null);
+    setTextDialog(false);
+    setCasting(false);
+    setSplitting(false);
+    setNote(null);
+    setJob(null);
+    setStoppingJob(null);
+    setQueueList([]);
+    setJobError(null);
+    resetListen();
+  } else if (playing && !preview && !validSource) {
+    setPlaying(null);
+    setSounding(null);
+  } else if (!playing && !queue.length && (lastPlayedId !== null || waitingForJob !== null)) {
+    resetListen();
+  }
+  useLayoutEffect(() => {
+    session.mount((error) => {
+      stopAudio();
+      setJobError(errorText(error));
+    });
+    generation.current++;
+    latestJob.current = null;
+    submitting.current = null;
+    knownSynth.current = null;
+    pendingOutcomes.current.clear();
+    confirmedScopes.current.clear();
+    adoptedRun.current = null;
+    replacement.current = null;
+    peeking.current = null;
+    return () => {
+      generation.current++;
+      submissionEpoch.current++;
+      submitting.current?.invalidate();
+      waitingForCommit.current?.();
+      pendingNotice.current?.settle();
+      jobObserver.current?.abort();
+      jobObserver.current = null;
+      for (const observer of retiring.current) observer.abort();
+      retiring.current.clear();
+      handoff.current?.abort();
+      handoff.current = null;
+      session.unmount();
+      clearListen();
+    };
+  }, [session, clearListen, stopAudio]);
   // A pause between two blocks is part of the listen: with no block sounding the pause is the transport's to hold.
   const pauseAudio = () => {
-    if (playing) audio.current?.pause();
+    if (!session.active) return;
+    if (audio.current) session.pause();
     else if (!queue.length) return;
     else if (gapWait.current) {
       // What has not run of the pause waits with the held listen; the wait is over, so a second hold cannot shrink it.
       gapLeft.current = pauseLeftNow(gapWait.current);
+      setGapElapsed(gapTotal.current - gapLeft.current);
       gapWait.current = null;
     }
+    pausedNow.current = true;
     setPaused(true);
   };
   const pauseLatest = useRef(pauseAudio);
@@ -661,18 +1023,27 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   useEffect(() => {
     // A covering window that opens now is the newest window: the block menu, with its backdrop above the others, goes
     // first, and the sound pauses with it.
-    const pause = () => { setMenu(null); pauseLatest.current(); };
+    const pause = () => {
+      if (seekTimer.current === null) {
+        setPendingAutoplay(false);
+        listenRevision.current++;
+      }
+      setMenu(null);
+      pauseLatest.current();
+    };
     window.addEventListener(LAYER_OPENED, pause);
     return () => window.removeEventListener(LAYER_OPENED, pause);
   }, []);
   const resumeAudio = () => {
-    if (!playing) {
+    if (!session.active) return;
+    if (!audio.current) {
       if (queue.length) setPaused(false);
       return;
     }
-    if (!audio.current) return;
+    if (playing && !preview && !validSource) { stopAudio(); return; }
+    pausedNow.current = false;
     setPaused(false);
-    audio.current.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
+    session.play();
   };
   const editSpoken = () => {
     const b = playing ? blocks.find((x) => x.id === playing) : null;
@@ -697,269 +1068,596 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     open(12);
   };
   const changeRate = (r: number) => {
-    const wait = gapWait.current;
-    if (wait) {
-      // The pause runs on the player's speed: re-time what is left so a speed change mid-gap keeps the project's silence.
-      const left = pauseLeftNow(wait);
-      gapWait.current = startPause(left, r);
-      gapLeft.current = left;
-    }
     rate.current = r;
     setSpeed(r);
     if (audio.current) audio.current.playbackRate = r;
   };
   const takeSrc = useCallback((b: Block, take: Take) => {
     const fx = latestProject.current ? fxOf(latestProject.current, b) : null;
-    const url = speechApi.takeUrl(pid, take.file, fx, b.mix, take.cut, latestProject.current?.settings.loudness);
+    const url = speechApi.takeUrl(session.pid, take.file, fx, b.mix, take.cut, latestProject.current?.settings.loudness);
     return `${url}${url.includes("?") ? "&" : "?"}n=${take.n}`;
-  }, [pid]);
-  /** The next queued take, loading while the current one plays: the server renders a take's first play before it sends it. */
-  const preloaded = useRef<{ src: string; el: HTMLAudioElement } | null>(null);
-  const playBlock = useCallback((b: Block, rest: string[], n?: number, at = 0, hold = false) => {
-    const take = (n == null ? null : b.takes.find((tk) => tk.n === n)) ?? activeTake(b);
-    if (!take) return;
-    // A tail of hidden, deleted or skipped blocks cannot sound: the run ends here, not only when the queue is empty. The
-    // live lookup is built once for the whole tail.
-    const liveNow = latestProject.current;
-    const liveMap = new Map(liveNow ? blockList(liveNow).map((x) => [x.id, x]) : []);
-    const hasTail = rest.some((id) => {
-      const lb = liveMap.get(id) ?? null;
-      return !!lb && !lb.hidden && (liveNow?.status?.[id]?.state ?? "pending") !== "skipped";
-    });
-    audio.current?.pause();
-    const src = takeSrc(b, take);
-    const a = preloaded.current?.src === src ? preloaded.current.el : new Audio(src);
-    preloaded.current = null;
-    a.volume = volume.current;
-    a.playbackRate = rate.current;
+  }, [session]);
+  const startTake = useCallback((b: Block, take: Take, rest: string[], at = 0, hold = false) => {
+    if (!session.active) return;
+    cancelSeek();
+    livePlayer?.stop();
     const [from, to] = take.cut ?? [0, Infinity];
-    const startAt = Math.max(at, from);
-    const seekStart = () => { a.currentTime = Math.min(startAt, Math.max(0, a.duration - 0.05)); };
-    if (startAt > 0 && a.readyState >= HTMLMediaElement.HAVE_METADATA) seekStart();
-    else if (startAt > 0) a.addEventListener("loadedmetadata", seekStart, { once: true });
-    if (to < Infinity) a.addEventListener("timeupdate", () => {
-      if (a.currentTime >= to && !a.paused) {
-        a.pause();
-        if (audio.current !== a) return;
-        setPlaying(null);
-        // The take's own edge ended the listen, not its `onended`: the autoplay session is over too when nothing follows.
-        if (!rest.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
-      }
+    session.load(takeSrc(b, take), volume.current, rate.current, Math.max(at, from), to, () => {
+      setPlaying(null);
+      setSounding(null);
+      setPreview(false);
     });
-    audio.current = a;
     setPlaying(b.id);
-    setPlayingTake(take.n);
+    setSounding(take);
+    pausedNow.current = hold;
     setPaused(hold);
-    pauseLeft.current = null;
     gapWait.current = null;
     gapLeft.current = null;
-    setWaitAt(null);
-    lastPlayedId.current = b.id;
+    setGapElapsed(0);
+    listening.current = true;
+    setLastPlayedId(b.id);
     setQueue(rest);
-    a.onended = () => {
-      setPlaying(null);
-      // The autoplay session ends with its last block: the editor's copy is the player's model again.
-      if (!rest.length || !hasTail) { autoplayFresh.current = null; setAutoplayView(null); setEditedIds(new Set()); }
-    };
     // A seek made while paused loads and positions the take; the sound starts only when the reader resumes.
     if (hold) return;
-    a.play().catch((e: unknown) => { if (pausedBeforeStart(e)) return; setPlaying(null); setJobError(errorText(e)); });
-  }, [takeSrc]);
+    session.play();
+  }, [session, livePlayer, cancelSeek, takeSrc]);
 
-  useEffect(() => {
-    if (!job) return;
-    const tick = () => speechApi.queue(pid).then((r) => setQueueList(r.queue), () => undefined);
-    const timer = window.setInterval(tick, 2000);
-    return () => window.clearInterval(timer);
-  }, [job, pid]);
-  /** The pause the project gives between the block that played and the next of the queue, ms: a block's own pause
-   * after it wins; at the very start there is none. A seek into the pause carries what is left of it. The block is read
-   * from the project as it is now: its pause can be changed while it plays, and the next gap follows the change. */
-  const continuousPause = useCallback(() => {
-    const left = pauseLeft.current;
-    if (left !== null) return left * 1000;
-    // The scale is the transport's own: chapters are carried with the blocks, so a chapter boundary waits the same minimum
-    // silence the export places there, and the pauses come from the project the window has now.
-    const model = reconciledModel();
-    if (!model) return 0;
-    const scaled = transportOf(model);
-    const before = lastPlayedId.current ? scaled.find((b) => b.id === lastPlayedId.current) ?? null : null;
-    if (!before) return 0;
-    // The pause is measured to the next block that really sounds: a head the window hid, deleted, skipped or left
-    // unvoiced meanwhile is passed over, as the queue will pass it over.
-    const live = latestProject.current;
-    const liveMap = new Map(live ? blockList(live).map((b) => [b.id, b]) : []);
-    const nextId = queue.find((id) => {
-      const lb = liveMap.get(id);
-      if (live && (!lb || lb.hidden)) return false;
-      const b = scaled.find((x) => x.id === id) ?? null;
-      return !!b && b.duration != null && (model.status?.[id]?.state ?? "pending") !== "skipped";
-    }) ?? null;
-    const next = nextId ? scaled.find((b) => b.id === nextId) ?? null : null;
-    return pauseAfter(before, next, { pause_same_ms: model.settings.pause_same_ms, pause_switch_ms: model.settings.pause_switch_ms });
-  }, [queue, reconciledModel]);
-  useEffect(() => {
-    if (playing) return;
-    if (!queue.length) { autoplayFresh.current = null; return; }
-    const p = latestProject.current;
-    if (!p) return;
-    // A skipped block, or one gone elsewhere, takes no time: it leaves the queue before the pause to the next audible
-    // block is measured, so the pause after the block that played is waited once, not again for every hidden block.
-    const byId = new Map(blockList(p).map((x) => [x.id, x]));
-    const audible = dropSkipped(queue, (id) => {
-      const b = byId.get(id);
-      return !b || (p.status?.[id]?.state ?? "pending") === "skipped";
+  const playMedia = (file: string, [from, to]: [number, number]) => {
+    if (!session.active) return;
+    stopAudio();
+    session.load(speechApi.mediaUrl(pid, file), volume.current, rate.current, from, to, stopAudio);
+    session.play();
+  };
+
+  const playBlock = (b: Block, rest: string[], n?: number, at = 0, hold = false) => {
+    const take = n == null ? activeTake(b) : b.takes.find((tk) => tk.n === n);
+    if (!session.active || !take?.file.trim()) return;
+    stopAudio();
+    setPreview(true);
+    followTail.current = rest.length > 0;
+    startTake(b, take, rest, at, hold);
+  };
+
+  const confirmRemoval = useCallback((removed: QueueRemoval[], scope: "single" | "empty" | "all" = "single", started = Infinity) => {
+    if (!job || !session.active || latestJob.current !== job || !jobObserver.current) return;
+    // A clear covers unseen scopes too, but a late response must not erase a subsequent submission.
+    if (!Number.isFinite(started) && queueRevision !== queueSubmission.current) return;
+    if (Number.isFinite(started)) invalidatedQueueTicket.current = Math.max(invalidatedQueueTicket.current, started);
+    const pending = queueRead.current;
+    const cutoff = scope === "single" && Number.isFinite(started)
+      ? jobProgressVersion() : started;
+    if (Number.isFinite(cutoff)) acknowledgedRemoval.current = Math.max(acknowledgedRemoval.current, cutoff);
+    if (scope !== "single") {
+      if (queueRead.current?.owner === job && queueRead.current.ticket < started) {
+        queueRead.current.controller.abort();
+        queueRead.current = null;
+      }
+      if (scope === "all" && publishedQueueTicket.current < started) {
+        setQueueList([]);
+        return;
+      }
+    }
+    if (!removed.length) return;
+    if (publishedQueueTicket.current >= cutoff) return;
+    setQueueList(current => withoutRemoved(current, removed));
+    // Invalidate these identities in an outstanding read without dropping newer scopes it may carry.
+    if (pending?.owner === job && pending.ticket < cutoff) pending.removed.push(...removed);
+  }, [job, session, queueRevision]);
+  useLayoutEffect(() => {
+    if (job) return onQueueRemoved(pid, (n, started) => {
+      removalTickets.current.set(synthQueue, started);
+      if (n == null) confirmRemoval(synthQueue, "all", started);
+      else confirmRemoval([n], "single", started);
     });
-    if (audible.length !== queue.length) { setQueue([...audible]); return; }
-    // The reader held the listen in the pause: the remainder waits with it, and the transport keeps its stop.
-    if (paused) return;
+  }, [pid, job, synthQueue, confirmRemoval]);
+  const readQueue = useCallback(async (owner: NonNullable<typeof job>) => {
+    const observer = jobObserver.current;
+    if (!observer || observer.signal.aborted || latestJob.current !== owner) return;
+    queueRead.current?.controller.abort();
+    const controller = new AbortController();
+    const read = { owner, controller, ticket: 0, refresh: false, removed: [] as QueueRemoval[] };
+    queueRead.current = read;
+    const signal = AbortSignal.any([observer.signal, controller.signal]);
+    const current = () => session.active && !signal.aborted && latestJob.current === owner;
+    try {
+      do {
+        read.refresh = false;
+        read.ticket = jobProgressVersion();
+        read.removed = [];
+        try {
+          const response = await jobRead(signal, request => bindQueueSignal(speechApi.queue(pid), request));
+          // A GET requested during DELETE is dispatched after the acknowledgement.
+          const dispatched = queueResponseTicket(response.queue);
+          const ticket = dispatched ?? read.ticket;
+          if (current() && ticket > Math.max(publishedQueueTicket.current, invalidatedQueueTicket.current)) {
+            publishedQueueTicket.current = ticket;
+            setQueueList(dispatched === undefined ? withoutRemoved(response.queue, read.removed) : response.queue);
+            setQueueError(null);
+          }
+        } catch (error) {
+          if (current()) setQueueError(errorText(error));
+        }
+      } while (read.refresh && current());
+    } finally {
+      if (queueRead.current?.controller === controller) queueRead.current = null;
+    }
+  }, [pid, session]);
+  useEffect(() => {
+    setQueueError(null);
+    if (!job) return;
+    const tick = () => {
+      if (queueRead.current?.owner !== job) void readQueue(job);
+    };
+    void tick();
+    const timer = window.setInterval(tick, 2000);
+    return () => {
+      window.clearInterval(timer);
+      if (queueRead.current?.owner === job) queueRead.current.controller.abort();
+    };
+  }, [job, readQueue]);
+  useLayoutEffect(() => {
+    if (!session.active || playing || !listening.current) return;
+    if (audio.current) {
+      session.release();
+      cancelSeek();
+    }
+    if (!queue.length) {
+      clearListen();
+      return;
+    }
+    const resolve = (id: string) => {
+      const { playbackProject: model, playbackById } = playbackNow.current;
+      const b = playbackById.get(id);
+      const take = model && currentPlaybackTake(model, b);
+      const state = model?.status?.[id]?.state ?? "pending";
+      const following = waitingForJob !== null && waitingForJob === latestJob.current?.id;
+      const move = queueMove(b && !b.hidden ? { state, hasTake: !!take } : null, following, !following);
+      return { b, take, move };
+    };
     // The next block plays once the pause the project gives between the two has passed when the player is continuous.
     // While a voicing run may still give that block its take the queue looks at its head again instead of stopping:
     // the head has no timer of its own otherwise, and the queue would stall until something else moved it.
-    const pause = continuous ? Math.max(0, gapLeft.current ?? continuousPause()) : 0;
+    const total = gap?.total ?? 0;
+    const spent = gapLeft.current === null ? 0 : gapTotal.current - gapLeft.current;
+    const pause = Math.max(0, total - spent);
+    gapTotal.current = total;
     gapLeft.current = pause;
     // The pause is timed from the moment its wait began; a slice only says when to look at the clock again, so the
     // heard silence is exactly the pause the scale shows, a late timer does not stretch it, and a hold keeps the rest.
     // The player's speed applies to the silence too: the wait runs in real time at `rate`, while `pause` is project time.
-    const wait = startPause(pause, rate.current);
+    if (paused) return;
+    const wait = startPause(pause, speed);
     gapWait.current = wait;
-    // The transport draws its own slider through the pause: where the next block starts less what the pause still owes.
-    const nextEntry = timelineNow.current.entries.find((e) => e.id === queue[0]) ?? null;
-    const show = (left: number) => setWaitAt(continuous && nextEntry ? pausePosition(nextEntry, left) : null);
-    show(pause);
+    let disposed = false;
     let timer = 0;
     const move = () => {
-      // The pause has been waited out: what a seek kept of it is spent.
-      pauseLeft.current = null;
-      const p = latestProject.current;
-      if (!p) return;
+      if (disposed || !session.active || pausedNow.current || audio.current || seekTimer.current !== null) return;
       const [next, ...rest] = queue;
-      // The block is resolved against the project as it is now, and its data against the run's reconciled model: a block
-      // deleted or hidden during the pause does not sound, and an edit made to it is what the queue plays.
-      const liveNext = blockList(p).find((x) => x.id === next) ?? null;
-      const model = reconciledModel();
-      if (!liveNext || liveNext.hidden || (p.status?.[next]?.state ?? "pending") === "skipped") { setQueue(rest); return; }
-      const b = model ? blockList(model).find((x) => x.id === next) ?? null : liveNext;
-      const state = model?.status?.[next]?.state ?? "pending";
-      const queued = queueMove(b ? { state, hasTake: !!activeTake(b) } : null, !!latestJob.current || runPending.current);
-      if (queued === "play" && b) playBlock(b, rest);
+      const { b, take, move: queued } = resolve(next);
+      if (queued === "play" && b && take) startTake(b, take, rest);
       else if (queued === "skip") setQueue(rest);
-      else if (queued === "stop") {
-        autoplayFresh.current = null;
-        setAutoplayView(null);
-        setEditedIds(new Set());
-        setQueue([]);
-      } else {
+      else if (queued === "stop") stopAudio();
+      else {
         // The head is still being voiced: the transport holds the position where it will start instead of falling back
         // to the end of the project while the queue polls.
-        const entry = timelineNow.current.entries.find((e) => e.id === next) ?? null;
-        if (entry) setWaitAt(pausePosition(entry, 0));
+        setGapElapsed(total);
         timer = window.setTimeout(move, QUEUE_POLL_MS);
       }
     };
     const slice = () => {
       const cur = gapWait.current;
-      if (!cur) return;
+      if (disposed || cur !== wait) return;
       const left = pauseLeftNow(cur);
       if (left <= 0) {
         gapWait.current = null;
         // The pause is spent, not absent: a hold while the queue is still waiting for the next take must not wait the
         // whole pause again. A block that starts, a stop or a new listen sets the ref where it belongs.
         gapLeft.current = 0;
-        setWaitAt(null);
         move();
         return;
       }
       gapLeft.current = left;
-      show(left);
+      setGapElapsed(total - left);
       timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, left / cur.rate));
     };
-    timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / rate.current));
-    return () => window.clearTimeout(timer);
-  }, [playing, queue, playBlock, continuous, continuousPause, paused, reconciledModel]);
-  useEffect(() => {
-    const p = latestProject.current;
-    const b = playing && queue.length && p ? blockList(p).find((x) => x.id === queue[0]) : undefined;
-    const take = b && p?.status?.[b.id]?.state === "ready" ? activeTake(b) : undefined;
-    if (!b || !take) return;
-    const src = takeSrc(b, take);
-    if (preloaded.current?.src === src) return;
-    const el = new Audio(src);
-    el.preload = "auto";
-    preloaded.current = { src, el };
-  }, [playing, queue, project, takeSrc]);
-
-  const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
-    // The editor's copy when the run started: what changed while the completion read was on its way is a local edit, while
-    // a take the read brings is the run's own work and must not be mistaken for one.
-    const editorAtStart = latestProject.current;
-    setJobError(null);
-    let startedJob: string | undefined;
-    try {
-      const provider = project ? CLOUD_ENGINE_NAMES[project.settings.engine] : undefined;
-      if (provider && !(await askCloud("speech", provider))) return;
-      await flush();
-      const r = await speechApi.synth(pid, scope);
-      if (r.queued != null) {
-        pushActivity(t("speech.queuedAt", { n: r.queued }), "work");
-        setQueueList((await speechApi.queue(pid)).queue);
-        return;
+    timer = window.setTimeout(slice, Math.min(GAP_SLICE_MS, pause / speed));
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+      if (gapWait.current === wait) {
+        gapLeft.current = pauseLeftNow(wait);
+        gapWait.current = null;
       }
-      startedJob = r.job_id;
-      // A Listen-from-here run is tracked as the suffix it asked for: earlier blocks are not part of it, so their rows
-      // keep their voicing action instead of offering to cancel this run.
-      const runOrder = latestProject.current ? blockList(latestProject.current).map((b) => b.id) : [];
-      const fromAt = scope.ids === undefined && scope.from !== undefined ? runOrder.indexOf(scope.from) : -1;
-      setJob({ id: startedJob, ids: scope.ids ?? null, suffix: fromAt >= 0 ? runOrder.slice(fromAt) : null, forced: !!scope.force });
-      await followJob(startedJob, "synth");
-      // The project can ask for the result to sound once the run ends: the block it voiced, or the whole book from the
-      // first block that got a take. Nothing is started when nothing was voiced, and a run started to voice what a
-      // listen already plays does not restart that listen: its queue goes on instead of jumping back to the first take.
-      // The window follows the run through change notices whose last one may still be on its way: the decision reads the
-      // project the server holds now, so the blocks the run voiced are ready here too. The read only looks at that copy —
-      // it does not become the window's and does not advance the revision its copy is at, so an answer that comes back
-      // after newer typing cannot replace the typing, the next save still meets the merge path if the job saved, and it
-      // is safe while a save waits to be made.
-      const local = latestProject.current;
-      const fresh = local?.settings.autoplay
-        ? await speechApi.peek(pid).catch((e: unknown) => { setJobError(errorText(e)); return null; })
-        : null;
-      const p = fresh ?? local;
-      // The reader may have turned autoplay off while the read was in flight: the choice is the local project's now, not
-      // the snapshot the read answered with.
-      if (p && latestProject.current?.settings.autoplay && scope.from === undefined && mounted.current && !coveringLayerOpen()) {
-        if (scope.ids?.length === 1) {
-          const b = blockList(p).find((x) => x.id === scope.ids![0]);
-          if (b && activeTake(b)) playBlock(b, []);
-        } else {
-          // The head and the queue come from the run's reconciled model: an edit that landed while the completion read was
-          // on its way stands in for the older answer, the read's fresh takes serve the blocks it did not touch, and a head
-          // the window hid, deleted or left without a ready take is passed over. Nothing starts when none is left.
-          const liveNow = latestProject.current;
-          const edits = editorAtStart && liveNow ? changedBlocks(editorAtStart, liveNow) : new Set<string>();
-          const model = liveNow ? withLiveBlocks(p, liveNow, edits) : p;
-          const liveMap = new Map(liveNow ? blockList(liveNow).map((b) => [b.id, b]) : []);
-          const usable = (id: string): Block | null => {
-            const lb = liveMap.get(id);
-            if (liveNow && (!lb || lb.hidden)) return null;
-            const mb = blockList(model).find((b) => b.id === id) ?? null;
-            return mb && activeTake(mb) && model.status?.[id]?.state === "ready" ? mb : null;
+    };
+  }, [playing, queue, startTake, gap, paused, stopAudio, speed, session, waitingForJob, cancelSeek, clearListen]);
+
+  const retireControls = useCallback((finished: NonNullable<typeof job>) => {
+    if (!session.active || latestJob.current !== finished || !jobObserver.current) return;
+    jobObserver.current = null;
+    setJob(null);
+    setStoppingJob(null);
+    setQueueList([]);
+    setQueueOpen(false);
+  }, [session]);
+  const finishJob = useCallback((finished: NonNullable<typeof job>) => {
+    if (!session.active || latestJob.current !== finished) return;
+    pendingNotice.current?.settle();
+    handoff.current?.abort();
+    handoff.current = null;
+    peeking.current = null;
+    replacement.current = null;
+    retireControls(finished);
+    setPendingAutoplay(false);
+    latestJob.current = null;
+    refreshJobs(value => value + 1);
+  }, [session, retireControls]);
+  const observeSynth = useCallback(async (id: string, observer: AbortController, discovery?: Discovery) => {
+    const { signal } = observer;
+    const isCurrent = () => session.active && jobObserver.current === observer && latestJob.current?.id === id;
+    const onConnection = (problem: JobStreamError | null) => {
+      if (!signal.aborted && isCurrent()) setDiscoveryError(problem ? errorText(problem) : null);
+    };
+    // Keep the caller's scope and autoplay continuation alive while discovery reconnects.
+    while (!signal.aborted) {
+      const retryAt = Date.now() + 5000;
+      try {
+        await followJob(id, "synth", { pid, signal, isCurrent, onConnection, recoverStream: true, ...discovery });
+        return;
+      } catch (error) {
+        if (signal.aborted || !(error instanceof JobStreamError)) throw error;
+        if (!isCurrent()) {
+          await followJob(id, "synth", { pid, signal, isCurrent });
+          return;
+        }
+        setDiscoveryError(errorText(error));
+        discovery = await new Promise<Discovery | undefined>(resolve => {
+          let timer: number | undefined;
+          const abort = () => resume(undefined);
+          const resume = (found: Discovery | undefined) => {
+            unsubscribe();
+            window.clearTimeout(timer);
+            signal.removeEventListener("abort", abort);
+            if (recovery.current === resume) recovery.current = null;
+            resolve(found);
           };
-          const queueOrder = blockList(model).map((b) => b.id);
-          const head = queueOrder.map((id) => usable(id)).find((b): b is Block => b !== null) ?? null;
-          if (head) {
-            stopAudio();
-            // The snapshot belongs to the queue that starts now: stopAudio clears the previous session's refs, so it is
-            // installed after the reset and serves the blocks after the head with the reconciled edits over it.
-            setEditedIds(edits);
-            autoplayFresh.current = p;
-            setAutoplayView(p);
-            playBlock(head, queueOrder.slice(queueOrder.indexOf(head.id) + 1));
+          const unsubscribe = useStore.subscribe(state => {
+            if (state.terminalJobs.has(id)) resume(undefined);
+          });
+          recovery.current = resume;
+          if (useStore.getState().terminalJobs.has(id)) return resume(undefined);
+          signal.addEventListener("abort", abort, { once: true });
+          const delay = retryAt - Date.now();
+          if (delay > 0) timer = window.setTimeout(() => refreshJobs(value => value + 1), delay);
+          else refreshJobs(value => value + 1);
+        });
+        if (signal.aborted) throw error;
+        const terminal = useStore.getState().terminalJobs.get(id);
+        if (terminal) {
+          if (isCurrent()) setDiscoveryError(null);
+          if (terminal.status === "cancelled") throw new JobCancelledError();
+          if (terminal.status === "error") throw jobFailure(terminal.error ?? discovery?.snapshot.error, terminal.kind);
+          return;
+        }
+        if (!isCurrent()) {
+          await followJob(id, "synth", { pid, signal, isCurrent, ...discovery });
+          return;
+        }
+        if (!discovery) throw error;
+      }
+    }
+  }, [pid, session, t]);
+  const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
+    // Playback intent belongs to the click, even if another submission is still pending.
+    const autoplayRevision = playing || queue.length || audio.current ? null : listenRevision.current;
+    const epoch = submissionEpoch.current;
+    const canSubmit = () => session.active && submissionEpoch.current === epoch;
+    if (!latestProject.current || !canSubmit() || stoppingJob) return;
+    while (submitting.current?.gate) {
+      await submitting.current.gate;
+      if (!canSubmit()) return;
+    }
+    submitting.current?.invalidate();
+    handoff.current?.abort();
+    handoff.current = null;
+    if (pendingNotice.current?.id) {
+      replacement.current = pendingNotice.current.id;
+      pendingNotice.current.settle();
+    }
+    let release!: () => void;
+    let cancel!: () => void;
+    let deadline: number | undefined;
+    const cancelled = new Promise<void>(resolve => { cancel = resolve; });
+    const verification = new AbortController();
+    let invalidated = false;
+    // The deadline releases serialization only. Until superseded, the response
+    // may still supply local scope to the observer discovered for this POST.
+    const submission: Submission = {
+      gate: new Promise<void>(resolve => { release = resolve; }),
+      foreignJobs: new Set(),
+      terminals: new Map(),
+      invalidate: () => {
+        invalidated = true;
+        verification.abort();
+        cancel();
+        waitingForCommit.current?.();
+        submitted();
+      },
+    };
+    const releaseGate = () => {
+      window.clearTimeout(deadline);
+      submission.gate = null;
+      release();
+    };
+    const submitted = () => {
+      if (submitting.current === submission) {
+        submitting.current = null;
+        if (!latestJob.current || recovery.current || replacement.current || pendingNotice.current) refreshJobs(value => value + 1);
+      }
+      releaseGate();
+    };
+    submitting.current = submission;
+    deadline = window.setTimeout(() => {
+      releaseGate();
+      if (submission.dispatch && !jobObserver.current) submission.dispatch.append = false;
+      if (!jobObserver.current || pendingNotice.current || replacement.current) refreshJobs(value => value + 1);
+    }, 5000);
+    if (!jobObserver.current || recovery.current) refreshJobs(value => value + 1);
+    const runGeneration = ++generation.current;
+    setPendingAutoplay(false);
+    const currentRun = () => !invalidated && canSubmit() && generation.current === runGeneration;
+    setJobError(null);
+    let startedJob: typeof job = null;
+    try {
+      // Both consent and flushing may yield to an engine change.
+      while (currentRun() && latestProject.current) {
+        const engine: SpeechProject["settings"]["engine"] = latestProject.current.settings.engine;
+        const provider = CLOUD_ENGINE_NAMES[engine];
+        if (provider && !(await Promise.race([askCloud("speech", provider), cancelled]))) return;
+        if (!currentRun()) return;
+        if (latestProject.current?.settings.engine !== engine) continue;
+        const beforeFlush = latestProject.current;
+        const idle = !diagnosticActivity.isBusy();
+        await Promise.race([flushStrict(), cancelled]);
+        if (!currentRun()) return;
+        // A merge can acknowledge a different engine before React commits the saved document.
+        const unchangedUnversioned = idle && beforeFlush === latestProject.current && !isObsoleteSnapshot(beforeFlush)
+          && projectRev(pid) === undefined && !diagnosticActivity.isBusy();
+        if (!unchangedUnversioned && !committedWriter.current()) {
+          await new Promise<void>(resolve => {
+            waitingForCommit.current = resolve;
+            requestCommit(value => value + 1);
+          });
+          if (!currentRun()) return;
+          if (!committedWriter.current()) throw new Error(t("speech.changedElsewhere"));
+        }
+        if (latestProject.current?.settings.engine === engine) break;
+      }
+      if (!currentRun() || !latestProject.current) return;
+      // Only recordings made after dispatch can be results of this synthesis.
+      const editorAtStart = latestProject.current;
+      const submittedAt = Date.now();
+      submission.dispatch = {
+        at: submittedAt, version: jobProgressVersion(),
+        append: !!jobObserver.current, searchUntil: submittedAt + 30_000,
+        baseline: knownSynth.current !== null,
+        predecessors: new Set(knownSynth.current),
+      };
+      for (const id of submission.terminals.keys()) submission.dispatch.predecessors.add(id);
+      if (latestJob.current) submission.dispatch.predecessors.add(latestJob.current.id);
+      if (!submission.gate && !jobObserver.current) refreshJobs(value => value + 1);
+      // Retiring the gate cannot retract an accepted POST. A late answer may request
+      // discovery, but must never install its own observer over a successor.
+      const response = speechApi.synth(pid, scope).then(async answer => {
+        const adopted = adoptedRun.current;
+        if (!currentRun() && canSubmit() && answer.queued == null &&
+            !useStore.getState().terminalJobs.has(answer.job_id)) {
+          // An append can win the gate before discovery. Only the original POST
+          // identifies the scope; it cannot take back controls or playback.
+          const run = autoplayRun(pid, runGeneration, answer.job_id, editorAtStart, scope);
+          const owner = { id: run.jobId, ids: run.ids, suffix: run.suffix, forced: run.forced,
+            candidates: run.candidates, submittedAt };
+          if (latestJob.current?.id === answer.job_id) {
+            if (adopted && adopted.observer === jobObserver.current && latestJob.current.submittedAt == null) {
+              adopted.restoreScope(owner);
+            }
+          } else if (!submission.terminals.has(answer.job_id)) {
+            const scopes = confirmedScopes.current;
+            if (scopes.size >= 500) scopes.delete(scopes.keys().next().value!);
+            scopes.set(answer.job_id, owner);
+          }
+        }
+        // Identifying a completed local job owes a notification even if the
+        // request has lost its right to install controls or start playback.
+        const outcome = submission.terminals.get(answer.job_id);
+        if (session.active && outcome && !useStore.getState().terminalJobs.has(answer.job_id)) {
+          await followJob(answer.job_id, "synth", { pid, ...outcome });
+        }
+        if (!currentRun() && session.active && latestJob.current?.id !== answer.job_id &&
+            !useStore.getState().terminalJobs.has(answer.job_id)) {
+          pendingOutcomes.current.add(answer.job_id);
+          if (!pendingNotice.current) beginValidation(answer.job_id);
+          refreshJobs(value => value + 1);
+        }
+        return answer;
+      });
+      const r = await Promise.race([response, cancelled]);
+      if (!r || !currentRun()) return;
+      const discovered = adoptedRun.current;
+      const ownerAtReply = latestJob.current;
+      let verified: Verification | undefined;
+      let confirmed: Discovery | undefined;
+      let terminal = submission.terminals.get(r.job_id);
+      let verifiedNewer = false;
+      if (r.queued == null && discovered?.submission === submission && ownerAtReply &&
+          ownerAtReply.id !== r.job_id && jobObserver.current === discovered.observer &&
+          !useStore.getState().terminalJobs.has(r.job_id)) {
+        // Verification belongs to this POST, not to the observer it may outlive.
+        pendingOutcomes.current.add(r.job_id);
+        const version = jobProgressVersion();
+        try {
+          const { jobs } = await jobRead(verification.signal, signal => api.jobs(pid, signal));
+          verified = { jobs, version };
+        } catch (error) {
+          if (!currentRun()) return;
+          setDiscoveryError(errorText(error));
+          if (!pendingNotice.current) beginValidation(r.job_id);
+          const retry = new Promise<Verification>(resolve => { submission.retry = resolve; });
+          refreshJobs(value => value + 1);
+          const result = await Promise.race([retry, cancelled]);
+          if (!result) return;
+          verified = result;
+        }
+        if (!currentRun()) return;
+        const jobs = verified.jobs.filter(j => j.pid === pid && j.kind === "synth");
+        const incoming = jobs.find(j => j.id === r.job_id);
+        const prior = jobs.find(j => j.id === ownerAtReply.id);
+        const current = latestJob.current;
+        if (prior && prior.status !== "running" && prior.status !== "queued" && current === ownerAtReply &&
+            incoming?.status !== "running" && incoming?.status !== "queued") {
+          if (recovery.current) recovery.current({ snapshot: prior, discoveryVersion: verified.version });
+          else reconcileJobProgress(prior, verified.version);
+          // The adopted observer handles its own error. Wait for its controls
+          // to retire before validating a completed local playback intent.
+          await Promise.allSettled([discovered.completion]);
+          if (!currentRun()) return;
+          finishJob(ownerAtReply);
+        }
+        if (!incoming) {
+          if (current?.id !== r.job_id) return;
+        } else {
+          confirmed = { snapshot: incoming, discoveryVersion: verified.version };
+          if (incoming.status !== "running" && incoming.status !== "queued") {
+            terminal = confirmed;
+            pendingOutcomes.current.delete(r.job_id);
+            verifiedNewer = !!prior && (incoming.created_at != null && prior.created_at != null &&
+              incoming.created_at !== prior.created_at ? incoming.created_at > prior.created_at :
+              jobs.indexOf(incoming) < jobs.indexOf(prior));
+          } else {
+            if (current && current !== ownerAtReply && current.id !== r.job_id) return;
+            if (incoming.status === "queued" && prior?.status === "running") return;
           }
         }
       }
+      // A background follower may have published the result already. Its
+      // cached rejection still belongs to this local submission.
+      if (terminal || useStore.getState().terminalJobs.has(r.job_id)) {
+        await followJob(r.job_id, "synth", { pid, ...terminal });
+        if (!currentRun()) return;
+      }
+      const outcome = useStore.getState().terminalJobs.get(r.job_id);
+      if (outcome) {
+        const adopted = submission.adopted;
+        const earlier = adopted?.created_at != null && terminal?.snapshot.created_at != null &&
+          adopted.created_at < terminal.snapshot.created_at;
+        if (outcome.status !== "done" || r.queued != null || latestJob.current ||
+            (adopted && adopted.id !== r.job_id && !earlier && !(verifiedNewer && adopted.id === ownerAtReply?.id))) return;
+        // Reporting a terminal does not consume the local playback intent.
+        if (!pendingNotice.current) beginValidation(null);
+      }
+      if (r.queued != null && latestJob.current?.id !== r.job_id) {
+        pendingOutcomes.current.add(r.job_id);
+        replacement.current = r.job_id;
+      }
+      submitted();
+      if (r.queued != null) {
+        pushActivity(t("speech.queuedAt", { n: r.queued }), "work");
+        const owner = latestJob.current;
+        if (owner?.id === r.job_id) {
+          invalidatedQueueTicket.current = jobProgressVersion();
+          setQueueRevision(++queueSubmission.current);
+          void readQueue(owner);
+        }
+        return;
+      }
+      const run = autoplayRun(pid, runGeneration, r.job_id, editorAtStart, scope);
+      const previous = latestJob.current;
+      const oldObserver = jobObserver.current;
+      const matching = previous?.id === run.jobId && adoptedRun.current?.submission === submission && adoptedRun.current.observer === oldObserver
+        ? adoptedRun.current : null;
+      if (previous?.id === run.jobId && !matching) return;
+      if (!matching && previous && oldObserver && !peeking.current && !useStore.getState().terminalJobs.has(previous.id)) {
+        // The POST can overtake the preceding terminal SSE. Keep its listener until either source settles it.
+        retiring.current.add(oldObserver);
+        const resume = recovery.current;
+        recovery.current = null;
+        const discoveryVersion = verified?.version ?? jobProgressVersion();
+        const priorRead = verified ? Promise.resolve(verified) : jobRead(oldObserver.signal, signal => api.jobs(pid, signal));
+        void priorRead.then(({ jobs }) => {
+          if (oldObserver.signal.aborted || !retiring.current.has(oldObserver)) return;
+          const prior = jobs.find(j => j.pid === pid && j.kind === "synth" && j.id === previous.id);
+          if (resume) resume(prior && { snapshot: prior, discoveryVersion });
+          else if (prior && prior.status !== "queued" && prior.status !== "running") {
+            reconcileJobProgress(prior, discoveryVersion);
+          }
+        }, (error: unknown) => {
+          if (oldObserver.signal.aborted || !retiring.current.has(oldObserver)) return;
+          resume?.(undefined);
+          if (session.active && latestJob.current === previous && jobObserver.current === oldObserver) {
+            setDiscoveryError(errorText(error));
+          }
+        });
+      }
+      setDiscoveryError(null);
+      peeking.current = null;
+      replacement.current = null;
+      startedJob = { id: run.jobId, ids: run.ids, suffix: run.suffix, forced: run.forced, candidates: run.candidates, submittedAt };
+      latestJob.current = startedJob;
+      if (!outcome) {
+        pendingOutcomes.current.delete(run.jobId);
+        const observer = matching?.observer ?? new AbortController();
+        jobObserver.current = observer;
+        if (!matching) {
+          setQueueList([]);
+          setQueueOpen(false);
+        }
+        setJob(startedJob);
+        await (matching?.completion ?? observeSynth(run.jobId, observer, confirmed)).finally(() => {
+          observer.abort();
+          retiring.current.delete(observer);
+        });
+        // Keep the run identity for handoff validation, not for queue or Stop controls.
+        retireControls(startedJob);
+      }
+      const eligible = () => currentRun() && latestJob.current === startedJob &&
+        !replacement.current &&
+        autoplayRevision === listenRevision.current && latestProject.current?.settings.autoplay && !coveringLayerOpen();
+      const waitForValidation = async () => {
+        while (pendingNotice.current && eligible()) await pendingNotice.current.decision;
+      };
+      if (scope.from !== undefined || !run.candidates.size || !eligible()) return;
+      setPendingAutoplay(true);
+      if (pendingNotice.current) await waitForValidation();
+      if (!eligible()) return;
+      peeking.current = run.jobId;
+      let fresh: SpeechProject;
+      try {
+        fresh = await speechApi.peek(pid);
+      } catch (error) {
+        if (pendingNotice.current) await waitForValidation();
+        if (eligible()) setJobError(errorText(error));
+        return;
+      }
+      if (pendingNotice.current) await waitForValidation();
+      const live = latestProject.current;
+      if (!live || !eligible()) return;
+      const snapshot = { ...run, fresh };
+      const model = autoplayProject(snapshot, live);
+      if (!hasResult(snapshot, model)) return;
+      const order = blockList(model);
+      const at = order.findIndex(b => currentPlaybackTake(model, b));
+      const head = order[at];
+      const take = currentPlaybackTake(model, head);
+      if (!take) return;
+      stopAudio();
+      setAutoplayView(snapshot);
+      followTail.current = true;
+      startTake(head, take, order.slice(at + 1).map(b => b.id));
     } catch (e) {
-      if (e instanceof JobCancelledError) return;
+      if (!currentRun()) return;
+      if (e instanceof JobCancelledError) {
+        if (startedJob && latestJob.current === startedJob) livePlayer?.stop();
+        return;
+      }
       setJobError(errorText(e));
       if (e instanceof ApiError && e.code === "no_voice") {
         setCastOpen(true);
@@ -969,171 +1667,729 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       if (mend) openSettings(mend);
       if (e instanceof ApiError && e.code === "no_model") setSettings(true);
     } finally {
-      runPending.current = false;
-      if (startedJob) {
-        setJob((current) => current?.id === startedJob ? null : current);
-        setStoppingJob((current) => current === startedJob ? null : current);
-      }
+      submitted();
+      if (startedJob) finishJob(startedJob);
     }
   };
-  /** A voicing of this project started elsewhere (the agent, another window) is followed here as if started here. */
-  const adoptJob = useCallback((id: string) => {
-    void speechApi.queue(pid).then((r) => setQueueList(r.queue), () => undefined);
-    if (latestJob.current?.id === id) return;
-    setJob({ id, ids: null });
-    void api.watchJob(id, () => undefined).catch((e: unknown) => {
-      if (!(e instanceof JobCancelledError)) setJobError(errorText(e));
-    }).finally(() => {
-      setJob((current) => current?.id === id ? null : current);
-      setStoppingJob((current) => current === id ? null : current);
-    });
-  }, [pid]);
-  useChanged(JOBS_CHANGED, (n) => {
-    if (n.pid !== pid || n.kind !== "synth" || isMine(n) || !n.job_id) return;
-    adoptJob(n.job_id);
+  // A service reconnect has no announced id, but must gate autoplay just like a job notice.
+  const beginValidation = useCallback((id: string | null) => {
+    pendingNotice.current?.settle();
+    let resolve!: () => void;
+    const decision = new Promise<void>(done => { resolve = done; });
+    pendingNotice.current = {
+      id, decision,
+      settle: () => {
+        if (pendingNotice.current?.decision === decision) pendingNotice.current = null;
+        resolve();
+      },
+    };
+  }, []);
+  useChanged(JOBS_CHANGED, (notice) => {
+    if ((notice.pid ?? notice.project_id) !== pid || !notice.job_id ||
+        (notice.kind && notice.kind !== "synth" && notice.kind !== "resume")) return;
+    const submission = submitting.current;
+    if (isMine(notice)) {
+      if (submission?.dispatch && !submission.gate && !jobObserver.current) refreshJobs(value => value + 1);
+      return;
+    }
+    if (submission && (!submission.dispatch || Date.now() <= submission.dispatch.searchUntil)) {
+      submission.foreignJobs.add(notice.job_id);
+    }
+    if (useStore.getState().terminalJobs.has(notice.job_id) || latestJob.current?.id === notice.job_id) return;
+    if (pendingNotice.current?.id === notice.job_id) return;
+    beginValidation(notice.job_id);
+    if (latestJob.current && peeking.current === latestJob.current.id && notice.kind === "synth") {
+      // The replacement can finish before the queue read answers. Guard that interval on the shared stream.
+      const id = notice.job_id;
+      const original = latestJob.current;
+      const guard = new AbortController();
+      handoff.current?.abort();
+      handoff.current = guard;
+      const noteTerminal = () => {
+        if (!session.active || guard.signal.aborted || latestJob.current !== original ||
+            handoff.current !== guard || pendingNotice.current?.id !== id || pendingNotice.current.terminal) return;
+        pendingNotice.current.terminal = true;
+      };
+      void api.watchJob(id, event => {
+        if (event.type === "done" || event.type === "cancelled" || event.type === "error") {
+          useStore.getState().recordTerminal(id, event.type, event.result, event.error, event.kind ?? "synth");
+          noteTerminal();
+        }
+      }, guard.signal).then(noteTerminal, (error: unknown) => {
+        const pending = pendingNotice.current;
+        if (session.active && !guard.signal.aborted && handoff.current === guard && latestJob.current === original &&
+            pending?.id === id && !useStore.getState().terminalJobs.has(id) && !(error instanceof JobCancelledError)) {
+          pending.streamError = errorText(error);
+        }
+      });
+    }
+    if (!submitting.current?.gate) {
+      refreshJobs(value => value + 1);
+    }
+  });
+  useChanged(PROJECT_CHANGED, notice => {
+    if (notice.changed !== "everything") return;
+    if (discoveryRequest.current && !submitting.current?.gate) {
+      discoveryRequest.current.reconnect = true;
+      return;
+    }
+    if (!pendingNotice.current && (latestJob.current || submitting.current)) beginValidation(null);
+    if (!submitting.current?.gate) refreshJobs(value => value + 1);
   });
   useEffect(() => {
-    api.jobs(pid).then((r) => {
-      const running = r.jobs.find((j) => j.kind === "synth" && j.pid === pid && (j.status === "running" || j.status === "queued"));
-      if (running) adoptJob(running.id);
-    }, () => undefined);
-  }, [pid, adoptJob]);
+    const submission = submitting.current;
+    if (submission?.gate) {
+      // The POST owns successor selection, not the existing observer's transport.
+      const resume = recovery.current;
+      const owner = latestJob.current;
+      const observer = jobObserver.current;
+      if (!resume || !owner || !observer) return;
+      const request = new AbortController();
+      const signal = AbortSignal.any([request.signal, observer.signal]);
+      const current = () => session.active && !signal.aborted && latestJob.current === owner &&
+        jobObserver.current === observer && recovery.current === resume;
+      let retry: number | undefined;
+      const discoveryVersion = jobProgressVersion();
+      void jobRead(signal, readSignal => api.jobs(pid, readSignal)).then(({ jobs }) => {
+        if (!current()) return;
+        const synth = jobs.filter(j => j.pid === pid && j.kind === "synth");
+        knownSynth.current = new Set(synth.map(item => item.id));
+        for (const item of synth) {
+          if (item.status !== "queued" && item.status !== "running") rememberTerminal(submission, item, discoveryVersion);
+        }
+        const own = synth.find(j => j.id === owner.id);
+        if (!pendingNotice.current && synth.some(j => j.id !== owner.id && (j.status === "running" || j.status === "queued"))) {
+          beginValidation(null);
+        }
+        setDiscoveryError(null);
+        resume(own && { snapshot: own, discoveryVersion });
+        if (!submission.gate && pendingNotice.current) refreshJobs(value => value + 1);
+      }, (problem: unknown) => {
+        if (!current()) return;
+        setDiscoveryError(errorText(problem));
+        retry = window.setTimeout(() => { if (current()) refreshJobs(value => value + 1); }, 5000);
+      });
+      return () => {
+        request.abort();
+        window.clearTimeout(retry);
+      };
+    }
+    if (jobObserver.current && !recovery.current && !replacement.current && !pendingNotice.current && !submission?.retry) return;
+    const started = generation.current;
+    const guard = handoff.current;
+    const observed = latestJob.current;
+    let retry: number | undefined;
+    let disposed = false;
+    const current = () => !disposed && generation.current === started && session.active && observed === latestJob.current &&
+      submitting.current === submission;
+    const discoveryVersion = jobProgressVersion();
+    const pending = pendingNotice.current;
+    const announced = pending?.id ?? replacement.current;
+    const canPoll = () => submission?.dispatch && Date.now() < submission.dispatch.searchUntil;
+    const request = new AbortController();
+    const discovery = { reconnect: false };
+    discoveryRequest.current = discovery;
+    void jobRead(request.signal, signal => api.jobs(pid, signal)).then(({ jobs }) => {
+      if (!current() || pending !== pendingNotice.current) return;
+      setDiscoveryError(null);
+      const { terminalJobs } = useStore.getState();
+      const projectJobs = jobs.filter(j => j.kind === "synth" && j.pid === pid);
+      knownSynth.current = new Set(projectJobs.map(j => j.id));
+      const dispatch = submission?.dispatch;
+      // Without a successful pre-dispatch listing, an unfamiliar id is not
+      // evidence of a new job. Older servers may supply only the start time.
+      const predecessor = (item: JobSnapshot) => !dispatch || discoveryVersion <= dispatch.version ||
+        dispatch.predecessors.has(item.id) ||
+        (item.created_at != null ? item.created_at < dispatch.at :
+          !dispatch.baseline && item.started_at != null && item.started_at < dispatch.at);
+      for (const id of pendingOutcomes.current) {
+        if (terminalJobs.has(id) || latestJob.current?.id === id) pendingOutcomes.current.delete(id);
+      }
+      const candidates = projectJobs.filter(j => !terminalJobs.has(j.id));
+      const snapshot = candidates.find(j => j.status === "running" && j.id === announced)
+        ?? candidates.find(j => j.status === "running") ?? candidates.find(j => j.status === "queued");
+      const active = latestJob.current;
+      const own = active ? projectJobs.find(j => j.id === active.id) : undefined;
+      const terminal = (item: JobSnapshot) => item.status !== "running" && item.status !== "queued";
+      for (const item of projectJobs) {
+        if (!terminal(item)) continue;
+        confirmedScopes.current.delete(item.id);
+        if (!pendingOutcomes.current.delete(item.id) || terminalJobs.has(item.id)) continue;
+        void followJob(item.id, "synth", { pid, snapshot: item, discoveryVersion }).catch((error: unknown) => {
+          if (session.active && !useStore.getState().terminalJobs.has(item.id)) setDiscoveryError(errorText(error));
+        });
+      }
+      if (submission) {
+        for (const item of projectJobs) {
+          if (!terminal(item)) continue;
+          rememberTerminal(submission, item, discoveryVersion);
+          // A history delta can end speculative reads, never identify the POST.
+          // Without a baseline or timing, keep looking until the search expires.
+          if (dispatch?.baseline && !submission.foreignJobs.has(item.id) &&
+              (item.created_at != null || item.started_at != null) && !predecessor(item)) {
+            dispatch.searchUntil = 0;
+          }
+        }
+      }
+      // A terminal SSE may be historical; a newer terminal GET can also beat the first SSE.
+      const relativeAge = (item: JobSnapshot) => {
+        const origin = own?.created_at ?? active?.submittedAt;
+        if (item.created_at != null && origin != null && item.created_at !== origin) return item.created_at - origin;
+        if (own?.started_at != null && item.started_at != null && item.started_at !== own.started_at) return item.started_at - own.started_at;
+        return own ? projectJobs.indexOf(own) - projectJobs.indexOf(item) : 0;
+      };
+      const other = projectJobs.find(j => j.id === announced);
+      const completed = active && projectJobs.find(j => j.id !== active.id && terminal(j) && relativeAge(j) > 0);
+      const replay = pending?.id && pending.id !== active?.id && (pending.terminal || (other && terminalJobs.has(pending.id)))
+        && (!other || relativeAge(other) >= 0) ? pending.id : null;
+      const finished = active && (terminalJobs.has(active.id) || peeking.current === active.id || (own && terminal(own)));
+      const successor = snapshot && snapshot.id !== active?.id && (finished || snapshot.status === "running") ? snapshot : null;
+      // A reconnect after the request started leaves its validation outstanding.
+      // Adopt positive evidence immediately, but don't release autoplay on an old absence.
+      if (discovery.reconnect && active && !successor) {
+        if (recovery.current) recovery.current(own && { snapshot: own, discoveryVersion });
+        if (!pendingNotice.current) beginValidation(null);
+        const validation = pendingNotice.current;
+        if (validation && (completed || replay)) validation.completed = completed?.id ?? replay ?? undefined;
+        refreshJobs(value => value + 1);
+        return;
+      }
+      replacement.current = successor?.id ?? completed?.id ?? replay ?? pending?.completed ?? null;
+      pending?.settle();
+      if (submission?.retry) {
+        submission.retry({ jobs, version: discoveryVersion });
+        submission.retry = undefined;
+      }
+      if (active && recovery.current && (finished || !successor)) {
+        recovery.current(own && { snapshot: own, discoveryVersion });
+      } else if (own && (terminal(own) || (!finished && !successor))) {
+        reconcileJobProgress(own, discoveryVersion);
+      }
+      if (!snapshot || (active && !successor)) return;
+      replacement.current = null;
+      // Discovery owns the observer, but a late POST still owns its scope and playback intent.
+      if (!submission) generation.current++;
+      // A reconciled terminal still owes its followers their Promise callbacks.
+      const prior = jobObserver.current;
+      if (prior && !prior.signal.aborted) {
+        if (finished) retiring.current.add(prior);
+        else prior.abort();
+      }
+      peeking.current = null;
+      setPendingAutoplay(false);
+      setQueueList([]);
+      setQueueOpen(false);
+      setStoppingJob(null);
+      let adopted: NonNullable<typeof job> = confirmedScopes.current.get(snapshot.id) ?? { id: snapshot.id, ids: null };
+      confirmedScopes.current.delete(snapshot.id);
+      const observer = new AbortController();
+      jobObserver.current = observer;
+      latestJob.current = adopted;
+      setJob(adopted);
+      if (discovery.reconnect) {
+        beginValidation(null);
+        refreshJobs(value => value + 1);
+      }
+      const completion = observeSynth(snapshot.id, observer, { snapshot, discoveryVersion });
+      if (submission) {
+        if (predecessor(snapshot)) {
+          // A later terminal snapshot may omit the timing that identified the predecessor.
+          if (dispatch && Date.now() <= dispatch.searchUntil) dispatch.predecessors.add(snapshot.id);
+        } else {
+          submission.adopted = snapshot;
+          if (dispatch && !submission.foreignJobs.has(snapshot.id)) dispatch.searchUntil = 0;
+        }
+      }
+      adoptedRun.current = { submission, observer, completion, restoreScope: owner => {
+        if (latestJob.current !== adopted || observer.signal.aborted) return;
+        adopted = owner;
+        latestJob.current = owner;
+        setJob(owner);
+      } };
+      void completion.catch((e: unknown) => {
+        if (!session.active || latestJob.current !== adopted) return;
+        if (e instanceof JobCancelledError) livePlayer?.stop();
+        else setJobError(errorText(e));
+      }).finally(() => {
+        observer.abort();
+        retiring.current.delete(observer);
+        if (adoptedRun.current?.observer === observer) adoptedRun.current = null;
+        finishJob(adopted);
+      });
+    }, (error: unknown) => {
+      if (!current() || pending !== pendingNotice.current) return;
+      if (pending) {
+        // Never hold a completed job open (or play an unverified take) across discovery retries.
+        replacement.current = pending.id ?? observed?.id ?? null;
+        pending.settle();
+      }
+      const message = errorText(error);
+      setDiscoveryError(pending?.streamError && pending.streamError !== message ? `${message}: ${pending.streamError}` : message);
+      if (!submission?.dispatch || submission.retry || recovery.current || pending || canPoll()) {
+        retry = window.setTimeout(() => refreshJobs(value => value + 1), 5000);
+      }
+    }).finally(() => {
+      if (discoveryRequest.current === discovery) {
+        discoveryRequest.current = null;
+        if (discovery.reconnect && current() && !latestJob.current && retry === undefined) {
+          refreshJobs(value => value + 1);
+        } else if (canPoll() &&
+            !jobObserver.current && current() && retry === undefined) {
+          // An append usually shares its predecessor. Probe once at the deadline
+          // in case retirement raced enqueue and its immediate GET was empty.
+          const dispatch = submission?.dispatch;
+          const delay = dispatch ? Math.min(dispatch.append ? 30_000 : 5000, dispatch.searchUntil - Date.now()) : 5000;
+          retry = window.setTimeout(() => refreshJobs(value => value + 1), delay);
+        }
+      }
+      if (!disposed && guard && handoff.current === guard && !(discovery.reconnect && pending && pendingNotice.current === pending)) {
+        guard.abort();
+        handoff.current = null;
+      }
+    });
+    return () => {
+      disposed = true;
+      if (discoveryRequest.current === discovery) discoveryRequest.current = null;
+      request.abort();
+      window.clearTimeout(retry);
+    };
+  }, [pid, session, livePlayer, finishJob, observeSynth, jobRevision, beginValidation]);
   const stopSynth = async () => {
-    if (!job || stoppingJob === job.id) return;
-    const id = job.id;
-    setStoppingJob(id);
-    setJobError(null);
+    const target = latestJob.current;
+    if (!session.active || !target || (job && job !== target) || stoppingJob === target.id) return;
+    const id = target.id;
+    if (!jobObserver.current) {
+      // Controls retire before the autoplay continuation. Cancel only that run, not a new submission.
+      if (!submitting.current) generation.current++;
+      finishJob(target);
+      if (useStore.getState().terminalJobs.has(id)) return;
+    } else {
+      if (job !== target) return;
+      pendingNotice.current?.settle();
+      submissionEpoch.current++;
+      confirmedScopes.current.clear();
+      generation.current++;
+      submitting.current?.invalidate();
+      waitingForCommit.current?.();
+      if (recovery.current) refreshJobs(value => value + 1);
+      livePlayer?.stop();
+      setStoppingJob(id);
+      setJobError(null);
+    }
     try {
       await api.cancelJob(id);
     } catch (e) {
       if (e instanceof ApiError && e.code === "job_finished") return;
-      if (latestJob.current?.id === id) setJobError(errorText(e));
+      if (!session.active || latestJob.current !== job || !jobObserver.current) return;
+      setJobError(errorText(e));
       setStoppingJob((current) => current === id ? null : current);
     }
   };
   /** A queued voicing taken back for editing: off the queue, its blocks selected to change and queue again. */
   const editQueued = async (q: QueuedSynth) => {
+    if (!session.active || !job || latestJob.current !== job || !jobObserver.current) return;
     const order = blocks.map((b) => b.id);
     const ids = q.scope.ids ?? (q.scope.from ? order.slice(Math.max(0, order.indexOf(q.scope.from))) : order);
     await speechApi.unqueue(pid, q.n);
-    setQueueList((await speechApi.queue(pid)).queue);
-    setQueueOpen(false);
+    if (!session.active) return;
     if (ids[0]) showBlock(ids[0]);
     setSelected(ids);
-  };
-  /** Plays `to` inside an autoplay run's snapshot: the run owns playback, so its order and takes stay the source, but a
-   * block the window hid or deleted meanwhile is skipped rather than sounded from the snapshot, in the direction the
-   * navigation asked for. */
-  const playWithin = (snapshot: SpeechProject, to: string, step: 1 | -1 = 1) => {
-    const model = reconciledModel() ?? snapshot;
-    const live = latestProject.current;
-    const order = blockList(model).map((b) => b.id);
-    const liveMap = new Map(live ? blockList(live).map((x) => [x.id, x]) : []);
-    // A block the run may navigate to: the window still shows it, and the reconciled model has a ready take for it. A
-    // hidden, deleted, unvoiced or stale block is passed over in the direction the navigation asked for.
-    const usable = (id: string): Block | null => {
-      const lb = liveMap.get(id);
-      if (live && (!lb || lb.hidden)) return null;
-      const b = blockList(model).find((x) => x.id === id) ?? null;
-      return b && activeTake(b) && model.status?.[id]?.state === "ready" ? b : null;
-    };
-    const at = order.indexOf(to);
-    if (at < 0) return;
-    let nextId: string | null = usable(to) ? to : null;
-    for (let i = at + step; nextId === null && i >= 0 && i < order.length; i += step) {
-      if (usable(order[i])) nextId = order[i];
+    if (latestJob.current === job) {
+      setQueueOpen(false);
+      await readQueue(job);
     }
-    if (!nextId) { stopAudio(); return; }
-    const b = blockList(model).find((x) => x.id === nextId);
-    if (!b) return;
-    const edits = editedIdsRef.current;
-    stopAudio();
-    // The queue that starts now keeps the run's reconciled edits: stopping the previous session must not put the older
-    // snapshot back under the blocks the window changed.
-    setEditedIds(new Set(edits));
-    autoplayFresh.current = snapshot;
-    setAutoplayView(snapshot);
-    playBlock(b, order.slice(order.indexOf(nextId) + 1));
   };
-  const skip = (step: 1 | -1) => {
-    const snapshot = autoplayFresh.current;
-    const source = snapshot ?? project;
+  const playExisting = (id: string, mode: "single" | "existingOnly", step?: 1 | -1) => {
+    if (!session.active) return;
+    const outside = !step && autoplayView && !playbackById.has(id);
+    const source = outside ? project : playbackProject;
+    const order = outside ? blocks : playbackBlocks;
     if (!source) return;
-    const to = skipTarget(blockList(source).map((b) => b.id), playing, step);
-    if (!to) return;
-    if (snapshot) playWithin(snapshot, to, step);
-    else listenFrom(to);
+    let at = order.findIndex((b) => b.id === id);
+    if (at < 0) return;
+    if (step) at += step;
+    while (at >= 0 && at < order.length) {
+      const b = order[at];
+      const take = currentPlaybackTake(source, b);
+      if (take) {
+        const rest = mode === "single" ? [] : order.slice(at + 1)
+          .filter((block) => currentPlaybackTake(source, block)).map((block) => block.id);
+        if (outside) setAutoplayView(null);
+        cancelSeek();
+        setPendingAutoplay(false);
+        listenRevision.current++;
+        followTail.current = mode === "existingOnly";
+        setWaitingForJob(null);
+        setPreview(false);
+        startTake(b, take, rest, 0, !!step && paused);
+        return;
+      }
+      if (!step && mode === "single") break;
+      at += step ?? 1;
+    }
+    if (!step) stopAudio();
+  };
+  const listenFrom = (id: string) => playExisting(id, continuous ? "existingOnly" : "single");
+  const skip = (step: 1 | -1) => {
+    if (playing) playExisting(playing, continuous || followTail.current ? "existingOnly" : "single", step);
+  };
+  const rememberSelection = () => {
+    if (!selected.length) return;
+    setReturnSelection((current) => {
+      const live = current.filter((id) => blockIndex.has(id));
+      return live.length ? current : [...selected];
+    });
   };
   const showBlock = (id: string) => {
+    if (!blockIndex.has(id)) return;
+    if (!(selected.length === 1 && selected[0] === id)) rememberSelection();
     setSelected([id]);
     setAnchor(id);
     revealBlock(id);
   };
-
-  const listenFrom = (id: string) => {
-    if (!project) return;
-    // A completion run's snapshot owns playback: a block it holds is reached inside the run, not by rebuilding the queue
-    // from the editor's older copy. A block it does not hold falls through to the editor's copy.
-    const snapshot = autoplayFresh.current;
-    if (snapshot && blockList(snapshot).some((b) => b.id === id)) { playWithin(snapshot, id); return; }
-    const order = blockList(project).map((b) => b.id);
-    const from = order.indexOf(id);
-    const rest = order.slice(from);
-    const needs = rest.some((x) => { const b = blockList(project).find((y) => y.id === x); return b && ["pending", "stale", "failed"].includes(stateOf(b)); });
-    stopAudio();
-    setQueue(rest);
-    if (needs && !job) {
-      runPending.current = true;
-      void runSynth({ from: id });
-    }
+  const returnToSelection = () => {
+    setReturnSelection([]);
+    const first = liveReturnSelection[0];
+    if (!first) return;
+    setSelected(liveReturnSelection);
+    setAnchor(first);
+    revealBlock(first);
+  };
+  const applyStageFilter = (fact: BookStageFact) => {
+    const status: StatusFilter = fact === "unvoiced" ? "pending"
+      : fact === "stale" ? "stale" : fact === "failed" ? "failed" : "all";
+    const review: ReviewFilter = fact === "awaiting" ? "none"
+      : fact === "confirmed" ? "approved" : fact === "fix" ? "fix" : "all";
+    setShownState(status);
+    setShownReview(review);
+    setMatchAt(0);
+  };
+  const openBookStage = (stage: BookStage) => {
+    const fact = DEFAULT_STAGE_FACT[stage];
+    setStageView({ stage, fact });
+    applyStageFilter(fact);
+  };
+  const focusStageFact = (fact: BookStageFact, stage?: BookStage) => {
+    setStageView({ stage: stage ?? stageView?.stage ?? FACT_STAGE[fact], fact });
+    applyStageFilter(fact);
+    const first = bookStages.ids[fact][0];
+    if (first) showBlock(first);
+  };
+  const stepStageResult = (step: 1 | -1) => {
+    if (!stageView) return;
+    const ids = bookStages.ids[stageView.fact];
+    if (!ids.length) return;
+    const at = selected.length === 1 ? ids.indexOf(selected[0]) : -1;
+    const next = at < 0 ? (step > 0 ? 0 : ids.length - 1) : (at + step + ids.length) % ids.length;
+    showBlock(ids[next]);
   };
 
-  const [splitting, setSplitting] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
-  const splitSpeech = async (ids: string[] | null) => {
-    if (!project || splitting) return;
+  const playFromHere = (id: string) => {
+    if (!session.active) return;
+    if (!job?.candidates || autoplayView) return playExisting(id, "existingOnly");
+    const from = blockIndex.get(id);
+    if (!project || from === undefined) return;
+    const covered = job.candidates;
+    const rest = blocks.slice(from).filter((b) => {
+      if (currentPlaybackTake(project, b)) return true;
+      const state = stateOf(b);
+      return !b.hidden && state !== "skipped" && state !== "ready" && covered.has(b.id);
+    });
+    stopAudio();
+    if (!rest.length) return;
+    followTail.current = true;
+    listening.current = true;
+    setWaitingForJob(job.id);
+    setQueue(rest.map((b) => b.id));
+  };
+
+  const splitSpeech = editingAction(async (ids: string[] | null) => {
+    if (!project || roleRequest.current || conflict || textDialog || !session.active) return;
+    const request = Symbol();
+    roleRequest.current = request;
+    const started = splitGeneration.current;
+    const revision = projectRev(pid);
+    const checkCurrent = () => {
+      if (roleRequest.current !== request || started !== splitGeneration.current || latestProject.current !== project
+        || projectRev(pid) !== revision || isObsoleteSnapshot(project)) throw new Error(t("speech.changedElsewhere"));
+    };
     setSplitting(true);
     setJobError(null);
     setNote(null);
-    const cut: Record<string, { from: string; parts: { speech: boolean; text: string }[]; speaker: string }> = {};
     try {
-      for (const b of blockList(project).filter((b) => b.text.trim() && (ids === null || ids.includes(b.id)))) {
-        const r = await speechApi.directSpeech(b.text);
-        if (r.parts.some((x) => x.speech) && b.speaker !== r.speaker) cut[b.id] = { from: b.text, ...r };
-      }
-    } catch (e) { setJobError(errorText(e)); } finally { setSplitting(false); }
-    const n = Object.keys(cut).length;
-    setNote(n ? t("speech.splitSpeechDone", { n }) : t("speech.splitSpeechNone"));
-    if (!n) return;
-    edit((p) => {
-      for (const c of p.chapters) {
-        c.blocks = c.blocks.flatMap((b) => {
-          const x = cut[b.id];
-          if (!x || x.from !== b.text) return [b];
-          return x.parts.map((part, i) => {
-            const speaker = part.speech ? x.speaker : b.speaker;
-            const base: Block = i === 0 ? b : { ...b, id: newId(), takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null, word_notes: [] };
-            return speaker === b.speaker ? { ...base, text: part.text } : { ...base, speaker, text: part.text, voice: null, engine: undefined, params: undefined };
-          });
+      const plan = await planSpeechSplit(project, ids, (text) => {
+        checkCurrent();
+        return speechApi.directSpeech(text);
+      }, newId);
+      checkCurrent();
+      if (!plan.matches(project)) throw new Error(t("speech.changedElsewhere"));
+      let changed = 0;
+      if (plan.changed) {
+        edit((current) => {
+          changed = plan.apply(current);
+          return current;
         });
+        if (!changed) throw new Error(t("speech.changedElsewhere"));
       }
-      return p;
+      const messages = [];
+      if (changed) messages.push(t("speech.splitSpeechDone", { n: countText(changed) }));
+      if (plan.timed) messages.push(t("speech.timedSplitSkipped", { n: countText(plan.timed) }));
+      setNote(messages.length ? messages.join(" ") : t("speech.splitSpeechNone"));
+    } catch (e) {
+      if (roleRequest.current === request) setJobError(errorText(e));
+    } finally {
+      if (roleRequest.current === request) {
+        roleRequest.current = null;
+        setSplitting(false);
+      }
+    }
+  });
+  const bookFile = useRef<HTMLInputElement>(null);
+  const retirePreview = useCallback((reason: "close" | "deleted" = "close") => {
+    const active = activePreview.current;
+    // Deletion invalidates the selection immediately, but the editor stays
+    // mounted and must still own a parser that refuses cancellation.
+    if (reason !== "deleted") activePreview.current = null;
+    bookChoice.current = null;
+    countedRevision.current = undefined;
+    bookSubmission.current = null;
+    releaseSubmission.current?.();
+    releaseSubmission.current = null;
+    pendingBook.current = null;
+    departure.current = null;
+    if (active) void active.cancel();
+  }, []);
+  // Register before useBookPreview's transport cleanup so a running parser
+  // receives its UUID cancellation even on a direct unmount.
+  useLayoutEffect(() => {
+    const detached = detachedBookApplies.get(pid);
+    if (detached) {
+      detachedBookApplies.delete(pid);
+      publication.current = { attempt: detached, preview: null, phase: "uncertain" };
+    }
+    return () => {
+      const pending = publication.current;
+      const dialog = bookDialog.current;
+      if (pending && pending.phase !== "saved" && !(pending.phase === "applying" && dialog
+        && bookCancelled(dialog, studioI18n.t("jobs.state.cancelled")))) {
+        detachedBookApplies.set(pid, pending.attempt);
+      }
+      retirePreview();
+      publication.current = null;
+    };
+  }, [session, pid, retirePreview]);
+  const bookPreview = useBookPreview();
+  const privatePreview = !!currentBook && !!bookPreview.phase && bookPreview.phase !== "cancelled";
+  useLayoutEffect(() => {
+    if (currentBook && !bookChoice.current && !privatePreview) {
+      activePreview.current = null;
+      setBook(null);
+    }
+  }, [currentBook, privatePreview]);
+  const reconcileBook = useCallback(() => {
+    publication.current = null;
+    clearHistory();
+    reload();
+  }, [clearHistory, reload]);
+  useLayoutEffect(() => {
+    const pending = publication.current;
+    if (saving || pending?.duringSave === undefined) return;
+    // Wait for the PUT's own revision before interpreting a coincident notice.
+    const known = projectRev(pid);
+    if (known === undefined || pending.duringSave > known) reconcileBook();
+    else delete pending.duringSave;
+  }, [pid, saving, reconcileBook]);
+  // BookImport shares one status between apply, count and chapter reads. Capture
+  // an acknowledged cancellation before another click can replace it.
+  // Definitive server refusals retire their own attempt at the transport.
+  const rememberApplyOutcome = (target?: EventTarget | null) => {
+    const pending = publication.current;
+    const dialog = bookDialog.current;
+    const button = target instanceof Element ? target.closest("button") : null;
+    if (button && dialog?.contains(button) && !button.closest("fieldset") && button.textContent === t("common.cancel")) {
+      bookSubmission.current = null;
+    }
+    if (pending?.phase !== "applying" || pending.preview !== currentBook?.preview?.id
+      || !dialog || dialog.querySelector("fieldset[disabled]")) return;
+    if (bookCancelled(dialog, t("jobs.state.cancelled"))) {
+      publication.current = null;
+    } else {
+      pending.phase = "uncertain";
+    }
+  };
+  // The editor normally ignores its own saves. Remember a publication even
+  // if the HTTP reply is lost, without reloading twice on a normal apply.
+  useChanged(PROJECT_CHANGED, (notice) => {
+    if (notice.changed === "everything" || notice.pid === pid) splitGeneration.current++;
+    if (notice.pid === pid && notice.deleted) {
+      retirePreview(privatePreview ? "deleted" : "close");
+      publication.current = null;
+      setHandoff(null);
+      if (!privatePreview) setBook(null);
+      return;
+    }
+    rememberApplyOutcome();
+    const pending = publication.current;
+    if (!pending || notice.pid !== pid || !isMine(notice) || notice.job || notice.rev === undefined) return;
+    const known = projectRev(pid);
+    if (known !== undefined && notice.rev <= known) return;
+    if (currentBook && pending.preview === currentBook.preview?.id && bookChoice.current === currentBook.choice) {
+      pending.phase = "saved";
+    } else if (saving) {
+      pending.duringSave = Math.max(pending.duringSave ?? 0, notice.rev);
+    } else {
+      reconcileBook();
+    }
+  });
+  const closeBook = () => {
+    rememberApplyOutcome();
+    const pending = publication.current;
+    retirePreview();
+    setHandoff(null);
+    setBook(null);
+    if (pending?.phase === "saved" && pending.preview === currentBook?.preview?.id) reconcileBook();
+  };
+  // Follow BookImport's close button: count and apply both own server work,
+  // whereas an open chapter read can be dropped locally.
+  useEscapeLayer(() => {
+    const close = bookCloseButton(bookDialog.current);
+    if (close && !close.disabled) closeBook();
+  }, !!currentBook?.guardEscape, false);
+  const showPreview = useCallback((completed: CompletedBook) => {
+    if (pendingBook.current) pendingBook.current.completed = completed;
+    else if (departure.current) departure.current.completed = completed;
+    else setBook(completed);
+  }, []);
+  const prepareBook = useCallback(async () => {
+    // Deletion clears the selection, not the session's in-flight "book" key.
+    // Drain the restored project's choice only after that key is released.
+    if (preparingSession.current === session) return;
+    preparingSession.current = session;
+    try {
+      while (session.active) {
+        const selection = pendingBook.current;
+        if (!selection || selection.latest.session !== session) return;
+        const choice = selection.latest;
+        let saved = false;
+        await afterSave("book", async () => {
+          if (!session.active || pendingBook.current !== selection || choice !== selection.latest) return;
+          selection.savedGeneration = splitGeneration.current;
+          if (activePreview.current && bookChoice.current && !selection.retiring) {
+            selection.retiring = true;
+            await activePreview.current.cancel();
+          }
+          saved = true;
+        });
+        if (pendingBook.current !== selection || choice !== selection.latest) continue;
+        if (!session.active) return;
+        if (saved) setHandoff(choice);
+        else {
+          pendingBook.current = null;
+          setHandoff(null);
+          if (selection.completed) showPreview(selection.completed);
+        }
+        return;
+      }
+    } finally {
+      if (preparingSession.current === session) preparingSession.current = null;
+    }
+  }, [afterSave, session, showPreview]);
+  const openEditedBook = (file: File) => {
+    if (bookDialog.current) return;
+    const next = { session, file };
+    const selection: Selection = pendingBook.current ?? { latest: next, retiring: false };
+    if (departure.current?.completed) selection.completed = departure.current.completed;
+    departure.current = null;
+    selection.latest = next;
+    pendingBook.current = selection;
+    return prepareBook();
+  };
+  useLayoutEffect(() => {
+    const selection = pendingBook.current;
+    if (!bookHandoff || selection?.latest !== bookHandoff || !session.active || bookHandoff.session !== session) return;
+    // A refused cancellation can precede the old preview's successful reply.
+    // Keep the latest selection queued until the old operation settles.
+    if (activePreview.current && (bookPreview.phase === "canceling" || bookPreview.phase === "processing")) return;
+    // An edit, undo, replacement or project notice invalidates the earlier
+    // flush while we wait for cancellation or a late parser response.
+    if (selection.savedGeneration !== splitGeneration.current) {
+      setHandoff(null);
+      void prepareBook();
+      return;
+    }
+    pendingBook.current = null;
+    setHandoff(null);
+    const choice = bookHandoff;
+    bookChoice.current = choice;
+    countedRevision.current = undefined;
+    activePreview.current = { cancel: bookPreview.cancel };
+    setBook({ choice, preview: null });
+    void bookPreview.start(choice.file).then((preview) => {
+      if (!session.active || bookChoice.current !== choice) return;
+      activePreview.current = null;
+      if (!preview) return;
+      showPreview({ choice, preview });
+    }, (problem: unknown) => {
+      if (!session.active || bookChoice.current !== choice) return;
+      activePreview.current = null;
+      setJobError(errorText(problem));
+    });
+  }, [bookHandoff, bookPreview, session, showPreview, prepareBook]);
+  const beforeBookSubmit = async () => {
+    if (!session.active || !currentBook?.preview || currentBook.choice !== bookChoice.current) throw new Error(t("speech.changedElsewhere"));
+    // BookImport locks the fieldset for apply only. Commit that render before
+    // inspecting it; never arm the publication listener for a dry run or PUT.
+    flushSync(() => setBook({ ...currentBook, guardEscape: true }));
+    const applying = !!bookDialog.current?.querySelector("fieldset[disabled]");
+    const submission = Symbol();
+    bookSubmission.current = submission;
+    const checkSubmission = () => {
+      if (!session.active || currentBook.choice !== bookChoice.current || bookSubmission.current !== submission) {
+        throw new Error(t("speech.changedElsewhere"));
+      }
+    };
+    if (pendingEdits.current.size) await Promise.all(pendingEdits.current);
+    checkSubmission();
+    await flushStrict();
+    checkSubmission();
+    bookSubmission.current = null;
+    const revision = projectRev(pid);
+    if (revision === undefined) throw new Error(t("speech.changedElsewhere"));
+    if (applying) {
+      if (revision !== countedRevision.current) throw new Error(t("speech.changedElsewhere"));
+      // A notice names the project, not the preview. The latest apply owns
+      // reconciliation, even if a previous preview lost its reply. Keep the
+      // uncertainty so cancelling this attempt cannot dismiss that older write.
+      const preview = currentBook.preview.id;
+      if (publication.current) publication.current.preview = preview;
+      else publication.current = { attempt: submission, preview, phase: "applying" };
+    } else {
+      countedRevision.current = revision;
+    }
+    releaseSubmission.current?.();
+    releaseSubmission.current = bindBookRevision(pid, currentBook.preview.id, !applying, revision, () => {
+      // A rejected retry says nothing about a previous lost response.
+      if (publication.current?.attempt === submission) publication.current = null;
+      if (detachedBookApplies.get(pid) === submission) detachedBookApplies.delete(pid);
     });
   };
-  const bookFile = useRef<HTMLInputElement>(null);
-  const [bookUpdate, setBookUpdate] = useState<BookPreview | null>(null);
-  const openEditedBook = async (f: File) => {
-    setJobError(null);
-    try { await flush(); setBookUpdate(await speechApi.bookPreview(f)); } catch (e) { setJobError(errorText(e)); }
+  const bookCreated = (updated: string) => {
+    if (!session.active || !currentBook?.preview || currentBook.choice !== bookChoice.current) return;
+    if (updated !== pid) {
+      setJobError(t("speech.changedElsewhere"));
+      return;
+    }
+    publication.current = { attempt: Symbol(), preview: currentBook.preview.id, phase: "saved" };
+    closeBook();
   };
   const [picking, setPicking] = useState(false);
-  const autoCast = async () => {
+  const autoCast = editingAction(async () => {
     if (picking) return;
     setPicking(true);
     setJobError(null);
     setNote(null);
     try {
-      await flush();
+      await flushStrict();
       const { picks } = await speechApi.autoCast(pid);
       const found = picks.filter((x) => x.voice);
       const none = picks.filter((x) => !x.voice).map((x) => x.speaker);
@@ -1143,7 +2399,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
         none.length ? t("speech.autoCastNone", { list: none.join(", ") }) : "",
       ].filter(Boolean).join(" "));
     } catch (e) { setJobError(errorText(e)); } finally { setPicking(false); }
-  };
+  });
   const setCharacter = (speaker: string, patch: { gender?: VoiceGender; age?: VoiceAge }) => edit((p) => {
     const all = { ...(p.characters ?? {}) };
     const c = { ...all[speaker], ...patch };
@@ -1153,7 +2409,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     p.characters = all;
     return p;
   });
-  const stressBlocks = async (ids: string[] | null) => {
+  const stressBlocks = editingAction(async (ids: string[] | null) => {
     if (!project || stressing) return;
     const todo = blockList(project).filter((b) => b.text.trim() && (ids === null || ids.includes(b.id)));
     setStressing(todo.map((b) => b.id));
@@ -1185,7 +2441,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       for (const id of changed) next[id] = { text: done[id].text, words: done[id].words };
       return next;
     });
-  };
+  });
   const pickVariant = (b: Block, w: StressWord, value: string) => {
     const note = notes[b.id];
     if (!note || note.text !== b.text) return;
@@ -1214,36 +2470,83 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     else setSelected([id]);
     setAnchor(id);
   };
-  /** Move blocks (in their order) next to `target`: after it when dragged down, before it when dragged up; across chapters too. */
-  const moveTo = useCallback((ids: string[], target: string, after: boolean) => {
-    if (ids.includes(target)) return;
-    edit((p) => {
-      const moving: Block[] = [];
-      for (const c of p.chapters) {
-        c.blocks = c.blocks.filter((b) => { if (ids.includes(b.id)) { moving.push(b); return false; } return true; });
-      }
-      moving.sort((x, y) => ids.indexOf(x.id) - ids.indexOf(y.id));
-      const at = locate(p, target);
-      if (!at) return p;
-      p.chapters[at[0]].blocks.splice(at[1] + (after ? 1 : 0), 0, ...moving);
-      return p;
-    });
-  }, [edit]);
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 4 } }),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
   );
-  const onDragEnd = ({ active, over }: DragEndEvent) => {
-    if (!over || active.id === over.id) return;
-    const order = blocks.map((x) => x.id);
-    const from = order.indexOf(String(active.id));
-    const to = order.indexOf(String(over.id));
-    const ids = selected.includes(String(active.id)) ? order.filter((id) => selected.includes(id)) : [String(active.id)];
-    moveTo(ids, String(over.id), from < to);
+  const [neighbors] = useState(createDragNeighborhood);
+  const drag = useRef<{ pid: string; active: string; over: string | null; activator: Event } | null>(null);
+  const grabOffset = useRef<number | null>(null);
+  const release = useRef<PointerEvent | null>(null);
+  const clearDrag = useCallback(() => {
+    drag.current = null;
+    grabOffset.current = null;
+    release.current = null;
+    neighbors.set(new Set());
+  }, [neighbors]);
+  useLayoutEffect(() => {
+    // The sensor reports a scroll-adjusted delta, not the pointer's final client position.
+    const onRelease = (event: PointerEvent) => {
+      const down = drag.current?.activator;
+      if (down instanceof PointerEvent && down.pointerId === event.pointerId) release.current = event;
+    };
+    document.addEventListener("pointerup", onRelease, true);
+    return () => {
+      document.removeEventListener("pointerup", onRelease, true);
+      clearDrag();
+    };
+  }, [pid, clearDrag]);
+  const refreshNeighbors = useCallback(() => {
+    const current = drag.current;
+    if (!current) return;
+    const { active, over } = current;
+    if (!shownIds.has(active) || (over !== null && !shownIds.has(over))) {
+      clearDrag();
+      return;
+    }
+    neighbors.set(dragNeighborhood(shownOrder, active, over, shownIds));
+  }, [shownOrder, shownIds, neighbors, clearDrag]);
+  useLayoutEffect(refreshNeighbors, [refreshNeighbors]);
+  const onDragPending = ({ id, initialCoordinates, offset }: DragPendingEvent) => {
+    if (offset) return;
+    const rect = document.getElementById(rowId(String(id)))?.getBoundingClientRect();
+    grabOffset.current = rect ? rect.top + rect.height / 2 - initialCoordinates.y : null;
+  };
+  const onDragStart = ({ active, activatorEvent }: DragStartEvent) => {
+    drag.current = { pid, active: String(active.id), over: null, activator: activatorEvent };
+    refreshNeighbors();
+  };
+  const onDragOver = ({ over, activatorEvent }: DragOverEvent) => {
+    const current = drag.current;
+    const target = over ? String(over.id) : null;
+    if (!current || current.activator !== activatorEvent || current.over === target) return;
+    current.over = target;
+    refreshNeighbors();
+  };
+  const onDragEnd = ({ active, over, activatorEvent }: DragEndEvent) => {
+    const current = drag.current;
+    if (!current || current.activator !== activatorEvent) return;
+    try {
+      if (!project || pid !== current.pid || active.id !== current.active || !over) return;
+      const source = current.active;
+      const target = String(over.id);
+      if (!shownIds.has(source) || !shownIds.has(target) || target === source) return;
+      if (activatorEvent instanceof PointerEvent) {
+        const up = release.current;
+        if (!up || grabOffset.current === null) return;
+        const point = { x: up.clientX, y: up.clientY };
+        if (!currentPointerDrop(document, source, target, point, point.y + grabOffset.current)) return;
+      }
+      // edit records history before applying the change and may replay it on a replacement document.
+      if (!applyBlockDrop(cloneProject(project), source, target, selected)) return;
+      edit((p) => applyBlockDrop(p, source, target, selected) ?? p);
+    } finally {
+      clearDrag();
+    }
   };
   const blockLabel = (id: UniqueIdentifier) => {
-    const i = blocks.findIndex((x) => x.id === id);
-    return i < 0 ? "" : t("speech.dragBlock", { n: i + 1 });
+    const i = blockIndex.get(String(id));
+    return i === undefined ? "" : t("speech.dragBlock", { n: i + 1 });
   };
   const announcements: Announcements = {
     onDragStart: ({ active }) => t("speech.dragPicked", { block: blockLabel(active.id) }),
@@ -1254,17 +2557,29 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
 
 
   // The actions of a block's right-click menu: what it does to the clicked block or to the whole selection.
-  const menuIds = (): string[] => (menu ? (selected.includes(menu.id) ? selected : [menu.id]) : []);
+  const menuIds = (): string[] => menu && blockIndex.has(menu.id) && selected.includes(menu.id) ? selected : [];
   const openMenu = (id: string, x: number, y: number) => {
+    if (!blockIndex.has(id) || latestProject.current !== project) return;
     // The menu makes its block the selection, so the range a later Shift-click spans starts from it, not from the block
     // selected before the menu opened.
     setSelected((cur) => (cur.includes(id) ? cur : [id]));
     setAnchor(id);
     setMenu({ id, ...menuPlacement(x, y, window.innerWidth, window.innerHeight, currentUiZoom()) });
   };
+  const chosenIds = (ids: string[]) => {
+    if (latestProject.current !== project || (menu && !selected.includes(menu.id))) return [];
+    const requested = new Set(ids);
+    return selected.filter(id => requested.has(id));
+  };
   const cloneChosen = (ids: string[]) => {
+    const present = chosenIds(ids);
+    if (!present.length) return;
     let made: string[] = [];
-    edit((p) => { made = duplicateBlocks(p, ids, newId); return p; });
+    edit((p) => {
+      if (!menu || locate(p, menu.id)) made = duplicateBlocks(p, present, newId);
+      return p;
+    });
+    if (!made.length) return;
     setSelected(made);
     // The copies have no status of their own, so a status or review filter can hide them: the batch is revealed through
     // the filters rather than kept as a set of stray exemptions that no focus would release. The first copy is the range
@@ -1272,6 +2587,7 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
     if (made[0]) { setAnchor(made[0]); revealBlock(made[0], { focus: true }); }
   };
   const addNear = (target: string, where: "above" | "below") => {
+    if (!blockIndex.has(target) || latestProject.current !== project) return;
     let id: string | null = null;
     edit((p) => { id = insertBlock(p, target, where, newId()); return p; });
     if (id) { keepRow(id); setSelected([id]); setAnchor(id); showBlockRow(id, { focus: true }); }
@@ -1279,79 +2595,90 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
   const deleteChosen = (ids: string[]) => {
     // Deleted elsewhere but still selected: only the blocks the project holds are deleted, so the count of what would be
     // taken away is the count of those.
-    const present = ids.filter((id) => blockIndex.has(id));
-    if (!present.length) return;
-    edit((p) => { if (blockList(p).length > present.length) removeBlocks(p, present); return p; });
+    const present = chosenIds(ids);
+    if (!present.length || present.length >= blocks.length) return;
+    let removed = 0;
+    edit((p) => {
+      if (!menu || locate(p, menu.id)) removed = removeBlocks(p, present);
+      return p;
+    });
+    if (!removed) return;
     forgetRows(present);
     setSelected([]);
   };
-  const markReview = (ids: string[], review: "approved" | "fix") => edit((p) => {
-    for (const b of blockList(p)) if (ids.includes(b.id)) b.review = review;
-    return p;
-  });
-  // A block the run will still sound, edited while the run owns playback: its live copy replaces the snapshot's for it,
-  // while every block the window did not touch keeps the fresh take the run read.
+  const markReview = (ids: string[], review: "approved" | "fix") => {
+    const chosen = new Set(chosenIds(ids));
+    if (!chosen.size) return;
+    edit((p) => {
+      if (menu && !locate(p, menu.id)) return p;
+      for (const b of blockList(p)) {
+        const index = blockIndex.get(b.id);
+        if (index !== undefined && chosen.has(b.id)) patchFromRow(b, blocks[index], { review });
+      }
+      return p;
+    });
+  };
   const touchBlock = (id: string) => {
-    if (!autoplayFresh.current || (playing !== id && !queue.includes(id))) return;
-    setEditedIds((cur) => (cur.has(id) ? cur : new Set(cur).add(id)));
+    if (playing === id) cancelSeek();
+  };
+  const movePanel = (next: string | null) => {
+    // A focusless click can leave the caret in the old row. Its own blur will release it.
+    if (panel && panel !== next && !document.getElementById(rowId(panel))?.contains(document.activeElement)) {
+      retention.defer(panel);
+    }
+    if (next) keepRow(next);
+    setPanel(next);
   };
   const actions = (b: Block): BlockActions => ({
     menu: (x, y) => openMenu(b.id, x, y),
     select: (range, toggle) => {
       selectBlock(b.id, range, toggle);
-      // Selecting a row is working in it: the open side panel follows the click, as it does when a control in the row is
-      // clicked. A row the panel leaves keeps its retention while focus is still inside it — its draft is being typed —
-      // and gives it up on blur; the clicked row stays drawn for as long as its panel is open.
-      if (wide && panel && panel !== b.id) {
-        const left = document.getElementById(`block-${panel}`);
-        if (!left?.contains(document.activeElement)) releaseRowAfterClick(panel);
-        keepRow(b.id);
-        setPanel(b.id);
-      }
+      if (wide && panel && panel !== b.id) movePanel(b.id);
     },
-    panel: (open) => {
-      // The panel's close button is a portal child of the row, so its click keeps the row like any click in it does:
-      // closing the panel is what ends that use, and the row must leave a filter that excludes it again.
-      if (open) {
-        // A panel switching rows releases the row it leaves, unless that row still holds the focus (its draft waits).
-        if (panel && panel !== b.id) {
-          const left = document.getElementById(`block-${panel}`);
-          if (!left?.contains(document.activeElement)) releaseRow(panel);
-        }
-        keepRow(b.id);
-      } else releaseRow(b.id);
-      setPanel(open ? b.id : null);
-    },
+    panel: (open) => movePanel(open ? b.id : null),
     focus: () => {
-      keepRow(b.id);
-      if (wide && panel && panel !== b.id) {
-        // The click that moves focus lands on this row: the old panel's row stays drawn until it has.
-        releaseRowAfterClick(panel);
-        setPanel(b.id);
-      }
+      if (wide && panel && panel !== b.id) movePanel(b.id);
+      else keepRow(b.id);
     },
-    release: () => releaseRow(b.id),
-    ownRef: async (file, whole, keep) => { await flush(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
+    release: () => {
+      if (wide && panel === b.id) return;
+      retention.cancel(b.id);
+      releaseRow(b.id);
+    },
+    ownRef: async (file, whole, keep) => { await flushStrict(); await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); }); reload(); },
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
-    fragment: () => void flush().then(() => setFragment(b.id)),
-    // A take choice, a trim or a pin on a block the autoplay queue still plays takes the window's edit: its live copy
-    // stands in for the snapshot's for that block, and the fresh takes of the blocks it did not touch stay.
+    fragment: () => void afterSave("fragment", () => setFragment(b.id)),
     patch: (change) => {
       touchBlock(b.id);
-      edit((p) => { const at = locate(p, b.id); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; });
+      edit((p) => { const at = locate(p, b.id); if (at) patchFromRow(p.chapters[at[0]].blocks[at[1]], b, change); return p; });
     },
-    compare: () => void flush().then(() => setComparing(b.id)),
-    split: (pos) => edit((p) => {
-      const at = locate(p, b.id);
-      if (!at) return p;
-      const src = p.chapters[at[0]].blocks[at[1]];
-      const head = src.text.slice(0, pos).trim();
-      const tail = src.text.slice(pos).trim();
-      if (!head || !tail) return p;
-      src.text = head;
-      p.chapters[at[0]].blocks.splice(at[1] + 1, 0, { ...src, id: newId(), text: tail, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null });
-      return p;
-    }),
+    compare: () => void afterSave("compare", () => setComparing(b.id)),
+    split: (pos) => {
+      const canSplit = (src: Block) => src.text === b.text && src.review !== "approved"
+        && src.pinned == null && src.start == null && src.end == null;
+      const index = blockIndex.get(b.id);
+      if (latestProject.current !== project || index === undefined || !canSplit(blocks[index])) return;
+      const value = b.text.replace(/\r\n?/g, "\n");
+      if (!Number.isInteger(pos) || pos <= 0 || pos >= value.length || value.codePointAt(pos - 1)! > 0xffff) return;
+      // The textarea counts a Windows line ending as one UTF-16 unit.
+      const offset = value === b.text ? pos : sourceOffsets(b.text, value, pos, pos)[0];
+      const head = b.text.slice(0, offset).trim();
+      const tail = b.text.slice(offset).trim();
+      if (!head || !tail) return;
+      edit((p) => {
+        const at = locate(p, b.id);
+        if (!at) return p;
+        const list = p.chapters[at[0]].blocks;
+        const src = list[at[1]];
+        if (!canSplit(src)) return p;
+        const id = newId();
+        if (!id || locate(p, id)) throw new ApiError("invalid_response", "block.id");
+        list.splice(at[1] + 1, 0, { ...unvoicedCopy(src, id), text: tail, pause_ms: src.pause_ms });
+        src.text = head;
+        src.pause_ms = null;
+        return p;
+      });
+    },
     mergeNext: () => edit((p) => {
       const at = locate(p, b.id);
       if (!at) return p;
@@ -1376,432 +2703,75 @@ export default function ProjectEditor({ pid, onBack }: { pid: string; onBack: ()
       [list[at[1]], list[to]] = [list[to], list[at[1]]];
       return p;
     }),
-    remove: () => edit((p) => { const at = locate(p, b.id); if (at && blockList(p).length > 1) p.chapters[at[0]].blocks.splice(at[1], 1); return p; }),
+    remove: () => {
+      if (blocks.length <= 1 || !blockIndex.has(b.id)) return;
+      edit((p) => { removeBlocks(p, [b.id]); return p; });
+    },
     synth: (force) => void runSynth({ ids: [b.id], force }),
     cancel: () => void stopSynth(),
     play: () => {
       if (playing === b.id) { stopAudio(); return; }
-      const order = blocks.map((x) => x.id);
-      playBlock(b, order.slice(order.indexOf(b.id) + 1));
+      if (!continuous && project && !(playbackProject && currentPlaybackTake(playbackProject, playbackById.get(b.id))) && !currentPlaybackTake(project, b)) {
+        if (!b.hidden && stateOf(b) !== "skipped") playBlock(b, []);
+        return;
+      }
+      listenFrom(b.id);
     },
     ab: (n) => {
       if (playing !== b.id) { playBlock(b, [], n); return; }
       playBlock(b, [], playingTake === n ? activeTake(b)?.n : n, audio.current?.currentTime ?? 0);
     },
-    playFrom: () => listenFrom(b.id),
+    playFrom: () => playFromHere(b.id),
     stress: () => void stressBlocks([b.id]),
     pick: (w, value) => pickVariant(b, w, value),
   });
 
-  if (!project) {
-    return (
-      <main className="flex-1 grid place-items-center px-4">
-        {error ? (
-          <div className="max-w-md text-center space-y-3">
-            <p role="alert" className="text-[13px] text-[var(--color-warn)] break-words">{error}</p>
-            <button onClick={onBack} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><ArrowLeft size={13} />{t("speech.allProjects")}</button>
-          </div>
-        ) : <Loader2 size={20} className="animate-spin text-[var(--color-muted)]" />}
-      </main>
-    );
-  }
-  // A listen is between two blocks while its queue waits and nothing sounds: the transport keeps its pause and stop.
-  const waiting = !playing && queue.length > 0;
-  const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
-  const menuIdList = menuIds();
-  // A block deleted elsewhere stays selected: only the blocks the project still holds are worth acting on.
-  const menuPresent = menuIdList.filter((id) => blockIndex.has(id));
-  const menuItem = "w-full inline-flex items-center gap-2 px-2 py-1.5 rounded-md hover:bg-[var(--color-surface-2)] text-left";
-  const bar = "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors";
-  return (
-    <main className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
-      <div className="flex flex-wrap lg:flex-nowrap items-center gap-x-2 gap-y-2 px-3 md:px-5 py-2.5 border-b border-[var(--color-border)] bg-[var(--color-surface)]/60">
-        <button onClick={onBack} className="grid place-items-center w-9 h-9 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.allProjects"))}><ArrowLeft size={16} /></button>
-        <input value={project.name} onChange={(e) => edit((p) => ({ ...p, name: e.target.value }))} aria-label={t("speech.name")}
-          className="min-w-0 flex-1 md:flex-initial md:w-56 xl:w-72 lg:min-w-24 bg-transparent text-[15px] font-semibold focus:outline-none rounded px-1 focus:bg-[var(--color-surface-2)]" />
-        <span className="hidden sm:inline lg:hidden xl:inline shrink-0 whitespace-nowrap text-[11px] text-[var(--color-muted)] tabnum">{t("speech.readyOf", { ready: counts.ready ?? 0, total: blocks.length - (counts.skipped ?? 0) })}{saving ? ` · ${t("speech.saving")}` : ""}</span>
-        <QualityButton pid={pid} version={project} onOpen={() => void flush().then(() => setQuality(true))} />
-        <button onClick={undo} disabled={!canUndo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.undo"))}><Undo2 size={15} /></button>
-        <button onClick={redo} disabled={!canRedo} className="hidden sm:grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
-        <div className="flex items-center gap-1.5 w-full md:w-auto md:shrink-0 max-md:order-last">
-          {job && synthQueue.length > 0 && (
-            <div className="relative">
-              <button onClick={() => setQueueOpen((v) => !v)} aria-expanded={queueOpen} className={bar}><ListOrdered size={13} />{t("speech.queue", { n: synthQueue.length })}</button>
-              {queueOpen && (
-                <div className="absolute right-0 top-full mt-1 z-30 w-72 rounded-lg glass-panel p-2 space-y-1 text-[12px]">
-                  {synthQueue.map((q) => (
-                    <div key={q.n} className="flex items-center gap-2">
-                      <span className="flex-1 truncate">{q.scope.ids ? t("speech.queueBlocks", { n: q.scope.ids.length }) : q.scope.from ? t("speech.queueFrom") : t("speech.queueAll")}</span>
-                      <Tip text={t("speech.queueEditHint")}><button onClick={() => void editQueued(q)} className="px-1.5 rounded text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)]">{t("speech.queueEdit")}</button></Tip>
-                      <button onClick={() => speechApi.unqueue(pid, q.n).then(() => speechApi.queue(pid)).then((r) => setQueueList(r.queue), () => undefined)} className="p-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-warn)]" {...named(t("speech.unqueue"))}><X size={12} /></button>
-                    </div>
-                  ))}
-                  <button onClick={() => speechApi.unqueue(pid).then(() => setQueueList([]), () => undefined)} className="w-full mt-1 px-2 py-1 rounded border border-[var(--color-border)] text-[11px] hover:border-[var(--color-warn)]">{t("speech.queueClear")}</button>
-                </div>
-              )}
-            </div>
-          )}
-          {job ? (
-            <button onClick={stopSynth} disabled={stoppingJob === job.id} className={`${bar} flex-1 md:flex-none justify-center border-[var(--color-warn)] text-[var(--color-warn)]`}>
-              {stoppingJob === job.id ? <Loader2 size={13} className="animate-spin" /> : <Square size={13} />}
-              {t(stoppingJob === job.id ? "jobs.cancelling" : "speech.stop")}
-            </button>
-          ) : (
-            <button onClick={() => void runSynth({})} disabled={!dirty} className={`${bar} flex-1 md:flex-none justify-center whitespace-nowrap bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent`}><Sparkles size={13} />{t("speech.voiceDirty", { n: dirty })}{cost?.usd != null && <span className="tabnum font-normal opacity-80">{cost.exact ? "" : "≈ "}${cost.usd < 0.01 ? cost.usd.toFixed(4) : cost.usd.toFixed(2)}</span>}</button>
-          )}
-          <button onClick={() => setExporting(true)} className={`${bar} max-md:hidden`}><Download size={13} />{t("speech.export")}</button>
-        </div>
-        <div className="hidden md:flex shrink-0 items-center gap-1.5 ml-auto">
-          <button onClick={() => setSettings(true)} className={bar} {...named(t("speech.projectSettings"))}><Settings2 size={13} /><span className="hidden min-[1700px]:inline">{t("speech.projectSettings")}</span></button>
-          <button onClick={() => setSearching((v) => !v)} aria-pressed={searching} className={bar} {...named(t("search.title", { keys: keys.search }))}><Search size={13} /><span className="hidden min-[1700px]:inline">{t("search.open")}</span></button>
-          {!simple && <>
-          <button onClick={() => setTimelineOpen((v) => !v)} aria-pressed={timelineOpen} className={bar} {...named(t("timeline.hint"))}><ChartGantt size={13} /><span className="hidden min-[1700px]:inline">{t("timeline.open")}</span></button>
-          <button onClick={() => setDictionary(true)} className={bar} {...named(t("speech.dictionaryHint"))}><BookOpen size={13} /><span className="hidden min-[1700px]:inline">{t("speech.dictionary")}</span></button>
-          <button onClick={() => void castCharacters()} disabled={casting} className={bar} {...named(t("speech.castCharactersHint"))}>{casting ? <Loader2 size={13} className="animate-spin" /> : <Drama size={13} />}<span className="hidden min-[1700px]:inline">{t("speech.castCharacters")}</span></button>
-          </>}
-        </div>
-        <EditorMore className="ml-auto md:ml-0" items={[
-          { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
-          { icon: FileText, label: t("speech.textReplace"), act: () => void flushStrict().then(() => setTextDialog(true), (e: unknown) => setJobError(errorText(e))) },
-          { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
-          { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
-          { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
-          { icon: Drama, label: t("speech.castCharacters"), act: () => void castCharacters(), disabled: casting, narrowOnly: !simple },
-          { icon: Users, label: t("speech.cast"), act: () => setCastOpen((v) => !v), belowLarge: true },
-          { icon: ListChecks, label: t("lint.open"), act: () => void flush().then(() => setLinting(true)) },
-          { icon: History, label: t("history.open"), act: () => setHistory(true) },
-          { icon: Wand2, label: selected.length ? t("enrich.runSelected", { n: selected.length }) : t("enrich.run"), act: () => void enrich(selected.length ? selected : null), disabled: enriching },
-          { icon: Wand2, label: selected.length ? t("enrich.punctSelected", { n: selected.length }) : t("enrich.punct"), act: () => void enrich(selected.length ? selected : null, "punctuation"), disabled: enriching },
-          { icon: PenLine, label: t("enrich.extend"), act: () => setAsking({ mode: "extend", error: null }), disabled: enriching || !blocks.length },
-          ...(selected.length ? [{ icon: PenLine, label: t("enrich.rewriteSelected", { n: selected.length }), act: () => setAsking({ mode: "rewrite" as const, error: null }), disabled: enriching }] : []),
-          { icon: MessagesSquare, label: selected.length ? t("speech.splitSpeechSelected", { n: selected.length }) : t("speech.splitSpeech"), act: () => void splitSpeech(selected.length ? selected : null), disabled: splitting || !blocks.length },
-          ...(project.book ? [{ icon: BookUp, label: t("book.rebuildOpen"), act: () => bookFile.current?.click() }] : []),
-          { icon: SpellCheck, label: t("speech.stressAll"), act: () => void stressBlocks(null), disabled: !!stressing || !blocks.length },
-          { icon: Sparkles, label: t("speech.voiceAll"), act: () => void runSynth({ force: true }), disabled: !!job },
-          { icon: Download, label: t("speech.export"), act: () => setExporting(true), narrowOnly: true },
-        ]} />
-      </div>
-      {simple && (
-        <StepBar steps={[
-          { id: "text", done: blocks.some((b) => b.text.trim()), run: () => { const first = blocks[0]; if (first) revealBlock(first.id, { focus: true }); } },
-          { id: "voices", done: blocks.length > 0 && blocks.every((b) => voiceOf(project, b) !== null || engines?.find((e) => e.id === engineOf(project, b))?.needs_voice === false), run: () => { setCastOpen(true); document.getElementById("speech-cast")?.scrollIntoView({ block: "nearest" }); } },
-          { id: "voice", done: (counts.ready ?? 0) > 0 && (counts.ready ?? 0) >= blocks.length - (counts.skipped ?? 0), run: () => { if (!job) void runSynth({}); } },
-          { id: "export", done: exported, run: () => setExporting(true) },
-        ]} />
-      )}
-
-      {selected.length > 0 && (
-        <div role="toolbar" aria-label={t("speech.selection")} className="flex flex-wrap items-center gap-2 px-5 py-2 border-b border-[var(--color-border)] bg-[color-mix(in_oklab,var(--color-accent)_8%,var(--color-surface))]">
-          <span className="text-[12px] font-medium tabnum">{t("speech.selectedCount", { n: selected.length })}</span>
-          {emotions.length > 0 && (
-            <select value="" onChange={(e) => setEmotion(e.target.value)} aria-label={t("speech.emotionSelected")} className="bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
-              <option value="">{t("speech.emotionSelected")}</option>
-              <option value="-">{t("speech.emotionNone")}</option>
-              {emotions.map((v) => <option key={v} value={v}>{t(`tags.${v}` as "tags.anger", { defaultValue: v })}</option>)}
-            </select>
-          )}
-          <button onClick={() => edit((p) => { for (const b of blockList(p)) if (selected.includes(b.id)) b.review = "approved"; return p; })} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("review.approveSelected")}</button>
-          <button onClick={() => void runSynth({ ids: selected, force: true })} disabled={!!job} className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-medium disabled:opacity-40"><Sparkles size={12} />{t("speech.voiceSelected")}</button>
-          <button onClick={() => void stressBlocks(selected)} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.stressBlock")}</button>
-          <button onClick={() => edit((p) => { const all = blockList(p).filter((b) => selected.includes(b.id)); const hide = all.some((b) => !b.hidden); all.forEach((b) => { b.hidden = hide; }); return p; })} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]">{t("speech.hideShow")}</button>
-          <button onClick={() => { edit((p) => { for (const c of p.chapters) c.blocks = c.blocks.filter((b) => !selected.includes(b.id)); if (!blockList(p).length) { if (!p.chapters.length) p.chapters.push({ id: newId(), title: "", blocks: [] }); p.chapters[0].blocks.push({ id: newId(), speaker: t("speech.narrator"), voice: null, text: "", direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null }); } return p; }); setSelected([]); }} className="px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] hover:border-[var(--color-warn)] hover:text-[var(--color-warn)]">{t("speech.deleteSelected")}</button>
-          <button onClick={() => setSelected(blocks.map((b) => b.id))} className="px-2.5 py-1 rounded-md text-[12px] text-[var(--color-muted)] hover:text-[var(--color-text)]">{t("speech.selectAll")}</button>
-          <button onClick={() => setSelected([])} className="ml-auto p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.selectNone"))}><X size={14} /></button>
-        </div>
-      )}
-      {musicOpen && <MusicDialog pid={pid} tracks={(project.tracks ?? []).map((tr) => ({ id: tr.id, name: tr.name }))} flush={flush} onClose={() => setMusicOpen(false)} onDone={() => { setMusicOpen(false); reload(); }} />}
-      {searching && (
-        <SearchReplace blocks={blocks} onClose={() => { setSearching(false); setFound({ re: null, current: null }); }} onFound={onFound}
-          onJump={(id) => revealBlock(id)}
-          onReplace={(changes) => edit((p) => { for (const b of blockList(p)) if (changes[b.id] !== undefined) b.text = changes[b.id]; return p; })} />
-      )}
-      <div className="relative flex-1 min-h-0 flex">
-        <aside id="speech-cast" aria-labelledby="speech-cast-title"
-          className={`${castOpen ? "absolute inset-y-0 left-0 z-20 flex bg-[var(--color-surface)] shadow-xl" : "hidden"} lg:static lg:flex lg:shadow-none w-64 min-h-0 shrink-0 flex-col border-r border-[var(--color-border)]`}>
-          <h2 id="speech-cast-title" className="flex shrink-0 items-center gap-1.5 border-b border-[var(--color-border)] px-4 py-3 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)]">
-            <Users size={12} aria-hidden="true" />{t("speech.castWithCount", { n: speakers.length })}
-          </h2>
-          <div role="group" aria-labelledby="speech-cast-title" tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-gutter:stable] p-4 space-y-3">
-            <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.projectVoice")} <Hint text={t("hint.projectVoice")} />
-              <VoicePicker engine={project.settings.engine} value={project.settings.voice} onChange={(v) => edit((p) => { p.settings.voice = v; return p; })} label={t("speech.projectVoice")}
-                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
-            </label>
-            <label className="flex items-start gap-2 text-[12px] cursor-pointer">
-              <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
-              <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
-            </label>
-            <Tip text={t("speech.autoCastHint")} className="flex">
-              <button onClick={() => void autoCast()} disabled={picking || !speakers.length || !!project.settings.one_voice}
-                className="flex-1 inline-flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
-                {picking ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{t("speech.autoCast")}
-              </button>
-            </Tip>
-            {speakers.map((s) => (
-            <label key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
-              <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
-              <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
-                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
-              <EngineSelect value={project.cast_engines?.[s] ?? null} projectEngine={project.settings.engine} inheritEngine={project.settings.engine} voice={project.cast[s] || project.settings.voice || null} lang={project.settings.lang}
-                onChange={(e, v) => edit((p) => { const all = { ...(p.cast_engines ?? {}) }; if (e) all[s] = e; else delete all[s]; p.cast_engines = all; if (v) p.cast[s] = v; else if (v === null) delete p.cast[s]; return p; })}
-                inherit={t("speech.engineAsProject")} label={t("speech.engineFor", { speaker: s })}
-                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px] text-[var(--color-muted)]" />
-              <div className="mt-1">
-                <OwnParams engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast_params?.[s]} inherited={project.settings.params} label={t("speech.ownParamsSpeaker")}
-                  onChange={(v) => edit((p) => { const all = { ...(p.cast_params ?? {}) }; if (v) all[s] = v; else delete all[s]; p.cast_params = all; return p; })} />
-              </div>
-              <select value={project.cast_fx?.[s] ?? ""} onChange={(e) => edit((p) => { const all = { ...(p.cast_fx ?? {}) }; if (e.target.value) all[s] = e.target.value; else delete all[s]; p.cast_fx = all; return p; })} aria-label={t("speech.voiceFxFor", { speaker: s })}
-                className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-1.5 py-1 text-[11px] text-[var(--color-muted)]">
-                <option value="">{t("speech.voiceFx_none")}</option>
-                {VOICE_FX.map((f) => <option key={f} value={f}>{t(`speech.voiceFx_${f}`)}</option>)}
-              </select>
-              <div className="mt-1 grid grid-cols-1 gap-1">
-                <select value={project.characters?.[s]?.gender ?? ""} onChange={(e) => setCharacter(s, { gender: e.target.value as VoiceGender })} aria-label={t("speech.characterGender", { speaker: s })}
-                  className="min-w-0 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-1.5 py-1 text-[11px] text-[var(--color-muted)]">
-                  {(["", "female", "male"] as const).map((g) => <option key={g} value={g}>{g ? t(`voices.gender_${g}`) : t("speech.genderAny")}</option>)}
-                </select>
-                <select value={project.characters?.[s]?.age ?? ""} onChange={(e) => setCharacter(s, { age: e.target.value as VoiceAge })} aria-label={t("speech.characterAge", { speaker: s })}
-                  className="min-w-0 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-1.5 py-1 text-[11px] text-[var(--color-muted)]">
-                  {(["", "child", "teen", "adult", "senior"] as const).map((a) => <option key={a} value={a}>{a ? t(`voices.age_${a}`) : t("speech.ageAny")}</option>)}
-                </select>
-              </div>
-            </label>
-            ))}
-          </div>
-        </aside>
-        <div data-block-scroll className="flex-1 min-w-0 overflow-y-auto px-4 py-4">
-          {error && <ErrorNote text={error} />}
-          {jobError && <ErrorNote text={jobError} onClose={() => setJobError(null)} />}
-          <input ref={bookFile} type="file" accept=".epub,.fb2,.pdf,.docx,.html,.htm,.md,.txt" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void openEditedBook(f); }} />
-          {bookUpdate && <BookImport preview={bookUpdate} into={pid} onClose={() => setBookUpdate(null)} onCreated={() => { setBookUpdate(null); reload(); }} />}
-          {note && (
-            <div role="status" className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-border)] text-[12px] text-[var(--color-muted)] flex items-center gap-2">
-              <span className="flex-1 min-w-0">{note}</span>
-              <button onClick={() => setNote(null)} className="p-0.5 rounded hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={13} /></button>
-            </div>
-          )}
-          {stressMissing && (
-            <div role="alert" className="mb-3 px-3 py-2 rounded-lg border border-[var(--color-warn)]/40 text-[12px] text-[var(--color-warn)] flex flex-wrap items-center gap-2">
-              <span className="flex-1 min-w-0">{t("speech.stressMissing")}</span>
-              <button onClick={() => { setStressMissing(false); openSettings("models"); }} className="px-2 py-1 rounded-md border border-[var(--color-warn)]/60 hover:bg-[var(--color-warn)]/10">{t("speech.openModels")}</button>
-            </div>
-          )}
-          {(blocks.length >= 20 || shownState !== "all" || filterQuery.trim() !== "") && (
-            <div className="max-w-4xl mx-auto mb-2 flex flex-wrap items-center gap-2 text-[12px]">
-              <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("speech.filterStatus")}
-                <select value={shownState} onChange={(e) => { setShownState(e.target.value as StatusFilter); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]">
-                  {STATUS_FILTERS.map((f) => <option key={f} value={f}>{t(`speech.filter_${f}`, { n: countText(countOf(f)) })}</option>)}
-                </select>
-              </label>
-              <input value={filterQuery} onChange={(e) => { setFilterQuery(e.target.value); setMatchAt(0); }} placeholder={t("speech.filterSearch")}
-                aria-label={t("speech.filterSearch")} className="flex-1 min-w-[140px] max-w-xs bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
-              {shownBlocks.length > 0 ? (
-                <div className="inline-flex items-center gap-1">
-                  <button onClick={() => jumpMatch(-1)} aria-label={t("speech.filterPrev")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">‹</button>
-                  <span className="tabnum text-[var(--color-muted)]">{Math.min(matchAt + 1, shownBlocks.length).toLocaleString(i18n.language)} / {shownBlocks.length.toLocaleString(i18n.language)}</span>
-                  <button onClick={() => jumpMatch(1)} aria-label={t("speech.filterNext")} className="px-1.5 py-0.5 rounded text-[var(--color-muted)] hover:text-[var(--color-text)]">›</button>
-                </div>
-              ) : (
-                <button onClick={() => { setShownState("all"); setShownReview("all"); setFilterQuery(""); setMatchAt(0); }} className="px-2 py-1 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)]">{t("speech.filterReset")}</button>
-              )}
-            </div>
-          )}
-          {blocks.some((b) => b.review) && (
-            <div className="max-w-4xl mx-auto mb-2 flex items-center gap-2 text-[12px]">
-              <label className="inline-flex items-center gap-1.5 text-[var(--color-muted)]">{t("review.show")}
-                <select value={shownReview} onChange={(e) => { setShownReview(e.target.value as typeof shownReview); setMatchAt(0); }} className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] text-[var(--color-text)]">
-                  {(["all", "none", "approved", "fix"] as const).map((r) => <option key={r} value={r}>{t(`review.filter_${r}`, { n: countText(r === "all" ? blocks.length : blocks.filter((b) => (r === "none" ? !b.review : b.review === r)).length) })}</option>)}
-                </select>
-              </label>
-            </div>
-          )}
-          <datalist id="speech-speakers">{speakers.map((s) => <option key={s} value={s} />)}</datalist>
-          <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={onDragEnd}
-            accessibility={{ announcements, screenReaderInstructions: { draggable: t("speech.dragInstructions") } }}>
-          {project.chapters.map((c) => {
-            const shown = c.blocks.filter((b) => shownIds.has(b.id));
-            if (!shown.length) return null;
-            const first = c.blocks[0];
-            const chapterVoice = chapterVoiceEngine(project, c);
-            return (
-            <SortableContext key={c.id} items={chapterItemIds.get(c.id) ?? []} strategy={verticalListSortingStrategy}>
-            <section className="max-w-4xl mx-auto">
-              {project.chapters.length > 1 && (
-                <div className="mt-4 mb-2 flex flex-wrap items-center gap-2">
-                  <h2 className="text-[13px] font-semibold text-[var(--color-muted)]">{c.title || t("speech.chapter")}</h2>
-                  {first && !project.settings.one_voice && chapterVoice && (
-                    <>
-                      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
-                      <VoicePicker engine={chapterVoice} value={chapterVoiceOf(c)}
-                        onChange={(v) => edit((p) => { const chapter = p.chapters.find((x) => x.id === c.id); if (chapter) setChapterVoice(chapter, v); return p; })}
-                        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
-                        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
-                    </>
-                  )}
-                </div>
-              )}
-              <ol className="space-y-0.5">
-                {shown.map((b) => {
-                  const index = blockIndex.get(b.id) ?? 0;
-                  const rendering = !!job && runCovers(job, b, stateOf(b));
-                  const note = notes[b.id];
-                  const row = () => <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={stateOf(b)} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
-                    stressing={!!stressing?.includes(b.id)} doubts={note && note.text === b.text ? note.words : []}
-                    selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
-                    found={found.re} foundHere={found.current === b.id} />;
-                  if (blocks.length < LAZY_FROM) return row();
-                  return <LazyBlock key={b.id} id={b.id} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id)} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
-                })}
-              </ol>
-            </section>
-            </SortableContext>
-            );
-          })}
-          </DndContext>
-        </div>
-        <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
-      </div>
-      {timelineOpen && (
-        <ProjectTimeline pid={pid} speakers={speakers} tintOf={tintOf} textOf={(id) => blocks.find((b) => b.id === id)?.text ?? ""} refresh={saving ? undefined : project} onClose={() => setTimelineOpen(false)}
-          cueTimed={project.settings.timeline}
-          tracks={project.tracks ?? []}
-          onTrackClip={(trackId, clipId, change) => edit((p) => {
-            const clip = p.tracks?.find((tr) => tr.id === trackId)?.clips.find((c) => c.id === clipId);
-            if (!clip) return p;
-            if (change.start !== undefined) clip.start = Math.max(0, change.start);
-            if (change.cut !== undefined) clip.cut = change.cut;
-            if (change.mix) clip.mix = change.mix;
-            return p;
-          })}
-          onTrack={(trackId, change) => edit((p) => {
-            if (change.remove) { p.tracks = (p.tracks ?? []).filter((tr) => tr.id !== trackId); return p; }
-            const track = p.tracks?.find((tr) => tr.id === trackId);
-            if (!track) return p;
-            if (change.gain_db !== undefined) track.gain_db = change.gain_db;
-            if (change.muted !== undefined) track.muted = change.muted;
-            return p;
-          })}
-          onAddFiles={(files, trackId) => { void (async () => {
-            try { await flush(); await speechApi.tracksUpload(pid, files, trackId, "", null); reload(); }
-            catch (e) { setJobError(errorText(e)); }
-          })(); }}
-          onMusic={() => setMusicOpen(true)}
-          onPlayMedia={(file, [from, to]) => {
-            stopAudio();
-            const a = new Audio(speechApi.mediaUrl(pid, file));
-            a.volume = volume.current;
-            a.addEventListener("loadedmetadata", () => { a.currentTime = from; }, { once: true });
-            a.addEventListener("timeupdate", () => { if (a.currentTime >= to) a.pause(); });
-            audio.current = a;
-            a.play().catch((e: unknown) => { if (!pausedBeforeStart(e)) setJobError(errorText(e)); });
-          }}
-          onPlay={(id) => { const b = blocks.find((x) => x.id === id); if (b) playBlock(b, []); }}
-          onMontage={(id, change: Montage) => {
-            touchBlock(id);
-            if (change.pause) touchBlock(change.pause.prev);
-            edit((p) => {
-            const at = locate(p, id);
-            if (!at) return p;
-            const b = p.chapters[at[0]].blocks[at[1]];
-            if (change.mix) b.mix = change.mix;
-            if (change.cut !== undefined) {
-              const take = activeTake(b);
-              if (take) take.cut = change.cut;
-            }
-            if (change.pause) {
-              const before = locate(p, change.pause.prev);
-              if (before) p.chapters[before[0]].blocks[before[1]].pause_ms = change.pause.ms;
-            }
-            if (change.shift !== undefined && b.start != null && b.end != null) {
-              b.start = Math.max(0, b.start + change.shift);
-              b.end = Math.max(b.start, b.end + change.shift);
-            }
-            return p;
-            });
-          }}
-          onJump={(id) => revealBlock(id)}
-          onChoose={(id, previous, choice: OverlapChoice) => edit((p) => {
-            const at = locate(p, id);
-            const before = locate(p, previous);
-            if (!at || !before) return p;
-            p.chapters[at[0]].blocks[at[1]].cut_previous = choice === "cut";
-            if (choice === "join") p.chapters[before[0]].blocks[before[1]].pause_ms = 0;
-            return p;
-          })} />
-      )}
-      <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
-        continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
-        onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
-      {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error} onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}
-      {enriched && (
-        <EnrichDialog changes={enriched.changes} refused={enriched.refused} mode={enriched.mode} onClose={() => setEnriched(null)}
-          onApply={(kept) => { edit((p) => { for (const b of blockList(p)) { const c = kept.find((x) => x.id === b.id); if (c && b.text === c.before) b.text = c.after; } return p; }); setEnriched(null); }} />
-      )}
-      {history && <HistoryDialog pid={pid} level={project.settings.loudness} onClose={() => setHistory(false)} onRepeat={(block, seed) => { setHistory(false); void runSynth({ ids: [block], force: true, seed }); }} />}
-      {dictionary && <DictionaryDialog pid={pid} project={project} onSaved={onDictionarySaved} onClose={() => setDictionary(false)} />}
-      {recast && (
-        <RecastDialog speaker={recast.speaker} from={project.cast[recast.speaker] ?? null} to={recast.to} blocks={castBlocks(recast.speaker)} engine={project.settings.engine}
-          onApply={(revoice) => {
-            const ids = castBlocks(recast.speaker).map((b) => b.id);
-            setCast(recast.speaker, recast.to);
-            setRecast(null);
-            if (revoice) void runSynth({ ids, force: true });
-          }}
-          onClose={() => setRecast(null)} />
-      )}
-      {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
-      {(() => {
-        const target = fragment ? blocks.find((b) => b.id === fragment) : null;
-        return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
-          onClose={() => setFragment(null)} onDone={() => { setFragment(null); reload(); }} onWarn={(message) => setJobError(message)} /> : null;
-      })()}
-      {textDialog && <ProjectTextDialog hasBlocks={blocks.length > 0} onClose={() => setTextDialog(false)}
-        onReplace={async (body) => { await replace(() => speechApi.replaceText(pid, body)); setTextDialog(false); setSelected([]); }} />}
-      {comparing && blockList(project).some((b) => b.id === comparing) && (
-        <EngineAB pid={pid} project={project} block={blockList(project).find((b) => b.id === comparing)!} onClose={() => setComparing(null)} onReload={reload}
-          onPick={(change) => { touchBlock(comparing); edit((p) => { const at = locate(p, comparing); if (at) Object.assign(p.chapters[at[0]].blocks[at[1]], change); return p; }); }} />
-      )}
-      {quality && <QualityReport pid={pid} blocks={blocks} onClose={() => setQuality(false)} onChanged={reload} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
-      {linting && <LintDialog pid={pid} blocks={blocks} onClose={() => setLinting(false)} onJump={(id) => { setSelected([id]); revealBlock(id); }} />}
-      {exporting && <ExportDialog pid={pid} project={project} onChange={edit} flush={flush} onClose={() => setExporting(false)} onVoiceMissing={(ids) => { setExporting(false); void runSynth({ ids, force: true }); }} onDone={(file) => { setExported(true); pushActivity(t("speech.exported", { file }), "done"); }} />}
-      {menu && (
-        <>
-          <div className="fixed inset-0 z-[75]" onMouseDown={() => setMenu(null)}
-            onContextMenu={(e) => { e.preventDefault(); setMenu(null); }} />
-          <div ref={menuRef} role="menu" aria-label={t("speech.blockMenu")}
-            style={{ left: menu.left, top: menu.top }}
-            className="fixed z-[76] w-56 rounded-lg glass-panel border border-[var(--color-border)] p-1 space-y-0.5 text-[12px] shadow-xl">
-            {menuTarget && (
-              <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); actions(menuTarget).play(); }}>
-                <Play size={13} />{playing === menuTarget.id ? t("voices.stop") : t("voice.preview")}
-              </button>
-            )}
-            <button role="menuitem" className={menuItem} disabled={!menuTarget} onClick={() => { setMenu(null); void runSynth({ ids: menuIdList, force: true }); }}>
-              <Sparkles size={13} />{t("speech.voiceBlock")}
-            </button>
-            <div className="my-1 border-t border-[var(--color-border)]" />
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); cloneChosen(menuIdList); }}>
-              <CopyPlus size={13} />{t("speech.cloneBlock")}
-            </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "above"); }}>
-              <ArrowLeft size={13} className="rotate-90" />{t("speech.addAbove")}
-            </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); addNear(menu.id, "below"); }}>
-              <ArrowLeft size={13} className="-rotate-90" />{t("speech.insertAfter")}
-            </button>
-            <div className="my-1 border-t border-[var(--color-border)]" />
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "approved"); }}>
-              <Check size={13} />{t("review.approveSelected")}
-            </button>
-            <button role="menuitem" className={menuItem} onClick={() => { setMenu(null); markReview(menuIdList, "fix"); }}>
-              <Wrench size={13} />{t("speech.menuFix")}
-            </button>
-            <button role="menuitem" className={`${menuItem} text-[var(--color-warn)]`} disabled={blocks.length <= menuPresent.length}
-              onClick={() => { setMenu(null); deleteChosen(menuPresent); }}>
-              <Trash2 size={13} />{t("speech.deleteChosen", { n: countText(menuPresent.length) })}
-            </button>
-          </div>
-        </>
-      )}
-    </main>
-  );
+  return {
+    pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
+    conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    blockList, locate, pausedBeforeStart, blocks, blockIndex, counts: displayCounts, stateOf, engines, simple, keys, pushActivity,
+    job, stoppingJob, jobError: jobError ?? discoveryError ?? queueError,
+    setJobError: (message: string | null) => {
+      setJobError(message);
+      if (message === null) {
+        setDiscoveryError(null);
+        setQueueError(null);
+      }
+    },
+    runSynth, stopSynth, pendingAutoplay, dirty, cost,
+    synthQueue, setQueueList: (remaining: QueuedSynth[]) => {
+      if (!job || !session.active || latestJob.current !== job || !jobObserver.current) return;
+      // A post-delete GET carries a complete queue; a clear acknowledgement carries no snapshot.
+      const ticket = queueResponseTicket(remaining);
+      if (ticket !== undefined) {
+        if (ticket > Math.max(publishedQueueTicket.current, invalidatedQueueTicket.current, acknowledgedRemoval.current)) {
+          publishedQueueTicket.current = ticket;
+          setQueueList(remaining);
+          setQueueError(null);
+        }
+        return;
+      }
+      confirmRemoval(withoutRemoved(synthQueue, remaining), remaining.length ? "single" : "empty", removalTickets.current.get(synthQueue));
+      if (queueRead.current?.owner === job) queueRead.current.refresh = true;
+      else void readQueue(job);
+    }, queueOpen, setQueueOpen, editQueued,
+    settings, setSettings, exporting, setExporting, exported, setExported, dictionary, setDictionary, onDictionarySaved,
+    searching, setSearching, found, setFound, onFound, timelineOpen, setTimelineOpen, musicOpen, setMusicOpen,
+    history, setHistory, linting, setLinting, quality, setQuality, comparing, setComparing, fragment, setFragment,
+    textDialog, setTextDialog, bookFile, bookDialog, currentBook, bookPreview, privatePreview, openEditedBook, closeBook, rememberApplyOutcome, beforeBookSubmit, bookCreated,
+    castOpen, setCastOpen, casting: casting || splitting, castCharacters, picking, autoCast, speakers, tintOf, castVoice, setCharacter,
+    recast, setRecast, castBlocks, setCast, emotions, setEmotion, variantsFor,
+    enriching, enrich, enriched, setEnriched, asking, setAsking, direct, splitting: splitting || casting, splitSpeech,
+    note, setNote, notes, stressMissing, setStressMissing, stressing, stressBlocks,
+    canSpell, spelling, spellSelection,
+    selected, setSelected, shownState, setShownState, shownReview, setShownReview, filterQuery, setFilterQuery,
+    matchAt, setMatchAt, jumpMatch, countOf, countText, shownBlocks, shownIds, keptIds, revealBlock,
+    bookStages, stageView, stageResultIndex, openBookStage, focusStageFact, stepStageResult, returnSelection: liveReturnSelection, returnToSelection, revealKeep,
+    sensors, neighbors, onDragPending, onDragStart, onDragOver, onDragEnd, clearDrag, announcements, chapterItemIds,
+    actions, panel, wide, side, setSide, touchBlock,
+    menu, setMenu, menuRef, menuIds, cloneChosen, addNear, markReview, deleteChosen,
+    playing, playingTake, queue, audio, volume, paused, speed, waitAt, transportBlocks, continuous, auditioning,
+    toggleContinuous, timeline, seekToProject, listenFrom, playBlock, pauseAudio, resumeAudio, stopAudio,
+    skip, changeRate, showBlock, editSpoken, playMedia,
+  };
 }

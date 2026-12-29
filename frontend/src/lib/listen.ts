@@ -1,4 +1,7 @@
-import { BASE, coded, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
+import { ApiError, apiFetch, BASE, coded, getCoded, getCodedPolled, postCoded, putListening, recognitionGeneration, snapshotRev } from "./api";
+export { recognitionGeneration } from "./api";
+import type { Analysis, Cue, Revision } from "./subtitleBounds";
+import type { RangeRequest } from "./compareAsr";
 
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
@@ -17,7 +20,19 @@ export const DENOISE_LEVELS = [6, 12, 18, 24, 0] as const;
 export const VAD_DEFAULTS: VadConfig = { threshold: 0.5, hysteresis: 0.15, min_speech_ms: 250, min_silence_ms: 100, pad_ms: 30 };
 export type ListenFix = { heard: string; say: string };
 export type ListenMade = { by: string; at: number; lang: string; separated: boolean; hidden: number };
+export type SpeakerMarkKind = "together" | "uncertain";
+export type FullSpeakerMark = {
+  generation: number; line_id: string; word_index: number; start: number; end: number;
+  kind: SpeakerMarkKind; other_speaker?: string;
+};
+export type LegacySpeakerMark = {
+  line_id: string; word_index: number; generation?: undefined; start?: undefined; end?: undefined;
+  kind?: undefined; other_speaker?: undefined;
+};
+export type SpeakerMark = FullSpeakerMark | LegacySpeakerMark;
 export type ListenProject = {
+  speaker_marks?: SpeakerMark[];
+  recognition_generation?: number;
   kind: "listening"; version: number; name: string; created: number; source: string; origin: string; duration: number;
   settings: ListenSettings; speakers: Record<string, string>; lines: ListenLine[]; fixes: ListenFix[]; reference: string; made: ListenMade | null;
 };
@@ -29,6 +44,17 @@ export type ReferenceCheck = { words: number; wer: number; ops: WordOp[] };
 
 /** One word of the transcript in reading order: which line, which word, and its place in the flat list. */
 export type Token = { line: number; word: number; index: number; text: string; start: number; end: number; cut: boolean };
+
+// The listening merge keeps its editable fields; marks are staged beside it until the matching PUT succeeds.
+const stagedSpeakerMarks = new Map<string, { marks: SpeakerMark[]; version: number }>();
+let speakerMarksVersion = 0;
+
+export function stageSpeakerMarks(pid: string, marks?: SpeakerMark[]): void {
+  stagedSpeakerMarks.set(pid.toLowerCase(), {
+    marks: marks ? structuredClone(marks) : [],
+    version: ++speakerMarksVersion,
+  });
+}
 
 export function tokensOf(lines: ListenLine[]): Token[] {
   const out: Token[] = [];
@@ -72,17 +98,37 @@ export const listenApi = {
   upload: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return fetch(`${BASE}/listen/upload`, { method: "POST", body: form }).then(coded<{ pid: string; project: ListenProject }>);
+    return apiFetch(`${BASE}/listen/upload`, { method: "POST", body: form }).then(coded<{ pid: string; project: ListenProject }>);
   },
   /** With `live` the recording is recognised phrase by phrase while it records (recordLive), in `lang`. */
   recordStart: (device?: string, live = false, lang = "auto") => postCoded<{ pid: string }>("/listen/record/start", { device: device ?? "", live, lang }),
   recordLive: () => getCodedPolled<{ running: boolean; lines: { start: number; end: number; text: string }[]; partial: { start: number; text: string } | null; error: string | null }>("/listen/record/live"),
   recordStop: () => postCoded<{ pid: string; project: ListenProject }>("/listen/record/stop", {}),
   get: (pid: string) => getCoded<ListenProject>(`/listen/${pid}`),
-  put: (pid: string, project: ListenProject) => sendCoded<ListenProject>("PUT", `/listen/${pid}`, project),
+  put: async (pid: string, project: ListenProject, base?: number) => {
+    const key = pid.toLowerCase();
+    const staged = stagedSpeakerMarks.get(key);
+    const body = staged ? { ...project, speaker_marks: structuredClone(staged.marks) } : project;
+    const saved = await putListening(pid, body, base);
+    if (staged && stagedSpeakerMarks.get(key)?.version === staged.version) stagedSpeakerMarks.delete(key);
+    return saved;
+  },
   audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
+  cueBounds: (pid: string, { rev, recognition_generation }: Revision, cues: Cue[]) =>
+    postCoded<Analysis>(`/listen/${pid}/aligned`, { mode: "cue_bounds", rev, recognition_generation, cues }),
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
+  rangePreview: (pid: string, { rev, recognition_generation, start, end, engine, lang }: RangeRequest) =>
+    postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, { mode: "range_preview", rev, recognition_generation, start, end, engine, lang }),
+  async checkRangeBase(pid: string, rev: number, project: ListenProject) {
+    // Decoding a second signed snapshot would supersede the editor's base even at the same revision.
+    const response = await apiFetch(`${BASE}/listen/${pid}`, { cache: "no-store" });
+    if (!response.ok) return coded<never>(response);
+    const current: ListenProject = await response.json();
+    return response.headers.get("x-project-rev") === String(rev) && current.source === project.source
+      && current.created === project.created && recognitionGeneration(current) === recognitionGeneration(project)
+      ? null : current;
+  },
   cut: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/cut`, {}),
   /** With `rules` (a broadcaster's, from subtitleRules) subtitles go onto screens by its rules; without, as recognised. */
   export: (pid: string, format: TranscriptFormat, speakers: boolean, times: boolean, rules = "", digits = false) => postCoded<{ file: string; text: string; too_fast: number | null; digits_unknown: number | null }>(`/listen/${pid}/export`, { format, speakers, times, rules: rules || undefined, digits: digits || undefined }),
@@ -117,12 +163,50 @@ export function cutSeconds(lines: ListenLine[]): number {
   return lines.reduce((s, l) => s + l.words.filter((w) => w.cut).reduce((x, w) => x + Math.max(0, w.end - w.start), 0), 0);
 }
 
-const joined = (words: ListenWord[]) => words.map((w) => w.text.trim()).filter(Boolean).join(" ");
+const compactEnd = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。，！？：；「」『』（）【】《》]$/u;
+const compactStart = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー、。，！？：；「」『』（）【】《》]/u;
 
-function freshId(lines: ListenLine[]): string {
+export function separator(left: string, right: string, spaced?: boolean): string {
+  if (!left || !right || /^[\p{Pe}\p{Pf},.!?:;…%。，、！？：；]/u.test(right) || /[\p{Ps}\p{Pi}]$/u.test(left)) return "";
+  const compactLeft = compactEnd.test(left);
+  const compactRight = compactStart.test(right);
+  if (compactLeft && compactRight) return "";
+  if (spaced !== undefined) return spaced ? " " : "";
+  if (/\p{Nd}[.,]$/u.test(left) && /^\p{Nd}/u.test(right)) return "";
+  return compactLeft || compactRight ? "" : " ";
+}
+
+export function transcriptParts(line: ListenLine) {
+  const source = line.text.trim();
+  let offset = 0;
+  const parts = line.words.map(word => {
+    const text = word.text.trim();
+    if (!text || offset < 0) return { text, before: "" };
+    const start = offset;
+    while (offset < source.length && /\s/u.test(source[offset])) offset++;
+    const before = offset > start ? " " : "";
+    offset = source.startsWith(text, offset) ? offset + text.length : -1;
+    return { text, before };
+  });
+  // Only trust source boundaries when the entire sequence matches in order.
+  const aligned = offset === source.length;
+  let previous = "";
+  for (const part of parts) {
+    if (!part.text) continue;
+    part.before = separator(previous, part.text, aligned ? Boolean(part.before) : undefined);
+    previous = part.text;
+  }
+  return parts;
+}
+
+function joined(parts: ReturnType<typeof transcriptParts>): string {
+  return parts.map(part => part.before + part.text).join("").trim();
+}
+
+function freshId(lines: ListenLine[], suffix: string): string {
   let n = lines.length;
-  while (lines.some((l) => l.id === `l${n}`)) n += 1;
-  return `l${n}`;
+  while (lines.some((l) => l.id === `l${n}${suffix}`)) n += 1;
+  return `l${n}${suffix}`;
 }
 
 /** The line cut in two before word `at`; both halves keep the speaker and the times of their words. */
@@ -131,8 +215,13 @@ export function splitLine(lines: ListenLine[], line: number, at: number): Listen
   if (!l || at <= 0 || at >= l.words.length) return lines;
   const head = l.words.slice(0, at);
   const tail = l.words.slice(at);
-  const first = { ...l, words: head, text: joined(head), end: head[head.length - 1].end };
-  const second = { ...l, id: freshId(lines), words: tail, text: joined(tail), start: tail[0].start };
+  const parts = transcriptParts(l);
+  const first = { ...l, words: head, text: joined(parts.slice(0, at)), end: head[head.length - 1].end };
+  const text = joined(parts.slice(at));
+  // Each edit clones the project. Only the new line's opaque ID can retain an exceptional seam without changing text or words.
+  const before = parts[at].before;
+  const suffix = before === separator(first.text, text) ? "" : before ? "-space" : "-tight";
+  const second = { ...l, id: freshId(lines, suffix), words: tail, text, start: tail[0].start };
   return [...lines.slice(0, line), first, second, ...lines.slice(line + 1)];
 }
 
@@ -142,7 +231,12 @@ export function mergeNext(lines: ListenLine[], line: number): ListenLine[] {
   const b = lines[line + 1];
   if (!a || !b) return lines;
   const words = [...a.words, ...b.words];
-  const merged = { ...a, words, text: joined(words) || `${a.text} ${b.text}`.trim(), end: Math.max(a.end, b.end), approx: a.approx || b.approx, flag: null, evidence: null };
+  const left = joined(transcriptParts(a)) || a.text.trim();
+  const right = joined(transcriptParts(b)) || b.text.trim();
+  const seam = /^l\d+-(space|tight)$/.exec(b.id);
+  const spaced = seam ? seam[1] === "space" : undefined;
+  const text = left + separator(left, right, spaced) + right;
+  const merged = { ...a, words, text, end: Math.max(a.end, b.end), approx: a.approx || b.approx, flag: null, evidence: null };
   return [...lines.slice(0, line), merged, ...lines.slice(line + 2)];
 }
 
@@ -191,5 +285,9 @@ export type Start = { engine: ListenEngine; lang: string };
 /** A new recording takes the start's recogniser and language, unless it was made already. */
 export async function prepare(pid: string, project: ListenProject, start: Start): Promise<void> {
   if (project.made || (project.settings.engine === start.engine && project.settings.lang === start.lang)) return;
-  await listenApi.put(pid, { ...project, settings: { ...project.settings, engine: start.engine, lang: start.lang } });
+  const fresh = await listenApi.get(pid);
+  if (fresh.made || (fresh.settings.engine === start.engine && fresh.settings.lang === start.lang)) return;
+  const base = snapshotRev(fresh);
+  if (base === undefined) throw new ApiError("invalid_revision", "x-project-rev");
+  await listenApi.put(pid, { ...fresh, settings: { ...fresh.settings, engine: start.engine, lang: start.lang } }, base);
 }

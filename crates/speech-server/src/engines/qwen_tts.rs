@@ -6,14 +6,15 @@
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use acpp_server::asset::Build;
-use acpp_server::{Flow, Server, SpeechRequest, VoiceRef as ServerVoiceRef};
+use acpp_server::{Flow, ModelEntry, Server, SpeechRequest, VoiceRef as ServerVoiceRef};
 use libloading::Library;
 use serde_json::{json, Map, Value};
 
+use crate::engines::{acpp, tts_host};
 pub use speech_engines::qwen::*;
 
 #[cfg(windows)]
@@ -117,11 +118,14 @@ struct Api {
 /// at the address it had (its terminate handler would already be the one it installs), so freeing the library and
 /// loading it again aborts the process. Its device backends are modules it loads beside itself as a device is first
 /// used, so one library serves every device and a device change only reloads the model.
-static LOADED: std::sync::Mutex<Option<(Library, Api)>> = std::sync::Mutex::new(None);
+static LOADED: Mutex<Option<(Library, Api, PathBuf)>> = Mutex::new(None);
 
 fn library(dir: &Path) -> Result<Api, String> {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, api)) = loaded.as_ref() {
+    if let Some((_, api, loaded_dir)) = loaded.as_ref() {
+        if loaded_dir != dir {
+            return Err("qwen3-tts: restart required to switch the native library".into());
+        }
         return Ok(*api);
     }
     let path = dir.join(LIBRARY);
@@ -162,7 +166,7 @@ fn library(dir: &Path) -> Result<Api, String> {
             voice_ref_free: sym!("qt_voice_ref_free"),
         }
     };
-    *loaded = Some((lib, api));
+    *loaded = Some((lib, api, dir.to_owned()));
     Ok(api)
 }
 
@@ -175,6 +179,7 @@ enum Inner {
 
 /// A loaded native talker and codec on the GPU; freed on drop.
 struct Native {
+    _weights: Option<Arc<crate::app::component_sessions::Lease>>,
     api: Api,
     raw: *mut RawContext,
     /// The last reference's conditioning by the hash of its samples: a block's phrases and retries share it.
@@ -190,16 +195,138 @@ impl Drop for Native {
     }
 }
 
-/// The Base talker carried by the audio.cpp server; dropping it frees its memory there.
-struct ServerSide {
-    server: Arc<Server>,
-    build: Build,
-    id: &'static str,
+trait BaseServer {
+    fn models(&self) -> &[ModelEntry];
+    fn rate(&self, id: &str) -> Result<u32, String>;
+    fn defer_unload(self: Arc<Self>, id: &'static str);
 }
 
-impl Drop for ServerSide {
+impl BaseServer for Server {
+    fn models(&self) -> &[ModelEntry] {
+        &self.config().models
+    }
+
+    fn rate(&self, id: &str) -> Result<u32, String> {
+        self.speech_rate(id).map_err(|e| acpp::localize(&e))
+    }
+
+    fn defer_unload(self: Arc<Self>, id: &'static str) {
+        acpp::defer_unload_one(self, id);
+    }
+}
+
+thread_local! {
+    // audio.cpp builds the catalogue synchronously. A generation has no active.json.
+    static CATALOGUE: std::cell::RefCell<Option<(PathBuf, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn catalogue_quant(root: &Path) -> Option<String> {
+    CATALOGUE.with_borrow(|slot| slot.as_ref().filter(|(path, _)| path == root).map(|(_, q)| q.clone()))
+}
+
+/// Both quantisations share the same model id. Only the server process may change between phrases.
+struct ServerSide<S: BaseServer = Server> {
+    root: PathBuf,
+    models_root: PathBuf,
+    generation: Option<(PathBuf, Arc<crate::app::component_sessions::Lease>)>,
+    build: Build,
+    id: &'static str,
+    quant: String,
+    last: Mutex<Option<Arc<S>>>,
+}
+
+impl<S: BaseServer> ServerSide<S> {
+    fn new(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Self, String> {
+        let base = talker(models_root, quant, true)
+            .ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
+        let generation = talker_generation(quant, &base, "base")?;
+        if let Some((_, lease)) = &generation {
+            if stress {
+                lease.lookup(&format!("models/{DIR}/{STRESS_LORA}"))
+                    .map_err(|e| format!("qwen3-tts: incompatible Base stress adapter: {e:#}"))?;
+            }
+        }
+        Ok(Self {
+            generation,
+            root: repo_root(models_root)?,
+            models_root: models_root.to_path_buf(),
+            build,
+            id: if stress { ENGINE_STRESS } else { ENGINE },
+            quant: quant.to_string(),
+            last: Mutex::new(None),
+        })
+    }
+
+    fn check_quant(&self) -> Result<(), String> {
+        let selected = crate::engines::models::qwen_quant(&self.models_root);
+        if selected != self.quant {
+            return Err(format!("{}: quantisation changed from {} to {selected}; reload the voice and retry", self.id, self.quant));
+        }
+        Ok(())
+    }
+
+    fn resolve(
+        &self, held: &MutexGuard<'_, ()>, stop: &AtomicBool,
+        get: impl FnOnce(&Path, &Path, Build, &str, &MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+    ) -> Result<Arc<S>, String> {
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
+        self.check_quant()?;
+        let weights = self.generation.as_ref().map_or(&self.models_root, |(root, _)| root);
+        let server = if self.generation.is_some() {
+            struct Restore(Option<(PathBuf, String)>);
+            impl Drop for Restore {
+                fn drop(&mut self) { CATALOGUE.replace(self.0.take()); }
+            }
+            let _restore = Restore(CATALOGUE.replace(Some((weights.clone(), self.quant.clone()))));
+            get(&self.root, weights, self.build, self.id, held)?
+        } else {
+            get(&self.root, weights, self.build, self.id, held)?
+        };
+        // Settings can change and change back while the server builds its catalogue.
+        let expected = server_model(weights, &self.quant, self.id == ENGINE_STRESS)
+            .ok_or_else(|| format!("{}: missing model files for {}", self.id, self.quant))?;
+        let actual = server.models().iter().find(|m| m.id == self.id)
+            .ok_or_else(|| format!("{}: missing from the server catalogue", self.id))?;
+        if actual.path != expected.path || actual.family != expected.family || actual.task != expected.task
+            || actual.mode != expected.mode || actual.session_options != expected.session_options
+        {
+            return Err(format!("{}: server configuration does not match {} (expected {}, got {}); reload the voice and retry",
+                self.id, self.quant, expected.path.display(), actual.path.display()));
+        }
+        let rate = server.rate(self.id)?;
+        if let Some((_, lease)) = &self.generation {
+            lease.confirm(lease.generation(), false).map_err(|e| format!("qwen3-tts: {e:#}"))?;
+        }
+        if rate != SAMPLE_RATE {
+            return Err(format!("qwen3-tts: the server answers at {rate} Hz, not {SAMPLE_RATE}"));
+        }
+        self.check_quant()?;
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.to_string());
+        }
+        Ok(server)
+    }
+
+    fn request<T>(
+        &self, stop: &AtomicBool,
+        get: impl FnOnce(&Path, &Path, Build, &str, &MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+        stream: impl FnOnce(&S) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let held = acpp::one_at_a_time_or_cancel(acpp::backend_key(self.build.backend()), stop)?;
+        tts_host::admitted()?;
+        let server = self.resolve(&held, stop, get)?;
+        *self.last.lock().unwrap_or_else(|p| p.into_inner()) = Some(server.clone());
+        stream(&server)
+    }
+}
+
+impl<S: BaseServer> Drop for ServerSide<S> {
     fn drop(&mut self) {
-        crate::engines::acpp::defer_unload_one(self.server.clone(), self.id);
+        if let Some(server) = self.last.get_mut().unwrap_or_else(|p| p.into_inner()).take() {
+            server.defer_unload(self.id);
+        }
     }
 }
 
@@ -320,44 +447,128 @@ unsafe extern "C" fn cancel_trampoline(user: *mut c_void) -> bool {
     !user.is_null() && (*(user as *const AtomicBool)).load(Ordering::Relaxed)
 }
 
+fn init_native<T>(
+    build: Build, talker: &CStr, codec: &CStr, lora: Option<&CStr>,
+    defaults: impl FnOnce(&mut InitParams), report: impl FnOnce() -> speech_sys::hw::GpuReport,
+    init: impl FnOnce(&InitParams) -> T,
+) -> Result<T, String> {
+    let device = cstring(device(build), "device")?;
+    let mut p: InitParams = unsafe { std::mem::zeroed() };
+    defaults(&mut p);
+    p.abi_version = ABI_VERSION;
+    p.talker_path = talker.as_ptr();
+    p.codec_path = codec.as_ptr();
+    p.device = device.as_ptr();
+    if let Some(lora) = lora {
+        p.lora_path = lora.as_ptr();
+        p.lora_scale = STRESS_LORA_SCALE;
+    }
+    // CUDA0 is process ordinal zero, not the first card left in a partial inventory.
+    let compute = match build {
+        Build::Cuda12 | Build::Cuda13 => report().compute.and_then(|cc| {
+            let (major, minor) = cc.split_once('.')?;
+            if !major.bytes().chain(minor.bytes()).all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            let major = major.parse::<u32>().ok()?;
+            let minor = minor.parse::<u32>().ok()?;
+            (major > 0).then_some((major, minor))
+        }),
+        _ => None,
+    };
+    // qwentts.cpp 0.2.1/0.2.2 defaults to false; this guards predictor intermediates, not PCM.
+    let required = build == Build::Vulkan || compute.is_some_and(|cc| cc < (8, 0));
+    if required {
+        p.clamp_fp16 = true;
+    }
+    tracing::info!(?build, ?compute, required, clamp_fp16 = p.clamp_fp16, "qwen3-tts native init");
+    Ok(init(&p))
+}
+
+#[derive(Clone, Copy)]
+enum Talker {
+    Base,
+    CustomVoice,
+    VoiceDesign,
+}
+
+fn talker_generation(quant: &str, path: &Path, role: &str)
+    -> Result<Option<(PathBuf, Arc<crate::app::component_sessions::Lease>)>, String>
+{
+    let suffix = match quant {
+        "Q4_K_M" => "",
+        "Q8_0" => "-q8_0",
+        _ => return Err(format!("qwen3-tts: no quantisation {quant}")),
+    };
+    let prefix = match role {
+        "base" => ENGINE,
+        "custom_voice" => "qwen3-tts-customvoice",
+        "voice_design" => "qwen3-tts-design",
+        _ => return Err(format!("qwen3-tts: unknown role {role}")),
+    };
+    let name = path.file_name().and_then(|s| s.to_str()).ok_or("invalid Qwen talker path")?;
+    let generation = super::models::tts_generation(&format!("{prefix}{suffix}"), &format!("{DIR}/{name}"))?;
+    if let Some((_, lease)) = &generation {
+        lease.lookup(&format!("models/{DIR}/{CODEC}")).map_err(|e| format!("qwen3-tts codec: {e:#}"))?;
+    }
+    Ok(generation)
+}
+
 impl Engine {
     /// The talker of `quant`: Base when `clone` — on the audio.cpp server, with the Russian stress adapter when
     /// `stress` — else the native CustomVoice library.
     pub fn load(models_root: &Path, build: Build, quant: &str, clone: bool, stress: bool) -> Result<Engine, String> {
-        if stress && !clone {
-            return Err("qwen3-tts: the stress adapter is trained on the Base talker".into());
+        let kind = if clone { Talker::Base } else { Talker::CustomVoice };
+        Self::load_with(models_root, build, quant, kind, stress, Self::open_server, Self::open_native)
+    }
+
+    fn load_with<T>(
+        models_root: &Path, build: Build, quant: &str, kind: Talker, stress: bool,
+        server: impl FnOnce(&Path, Build, &str, bool) -> Result<T, String>,
+        native: impl FnOnce(&Path, Build, &Path, bool, &str) -> Result<T, String>,
+    ) -> Result<T, String> {
+        match kind {
+            Talker::Base => server(models_root, build, quant, stress),
+            _ if stress => Err("qwen3-tts: the stress adapter is trained on the Base talker".into()),
+            Talker::CustomVoice => {
+                let talker = talker(models_root, quant, false).ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
+                native(models_root, build, &talker, false, "custom_voice")
+            }
+            Talker::VoiceDesign => native(models_root, build, &design_talker(models_root, quant), false, "voice_design"),
         }
-        if clone {
-            return Engine::open_server(models_root, build, quant, stress);
-        }
-        let talker = talker(models_root, quant, false).ok_or_else(|| format!("qwen3-tts: no quantisation {quant}"))?;
-        Engine::open_native(models_root, build, &talker, false, "custom_voice")
     }
 
     /// The VoiceDesign talker: a voice made from the description in `Say::instruct`, no speaker, no reference.
     pub fn load_design(models_root: &Path, build: Build, quant: &str) -> Result<Engine, String> {
-        Engine::open_native(models_root, build, &design_talker(models_root, quant), false, "voice_design")
+        Self::load_with(models_root, build, quant, Talker::VoiceDesign, false, Self::open_server, Self::open_native)
     }
 
     /// The Base talker of `quant` on the audio.cpp server of the voicing device: `qwen3-tts` plain, `qwen3-tts-ru`
     /// with the stress adapter. The server loads the weights at the first phrase, as it does Higgs.
     fn open_server(models_root: &Path, build: Build, quant: &str, stress: bool) -> Result<Engine, String> {
-        if talker(models_root, quant, true).is_none() {
-            return Err(format!("qwen3-tts: no quantisation {quant}"));
-        }
-        let id = if stress { ENGINE_STRESS } else { ENGINE };
-        let root = repo_root(models_root)?;
-        let server = crate::engines::acpp::server(&root, models_root, build, id)?;
-        let rate = server.speech_rate(id).map_err(|e| crate::engines::acpp::localize(&e))?;
-        if rate != SAMPLE_RATE {
-            return Err(format!("qwen3-tts: the server answers at {rate} Hz, not {SAMPLE_RATE}"));
-        }
-        Ok(Engine { inner: Inner::Server(ServerSide { server, build, id }), stop: AtomicBool::new(false) })
+        let engine = ServerSide::new(models_root, build, quant, stress)?;
+        let stop = AtomicBool::new(false);
+        // Resolve under the phrase gate: server startup and lazy weights share the same deadline.
+        engine.check_quant()?;
+        // audio.cpp b257ecbf exposes no clamp control; its internal precision is not reported.
+        tracing::info!(?build, stress, "qwen3-tts audio.cpp Base: clamp_fp16 not client-controlled");
+        Ok(Engine { inner: Inner::Server(engine), stop })
     }
 
     fn open_native(models_root: &Path, build: Build, talker: &Path, stress: bool, expected: &str) -> Result<Engine, String> {
-        let d = dir(models_root);
-        let lib = d.clone();
+        let quant = QUANTS.iter().find(|(q, custom, _)| {
+            (expected == "custom_voice" && talker.ends_with(custom))
+                || (expected == "voice_design" && talker == design_talker(models_root, q))
+        }).ok_or("qwen3-tts: unsupported native checkpoint")?.0;
+        let generation = talker_generation(quant, talker, expected)?;
+        let d = dir(generation.as_ref().map_or(models_root, |(root, _)| root.as_path()));
+        let talker = d.join(talker.file_name().ok_or("invalid Qwen talker path")?);
+        let lib = dir(models_root);
+        if let (Some(unit), Some(module)) = (module_component(build), module(build)) {
+            if super::models::tts_generation(unit, &format!("{DIR}/{module}"))?.is_some() {
+                return Err("qwen3-tts: native module requires a matching projected library and restart".into());
+            }
+        }
         // its ggml libraries sit beside it under names other engines' libraries could share: this folder comes first
         let path = std::env::var("PATH").unwrap_or_default();
         if !std::env::split_paths(&path).any(|p| p == lib) {
@@ -367,23 +578,18 @@ impl Engine {
         let api = library(&lib)?;
         let (t, c) = (cstring(&talker.to_string_lossy(), "talker path")?, cstring(&d.join(CODEC).to_string_lossy(), "codec path")?);
         let lora = if stress { Some(cstring(&d.join(STRESS_LORA).to_string_lossy(), "adapter path")?) } else { None };
-        let device = cstring(device(build), "device")?;
-        let mut p: InitParams = unsafe { std::mem::zeroed() };
-        unsafe { (api.init_default)(&mut p) };
-        p.abi_version = ABI_VERSION;
-        p.talker_path = t.as_ptr();
-        p.codec_path = c.as_ptr();
-        p.device = device.as_ptr();
-        if let Some(lora) = &lora {
-            p.lora_path = lora.as_ptr();
-            p.lora_scale = STRESS_LORA_SCALE;
-        }
-        let raw = unsafe { (api.init)(&p) };
+        let raw = init_native(
+            build, &t, &c, lora.as_deref(),
+            |p| unsafe { (api.init_default)(p) }, speech_sys::hw::gpu_report,
+            |p| unsafe { (api.init)(p) },
+        )?;
         if raw.is_null() {
             return Err(format!("qwen3-tts: {}", unsafe { last_error(&api) }));
         }
         let engine = Engine {
-            inner: Inner::Native(Native { api, raw, voice: std::sync::Mutex::new(None) }),
+            inner: Inner::Native(Native {
+                _weights: generation.map(|(_, lease)| lease), api, raw, voice: Mutex::new(None),
+            }),
             stop: AtomicBool::new(false),
         };
         let Inner::Native(native) = &engine.inner else { unreachable!("built above") };
@@ -465,6 +671,9 @@ impl Engine {
         // the library streams to its callback and leaves `out` empty, so the whole take is gathered here
         let gathered = std::sync::Mutex::new(Vec::<f32>::new());
         let sink = |a: &[f32]| {
+            if self.stop.load(Ordering::SeqCst) {
+                return;
+            }
             gathered.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(a);
             if let Some(f) = on_chunk {
                 f(a);
@@ -474,9 +683,13 @@ impl Engine {
         p.on_chunk = Some(chunk_trampoline);
         p.on_chunk_user_data = &sink_ref as *const &(dyn Fn(&[f32]) + Sync) as *mut c_void;
         let mut out = Audio { samples: std::ptr::null_mut(), n_samples: 0, sample_rate: 0, channels: 0 };
+        tts_host::remaining(SPEECH_STALL)?;
         let status = unsafe { (native.api.synthesize)(native.raw, &p, &mut out) };
         unsafe { (native.api.audio_free)(&mut out) };
-        self.stop.store(false, Ordering::Relaxed);
+        if self.stop.swap(false, Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        tts_host::remaining(SPEECH_STALL)?;
         match status {
             0 => Ok(gathered.into_inner().unwrap_or_else(|e| e.into_inner())),
             STATUS_CANCELLED => Err(crate::jobs::CANCELLED.to_string()),
@@ -484,7 +697,7 @@ impl Engine {
         }
     }
 
-    fn speak_server(&self, engine: &ServerSide, say: &Say, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>) -> Result<Vec<f32>, String> {
+    fn server_request(id: &str, say: &Say) -> Result<SpeechRequest, String> {
         if let Some(speaker) = say.speaker {
             return Err(format!("qwen3-tts: the audio.cpp Base talker clones a reference and has no speaker {speaker}"));
         }
@@ -495,28 +708,63 @@ impl Engine {
             return Err("qwen3-tts: the reference to clone is empty".into());
         }
         let reference_text = reference_text.filter(|t| !t.trim().is_empty());
-        let req = SpeechRequest {
-            model: engine.id.to_string(),
+        Ok(SpeechRequest {
+            model: id.to_string(),
             input: say.text.to_string(),
             voice_ref: Some(ServerVoiceRef::Wav(crate::audio::wavio::encode_wav(reference, SAMPLE_RATE as i32, 1))),
             reference_text: reference_text.map(str::to_string),
             language: lang_name(say.lang).map(str::to_string),
             options: server_request_options(say, reference_text.is_none()),
             stall: SPEECH_STALL,
-        };
+        })
+    }
+
+    fn speak_server(&self, engine: &ServerSide, say: &Say, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>) -> Result<Vec<f32>, String> {
+        let req = Self::server_request(engine.id, say)?;
         // A cancel that arrives while the gate is held by someone else must not be thrown away when the gate opens.
         self.stop.store(false, Ordering::SeqCst);
-        let _speaking = crate::engines::acpp::one_at_a_time_or_cancel(crate::engines::acpp::backend_key(engine.build.backend()), &self.stop)?;
+        let spoken = engine.request(&self.stop, |repo, models, build, id, held| {
+            let data = acpp::server_root(repo, &engine.models_root, build, id)?;
+            let server = acpp::open_under_gate(&data, models, build, id, held)?;
+            acpp::speech_session(&server, id)?;
+            Ok(server)
+        }, |server| Self::stream_base(req, &self.stop, on_chunk, |request, emit| {
+            server.speech_stream(request, &self.stop, emit).map(|_| ()).map_err(|e| acpp::localize(&e))
+        }));
+        self.stop.store(false, Ordering::SeqCst);
+        spoken
+    }
+
+    fn stream_base(
+        mut req: SpeechRequest, stop: &AtomicBool, on_chunk: Option<&(dyn Fn(&[f32]) + Sync)>,
+        stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String>,
+    ) -> Result<Vec<f32>, String> {
         let mut gathered = Vec::new();
-        let spoken = engine.server.speech_stream(&req, &self.stop, &mut |delta| {
-            gathered.extend_from_slice(delta);
-            if let Some(f) = on_chunk {
-                f(delta);
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        req.stall = tts_host::remaining(SPEECH_STALL)?;
+        let result = stream(&req, &mut |delta| {
+            if stop.load(Ordering::SeqCst) || tts_host::remaining(SPEECH_STALL).is_err() {
+                return Flow::Stop;
+            }
+            if !delta.is_empty() {
+                gathered.extend_from_slice(delta);
+                if let Some(f) = on_chunk {
+                    f(delta);
+                }
             }
             Flow::Continue
         });
-        self.stop.store(false, Ordering::SeqCst);
-        spoken.map(|_| gathered).map_err(|e| crate::engines::acpp::localize(&e))
+        if stop.load(Ordering::SeqCst) {
+            return Err(crate::jobs::CANCELLED.into());
+        }
+        tts_host::remaining(SPEECH_STALL)?;
+        result?;
+        if gathered.is_empty() && tts_host::single_shot() {
+            return Err("Qwen3-TTS: empty speech response".into());
+        }
+        Ok(gathered)
     }
 }
 
@@ -562,9 +810,307 @@ unsafe fn last_error(api: &Api) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    struct FakeServer {
+        model: ModelEntry,
+        unloaded: Mutex<Vec<&'static str>>,
+    }
+
+    impl FakeServer {
+        fn new(root: &Path, quant: &str, stress: bool) -> Arc<Self> {
+            Arc::new(Self { model: server_model(root, quant, stress).unwrap(), unloaded: Mutex::new(Vec::new()) })
+        }
+    }
+
+    impl BaseServer for FakeServer {
+        fn models(&self) -> &[ModelEntry] {
+            std::slice::from_ref(&self.model)
+        }
+
+        fn rate(&self, id: &str) -> Result<u32, String> {
+            assert_eq!(id, self.model.id);
+            Ok(self.model.output_rate.unwrap())
+        }
+
+        fn defer_unload(self: Arc<Self>, id: &'static str) {
+            self.unloaded.lock().unwrap().push(id);
+        }
+    }
+
+    fn base_files() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        let folder = dir(root.path());
+        std::fs::create_dir_all(&folder).unwrap();
+        for file in [QUANTS[0].2, QUANTS[1].2, CODEC, STRESS_LORA] {
+            std::fs::File::create(folder.join(file)).unwrap();
+        }
+        root
+    }
+
+    pub(crate) fn controlled_base(
+        stop: &AtomicBool, start: impl FnOnce() -> Result<(), String>,
+        stream: impl FnOnce(&SpeechRequest, &mut dyn FnMut(&[f32]) -> Flow) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let root = base_files();
+        let client = ServerSide::new(root.path(), Build::Cpu, "Q4_K_M", false)?;
+        let req = Engine::server_request(ENGINE, &Say {
+            text: "test", lang: "en", speaker: None, reference: Some((&[0.1; 64], None)),
+            instruct: None, seed: 1, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 10,
+        })?;
+        client.request(stop, |_, models, _, _, _| {
+            start()?;
+            Ok(FakeServer::new(models, "Q4_K_M", false))
+        }, |_| Engine::stream_base(req, stop, Some(&|_| panic!("late or empty audio")), stream)).map(drop)
+    }
+
+    pub(crate) fn transfer_request(stress: bool, say: &Say) -> SpeechRequest {
+        let root = base_files();
+        let client = ServerSide::new(root.path(), Build::Cpu, "Q4_K_M", stress).unwrap();
+        let req = Engine::server_request(client.id, say).unwrap();
+        let stop = AtomicBool::new(false);
+        client.request(&stop, |_, models, _, _, _| Ok(FakeServer::new(models, "Q4_K_M", stress)), |_| {
+            let mut sent = None;
+            let pcm = Engine::stream_base(req, &stop, None, |request, emit| {
+                sent = Some(request.clone());
+                assert_eq!(emit(&[0.1, 0.2]), Flow::Continue);
+                Ok(())
+            })?;
+            assert_eq!(pcm, [0.1, 0.2]);
+            Ok(sent.unwrap())
+        }).unwrap()
+    }
+
+    #[test]
+    fn native_init_guards_only_the_selected_device_and_preserves_defaults() {
+        use speech_sys::hw::{GpuCard, GpuReport};
+
+        let root = Path::new("models");
+        for kind in [Talker::CustomVoice, Talker::VoiceDesign] {
+            for default in [false, true] {
+                let check = |build, name: &str, cc: Option<&str>, required| {
+                    Engine::load_with(root, build, "Q4_K_M", kind, false,
+                        |_, _, _, _| panic!("native routed to server"),
+                        |_, selected, path, stress, expected| {
+                            assert_eq!(selected, build);
+                            assert!(!stress);
+                            if matches!(kind, Talker::CustomVoice) {
+                                assert_eq!(expected, "custom_voice");
+                                assert!(path.ends_with(QUANTS[0].1));
+                            } else {
+                                assert_eq!(expected, "voice_design");
+                                assert_eq!(path, design_talker(root, "Q4_K_M"));
+                            }
+                            let talker = cstring(&path.to_string_lossy(), "talker")?;
+                            init_native(selected, &talker, c"codec", None, |p| {
+                                p.clamp_fp16 = default;
+                                p.use_fa = !default;
+                                p.max_batch = 13;
+                                p.codec_chunk_sec = 2.5;
+                                p.lora_scale = 0.75;
+                            }, || {
+                                assert!(matches!(selected, Build::Cuda12 | Build::Cuda13));
+                                GpuReport {
+                                    compute: cc.map(str::to_string),
+                                    cards: vec![GpuCard { index: 1, name: "Turing".into(), memory_mb: 8192 }],
+                                    ..GpuReport::default()
+                                }
+                            }, |p| {
+                                assert_eq!(p.abi_version, 7);
+                                assert_eq!(p.talker_path, talker.as_ptr());
+                                assert_eq!(unsafe { CStr::from_ptr(p.codec_path) }, c"codec");
+                                assert_eq!(unsafe { CStr::from_ptr(p.device) }.to_bytes(), name.as_bytes());
+                                assert_eq!(p.clamp_fp16, default || required, "{selected:?} {cc:?}");
+                                assert_eq!(p.use_fa, !default);
+                                assert_eq!((p.max_batch, p.codec_chunk_sec), (13, 2.5));
+                                assert!(p.lora_path.is_null());
+                                assert_eq!(p.lora_scale, 0.75);
+                            })
+                        },
+                    ).unwrap();
+                };
+                check(Build::Vulkan, "Vulkan0", None, true);
+                check(Build::Cpu, "CPU", None, false);
+                check(Build::Metal, "MTL0", None, false);
+                for build in [Build::Cuda12, Build::Cuda13] {
+                    check(build, "CUDA0", Some("7.5"), true);
+                    for cc in [Some("8.0"), Some("10.0"), None, Some("7"), Some("7.x"), Some("7.5.1"), Some("0.0")] {
+                        check(build, "CUDA0", cc, false);
+                    }
+                    check(build, "CUDA0", Some("7.5"), true);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn base_requests_stay_on_the_selected_server_without_native_precision_options() {
+        let root = base_files();
+        let reference = [0.25, -0.25];
+        for build in [Build::Vulkan, Build::Cuda12, Build::Cuda13, Build::Cpu, Build::Metal] {
+            for stress in [false, true] {
+                let client = Engine::load_with(root.path(), build, "Q4_K_M", Talker::Base, stress,
+                    ServerSide::<FakeServer>::new, |_, _, _, _, _| panic!("Base routed to native"),
+                ).unwrap();
+                let id = if stress { ENGINE_STRESS } else { ENGINE };
+                assert_eq!(client.build, build);
+                assert_eq!(client.id, id);
+                for transcript in [None, Some("пример")] {
+                    let say = Say {
+                        text: "Текст.", lang: "ru", speaker: None, reference: Some((&reference, transcript)),
+                        instruct: None, seed: u32::MAX as u64 + 8, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 300,
+                    };
+                    let req = Engine::server_request(client.id, &say).unwrap();
+                    assert_eq!(req.model, id);
+                    assert_eq!(req.input, say.text);
+                    assert_eq!(req.language.as_deref(), Some("russian"));
+                    assert_eq!(req.reference_text.as_deref(), transcript);
+                    let Some(ServerVoiceRef::Wav(wav)) = req.voice_ref else { panic!("missing reference") };
+                    assert_eq!(wav, crate::audio::wavio::encode_wav(&reference, SAMPLE_RATE as i32, 1));
+                    let mut options = json!({"seed":"7", "temperature":0.7f32, "top_k":50, "top_p":0.9f32, "max_tokens":300});
+                    if transcript.is_none() {
+                        options["x_vector_only_mode"] = json!(true);
+                    }
+                    assert_eq!(Value::Object(req.options), options);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn warm_base_resolves_each_phrase_and_unloads_only_the_last_server_used() {
+        let root = base_files();
+        let models = root.path();
+        let stop = AtomicBool::new(false);
+        let key = acpp::backend_key(Build::Cpu.backend());
+        for stress in [false, true] {
+            let id = if stress { ENGINE_STRESS } else { ENGINE };
+            let client = ServerSide::new(models, Build::Cpu, "Q4_K_M", stress).unwrap();
+            let first = FakeServer::new(models, "Q4_K_M", stress);
+            let replacement = FakeServer::new(models, "Q4_K_M", stress);
+            let mut calls = 0;
+            for running in [&first, &first, &replacement] {
+                client.request(&stop, |repo, weights, build, model, _| {
+                    assert!(acpp::try_one_at_a_time(key).is_none());
+                    assert_eq!(repo, repo_root(models).unwrap());
+                    assert_eq!(weights, models);
+                    assert_eq!(build, Build::Cpu);
+                    assert_eq!(model, id);
+                    calls += 1;
+                    Ok(running.clone())
+                }, |server| {
+                    assert!(acpp::try_one_at_a_time(key).is_none());
+                    assert!(std::ptr::eq(server, running.as_ref()));
+                    Ok(())
+                }).unwrap();
+            }
+            assert_eq!(calls, 3);
+            let failed = client.request(&stop, |_, _, _, _, _| Err("server ended".into()), |_| -> Result<(), String> {
+                panic!("used a stale connection")
+            });
+            assert_eq!(failed.unwrap_err(), "server ended");
+            drop(client);
+            assert!(first.unloaded.lock().unwrap().is_empty());
+            assert_eq!(*replacement.unloaded.lock().unwrap(), [id]);
+        }
+    }
+
+    #[test]
+    fn base_checks_both_the_selection_and_the_returned_checkpoint_before_streaming() {
+        let root = base_files();
+        let models = root.path();
+        let select = |quant| std::fs::write(models.join("active.json"), json!({"qwen_tts_quant": quant}).to_string()).unwrap();
+        let stop = AtomicBool::new(false);
+        let client = ServerSide::new(models, Build::Cpu, "Q4_K_M", false).unwrap();
+        let q4 = FakeServer::new(models, "Q4_K_M", false);
+        let q8 = FakeServer::new(models, "Q8_0", false);
+        let no_stream = |_: &FakeServer| -> Result<(), String> { panic!("streamed with the wrong quantisation") };
+        {
+            let held = acpp::one_at_a_time(acpp::backend_key(Build::Cpu.backend()));
+            assert!(client.resolve(&held, &stop, |_, _, _, _, _| Ok(q8.clone())).is_err());
+            assert!(client.resolve(&held, &stop, |_, _, _, _, _| Ok(q4.clone())).is_ok());
+        }
+        client.request(&stop, |_, _, _, _, _| Ok(q4.clone()), |_| Ok(())).unwrap();
+        let wrong_path = client.request(&stop, |_, _, _, _, _| {
+            select("Q8_0");
+            let changed = FakeServer::new(models, "Q8_0", false);
+            select("Q4_K_M");
+            Ok(changed)
+        }, no_stream);
+        assert!(wrong_path.unwrap_err().contains("Q8_0"));
+        let changed = client.request(&stop, |_, _, _, _, _| {
+            select("Q8_0");
+            Ok(q4.clone())
+        }, no_stream);
+        assert!(changed.unwrap_err().contains("quantisation changed"));
+        let already_changed = client.request(&stop, |_, _, _, _, _| panic!("replaced the server"), no_stream);
+        assert!(already_changed.unwrap_err().contains("quantisation changed"));
+        drop(client);
+        assert_eq!(*q4.unloaded.lock().unwrap(), [ENGINE]);
+        assert!(q8.unloaded.lock().unwrap().is_empty());
+        let fresh = ServerSide::new(models, Build::Cpu, "Q8_0", false).unwrap();
+        fresh.request(&stop, |_, _, _, _, _| Ok(q8.clone()), |_| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn base_rejects_wrong_adapter_rate_and_missing_weights_without_losing_the_next_phrase() {
+        let root = base_files();
+        let models = root.path();
+        let stop = AtomicBool::new(false);
+        for stress in [false, true] {
+            let client = ServerSide::new(models, Build::Cpu, "Q4_K_M", stress).unwrap();
+            let valid = FakeServer::new(models, "Q4_K_M", stress);
+            let reject = |bad: &Arc<FakeServer>| {
+                let result = client.request(&stop, |_, _, _, _, _| Ok(bad.clone()), |_| -> Result<(), String> {
+                    panic!("streamed an invalid Base model")
+                });
+                assert!(result.is_err());
+                assert!(client.last.lock().unwrap().is_none());
+            };
+            let mut wrong = FakeServer::new(models, "Q4_K_M", !stress);
+            reject(&wrong);
+            Arc::get_mut(&mut wrong).unwrap().model.id = client.id.to_string();
+            reject(&wrong);
+            let mut wrong_rate = FakeServer::new(models, "Q4_K_M", stress);
+            Arc::get_mut(&mut wrong_rate).unwrap().model.output_rate = Some(16_000);
+            reject(&wrong_rate);
+            let file = if stress { dir(models).join(STRESS_LORA) } else { valid.model.path.clone() };
+            std::fs::remove_file(&file).unwrap();
+            reject(&valid);
+            std::fs::File::create(file).unwrap();
+            client.request(&stop, |_, _, _, _, _| Ok(valid.clone()), |_| Ok(())).unwrap();
+        }
+    }
+
+    #[test]
+    fn cancelling_a_waiting_base_phrase_skips_lookup_and_stream() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+
+        let root = base_files();
+        let client = ServerSide::<FakeServer>::new(root.path(), Build::Cpu, "Q4_K_M", false).unwrap();
+        let stop = AtomicBool::new(false);
+        let (ready, waiting) = channel();
+        let (done, result) = channel();
+        let deadline = Duration::from_secs(5);
+        std::thread::scope(|scope| {
+            let held = acpp::one_at_a_time(acpp::backend_key(Build::Cpu.backend()));
+            scope.spawn(|| {
+                ready.send(()).unwrap();
+                let spoken: Result<(), String> = client.request(&stop, |_, _, _, _, _| panic!("started server"), |_| panic!("streamed"));
+                done.send(spoken).unwrap();
+            });
+            waiting.recv_timeout(deadline).unwrap();
+            let before = result.recv_timeout(Duration::from_millis(150));
+            stop.store(true, Ordering::SeqCst);
+            let cancelled = result.recv_timeout(deadline);
+            drop(held);
+            assert_eq!(before, Err(RecvTimeoutError::Timeout));
+            assert_eq!(cancelled.unwrap().unwrap_err(), crate::jobs::CANCELLED);
+        });
+        assert!(client.last.lock().unwrap().is_none());
+    }
 
     #[test]
     fn languages_map_to_the_names_the_library_reads() {
@@ -606,6 +1152,42 @@ mod tests {
 
         assert!(installed(root.path(), "Q4_K_M", true, false));
         assert!(!installed(root.path(), "Q4_K_M", false, false));
+    }
+
+    /// Run separately on each voicing backend selected in QWEN_ROOT, with a 24 kHz QWEN_REF.
+    #[test]
+    #[ignore = "needs all four Qwen talkers, native library and audio.cpp server"]
+    fn live_qwen_takes_are_finite_and_nonzero() {
+        struct StopServers;
+        impl Drop for StopServers {
+            fn drop(&mut self) {
+                acpp_server::SERVERS.stop_all();
+            }
+        }
+        let _servers = StopServers;
+        let root = PathBuf::from(std::env::var("QWEN_ROOT").expect("QWEN_ROOT"));
+        let build = build(&root).unwrap();
+        let quant = crate::engines::models::qwen_quant(&root);
+        let (reference, rate) = crate::audio::wavio::read_mono_f32(Path::new(&std::env::var("QWEN_REF").expect("QWEN_REF"))).unwrap();
+        assert_eq!(rate, SAMPLE_RATE);
+        let mut say = Say {
+            text: "Сегодня вечером мы встретимся у моста.", lang: "ru", speaker: Some("ryan"), reference: None,
+            instruct: None, seed: 42, temperature: 0.7, top_k: 50, top_p: 0.9, max_new_tokens: 0,
+        };
+        let check = |engine: Engine, say: &Say| {
+            let pcm = engine.speak(say, None).unwrap();
+            assert!(pcm.iter().all(|s| s.is_finite()), "{build:?}: non-finite PCM");
+            assert!(pcm.iter().any(|&s| s != 0.0), "{build:?}: empty or silent PCM");
+        };
+        check(Engine::load(&root, build, &quant, false, false).unwrap(), &say);
+        say.speaker = None;
+        say.instruct = Some("A calm low male voice.");
+        check(Engine::load_design(&root, build, &quant).unwrap(), &say);
+        say.instruct = None;
+        say.reference = Some((&reference, None));
+        for stress in [false, true] {
+            check(Engine::load(&root, build, &quant, true, stress).unwrap(), &say);
+        }
     }
 
     /// The real library and weights: `QWEN_ROOT` is a models root holding `qwen3-tts/` (qwen.dll, the codec and the

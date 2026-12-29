@@ -220,6 +220,8 @@ fn name_of(id: &str) -> Option<&'static str> {
         "cuda-runtime" => "CUDA 13 runtime (cudart, cuBLAS, cuFFT)",
         "cuda12-runtime" => "CUDA 12.9 runtime (cudart, cuBLAS, cuFFT)",
         "cudnn" => "cuDNN 9",
+        "fish-audio" => "Fish Audio S2 Pro (GGUF Q8_0)",
+        "voxcpm2" => "VoxCPM2 (Q8_0, 48 kHz)",
         "drama3" => "Fish Audio Drama 3 Q4 + drama_engine (6 GB+ GPU, 32 GB RAM under 24 GB)",
         "audio8" => "Audio8 TTS Realistic-Air Q8_0",
         "supertonic3" => "Supertonic 3 int8",

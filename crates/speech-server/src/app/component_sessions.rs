@@ -1,0 +1,591 @@
+use crate::{components::packages::{Selection, Snapshot}, model_storage, setup::DlError};
+use anyhow::{ensure, Context, Result};
+use serde::{Deserialize, Serialize};
+use speech_setup::package_catalogue::{Extract, Kind};
+use std::collections::{BTreeMap as Map, BTreeSet as Set};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::sync::OwnedRwLockReadGuard;
+
+#[cfg(test)]
+mod tests;
+pub(crate) mod devices;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Action { Install, Update, Select, Hold, Unhold, Repair, Rollback }
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct Request {
+    pub unit_id: String,
+    pub release_id: String,
+    pub variant: String,
+    pub digest: [u8; 32],
+    pub action: Action,
+    pub offline: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Member {
+    path: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct Receipt {
+    unit: String,
+    release: String,
+    variant: String,
+    key: String,
+    units: Map<String, String>,
+    files: Vec<Member>,
+    restart: bool,
+}
+
+fn hash(value: impl Serialize) -> Result<String> {
+    Ok(blake3::hash(&serde_json::to_vec(&value)?).to_hex().to_string())
+}
+
+impl Receipt {
+    fn resolve(snapshot: &Snapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
+        let backend = if variant == "cpu" || variant == "q8_0" {
+            acpp_server::asset::Build::Cpu
+        } else {
+            speech_setup::build::build()
+        };
+        let selection = snapshot.resolve(backend, &[unit.into()],
+            &Map::from([(unit.into(), release.into())]), Map::from([(unit.into(), variant.into())]))?;
+        let mut units = Map::new();
+        let mut restart = false;
+        for (choice, build) in selection.choices().iter().zip(selection.builds()) {
+            restart |= choice.kind == Kind::Runtime;
+            let mut pins = Vec::new();
+            for role in &build.roles {
+                let mut file = selection.files().iter().find(|f| f.file_id == role.file_id).context("missing_pin")?.clone();
+                file.url.clear();
+                file.mirrors.clear();
+                pins.push(file);
+            }
+            let identity = hash((&choice.unit_id, &choice.release_id, choice.kind, &choice.family,
+                &choice.protocol, &choice.abi, build, pins))?;
+            units.insert(choice.unit_id.clone(), identity);
+        }
+        let mut files = Vec::new();
+        for file in selection.files() {
+            if file.extract == Extract::None {
+                files.push(Member { path: file.root.destination(&file.path), bytes: file.bytes, sha256: file.sha256.clone() });
+            } else {
+                ensure!(!file.contents.is_empty(), "missing_members");
+                for member in &file.contents {
+                    files.push(Member { path: file.root.destination(&file.member_path(member)),
+                        bytes: member.bytes, sha256: member.sha256.clone() });
+                }
+            }
+        }
+        restart |= files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll"));
+        let key = hash((unit, &units))?;
+        Ok((Self { unit: unit.into(), release: release.into(), variant: variant.into(), key, units, files, restart }, selection))
+    }
+
+    fn validate(&self, snapshot: &Snapshot) -> Result<()> {
+        let (now, _) = Self::resolve(snapshot, &self.unit, &self.release, &self.variant)?;
+        ensure!(*self == now, "generation_changed");
+        Ok(())
+    }
+
+    fn conflicts(&self, other: &Self) -> bool {
+        self.units.iter().any(|(id, key)| other.units.get(id).is_some_and(|old| old != key))
+    }
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+struct Index {
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    devices: Map<String, devices::Intent>,
+    installed: Map<String, Receipt>,
+    selected: Map<String, String>,
+    previous: Map<String, String>,
+    pending: Map<String, String>,
+    held: Set<String>,
+    revisions: Map<String, u64>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Status {
+    available: String,
+    verified: bool,
+    selected: Option<String>,
+    previous: Option<String>,
+    pending: Option<String>,
+    held: bool,
+    in_use: Vec<String>,
+    restart_required: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Intent {
+    request: Request,
+    revision: u64,
+    key: String,
+}
+
+pub(crate) struct Plan {
+    owner: Arc<Sessions>,
+    intent: Intent,
+    receipt: Receipt,
+    selection: Selection,
+}
+
+#[derive(Default)]
+struct Live {
+    devices: devices::Registry,
+    index: Index,
+    bytes: Option<Vec<u8>>,
+    users: Map<String, usize>,
+    resident: Set<String>,
+    resident_permit: Option<OwnedRwLockReadGuard<()>>,
+    removing: Vec<Vec<String>>,
+}
+
+impl Live {
+    fn retain_resident(&mut self, generation: &str, permit: OwnedRwLockReadGuard<()>) {
+        self.resident.insert(generation.to_owned());
+        self.resident_permit = Some(permit);
+    }
+}
+
+pub(crate) struct Sessions {
+    root: PathBuf,
+    models: PathBuf,
+    live: Mutex<Result<Live, String>>,
+    #[cfg(test)]
+    fixture: Mutex<Option<Snapshot>>,
+}
+
+fn checked(root: &Path, relative: &str) -> Result<PathBuf> {
+    let path = root.join(relative);
+    for ancestor in path.ancestors().take_while(|p| *p != root && *p != root.join("models")) {
+        match std::fs::symlink_metadata(ancestor) {
+            Ok(meta) => ensure!(!model_storage::linked(&meta), "unsafe_generation"),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(path)
+}
+
+const BASE: &str = "models/.speech-generations";
+
+impl Sessions {
+    pub(crate) fn open(root: &Path) -> Arc<Self> {
+        Self::open_in(root, super::models_root(root))
+    }
+
+    fn open_in(root: &Path, models: PathBuf) -> Arc<Self> {
+        let read = || -> Result<Live> {
+            let path = checked(root, &format!("{BASE}/index.json"))?;
+            match std::fs::read(path) {
+                Ok(bytes) => Ok(Live { index: serde_json::from_slice(&bytes)?, bytes: Some(bytes), ..Live::default() }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Live::default()),
+                Err(e) => Err(e.into()),
+            }
+        };
+        Arc::new(Self { root: root.into(), models, live: Mutex::new(read().map_err(|e| e.to_string())),
+            #[cfg(test)] fixture: Mutex::new(None) })
+    }
+
+    fn catalogue(&self) -> Snapshot {
+        #[cfg(test)]
+        if let Some(doc) = self.fixture.lock().unwrap().clone() { return doc; }
+        Snapshot::current()
+    }
+
+    fn access<T>(&self, work: impl FnOnce(&mut Live) -> Result<T>) -> Result<T> {
+        let mut lock = self.live.lock().map_err(|_| anyhow::anyhow!("session_poisoned"))?;
+        work(lock.as_mut().map_err(|_| anyhow::anyhow!("generation_index_invalid"))?)
+    }
+
+    fn permit(&self) -> Result<OwnedRwLockReadGuard<()>> {
+        model_storage::writer(&self.root).map_err(|_| anyhow::anyhow!("busy"))
+    }
+
+    fn verify(&self, receipt: &Receipt) -> Result<()> {
+        receipt.validate(&self.catalogue())?;
+        let dir = format!("{BASE}/{}", receipt.key);
+        let bytes = std::fs::read(checked(&self.root, &format!("{dir}/receipt.json"))?)?;
+        ensure!(bytes == serde_json::to_vec(receipt)?, "receipt_mismatch");
+        for file in &receipt.files {
+            verify_file(&checked(&self.root, &format!("{dir}/{}", file.path))?, file)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn prepare(self: &Arc<Self>, request: Request) -> Result<Plan> {
+        let snapshot = self.catalogue();
+        ensure!(snapshot.digest() == request.digest, "digest_changed");
+        let id = &request.unit_id;
+        let (receipt, selection) = Receipt::resolve(&snapshot, id, &request.release_id, &request.variant)?;
+        if receipt.units.contains_key("drama-engine") {
+            let gpu = speech_sys::hw::gpu_report();
+            ensure!(matches!(gpu.compute.as_deref(),
+                Some("7.5" | "8.0" | "8.6" | "8.9" | "9.0" | "10.0" | "12.0")), "drama_device");
+            if let Some(reason) = crate::engines::models::drama_unavailable(&self.models) {
+                anyhow::bail!("{reason}");
+            }
+        }
+        let revision = self.access(|live| {
+            if request.action == Action::Rollback {
+                ensure!(live.index.previous.get(id) == Some(&receipt.key), "rollback_unavailable");
+            }
+            Ok(live.index.revisions.get(id).copied().unwrap_or_default())
+        })?;
+        let intent = Intent { request, revision, key: receipt.key.clone() };
+        Ok(Plan { owner: self.clone(), intent, receipt, selection })
+    }
+
+    fn publish(&self, live: &mut Live, index: Index) -> Result<()> {
+        let bytes = serde_json::to_vec(&index)?;
+        if live.bytes.as_ref() != Some(&bytes) {
+            speech_setup::MoveWriter::publish_generation(&self.root, &self.models,
+                live.bytes.as_deref(), &bytes, &[], &[], || Ok(()))?;
+            live.bytes = Some(bytes);
+            live.index = index;
+        }
+        Ok(())
+    }
+
+    fn apply(&self, receipt: &Receipt, intent: Option<&Intent>, startup: bool) -> Result<()> {
+        let _permit = self.permit()?;
+        self.verify(receipt)?;
+        self.access(|live| {
+            let mut index = live.index.clone();
+            let id = &receipt.unit;
+            let key = &receipt.key;
+            ensure!(index.installed.get(key) == Some(receipt), "not_installed");
+            ensure!(!live.removing.iter().flatten().any(|u| receipt.units.contains_key(u)), "busy");
+            if let Some(intent) = intent {
+                let action = intent.request.action;
+                if action == Action::Install || action == Action::Repair { return Ok(()); }
+                let revision = index.revisions.entry(id.clone()).or_default();
+                if *revision != intent.revision {
+                    ensure!(index.pending.get(id).or(index.selected.get(id)) == Some(key)
+                        && !matches!(action, Action::Hold | Action::Unhold), "selection_changed");
+                    return Ok(());
+                }
+                if matches!(action, Action::Hold | Action::Unhold) {
+                    ensure!(index.selected.get(id) == Some(key), "selection_changed");
+                    if action == Action::Hold { index.held.insert(id.clone()); } else { index.held.remove(id); }
+                    index.pending.remove(id);
+                    *revision += 1;
+                    return self.publish(live, index);
+                }
+                ensure!(action != Action::Update || !index.held.contains(id), "held");
+                if index.pending.get(id) != Some(key) { *revision += 1; }
+            } else if index.pending.get(id) != Some(key) {
+                return Ok(());
+            }
+            let conflict = index.selected.iter().any(|(other, old)| other != id
+                && index.installed.get(old).is_none_or(|r| receipt.conflicts(r)));
+            ensure!(!conflict, "dependency_busy");
+            let busy = live.users.keys().chain(&live.resident).any(|old|
+                index.installed.get(old).is_none_or(|r| receipt.conflicts(r)));
+            if index.selected.get(id) != Some(key) && (busy || (receipt.restart && !startup)) {
+                index.pending.insert(id.clone(), key.clone());
+            } else {
+                index.pending.remove(id);
+                if index.selected.get(id) != Some(key) {
+                    if let Some(old) = index.selected.insert(id.clone(), key.clone()) {
+                        index.previous.insert(id.clone(), old);
+                    }
+                }
+            }
+            self.publish(live, index)
+        })
+    }
+
+    pub(super) fn drain(&self, startup: bool) -> Result<()> {
+        let pending = self.access(|live| live.index.pending.values().map(|key|
+            live.index.installed.get(key).cloned().context("missing_receipt")).collect::<Result<Vec<_>>>())?;
+        for receipt in pending {
+            if startup || !receipt.restart { self.apply(&receipt, None, startup)?; }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pin(self: &Arc<Self>) -> Result<JobSnapshot> {
+        let permit = self.permit()?;
+        let (selected, devices) = self.access(|live| {
+            ensure!(live.removing.is_empty(), "busy");
+            let selected = live.index.selected.iter().map(|(unit, key)| {
+                let receipt = live.index.installed.get(key).context("missing_receipt")?;
+                ensure!(receipt.unit == *unit && receipt.key == *key, "invalid_receipt");
+                Ok((unit.clone(), receipt.clone()))
+            }).collect::<Result<Map<_, _>>>()?;
+            Ok((selected, live.devices.plans.clone()))
+        })?;
+        Ok(JobSnapshot(Arc::new(Pinned { owner: self.clone(), selected, devices, _permit: permit, leases: Mutex::default() })))
+    }
+}
+
+fn verify_file(path: &Path, member: &Member) -> Result<()> {
+    let meta = std::fs::metadata(path)?;
+    ensure!(meta.is_file() && meta.len() == member.bytes &&
+        speech_setup::sha256_file(path, &|| false)?.as_ref() == Some(&member.sha256), "pin_mismatch");
+    Ok(())
+}
+
+impl Plan {
+    pub(super) fn token(&self) -> Result<String, DlError> {
+        serde_json::to_string(&self.intent).map(|s| format!("generation:{s}"))
+            .map_err(|_| DlError::new("invalid_request", "Invalid generation request"))
+    }
+
+    pub(super) fn resume(root: &Path, token: &str) -> Result<Self, DlError> {
+        let changed = || DlError::new("requirement_changed", "Generation target changed");
+        let intent: Intent = serde_json::from_str(token.strip_prefix("generation:").ok_or_else(changed)?)
+            .map_err(|_| changed())?;
+        if intent.request.offline || !matches!(intent.request.action, Action::Install | Action::Update | Action::Repair) {
+            return Err(changed());
+        }
+        let plan = model_storage::sessions(root).prepare(intent.request).map_err(|_| changed())?;
+        if plan.intent.key != intent.key || plan.intent.revision != intent.revision { return Err(changed()); }
+        Ok(plan)
+    }
+
+    fn reusable(&self) -> Result<Map<String, PathBuf>> {
+        if self.receipt.unit != "drama3" {
+            return Ok(Map::new());
+        }
+        let selected = self.owner.access(|live| Ok(live.index.selected.get("drama3").cloned()))?;
+        self.selection.drama_sources(&self.owner.root, &self.owner.models, selected.as_deref())
+    }
+
+    pub(super) fn transfer(&self) -> Result<speech_setup::TransferPlan, DlError> {
+        let root = &self.owner.root;
+        self.reusable().and_then(|sources| {
+            if sources.is_empty() {
+                self.selection.staged_transfer(root, &self.owner.models, &self.receipt.key)
+            } else {
+                self.selection.staged_missing(root, &self.owner.models, &self.receipt.key, &sources)
+            }
+        })
+            .map_err(|_| DlError::new("invalid_installation", "Unsupported generation transfer"))
+    }
+
+    pub(super) fn complete(&self) -> Result<(), DlError> {
+        self.install(&Selection::incoming(&self.owner.root, &self.owner.models, &self.receipt.key), None)
+            .and_then(|_| self.owner.apply(&self.receipt, Some(&self.intent), false))
+            .map_err(|_| DlError::new("generation_changed", "Generation publication failed"))
+    }
+
+    pub(crate) fn status(&self) -> Result<Status> {
+        let _permit = self.owner.permit()?;
+        let receipt = &self.receipt;
+        let status = self.owner.access(|live| {
+            let index = &live.index;
+            let id = &receipt.unit;
+            let pending = index.pending.get(id).cloned();
+            Ok(Status {
+                available: receipt.key.clone(), verified: index.installed.get(&receipt.key) == Some(receipt),
+                selected: index.selected.get(id).cloned(), previous: index.previous.get(id).cloned(),
+                restart_required: pending.as_ref().is_some_and(|key| index.installed[key].restart ||
+                    live.resident.iter().any(|old| index.installed[old].conflicts(&index.installed[key]))),
+                pending, held: index.held.contains(id),
+                in_use: live.users.keys().chain(&live.resident).filter(|key| index.installed[*key].units.contains_key(id)).cloned().collect(),
+            })
+        })?;
+        if status.verified { self.owner.verify(receipt)?; }
+        Ok(status)
+    }
+
+    pub(crate) fn execute(&self, downloads: &super::Downloads) -> Result<Option<super::downloads::DownloadJob>> {
+        let action = self.intent.request.action;
+        let installed = self.owner.access(|l| Ok(l.index.installed.contains_key(&self.receipt.key)))?;
+        if !installed || action == Action::Repair {
+            ensure!(matches!(action, Action::Install | Action::Update | Action::Repair), "not_installed");
+            let _permit = self.owner.permit()?;
+            if self.receipt.unit == "drama3" {
+                let sources = self.reusable()?;
+                if sources.len() != self.receipt.files.len() {
+                    ensure!(!self.intent.request.offline, "offline_missing");
+                    return downloads.enqueue_generation(self).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
+                }
+                self.install_sources("", None, &sources)?;
+                self.owner.apply(&self.receipt, Some(&self.intent), false)?;
+                return Ok(None);
+            }
+            let mut available = true;
+            for file in &self.receipt.files {
+                let source = speech_setup::MoveWriter::generation_source(&self.owner.root, &self.owner.models, &file.path)?;
+                if !source.try_exists()? || verify_file(&source, file).is_err() {
+                    available = false;
+                    break;
+                }
+            }
+            if !available {
+                ensure!(!self.intent.request.offline, "offline_missing");
+                return downloads.enqueue_generation(self).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
+            }
+            self.install("", None)?;
+        }
+        self.owner.apply(&self.receipt, Some(&self.intent), false)?;
+        Ok(None)
+    }
+
+    pub(crate) fn import_from_dir(&self, folder: &Path) -> Result<()> {
+        let request = &self.intent.request;
+        ensure!(request.offline && matches!(request.action, Action::Install | Action::Update | Action::Repair),
+            "invalid_offline_action");
+        ensure!(folder.is_absolute() && folder.is_dir(), "invalid_import_root");
+        let installed = self.owner.access(|live| Ok(live.index.installed.get(&self.receipt.key) == Some(&self.receipt)))?;
+        if !installed || request.action == Action::Repair {
+            self.install("", Some(folder)).map_err(|_| anyhow::anyhow!("offline_import_failed"))?;
+        }
+        self.owner.apply(&self.receipt, Some(&self.intent), false)
+    }
+
+    fn install(&self, prefix: &str, import_root: Option<&Path>) -> Result<()> {
+        let sources = if import_root.is_none() { self.reusable()? } else { Map::new() };
+        self.install_sources(prefix, import_root, &sources)
+    }
+
+    fn install_sources(&self, prefix: &str, import_root: Option<&Path>, sources: &Map<String, PathBuf>) -> Result<()> {
+        let sessions = &self.owner;
+        let _permit = sessions.permit()?;
+        let receipt = &self.receipt;
+        receipt.validate(&sessions.catalogue())?;
+        let key = &receipt.key;
+        let (mut index, expected) = sessions.access(|live| {
+            ensure!(!live.users.contains_key(key) && !live.resident.contains(key)
+                && !live.index.selected.values().any(|v| v == key), "busy");
+            Ok((live.index.clone(), live.bytes.clone()))
+        })?;
+        let copies = receipt.files.iter().map(|file| {
+            let source = if import_root.is_some() {
+                PathBuf::from(&file.path)
+            } else if let Some(path) = sources.get(&file.path) {
+                path.clone()
+            } else {
+                speech_setup::MoveWriter::generation_source(&sessions.root, &sessions.models, &format!("{prefix}{}", file.path))?
+            };
+            Ok((source, Path::new(key).join(&file.path), file.sha256.clone()))
+        }).collect::<Result<Vec<_>>>()?;
+        index.installed.insert(key.clone(), receipt.clone());
+        let bytes = serde_json::to_vec(&index)?;
+        let receipts = [(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
+        let verify = || sessions.verify(receipt).map_err(std::io::Error::other);
+        match import_root {
+            Some(folder) => speech_setup::MoveWriter::import_generation(&sessions.root, &sessions.models,
+                folder, expected.as_deref(), &bytes, &copies, &receipts, verify)?,
+            None => speech_setup::MoveWriter::publish_generation(&sessions.root, &sessions.models,
+                expected.as_deref(), &bytes, &copies, &receipts, verify)?,
+        }
+        sessions.access(|live| {
+            ensure!(live.bytes == expected, "selection_changed");
+            live.index = index;
+            live.bytes = Some(bytes);
+            Ok(())
+        })
+    }
+}
+
+struct Pinned {
+    devices: Map<String, devices::Assignment>,
+    owner: Arc<Sessions>,
+    selected: Map<String, Receipt>,
+    _permit: OwnedRwLockReadGuard<()>,
+    leases: Mutex<Map<String, Arc<Lease>>>,
+}
+
+pub(super) struct Removal(Arc<Sessions>, Vec<String>);
+
+impl Sessions {
+    pub(super) fn removal(self: &Arc<Self>, ids: &[String]) -> Result<Removal, DlError> {
+        self.access(|live| {
+            ensure!(!live.users.keys().chain(&live.resident).any(|key|
+                ids.iter().any(|id| live.index.installed[key].units.contains_key(id))), "busy");
+            live.removing.push(ids.to_vec());
+            Ok(Removal(self.clone(), ids.to_vec()))
+        }).map_err(|_| DlError::new("busy", "Component in use"))
+    }
+}
+
+impl Drop for Removal {
+    fn drop(&mut self) {
+        if let Err(e) = self.0.access(|live| {
+            live.removing.retain(|ids| ids != &self.1);
+            Ok(())
+        }) { tracing::error!("component removal guard: {e}"); }
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct JobSnapshot(Arc<Pinned>);
+
+impl JobSnapshot {
+    pub(crate) fn acquire(&self, unit: &str) -> Result<Arc<Lease>> {
+        let pinned = &self.0;
+        let mut leases = pinned.leases.lock().map_err(|_| anyhow::anyhow!("lease_poisoned"))?;
+        if let Some(lease) = leases.get(unit) { return Ok(lease.clone()); }
+        let lease = self.acquire_resource(unit)?;
+        leases.insert(unit.to_owned(), lease.clone());
+        Ok(lease)
+    }
+
+    fn acquire_resource(&self, unit: &str) -> Result<Arc<Lease>> {
+        let pinned = &self.0;
+        let receipt = pinned.selected.get(unit).context("not_selected")?;
+        let permit = pinned.owner.permit()?;
+        pinned.owner.verify(receipt)?;
+        pinned.owner.access(|live| {
+            ensure!(!live.removing.iter().flatten().any(|id| receipt.units.contains_key(id)), "busy");
+            *live.users.entry(receipt.key.clone()).or_default() += 1;
+            Ok(())
+        })?;
+        let lease = Arc::new(Lease { owner: pinned.owner.clone(), receipt: receipt.clone(), _permit: permit });
+        Ok(lease)
+    }
+}
+
+pub(crate) struct Lease {
+    owner: Arc<Sessions>,
+    receipt: Receipt,
+    _permit: OwnedRwLockReadGuard<()>,
+}
+
+impl Lease {
+    pub(crate) fn generation(&self) -> &str { &self.receipt.key }
+
+    pub(crate) fn lookup(&self, relative: &str) -> Result<PathBuf> {
+        ensure!(self.receipt.files.iter().any(|file| file.path == relative), "unknown_member");
+        checked(&self.owner.root, &format!("{BASE}/{}/{relative}", self.generation()))
+    }
+
+    pub(crate) fn confirm(&self, generation: &str, unload_guaranteed: bool) -> Result<()> {
+        ensure!(self.generation() == generation, "generation_changed");
+        if !unload_guaranteed {
+            let permit = self.owner.permit()?;
+            self.owner.access(|live| {
+                live.retain_resident(generation, permit);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        let released = self.owner.access(|live| {
+            let count = live.users.get_mut(self.generation()).context("unmatched_lease")?;
+            *count -= 1;
+            if *count == 0 { live.users.remove(self.generation()); }
+            Ok(())
+        });
+        if let Err(error) = released.and_then(|_| self.owner.drain(false)) {
+            tracing::error!("component switch deferred: {error}");
+        }
+    }
+}

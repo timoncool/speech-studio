@@ -225,6 +225,61 @@ mod tests {
     }
 
 
+    #[test]
+    fn true_peak_handles_one_sample_and_resampled_silence() {
+        let single = true_peak_db(&[-0.5], 48_000).unwrap();
+        assert!((single + 6.0206).abs() < 0.0001, "{single} dBTP");
+        let silence = true_peak_db(&[0.0; 480], 48_000).unwrap();
+        assert!((silence + 120.0).abs() < 0.0001, "{silence} dBTP");
+    }
+
+    #[test]
+    fn true_peak_preserves_the_tail_and_the_tone_across_resampled_pieces() {
+        let tone = |i: usize, rate: u32| {
+            (0.125 * (std::f64::consts::TAU * 500.0 * i as f64 / rate as f64).sin()) as f32
+        };
+        for len in [480, 192_480] {
+            let mut input: Vec<_> = (0..len).map(|i| tone(i, 48_000)).collect();
+            let pulse = len - 96;
+            input[pulse..pulse + 2].fill(-0.7);
+
+            // Two equal samples at a zero crossing add two sinc(1/2) lobes halfway between them.
+            // Allow 0.25 dB for the filter roll-off and the small slope of the underlying tone.
+            let expected = 20.0 * (0.7 * 4.0 / std::f64::consts::PI).log10();
+            let peak = true_peak_db(&input, 48_000).unwrap();
+            assert!((peak - expected).abs() < 0.25, "{len} samples: {peak} dBTP");
+
+            let mut output = Vec::new();
+            let mut joins = Vec::new();
+            audio_post::resample::mono_pieces(&input, 48_000, 192_000, |piece| {
+                if !output.is_empty() && !piece.is_empty() {
+                    joins.push(output.len());
+                }
+                output.extend_from_slice(piece);
+                Ok(())
+            }).unwrap();
+            // At exactly 4:1 there is no fractional output frame to round.
+            assert_eq!(output.len(), len * 4);
+            assert!(output.iter().all(|v| v.is_finite()));
+            let midpoint = output[pulse * 4 + 2];
+            assert!((midpoint + 0.7 * 4.0 / std::f32::consts::PI).abs() < 0.03, "{len}: {midpoint}");
+
+            // Keep the filter transients at the edges and the pulse out of the smooth section.
+            let smooth = 256 * 4..(pulse - 256) * 4;
+            if len > 48_000 {
+                assert!(joins.iter().any(|i| smooth.contains(i)), "no interior join: {joins:?}");
+            }
+            for join in joins.into_iter().filter(|i| smooth.contains(i)) {
+                // The steepest step of this sine is 0.125 * 2π * 500 / 192000 ≈ 0.00205.
+                let step = (output[join] - output[join - 1]).abs();
+                assert!(step < 0.0022, "step {step} at {join}");
+                for i in join - 1..=join {
+                    assert!((output[i] - tone(i, 192_000)).abs() < 0.0001, "sample {i}: {}", output[i]);
+                }
+            }
+        }
+    }
+
     /// A one-word programme shorter than a gating block is levelled, not refused as silent; real silence is refused.
     #[test]
     fn a_programme_of_one_short_word_is_levelled() {

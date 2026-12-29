@@ -1,0 +1,122 @@
+{
+  "en": {
+    "fk070": {
+      "book": "Book or chapter",
+      "project": "Project",
+      "blocks": "Blocks",
+      "range": "Range",
+      "filter": "Filter blocks",
+      "clear": "Clear selection ({{n}})",
+      "first": "First block",
+      "last": "Last block (inclusive)",
+      "invalid": "Choose existing blocks in reading order. Clear any outdated selection.",
+      "folder": "Subfolder for this export",
+      "rules": "Use a relative path with valid Windows names, without .. or trailing dots. Leave blank for the default folder.",
+      "stop": "Stop export",
+      "stopped": "Export stopped",
+      "ready": "Parts ready: {{n}} of {{total}}",
+      "retry": "Retry part {{n}}",
+      "invalidPart": "The requested part was not returned."
+    }
+  },
+  "ru": {
+    "fk070": {
+      "book": "Книга или глава",
+      "project": "Проект",
+      "blocks": "Блоки",
+      "range": "Диапазон",
+      "filter": "Фильтр блоков",
+      "clear": "Снять выбор ({{n}})",
+      "first": "Первый блок",
+      "last": "Последний блок включительно",
+      "invalid": "Выберите существующие блоки по порядку чтения. Сбросьте устаревший выбор.",
+      "folder": "Подкаталог для этого экспорта",
+      "rules": "Укажите относительный путь с допустимыми в Windows именами без .. и точек в конце. Пустое поле — стандартная папка.",
+      "stop": "Остановить экспорт",
+      "stopped": "Экспорт остановлен",
+      "ready": "Готово частей: {{n}} из {{total}}",
+      "retry": "Повторить часть {{n}}",
+      "invalidPart": "Сервер не вернул запрошенную часть."
+    }
+  },
+  "zh": {
+    "fk070": {
+      "book": "整本书或章节",
+      "project": "项目",
+      "blocks": "文本块",
+      "range": "范围",
+      "filter": "筛选文本块",
+      "clear": "清除选择（{{n}}）",
+      "first": "起始块",
+      "last": "结束块（含）",
+      "invalid": "请清除过期选择，按阅读顺序选择现有文本块。",
+      "folder": "本次导出的子文件夹",
+      "rules": "使用符合 Windows 命名规则的相对路径，不含连续两个点或末尾的点。留空使用默认文件夹。",
+      "stop": "停止导出",
+      "stopped": "导出已停止",
+      "ready": "已完成 {{n}} 部分，共 {{total}} 部分",
+      "retry": "重试第 {{n}} 部分",
+      "invalidPart": "服务器未返回请求的部分。"
+    }
+  },
+  "es": {
+    "fk070": {
+      "book": "Libro o capítulo",
+      "project": "Proyecto",
+      "blocks": "Bloques",
+      "range": "Intervalo",
+      "filter": "Filtrar bloques",
+      "clear": "Borrar selección ({{n}})",
+      "first": "Primer bloque",
+      "last": "Último bloque (incluido)",
+      "invalid": "Selecciona bloques existentes en orden de lectura. Borra las selecciones obsoletas.",
+      "folder": "Subcarpeta para esta exportación",
+      "rules": "Usa una ruta relativa con nombres válidos en Windows, sin .. ni puntos finales. Déjala en blanco para usar la carpeta predeterminada.",
+      "stop": "Detener exportación",
+      "stopped": "Exportación detenida",
+      "ready": "Partes listas: {{n}} de {{total}}",
+      "retry": "Reintentar la parte {{n}}",
+      "invalidPart": "No se recibió la parte solicitada."
+    }
+  },
+  "fr": {
+    "fk070": {
+      "book": "Livre ou chapitre",
+      "project": "Projet",
+      "blocks": "Blocs",
+      "range": "Plage",
+      "filter": "Filtrer les blocs",
+      "clear": "Effacer la sélection ({{n}})",
+      "first": "Premier bloc",
+      "last": "Dernier bloc inclus",
+      "invalid": "Sélectionnez des blocs existants dans l’ordre de lecture. Effacez toute sélection obsolète.",
+      "folder": "Sous-dossier pour cet export",
+      "rules": "Utilisez un chemin relatif avec des noms valides sous Windows, sans .. ni point final. Laissez vide pour utiliser le dossier par défaut.",
+      "stop": "Arrêter l’export",
+      "stopped": "Export arrêté",
+      "ready": "Parties prêtes : {{n}} sur {{total}}",
+      "retry": "Réessayer la partie {{n}}",
+      "invalidPart": "La partie demandée n’a pas été reçue."
+    }
+  },
+  "pt": {
+    "fk070": {
+      "book": "Livro ou capítulo",
+      "project": "Projeto",
+      "blocks": "Blocos",
+      "range": "Intervalo",
+      "filter": "Filtrar blocos",
+      "clear": "Limpar seleção ({{n}})",
+      "first": "Primeiro bloco",
+      "last": "Último bloco (inclusive)",
+      "invalid": "Selecione blocos existentes na ordem de leitura. Limpe as seleções desatualizadas.",
+      "folder": "Subpasta para esta exportação",
+      "rules": "Use um caminho relativo com nomes válidos no Windows, sem .. nem pontos finais. Deixe em branco para usar a pasta padrão.",
+      "stop": "Parar exportação",
+      "stopped": "Exportação interrompida",
+      "ready": "Partes prontas: {{n}} de {{total}}",
+      "retry": "Tentar novamente a parte {{n}}",
+      "invalidPart": "A parte solicitada não foi recebida."
+    }
+  }
+}

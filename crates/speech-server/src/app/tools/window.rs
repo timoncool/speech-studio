@@ -17,10 +17,11 @@ use std::convert::Infallible;
 use axum::http::HeaderValue;
 use axum::middleware::Next;
 use axum::response::sse::{Event, KeepAlive, Sse};
+use percent_encoding::percent_decode_str;
 use tokio::sync::broadcast::error::RecvError;
 
 use super::*;
-use crate::app::{context::RequestContext, events, revisions::{revision, PROJECT_CHANGED}};
+use crate::app::{context::RequestContext, events, joined, refuse, revisions::{parse_revision, Workspace, PROJECT_CHANGED}};
 use events::publish as tell_windows;
 
 /// The header the page marks every request of its window with.
@@ -92,10 +93,17 @@ pub async fn window_events() -> Response {
     open_windows().push(window);
     let hello = futures_util::stream::once(async move { Ok::<Event, Infallible>(Event::default().data(json!({ "window": window }).to_string())) });
     let commands = futures_util::stream::unfold((receiver, Listening(window)), |(mut receiver, listening)| async move {
-        match receiver.recv().await {
-            Ok(command) => Some((Ok(Event::default().data(command)), (receiver, listening))),
-            Err(RecvError::Lagged(missed)) => Some((Ok(Event::default().data(json!({ "changed": "everything", "missed": missed }).to_string())), (receiver, listening))),
-            Err(RecvError::Closed) => None,
+        loop {
+            let notice = match receiver.recv().await {
+                Ok(text) => match serde_json::from_str::<Value>(&text) {
+                    Ok(event) if event.get("command").is_some() && event["window"] != listening.0 => continue,
+                    Ok(event) => redact(event),
+                    Err(_) => json!({"changed":"everything","error":"invalid event"}),
+                },
+                Err(RecvError::Lagged(missed)) => json!({ "changed": "everything", "missed": missed }),
+                Err(RecvError::Closed) => return None,
+            };
+            return Some((Ok(Event::default().data(notice.to_string())), (receiver, listening)));
         }
     });
     Sse::new(futures_util::StreamExt::chain(hello, commands)).keep_alive(KeepAlive::default()).into_response()
@@ -116,8 +124,8 @@ pub async fn window_result(Json(answer): Json<WindowAnswer>) -> StatusCode {
     match waiting {
         Some((_, sender)) => {
             let _ = sender.send(match answer.error {
-                Some(error) => Err(error),
-                None => Ok(answer.result),
+                Some(error) => Err(agent_text(error)),
+                None => Ok(redact(answer.result)),
             });
             StatusCode::NO_CONTENT
         }
@@ -154,7 +162,16 @@ pub(super) async fn watch(args: &Value) -> Value {
     loop {
         match tokio::time::timeout_at(until, receiver.recv()).await {
             Err(_) | Ok(Err(RecvError::Closed)) => break,
-            Ok(Ok(text)) => told.push(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+            Ok(Ok(text)) => match serde_json::from_str::<Value>(&text) {
+                Ok(event) => {
+                    let mut event = redact(event);
+                    if let Some(fields) = event.as_object_mut() {
+                        fields.remove("args");
+                    }
+                    told.push(event);
+                }
+                Err(_) => told.push(json!({"error":"invalid event"})),
+            },
             Ok(Err(RecvError::Lagged(missed))) => told.push(json!({ "missed": missed })),
         }
     }
@@ -178,7 +195,7 @@ pub(super) fn drop_command(args: &Value) -> Result<Value, String> {
         return Err(format!("No command {id} is waiting for a window; windows_watch lists the waiting ones."));
     };
     let reason = args.get("reason").and_then(Value::as_str).filter(|reason| !reason.trim().is_empty()).unwrap_or("The agent gave this command up.");
-    let _ = sender.send(Err(reason.to_string()));
+    let _ = sender.send(Err(agent_text(reason.to_string())));
     Ok(json!({ "dropped": id }))
 }
 
@@ -190,12 +207,12 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
     let id = format!("w{}", bridge().sequence.fetch_add(1, Ordering::Relaxed));
     let (sender, receiver) = tokio::sync::oneshot::channel();
     pending().insert(id.clone(), (window, sender));
-    if !events::publish(json!({ "id": id, "window": window, "command": command, "args": args })) {
+    if !events::publish(json!({ "id": id, "window": window, "command": command, "args": redact(args) })) {
         pending().remove(&id);
         return Err(NO_WINDOW.into());
     }
     match tokio::time::timeout(Duration::from_secs(seconds), receiver).await {
-        Ok(Ok(answer)) => answer,
+        Ok(Ok(answer)) => answer.map(redact).map_err(agent_text),
         Ok(Err(_)) => Err(format!("The window dropped '{command}' without an answer.")),
         Err(_) => {
             pending().remove(&id);
@@ -222,13 +239,60 @@ fn actor_of(headers: &HeaderMap) -> String {
     }
 }
 
+fn decoded_pid(segment: &str) -> Option<String> {
+    let pid = percent_decode_str(segment).decode_utf8().ok()?;
+    crate::platform::workspace::is_pid(&pid).then(|| pid.into_owned())
+}
+
 /// The project a route is about: `/projects/{pid}` and everything under it.
 fn project_of(path: &str) -> Option<String> {
     let mut parts = path.trim_matches('/').split('/');
     match (parts.next(), parts.next()) {
-        (Some("projects"), Some(pid)) if !pid.is_empty() && pid.chars().all(|c| c.is_ascii_alphanumeric()) => Some(pid.to_string()),
+        (Some("projects"), Some(pid)) => decoded_pid(pid),
         _ => None,
     }
+}
+
+fn requested_revision(request: &Request<Body>) -> Result<Option<u64>, Response> {
+    let invalid = || refuse(
+        StatusCode::BAD_REQUEST,
+        "invalid_revision",
+        "use one x-project-rev header or rev query parameter with a decimal integer from 0 to 9007199254740991",
+    );
+    let mut expected = None;
+    let mut accept = |bytes: &[u8]| {
+        if expected.is_some() {
+            return Err(invalid());
+        }
+        expected = Some(parse_revision(bytes).ok_or_else(invalid)?);
+        Ok(())
+    };
+    for header in request.headers().get_all(REV_HEADER) {
+        accept(header.as_bytes())?;
+    }
+    if let Some(query) = request.uri().query() {
+        for field in query.split('&') {
+            let (key, value) = field.split_once('=').unwrap_or((field, ""));
+            if percent_decode_str(key).eq(b"rev".iter().copied()) {
+                accept(&percent_decode_str(value).collect::<Vec<_>>())?;
+            }
+        }
+    }
+    Ok(expected)
+}
+
+async fn snapshot(dir: PathBuf) -> Result<u64, Response> {
+    joined(tokio::task::spawn_blocking(move || RequestContext::revision_for_snapshot(&dir)).await)?.map_err(|detail| {
+        if detail.starts_with(PROJECT_CHANGED) {
+            conflict()
+        } else {
+            refuse(StatusCode::INTERNAL_SERVER_ERROR, "revision_failed", detail)
+        }
+    })
+}
+
+fn conflict() -> Response {
+    refuse(StatusCode::CONFLICT, PROJECT_CHANGED, "the project revision does not match this snapshot: read it again")
 }
 
 /// Middleware on the studio's API: serves each request in the scope of its author, answers the
@@ -244,24 +308,65 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
     let depth = parts.len();
     // the answers that are the project itself: read, edited, replaced — a whole-text replacement answers with the project
     // it made, so the window learns the revision its next save must carry
-    let whole_project = pid.is_some() && (depth == 2 || (method == Method::POST && matches!(parts.as_slice(), ["projects", _, "text"])));
+    let whole_project = pid.is_some() && ((depth == 2 && matches!(method, Method::GET | Method::PUT | Method::PATCH))
+        || (method == Method::POST && matches!(parts.as_slice(), ["projects", _, "text"])));
     // the project's dictionary is read and replaced whole too: its answers name the revision they were read at
-    let dictionary = pid.is_some() && depth == 3 && path.trim_end_matches('/').ends_with("/dictionary");
-    let expected = match (&method, whole_project, dictionary) {
-        // only an answer that replaces the state carries the revision it is based on
-        (&Method::PUT, true, _) | (&Method::PUT, _, true) => request.headers().get(REV_HEADER).and_then(|value| value.to_str().ok()).and_then(|value| value.trim().parse::<u64>().ok()),
+    let dictionary = pid.is_some() && matches!(method, Method::GET | Method::PUT)
+        && matches!(parts.as_slice(), ["projects", _, "dictionary"]);
+    // Static routes such as /listen/watch also look like valid project IDs.
+    let listening = match parts.as_slice() {
+        ["listen", id] if matches!(method, Method::GET | Method::PUT)
+            && request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| route.as_str() == "/listen/{pid}") =>
+        {
+            decoded_pid(id)
+        }
         _ => None,
     };
-    let before = pid.as_deref().map(revision);
-    let context = RequestContext::new(actor.clone(), expected);
+    let document = whole_project || dictionary || listening.is_some();
+    let pid = pid.or(listening);
+    let expected = if document && matches!(method, Method::GET | Method::PUT) {
+        match requested_revision(&request) {
+            Ok(value) => value,
+            Err(response) => return response,
+        }
+    } else {
+        None
+    };
+    let mut context = RequestContext::new(actor.clone(), expected);
+    let mut before = None;
+    if document && matches!(method, Method::GET | Method::PUT | Method::POST) {
+        let Some(Workspace(root)) = request.extensions().get::<Workspace>() else {
+            return refuse(StatusCode::INTERNAL_SERVER_ERROR, "revision_failed", "missing project workspace");
+        };
+        let dir = root.join(pid.as_ref().expect("a document has a validated pid"));
+        let rev = match snapshot(dir.clone()).await {
+            Ok(rev) => rev,
+            Err(response) => return response,
+        };
+        if method == Method::GET {
+            if expected.is_some_and(|base| base != rev) {
+                return conflict();
+            }
+            before = Some((dir, rev));
+        } else {
+            context = context.document(rev, method == Method::PUT && whole_project);
+        }
+    }
     let outcome = context.outcome();
     let mut response = context.run(next.run(request)).await;
     if outcome.conflicted() {
-        let detail = format!("the project was saved by someone else after the state this change was made on (it is at revision {}): read it again", pid.as_deref().map(revision).unwrap_or_default());
-        return (StatusCode::CONFLICT, Json(json!({ "error": PROJECT_CHANGED, "detail": detail }))).into_response();
+        return conflict();
     }
-    if (whole_project || dictionary) && response.status().is_success() {
-        let shown = if method == Method::GET { before } else { outcome.saved_revision() };
+    if document && response.status().is_success() {
+        let shown = if let Some((dir, before)) = before {
+            match snapshot(dir).await {
+                Ok(after) if after == before => Some(before),
+                Ok(_) => return conflict(),
+                Err(response) => return response,
+            }
+        } else {
+            outcome.saved_revision()
+        };
         if let Some(rev) = shown {
             response.headers_mut().insert(REV_HEADER, HeaderValue::from(rev));
         }
@@ -274,8 +379,14 @@ pub(crate) async fn track(request: Request<Body>, next: Next) -> Response {
 
 async fn announce_route(method: &Method, path: &str, pid: Option<&str>, actor: &str, response: Response) -> Response {
     let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+    if method == Method::PUT && matches!(parts.as_slice(), ["dictionary"]) {
+        if let Some(rev) = response.headers().get(crate::app::text_api::DICTIONARY_REV_HEADER).and_then(|v| v.to_str().ok()) {
+            tell_windows(json!({"changed":"dictionary", "rev":rev, "by":actor}));
+        }
+        return response;
+    }
     let what = match (method.as_str(), parts.as_slice()) {
-        ("POST", ["projects"]) | ("DELETE", ["projects", _]) => Some("projects"),
+        ("POST", ["projects"] | ["projects", _, "restore"]) | ("DELETE", ["projects", _]) => Some("projects"),
         ("POST", ["projects", _, "casting"]) => Some("casting"),
         ("POST", ["projects", _, "casting", "library"]) | ("DELETE", ["casting", "library", _]) => Some("casting_library"),
         ("POST", ["voices", "get" | "rename" | "delete"]) | ("POST", ["projects", _, "speaker-voice"]) | ("POST", ["record", "stop"]) => Some("voices"),
@@ -307,9 +418,10 @@ async fn announce_route(method: &Method, path: &str, pid: Option<&str>, actor: &
     let answer = serde_json::from_slice::<Value>(&bytes).ok();
     // an answer without a job_id started none: the result was ready (separate, detect-text)
     if let Some(job_id) = answer.as_ref().and_then(|answer| answer.get("job_id")).and_then(Value::as_str) {
-        let made = answer.as_ref().and_then(|answer| answer.get("project_id")).cloned().unwrap_or(Value::Null);
+        let made = answer.as_ref().and_then(|answer| answer.get("project_id")).and_then(Value::as_str)
+            .filter(|id| crate::platform::workspace::is_pid(id));
         tell_windows(json!({ "changed": "jobs", "job_id": job_id, "kind": kind, "pid": pid, "project_id": made, "by": actor }));
-        if made.is_string() && made.as_str() != pid {
+        if made.is_some() && made != pid {
             tell_windows(json!({ "changed": "projects", "pid": made, "by": actor }));
         }
     }
@@ -449,8 +561,10 @@ pub(super) fn tools() -> Vec<Tool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::app::{context::carry, revisions::save_with_revision};
+    use crate::app::{context::{carry, carry_job}, revisions::{forget, revision, revision_at, save_with_revision}};
+    use crate::AppState;
     use crate::jobs::JobFn;
+    use crate::listening::{self, Line, ListenProject};
     use std::sync::Arc;
 
     /// The bridge is one for the whole process: tests that open windows or wait for answers take turns.
@@ -469,6 +583,57 @@ mod tests {
             if message["pid"] == pid || message["project_id"] == pid {
                 return message;
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn window_commands_keep_routing_but_not_session_credentials_on_the_bus() {
+        let _turn = TURN.lock().await;
+        let mut page = events::subscribe();
+        let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
+        open_windows().push(window);
+        let _listening = Listening(window);
+        let args = json!({"ref":"e12","grantToken":"hidden-grant","sessionParameters":{"key":"hidden-key"}});
+        let asked = tokio::spawn(ask_window("session_probe", args, 5));
+        loop {
+            let event = next(&mut page).await;
+            if event["command"] != "session_probe" {
+                continue;
+            }
+            assert_eq!(event["window"], window);
+            assert_eq!(event["args"], json!({"ref":"e12"}));
+            let result = json!({"status":"ready","stage":{"text":"hidden-stage"},"error":"hidden-error"});
+            let answer = WindowAnswer { id: event["id"].as_str().unwrap().into(), result, error: None };
+            assert_eq!(window_result(Json(answer)).await, StatusCode::NO_CONTENT);
+            break;
+        }
+        assert_eq!(asked.await.unwrap().unwrap(), json!({"status":"ready"}));
+    }
+
+    #[tokio::test]
+    async fn window_result_and_error_are_projected_before_delivery() {
+        let _turn = TURN.lock().await;
+        let mut page = events::subscribe();
+        let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
+        open_windows().push(window);
+        let _listening = Listening(window);
+        for failed in [false, true] {
+            let asked = tokio::spawn(ask_window("privacy_probe", json!({}), 5));
+            let command = loop {
+                let event = next(&mut page).await;
+                if event["command"] == "privacy_probe" {
+                    break event;
+                }
+            };
+            let result = json!({"type":"recording","label":"closed-name","path":"closed-path",
+                "audio":"closed-audio","status":"ready","progress":{"text":"closed-text"}});
+            let error = failed.then(|| format!("failed: {result}"));
+            let answer = WindowAnswer { id:command["id"].as_str().unwrap().into(), result, error };
+            assert_eq!(window_result(Json(answer)).await, StatusCode::NO_CONTENT);
+            let reply = asked.await.unwrap();
+            assert_eq!(reply.is_err(), failed);
+            assert!(!format!("{reply:?}").contains("closed-"));
+            assert!(format!("{reply:?}").contains("ready"));
         }
     }
 
@@ -626,31 +791,61 @@ mod tests {
     fn tracked(workspace: PathBuf) -> Router {
         use axum::extract::Path as Segment;
         use axum::routing::{get, post};
+        let root = Workspace(workspace.clone());
+        let recordings = workspace.clone();
         let save = move |pid: String| {
             let dir = workspace.join(&pid);
-            std::fs::create_dir_all(&dir).unwrap();
-            match save_with_revision(&dir, || std::fs::write(dir.join("project.json"), b"{}").map_err(|error| error.to_string())) {
-                Ok(()) => Json(json!({ "segments": [] })).into_response(),
-                Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+            async move {
+                let result = tokio::task::spawn_blocking(carry(move || {
+                    std::fs::create_dir_all(&dir).unwrap();
+                    save_with_revision(&dir, || crate::platform::fs::write_atomic(&dir.join("project.json"), b"{}"))
+                })).await.unwrap();
+                match result {
+                    Ok(()) => Json(json!({ "segments": [] })).into_response(),
+                    Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, error).into_response(),
+                }
             }
         };
         let (put_save, patch_save, dictionary_save, text_save) = (save.clone(), save.clone(), save.clone(), save);
         Router::new()
             .route(
+                "/listen/{pid}",
+                get(|| async { Json(json!({ "lines": [] })) }).put(move |Segment(pid): Segment<String>| {
+                    let recordings = recordings.clone();
+                    async move {
+                        let result = tokio::task::spawn_blocking(carry(move || {
+                            let mut project = ListenProject::new("Audio", "source.wav", "recording");
+                            project.lines.push(Line { text: "editor".into(), ..Default::default() });
+                            listening::save(&recordings, &pid, &project).map(|()| project)
+                        })).await.unwrap();
+                        match result {
+                            Ok(project) => Json(project).into_response(),
+                            Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
+                        }
+                    }
+                }),
+            )
+            .route("/listen/watch", get(|| async { "watch" }))
+            .route("/listen/watch/stop", post(|| async { "stop" }))
+            .route("/listen/{pid}/audio", get(|| async { "audio" }))
+            .route("/listen/{pid}/transcribe", post(|| async { "transcribe" }))
+            .route("/listen/{pid}/check", post(|| async { "check" }))
+            .route(
                 "/projects/{pid}",
                 get(|| async { Json(json!({ "segments": [] })) })
-                    .patch(move |Segment(pid): Segment<String>| std::future::ready(patch_save(pid)))
-                    .put(move |Segment(pid): Segment<String>| std::future::ready(put_save(pid))),
+                    .patch(move |Segment(pid): Segment<String>| patch_save(pid))
+                    .put(move |Segment(pid): Segment<String>| put_save(pid)),
             )
             .route(
                 "/projects/{pid}/dictionary",
-                get(|| async { Json(json!({ "entries": [] })) }).put(move |Segment(pid): Segment<String>| std::future::ready(dictionary_save(pid))),
+                get(|| async { Json(json!({ "entries": [] })) }).put(move |Segment(pid): Segment<String>| dictionary_save(pid)),
             )
-            .route("/projects/{pid}/text", post(move |Segment(pid): Segment<String>| std::future::ready(text_save(pid))))
+            .route("/projects/{pid}/text", post(move |Segment(pid): Segment<String>| text_save(pid)))
             .route("/projects/{pid}/synth", post(|| async { Json(json!({ "job_id": "j9" })) }))
             .route("/projects/{pid}/files", get(|| async { Json(json!({ "dir": "x" })) }))
             .route("/voices/rename", post(|| async { Json(json!({ "voices": [] })) }))
             .layer(axum::middleware::from_fn(track))
+            .layer(axum::Extension(root))
     }
 
     async fn send(router: &Router, method: Method, path: &str, headers: &[(&str, &str)]) -> Response {
@@ -659,6 +854,444 @@ mod tests {
             request = request.header(*name, *value);
         }
         router.clone().oneshot(request.body(Body::empty()).unwrap()).await.unwrap()
+    }
+
+    async fn assert_error(response: Response, status: StatusCode, code: &str) {
+        assert_eq!(response.status(), status);
+        assert!(!response.headers().contains_key(REV_HEADER));
+        let bytes = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+        let error: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(error["error"], code);
+        assert!(!error["detail"].as_str().unwrap().is_empty());
+    }
+
+    fn project_changes(rx: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {
+        let mut changes = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(text) => {
+                    let message: Value = serde_json::from_str(&text).unwrap();
+                    if message["pid"] == pid && message["changed"] == "project" {
+                        changes.push(message);
+                    }
+                }
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty) => return changes,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn moved_project_keeps_the_migrated_number_but_not_window_undo_rights() {
+        let old = tempfile::tempdir().unwrap();
+        let new = tempfile::tempdir().unwrap();
+        let dir = old.path().join("reopened");
+        tokio::fs::create_dir(&dir).await.unwrap();
+        tokio::fs::write(dir.join("project.json"), b"legacy").await.unwrap();
+        let first = tracked(old.path().to_owned());
+        let path = "/projects/reopened";
+        let tab = [(WINDOW_HEADER, "one")];
+        let mut page = events::subscribe();
+        let legacy = send(&first, Method::GET, path, &[]).await;
+        assert_eq!(legacy.headers()[REV_HEADER], "0");
+        assert_eq!(std::fs::read_dir(old.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        tokio::fs::write(old.path().join(".reopened.rev"), b"7").await.unwrap();
+        let saved = send(&first, Method::PUT, "/projects/reopened?%72ev=%37", &tab).await;
+        assert_eq!(saved.headers()[REV_HEADER], "8");
+        forget(&dir);
+        let moved = new.path().join("reopened");
+        tokio::fs::rename(&dir, &moved).await.unwrap();
+        assert_eq!(std::fs::read_dir(old.path()).unwrap().count(), 0);
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 2);
+        let reopened = tracked(new.path().to_owned());
+        let stale = send(&reopened, Method::PUT, "/projects/reopened?rev=7", &tab).await;
+        assert_error(stale, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_eq!(tokio::fs::read(moved.join("project.json")).await.unwrap(), b"{}");
+        let read = send(&reopened, Method::GET, "/projects/reopened?rev=%38", &tab).await;
+        assert_eq!(read.headers()[REV_HEADER], "8");
+        let fresh = send(&reopened, Method::PUT, path, &[tab[0], (REV_HEADER, "8")]).await;
+        assert_eq!(fresh.headers()[REV_HEADER], "9");
+        forget(&moved);
+        let stale = send(&reopened, Method::PUT, "/projects/reopened?rev=8", &tab).await;
+        assert_error(stale, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        let changes = project_changes(&mut page, "reopened");
+        assert_eq!(changes.len(), 2);
+        assert_eq!(changes[0]["rev"], 8);
+        assert_eq!(changes[1]["rev"], 9);
+    }
+
+    #[tokio::test]
+    async fn restore_exceeds_the_deleted_and_recycled_numbers_before_accepting_get_or_put() {
+        for (recycled, legacy, expected) in [(1, 0, 6), (9, 0, 10), (3, 12, 13)] {
+            let root = tempfile::tempdir().unwrap();
+            let bin = tempfile::tempdir().unwrap();
+            let dir = root.path().join("restored");
+            let item = bin.path().join("restored");
+            let path = "/projects/restored";
+            let tab = [(WINDOW_HEADER, "one")];
+            let router = tracked(root.path().to_owned());
+            tokio::fs::write(root.path().join(".restored.rev"), b"4").await.unwrap();
+            let first = send(&router, Method::PUT, path, &tab).await;
+            assert_eq!(first.headers()[REV_HEADER], "5");
+            let (source, trash) = (dir.clone(), item.clone());
+            tokio::task::spawn_blocking(move || {
+                AppState::delete_with_revision(&source, || std::fs::rename(&source, trash).map_err(|e| e.to_string()))
+            }).await.unwrap().unwrap();
+            forget(&dir);
+            tokio::fs::write(item.join(".project.rev"), recycled.to_string()).await.unwrap();
+            let restored = serde_json::to_vec(&crate::speech::from_text("Restored", "Original text.", "Anna")).unwrap();
+            tokio::fs::write(item.join("project.json"), &restored).await.unwrap();
+            if legacy > 0 {
+                tokio::fs::write(root.path().join(".restored.rev"), legacy.to_string()).await.unwrap();
+            }
+            let (opened, started) = tokio::sync::oneshot::channel();
+            let (release, gate) = std::sync::mpsc::channel();
+            let target = dir.clone();
+            let restore = tokio::task::spawn_blocking(move || {
+                AppState::restore_with_revision(&target, || {
+                    std::fs::rename(item, &target).map_err(|e| e.to_string())?;
+                    opened.send(()).unwrap();
+                    gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Ok(())
+                })
+            });
+            started.await.unwrap();
+            for method in [Method::GET, Method::PUT] {
+                assert_error(send(&router, method, path, &tab).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+            }
+            release.send(()).unwrap();
+            restore.await.unwrap().unwrap();
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            assert_eq!(tokio::fs::read_to_string(dir.join(".project.rev")).await.unwrap(), expected.to_string());
+            for restart in [false, true] {
+                if restart {
+                    forget(&dir);
+                }
+                for method in [Method::GET, Method::PUT] {
+                    let stale = send(&router, method, path, &[tab[0], (REV_HEADER, "5")]).await;
+                    assert_error(stale, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+                }
+                let read = send(&router, Method::GET, path, &tab).await;
+                assert_eq!(read.headers()[REV_HEADER].to_str().unwrap(), expected.to_string());
+                assert_eq!(tokio::fs::read(dir.join("project.json")).await.unwrap(), restored);
+            }
+            let fresh = send(&router, Method::PUT, path, &[tab[0], (REV_HEADER, &expected.to_string())]).await;
+            assert_eq!(fresh.headers()[REV_HEADER].to_str().unwrap(), (expected + 1).to_string());
+        }
+    }
+
+    #[tokio::test]
+    async fn explicit_restore_finishes_put_back_and_interrupted_return_without_reviving_window_undo() {
+        for interrupted in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let bin = tempfile::tempdir().unwrap();
+            let dir = root.path().join("putback");
+            let item = bin.path().join("putback");
+            let path = "/projects/putback";
+            let tab = [(WINDOW_HEADER, "one")];
+            let router = tracked(root.path().to_owned());
+            let original = serde_json::to_vec(&crate::speech::from_text("Book", "Before.", "Anna")).unwrap();
+            let source = dir.clone();
+            let data = original.clone();
+            RequestContext::new("window:one".into(), Some(0)).document(0, true).run(async move {
+                tokio::task::spawn_blocking(carry(move || {
+                    std::fs::create_dir(&source).unwrap();
+                    save_with_revision(&source, || crate::platform::fs::write_atomic(&source.join("project.json"), &data))
+                })).await.unwrap().unwrap();
+            }).await;
+            let mut page = events::subscribe();
+            let target = dir.clone();
+            tokio::task::spawn_blocking(move || {
+                AppState::delete_with_revision(&target, || std::fs::rename(&target, &item).map_err(|e| e.to_string())).unwrap();
+                if interrupted {
+                    let result = AppState::restore_with_revision(&target, || {
+                        std::fs::rename(&item, &target).unwrap();
+                        Err("interrupted after move".into())
+                    });
+                    assert_eq!(result.unwrap_err(), "interrupted after move");
+                } else {
+                    forget(&target);
+                    std::fs::rename(&item, &target).unwrap();
+                }
+                forget(&target);
+            }).await.unwrap();
+            for method in [Method::GET, Method::PUT] {
+                assert_error(send(&router, method, path, &tab).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+            }
+            let target = dir.clone();
+            tokio::task::spawn_blocking(move || {
+                AppState::restore_with_revision(&target, || panic!("no second trip to the bin"))
+            }).await.unwrap().unwrap();
+            assert_eq!(send(&router, Method::GET, path, &tab).await.headers()[REV_HEADER], "2");
+            assert_eq!(tokio::fs::read(dir.join("project.json")).await.unwrap(), original);
+            assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+            for method in [Method::GET, Method::PUT] {
+                let stale = send(&router, method, path, &[tab[0], (REV_HEADER, "1")]).await;
+                assert_error(stale, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+            }
+            assert!(project_changes(&mut page, "putback").is_empty());
+            let fresh = send(&router, Method::PUT, path, &[tab[0], (REV_HEADER, "2")]).await;
+            assert_eq!(fresh.headers()[REV_HEADER], "3");
+            let stale_undo = send(&router, Method::PUT, path, &[tab[0], (REV_HEADER, "1")]).await;
+            assert_error(stale_undo, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+            assert_eq!(project_changes(&mut page, "putback").len(), 1);
+            forget(&dir);
+            assert_eq!(send(&router, Method::GET, path, &tab).await.headers()[REV_HEADER], "3");
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_delete_preserves_the_project_and_failed_restore_is_not_readable_even_after_restart() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("failure");
+        let router = tracked(root.path().to_owned());
+        let path = "/projects/failure";
+        assert_eq!(send(&router, Method::PUT, path, &[]).await.headers()[REV_HEADER], "1");
+        let document = serde_json::to_vec(&crate::speech::from_text("Full", "Original text.", "Anna")).unwrap();
+        tokio::fs::write(dir.join("project.json"), &document).await.unwrap();
+        let mut page = events::subscribe();
+        let target = dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let failed = AppState::delete_with_revision(&target, || Err("delete denied".into()));
+            assert_eq!(failed.unwrap_err(), "delete denied");
+            assert_eq!(revision_at(&target).unwrap(), 1);
+            let bin = tempfile::tempdir().unwrap();
+            let item = bin.path().join("failure");
+            AppState::delete_with_revision(&target, || std::fs::rename(&target, &item).map_err(|e| e.to_string())).unwrap();
+            std::fs::write(item.join(".project.rev"), b"9007199254740991").unwrap();
+            let result = AppState::restore_with_revision(&target, || std::fs::rename(item, &target).map_err(|e| e.to_string()));
+            assert!(result.unwrap_err().contains("exhausted"));
+        }).await.unwrap();
+        forget(&dir);
+        for method in [Method::GET, Method::PUT] {
+            assert_error(send(&router, method, path, &[]).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        }
+        assert_eq!(tokio::fs::read(dir.join("project.json")).await.unwrap(), document);
+        assert!(project_changes(&mut page, "failure").is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_actors_and_dictionary_writes_need_an_exact_base_and_jobs_break_undo() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_owned());
+        let path = "/projects/exact";
+        let mut page = events::subscribe();
+        for (rev, identity) in [("0", vec![(AGENT_HEADER, "1")]), ("1", vec![])] {
+            let mut headers = identity;
+            headers.push((REV_HEADER, rev));
+            assert_eq!(send(&router, Method::PUT, path, &headers).await.status(), StatusCode::OK);
+            assert_error(send(&router, Method::PUT, path, &headers).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        }
+        let tab = [(WINDOW_HEADER, "one")];
+        let dict = "/projects/exact/dictionary?rev=2";
+        assert_eq!(send(&router, Method::PUT, dict, &tab).await.headers()[REV_HEADER], "3");
+        assert_error(send(&router, Method::PUT, dict, &tab).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_error(send(&router, Method::GET, dict, &tab).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_error(send(&router, Method::GET, path, &[(REV_HEADER, "4")]).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        let dir = folder.path().join("exact");
+        let file = dir.join("project.json");
+        let job = RequestContext::new("window:one".into(), Some(99)).run(async move {
+            carry_job(move |()| save_with_revision(&dir, || crate::platform::fs::write_atomic(&dir.join("project.json"), b"job")))
+        }).await;
+        tokio::task::spawn_blocking(move || job(())).await.unwrap().unwrap();
+        let stale = send(&router, Method::PUT, "/projects/exact?rev=3", &tab).await;
+        assert_error(stale, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_eq!(tokio::fs::read(file).await.unwrap(), b"job");
+        let changes = project_changes(&mut page, "exact");
+        assert_eq!(changes.len(), 4);
+        assert_eq!(changes[3], json!({"changed":"project", "pid":"exact", "rev":4, "by":"window:one", "job":true}));
+    }
+
+    #[tokio::test]
+    async fn listening_requires_an_exact_revision_even_for_the_same_window() {
+        let first = tempfile::tempdir().unwrap();
+        let second = tempfile::tempdir().unwrap();
+        let router = tracked(first.path().to_owned());
+        let other = tracked(second.path().to_owned());
+        let path = "/listen/recording1";
+        let mut page = events::subscribe();
+        let read = send(&router, Method::GET, path, &[]).await;
+        assert_eq!(read.headers()[REV_HEADER], "0");
+        assert!(!first.path().join("recording1").exists());
+        assert!(project_changes(&mut page, "recording1").is_empty());
+        let tab = [(WINDOW_HEADER, "one")];
+        let saved = send(&router, Method::PUT, "/listen/recording%31?%72ev=%30", &tab).await;
+        assert_eq!(saved.headers()[REV_HEADER], "1");
+        let headers = [tab[0], (REV_HEADER, "1")];
+        let (a, b) = tokio::join!(send(&router, Method::PUT, path, &headers), send(&router, Method::PUT, path, &headers));
+        let (saved, refused) = if a.status().is_success() { (a, b) } else { (b, a) };
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(saved.headers()[REV_HEADER], "2");
+        assert_error(refused, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_error(send(&router, Method::GET, path, &headers).await, StatusCode::CONFLICT, PROJECT_CHANGED).await;
+        assert_eq!(send(&router, Method::GET, path, &[]).await.headers()[REV_HEADER], "2");
+        assert_eq!(send(&other, Method::GET, path, &[]).await.headers()[REV_HEADER], "0");
+        assert_eq!(send(&router, Method::GET, "/listen/recording2", &[]).await.headers()[REV_HEADER], "0");
+        assert_eq!(project_changes(&mut page, "recording1").len(), 2);
+        assert_eq!(send(&router, Method::PUT, path, &[]).await.headers()[REV_HEADER], "3");
+    }
+
+    #[tokio::test]
+    async fn listening_job_cannot_overwrite_an_edit_after_its_snapshot() {
+        let folder = tempfile::tempdir().unwrap();
+        let pid = "asrresult";
+        let path = "/listen/asrresult";
+        let dir = folder.path().join(pid);
+        let file = dir.join("project.json");
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let original = ListenProject::new("Audio", "source.wav", "recording");
+        tokio::fs::write(&file, serde_json::to_vec(&original).unwrap()).await.unwrap();
+        let router = tracked(folder.path().to_owned());
+        let mut page = events::subscribe();
+        for stale in [true, false] {
+            let root = folder.path().to_owned();
+            let (ready, snapshot) = tokio::sync::oneshot::channel();
+            let (release, wait) = std::sync::mpsc::channel();
+            let request = RequestContext::new("window:asr".into(), Some(99));
+            let outcome = request.outcome();
+            let job = request.run(async move {
+                carry_job(move |()| {
+                    let base = RequestContext::revision_for_snapshot(&root.join(pid))?;
+                    let mut project = listening::load(&root, pid)?;
+                    ready.send(base).unwrap();
+                    wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    project.lines = vec![Line { text: "recognized".into(), ..Default::default() }];
+                    RequestContext::with_exact_revision(base, || listening::save(&root, pid, &project))
+                })
+            }).await;
+            let result = tokio::task::spawn_blocking(move || job(()));
+            let base = snapshot.await.unwrap();
+            if stale {
+                assert_eq!(base, 0);
+                let edited = send(&router, Method::PUT, path, &[(WINDOW_HEADER, "asr"), (REV_HEADER, "0")]).await;
+                assert_eq!(edited.headers()[REV_HEADER], "1");
+                assert_eq!(project_changes(&mut page, pid), [
+                    json!({"changed":"project", "pid":pid, "rev":1, "by":"window:asr", "job":false})
+                ]);
+            } else {
+                assert_eq!(base, 1);
+            }
+            let before = tokio::fs::read(&file).await.unwrap();
+            release.send(()).unwrap();
+            let saved = result.await.unwrap();
+            let after = tokio::fs::read(&file).await.unwrap();
+            let project: ListenProject = serde_json::from_slice(&after).unwrap();
+            let read = send(&router, Method::GET, path, &[]).await;
+            if stale {
+                assert!(saved.unwrap_err().starts_with(PROJECT_CHANGED));
+                assert_eq!(before, after);
+                assert_eq!(project.lines[0].text, "editor");
+                assert_eq!(read.headers()[REV_HEADER], "1");
+                assert!(project_changes(&mut page, pid).is_empty());
+            } else {
+                saved.unwrap();
+                assert_eq!(project.lines[0].text, "recognized");
+                assert_eq!(read.headers()[REV_HEADER], "2");
+                assert_eq!(project_changes(&mut page, pid), [
+                    json!({"changed":"project", "pid":pid, "rev":2, "by":"window:asr", "job":true})
+                ]);
+            }
+            assert_eq!(outcome.saved_revision(), None);
+            assert!(!outcome.conflicted());
+        }
+    }
+
+    #[tokio::test]
+    async fn listening_revision_checks_skip_watch_and_nested_routes() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_owned());
+        for (method, path) in [
+            (Method::GET, "/listen/watch"),
+            (Method::POST, "/listen/watch/stop"),
+            (Method::GET, "/listen/recording/audio"),
+            (Method::POST, "/listen/recording/transcribe"),
+            (Method::POST, "/listen/recording/check"),
+        ] {
+            let response = send(&router, method, path, &[(REV_HEADER, "-1")]).await;
+            assert_eq!(response.status(), StatusCode::OK, "{path}");
+            assert!(!response.headers().contains_key(REV_HEADER));
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_and_ambiguous_revisions_never_become_unconditional_requests() {
+        let folder = tempfile::tempdir().unwrap();
+        let router = tracked(folder.path().to_owned());
+        let mut page = events::subscribe();
+        for path in ["/projects/invalidrev", "/projects/invalidrev/dictionary", "/listen/invalidrev"] {
+            for method in [Method::PUT, Method::GET] {
+                for value in ["", "+1", "-1", " 0", "1.2", "9007199254740992", "18446744073709551616"] {
+                    let response = send(&router, method.clone(), path, &[(REV_HEADER, value)]).await;
+                    assert_error(response, StatusCode::BAD_REQUEST, "invalid_revision").await;
+                }
+                for query in ["rev", "rev=", "rev=+1", "rev=%2B1", "rev=%FF", "rev=0&r%65v=0", "rev=1.0"] {
+                    let response = send(&router, method.clone(), &format!("{path}?{query}"), &[]).await;
+                    assert_error(response, StatusCode::BAD_REQUEST, "invalid_revision").await;
+                }
+                let header = (REV_HEADER, "0");
+                let both = send(&router, method.clone(), &format!("{path}?rev=0"), &[header]).await;
+                assert_error(both, StatusCode::BAD_REQUEST, "invalid_revision").await;
+                let repeated = send(&router, method.clone(), path, &[header, header]).await;
+                assert_error(repeated, StatusCode::BAD_REQUEST, "invalid_revision").await;
+                let raw = Request::builder().method(method).uri(path)
+                    .header(REV_HEADER, HeaderValue::from_bytes(&[0xff]).unwrap()).body(Body::empty()).unwrap();
+                assert_error(router.clone().oneshot(raw).await.unwrap(), StatusCode::BAD_REQUEST, "invalid_revision").await;
+            }
+        }
+        assert!(!folder.path().join("invalidrev").exists());
+        assert!(project_changes(&mut page, "invalidrev").is_empty());
+        let ignored = send(&router, Method::GET, "/projects/invalidrev/files?rev=bad", &[]).await;
+        assert_eq!(ignored.status(), StatusCode::OK);
+        assert!(!ignored.headers().contains_key(REV_HEADER));
+        let text = send(&router, Method::POST, "/projects/invalidrev/text?rev=bad", &[(REV_HEADER, "-1")]).await;
+        assert_eq!(text.headers()[REV_HEADER], "1");
+    }
+
+    #[tokio::test]
+    async fn a_put_during_get_does_not_stamp_an_old_body_with_a_new_revision() {
+        assert_racing_get_conflicts("/projects/{pid}", "/projects/racing").await;
+    }
+
+    #[tokio::test]
+    async fn listening_get_with_revision_rejects_a_concurrent_edit() {
+        assert_racing_get_conflicts("/listen/{pid}", "/listen/racing?rev=0").await;
+    }
+
+    async fn assert_racing_get_conflicts(route: &str, path: &str) {
+        let folder = tempfile::tempdir().unwrap();
+        let dir = folder.path().join("racing");
+        tokio::fs::create_dir(&dir).await.unwrap();
+        let file = dir.join("project.json");
+        tokio::fs::write(&file, b"old").await.unwrap();
+        let writer = tracked(folder.path().to_owned());
+        let reading = Arc::new(tokio::sync::Notify::new());
+        let resume = Arc::new(tokio::sync::Notify::new());
+        let reader = Router::new()
+            .route(route, axum::routing::get({
+                let (reading, resume) = (reading.clone(), resume.clone());
+                move || async move {
+                    let bytes = tokio::fs::read(file).await.unwrap();
+                    reading.notify_one();
+                    resume.notified().await;
+                    bytes
+                }
+            }))
+            .layer(axum::middleware::from_fn(track))
+            .layer(axum::Extension(Workspace(folder.path().to_owned())));
+        let (get, put) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(send(&reader, Method::GET, path, &[]), async {
+                reading.notified().await;
+                let target = path.split('?').next().unwrap();
+                let response = send(&writer, Method::PUT, target, &[(REV_HEADER, "0")]).await;
+                resume.notify_one();
+                response
+            })
+        }).await.unwrap();
+        assert_eq!(put.headers()[REV_HEADER], "1");
+        assert_error(get, StatusCode::CONFLICT, PROJECT_CHANGED).await;
     }
 
     #[tokio::test]
@@ -735,6 +1368,26 @@ mod tests {
         assert_eq!(send(&router, Method::PUT, "/projects/revtest2", &with("99")).await.status(), StatusCode::CONFLICT, "a revision the studio never reached");
         let other = send(&router, Method::PUT, "/projects/revtest2", &[(WINDOW_HEADER, "tab-2"), (REV_HEADER, "5")]).await;
         assert_eq!(status(other), (StatusCode::OK, Some("7".into())), "the other window undoes its own edit");
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_restore_announces_the_decoded_project_to_both_windows() {
+        let router = Router::new()
+            .route("/projects/{pid}/restore", axum::routing::post(|headers: HeaderMap| async move {
+                if headers[WINDOW_HEADER] == "one" { StatusCode::CONFLICT } else { StatusCode::OK }
+            }))
+            .layer(axum::middleware::from_fn(track));
+        let mut pages = [events::subscribe(), events::subscribe()];
+        let path = "/projects/notice%31/restore";
+        assert_eq!(send(&router, Method::POST, path, &[(WINDOW_HEADER, "one")]).await.status(), StatusCode::CONFLICT);
+        assert_eq!(send(&router, Method::POST, path, &[(WINDOW_HEADER, "two")]).await.status(), StatusCode::OK);
+        for page in &mut pages {
+            assert_eq!(next_about(page, "notice1").await, json!({"changed":"projects", "pid":"notice1", "by":"window:two"}));
+            while !page.is_empty() {
+                let event: Value = serde_json::from_str(&page.try_recv().unwrap()).unwrap();
+                assert_ne!(event["pid"], "notice1");
+            }
+        }
     }
 
     #[tokio::test]

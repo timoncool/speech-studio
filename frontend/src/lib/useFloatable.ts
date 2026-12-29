@@ -1,70 +1,140 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { pageZoom } from "./uiScale";
+import { pageZoom, UI_SCALE_EVENT } from "./uiScale";
+
+type Position = { x: number; y: number };
 
 export type Floatable = {
   floating: boolean;
-  pos: { x: number; y: number };
+  pos: Position;
+  panelRef: React.RefCallback<HTMLDivElement>;
   pop: () => void;   // оторвать в float
   dock: () => void;  // вернуть в шапку
   dragging: boolean;
-  onDragStart: (e: React.PointerEvent) => void;
+  onDragStart: (e: React.PointerEvent<HTMLDivElement>) => void;
 };
 
-// Держим панель в пределах видимого окна. Защита от x/y за экраном: битый сохранённый pos
-// (например x=innerWidth-360 при innerWidth=0 -> -360) или сжатие окна не должны прятать панель.
-function clampPos(p: { x: number; y: number }): { x: number; y: number } {
-  const vw = (window.innerWidth || 1280) / pageZoom();
-  const vh = (window.innerHeight || 800) / pageZoom();
-  const x = Math.round(Math.max(4, Math.min(vw - 60, Number.isFinite(p.x) ? p.x : vw - 360)));
-  const y = Math.round(Math.max(4, Math.min(vh - 40, Number.isFinite(p.y) ? p.y : 64)));
-  return { x, y };
+function readSetting(key: string) {
+  try {
+    return localStorage.getItem(key);
+  } catch (error) {
+    console.error("[ERROR] reading floating panel setting:", key, error);
+    return null;
+  }
+}
+
+function writeSetting(key: string, value: string) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (error) {
+    console.error("[ERROR] saving floating panel setting:", key, error);
+  }
 }
 
 // Докнут в шапке ↔ оторван во float и таскается по всему окну. Позиция и режим — в localStorage.
-export function useFloatable(key: string, initial: { x: number; y: number }): Floatable {
-  const [floating, setFloating] = useState<boolean>(() => localStorage.getItem(`fl:${key}:on`) === "1");
-  const [pos, setPos] = useState<{ x: number; y: number }>(() => {
-    try { const s = localStorage.getItem(`fl:${key}:pos`); if (s) return clampPos(JSON.parse(s)); } catch { /* ignore */ }
-    return clampPos(initial);
+export function useFloatable(key: string, initial: Position): Floatable {
+  const [floating, setFloating] = useState(() => readSetting(`fl:${key}:on`) === "1");
+  const [pos, setPos] = useState<Position>(() => {
+    const saved = readSetting(`fl:${key}:pos`);
+    if (saved === null) return initial;
+    try {
+      const point = JSON.parse(saved);
+      if (!Number.isFinite(point?.x) || !Number.isFinite(point?.y)) {
+        console.error("[ERROR] invalid floating panel coordinates:", key);
+        return initial;
+      }
+      return { x: point.x, y: point.y };
+    } catch (error) {
+      console.error("[ERROR] restoring floating panel position:", key, error);
+      return initial;
+    }
   });
   const [dragging, setDragging] = useState(false);
-  const off = useRef({ x: 0, y: 0 });
+  const drag = useRef<{ id: number; handle: HTMLElement; offset: Position } | null>(null);
 
-  useEffect(() => { localStorage.setItem(`fl:${key}:on`, floating ? "1" : "0"); }, [key, floating]);
-  useEffect(() => { localStorage.setItem(`fl:${key}:pos`, JSON.stringify(pos)); }, [key, pos]);
-  // окно уменьшилось/повернулось -> подтянуть панель обратно в видимую область (не оставить за краем).
-  useEffect(() => {
-    const onResize = () => setPos((p) => clampPos(p));
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+  useEffect(() => { writeSetting(`fl:${key}:on`, floating ? "1" : "0"); }, [key, floating]);
+  useEffect(() => { writeSetting(`fl:${key}:pos`, JSON.stringify(pos)); }, [key, pos]);
+
+  const endDrag = useCallback(() => {
+    const active = drag.current;
+    if (!active) return;
+    drag.current = null;
+    if (active.handle.hasPointerCapture(active.id)) active.handle.releasePointerCapture(active.id);
+    setDragging(false);
   }, []);
 
-  const onDragStart = useCallback((e: React.PointerEvent) => {
-    if (e.button !== 0) return;
+  const onDragStart = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 || !e.isPrimary || drag.current) return;
     const z = pageZoom();
-    off.current = { x: e.clientX / z - pos.x, y: e.clientY / z - pos.y };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drag.current = {
+      id: e.pointerId, handle: e.currentTarget,
+      offset: { x: e.clientX / z - pos.x, y: e.clientY / z - pos.y },
+    };
     setDragging(true);
     e.preventDefault();
   }, [pos]);
 
-  useEffect(() => {
-    if (!dragging) return;
-    const move = (e: PointerEvent) => {
+  const panelRef = useCallback((panel: HTMLDivElement | null) => {
+    if (!panel) return;
+    const fit = (pointer?: PointerEvent) => {
       const z = pageZoom();
-      const x = Math.max(4, Math.min(window.innerWidth / z - 60, e.clientX / z - off.current.x));
-      const y = Math.max(4, Math.min(window.innerHeight / z - 40, e.clientY / z - off.current.y));
-      setPos({ x, y });
+      const width = window.innerWidth / z;
+      const height = window.innerHeight / z;
+      if (width <= 0 || height <= 0) return;
+      const margin = 4;
+      // Measure after constraining both axes: wrapping a label can change the panel height.
+      panel.style.maxWidth = `${Math.max(0, Math.floor(width - 2 * margin))}px`;
+      panel.style.maxHeight = `${Math.max(0, Math.floor(height - 2 * margin))}px`;
+      const rect = panel.getBoundingClientRect();
+      const maxX = width - margin - rect.width / z;
+      const maxY = height - margin - rect.height / z;
+      const offset = drag.current?.offset;
+      const target = pointer && offset && {
+        x: pointer.clientX / z - offset.x,
+        y: pointer.clientY / z - offset.y,
+      };
+      setPos((previous) => {
+        const point = target ?? previous;
+        const x = Math.max(margin, Math.min(maxX, point.x));
+        const y = Math.max(margin, Math.min(maxY, point.y));
+        return previous.x === x && previous.y === y ? previous : { x, y };
+      });
     };
-    const up = () => setDragging(false);
+    const measure = () => fit();
+    const move = (e: PointerEvent) => {
+      if (drag.current?.id === e.pointerId) fit(e);
+    };
+    const finish = (e: PointerEvent) => {
+      if (drag.current?.id !== e.pointerId) return;
+      endDrag();
+      measure();
+    };
+    measure();
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(panel);
+    window.addEventListener("resize", measure);
+    window.addEventListener(UI_SCALE_EVENT, measure);
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-    return () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); };
-  }, [dragging]);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    panel.addEventListener("lostpointercapture", finish);
+    window.addEventListener("blur", endDrag);
+    return () => {
+      sizes.disconnect();
+      window.removeEventListener("resize", measure);
+      window.removeEventListener(UI_SCALE_EVENT, measure);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      panel.removeEventListener("lostpointercapture", finish);
+      window.removeEventListener("blur", endDrag);
+      endDrag();
+    };
+  }, [endDrag]);
 
   return {
-    floating, pos, dragging,
-    // при отрыве во float всегда подтягиваем в видимую область (страховка от битого сохранённого pos).
-    pop: () => { setPos((p) => clampPos(p)); setFloating(true); },
+    floating, pos, dragging, panelRef,
+    pop: () => setFloating(true),
     dock: () => setFloating(false),
     onDragStart,
   };

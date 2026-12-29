@@ -51,6 +51,9 @@ pub struct Features {
     pub lufs: Option<f64>,
     /// The longest quiet stretch between the first and the last loud frame.
     pub max_pause_s: f64,
+    /// Inner quiet runs in local seconds, for matching a gap to its written boundary.
+    pub quiet: Vec<(f64, f64)>,
+    pub speech_start_s: f64,
     /// The loudest of the first and last 20 ms against the peak, dB: an edge cut mid-word stays loud.
     pub edge_db: f64,
     /// The median level of the quiet frames inside speech, dB.
@@ -96,6 +99,9 @@ pub fn measure(x: &[f32], sr: u32, whistle: bool, repeat: bool) -> Features {
         let (mut q, mut longest) = (0usize, 0usize);
         for (i, &l) in loud.iter().enumerate().take(b + 1).skip(a) {
             if l {
+                if q > 0 {
+                    f.quiet.push((((i - q) * w) as f64 / sr as f64, (i * w) as f64 / sr as f64));
+                }
                 q = 0;
             } else {
                 q += 1;
@@ -104,7 +110,8 @@ pub fn measure(x: &[f32], sr: u32, whistle: bool, repeat: bool) -> Features {
             }
         }
         f.max_pause_s = longest as f64 * w as f64 / sr as f64;
-        f.speech_end_s = ((b + 1) * w) as f64 / sr as f64;
+        f.speech_start_s = (a * w) as f64 / sr as f64;
+        f.speech_end_s = ((b + 1) * w).min(x.len()) as f64 / sr as f64;
     }
     let n20 = (sr as usize / 50).min(x.len());
     let edge = |s: &[f32]| s.iter().fold(0.0f32, |m, v| m.max(v.abs())) as f64;
@@ -250,9 +257,20 @@ pub const CLIP_SHARE: f64 = 0.01;
 /// asks for inside the take (a written `[pause 5s]`): all of them are silence the take is meant to carry, and only a
 /// pause longer than the longest one asked for is a pause to mend.
 pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm, pauses: crate::text::markup::WrittenPause) -> Vec<String> {
+    flags_at(f, want, text, norm, pauses, None)
+}
+
+pub(crate) fn flags_at(
+    f: &Features,
+    want: &[String],
+    text: &str,
+    norm: Norm,
+    pauses: crate::text::markup::WrittenPause,
+    boundaries: Option<(&[crate::voices::ref_pick::Word], &[f64])>,
+) -> Vec<String> {
     let on = |k: &str| want.iter().any(|w| w == k);
     let mut out = Vec::new();
-    let silence = pauses.total_s.max(0.0);
+    let silence = pauses.inserted_s.max(0.0);
     let audible = (f.raw_s - silence).max(0.0);
     let speech_frac = if audible > 0.0 { (f.speech_frac * f.raw_s) / audible } else { 1.0 };
     // the edge silence is already outside the trimmed sound, so only the pauses between the phrases are taken off; an
@@ -265,7 +283,15 @@ pub fn flags(f: &Features, want: &[String], text: &str, norm: Norm, pauses: crat
     if on("little_speech") && audible >= 3.0 && speech_frac < 0.3 {
         out.push("little_speech".into());
     }
-    if on("long_pause") && f.max_pause_s >= 1.2 && f.max_pause_s > pauses.max_s.min(pauses.inserted_inner_s.max(0.0)) + 0.3 {
+    let long_pause = || match boundaries {
+        Some((words, after)) if !words.is_empty() => f.quiet.iter().any(|&(a, z)| {
+            let i = words.partition_point(|w| w.start <= (a + z) / 2.0);
+            let allowed = if i > 0 && i < words.len() { after[i - 1] } else { 0.0 };
+            z - a >= 1.2 - 1e-9 && z - a > allowed + 0.3
+        }),
+        _ => f.max_pause_s >= 1.2 && f.max_pause_s > pauses.max_s.min(pauses.inserted_inner_s.max(0.0)) + 0.3,
+    };
+    if on("long_pause") && long_pause() {
         out.push("long_pause".into());
     }
     if on("edge") && f.edge_db >= -20.0 {
@@ -566,6 +592,33 @@ mod tests {
         let n = x.len();
         x.iter_mut().step_by(50).take(n / 50).for_each(|v| *v = 1.0);
         assert_eq!(flags(&measure(&x, SR, false, false), &["clipping".to_string()], "Привет.", Norm::default(), none()), vec!["clipping"]);
+    }
+
+    #[test]
+    fn only_a_pause_at_the_measured_gap_explains_it() {
+        let mut x = tone(0.6, 0.4);
+        x.resize(2 * SR as usize, 0.0);
+        x.extend(tone(0.3, 0.4));
+        let f = measure(&x, SR, false, false);
+        let words = [(0.0, 0.3), (0.3, 0.6), (2.0, 2.3)].map(|(start, end)| crate::voices::ref_pick::Word { word: "да".into(), start, end });
+        let raised = |after: &[f64]| flags_at(&f, &["long_pause".into()], "да да да", Norm::default(), written(1.4, 1.4, 1.4), Some((&words, after)));
+        assert!(raised(&[0.0, 1.4, 0.0]).is_empty());
+        assert_eq!(raised(&[1.4, 0.0, 0.0]), ["long_pause"]);
+        assert_eq!(raised(&[0.0, 0.0, 1.4]), ["long_pause"]);
+        assert_eq!(raised(&[0.0, 1.0, 0.0]), ["long_pause"]);
+    }
+
+    #[test]
+    fn only_inserted_silence_reduces_the_audible_duration() {
+        let mut x = tone(0.8, 0.4);
+        x.resize(SR as usize * 3, 0.0);
+        let f = measure(&x, SR, false, false);
+        let text = "Да... да…";
+        assert_eq!(flags(&f, &["little_speech".into()], text, Norm::default(), crate::text::markup::written_pause(text)), ["little_speech"]);
+        assert!(flags(&f, &["little_speech".into()], text, Norm::default(), written(1.6, 1.6, 0.0)).is_empty());
+        x.push(0.4);
+        let partial = measure(&x, SR, false, false);
+        assert_eq!(partial.speech_end_s, partial.raw_s);
     }
 
     #[test]

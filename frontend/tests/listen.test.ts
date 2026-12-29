@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it } from "vitest";
 import { activeToken, mergeNext, setLineText, splitLine, toggleCut, tokensOf, cutSeconds, type ListenLine } from "../src/lib/listen";
 

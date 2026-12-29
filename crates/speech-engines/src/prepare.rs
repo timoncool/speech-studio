@@ -13,7 +13,7 @@ pub fn adapter(engine: &str) -> speech_text::adapter::Adapter {
         },
         crate::qwen::ENGINE_STRESS => speech_text::adapter::Adapter::Plain { acute: true, own: &[] },
         crate::qwen::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
-        crate::audio8::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
+        crate::audio8::ENGINE | crate::voxcpm::ENGINE => speech_text::adapter::Adapter::Plain { acute: false, own: &[] },
         _ => speech_text::adapter::Adapter::Higgs,
     }
 }
@@ -55,8 +55,24 @@ pub fn prepare(
     }
     let manual_stress = draft.manual_stress;
     let mut prepared = draft.finish(adapter(o.engine));
-    prepared.ignored.stress = manual_stress && !catalog::get(o.engine).is_some_and(|e| e.reads.stress);
+    prepared.ignored.stress = ignored_stress(o.engine, manual_stress);
     Ok(prepared)
+}
+
+fn ignored_stress(engine: &str, manual: bool) -> bool {
+    manual && !catalog::get(engine).is_some_and(|e| e.reads.stress)
+}
+
+pub fn prepare_mapped(
+    text: &str,
+    o: &Opts,
+    compiled: &speech_text::pron_dict::Compiled,
+    format: speech_text::adapter::Adapter,
+    annotate: impl FnOnce(&str) -> Result<speech_text::stress::Stressed, String>,
+) -> Result<speech_text::prep::projection::Trace, String> {
+    let mut trace = speech_text::prep::projection::prepare(text, &o.rules(), compiled, format, o.stress, annotate)?;
+    trace.prepared.ignored.stress = ignored_stress(o.engine, trace.manual_stress);
+    Ok(trace)
 }
 
 #[cfg(test)]
@@ -101,6 +117,14 @@ mod tests {
         )
         .unwrap();
         assert!(p.engine_text.contains("за\u{301}мок"), "{}", p.engine_text);
+    }
+
+    #[test]
+    fn voxcpm_uses_plain_text_without_stress() {
+        assert!(matches!(adapter("voxcpm2"), Adapter::Plain { acute: false, own: [] }));
+        let p = prepare("Он зашёл в з+амок.", &opts("ru", "voxcpm2", true), stressed).unwrap();
+        assert!(p.ignored.stress);
+        assert_eq!(p.engine_text, "Он зашёл в замок.");
     }
 
     #[test]

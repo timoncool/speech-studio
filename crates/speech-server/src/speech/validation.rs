@@ -1,6 +1,11 @@
 use super::project::{EngineRule, SpeechProject, ValidationRules};
 
 pub(crate) fn validate(project: &SpeechProject) -> Result<(), String> {
+    validate_book(project)?;
+    project.validate_performance()
+}
+
+pub(super) fn validate_book(project: &SpeechProject) -> Result<(), String> {
     let engines: Vec<_> = crate::engines::all()
         .into_iter()
         .map(|e| EngineRule {
@@ -8,7 +13,7 @@ pub(crate) fn validate(project: &SpeechProject) -> Result<(), String> {
             cloud: crate::engines::is_cloud(e.id),
         })
         .collect();
-    project.validate(&ValidationRules {
+    project.validate_book(&ValidationRules {
         engines: &engines,
         genders: &crate::voices::GENDERS,
         ages: &crate::voices::AGES,

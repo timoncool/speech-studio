@@ -4,6 +4,61 @@
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::path::Path;
 
+#[derive(Debug, PartialEq)]
+pub(crate) enum TakeAudio {
+    Wav(u16),
+    Flac(u16),
+    Unknown,
+}
+
+pub(crate) fn take_audio(path: &Path) -> Result<TakeAudio, String> {
+    use std::io::{Read, Seek};
+
+    let mut file = std::fs::File::open(path).map_err(|e| format!("open {}: {e}", path.display()))?;
+    let mut magic = [0; 4];
+    file.read_exact(&mut magic).map_err(|e| format!("read {}: {e}", path.display()))?;
+    match &magic {
+        b"RIFF" => {
+            file.rewind().map_err(|e| format!("rewind {}: {e}", path.display()))?;
+            let reader = WavReader::new(file).map_err(|e| format!("open {}: {e}", path.display()))?;
+            if reader.spec().sample_rate == 0 || reader.len() == 0 {
+                return Err(format!("invalid WAV: {}", path.display()));
+            }
+            Ok(TakeAudio::Wav(reader.spec().channels))
+        }
+        b"fLaC" => {
+            // STREAMINFO must be the first block. Its packed rate, channel count and bit depth start at byte 10.
+            let mut header = [0; 4];
+            let mut info = [0; 34];
+            file.read_exact(&mut header).and_then(|_| file.read_exact(&mut info))
+                .map_err(|e| format!("FLAC STREAMINFO {}: {e}", path.display()))?;
+            let min_block = u16::from_be_bytes([info[0], info[1]]);
+            let max_block = u16::from_be_bytes([info[2], info[3]]);
+            let packed = u32::from_be_bytes([info[10], info[11], info[12], info[13]]);
+            let rate = packed >> 12;
+            let bits = ((packed >> 4) & 31) + 1;
+            let bad_frames = info[7..10] != [0; 3] && info[4..7] > info[7..10];
+            if header[0] & 0x7f != 0 || header[1..] != [0, 0, 34] || min_block < 16 || max_block < min_block || bad_frames || rate == 0 || bits < 4 {
+                return Err(format!("invalid FLAC STREAMINFO: {}", path.display()));
+            }
+            Ok(TakeAudio::Flac(((packed >> 9) & 7) as u16 + 1))
+        }
+        _ => Ok(TakeAudio::Unknown),
+    }
+}
+
+pub(crate) fn write_dual_mono_f32(path: &Path, samples: &[f32], sample_rate: u32) -> Result<(), String> {
+    if samples.is_empty() {
+        return Err("empty take".into());
+    }
+    let spec = WavSpec { channels: 2, sample_rate, bits_per_sample: 32, sample_format: SampleFormat::Float };
+    let mut writer = WavWriter::create(path, spec).map_err(|e| format!("create {}: {e}", path.display()))?;
+    for sample in samples.iter().flat_map(|&sample| [sample, sample]) {
+        writer.write_sample(sample).map_err(|e| format!("write {}: {e}", path.display()))?;
+    }
+    writer.finalize().map_err(|e| format!("finalize {}: {e}", path.display()))
+}
+
 /// Прочитать WAV -> (mono f32 сэмплы, sample_rate).
 pub fn read_mono_f32(path: &Path) -> Result<(Vec<f32>, u32), String> {
     read_mono_f32_head(path, usize::MAX)
@@ -92,4 +147,50 @@ pub fn to_16k(x: &[f32], sr: u32) -> Vec<f32> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn dual_mono_keeps_each_sample_and_the_native_rate() {
+        let dir = tempfile::tempdir().unwrap();
+        let mono = dir.path().join("mono.wav");
+        let stereo = dir.path().join("stereo.wav");
+        let samples = [-1.0, -0.25, 0.0, 0.375, 1.0];
+        write_mono_f32(&mono, &samples, 44_100).unwrap();
+        assert_eq!(take_audio(&mono).unwrap(), TakeAudio::Wav(1));
+        write_dual_mono_f32(&stereo, &samples, 44_100).unwrap();
+        assert_eq!(take_audio(&stereo).unwrap(), TakeAudio::Wav(2));
+        let mut reader = WavReader::open(stereo).unwrap();
+        assert_eq!(reader.spec().sample_rate, 44_100);
+        assert_eq!(reader.duration(), samples.len() as u32);
+        let data = reader.samples::<f32>().collect::<Result<Vec<_>, _>>().unwrap();
+        for (frame, sample) in data.chunks_exact(2).zip(samples) {
+            assert_eq!(frame, [sample, sample]);
+        }
+    }
+
+    #[test]
+    fn flac_channels_require_a_complete_streaminfo_block() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("take.flac");
+        let mut bytes = [0u8; 42];
+        bytes[..8].copy_from_slice(b"fLaC\x80\x00\x00\x22");
+        bytes[8..12].copy_from_slice(&[0x10, 0, 0x10, 0]);
+        // 24 kHz, mono, 16 bits, 2400 samples.
+        bytes[18..26].copy_from_slice(&((24_000u64 << 44) | (15 << 36) | 2400).to_be_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(take_audio(&path).unwrap(), TakeAudio::Flac(1));
+        bytes[20] |= 2;
+        std::fs::write(&path, bytes).unwrap();
+        assert_eq!(take_audio(&path).unwrap(), TakeAudio::Flac(2));
+        for (offset, damage) in [(4, &[1][..]), (7, &[33]), (8, &[0; 4]), (18, &[0; 4])] {
+            let mut bad = bytes;
+            bad[offset..offset + damage.len()].copy_from_slice(damage);
+            std::fs::write(&path, bad).unwrap();
+            assert!(take_audio(&path).is_err());
+        }
+        for bad in [&bytes[..41], b"RIFFbroken"] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(take_audio(&path).is_err());
+        }
+    }
 }

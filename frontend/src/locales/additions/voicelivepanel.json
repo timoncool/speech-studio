@@ -1,0 +1,44 @@
+{
+  "en": {
+    "talk": {
+      "startMicTest": "Record a microphone test",
+      "testBusy": "A microphone test is still in progress. Try again in a moment.",
+      "testFailed": "The microphone test did not start."
+    }
+  },
+  "ru": {
+    "talk": {
+      "startMicTest": "Записать пробу микрофона",
+      "testBusy": "Проверка микрофона ещё не завершена. Повторите попытку чуть позже.",
+      "testFailed": "Не удалось начать проверку микрофона."
+    }
+  },
+  "zh": {
+    "talk": {
+      "startMicTest": "录制麦克风测试音频",
+      "testBusy": "麦克风测试尚未结束，请稍后重试。",
+      "testFailed": "无法启动麦克风测试。"
+    }
+  },
+  "es": {
+    "talk": {
+      "startMicTest": "Grabar una prueba de micrófono",
+      "testBusy": "La prueba de micrófono sigue en curso. Vuelve a intentarlo en un momento.",
+      "testFailed": "No se pudo iniciar la prueba de micrófono."
+    }
+  },
+  "fr": {
+    "talk": {
+      "startMicTest": "Enregistrer un essai du micro",
+      "testBusy": "Le test du micro est toujours en cours. Réessayez dans un instant.",
+      "testFailed": "Impossible de démarrer le test du micro."
+    }
+  },
+  "pt": {
+    "talk": {
+      "startMicTest": "Gravar um teste do microfone",
+      "testBusy": "O teste do microfone ainda está em andamento. Tente de novo em instantes.",
+      "testFailed": "Não foi possível iniciar o teste do microfone."
+    }
+  }
+}

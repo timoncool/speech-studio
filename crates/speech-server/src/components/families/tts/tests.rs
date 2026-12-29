@@ -1,0 +1,131 @@
+use super::*;
+use crate::components::packages::{Selection, Snapshot};
+use crate::engines::{models, qwen_tts, supertonic};
+use serde_json::{json, Value};
+use std::{fs, path::Path};
+
+fn source() -> Value {
+    let mut doc: Value = serde_json::from_str(include_str!(
+        "../../../../../../distribution/components-src/tts.json"
+    )).unwrap();
+    doc.as_object_mut().unwrap().remove("bindings");
+    doc.as_object_mut().unwrap().remove("proofs");
+    doc
+}
+
+fn resolve(doc: &Value, ids: &[&str]) -> anyhow::Result<Selection> {
+    let catalogue = speech_setup::package_catalogue::parse(&serde_json::to_vec(doc)?)?;
+    Snapshot::fixture(catalogue).resolve(
+        if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu },
+        &ids.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+        &Default::default(), Default::default(),
+    )
+}
+
+#[test]
+fn voxcpm_q8() {
+    let doc = source();
+    let check = |doc: Value| -> anyhow::Result<_> {
+        Snapshot::fixture(serde_json::from_value(doc)?).voxcpm_model_revision()
+    };
+    if !voxcpm_runner::SUPPORTED {
+        assert!(resolve(&doc, &[MODEL_ID]).is_err());
+        return;
+    }
+    assert_eq!(check(doc.clone()).unwrap(), MODEL_REVISION);
+    let selected = resolve(&doc, &[MODEL_ID]).unwrap();
+    assert_eq!(selected.files().len(), 1);
+    let temp = tempfile::tempdir().unwrap();
+    let plan = selected.staged_transfer(temp.path(), &temp.path().join("external"), &"a".repeat(64)).unwrap();
+    assert_eq!(plan.pins().len(), 1);
+    for (field, value) in [("sha256", json!("f".repeat(64))), ("bytes", json!(2955007488u64)),
+        ("url", json!("ssh://example.org/model")), ("url", json!("https://example.org/model")),
+        ("marker", Value::Null), ("mirrors", json!(["https://example.org/model"]))] {
+        let mut changed = doc.clone();
+        let file = changed["files"].as_array_mut().unwrap().iter_mut()
+            .find(|file| file["path"] == MODEL.dest_rel.strip_prefix("models/").unwrap()).unwrap();
+        file[field] = value;
+        assert!(check(changed).is_err(), "{field}");
+    }
+}
+
+#[test]
+fn three_talkers_share_one_codec_per_quant() {
+    let doc = source();
+    for suffix in ["", "-q8_0"] {
+        let selected = resolve(&doc, &[&format!("qwen3-tts{suffix}"),
+            &format!("qwen3-tts-customvoice{suffix}"), &format!("qwen3-tts-design{suffix}")]).unwrap();
+        assert_eq!(selected.files().len(), 4);
+        for role in ["codec", "base", "customvoice", "voicedesign"] {
+            assert_eq!(selected.files().iter().filter(|f| f.role == role).count(), 1);
+        }
+        assert_eq!(selected.choices().iter().filter(|c| c.abi == "7").count(), 2);
+        let tmp = tempfile::tempdir().unwrap();
+        let transfer = selected.staged_transfer(tmp.path(), &tmp.path().join("models"), &"a".repeat(64)).unwrap();
+        assert_eq!(transfer.pins().len(), 4);
+    }
+}
+
+#[test]
+fn incompatible_or_incomplete_catalogue_is_refused() {
+    let mut doc = source();
+    let index = doc["units"].as_array().unwrap().iter().position(|u| u["unit_id"] == "supertonic3").unwrap();
+    let ids = ["supertonic3"];
+    assert_eq!(resolve(&doc, &ids).unwrap().files().len(), 17);
+    doc["units"][index]["releases"][0]["abi"] = json!("wrong");
+    assert!(resolve(&doc, &ids).is_err());
+    doc = source();
+    doc["units"][index]["releases"][0]["builds"][0]["roles"].as_array_mut().unwrap().pop();
+    assert!(resolve(&doc, &ids).is_err());
+    doc = source();
+    doc["files"][0]["marker"] = json!("other.gguf");
+    assert!(resolve(&doc, &["qwen3-tts"]).is_err());
+    doc = source();
+    doc["units"][0]["releases"][0]["builds"].as_array_mut().unwrap().iter_mut()
+        .for_each(|b| b["backend"] = json!("cuda13"));
+    assert!(resolve(&doc, &["qwen3-tts"]).is_err());
+}
+
+#[test]
+fn big_omograph_requires_matching_dictionaries() {
+    let mut doc = source();
+    let ids = ["ruaccent-omograph-big"];
+    assert_eq!(resolve(&doc, &ids).unwrap().files().len(), 11);
+    let unit = doc["units"].as_array_mut().unwrap().iter_mut().find(|u| u["unit_id"] == ids[0]).unwrap();
+    unit["releases"][0]["builds"][0]["needs"][0]["release_id"] = json!("wrong");
+    assert!(resolve(&doc, &ids).is_err());
+}
+
+fn touch(path: &Path) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"fixture").unwrap();
+}
+
+#[test]
+fn unmanaged_layout_requires_every_graph_config_style_and_drama_layer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let files = resolve(&source(), &["supertonic3"]).unwrap();
+    for file in files.files() { touch(&root.join(&file.path)); }
+    assert!(supertonic::installed(root));
+    for file in files.files().iter().filter(|f| f.role != "license") {
+        let path = root.join(&file.path);
+        fs::remove_file(&path).unwrap();
+        assert!(!supertonic::installed(root));
+        touch(&path);
+    }
+    touch(&models::drama_dll(root));
+    let weights = root.join(models::DRAMA_TTS);
+    for layer in 0..40 { touch(&weights.join(format!("layer{layer:02}.safetensors"))); }
+    assert!(!models::drama_installed(root));
+    for name in [".gitattributes", "LICENSE", "NOTICE", "README.md", "codec.safetensors",
+        "drama.json", "globals.safetensors", "tokenizer.json", "tower.safetensors"] {
+        touch(&weights.join(name));
+    }
+    assert!(models::drama_installed(root));
+    fs::remove_file(weights.join("layer01.safetensors")).unwrap();
+    assert!(!models::drama_installed(root));
+    for file in [qwen_tts::CODEC, qwen_tts::QUANTS[0].2] { touch(&qwen_tts::dir(root).join(file)); }
+    assert!(qwen_tts::installed(root, "Q4_K_M", true, false));
+    assert!(!qwen_tts::installed(root, "Q4_K_M", true, true));
+}

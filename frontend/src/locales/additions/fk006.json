@@ -1,0 +1,98 @@
+{
+  "en": {
+    "voices": {
+      "asrLabel": "Reference recognizer",
+      "asrAuto": "Automatic",
+      "asrPreferred": "{{model}} (preferred)",
+      "asrMissing": "{{model}} (unavailable)",
+      "asrSaveLanguage": "Save the new language before recognition.",
+      "asrUnknown": "Set the language to choose a model. Automatic detection runs locally when you start recognition.",
+      "asrNone": "No compatible recognizer is installed.",
+      "asrRefresh": "Refresh models",
+      "asrAnalyze": "Recognize and find clips",
+      "asrUsed": "Recognized by {{model}} · {{language}}",
+      "asrCancel": "Cancel recognition",
+      "asrCancelled": "Recognition cancelled."
+    }
+  },
+  "ru": {
+    "voices": {
+      "asrLabel": "Распознаватель образца",
+      "asrAuto": "Автоматически",
+      "asrPreferred": "{{model}} (предпочтительная)",
+      "asrMissing": "{{model}} (недоступна)",
+      "asrSaveLanguage": "Сохраните новый язык перед распознаванием.",
+      "asrUnknown": "Уточните язык для выбора модели. В автоматическом режиме язык определяется локально при запуске распознавания.",
+      "asrNone": "Нет установленных моделей для этого языка.",
+      "asrRefresh": "Обновить список моделей",
+      "asrAnalyze": "Распознать и найти фрагменты",
+      "asrUsed": "Распознано: {{model}} · {{language}}",
+      "asrCancel": "Отменить распознавание",
+      "asrCancelled": "Распознавание отменено."
+    }
+  },
+  "zh": {
+    "voices": {
+      "asrLabel": "样本识别模型",
+      "asrAuto": "自动选择",
+      "asrPreferred": "{{model}}（首选）",
+      "asrMissing": "{{model}}（不可用）",
+      "asrSaveLanguage": "请先保存新的语言设置，再进行识别。",
+      "asrUnknown": "请指定语言以选择模型。自动模式会在开始识别时在本地检测语言。",
+      "asrNone": "尚未安装兼容的识别模型。",
+      "asrRefresh": "刷新模型列表",
+      "asrAnalyze": "识别并查找片段",
+      "asrUsed": "识别模型：{{model}} · {{language}}",
+      "asrCancel": "取消识别",
+      "asrCancelled": "已取消识别。"
+    }
+  },
+  "es": {
+    "voices": {
+      "asrLabel": "Reconocedor de la muestra",
+      "asrAuto": "Automático",
+      "asrPreferred": "{{model}} (preferido)",
+      "asrMissing": "{{model}} (no disponible)",
+      "asrSaveLanguage": "Guarda el nuevo idioma antes de iniciar el reconocimiento.",
+      "asrUnknown": "Indica el idioma para elegir un modelo. En modo automático, el idioma se detecta localmente al iniciar el reconocimiento.",
+      "asrNone": "No hay ningún reconocedor compatible instalado.",
+      "asrRefresh": "Actualizar modelos",
+      "asrAnalyze": "Reconocer y buscar fragmentos",
+      "asrUsed": "Reconocido con {{model}} · {{language}}",
+      "asrCancel": "Cancelar reconocimiento",
+      "asrCancelled": "Reconocimiento cancelado."
+    }
+  },
+  "pt": {
+    "voices": {
+      "asrLabel": "Reconhecedor da amostra",
+      "asrAuto": "Automático",
+      "asrPreferred": "{{model}} (preferido)",
+      "asrMissing": "{{model}} (indisponível)",
+      "asrSaveLanguage": "Salve o novo idioma antes do reconhecimento.",
+      "asrUnknown": "Informe o idioma para escolher um modelo. No modo automático, o idioma é detectado localmente ao iniciar o reconhecimento.",
+      "asrNone": "Nenhum reconhecedor compatível instalado.",
+      "asrRefresh": "Atualizar modelos",
+      "asrAnalyze": "Reconhecer e buscar trechos",
+      "asrUsed": "Reconhecido com {{model}} · {{language}}",
+      "asrCancel": "Cancelar reconhecimento",
+      "asrCancelled": "Reconhecimento cancelado."
+    }
+  },
+  "fr": {
+    "voices": {
+      "asrLabel": "Reconnaissance de l’échantillon",
+      "asrAuto": "Automatique",
+      "asrPreferred": "{{model}} (préféré)",
+      "asrMissing": "{{model}} (indisponible)",
+      "asrSaveLanguage": "Enregistrez la nouvelle langue avant la reconnaissance.",
+      "asrUnknown": "Précisez la langue pour choisir un modèle. En mode automatique, la langue est détectée localement au début de la reconnaissance.",
+      "asrNone": "Aucun modèle de reconnaissance compatible n’est installé.",
+      "asrRefresh": "Actualiser les modèles",
+      "asrAnalyze": "Reconnaître et chercher des extraits",
+      "asrUsed": "Reconnu avec {{model}} · {{language}}",
+      "asrCancel": "Annuler la reconnaissance",
+      "asrCancelled": "Reconnaissance annulée."
+    }
+  }
+}

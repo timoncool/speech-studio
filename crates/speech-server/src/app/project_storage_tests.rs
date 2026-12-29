@@ -1,8 +1,9 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path, sync::mpsc, time::Duration};
 
 use serde_json::{json, Value};
 
 use super::{context::RequestContext, events, revisions};
+use crate::AppState;
 
 #[derive(Clone, Copy, Debug)]
 enum Kind {
@@ -42,6 +43,176 @@ fn pid() -> String {
     crate::platform::ids::new_id()
 }
 
+#[tokio::test]
+async fn startup_defers_committed_cleanup_to_the_live_owner_and_keeps_later_edits() {
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let id = pid();
+    let document = crate::speech::from_text("import", "Text.", "Reader");
+    state.interrupt_test_import(&id, "committed", json!(document));
+    let claims = state.workspace.join(".archive-claims");
+    let before = contents(&claims);
+    assert_eq!(before.len(), 1);
+    let owner = crate::speech::archive_import::project_write_guard(&state.workspace, &id).unwrap();
+    let mut restarted = AppState::new(root.path());
+    restarted.voices_dir = root.path().join("testLibrary");
+    restarted.recover_archive_imports();
+    assert_eq!(contents(&claims), before);
+    drop(owner);
+    crate::speech::edit(&state.workspace, &id, |book| book.name = "edited".into()).unwrap();
+    let file = state.workspace.join(&id).join("project.json");
+    let saved = fs::read(&file).unwrap();
+    for _ in 0..2 {
+        restarted.recover_archive_imports();
+        assert!(contents(&claims).is_empty());
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        assert_eq!(Kind::Speech.load(&state.workspace, &id).unwrap()["name"], "edited");
+        assert_eq!(revisions::revision_at(&state.workspace.join(&id)).unwrap(), 2);
+    }
+}
+
+#[tokio::test]
+async fn startup_retries_only_known_claims_when_the_library_returns() {
+    for point in ["project-dir", "committed"] {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let id = pid();
+        let ordinary = pid();
+        Kind::Speech.save(&state.workspace, &ordinary, "ordinary", true).unwrap();
+        let document = crate::speech::from_text("import", "Text.", "Reader");
+        state.interrupt_test_import(&id, point, json!(document));
+        let library = root.path().join("testLibrary");
+        let offline = root.path().join("offline");
+        fs::rename(&library, &offline).unwrap();
+        let mut restarted = AppState::new(root.path());
+        restarted.voices_dir = library.clone();
+        restarted.recover_archive_imports();
+        assert!(!library.exists());
+        assert!(Kind::Speech.load(&state.workspace, &id).is_err());
+        assert_eq!(Kind::Speech.load(&state.workspace, &ordinary).unwrap()["name"], "ordinary");
+        fs::rename(offline, library).unwrap();
+        for _ in 0..2 {
+            restarted.recover_archive_imports();
+            if point == "committed" {
+                assert_eq!(Kind::Speech.load(&state.workspace, &id).unwrap()["name"], "import");
+                assert_eq!(revisions::revision_at(&state.workspace.join(&id)).unwrap(), 1);
+            } else {
+                assert!(!state.workspace.join(&id).exists());
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn import_decision_is_root_local_and_precedes_revision_or_restore() {
+    let root = tempfile::tempdir().unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let ws = &state.workspace;
+    let id = "recording";
+    let dir = ws.join(id);
+    let project = crate::listening::ListenProject::new("private title", "source.wav", "recording");
+    state.interrupt_test_import(id, "project-dir", json!(project));
+    Kind::Listening.save(other.path(), id, "ordinary", true).unwrap();
+    assert_eq!(Kind::Listening.load(other.path(), id).unwrap()["name"], "ordinary");
+    assert_eq!(super::journal::project_name_in(other.path(), id).as_deref(), Some("ordinary"));
+    assert_eq!(super::journal::project_name_in(ws, id), None);
+    let original = fs::read(dir.join("project.json")).unwrap();
+    fs::remove_file(dir.join(".project.rev")).unwrap();
+    for kind in [Kind::Speech, Kind::Listening] {
+        assert_eq!(kind.load(ws, id).unwrap_err(), AppState::IMPORT_PENDING);
+        assert_eq!(kind.save(ws, id, "overwrite", true).unwrap_err(), AppState::IMPORT_PENDING);
+    }
+    assert_eq!(crate::listening::source_path(ws, id, &project).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(revisions::revision_at(&dir).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(revisions::save_with_revision(&dir, || panic!()).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(AppState::delete_with_revision(&dir, || panic!()).unwrap_err(), AppState::IMPORT_PENDING);
+    assert_eq!(AppState::restore_with_revision(&dir, || panic!()).unwrap_err(), AppState::IMPORT_PENDING);
+    assert!(!dir.join(".project.rev").exists());
+    assert!(!ws.join(".recording.deleted").exists());
+    assert_eq!(fs::read(dir.join("project.json")).unwrap(), original);
+    fs::write(dir.join(".project.rev"), b"1").unwrap();
+    let mirror = root.path().join("testLibrary/.archive-claims");
+    let receipt = fs::read_dir(mirror).unwrap().next().unwrap().unwrap().path();
+    let held = receipt.with_extension("held");
+    fs::rename(&receipt, &held).unwrap();
+    let error = Kind::Listening.load(ws, id).unwrap_err();
+    assert_ne!(error, AppState::IMPORT_PENDING);
+    assert!(error.contains("claim"), "{error}");
+    assert!(super::journal::project_name_in(ws, id).is_none());
+    fs::rename(held, receipt).unwrap();
+
+    let decision = fs::read_dir(ws.join(".archive-claims")).unwrap().next().unwrap().unwrap().path();
+    std::thread::scope(|scope| {
+        let (ready, waiting) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        scope.spawn(move || {
+            assert_eq!(Kind::Listening.load(ws, id).unwrap_err(), AppState::IMPORT_PENDING);
+            ready.send(()).unwrap();
+            release.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_eq!(Kind::Listening.load(ws, id).unwrap()["name"], "private title");
+            assert!(crate::listening::source_path(ws, id, &project).unwrap().is_file());
+            assert_eq!(super::journal::project_name_in(ws, id).as_deref(), Some("private title"));
+        });
+        waiting.recv_timeout(Duration::from_secs(10)).unwrap();
+        fs::rename(&decision, decision.with_extension("committed")).unwrap();
+        resume.send(()).unwrap();
+    });
+    assert_eq!(revisions::revision_at(&dir).unwrap(), 1);
+    Kind::Listening.save(ws, id, "published", true).unwrap();
+    assert_eq!(revisions::revision_at(&dir).unwrap(), 2);
+}
+
+#[test]
+fn competing_import_reservation_precedes_both_writers_without_blocking_reads() {
+    let root = tempfile::tempdir().unwrap();
+    let ws = root.path();
+    let id = "book";
+    Kind::Speech.save(ws, id, "original", true).unwrap();
+    let before = contents(&ws.join(id));
+    let reservation = crate::speech::archive_import::project_write_guard(ws, id).unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(Kind::Speech.load(ws, id).unwrap()["name"], "original");
+            for kind in [Kind::Speech, Kind::Listening] {
+                let error = kind.save(ws, id, "competing", true).unwrap_err();
+                assert!(error.contains("import busy"), "{error}");
+            }
+        });
+    });
+    assert_eq!(contents(&ws.join(id)), before);
+    drop(reservation);
+    Kind::Speech.save(ws, id, "saved", true).unwrap();
+    assert_eq!(Kind::Speech.load(ws, id).unwrap()["name"], "saved");
+}
+
+#[test]
+fn legacy_read_only_projects_need_no_import_or_revision_files() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let dir = ws.join("legacy");
+        fs::create_dir(&dir).unwrap();
+        let document = match kind {
+            Kind::Speech => json!(crate::speech::from_text("legacy", "Text.", "Narrator")),
+            Kind::Listening => json!(crate::listening::ListenProject::new("legacy", "source.wav", "recording")),
+        };
+        let file = dir.join("project.json");
+        fs::write(&file, document.to_string()).unwrap();
+        let permissions = fs::metadata(&file).unwrap().permissions();
+        let mut readonly = permissions.clone();
+        readonly.set_readonly(true);
+        fs::set_permissions(&file, readonly).unwrap();
+        let before = contents(&dir);
+        assert_eq!(kind.load(ws, "legacy").unwrap()["name"], "legacy");
+        assert_eq!(super::journal::project_name_in(ws, "legacy").as_deref(), Some("legacy"));
+        assert_eq!(revisions::revision_at(&dir).unwrap(), 0);
+        assert_eq!(contents(&dir), before);
+        assert_eq!(fs::read_dir(ws).unwrap().count(), 1);
+        fs::set_permissions(file, permissions).unwrap();
+    }
+}
+
 fn changes(rx: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<Value> {
     let mut found = Vec::new();
     loop {
@@ -58,6 +229,259 @@ fn changes(rx: &mut tokio::sync::broadcast::Receiver<String>, pid: &str) -> Vec<
         }
     }
     found
+}
+
+fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    fs::read_dir(dir).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        (entry.file_name().into_string().unwrap(), fs::read(entry.path()).unwrap())
+    }).collect()
+}
+
+fn saved_project(kind: Kind, ws: &Path, id: &str) -> BTreeMap<String, Vec<u8>> {
+    kind.save(ws, id, "original", true).unwrap();
+    let dir = ws.join(id);
+    if matches!(kind, Kind::Listening) {
+        let wav = b"RIFF\x26\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x02\0\0\0\x01\0";
+        fs::write(dir.join("source.wav"), wav).unwrap();
+    }
+    fs::write(dir.join("keep"), b"unrelated").unwrap();
+    assert_eq!(kind.load(ws, id).unwrap()["name"], "original");
+    assert_eq!(revisions::revision_at(&dir).unwrap(), 1);
+    contents(&dir)
+}
+
+async fn refused_save(kind: Kind, ws: &Path, id: &str, base: Option<u64>) {
+    let mut rx = events::subscribe();
+    let mut request = RequestContext::new("window:late".into(), base);
+    if let Some(rev) = base {
+        request = request.document(rev, true);
+    }
+    let outcome = request.outcome();
+    let error = request.run(async { kind.save(ws, id, "late", true) }).await.unwrap_err();
+    assert!(error.starts_with(revisions::PROJECT_CHANGED), "{error}");
+    assert!(outcome.conflicted());
+    assert_eq!(outcome.saved_revision(), None);
+    assert!(changes(&mut rx, id).is_empty());
+}
+
+fn with_late_writer(kind: Kind, ws: &Path, id: &str, exercise: impl FnOnce(&dyn Fn())) {
+    const WAIT: Duration = Duration::from_secs(5);
+    let runtime = tokio::runtime::Handle::current();
+    let (start, attempts) = mpsc::channel();
+    let (finished, done) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || loop {
+            match attempts.recv_timeout(WAIT) {
+                Ok(()) => runtime.block_on(refused_save(kind, ws, id, None)),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                Err(error) => panic!("{error}"),
+            }
+            finished.send(()).unwrap();
+        });
+        exercise(&move || {
+            start.send(()).unwrap();
+            done.recv_timeout(WAIT).unwrap();
+        });
+    });
+}
+
+#[tokio::test]
+async fn late_storage_writes_leave_the_destination_free_for_explicit_restore_and_retry() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        let bin = tempfile::tempdir_in(root.path()).unwrap();
+        let id = pid();
+        let dir = ws.join(&id);
+        let item = bin.path().join(&id);
+        let floor = ws.join(".deleted-revisions.json");
+        let mut original = saved_project(kind, &ws, &id);
+        let mut moves = 0;
+        with_late_writer(kind, &ws, &id, |attempt| {
+            AppState::delete_with_revision(&dir, || {
+                let protected = fs::read(&floor).unwrap();
+                attempt();
+                assert_eq!(contents(&dir), original);
+                fs::rename(&dir, &item).unwrap();
+                attempt();
+                assert!(!dir.try_exists().unwrap());
+                assert_eq!(fs::read(&floor).unwrap(), protected);
+                Ok(())
+            }).unwrap();
+            let protected = contents(&ws);
+            assert_eq!(protected.len(), 1);
+            assert!(protected.contains_key(".deleted-revisions.json"));
+            attempt();
+            assert_eq!(contents(&ws), protected);
+            assert_eq!(contents(&item), original);
+            let failure = AppState::restore_with_revision_checked(&dir, || Err("bin unavailable".into())).unwrap_err();
+            assert_eq!(failure.to_string(), "bin unavailable");
+            revisions::forget(&dir);
+            attempt();
+            assert_eq!(contents(&ws), protected);
+            assert_eq!(contents(&item), original);
+            AppState::restore_with_revision_checked(&dir, || {
+                attempt();
+                assert_eq!(contents(&ws), protected);
+                moves += 1;
+                fs::rename(&item, &dir).unwrap();
+                attempt();
+                assert_eq!(contents(&dir), original);
+                assert_eq!(fs::read(&floor).unwrap(), protected[".deleted-revisions.json"]);
+                Ok(())
+            }).unwrap();
+        });
+        assert_eq!(moves, 1);
+        assert!(!floor.try_exists().unwrap());
+        let restored = revisions::revision_at(&dir).unwrap();
+        assert!(restored > 1);
+        original.insert(".project.rev".into(), restored.to_string().into_bytes());
+        assert_eq!(contents(&dir), original);
+        let second = AppState::restore_with_revision_checked(&dir, || panic!("second move")).unwrap_err();
+        assert!(second.is_already_exists());
+        refused_save(kind, &ws, &id, Some(1)).await;
+        assert_eq!(contents(&dir), original);
+        assert_eq!(revisions::revision_at(&dir).unwrap(), restored);
+
+        let mut rx = events::subscribe();
+        let fresh = RequestContext::new("window:fresh".into(), Some(restored)).document(restored, true);
+        let outcome = fresh.outcome();
+        fresh.run(async { kind.save(&ws, &id, "fresh", true) }).await.unwrap();
+        assert_eq!(outcome.saved_revision(), Some(restored + 1));
+        assert!(!outcome.conflicted());
+        assert_eq!(changes(&mut rx, &id), [
+            json!({"changed":"project", "pid":id, "rev":restored + 1, "by":"window:fresh", "job":false})
+        ]);
+        assert_eq!(kind.load(&ws, &id).unwrap()["name"], "fresh");
+        original.insert("project.json".into(), fs::read(dir.join("project.json")).unwrap());
+        original.insert(".project.rev".into(), (restored + 1).to_string().into_bytes());
+        assert_eq!(contents(&dir), original);
+    }
+}
+
+#[tokio::test]
+async fn real_storage_writes_cannot_open_an_immediate_put_back_or_a_replacement() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        for replacement in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let ws = root.path().join("workspace");
+            let id = pid();
+            let dir = ws.join(&id);
+            let item = root.path().join("bin");
+            let floor = ws.join(".deleted-revisions.json");
+            let mut original = saved_project(kind, &ws, &id);
+            with_late_writer(kind, &ws, &id, |attempt| {
+                let error = AppState::delete_with_revision(&dir, || {
+                    fs::rename(&dir, &item).unwrap();
+                    if replacement {
+                        fs::create_dir(&dir).unwrap();
+                        for (name, bytes) in &original {
+                            fs::write(dir.join(name), bytes).unwrap();
+                        }
+                    } else {
+                        fs::rename(&item, &dir).unwrap();
+                    }
+                    attempt();
+                    assert_eq!(contents(&dir), original);
+                    if replacement { Err("failed after move".into()) } else { Ok(()) }
+                }).unwrap_err();
+                assert!(error.contains(if replacement { "failed after move" } else { "project was not deleted" }));
+                let protected = fs::read(&floor).unwrap();
+                revisions::forget(&dir);
+                attempt();
+                assert!(revisions::revision_at(&dir).unwrap_err().starts_with(revisions::PROJECT_CHANGED));
+                assert_eq!(fs::read(&floor).unwrap(), protected);
+                assert_eq!(contents(&dir), original);
+            });
+            AppState::restore_with_revision_checked(&dir, || panic!("already returned")).unwrap();
+            assert_eq!(revisions::revision_at(&dir).unwrap(), 2);
+            assert!(!floor.try_exists().unwrap());
+            original.insert(".project.rev".into(), b"2".to_vec());
+            assert_eq!(contents(&dir), original);
+        }
+    }
+}
+
+#[test]
+fn only_valid_models_and_ids_can_create_a_new_workspace() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("new/workspace");
+        assert!(kind.save(&ws, "a", "invalid", false).is_err());
+        for invalid in ["", "nested/id", "../other", &"x".repeat(41)] {
+            assert!(kind.save(&ws, invalid, "invalid", true).unwrap_err().contains("bad project id"));
+        }
+        assert!(!ws.try_exists().unwrap());
+        kind.save(&ws, "a", "first", true).unwrap();
+        assert_first_revision_files(&ws.join("a"));
+    }
+}
+
+#[tokio::test]
+async fn rejected_first_writes_leave_legacy_metadata_and_the_destination_untouched() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let id = pid();
+        let dir = ws.join(&id);
+        let legacy = ws.join(format!(".{id}.rev"));
+        let deleted = ws.join(format!(".{id}.deleted"));
+        fs::write(ws.join("keep"), b"unrelated").unwrap();
+        fs::write(&deleted, b"0").unwrap();
+        let before = contents(ws);
+        refused_save(kind, ws, &id, None).await;
+        assert_eq!(contents(ws), before);
+        fs::remove_file(deleted).unwrap();
+        for value in ["broken", "9007199254740991"] {
+            fs::write(&legacy, value).unwrap();
+            let before = contents(ws);
+            let mut rx = events::subscribe();
+            let request = RequestContext::new("window:first".into(), None);
+            let outcome = request.outcome();
+            assert!(request.run(async { kind.save(ws, &id, "first", true) }).await.is_err());
+            assert!(!outcome.conflicted());
+            assert_eq!(outcome.saved_revision(), None);
+            assert!(changes(&mut rx, &id).is_empty());
+            assert_eq!(contents(ws), before);
+        }
+        revisions::forget(&dir);
+        fs::write(&legacy, b"4").unwrap();
+        let before = contents(ws);
+        refused_save(kind, ws, &id, Some(5)).await;
+        refused_save(kind, ws, &id, Some(3)).await;
+        assert_eq!(contents(ws), before);
+        kind.save(ws, &id, "first", true).unwrap();
+        assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"5");
+        assert!(!legacy.try_exists().unwrap());
+        assert_eq!(fs::read(ws.join("keep")).unwrap(), b"unrelated");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_first_writer_allows_a_real_retry_at_revision_zero() {
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let id = pid();
+        let dir = ws.join(&id);
+        let mut rx = events::subscribe();
+        let error = revisions::save_with_revision(&dir, || {
+            assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"1");
+            Err("disk full".into())
+        }).unwrap_err();
+        assert_eq!(error, "disk full");
+        assert!(contents(&dir).is_empty());
+        assert_eq!(revisions::revision_at(&dir).unwrap(), 0);
+        assert!(changes(&mut rx, &id).is_empty());
+        let retry = RequestContext::new("window:retry".into(), Some(0)).document(0, true);
+        let outcome = retry.outcome();
+        retry.run(async { kind.save(ws, &id, "retry", true) }).await.unwrap();
+        assert_eq!(outcome.saved_revision(), Some(1));
+        assert!(!outcome.conflicted());
+        assert_eq!(changes(&mut rx, &id).len(), 1);
+        assert_first_revision_files(&dir);
+    }
 }
 
 #[test]
@@ -99,6 +523,18 @@ fn legacy_loads_deserialize_without_applying_save_validation() {
     }
 }
 
+fn assert_first_revision_files(dir: &Path) {
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        assert!(entry.file_type().unwrap().is_file(), "{}", entry.path().display());
+        names.push(entry.file_name().into_string().unwrap());
+    }
+    names.sort();
+    assert_eq!(names, [".project.rev", "project.json"]);
+    assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"1");
+}
+
 #[tokio::test]
 async fn successful_saves_publish_once_with_actor_revision_and_persisted_content() {
     let root = tempfile::tempdir().unwrap();
@@ -121,13 +557,112 @@ async fn successful_saves_publish_once_with_actor_revision_and_persisted_content
             [json!({"changed":"project", "pid":id, "rev":1, "by":"window:storage-test", "job":false})]
         );
         let dir = root.path().join(&id);
-        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        assert_first_revision_files(&dir);
         let expected = match kind {
             Kind::Speech => serde_json::to_string_pretty(&crate::speech::load(root.path(), &id).unwrap()).unwrap(),
             Kind::Listening => serde_json::to_string_pretty(&crate::listening::load(root.path(), &id).unwrap()).unwrap(),
         };
         assert_eq!(fs::read_to_string(dir.join("project.json")).unwrap(), expected);
     }
+}
+
+#[tokio::test]
+async fn reopening_and_renaming_preserves_project_identity_and_rejects_stale_writes() {
+    use crate::{listening, speech};
+
+    for kind in [Kind::Speech, Kind::Listening] {
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path();
+        let id = pid();
+        let other = pid();
+        assert_ne!(id, other);
+        assert_saved_at(ws, &other, 0, || kind.save(ws, &other, "Сосед", true)).await;
+        let other_dir = ws.join(&other);
+        let untouched = contents(&other_dir);
+        let mut other_events = events::subscribe();
+
+        let dir = ws.join(&id);
+        match kind {
+            Kind::Speech => {
+                let original = speech::from_text("Книга", "Рассвет.", "Анна");
+                let chapter = &original.chapters[0];
+                let block = &chapter.blocks[0];
+                assert!(!chapter.id.is_empty() && !block.id.is_empty());
+                assert_saved_at(ws, &id, 0, || speech::save(ws, &id, &original)).await;
+
+                let mut edited = speech::load(ws, &id).unwrap();
+                assert_eq!(edited.name, "Книга");
+                edited.name = "Новое издание".into();
+                assert_saved_at(ws, &id, 1, || speech::save(ws, &id, &edited)).await;
+
+                let reopened = speech::load(ws, &id).unwrap();
+                assert_eq!(reopened.name, "Новое издание");
+                assert_eq!(reopened.chapters[0].id, chapter.id);
+                assert_eq!(reopened.chapters[0].blocks[0].id, block.id);
+                assert_eq!(reopened.chapters[0].blocks[0].text, "Рассвет.");
+                assert_conflict_at(ws, &id, 1, || speech::save(ws, &id, &original)).await;
+            }
+            Kind::Listening => {
+                let mut original = listening::ListenProject::new("Запись", "interview.wav", "recording");
+                original.lines.push(listening::Line {
+                    id: pid(),
+                    start: 0.25,
+                    end: 1.75,
+                    text: "Доброе утро.".into(),
+                    ..Default::default()
+                });
+                assert_saved_at(ws, &id, 0, || listening::save(ws, &id, &original)).await;
+
+                let mut edited = listening::load(ws, &id).unwrap();
+                assert_eq!(edited.name, "Запись");
+                edited.name = "Интервью".into();
+                assert_saved_at(ws, &id, 1, || listening::save(ws, &id, &edited)).await;
+
+                let reopened = listening::load(ws, &id).unwrap();
+                assert_eq!(reopened.name, "Интервью");
+                assert_eq!(reopened.source, "interview.wav");
+                assert_eq!(reopened.lines, original.lines);
+                assert_conflict_at(ws, &id, 1, || listening::save(ws, &id, &original)).await;
+            }
+        }
+        assert_conflict_at(ws, &id, 0, || kind.save(ws, &id, "Замена", true)).await;
+        assert_eq!(revisions::revision_at(&dir).unwrap(), 2);
+        assert_eq!(fs::read(dir.join(".project.rev")).unwrap(), b"2");
+        assert_eq!(contents(&other_dir), untouched);
+        assert_eq!(revisions::revision_at(&other_dir).unwrap(), 1);
+        assert!(changes(&mut other_events, &other).is_empty());
+    }
+}
+
+async fn assert_saved_at(ws: &Path, id: &str, base: u64, save: impl FnOnce() -> Result<(), String>) {
+    let mut rx = events::subscribe();
+    let request = RequestContext::new("window:reopen".into(), Some(base));
+    let outcome = request.outcome();
+    request.run(async { save() }).await.unwrap();
+    let rev = base + 1;
+    assert_eq!(outcome.saved_revision(), Some(rev));
+    assert!(!outcome.conflicted());
+    assert_eq!(changes(&mut rx, id), [
+        json!({"changed":"project", "pid":id, "rev":rev, "by":"window:reopen", "job":false})
+    ]);
+    let dir = ws.join(id);
+    assert_eq!(revisions::revision_at(&dir).unwrap(), rev);
+    assert_eq!(fs::read_to_string(dir.join(".project.rev")).unwrap(), rev.to_string());
+    assert!(!dir.join("save.pending").try_exists().unwrap());
+}
+
+async fn assert_conflict_at(ws: &Path, id: &str, base: u64, save: impl FnOnce() -> Result<(), String>) {
+    let dir = ws.join(id);
+    let before = contents(&dir);
+    let mut rx = events::subscribe();
+    let request = RequestContext::new("window:reopen".into(), Some(base));
+    let outcome = request.outcome();
+    let error = request.run(async { save() }).await.unwrap_err();
+    assert!(error.starts_with(revisions::PROJECT_CHANGED), "{error}");
+    assert!(outcome.conflicted());
+    assert_eq!(outcome.saved_revision(), None);
+    assert!(changes(&mut rx, id).is_empty());
+    assert_eq!(contents(&dir), before);
 }
 
 #[tokio::test]
@@ -155,7 +690,7 @@ async fn revision_conflicts_keep_the_saved_bytes_and_emit_no_second_change() {
         assert_eq!(fs::read(file).unwrap(), before);
         assert_eq!(revisions::revision(&id), 1);
         assert!(changes(&mut rx, &id).is_empty());
-        assert_eq!(fs::read_dir(root.path().join(&id)).unwrap().count(), 1);
+        assert_first_revision_files(&root.path().join(&id));
     }
 }
 

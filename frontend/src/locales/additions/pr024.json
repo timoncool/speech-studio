@@ -1,0 +1,44 @@
+{
+  "en": {
+    "speech": {
+      "textReplaceName": "Project name (optional)",
+      "textReplaceFiles": "Choose text files",
+      "timedSplitSkipped": "Timed blocks kept intact: {{n}}"
+    }
+  },
+  "ru": {
+    "speech": {
+      "textReplaceName": "Название проекта (необязательно)",
+      "textReplaceFiles": "Выбрать текстовые файлы",
+      "timedSplitSkipped": "Блоки с таймингом оставлены целыми: {{n}}"
+    }
+  },
+  "zh": {
+    "speech": {
+      "textReplaceName": "项目名称（可选）",
+      "textReplaceFiles": "选择文本文件",
+      "timedSplitSkipped": "已保留 {{n}} 个带时间码的完整文本块，未进行拆分。"
+    }
+  },
+  "es": {
+    "speech": {
+      "textReplaceName": "Nombre del proyecto (opcional)",
+      "textReplaceFiles": "Elegir archivos de texto",
+      "timedSplitSkipped": "Bloques con marcas de tiempo que se han mantenido sin dividir: {{n}}"
+    }
+  },
+  "pt": {
+    "speech": {
+      "textReplaceName": "Nome do projeto (opcional)",
+      "textReplaceFiles": "Escolher arquivos de texto",
+      "timedSplitSkipped": "Blocos com marcação de tempo mantidos inteiros: {{n}}"
+    }
+  },
+  "fr": {
+    "speech": {
+      "textReplaceName": "Nom du projet (facultatif)",
+      "textReplaceFiles": "Choisir des fichiers texte",
+      "timedSplitSkipped": "Blocs horodatés conservés en entier : {{n}}"
+    }
+  }
+}

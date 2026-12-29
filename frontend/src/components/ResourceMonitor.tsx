@@ -1,10 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Move, PictureInPicture2, Minimize2 } from "lucide-react";
 import { api, type HwSnapshot } from "../lib/api";
+import { named } from "../lib/a11y";
+import { pageZoom } from "../lib/uiScale";
 import { useFloatable, dockSlot } from "../lib/useFloatable";
 
+function watchDock(notify: () => void) {
+  const observer = new MutationObserver(notify);
+  observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ["id"] });
+  return () => observer.disconnect();
+}
+
+function moreTrigger(slot: HTMLElement) {
+  const group = slot.closest('[role="group"]');
+  return group?.closest("header")?.querySelector<HTMLButtonElement>(`button[aria-controls="${group.id}"]`);
+}
+
+const PANEL_WIDTH = 248;
 const gb = (n: number) => n / 1024 ** 3;
 
 function heat(pct: number): string {
@@ -42,11 +56,30 @@ export default function ResourceMonitor() {
   const fmtGb = (n: number) => `${gb(n).toFixed(1)} ${unitGb}`;
   const [hw, setHw] = useState<HwSnapshot | null>(null);
   const [ok, setOk] = useState(true);
-  const [, force] = useState(0);
-  const fl = useFloatable("monitor", { x: window.innerWidth - 268, y: 64 });
-  const timer = useRef<number | null>(null);
+  const { floating, pos, panelRef, pop, dock, dragging, onDragStart } = useFloatable("monitor", {
+    x: window.innerWidth / pageZoom() - PANEL_WIDTH - 20, y: 64,
+  });
+  const slot = useSyncExternalStore(watchDock, dockSlot);
+  const action = useRef<"pop" | "dock" | null>(null);
+  const chip = useRef<HTMLButtonElement>(null);
+  const dockButton = useRef<HTMLButtonElement>(null);
 
-  useEffect(() => { const frame = requestAnimationFrame(() => force((n) => n + 1)); return () => cancelAnimationFrame(frame); }, []); // дождаться #dock-slot
+  useLayoutEffect(() => {
+    if (action.current === "pop") {
+      action.current = null;
+      dockButton.current?.focus({ preventScroll: true });
+    } else if (action.current === "dock" && slot) {
+      if (floating) {
+        if (document.activeElement !== dockButton.current) action.current = null;
+        dock();
+      } else {
+        action.current = null;
+        const target = slot.closest("[inert]") ? moreTrigger(slot) : chip.current;
+        target?.focus();
+      }
+    }
+  });
+
   useEffect(() => {
     let alive = true;
     const poll = async () => {
@@ -54,8 +87,8 @@ export default function ResourceMonitor() {
       catch { if (alive) setOk(false); }
     };
     poll();
-    timer.current = window.setInterval(poll, 1000);
-    return () => { alive = false; if (timer.current) window.clearInterval(timer.current); };
+    const timer = window.setInterval(poll, 1000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, []);
 
   if (!ok || !hw || (!hw.gpuName && hw.totalRam === 0)) return null;
@@ -67,12 +100,17 @@ export default function ResourceMonitor() {
   const lead = hasGpu ? hw.gpuUtilization : ramPct;
 
   // компактный чип в шапке (докнутый режим)
-  if (!fl.floating) {
-    const slot = dockSlot();
+  if (!floating) {
     if (!slot) return null;
     return createPortal(
-      <button onClick={fl.pop} title={t("monitor.popOut")} aria-label={t("monitor.popOut")}
-        className="inline-flex shrink-0 whitespace-nowrap items-center gap-2 px-2.5 h-8 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] hover:border-[var(--color-accent)] transition-colors">
+      <button ref={chip} type="button" {...named(t("monitor.popOut"))} onClick={() => {
+        // A portal click bubbles through ResourceMonitor, not through the compact menu.
+        const trigger = moreTrigger(slot);
+        if (trigger?.getAttribute("aria-expanded") === "true") trigger.click();
+        action.current = "pop";
+        pop();
+      }}
+        className="inline-flex shrink-0 whitespace-nowrap items-center gap-2 px-2.5 h-8 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] hover:border-[var(--color-accent)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
         <Dot pct={lead} />
         {hasGpu && <span className="mono text-[11px] tabular-nums">{Math.round(hw.gpuUtilization)}%</span>}
         <span className="mono text-[10px] text-[var(--color-muted)] tabular-nums hidden lg:inline">{hasGpu ? `${fmtGb(hw.usedVram)}/${fmtGb(hw.totalVram)}` : `RAM ${Math.round(ramPct)}%`}</span>
@@ -84,16 +122,24 @@ export default function ResourceMonitor() {
 
   // оторванная драг-панель
   return (
-    <div className="fixed z-50 select-none w-[248px]" style={{ left: fl.pos.x, top: fl.pos.y }}>
-      <div className="rounded-xl glass-panel overflow-hidden">
-        <div onPointerDown={fl.onDragStart}
-          className={`flex items-center gap-2 px-3 py-2 ${fl.dragging ? "cursor-grabbing" : "cursor-grab"} border-b border-[var(--color-border)]`}>
+    <div ref={panelRef} className="fixed z-50 select-none flex flex-col rounded-xl glass-panel"
+      style={{ left: pos.x, top: pos.y, width: PANEL_WIDTH }}>
+      <div className="flex shrink-0 items-center gap-1 pr-1 border-b border-[var(--color-border)]">
+        <div onPointerDown={onDragStart}
+          className={`flex flex-1 min-w-0 items-center gap-2 pl-3 h-11 touch-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`}>
           <Move size={12} className="text-[var(--color-muted)]" />
           <Dot pct={lead} />
           <span className="text-[12px] font-semibold truncate flex-1">{hasGpu ? hw.gpuName.replace(/NVIDIA GeForce /i, "") : t("monitor.title")}</span>
-          {hasGpu && <span className="mono text-[11px] text-[var(--color-muted)]">{Math.round(hw.temperature)}°</span>}
-          <button onClick={fl.dock} title={t("float.dock")} className="text-[var(--color-muted)] hover:text-[var(--color-text)]"><Minimize2 size={13} /></button>
+          {hasGpu && <span className="mono truncate max-w-1/3 text-[11px] text-[var(--color-muted)]">{Math.round(hw.temperature)}°</span>}
         </div>
+        <button ref={dockButton} type="button" {...named(t("float.dock"))} onClick={() => {
+          action.current = "dock";
+          if (dockSlot()) dock();
+        }} className="grid place-items-center size-9 shrink-0 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
+          <Minimize2 size={16} />
+        </button>
+      </div>
+      <div className="min-h-0 overflow-y-auto overscroll-contain wrap-anywhere">
         <div className="px-3 pb-3 pt-2 space-y-2.5">
           {hasGpu && (
             <>

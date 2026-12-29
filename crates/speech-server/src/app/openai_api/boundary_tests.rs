@@ -1,5 +1,6 @@
 use super::*;
 use axum::body::to_bytes;
+use axum::extract::FromRequest;
 use axum::http::Request;
 use axum::{routing::post, Router};
 use tower::ServiceExt;
@@ -100,6 +101,18 @@ async fn fake_transcription(State(st): State<AppState>, headers: HeaderMap, mult
     }
 }
 
+fn multipart_request(format: &str) -> Request<Body> {
+    let body = format!(
+        "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"record.MP3\"\r\nContent-Type: audio/mpeg\r\n\r\naudio bytes\r\n\
+         --b\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n RU \r\n\
+         --b\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\n{format}\r\n--b--\r\n"
+    );
+    Request::post("/v1/audio/transcriptions")
+        .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
+        .body(Body::from(body))
+        .unwrap()
+}
+
 #[tokio::test]
 async fn multipart_import_reuses_uploads_and_preserves_each_transcription_format() {
     let root = tempfile::tempdir().unwrap();
@@ -109,17 +122,7 @@ async fn multipart_import_reuses_uploads_and_preserves_each_transcription_format
         .route("/v1/audio/transcriptions", post(fake_transcription))
         .with_state(state);
     for format in ["json", "text", "verbose_json", "srt", "vtt"] {
-        let body=format!("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"record.MP3\"\r\nContent-Type: audio/mpeg\r\n\r\naudio bytes\r\n--b\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n RU \r\n--b\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\n{format}\r\n--b--\r\n");
-        let response = router
-            .clone()
-            .oneshot(
-                Request::post("/v1/audio/transcriptions")
-                    .header(header::CONTENT_TYPE, "multipart/form-data; boundary=b")
-                    .body(Body::from(body))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
+        let response = router.clone().oneshot(multipart_request(format)).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         if format == "json" {
@@ -140,4 +143,80 @@ async fn multipart_import_reuses_uploads_and_preserves_each_transcription_format
         .join(".uploads")
         .join(format!("{}.mp3", blake3::hash(b"audio bytes").to_hex()));
     assert_eq!(std::fs::read(uploaded).unwrap(), b"audio bytes");
+}
+
+async fn transcription_response(st: &AppState, format: &str, answer: Value) -> Response {
+    let request = multipart_request(format);
+    let headers = request.headers().clone();
+    let multipart = Multipart::from_request(request, st).await.unwrap();
+    let result = transcribe_with(st, &headers, multipart, &mut Logged::default(), |args| async move {
+        let export = if matches!(format, "srt" | "vtt") { format } else { "json" };
+        assert_eq!(args["format"], export);
+        Ok(answer)
+    })
+    .await;
+    result.unwrap_or_else(|error| error_response(&error))
+}
+
+pub(in crate::app) async fn check_long_transcriptions(from_export: impl Fn(&str, &str) -> Value) {
+    let root = tempfile::tempdir().unwrap();
+    let st = AppState::new(root.path());
+    let first = "Голос \"А\" \u{1f399}\n".repeat(6_000);
+    let last = "ФИНАЛ-4829";
+    let expected = format!("{first} {last}");
+    let json_export = json!({
+        "duration": 92.5,
+        "lines": [
+            {"text": first, "speaker": "А", "start": 0.0, "end": 90.0, "words": []},
+            {"text": last, "speaker": "Б", "start": 91.0, "end": 92.5,
+             "words": [{"text": last, "start": 91.25, "end": 92.0}]}
+        ]
+    }).to_string();
+    for format in ["json", "text", "verbose_json", "srt", "vtt"] {
+        let (export, body) = match format {
+            "srt" => ("srt", format!("1\n00:00:00,000 --> 00:01:30,000\n{first}\n2\n00:01:31,000 --> 00:01:32,500\n{last}\n")),
+            "vtt" => ("vtt", format!("WEBVTT\n\n00:00:00.000 --> 00:01:30.000\n{first}\n00:01:31.000 --> 00:01:32.500\n{last}\n")),
+            _ => ("json", json_export.clone()),
+        };
+        assert!(body.chars().count() > 60_000 && (80 * 1024..300 * 1024).contains(&body.len()));
+        let response = transcription_response(&st, format, from_export(export, &body)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{format}");
+        let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        match format {
+            "json" => assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"text": expected})),
+            "text" => assert_eq!(bytes.as_ref(), expected.as_bytes()),
+            "verbose_json" => {
+                let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(parsed["text"], expected);
+                assert_eq!(parsed["duration"], 92.5);
+                assert_eq!(parsed["language"], "ru");
+                assert_eq!(parsed["segments"][1], json!({"id": 1, "text": last, "speaker": "Б", "start": 91.0, "end": 92.5}));
+                assert_eq!(parsed["words"], json!([{"word": last, "start": 91.25, "end": 92.0}]));
+            }
+            _ => assert_eq!(bytes.as_ref(), body.as_bytes()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn incomplete_or_invalid_transcripts_return_openai_errors_but_empty_speech_is_valid() {
+    let root = tempfile::tempdir().unwrap();
+    let st = AppState::new(root.path());
+    for (format, answer, cause) in [
+        ("srt", json!({"done": true, "transcript": "prefix", "cut": true}), "cut"),
+        ("json", json!({"done": true, "transcript": "{\"lines\":[]}", "cut": true}), "cut"),
+        ("vtt", json!({"done": true}), "transcript"),
+        ("srt", json!({"done": true, "transcript": 42}), "transcript"),
+        ("text", json!({"done": true, "transcript": "{"}), "JSON"),
+        ("json", json!({"done": true, "transcript": "{}"}), "lines"),
+    ] {
+        let response = transcription_response(&st, format, answer).await;
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(body["error"]["type"], "server_error");
+        assert!(body["error"]["message"].as_str().unwrap().contains(cause));
+    }
+    let response = transcription_response(&st, "srt", json!({"done": true, "transcript": "", "cut": false})).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(to_bytes(response.into_body(), 4096).await.unwrap().is_empty());
 }

@@ -277,6 +277,102 @@ mod tests {
     }
 
     #[test]
+    fn multilingual_srt_keeps_numbered_cues_and_literal_text() {
+        for separator in ["\n", ""] {
+            let p = multilingual_project(separator);
+            assert_subtitles(&p, "srt",
+                &format!(
+                    "1\n00:00:00,123 --> 00:00:01,987\nАнна: Привет & <мир>!\n\n\
+                     2\n01:01:01,256 --> 01:01:02,994\nLee, Jr.: Ready, {{now}}?\n\n\
+                     3\n01:06:42,008 --> 01:06:59,999\n小林: 你好，世界！{separator}また明日。\n"
+                ),
+                &format!(
+                    "1\n00:00:00,123 --> 00:00:01,987\nПривет & <мир>!\n\n\
+                     2\n01:01:01,256 --> 01:01:02,994\nReady, {{now}}?\n\n\
+                     3\n01:06:42,008 --> 01:06:59,999\n你好，世界！{separator}また明日。\n"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn multilingual_vtt_escapes_text_and_tags_only_the_start_of_a_cue() {
+        for separator in ["\n", ""] {
+            let p = multilingual_project(separator);
+            assert_subtitles(&p, "vtt",
+                &format!(
+                    "WEBVTT\n\n\
+                     00:00:00.123 --> 00:00:01.987\n<v Анна>Привет &amp; &lt;мир&gt;!\n\n\
+                     01:01:01.256 --> 01:01:02.994\n<v Lee, Jr.>Ready, {{now}}?\n\n\
+                     01:06:42.008 --> 01:06:59.999\n<v 小林>你好，世界！{separator}また明日。\n"
+                ),
+                &format!(
+                    "WEBVTT\n\n\
+                     00:00:00.123 --> 00:00:01.987\nПривет &amp; &lt;мир&gt;!\n\n\
+                     01:01:01.256 --> 01:01:02.994\nReady, {{now}}?\n\n\
+                     01:06:42.008 --> 01:06:59.999\n你好，世界！{separator}また明日。\n"
+                ),
+            );
+        }
+    }
+
+    #[test]
+    fn multilingual_ass_keeps_names_in_their_field_and_rounds_to_centiseconds() {
+        for (separator, ass_separator) in [("\n", "\\N"), ("", "")] {
+            let p = multilingual_project(separator);
+            assert_subtitles(&p, "ass",
+                &format!(
+                    "Dialogue: 0,0:00:00.12,0:00:01.99,Default,Анна,0,0,0,,Привет & <мир>!\n\
+                     Dialogue: 0,1:01:01.26,1:01:02.99,Default,Lee  Jr.,0,0,0,,Ready, (now)?\n\
+                     Dialogue: 0,1:06:42.01,1:07:00.00,Default,小林,0,0,0,,你好，世界！{ass_separator}また明日。\n"
+                ),
+                &format!(
+                    "Dialogue: 0,0:00:00.12,0:00:01.99,Default,,0,0,0,,Привет & <мир>!\n\
+                     Dialogue: 0,1:01:01.26,1:01:02.99,Default,,0,0,0,,Ready, (now)?\n\
+                     Dialogue: 0,1:06:42.01,1:07:00.00,Default,,0,0,0,,你好，世界！{ass_separator}また明日。\n"
+                ),
+            );
+        }
+    }
+
+    fn multilingual_project(separator: &str) -> ListenProject {
+        let mut p = project();
+        p.speakers.insert("1".into(), "Lee, Jr.".into());
+        p.speakers.insert("2".into(), "小林".into());
+        p.lines[0].start = 0.123;
+        p.lines[0].end = 1.987;
+        p.lines[0].text = "Привет & <мир>!".into();
+        p.lines[1].start = 3661.256;
+        p.lines[1].end = 3662.994;
+        p.lines[1].text = "Ready, {now}?".into();
+        p.lines.push(Line {
+            id: "l3".into(),
+            start: 4002.008,
+            end: 4019.999,
+            speaker: "2".into(),
+            text: format!("你好，世界！{separator}また明日。"),
+            ..Default::default()
+        });
+        p
+    }
+
+    fn assert_subtitles(p: &ListenProject, format: &str, named: &str, unnamed: &str) {
+        let rows: Vec<Row> = shown_rows(p);
+        for (speakers, expected) in [(true, named), (false, unnamed)] {
+            let opts = Opts { speakers, times: true, rules: None, digits: false };
+            let output = render(p, format, &opts).unwrap();
+            assert_eq!(render_rows(&rows, format, &opts).unwrap(), output);
+            assert!(!output.contains("Скрыто"));
+            let cues = if format == "ass" {
+                output.split_once("[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n").unwrap().1
+            } else {
+                output.as_str()
+            };
+            assert_eq!(cues, expected, "{format}, speakers={speakers}");
+        }
+    }
+
+    #[test]
     fn a_long_line_goes_on_screens_within_a_broadcasters_rules_and_without_rules_stays_as_heard() {
         let text = "Это очень длинная реплика, которую диктор произносит на одном дыхании, и она никак не помещается в две строки субтитра по правилам вещателя";
         let n = text.split_whitespace().count();

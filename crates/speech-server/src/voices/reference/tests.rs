@@ -204,19 +204,25 @@ fn existing_cache_key_and_contents_are_reused_without_decoding_the_source() {
         .unwrap();
     let cache = dir.path().join(".work/refs");
     fs::create_dir_all(&cache).unwrap();
-    let tag = blake3::hash(b"Speaker|13|1700000000|3.0|0||").to_hex()[..16].to_string();
-    let wav = cache.join(format!("{tag}.wav"));
+    let legacy = blake3::hash(b"Speaker|13|1700000000|3.0|0||").to_hex()[..16].to_string();
+    fs::write(cache.join(format!("{legacy}.wav")), b"obsolete").unwrap();
+    fs::write(cache.join(format!("{legacy}.txt")), "wrong generation").unwrap();
+    assert!(prepare_reference(dir.path(), NAME, 3.0, 42).is_err());
+    let voice = super::snapshot::capture_in(dir.path(), NAME, "current").unwrap();
+    let key = super::request_key(&voice, 3.0, 0).unwrap();
     let spec = hound::WavSpec {
         channels: 1,
         sample_rate: 16_000,
         bits_per_sample: 16,
         sample_format: hound::SampleFormat::Int,
     };
-    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
-    writer.write_sample(123_i16).unwrap();
-    writer.finalize().unwrap();
+    let (wav, _) = super::publish(&cache.join(&key), &key, 0.0, Some("  Cached fragment.\n".into()), |dst| {
+        let mut writer = hound::WavWriter::create(dst, spec).unwrap();
+        writer.write_sample(123_i16).unwrap();
+        writer.finalize().unwrap();
+        Ok(())
+    }, || Ok(()), |path, text| fs::write(path, text)).unwrap();
     let txt = wav.with_extension("txt");
-    fs::write(&txt, "  Cached fragment.\n").unwrap();
     let before = [fs::read(&wav).unwrap(), fs::read(&txt).unwrap()];
     let modified = [
         fs::metadata(&wav).unwrap().modified().unwrap(),
@@ -235,6 +241,162 @@ fn existing_cache_key_and_contents_are_reused_without_decoding_the_source() {
         ],
         modified
     );
+    fs::write(&source, b"edited-source").unwrap();
+    fs::File::options().write(true).open(&source).unwrap().set_modified(stamp).unwrap();
+    assert!(prepare_reference(dir.path(), NAME, 3.0, 42).is_err());
+    assert_eq!([fs::read(&wav).unwrap(), fs::read(&txt).unwrap()], before);
+}
+
+#[test]
+fn cjk_manual_and_automatic_cuts_share_the_exact_word_boundary() {
+    use super::ref_selection::{self, tests::fixture};
+    for delta in [-1, 0, 1] {
+        let (tmp, paths) = fixture();
+        let dir = tmp.path();
+        let boundary = (36_000 + delta) as f64 / 16_000.0;
+        let words = [
+            Word { word: "你".into(), start: 0.25, end: 1.0 },
+            Word { word: "你。".into(), start: 1.0, end: boundary },
+            Word { word: "你。".into(), start: boundary, end: 2.28 },
+        ];
+        library::write_words(dir, "A", &words).unwrap();
+        let before = library::voice_revision(dir, "A").unwrap();
+        let found = ref_selection::select(&paths, "A", "current").unwrap();
+        let pieces = found["candidates"].as_array().unwrap();
+        let prepared = prepare_reference(dir, "A", 2.0, 1);
+        assert_eq!(library::voice_revision(dir, "A").unwrap(), before);
+        if delta != 0 {
+            assert!(pieces.is_empty());
+            assert_eq!(prepared.unwrap_err(), t!("voice-ref-invalid"));
+            continue;
+        }
+        let (wav, text) = prepared.unwrap();
+        assert_eq!(text.as_deref(), Some("你你。"));
+        assert_eq!(pieces[0]["text"], "你你。");
+        assert_eq!(hound::WavReader::open(&wav).unwrap().duration(), 32_000);
+        let choice = ref_selection::Choice {
+            source: "current", expected: found["revision"].as_str().unwrap(), keep_as: Some("B"),
+            start: pieces[0]["start"].as_f64().unwrap(), end: pieces[0]["end"].as_f64().unwrap(),
+        };
+        let saved = ref_selection::apply(&paths, "A", choice, ref_selection::convert, crate::audio::media::trim_ref).unwrap();
+        assert_eq!(saved["transcript"], "你你。");
+        assert_eq!(fs::read(wav).unwrap(), fs::read(dir.join("B.wav")).unwrap());
+        assert_eq!(library::read_words(dir, "B").unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn cjk_rotation_uses_the_ranked_bounded_windows_even_within_half_a_second() {
+    let (tmp, paths) = super::ref_selection::tests::fixture();
+    let dir = tmp.path();
+    fs::write(dir.join("active.json"), r#"{"higgs_ref_secs":"2.6"}"#).unwrap();
+    library::write_card(dir, "A", &library::VoiceCard { rotate: true, ..Default::default() }).unwrap();
+    library::write_words(dir, "A", &[
+        Word { word: "甲。".into(), start: 0.0, end: 1.5 },
+        Word { word: "乙。".into(), start: 1.5, end: 3.0 },
+    ]).unwrap();
+    let found = super::ref_selection::select(&paths, "A", "auto").unwrap();
+    let pieces = found["candidates"].as_array().unwrap();
+    assert_eq!(pieces.len(), 2);
+    for take in 1..=3 {
+        let (wav, text) = prepare_reference(dir, "A", 2.6, take).unwrap();
+        assert_eq!(text.as_deref(), pieces[(take as usize - 1) % 2]["text"].as_str());
+        assert_eq!(hound::WavReader::open(wav).unwrap().duration(), 24_000);
+    }
+}
+
+#[test]
+fn byte_replacement_words_parent_and_exact_limit_invalidate_the_pair() {
+    let (tmp, _) = voice(1.0, 16_000, 1);
+    let dir = tmp.path();
+    let audio = dir.join("Speaker.wav");
+    fs::copy(&audio, dir.join("Parent.wav")).unwrap();
+    library::write_card(dir, NAME, &library::VoiceCard {
+        variant_of: "Parent".into(), ..Default::default()
+    }).unwrap();
+    let prepare = |limit| prepare_reference(dir, NAME, limit, 1).unwrap().0;
+    let before = library::voice_revision(dir, NAME).unwrap();
+    let first = prepare(2.0);
+    assert_eq!(library::voice_revision(dir, NAME).unwrap(), before);
+    let old = fs::read(&first).unwrap();
+    let metadata = fs::metadata(&audio).unwrap();
+    let mut bytes = fs::read(&audio).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle..middle + 800].fill(0);
+    fs::write(&audio, bytes).unwrap();
+    fs::File::options().write(true).open(&audio).unwrap()
+        .set_times(fs::FileTimes::new().set_modified(metadata.modified().unwrap())).unwrap();
+    let second = prepare(2.0);
+    assert_ne!(first, second);
+    assert_ne!(old, fs::read(&second).unwrap());
+    library::write_words(dir, NAME, &[Word { word: "好。".into(), start: 0.0, end: 1.0 }]).unwrap();
+    let third = prepare(2.0);
+    assert_ne!(second, third);
+    library::write_transcript(dir, "Parent", "new parent text").unwrap();
+    let fourth = prepare(2.0);
+    assert_ne!(third, fourth);
+    assert_ne!(fourth, prepare(2.00001));
+    assert_eq!(fs::read(first).unwrap(), old);
+}
+
+#[test]
+fn concurrent_preparation_and_damaged_pairs_never_return_a_partial_hit() {
+    let (tmp, _) = voice(1.0, 16_000, 1);
+    let dir = tmp.path();
+    let prepare = || prepare_reference(dir, NAME, 2.0, 1).unwrap();
+    let (wav, text) = std::thread::scope(|scope| {
+        let other = scope.spawn(prepare);
+        let first = prepare();
+        assert_eq!(other.join().unwrap(), first);
+        first
+    });
+    assert_eq!(text, None);
+    let txt = wav.with_extension("txt");
+    let original = fs::read(&wav).unwrap();
+    fs::remove_file(&txt).unwrap();
+    assert_eq!(prepare(), (wav.clone(), None));
+    assert_eq!(fs::read(&txt).unwrap(), b"");
+    fs::write(&txt, "wrong generation").unwrap();
+    assert_eq!(prepare(), (wav.clone(), None));
+    let mut damaged = original.clone();
+    *damaged.last_mut().unwrap() ^= 1;
+    fs::write(&wav, damaged).unwrap();
+    assert_eq!(prepare(), (wav.clone(), None));
+    assert_eq!(fs::read(wav).unwrap(), original);
+}
+
+#[test]
+fn failed_second_write_and_intervening_edit_do_not_publish() {
+    let (tmp, _) = voice(1.0, 16_000, 1);
+    let dir = tmp.path();
+    let audio = dir.join("Speaker.wav");
+    let before = fs::read(&audio).unwrap();
+    let voice = super::snapshot::capture_in(dir, NAME, "current").unwrap();
+    let key = super::request_key(&voice, 2.0, 0).unwrap();
+    let cache = dir.join(".work/refs");
+    fs::create_dir_all(&cache).unwrap();
+    let destination = cache.join(&key);
+    for fail_write in [true, false] {
+        let error = super::publish(&destination, &key, 0.0, None, |dst| {
+            crate::audio::media::trim_ref(&audio, dst, 0.0, 1.0)
+        }, || {
+            if !super::snapshot::same_snapshot_in(dir, &voice)? {
+                return Err(library::CHANGED.into());
+            }
+            Ok(())
+        }, |path, text| {
+            if fail_write {
+                return Err(std::io::Error::other("transcript write failed"));
+            }
+            fs::write(path, text)?;
+            library::write_transcript(dir, NAME, "edited").unwrap();
+            Ok(())
+        }).unwrap_err();
+        assert_eq!(error, if fail_write { "transcript write failed" } else { library::CHANGED });
+        assert_eq!(fs::read_dir(&cache).unwrap().count(), 0);
+        assert_eq!(fs::read(&audio).unwrap(), before);
+    }
+    assert_eq!(prepare_reference(dir, NAME, 2.0, 1).unwrap().1.as_deref(), Some("edited"));
 }
 
 #[test]

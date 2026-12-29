@@ -49,15 +49,45 @@ connected and the address to paste.
   `local_server_key_delete`. fal and Runware: `cloud_catalog`, `cloud_catalog_refresh`, `cloud_model_form` (the settings
   a model takes), `cloud_estimate` (its price before a run, nothing paid), `cloud_set_key`, `cloud_delete_key`,
   `cloud_spend` (what was paid, the daily limit).
+- **Exact copies**: `voices_exact_copies` takes only `{"names":["A","B"]}` (one or more unique
+  exact local names, never paths). It compares all current PCM frames, format, rate and ordered
+  channels. Returns selection-ordered groups of at least two {names,different} with flags
+  transcript, source, consent, license or variant (parent/label), checked including singletons,
+  and skipped {name,reason}: unavailable, unsupported, invalid_audio or read_failed.
+  Invalid selection: 400; changed snapshot: 409 voice_source_changed. Only REST accepts
+  expected_audio revisions. No audio, text, paths or fingerprints returned; no speaker
+  identification, rights transfer, merge or deletion.
 - **Voices**: `voices_list` (`brief` for names, kind, language and gender only), `voices_catalog` (the cloud voice
   library), `voice_download`, `voices_download_pack` (the starter pack), `voice_import`, `voices_import_zip`,
-  `voices_export`, `voice_rename`, `voice_delete`, `voice_card_set`, `voice_photo_set`, `voice_transcribe`,
+  `voices_export`, `voice_rename`, `voice_delete`, `voice_card_set`, `voice_photo_set`. Use `voice_asr_options` for
+  installed recognisers compatible with the saved language (no detection; no choices until the language is known).
+  `voice_transcribe` saves reference text and timings: pass an installed `asr` id or `auto` (default; local detection
+  if needed). Wait for the job_id with `studio_wait`; the result names the actual asr id, label and language.
   `voice_transcript_set`; a voice from the user's microphone is recorded by the person in the voice library (no tool
   turns the microphone on): `voice_record_devices`, `voice_record_level` while it records, `voice_record_stop` keeps
   it. Cleaning a reference: `voice_clean` (voice from music, Roformer),
   `voice_denoise` (noise, DPDFNet, `db` limits how far), `voice_level` (its loudness; a quiet one, under -26 LUFS, is
-  brought to -20 so its clones are not quiet), `voice_restore`; its best piece: `voice_ref_candidates`,
-  `voice_ref_apply`. A voice from a description: `voice_design` (description best in English or Chinese, a sample text,
+  brought to -20 so its clones are not quiet), `voice_restore`. `voice_ref_candidates` uses only saved timings
+  (current by default). `voice_ref_select` starts a separate analysis job without changing the voice: choose source
+  current, original or auto; omit asr to reuse timings when available, or request auto or an installed id.
+  Use `studio_wait` with job_id. Only recognition gives an asr receipt. For both searches, `audio_revision`
+  identifies the source audio and `target_revision` identifies the current voice, even when the source is the
+  original. If the target differs from the voice you reviewed, refresh it and repeat the search before applying.
+  MCP and assistant jobs are previews:
+  follow the handoff in the submission response. For saved timings, use `voice_ref_candidates` for the actual
+  source and review its list. Pass that list's exact start/end, source and revision as expected_revision to
+  `voice_ref_apply`, without job_id or index; optional keep_as creates a variant. For a recognised preview,
+  give the user the voice name, actual source, model and proposed times. In the voice editor, select that source
+  and recogniser, start **Recognize and find clips**, review the new result and apply in that same window.
+  Only the originating window can submit its own job_id and original zero-based index; a shared assistant cannot
+  apply preview IDs. Do not substitute manual trimming. On a changed source (409), stop and review fresh candidates;
+  do not retry. A separately requested manual trim takes only name and start/end in seconds.
+  For a transfer already in the queue, use `job_get`, `studio_wait` or `job_cancel` with its
+  job_id, not a reference or preview ID. `studio_wait` with `until: "voice_transfer"` waits
+  for that kind of work. Completion does not add a voice to the library.
+  The author selects the reference, approves any external text recipient, listens and chooses
+  a preview and a fresh name in the window. Neither a profile nor `studio_batch` grants consent.
+  A voice from a description: `voice_design` (description best in English or Chinese, a sample text,
   1-6 candidates; a job), `voice_design_sample` (a candidate as a file), then `voice_design_keep` (one candidate into the
   library). `voice_sample` gives a voice's reference as a file (`original` - before cleaning), `voice_photo_get` its photo.
   A character's variants (angry, whispering): another library voice whose card has `variant_of` (the main voice) and
@@ -111,6 +141,11 @@ connected and the address to paste.
   the studio's window, the next one ready before the last stops; `end: true` with the last piece says the rest.
   `say_stop` falls silent at once (the person speaks over you), `say_state` shows each phrase and how soon it was
   heard. It needs the studio's window open; a session is a Speech project, kept with its takes.
+  In `say_start` (POST /speech/say), omit `reading` or use `reading: "literal"` for ordinary speech.
+  For a Markdown reply use `reading: "markdown"` and pass the original pieces to `say_text`, including spaces
+  and newlines. Complete blocks (blank line or end) give headings, paragraphs, list items and link labels;
+  link and image destinations, web URLs, tables and code blocks are not read. Pausing does not finish a block.
+  After an interruption close that input with `end: true` and start a new session for the next answer.
 - **Talk with a person by voice** (the studio as an agent's walkie-talkie): only the person turns the microphone on,
   with Live's button in the window - no tool and no `ui_*` click or key does, and the window shows while it is on
   (`mic_state`, with the recogniser that hears now). With no window of the studio open for a few seconds it turns off by itself. `voice_listen_start` joins
@@ -154,13 +189,57 @@ connected and the address to paste.
 - **Projects**: `projects_list`, `project_create` (paragraphs become blocks; "Anna: ..." lines become a dialogue; `split` is paragraphs (a long one cut at sentences), blank (a paragraph between blank lines kept whole), lines (one block per line) or markers (a `#` line opens a named chapter, `---` an unnamed one); `corpus` ru_hard instead of a text makes the engine check - hard Russian phrases with the recognition check on, voiced and read through `project_quality`),
   `project_restore` (take back a project deleted to the recycle bin, as the window's Undo), `project_get` (a project comes without its pronunciation dictionary: `project_dictionary_get` reads its rules), `project_update` (send the whole project back with your edits, its dictionary untouched - those rules are changed with `project_dictionary_set`; changed blocks go stale; a block's `lang` marks a passage in another language, and `settings.lang_voices` gives each such language a voice; `settings.normalize_off` leaves groups of normalisation as written; `settings.one_voice` voices every block with the project's engine, voice and sampling, the cast kept; `characters` gives each character a gender and age; a take's `cut` [start, end] in seconds is the part of it the project plays and exports, the file staying whole; a block's `fx` and a character's `cast_fx` set a voice effect carried over from Game Dub - radio, phone or loudspeaker (`none` on a block takes its character's off) - applied at export and when the window plays the take, the take itself staying raw; a block's `mix` is its clip's montage from the track editor - `gain_db` (-40..24), `fade_in` and `fade_out` in seconds over the part of the take its `cut` keeps - applied after the effect and the even level at export and when the window plays the take; `settings.export_name` and `settings.clip_name` name the export's files and the per-block files by a template - {project}, {chapter}, {n}, {date}, and for blocks also {speaker}, {text}, {block}; empty keeps the studio's names, and several files need {n} or {chapter}; `settings.level_pieces` (on by default) brings every take to one loudness before the mix, as Dub levels its phrases, so quiet and loud pieces and voices sound alike, the export preset then setting the whole file's loudness; `settings.qc.heuristics` lists the checks of each new take's sound carried over from Game Dub - defect, clipping, length, edge, long_pause, little_speech, loudness, pause_noise (on by default), audio_repeat, whistle (costly, off): a defect redoes the take, a suspect is recognised by Parakeet and Whisper and redone on a repeat or mush, the rest are notes on the take's qc), `project_auto_cast` (library voices for the characters without one, by gender, age and language),
   `project_synth` (new and stale blocks, or `ids`, `force`, `from`), `project_export_check` (what keeps the export back:
-  missing, stale, failed, a take file changed after voicing, a take longer than its cue), `project_quality` (how the voicing sounds by the check of the active takes: passed, failed, unchecked, a green/amber/red light by the share of checked takes that passed, and the failed takes worst first with expected and heard), `block_fix` (mend a failed take in place: the sentences gone wrong voiced again alone and spliced in, a tail or a long gap cut; a whole-sound defect or a one-sentence block voiced again whole; the new take wins only if it checks better), `project_block_fragment` (voice again only the words of a char range of one block and splice them over those words of its active take), `block_ab` (a blind comparison of two local engines on a block: a take each, the active one kept; the pick is a `project_update` of the block's engine, voice, active take and its `ab` votes), `project_check_takes` (check ready takes by recognition now - the unchecked ones or `ids` - whatever the project's settings), `project_enrich` (the director suggests expression tags by meaning, or with `mode` punctuation the punctuation for reading aloud, words kept; apply the after texts with `project_update`), `block_ref_set` (a block's own reference clip and its text instead of a voice; `whole` continues that clip's speech), `project_export` (one file
-  with subtitles in SRT, VTT, ASS and LRC and a table of its lines in CSV (result `table`: time, chapter, speaker, text, take, engine, voice) and a `sha256sum` manifest of every file it built (result `manifest`), M4B with chapters, `part_minutes` for long books, `per_chapter` for a file per chapter levelled as one book (the chapters keep their levels against each other), `stems` for a ZIP beside it with a FLAC track per speaker that add up to the file (result `stems`), or `per_block`; `allow_duration` lets only the
-  too-long takes through), `project_lint` (before voicing: what would go wrong block by block, errors and warnings), `project_exports`, `project_exports_all` (every built audio file of every project, newest first, with its recipe: how it was made), `project_timeline` (blocks on the export's time scale with overlaps; a
+  missing, stale, failed, a take file changed after voicing, a take longer than its cue), `project_quality` (how the voicing sounds by the check of the active takes: passed, failed, unchecked, a green/amber/red light by the share of checked takes that passed, and the failed takes worst first with expected and heard), `block_fix` (mend a failed take in place: the sentences gone wrong voiced again alone and spliced in, a tail or a long gap cut; a whole-sound defect or a one-sentence block voiced again whole; the new take wins only if it checks better), `project_block_fragment` (voice again only the words of a char range of one block and splice them over those words of its active take), `block_ab` (a blind comparison of two local engines on a block: a take each, the active one kept; the pick is a `project_update` of the block's engine, voice, active take and its `ab` votes), `project_check_takes` (check ready takes by recognition now - the unchecked ones or `ids` - whatever the project's settings), `project_enrich` (the director suggests expression tags by meaning, or with `mode` punctuation the punctuation for reading aloud, words kept; apply the after texts with `project_update`), `block_ref_set` (a block's own reference clip and its text instead of a voice; `whole` continues that clip's speech), `project_export` (one audio file
+  with subtitles in SRT, VTT, ASS and LRC and a table of its lines in CSV (result `table`: time, chapter, speaker, text, take, engine, voice) and a `sha256sum` manifest of every file it built (result `manifest`), M4B with chapters, `part_minutes` for long books, `per_chapter` for a file per chapter levelled as one book (the chapters keep their levels against each other), `stems` for a ZIP beside it with a FLAC track per speaker that add up to the file (result `stems`), or `per_block`; `allow_duration` lets only the too-long takes through). With `format: "epub"` and an optional `chapter` id from `project_get` (never a title or ordinal), `project_export` builds one synchronized EPUB 3 book from the actual montage; follow it with `studio_wait`, and only after `status: "done"` fetch `result.file` with `project_export_file` (`{pid, file}`), or `project_export_save` if the user wants it saved elsewhere. The EPUB result is `{file, manifest, duration, sync}` with `sync` one of `word`, `phrase` or `mixed`; EPUB is not an audio codec and refuses `per_block`, `per_chapter`, `stems`, `allow_unvoiced`, `part_minutes`, `sample_rate`, `bits` and `kbps`. `project_export_check` takes the same optional `chapter`, and an unready selected chapter or book is refused before a job is queued. `project_lint` (before voicing: what would go wrong block by block, errors and warnings), `project_exports`, `project_exports_all` (every built audio file of every project, newest first, with its recipe: how it was made), `project_timeline` (blocks on the export's time scale with overlaps; a
   block's `cut_previous` cuts the reply it interrupts, a previous block's `pause_ms` of 0 joins them), `project_delete`.
   A block's `pause_ms` is the pause after it; a negative one makes the next block interrupt. Inside a block, `[pause 500ms]` and `[rate:0.9]` work with every engine, and a pasted SSML subset turns into them (`<break>`, `<prosody rate>`, `<sub alias>`, `<say-as interpret-as="characters">`; `text_prepare` shows how). While a voicing runs:
   `project_queue`, `project_queue_remove`, `project_queue_clear`; `speech_live_watch` hears the blocks as they are
   voiced (each block's sound as a WAV file). `history_list` lists the takes voiced lately.
+  To check the montage without changing the project or calling an external service:
+  1. Run `project_director_review` with `{"pid":"book1"}` for the book. For a long or truncated report,
+     request a smaller part rather than guessing: `{"pid":"book1","chapter":"ch1"}` or
+     `{"pid":"book1","ids":["b1","b2"],"threshold_pct":15}`. Choose a chapter or unique block IDs, never both.
+     The threshold must be positive and finite (server default 20%). Check `coverage` (selected, audible,
+     measured, words, sample_rate, threshold_pct). In `blocks`, compare overall `wpm` with `active_wpm`
+     excluding long pauses. Missing measurements are not zero; read the reason. For adjacent selected blocks,
+     inspect `joins` for `gap_samples` and `cut_previous`. The audio `snapshot` is distinct from the save
+     `revision` and from each finding's `fingerprint` in `signals`.
+  2. Pass the returned snapshot and 1–16 unique join IDs in order to `project_director_previews`:
+     `{"pid":"book1","snapshot":"s1","join_ids":["j1","j2"]}`. Request each further batch separately
+     with the same snapshot. Preparing temporary WAVs uses local processing and disk space, not a project export.
+     The reply includes the snapshot and a `previews` list pairing each `join_id` with a server-issued local
+     `url` or `url:null` and `reason:"no_audio"`.
+  3. For a link ending in `/t1`, call `project_director_preview_file` with `{"pid":"book1","token":"t1"}`.
+     Use only the last opaque component issued for this project, never a generated token, path or arbitrary URL.
+     MCP saves the full WAV in `agent-files` and returns `{file,mime,bytes}`; HTTP supports Range (206/416).
+     On 400 `invalid_review`, correct the selection or arguments. On 404 `preview_missing`, request a fresh
+     preview for this project. On 409 `snapshot_changed`, review again and reconsider the joins before proceeding.
+- **Pronunciation and blind listening** (replace synthetic IDs with returned values):
+  1. With a fresh review snapshot, call `project_director_pronunciation` with
+     `{"pid":"book1","snapshot":"s1","block_id":"b1","take":1}`. Use the server's audible clip
+     `url`, saved QC, `status` and `coverage`. This runs no ASR. For `listen`, offer playback only;
+     `partial` is not a verdict. Never invent a score.
+  2. Ask for explicit consent before synthesis, including compute, storage and any potential external
+     engine charges. The current endpoint requires a local engine; never switch engines or send data
+     elsewhere. Call `project_director_candidate` once, for example
+     `{"pid":"book1","snapshot":"s1","block_id":"b1","voice":"Reader","rate":1.05,"check":true}`.
+     Voice, rate and check are optional. This queues an alternative without activating it.
+  3. The reply is only a job ID. Call `studio_wait` with `{"job_id":"j1"}`; if still pending, wait
+     on that same ID. Never resubmit on timeout or error. Only after successful completion use the
+     actual result's `take` and requested `check`; report failure or cancellation as such.
+  4. Review again, then call `project_director_compare` with
+     `{"pid":"book1","snapshot":"s2","block_id":"b1","candidate":2,"against":"current"}`.
+     Use `current` or `approved` without a baseline ID, or `baseline` with exactly one
+     `baseline_id` such as `0123456789abcdef0123456789abcdef`. Never substitute a missing side.
+     Present the returned a/b clips to the listener over the same `interval` in samples at
+     `sample_rate`. Use `project_director_preview_file` with each URL's final token as above.
+     Keep the opaque `comparison_token` separate. Do not investigate or reveal which side is which.
+  5. Stop for the listener's explicit choice. Only if they choose b, for example, call
+     `project_director_compare_decision` with
+     `{"pid":"book1","comparison_token":"c1","choice":"b"}`. Never choose for them.
+     Either `a` or `b` may change the active take, not approve it. Explicit `tie` and `close`
+     leave it unchanged. Each decision consumes the token. On 409 reread the project and review,
+     prepare a new pair and ask the listener again; never replay a write or reuse the old choice.
 - **Projects from files**: `project_create_from_subtitles` (SRT, VTT, ASS), `book_preview` + `book_chapter` +
   `project_create_from_book` (an audiobook of the chosen chapters; `dialogue` puts direct speech under its own speaker; `into` rebuilds a project from the edited book keeping the voiced blocks of unchanged paragraphs, `dry_run` counts first), `project_package` / `project_import_package` (one
   `.speechproj` file to move a project), `listen_to_speech` (a recording's transcript).
@@ -195,6 +274,11 @@ connected and the address to paste.
   batch already sent is found again, not paid twice; `auto` - direct up to 10 phrases, batch from 11;
   `project_google_report` shows the batch waiting, the last job's result with each failed phrase and Google's reason,
   and past batches), `fal`, `runware`. Ask the user before a paid run.
+- **Numerals**: `text_spell_numerals` spells numbers, dates and degrees for ru, en, es, fr, pt and zh.
+  Pass the UI locale and the effective language and engine ID for each block, for example
+  `{"locale":"en-US","blocks":[{"text":"2","lang":"ru","engine":"supertonic"},{"text":"2","lang":"de","engine":"supertonic"},{"text":"2","lang":"en","engine":"supertonic"}]}`.
+  The result `{"blocks":["два",null,"two"]}` preserves order and length. Keep the original for null (unsupported language).
+  Text without replacements comes back unchanged. Saving reviewed edits requires a separate project update.
 - **Text**: `text_prepare` shows how a text will be read (dictionary, Russian normalisation, stress marks, the engine's
   text), `text_stress` gives stress marks and ё with unsure homographs, `text_direct_speech` cuts direct speech (a
   dialogue dash, quotations) apart from the author's words, `dictionary_get` / `dictionary_set` /
@@ -221,6 +305,18 @@ connected and the address to paste.
   `whisper`, `openrouter`, `fal`), `prompt` (a hint Whisper takes, with the corrections' spellings), `denoise` and
   `denoise_db` (DPDFNet before recognition), `vad` (Silero VAD cuts a long recording for Parakeet and Nemotron at
   pauses: `threshold`, `hysteresis`, `min_speech_ms`, `min_silence_ms`, `pad_ms`).
+- **Listening selection preview**: read `listen_get` first. Pass its `_studio_rev` (HTTP `x-project-rev`, integer
+  0…9007199254740991) as `rev`. Call `listen_process` with exactly
+  `{"pid":"recording1","operation":"isolate_speech","model":"roformer","rev":1,"start":0.5,"end":2}`.
+  HTTP: POST `/listen/{pid}/process` with the same JSON minus `pid`. Only the current built-in speech separator
+  is supported. Both ends of the half-open source interval in seconds are rounded to the nearest source frame;
+  the selection must be nonempty and inside the recording. No project edit, copy, destination or keep operation.
+  Follow `{job_id}` with `job_get` (GET `/jobs/{job_id}`); cancel with `job_cancel` (POST `/jobs/{job_id}/cancel`).
+  On done, `result` is `{preview_id,project_id,rev,start,end,rate,tracks:[{index,frames}],expires_at_ms}`.
+  Use `listen_process_audio` with `pid`, `preview_id` and numeric `index` (0 for speech) for a WAV file,
+  or GET `/listen/{pid}/process/{preview_id}/{index}` for WAV bytes. Preview IDs are private to this studio session
+  and project, valid for 24 hours from publication (Unix milliseconds). A changed source or revision invalidates
+  the preview (409 `project_changed`); on 410 `expired` request a new preview. Never pass a source path.
 - **Projects**: `listen_create_from_file` (`listen_upload` uploads a copy),
   `listen_watch_start` / `listen_watch_status` / `listen_watch_stop` (a folder of recordings recognised in the background into files, once or watching it for new ones, going on after a restart), `listen_record_live` (what is heard, phrase by phrase, while the person records from the microphone in the window; the phrases become the recording's first transcript), `listen_record_stop` (ends that recording), `listen_audio` (its sound as a file), `listen_get`, `listen_update` (rename speakers, edit or hide lines, mark
   words `cut`, recognition settings, corrections), `listen_transcribe`, `listen_cut` (a new recording without the

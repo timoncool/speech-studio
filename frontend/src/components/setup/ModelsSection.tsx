@@ -1,11 +1,12 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
 import { Download, FolderDown, LoaderCircle, RefreshCw, Undo2, X } from "lucide-react";
-import { api, llmProviderOf, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
+import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
+import { refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import OpenRouterKey from "../OpenRouterKey";
@@ -17,10 +18,13 @@ import ModelsFolder from "../ModelsFolder";
 import GpuNotice from "../GpuNotice";
 import EngineTable from "../shell/EngineTable";
 import DownloadProgress from "../DownloadProgress";
+import SetupRequirements from "./SetupRequirements";
 import RemoveComponent from "../RemoveComponent";
 import ConfirmDialog from "../ConfirmDialog";
 import Hint from "../Hint";
 import { takenFromLabel } from "../../lib/programs";
+import HiggsModel from "./HiggsModel";
+import { FishBatchTool } from "./AudioTools";
 
 // Модели и компоненты в настройках: список из /setup/status с кнопками скачки/докачки и прогрессом.
 // part="cloud" — раздел «Облако» (ключ OpenRouter и потоки) на том же состоянии выбора.
@@ -94,12 +98,65 @@ function StorageMoveCard({ disabled, onDone }: { disabled: boolean; onDone: () =
   );
 }
 
+function VoxCpmStatus({ installed, refreshAfterInstall }: { installed: boolean; refreshAfterInstall: boolean }) {
+  const { t } = useTranslation();
+  // Invalidate before useEngines subscribes so this row joins the open pickers' request.
+  useEffect(() => {
+    if (refreshAfterInstall) refreshEngines();
+  }, [refreshAfterInstall]);
+  const engines = useEngines();
+  // useEngines returns the cached snapshot first; only a new response can confirm readiness.
+  const [staleSnapshot, setStaleSnapshot] = useState(engines);
+  const checking = installed && (refreshAfterInstall || !engines || engines === staleSnapshot);
+  const [timedOut, setTimedOut] = useState(false);
+  // useEngines exposes no rejection. Bound the wait without discarding a late successful response.
+  useEffect(() => {
+    if (!checking || timedOut) return;
+    const timer = setTimeout(() => setTimedOut(true), 10_000);
+    return () => clearTimeout(timer);
+  }, [checking, timedOut]);
+  useLayoutEffect(() => subscribeEngines(() => {
+    setStaleSnapshot(engines);
+    setTimedOut(false);
+  }), [engines]);
+  useChanged(SETTINGS_CHANGED, () => {
+    if (checking && timedOut) refreshEngines();
+  });
+  const engine = engines?.find((item) => item.id === "voxcpm2");
+  const reason = typeof engine?.unavailable === "string" ? engine.unavailable.trim() : "";
+  let message = t("settings.notInstalled");
+  let failed = false;
+  if (installed) {
+    if (checking) {
+      failed = timedOut;
+      message = t(timedOut ? "speech.engineUnavailable" : "settings.voxcpm2.checking");
+    } else if (engine?.unavailable === null) message = t("settings.voxcpm2.ready");
+    else {
+      failed = true;
+      if (!engine) message = t("settings.voxcpm2.notRegistered");
+      else if (reason) message = t("settings.voxcpm2.unavailable", { reason });
+      else message = t("speech.engineUnavailable");
+    }
+  }
+  return (
+    <div className="text-[11px] text-[var(--color-muted)] break-words">
+      <p>{t("settings.voxcpm2.hint")}</p>
+      <p role="status" className={failed ? "text-[var(--color-bad)]" : undefined}>{message}</p>
+      {checking && timedOut && (
+        <button type="button" className="text-[var(--color-accent-2)] underline" onClick={refreshEngines}>{t("url.retry")}</button>
+      )}
+    </div>
+  );
+}
+
 export default function ModelsSection({ part = "models", focus }: { part?: "models" | "cloud"; focus?: string }) {
   const { t } = useTranslation();
   const errText = useDownloadErrorText();
   const gpuReasonText = useGpuReasonText();
   // Выбор ASR-движка (parakeet | nemotron | gigaam | whisper = CrisperWhisper) — из capabilities.selection.
   const [cap, setCap] = useState<Capabilities | null>(null);
+  const [capError, setCapError] = useState<string | null>(null);
+  const capRequest = useRef<Promise<Capabilities> | null>(null);
   const [asrEngine, setAsrEngine] = useState<string>("parakeet");
   const [dramaVram, setDramaVram] = useState<string>("0");
   // Сохранения по очереди: при быстрой смене (стрелками) последним на сервер приходит последнее значение.
@@ -125,18 +182,37 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // (перевод: Gemma|свой сервер|OpenRouter, TTS: Higgs|OpenRouter), как Parakeet|Whisper в ASR. Ключ общий на все стадии.
   const [orVoices, setOrVoices] = useState<{ name: string; gender: string; age: string; ru: boolean }[]>([]);
   const [ttsRu, setTtsRu] = useState<boolean | null>(null);
-  const loadCap = () => api.capabilities().then((c) => {
-    setCap(c);
-    setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
-    setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
-  }).catch(() => {});
+  const loadCap = useCallback(() => {
+    const request = api.capabilities();
+    capRequest.current = request;
+    return request.then((c) => {
+      if (request !== capRequest.current) return;
+      setCap(c);
+      setCapError(null);
+      setAsrEngine(slot(c.selection, "asr_engine") ?? "parakeet");
+      setDramaVram(slot(c.selection, "drama_vram_gb") || "0");
+    }, (e: unknown) => {
+      if (request === capRequest.current) setCapError(e instanceof Error ? e.message : String(e));
+    });
+  }, []);
   // Статус компонентов + фоновая закачка (опрос, пока она идёт). Скачанный вариант становится активным на
   // бэке — после закачки перечитываем выбор.
-  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, cachedStatus());
+  const [initialStatus] = useState(cachedStatus);
+  useLayoutEffect(requestSetupDetails, []);
+  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, initialStatus);
+  const voxInstalled = status?.components.find(c => c.id === "voxcpm2")?.installed;
+  const [awaitingInstall, setAwaitingInstall] = useState(voxInstalled === false);
+  useLayoutEffect(() => {
+    if (voxInstalled === false) setAwaitingInstall(true);
+  }, [voxInstalled]);
+  // Settlement and import publish status before invalidating engines, even while the row is unmounted.
+  useLayoutEffect(() => subscribeEngines(() => {
+    if (cachedStatus()?.components.some(c => c.id === "voxcpm2" && c.installed)) setAwaitingInstall(false);
+  }), []);
   const prog = downloading ? status?.active ?? null : null;
   const partPct = (id: string) => {
     const p = prog?.parts.find((x) => x.id === id);
-    return p && p.total > 0 ? (p.done / p.total) * 100 : prog?.ids.includes(id) ? 0 : null;
+    return p && p.total > 0 ? (p.done / p.total) * 100 : !prog?.requirement && prog?.ids.includes(id) ? 0 : null;
   };
   useEffect(() => {
     if (!focusId) scrolledFor.current = null;
@@ -150,7 +226,10 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     scrolledFor.current = focusId;
   });
 
-  useEffect(() => { loadCap(); }, []);
+  useEffect(() => {
+    void loadCap();
+    return () => { capRequest.current = null; };
+  }, [loadCap]);
   const selv = (k: string) => slot(cap?.selection, k) ?? "";
   const hasOrKey = cap?.selection?.or_key_set === true;
   // the status follows too: which engine build and which components a choice owes is the server's answer
@@ -165,16 +244,50 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     return () => { active = false; };
   }, [orTtsModel]);
   const setupErr = (e: unknown) => setErr(e instanceof SetupError ? `${errText(e.code)} · ${e.detail}` : e instanceof Error ? e.message : String(e));
-  const [asking, setAsking] = useState<string[] | null>(null);
-  const dl = (ids: string[]) => { if (!downloading) setAsking(ids); };
-  const startDownload = async (ids: string[]) => {
+  const [asking, setAsking] = useState<{ ids: string[]; pick: string } | null>(null);
+  const starting = useRef(false);
+  const [pending, setPending] = useState(false);
+  const dl = (ids: string[]) => {
+    if (!downloading && !starting.current) setAsking({ ids, pick: qwenPick });
+  };
+  useEffect(() => {
+    if (downloading) setAsking(null);
+  }, [downloading]);
+  const startDownload = async (target: string[] | string, confirmed?: string) => {
     setAsking(null);
+    if (starting.current || downloading || cachedStatus()?.active?.status === "downloading") return;
+    starting.current = true;
+    setPending(true);
     setErr(null);
-    try { await api.setupDownload(ids); await refreshStatus(); } catch (e) { setupErr(e); }
+    let started = false;
+    try {
+      if (typeof target === "string") await api.setupRequirement(target, confirmed);
+      else await api.setupDownload(target);
+      started = true;
+    } catch (e) {
+      if (e instanceof SetupError && (e.code === "requirement_changed" || e.code === "requirement_blocked")) {
+        setErr(t("synthesisSetup.changed"));
+      } else setupErr(e);
+    } finally {
+      try {
+        const current = await refreshStatus();
+        if (started && current.active?.status !== "downloading") {
+          refreshEngines();
+          await loadCap();
+        }
+      } catch (e) { setupErr(e); }
+      starting.current = false;
+      setPending(false);
+    }
   };
   const confirmDownload = () => {
     if (!asking || !status) return null;
-    const comps = asking.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
+    const stale = asking.pick !== qwenPick && asking.ids.some(id => id.startsWith("qwen3-tts"));
+    const comps = asking.ids.map((id) => status.components.find((c) => c.id === id)).filter((c): c is SetupComponent => !!c);
+    if (stale || comps.length !== asking.ids.length || (statusErr !== null && asking.ids.includes("voxcpm2"))) {
+      setAsking(null);
+      return null;
+    }
     const size = comps.reduce((n, c) => n + Math.max(0, c.size - c.bytesOnDisk), 0);
     const need = comps.reduce((n, c) => n + c.spaceNeeded, 0);
     const vram = Math.max(0, ...comps.map((c) => c.vram ?? 0));
@@ -185,7 +298,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       vram ? t("settings.dlVram", { vram: fmtBytes(vram) }) : "",
     ].filter(Boolean).join(" ");
     return <ConfirmDialog title={t("settings.dlTitle", { name: comps.map((c) => c.name).join(", ") })} message={message} confirmLabel={t("setup.downloadOne")}
-      disabled={!fits} onConfirm={() => startDownload(asking)} onCancel={() => setAsking(null)} />;
+      disabled={!fits} onConfirm={() => startDownload(asking.ids)} onCancel={() => setAsking(null)} />;
   };
   const pause = () => { api.setupCancel().then(() => refreshStatus()).catch(setupErr); };
   useChanged(SETTINGS_CHANGED, () => { loadCap(); refreshStatus().catch(setupErr); });
@@ -240,6 +353,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         <div className="min-w-0 flex-1">
           <div className="text-[12px] font-medium truncate">{c.name} {c.purpose && <Hint text={c.purpose} />}</div>
           <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}</div>
+          {c.id === "voxcpm2" && <VoxCpmStatus installed={c.installed} refreshAfterInstall={c.installed && awaitingInstall} />}
           {c.takenFrom && <div className="text-[10px] text-[var(--color-accent)]">{takenFromLabel(t, c.takenFrom)}</div>}
         </div>
         {active ? (
@@ -266,11 +380,42 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // модель с выбором кванта: дропдаун вариантов + скачать выбранный. КОНТРОЛИРУЕМЫЙ — выбранное значение
   // берётся из поднятого picks / активного выбора (active.json), НЕ из внутреннего useState (иначе ре-рендер
   // секции сбрасывал бы дропдаун на дефолт). При смене — пишем picks и активируем на бэке (если установлен).
+  const qwenIds = ["qwen3-tts", "qwen3-tts-q8_0"];
+  const exceedsVram = (v: SetupComponent) => {
+    if (v.fitsVram !== false) return false;
+    if (!qwenIds.includes(v.id) || !Array.isArray(status.requirements)) return true;
+    const suffix = v.id === qwenIds[1] ? ":Q8_0" : ":Q4_K_M";
+    return !status.requirements.some(row => row?.backend === "cpu" && typeof row.key === "string" && row.key.endsWith(suffix));
+  };
+  const shownVariant = (ids: string[], variants: SetupComponent[]) =>
+    picks[ids[0]] ?? activeVariantId(ids, cap?.selection ?? {}) ?? variants.find(v => v.installed)?.id ??
+    variants.find(v => !exceedsVram(v))?.id ?? variants[0]?.id ?? "";
+  const qwenPick = shownVariant(qwenIds, qwenIds.map(get).filter(Boolean) as SetupComponent[]);
+  const quant = qwenPick === "qwen3-tts-q8_0" ? "Q8_0" : "Q4_K_M";
+  const requirementsProps = {
+    status, start: startDownload, disabled: downloading || pending || statusErr !== null || status === initialStatus,
+  };
+  const activeQuant = selv("qwen_tts_quant") || "Q4_K_M";
+  const activateQwen = async (id: string) => {
+    if (starting.current || downloading) return;
+    starting.current = true;
+    setPending(true);
+    setErr(null);
+    try {
+      await api.selectModel(id);
+      refreshEngines();
+      await loadCap();
+    } catch (e) {
+      setupErr(e);
+    } finally {
+      starting.current = false;
+      setPending(false);
+    }
+  };
+  const requirementVersion = JSON.stringify(status.requirements);
   const variantPicker = (base: string, ids: string[], i18n?: VariantI18n) => {
     const variants = ids.map(get).filter(Boolean) as SetupComponent[];
-    const installed = variants.find((v) => v.installed);
-    const sel = cap?.selection ?? {};
-    const pick = picks[ids[0]] ?? activeVariantId(ids, sel) ?? installed?.id ?? variants.find((v) => v.fitsVram !== false)?.id ?? variants[0]?.id ?? "";
+    const pick = shownVariant(ids, variants);
     const c = get(pick);
     if (!c) return null;
     const quant = (v: SetupComponent) => i18n?.[v.id] ? t(i18n[v.id].label) : (v.name.match(/\b(q\d[\w]*|int8|fp32|f16|large-v3-turbo|large-v3|tiny|base|small|medium)\b/i)?.[1] ?? v.name);
@@ -285,15 +430,17 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             <div className="text-[12px] font-medium truncate">{base} {hint && <Hint text={hint} />}</div>
             <div className="mono text-[10px] text-[var(--color-muted)] break-words">{c.vram ? `${fmtBytes(c.vram)} VRAM · ` : ""}{fmtBytes(c.size)} {t("settings.disk")}{c.installed ? "" : ` · ${t("settings.notInstalled")}`}</div>
           </div>
-          <select value={pick} onChange={(e) => {
+          <select value={pick} disabled={ids === qwenIds && (pending || downloading)} onChange={(e) => {
+              if (ids === qwenIds && (starting.current || downloading)) return;
               const id = e.target.value;
               setPicks((p) => ({ ...p, [ids[0]]: id }));
               const sv = get(id);
               // установлен -> активируем сразу; не установлен -> активируется автоматически после скачки
-              if (sv?.installed) api.selectModel(id).then(loadCap).catch((er) => setErr(er instanceof Error ? er.message : String(er)));
+              if (sv?.installed && ids === qwenIds) void activateQwen(id);
+              else if (sv?.installed) api.selectModel(id).then(loadCap).catch((er) => setErr(er instanceof Error ? er.message : String(er)));
             }}
             className="shrink-0 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[11px] mono focus:border-[var(--color-accent)] focus:outline-none">
-            {variants.map((v) => <option key={v.id} value={v.id} disabled={v.fitsVram === false && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""} · {fmtBytes(v.size)}{v.vram ? ` / ${fmtBytes(v.vram)} VRAM` : ""}{v.fitsVram === false ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
+            {variants.map((v) => <option key={v.id} value={v.id} disabled={exceedsVram(v) && !v.installed}>{quant(v)}{v.installed ? " ✓" : ""} · {fmtBytes(v.size)}{v.vram ? ` / ${fmtBytes(v.vram)} VRAM` : ""}{exceedsVram(v) ? ` · ${t("setup.noVramShort")}` : ""}</option>)}
           </select>
           {active ? (
             <span className="mono text-[11px] text-[var(--color-accent)] w-10 text-right">{Math.round(pct ?? 0)}%</span>
@@ -301,7 +448,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             <>
               <RemoveComponent c={c} disabled={!!prog} onDone={(s) => { adopt(s); loadCap(); }} onError={setErr} />
               {browseBtn(c.id)}
-              <button onClick={() => dl([c.id])} disabled={!!prog || (c.fitsVram === false && !c.installed)} title={c.fitsVram === false && !c.installed ? t("setup.noVram") : c.installed ? t("settings.redownload") : t("setup.downloadOne")}
+              <button onClick={() => dl([c.id])} disabled={!!prog || (exceedsVram(c) && !c.installed)} title={exceedsVram(c) && !c.installed ? t("setup.noVram") : c.installed ? t("settings.redownload") : t("setup.downloadOne")}
                 className="shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
                 {c.installed ? <RefreshCw size={12} /> : <Download size={12} />}
               </button>
@@ -356,6 +503,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
     } catch (e) { setupErr(e); }
   };
   const driverUrl = get("nvidia-driver")?.externalUrl;
+  const fish = get("fish-audio");
 
   return (
     <div>
@@ -450,7 +598,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           </label>
         )}
         {status.active && status.active.status !== "completed" && (
-          <DownloadProgress job={status.active} onPause={pause} onResume={(ids) => { void startDownload(ids); }} />
+          <DownloadProgress job={status.active} onPause={pause} onResume={startDownload}
+            onResumeRequirement={startDownload} />
         )}
       </div>
       {err && (
@@ -487,6 +636,18 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           <>
             {backendTabs("tts_backend")}
             {variantPicker("Higgs Audio v3", ["higgs", "higgs-q6_k", "higgs-q4_k_m"])}
+            <HiggsModel capabilities={cap} loadError={capError} onReload={loadCap}
+              onConfirmed={(selection) => {
+                // SELECTION_CHANGED already started the authoritative read; don't invalidate it here.
+                setCap((current) => current && {
+                  ...current,
+                  selection: {
+                    ...current.selection,
+                    higgs_model: selection.higgs_model,
+                    higgs_model_error: selection.higgs_model_error,
+                  },
+                });
+              }} />
             {rowOf("drama3")}
             {get("drama3") && <>
               <p className="text-[11px] text-[var(--color-muted)] px-1">{t("settings.dramaNote")}</p>
@@ -504,13 +665,27 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
               </div>
             </>}
             {rowOf("supertonic3")}
+            <SetupRequirements key={"supertonic:" + requirementVersion} {...requirementsProps} />
             {rowOf("audio8")}
-            {variantPicker("Qwen3-TTS 1.7B", ["qwen3-tts", "qwen3-tts-q8_0"])}
+            {statusErr !== null && get("voxcpm2") ? (
+              <div role="alert" className="px-1 text-[11px] text-[var(--color-bad)]">
+                {get("voxcpm2")?.name} · {t("setup.catalogError")}{" "}
+                <button type="button" className="text-[var(--color-accent-2)] underline"
+                  onClick={() => refreshStatus().catch(setupErr)}>{t("url.retry")}</button>
+              </div>
+            ) : status !== initialStatus && rowOf("voxcpm2")}
+            {variantPicker("Qwen3-TTS 1.7B", qwenIds)}
+            <SetupRequirements key={quant + requirementVersion} {...requirementsProps} quant={quant}
+              activate={cap && !capError && get(qwenPick) && activeQuant !== quant ? () => activateQwen(qwenPick) : undefined} />
             {rowOf("qwen3-tts-ru-stress")}
-            {rowOf(selv("qwen_tts_quant") === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
+            {rowOf(quant === "Q8_0" ? "qwen3-tts-design-q8_0" : "qwen3-tts-design")}
           </>
         )}
       </>)}
+      {fish && <div className="mb-3 space-y-1.5">
+        {rowOf("fish-audio")}
+        <FishBatchTool installed={fish.installed} cudaBuild={status.gpu.cudaBuild} capabilities={cap} loadError={capError} />
+      </div>}
       {group(t("settings.roleText"), <>{rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}</>)}
       {group(t("settings.roleAsr"), <>
         {/* Модель ASR — одна кнопка на модель: Parakeet-TDT и Nemotron 3.5 на transcribe.cpp, CrisperWhisper в audiocpp_server, OpenRouter (облако). */}

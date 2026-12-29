@@ -316,6 +316,63 @@ mod tests {
     }
 
     #[test]
+    fn atomic_wait_imports_distinguish_archive_provision_from_installed_files() {
+        let (_, provider) = crate::dll_imports::entry_points()
+            .into_iter()
+            .find(|(id, path)| *id == "onnxruntime-gpu" && path.ends_with("/onnxruntime_providers_cuda.dll"))
+            .unwrap();
+        let entries = [("onnxruntime-gpu", provider.as_str())];
+        let atomic = "MSVCP140_ATOMIC_WAIT.dll";
+        let imports = [atomic];
+        for (normal, delayed) in [(&imports[..], &[][..]), (&[][..], &imports[..])] {
+            let root = tempfile::tempdir().unwrap();
+            let root = root.path();
+            let entry = write_pe(root, &provider, normal, delayed);
+            let dirs = [root.join("models/higgs-engine")];
+            assert_eq!(resolve(&entry, &dirs).unwrap().missing, [atomic]);
+
+            let missing = check_binaries(root, &entries, &dirs, &[], &mut |_, _| {}).unwrap();
+            assert_eq!(missing, [format!(
+                "{provider} imports {atomic}: it is neither next to it, nor in Windows, nor in the manifest"
+            )]);
+            let misplaced = [(atomic.to_ascii_lowercase(), root.join("elsewhere"))];
+            assert_eq!(check_binaries(root, &entries, &dirs, &misplaced, &mut |_, _| {}).unwrap(), missing);
+            let provided = [(atomic.to_ascii_lowercase(), dirs[0].clone())];
+            assert!(check_binaries(root, &entries, &dirs, &provided, &mut |_, _| {}).unwrap().is_empty());
+            assert!(crate::dll_imports::check_components(root, &|id| id == "onnxruntime-gpu", &mut |_, _| {})
+                .unwrap()
+                .is_empty());
+
+            write_pe(&dirs[0], "msvcp140_atomic_wait.DLL", &["leaf.dll"], &[]);
+            let mut seen = Vec::new();
+            let problems = check_binaries(root, &entries, &dirs, &provided, &mut |rel, hit| {
+                assert_eq!(rel, provider);
+                seen.push(hit.clone());
+            })
+            .unwrap();
+            assert_eq!(seen, [(atomic.to_string(), dirs[0].join(atomic))]);
+            assert_eq!(problems, [format!(
+                "{provider} imports leaf.dll: it is neither next to it, nor in Windows, nor in the manifest"
+            )]);
+        }
+    }
+
+    #[test]
+    fn provided_atomic_wait_does_not_mask_a_corrupt_installed_dll() {
+        let root = tempfile::tempdir().unwrap();
+        let provider = "ort/onnxruntime_providers_cuda.dll";
+        let atomic = "MSVCP140_ATOMIC_WAIT.dll";
+        write_pe(root.path(), provider, &[atomic], &[]);
+        let dirs = [root.path().join("models/higgs-engine")];
+        std::fs::create_dir_all(&dirs[0]).unwrap();
+        std::fs::write(dirs[0].join(atomic), b"broken").unwrap();
+        let provided = [(atomic.to_ascii_lowercase(), dirs[0].clone())];
+        let entries = [("onnxruntime-gpu", provider)];
+        let error = check_binaries(root.path(), &entries, &dirs, &provided, &mut |_, _| {}).unwrap_err();
+        assert_eq!(error, "truncated PE header");
+    }
+
+    #[test]
     fn checks_report_missing_entries_and_observe_resolved_files() {
         let root = tempfile::tempdir().unwrap();
         write_pe(root.path(), "bin/app.exe", &["local.dll", "provided.dll"], &[]);

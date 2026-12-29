@@ -8,10 +8,14 @@ param(
     # Check the inputs (version, key, bundled files, tools) and print the plan; build nothing.
     [switch]$DryRun,
     # Run the test gate, build the frontend and stage the bundle, then stop before `tauri build`.
-    [switch]$StopAfterStaging
+    [switch]$StopAfterStaging,
+    [switch]$Standalone,
+    [string]$StandaloneStaging,
+    [string]$StandaloneVersion
 )
 
 $ErrorActionPreference = 'Stop'
+$setupGate = Join-Path $PSScriptRoot 'Invoke-SpeechSetupGate.ps1'
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $desktopRoot = Join-Path $repoRoot 'desktop'
@@ -46,6 +50,41 @@ function Copy-Required([string]$from, [string]$to) {
     Copy-Item -LiteralPath $from -Destination $to -Force
 }
 
+function Copy-VerifiedWindowsUpdater {
+    param([string]$BundleRoot, [string]$ReleaseDir, [string]$Version)
+
+    # A bundle folder keeps installers of earlier builds.
+    $installers = @(Get-ChildItem -LiteralPath (Join-Path $BundleRoot 'nsis') -Recurse -File -Filter "*_${Version}_x64-setup.exe")
+    if ($installers.Count -ne 1) { throw "Expected one NSIS installer for $Version, found $($installers.Count)" }
+    $nsisInstaller = $installers[0]
+    $signaturePath = "$($nsisInstaller.FullName).sig"
+    if (-not (Test-Path -LiteralPath $signaturePath -PathType Leaf)) { throw 'Missing NSIS updater signature' }
+
+    # Neither file may be replaced between verification and copying the bytes into the release.
+    $installerLock = [IO.File]::OpenRead($nsisInstaller.FullName)
+    $signatureLock = $null
+    try {
+        $signatureLock = [IO.File]::OpenRead($signaturePath)
+        if ($installerLock.Length -eq 0 -or $signatureLock.Length -eq 0) { throw 'Empty NSIS installer or signature' }
+        Write-Host '[STEP] verify NSIS updater signature'
+        cargo run --locked --offline --quiet -p speech-server --example verify_windows_updater '--' $nsisInstaller.FullName | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "NSIS updater verification failed with exit code $LASTEXITCODE" }
+
+        # GitHub replaces spaces in asset names with dots.
+        $installerName = $nsisInstaller.Name -replace ' ', '.'
+        $installerSignature = [IO.File]::ReadAllText($signaturePath).Trim()
+        if (Test-Path -LiteralPath $ReleaseDir) { Get-ChildItem -LiteralPath $ReleaseDir -File | Remove-Item -Force }
+        [void][IO.Directory]::CreateDirectory($ReleaseDir)
+        Copy-Item -LiteralPath $nsisInstaller.FullName -Destination (Join-Path $ReleaseDir $installerName) -Force
+        Copy-Item -LiteralPath $signaturePath -Destination (Join-Path $ReleaseDir "$installerName.sig") -Force
+        [pscustomobject]@{ Name = $installerName; Signature = $installerSignature }
+    }
+    finally {
+        if ($signatureLock) { $signatureLock.Dispose() }
+        $installerLock.Dispose()
+    }
+}
+
 $tauriConf = Get-Content -Raw -Encoding UTF8 (Join-Path $tauriRoot 'tauri.conf.json') | ConvertFrom-Json
 $Version = $tauriConf.version
 if ($Version -notmatch '^\d+\.\d+\.\d+([\-+][0-9A-Za-z.-]+)?$') { Fail "version in tauri.conf.json is not semver: '$Version'" }
@@ -65,16 +104,37 @@ $releaseDir = Join-Path $repoRoot "release\$Version"
 $targetRoot = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $tauriRoot 'target' }
 $bundleRoot = Join-Path $targetRoot 'release\bundle'
 
-$bundledRuntime = 'MSVCP140.dll', 'MSVCP140_1.dll', 'VCOMP140.DLL', 'VCRUNTIME140.dll', 'VCRUNTIME140_1.dll'
+# Update the VC145 x64 CRT and OpenMP pins together with vcruntime.size in speech-setup.
+$bundledRuntime = [ordered]@{
+    'MSVCP140.dll'             = @{ Size = 652136; Sha256 = '59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685' }
+    'MSVCP140_1.dll'           = @{ Size = 35696;  Sha256 = '1c6522f4d005539109aa040f063659704bfda94a224142f50942573cfbcf7ec9' }
+    'MSVCP140_ATOMIC_WAIT.dll' = @{ Size = 58736;  Sha256 = '8b10c6bd4c3c427ce7c8be96ef0fef0f8187bc236962be62a03caef834b37dcd' }
+    'VCOMP140.DLL'             = @{ Size = 213864; Sha256 = '294397f642d824a97de354aa625f993a97f34d729eca1bde56d5a897ae574888' }
+    'VCRUNTIME140.dll'         = @{ Size = 176488; Sha256 = 'eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0' }
+    'VCRUNTIME140_1.dll'       = @{ Size = 50544;  Sha256 = 'a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63' }
+}
+
+if ($Standalone) {
+    if ($StopAfterStaging -or $ModelsSource -or $ReleaseNotes) {
+        Fail 'Standalone consumes existing staging only; do not combine with release or staging options.'
+    }
+    if (-not $PSBoundParameters.ContainsKey('StandaloneStaging')) { $StandaloneStaging = $stagingRoot }
+    if (-not $PSBoundParameters.ContainsKey('StandaloneVersion')) { $StandaloneVersion = $Version }
+    & (Join-Path $PSScriptRoot 'check-windows-standalone.ps1') -StagingRoot $StandaloneStaging `
+        -TargetRoot $targetRoot -Version $StandaloneVersion -ShellVersion $Version -Expected $bundledRuntime -DryRun:$DryRun
+    return
+}
+if ($PSBoundParameters.ContainsKey('StandaloneStaging') -or $PSBoundParameters.ContainsKey('StandaloneVersion')) {
+    Fail 'Specify -Standalone to build the local executable.'
+}
+if (Test-Path Env:SPEECH_STANDALONE_STAGING) {
+    Fail 'Unset SPEECH_STANDALONE_STAGING for an ordinary release.'
+}
 
 if ([string]::IsNullOrWhiteSpace($ModelsSource)) { $ModelsSource = $repoRoot }
-$modelsRoot = Join-Path $ModelsSource 'models'
-
-$missing = @()
-foreach ($file in $bundledRuntime) { if (-not (Test-Path (Join-Path $modelsRoot "higgs-engine\$file"))) { $missing += "models\higgs-engine\$file" } }
-if ($missing.Count -gt 0) {
-    Fail ("bundled files are missing under $ModelsSource (and the repository):`n  " + ($missing -join "`n  ") + "`nPass -ModelsSource <folder containing models\higgs-engine>, for example the installed application.")
-}
+$sourceHiggs = Join-Path $ModelsSource 'models\higgs-engine'
+& $setupGate -Directory $sourceHiggs -Expected $bundledRuntime
+$sourceHiggs = (Resolve-Path -LiteralPath $sourceHiggs).Path
 
 # Key: environment first, then the key file beside the user's Tauri settings.
 $keyFile = if ($env:SPEECH_STUDIO_KEY_FILE) { $env:SPEECH_STUDIO_KEY_FILE } else { Join-Path $env:USERPROFILE '.tauri\speech-studio-updater.key' }
@@ -103,7 +163,7 @@ else {
 }
 
 Write-Host "[INFO] version $Version, binary $binaryName.exe, release dir $releaseDir"
-Write-Host "[INFO] bundled files from $modelsRoot and the repository"
+Write-Host "[INFO] bundled VC145 x64 runtime from $sourceHiggs"
 if ($keyProblem) {
     if ($DryRun) { Write-Host "[WARN] $keyProblem`n$whereTheKeyIs" }
     else { Fail "$keyProblem`n`n$whereTheKeyIs" }
@@ -120,7 +180,9 @@ if ($DryRun) {
     Write-Host '[PLAN] cargo test --workspace'
     Write-Host '[PLAN] cargo test --manifest-path desktop/src-tauri/Cargo.toml'
     Write-Host "[PLAN] stage into $stagingRoot"
+    Write-Host '[PLAN] verify staged VC145 files and run the exact speech-setup staging test'
     Write-Host "[PLAN] tauri build --config $bundleConfigPath (NSIS, signed)"
+    Write-Host '[PLAN] verify NSIS updater signature offline before replacing release files'
     Write-Host "[PLAN] release\${Version}: setup.exe (+.sig), portable zip, latest.json, SHA256SUMS.txt"
     Write-Host '[OK] dry run finished, nothing was built'
     return
@@ -147,18 +209,13 @@ try {
 
     if (Test-Path $stagingRoot) { Remove-Item -LiteralPath $stagingRoot -Recurse -Force }
     $stagedHiggs = Join-Path $stagingRoot 'models\higgs-engine'
-        New-Item -ItemType Directory -Force -Path $stagedHiggs | Out-Null
+    New-Item -ItemType Directory -Force -Path $stagedHiggs | Out-Null
     # The server is compiled into the desktop executable: no speech-server.exe goes into the bundle.
     Copy-Item -LiteralPath (Join-Path $frontendRoot 'dist') -Destination (Join-Path $stagingRoot 'frontend\dist') -Recurse
-    foreach ($file in $bundledRuntime) { Copy-Required (Join-Path $modelsRoot "higgs-engine\$file") $stagedHiggs }
+    foreach ($file in $bundledRuntime.Keys) { Copy-Required (Join-Path $sourceHiggs $file) $stagedHiggs }
+    & $setupGate -Directory $stagedHiggs -Expected $bundledRuntime
+    & $setupGate -Gate Release -StagingRoot $stagingRoot
     Write-Host "[OK] bundle staged in $stagingRoot"
-    $env:SPEECH_RELEASE_STAGING = $stagingRoot
-    try {
-        Invoke-Step 'bundle check against the manifest' { cargo test -p speech-server --lib setup::tests::the_release_staging_carries_every_bundled_file -- --ignored }
-    }
-    finally {
-        Remove-Item Env:SPEECH_RELEASE_STAGING
-    }
 
     if ($StopAfterStaging) {
         Write-Host '[OK] stopped after staging'
@@ -176,20 +233,9 @@ try {
         Pop-Location
     }
 
-    if (Test-Path $releaseDir) { Get-ChildItem -LiteralPath $releaseDir -File | Remove-Item -Force }
-    New-Item -ItemType Directory -Force -Path $releaseDir | Out-Null
-
-    # Exact version in the filter: a bundle folder keeps installers of earlier builds.
-    $nsisInstaller = Get-ChildItem -Recurse -File (Join-Path $bundleRoot 'nsis') -Filter "*_$($Version)_x64-setup.exe" | Select-Object -First 1
-    if (-not $nsisInstaller) { Fail "the NSIS installer for $Version is missing in $bundleRoot" }
-
-    # GitHub replaces spaces in asset names with dots; the manifest must name the asset as it is served.
-    $signaturePath = "$($nsisInstaller.FullName).sig"
-    if (-not (Test-Path $signaturePath)) { Fail "the updater signature is missing: $signaturePath" }
-    $installerName = $nsisInstaller.Name -replace ' ', '.'
-    Copy-Item $nsisInstaller.FullName (Join-Path $releaseDir $installerName) -Force
-    Copy-Item $signaturePath (Join-Path $releaseDir "$installerName.sig") -Force
-    $installerSignature = (Get-Content -Raw $signaturePath).Trim()
+    $updater = Copy-VerifiedWindowsUpdater -BundleRoot $bundleRoot -ReleaseDir $releaseDir -Version $Version
+    $installerName = $updater.Name
+    $installerSignature = $updater.Signature
 
     # Portable: the executable, the bundle beside it, and the marker that makes the copy portable.
     $builtExe = Join-Path $targetRoot "release\$binaryName.exe"

@@ -1,0 +1,275 @@
+{
+  "schema": 1,
+  "product": "speech-studio",
+  "revision": 7,
+  "updated_at": "2026-12-01",
+  "components": {
+    "ffmpeg@windows": {
+      "files": {
+        "tools/ffmpeg/_ffmpeg.zip": {
+          "url": "https://example.org/ffmpeg",
+          "size": 20,
+          "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "mirrors": []
+        }
+      }
+    },
+    "onnxruntime@windows": {
+      "files": {
+        "models/runtime/_ort.zip": {
+          "url": "https://example.org/onnxruntime",
+          "size": 20,
+          "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "mirrors": []
+        }
+      }
+    }
+  },
+  "packages": {
+    "format": 1,
+    "files": [
+      {
+        "file_id": "ffmpeg",
+        "role": "archive",
+        "root": "tools",
+        "path": "ffmpeg/_ffmpeg.zip",
+        "url": "https://example.org/ffmpeg",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "extract": "pick",
+        "contents": [
+          {
+            "path": "bin/ffmpeg.exe",
+            "role": "ffmpeg",
+            "bytes": 9,
+            "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          },
+          {
+            "path": "bin/ffprobe.exe",
+            "role": "ffprobe",
+            "bytes": 9,
+            "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          }
+        ],
+        "marker": "ffmpeg/ffmpeg.exe"
+      },
+      {
+        "file_id": "new-asr",
+        "role": "weights",
+        "root": "models",
+        "path": "asr/new-asr/v1/model.gguf",
+        "url": "https://example.org/new-asr",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+        "extract": "none",
+        "contents": [],
+        "marker": "asr/new-asr/v1/model.gguf"
+      },
+      {
+        "file_id": "official-voices",
+        "role": "voices",
+        "root": "voice",
+        "path": "voices.json",
+        "url": "https://example.org/official-voices",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+        "extract": "none",
+        "contents": [],
+        "marker": "voices.json"
+      },
+      {
+        "file_id": "onnxruntime",
+        "role": "runtime",
+        "root": "runtime",
+        "path": "_ort.zip",
+        "url": "https://example.org/onnxruntime",
+        "mirrors": [],
+        "bytes": 20,
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+        "extract": "tree",
+        "contents": [
+          {
+            "path": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll",
+            "role": "library",
+            "bytes": 9,
+            "sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+          }
+        ],
+        "marker": "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll"
+      }
+    ],
+    "units": [
+      {
+        "unit_id": "ffmpeg",
+        "kind": "tool",
+        "family": "tools",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "ffmpeg",
+            "abi": "cli",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "pair",
+                "os": "windows",
+                "arch": "x86_64",
+                "backend": "cpu",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "archive",
+                    "file_id": "ffmpeg"
+                  }
+                ],
+                "needs": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "unit_id": "new-asr",
+        "kind": "model",
+        "family": "analysis",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "parakeet-tdt-v3",
+            "abi": "gguf",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "q8_0",
+                "os": "any",
+                "arch": "any",
+                "backend": "any",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "weights",
+                    "file_id": "new-asr"
+                  }
+                ],
+                "needs": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "unit_id": "official-voices",
+        "kind": "data",
+        "family": "voices",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "voices.json",
+            "abi": "v1",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "official",
+                "os": "any",
+                "arch": "any",
+                "backend": "any",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "voices",
+                    "file_id": "official-voices"
+                  }
+                ],
+                "needs": []
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "unit_id": "onnxruntime",
+        "kind": "runtime",
+        "family": "runtime",
+        "label": {
+          "en": "Sample",
+          "ru": "Пример",
+          "zh": "示例",
+          "es": "Ejemplo",
+          "pt": "Exemplo",
+          "fr": "Exemple"
+        },
+        "releases": [
+          {
+            "release_id": "v1",
+            "version": "1.0",
+            "order": 1,
+            "protocol": "onnxruntime",
+            "abi": "1.31.1",
+            "withdrawn": false,
+            "reason": null,
+            "builds": [
+              {
+                "variant": "cpu",
+                "os": "windows",
+                "arch": "x86_64",
+                "backend": "cpu",
+                "requirements": {
+                  "features": []
+                },
+                "roles": [
+                  {
+                    "role": "runtime",
+                    "file_id": "onnxruntime"
+                  }
+                ],
+                "needs": []
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  }
+}

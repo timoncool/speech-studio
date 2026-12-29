@@ -10,6 +10,8 @@ use super::project as sp;
 use crate::engines::stress as stress_engine;
 use crate::text::{prep, pron_dict, stress};
 
+pub(super) mod reading_map;
+
 #[cfg(test)]
 mod compatibility_tests;
 #[cfg(test)]
@@ -40,8 +42,12 @@ impl<'a> Opts<'a> {
         }
     }
 
-    fn rules(&self) -> prep::Opts<'a> {
+    pub(super) fn rules(&self) -> prep::Opts<'a> {
         self.core().rules()
+    }
+
+    pub(super) fn uses_stress_model(&self, text: &str) -> bool {
+        self.stress && crate::engines::get(self.engine).is_some_and(|e| e.reads.stress) && prep::block_lang(text, self.lang) == "ru"
     }
 }
 
@@ -75,9 +81,12 @@ fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stre
 }
 
 pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
-    let model = (prep::block_lang(text, o.lang) == "ru" && o.stress && crate::engines::get(o.engine).is_some_and(|e| e.reads.stress))
-        .then(|| stress_engine::omograph_model(o.models_root));
-    prep::fingerprint(text, &o.rules(), model.as_deref())
+    let model = o.uses_stress_model(text).then(|| stress_engine::omograph_model(o.models_root));
+    fingerprint_compiled(text, o, model.as_deref(), &pron_dict::compiled(o.entries))
+}
+
+pub(super) fn fingerprint_compiled(text: &str, o: &Opts, model: Option<&str>, compiled: &pron_dict::Compiled) -> String {
+    prep::fingerprint_compiled(text, &o.rules(), model, compiled)
 }
 
 pub(crate) struct PrepareText {
@@ -105,7 +114,6 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
         project.settings.lang = lang.clone();
     }
     let block = request.block.as_ref().and_then(|id| project.blocks().find(|b| &b.id == id));
-    let voice = block.and_then(|b| project.voice_of(b));
     // The engine asked about decides whether stress reaches synthesis: the asked one, else the block's, else the project's.
     let engine = match request.engine {
         Some(engine) => {
@@ -116,7 +124,12 @@ pub(crate) fn prepare_text(p: &SpeechPaths, request: PrepareText) -> Result<Text
         }
         None => block.map(|b| project.engine_of(b).to_string()).unwrap_or_else(|| project.settings.engine.clone()),
     };
-    let entries = jobs::dictionary(p, &project);
+    let voice = if crate::engines::is_cloud(&engine) {
+        jobs::CloudVoice::resolve(p, &project, &engine)?.voice
+    } else {
+        block.and_then(|b| project.voice_of(b))
+    };
+    let entries = jobs::checked_dictionary(p, &project)?;
     // The block's language, not the project's: a Russian block in an English project gets placed stress.
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
     let russian = stress::is_russian(&request.text, lang);
@@ -151,7 +164,7 @@ pub(crate) struct UnknownWords {
 
 pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, String> {
     let project = crate::speech::load(&p.workspace, pid)?;
-    let entries = jobs::dictionary(p, &project);
+    let entries = jobs::checked_dictionary(p, &project)?;
     let stresser = if stress_engine::installed(&p.repo_root) {
         Some(stress_engine::shared(&p.models_root)?)
     } else {
@@ -159,7 +172,7 @@ pub(crate) fn unknown_words(p: &SpeechPaths, pid: &str) -> Result<UnknownWords, 
     };
     let mut words: BTreeMap<String, (usize, &'static str)> = BTreeMap::new();
     for b in project.blocks().filter(|b| !b.hidden) {
-        let voice = project.voice_of(b);
+        let voice = jobs::effective_voice(p, &project, b)?;
         let prepared = prepare(
             &b.text,
             &opts(
@@ -415,12 +428,64 @@ mod tests {
     }
 }
 
-/// Отпечаток голоса для ключа: имя, размер и время звука, текст рефа.
 pub fn voice_tag(voices: &Path, name: Option<&str>) -> String {
-    let Some(name) = name else { return "base".into() };
-    let Some(audio) = crate::voices::audio_path(voices, name) else { return format!("missing:{name}") };
-    let meta = std::fs::metadata(&audio).ok();
-    let stamp = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
-    let transcript = crate::voices::read_transcript(voices, name).unwrap_or_default();
-    format!("{name}|{}|{stamp}|{}", meta.map(|m| m.len()).unwrap_or(0), blake3::hash(transcript.as_bytes()).to_hex())
+    VoiceTag::read(voices, name).current
+}
+
+pub(super) struct VoiceTag {
+    pub current: String,
+    pub generation: Option<std::rc::Rc<crate::voices::VoiceGeneration>>,
+    pub previous: Option<String>,
+    file: Option<(String, u64)>,
+}
+
+impl VoiceTag {
+    pub fn preset(name: &str) -> Self {
+        Self { current: format!("preset:{name}"), file: None, generation: None, previous: None }
+    }
+
+    pub fn read(voices: &Path, name: Option<&str>) -> Self {
+        let Some(name) = name else { return Self { current: "base".into(), file: None, generation: None, previous: None } };
+        let missing = || Self { current: format!("missing:{name}"), file: None, generation: None, previous: None };
+        let Some(audio) = crate::voices::audio_path(voices, name) else { return missing() };
+        let Some(generation) = crate::voices::lookup_result(crate::voices::VoiceGeneration::read(voices, name)) else {
+            return missing();
+        };
+        let (size, modified) = match std::fs::metadata(&audio).and_then(|m| Ok((m.len(), m.modified()?))) {
+            Ok(info) => info,
+            Err(e) => {
+                eprintln!("speech: {}: {e}", audio.display());
+                return missing();
+            }
+        };
+        let stamp = match modified.duration_since(std::time::UNIX_EPOCH) {
+            Ok(stamp) => stamp,
+            Err(e) => {
+                eprintln!("speech: {}: {e}", audio.display());
+                return missing();
+            }
+        };
+        let transcript = generation.transcript().unwrap_or_default();
+        let hash = blake3::hash(transcript.as_bytes());
+        let seconds = stamp.as_secs();
+        let legacy = format!("{name}|{size}|{seconds}|{hash}");
+        let previous = if stamp.subsec_nanos() == 0 {
+            legacy.clone()
+        } else {
+            format!("{name}|{size}|{seconds}.{:09}|{hash}", stamp.subsec_nanos())
+        };
+        Self {
+            current: generation.signature(), file: Some((legacy, seconds)),
+            generation: Some(std::rc::Rc::new(generation)), previous: Some(previous),
+        }
+    }
+
+    pub fn legacy(&self, created: u64, own_ref: bool) -> Option<&str> {
+        // Take creation was truncated to seconds: ordering within that second is unknowable.
+        match &self.file {
+            Some((tag, seconds)) => (own_ref || *seconds < created).then_some(tag),
+            None if !own_ref && self.current.starts_with("missing:") => None,
+            None => Some(&self.current),
+        }
+    }
 }

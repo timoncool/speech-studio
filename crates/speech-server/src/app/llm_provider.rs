@@ -34,6 +34,7 @@ pub enum LlmProvider {
     /// Своя Gemma: сервер держим живым, пока провайдер в скоупе (Drop останавливает процесс).
     Local {
         _server: LlamaServer,
+        _components: crate::app::component_sessions::JobSnapshot,
         client: ChatClient,
     },
     /// Локальный сервер пользователя или OpenRouter: только HTTP-клиент.
@@ -71,16 +72,35 @@ pub struct LlmOpen<'a> {
 
 /// Свой llama-server с Gemma; `with_mmproj` — с проектором для кадров (он обязан быть на диске).
 fn start_gemma(o: &LlmOpen, with_mmproj: bool) -> Result<LlmProvider, String> {
-    if !o.llama_bin.is_file() {
-        return Err(t!("llm-llama-server-missing", path = o.llama_bin.display().to_string()));
+    use crate::engines::models;
+    let binary = std::env::var_os("SPEECH_STUDIO_LLAMA_BIN")
+        .map(std::path::PathBuf::from).unwrap_or_else(|| o.llama_bin.to_owned());
+    if !binary.is_file() {
+        return Err(t!("llm-llama-server-missing", path = binary.display().to_string()));
     }
-    if !o.mt_model.is_file() {
-        return Err(t!("llm-gemma-missing", path = o.mt_model.display().to_string()));
+    let snapshot = match crate::jobs::current_components() {
+        Some(snapshot) => snapshot,
+        None => crate::model_storage::sessions(o.repo_root).pin().map_err(|e| e.to_string())?,
+    };
+    let (weights, projector) = if let Some(model) = models::GEMMA.iter().find(|model| o.mt_model.ends_with(model.weights)) {
+        if with_mmproj && !o.mmproj.ends_with(model.mmproj) {
+            return Err("Gemma: incompatible mmproj".into());
+        }
+        models::gemma_paths(o.models_root, &serde_json::json!({"mt": model.quant}), Some(&snapshot), with_mmproj)
+            .map_err(|error| format!("Gemma: {error:#}"))?
+    } else {
+        if with_mmproj {
+            return Err("Gemma: unknown projector ABI".into());
+        }
+        (o.mt_model.to_owned(), o.mmproj.to_owned())
+    };
+    if !weights.is_file() {
+        return Err(t!("llm-gemma-missing", path = weights.display().to_string()));
     }
-    if with_mmproj && !o.mmproj.is_file() {
-        return Err(t!("llm-mmproj-missing", path = o.mmproj.display().to_string()));
+    if with_mmproj && !projector.is_file() {
+        return Err(t!("llm-mmproj-missing", path = projector.display().to_string()));
     }
-    let mut opts = ServerOpts::new(o.llama_bin, o.mt_model);
+    let mut opts = ServerOpts::new(&binary, &weights);
     // the processor's build has no card to put layers on
     if crate::setup::llama_build() == acpp_server::asset::Build::Cpu {
         opts.n_gpu_layers = 0;
@@ -89,11 +109,11 @@ fn start_gemma(o: &LlmOpen, with_mmproj: bool) -> Result<LlmProvider, String> {
         .with_ubatch(crate::engines::models::sel_num(o.models_root, "llama_ubatch").map(|f| f as u32))
         .with_log_file(llama_log_path(o.repo_root));
     if with_mmproj {
-        opts = opts.with_mmproj(o.mmproj);
+        opts = opts.with_mmproj(&projector);
     }
     let server = LlamaServer::start(&opts).map_err(|e| e.localize())?;
     let client = ChatClient::new(server.base_url()).map_err(|e| t!("llm-chat-client", error = e.localize()))?;
-    Ok(LlmProvider::Local { _server: server, client })
+    Ok(LlmProvider::Local { _server: server, _components: snapshot, client })
 }
 
 /// Локальный OpenAI-совместимый сервер: адрес, модель стадии, ключ из хранилища секретов — если он сохранён для

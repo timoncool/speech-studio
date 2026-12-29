@@ -1,4 +1,4 @@
-import { BASE, WINDOW_ID, coded, postCoded, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { ApiError, BASE, WINDOW_ID, apiFetch, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
 
 export type Take = {
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
@@ -34,6 +34,8 @@ export type Block = {
   word_notes?: WordNote[];
   /** Review: approved (its text closed, "voice all again" keeps it) or to fix; empty — not reviewed. */
   review?: Review;
+  approved_take?: number | null;
+  approved_take_inferred?: boolean;
   /** The block's language when it is not the project's; empty — the project's. */
   lang?: string;
   /** The block's own sampling, over its speaker's and the project's. */
@@ -147,6 +149,9 @@ export type BookPreview = {
   /** The names the text shows, the most frequent first. */
   names: { name: string; count: number }[];
 };
+export type BookRemoval = { id: string; kind: "note" | "link"; offset: number; order: number; text: string; before: string; after: string };
+export const newBookRequest = () => ({ id: crypto.randomUUID(), controller: new AbortController() });
+export type BookRequest = ReturnType<typeof newBookRequest>;
 export type HistoryTake = {
   pid: string; project: string; block: string; speaker: string; text: string; n: number; file: string; created: number;
   duration: number; synth_secs: number; rtf: number; seed: number; temperature: number; top_k: number; top_p: number; max_tokens: number;
@@ -176,9 +181,25 @@ export type LintIssue = { block: string; level: "error" | "warn"; kind: string; 
 export const voiceOf = (p: SpeechProject, b: Block) => p.settings.one_voice ? p.settings.voice || null :
   b.voice || (b.lang && b.lang !== p.settings.lang ? p.settings.lang_voices?.[b.lang] : null) || p.cast[b.speaker] || p.settings.voice || null;
 export type TimelineBlock = { block: string; speaker: string; start: number; end: number; voiced: boolean; overlap: { with: string; secs: number } | null; cut_previous: boolean;
+  forecast?: { source: "voice" | "table"; seconds: number; samples: number; spread?: number; available?: number; overflow?: boolean };
   /** The block before it in the export, its take file, the take's whole length, the part kept and the clip's montage. */
   prev: string | null; take: string | null; take_secs: number | null; cut: [number, number] | null; mix: Mix };
 export type ExportProblem = { block: string; state: BlockState | "missing" | "modified" | "duration" };
+export type ExportPart = {
+  file: string; duration: number; chapter?: string | null; chapter_number?: number | null; chapter_title?: string | null;
+  part_number?: number | null; acx?: AcxReport | null;
+  subtitles?: string; subtitle_files?: string[]; table?: string | null; player?: string | null;
+  recipe?: string | null; timings?: string; chapters?: string | null;
+};
+export type EpubSync = "word" | "phrase" | "mixed";
+export type ExportBookResult = { file: string; manifest: string; duration: number; sync: EpubSync };
+export type ExportAudioResult = (ExportPart & {
+  parts?: ExportPart[] | null; stems?: string | null; stems_float?: string | null; manifest?: string; skipped?: number;
+}) | { files: string[]; recipe?: string; parts?: ExportPart[]; duration?: number; acx?: AcxReport | null; skipped?: number };
+export type ExportResult = ExportAudioResult | ExportBookResult;
+export type ExportScope = { kind: "project" } | { kind: "blocks"; ids: string[] } | { kind: "range"; first: string; last: string };
+export type ExportRetry = { export_id: string; part_index: number };
+export type ExportProgress = ExportRetry & { part_total: number; part: ExportPart };
 
 /** How the voicing sounds by the check of the active takes; `light` by the share of checked takes that passed. */
 /** A side of a blind comparison: an engine, a voice (null — the block's) and the take it made. */
@@ -187,7 +208,9 @@ export type AbSide = { engine: string; voice: string | null; take: number };
 export type AbVote = { sides: AbSide[]; picked: number | null };
 export type QualityLight = "green" | "amber" | "red" | "none";
 export type QualityTake = { block: string; chapter: string; speaker: string; take: number; text: string; heard: string; off?: WordOp[]; text_checked: boolean; wer: number; passed: boolean; issues: QcIssue[]; notes: QcNote[]; similarity: number | null; similar: boolean | null };
-export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[] };
+export type ReferenceHint = { block: string; take: number; kind: "possible" | "listen"; take_range?: [number, number]; reference?: { name: string; revision: string; range: [number, number] } };
+export type ReferenceBindingFailure = "unknown_file";
+export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[]; reference_hints?: ReferenceHint[] };
 
 export const speechApi = {
   list: () => getCoded<{ projects: ProjectCard[] }>("/projects"),
@@ -196,7 +219,7 @@ export const speechApi = {
   enrich: (pid: string, ids: string[] | null, mode: "tags" | "punctuation" | "rewrite" = "tags", instruction?: string) => postCoded<{ job_id: string }>(`/projects/${pid}/enrich`, { ...(ids ? { ids } : {}), mode, instruction }),
   /** The director writes what comes next in the project's script; the job's result is the lines to add. */
   extend: (pid: string, minutes: number, direction: string) => postCoded<{ job_id: string }>(`/projects/${pid}/extend`, { minutes, direction }),
-  create: (body: { name?: string; text: string; corpus?: "ru_hard"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
+  create: (body: { name?: string; text: string; corpus?: "ru_hard" | "ru_acting" | "zh_acting" | "zh_acting_holdout" | "ru_prosody"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string; block_chars?: number }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
   /** The project as the server holds it, read to decide what to play: it does not become the window's copy and does not
    * move the revision that copy is at. The read goes around the wrapping fetch of `api` exactly so that its answer's
@@ -207,8 +230,8 @@ export const speechApi = {
     void _status;
     return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
   },
-  /** Replaces all the text of a project (or clears it with an empty text); the project's name, settings and cast stay. */
-  replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
+  /** Replaces the chapters and optionally the name; empty text without files clears the project. */
+  replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" | "markers"; name?: string; files?: { name: string; text: string }[] }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),
   /** Voices again only the words of the char range `from..to` of a block and puts them in place of those of its take.
    * The text and active take the range was measured on go with it: a block changed while the job waited is refused. */
   fragmentVoice: (pid: string, bid: string, body: { from: number; to: number; text: string; expect_text: string; expect_take: number | null }) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fragment`, body),
@@ -221,7 +244,10 @@ export const speechApi = {
   history: (pid?: string) => getCoded<{ takes: HistoryTake[] }>(pid ? `/history?pid=${pid}` : "/history"),
   lint: (pid: string) => getCoded<{ issues: LintIssue[] }>(`/projects/${pid}/lint`),
   autoCast: (pid: string) => getCoded<{ picks: { speaker: string; voice: string | null }[] }>(`/projects/${pid}/auto-cast`),
-  exportCheck: (pid: string) => getCoded<{ problems: ExportProblem[] }>(`/projects/${pid}/export-check`),
+  exportCheck: (pid: string, target?: string | ExportScope) => getCoded<{ problems: ExportProblem[] }>(
+    `/projects/${pid}/export-check${target === undefined ? "" : typeof target === "string"
+      ? `?chapter=${encodeURIComponent(target)}` : `?scope=${encodeURIComponent(JSON.stringify(target))}`}`,
+  ),
   /** Mends the block's failed take where it went wrong, or voices the block again whole. */
   fix: (pid: string, bid: string) => postCoded<{ job_id: string }>(`/projects/${pid}/blocks/${bid}/fix`, {}),
   /** A take of the block by each side's engine and voice, the active take kept; the job's result names the takes. */
@@ -230,7 +256,16 @@ export const speechApi = {
   /** Recognition checks the ready takes now: `ids`, or every one whose words were not checked. */
   check: (pid: string, ids?: string[]) => postCoded<{ job_id: string }>(`/projects/${pid}/check`, ids ? { ids } : {}),
   timeline: (pid: string) => getCoded<{ blocks: TimelineBlock[] }>(`/projects/${pid}/timeline`),
-  export: (pid: string, format: ExportFormat, chapter?: string, perBlock = false, partMinutes = 0, allowDuration = false, quality: ExportQuality = {}, perChapter = false, stems = false, allowUnvoiced = false) => postCoded<{ job_id: string }>(`/projects/${pid}/export`, { format, chapter, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality }),
+  export: (pid: string, format: ExportFormat | "epub", target?: string | ExportScope, perBlock = false, partMinutes = 0, allowDuration = false, quality: ExportQuality = {}, perChapter = false, stems = false, allowUnvoiced = false,
+    options: { template?: string; subfolder?: string; retry?: ExportRetry } = {}) => {
+    const chapter = typeof target === "string" ? target : undefined;
+    const scope = typeof target === "object" ? target : undefined;
+    if (format === "epub" && (scope || options.retry || options.template || options.subfolder)) throw new ApiError("bad_request", "epub");
+    const body = format === "epub"
+      ? { format, ...(chapter !== undefined ? { chapter } : {}), ...(allowDuration ? { allow_duration: true } : {}) }
+      : { format, chapter, scope, per_block: perBlock, part_minutes: partMinutes || undefined, per_chapter: perChapter || undefined, stems: stems || undefined, allow_duration: allowDuration || undefined, allow_unvoiced: allowUnvoiced || undefined, ...quality, ...options };
+    return postCoded<{ job_id: string }>(`/projects/${pid}/export`, body);
+  },
   exportsToFolder: (pid: string, files: string[], folder?: string) => postCoded<{ folder: string | null; copied?: number }>(`/projects/${pid}/exports-to-folder`, folder ? { files, folder } : { files }),
   fromSubtitles: (file: File, name?: string) => {
     const form = new FormData();
@@ -258,14 +293,44 @@ export const speechApi = {
     if (keep) form.append("keep", "1");
     return fetch(`${BASE}/projects/${pid}/blocks/${block}/ref`, { method: "POST", body: form }).then(coded<SpeechProject>);
   },
-  bookPreview: (file: File) => {
+  bookPreview: (file: File, request = newBookRequest(), uploaded?: () => void) => {
     const form = new FormData();
     form.append("file", file, file.name);
-    return fetch(`${BASE}/books/preview`, { method: "POST", body: form }).then(coded<BookPreview>);
+    const { signal } = request.controller;
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    return new Promise<Response>((resolve, reject) => {
+      signal.throwIfAborted();
+      xhr.open("POST", `${BASE}/books/preview`);
+      xhr.setRequestHeader("x-speech-window", WINDOW_ID);
+      xhr.setRequestHeader("x-book-import-id", request.id);
+      xhr.upload.onload = () => uploaded?.();
+      xhr.onload = () => {
+        try {
+          resolve(new Response(xhr.responseText, { status: xhr.status }));
+        } catch (error) { reject(error); }
+      };
+      xhr.onerror = xhr.ontimeout = () => reject(new ApiError("network", ""));
+      xhr.onabort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+      xhr.send(form);
+    }).finally(() => signal.removeEventListener("abort", abort)).then(coded<BookPreview>);
   },
-  bookChapter: (id: string, index: number) => getCoded<{ title: string; text: string }>(`/books/${id}/chapters/${index}`),
-  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean }) =>
-    postCoded<{ project_id: string; project?: SpeechProject; stats?: RebuildStats; backup?: string }>("/projects/from-book", body),
+  bookChapter: (id: string, index: number, signal?: AbortSignal) =>
+    apiFetch(`${BASE}/books/${id}/chapters/${index}`, { signal }).then(coded<{ title: string; text: string; removals?: BookRemoval[] }>),
+  fromBook: (body: { id: string; name?: string; voice: string | null; chapters: { index: number; title?: string; text?: string }[]; names?: string[]; dialogue?: boolean; into?: string; dry_run?: boolean; block_chars?: number }, request = newBookRequest()) =>
+    apiFetch(`${BASE}/projects/from-book`, {
+      method: "POST", signal: request.controller.signal,
+      headers: { "Content-Type": "application/json", "x-book-import-id": request.id },
+      body: JSON.stringify({ ...body, summary_only: true }),
+    }).then(coded<{ project_id: string; project?: SpeechProject; stats?: RebuildStats; backup?: string }>),
+  cancelBookImport: async (id: string) => {
+    const response = await apiFetch(`${BASE}/books/imports/${encodeURIComponent(id)}/cancel`, {
+      method: "POST", signal: AbortSignal.timeout(10_000),
+    });
+    const result = await coded<{ cancelled: boolean }>(response);
+    if (response.status !== 200 || result?.cancelled !== true) throw new ApiError("invalid_response", "cancelled");
+  },
   renders: () => getCoded<{ renders: Render[] }>("/renders"),
   exports: (pid: string) => getCoded<{ files: { file: string; bytes: number; mtime: number }[]; dir: string }>(`/projects/${pid}/exports`),
   revealExport: (pid: string, file: string) => postCoded<{ ok: boolean }>(`/projects/${pid}/exports/${encodeURIComponent(file)}/reveal`, {}),
@@ -278,12 +343,14 @@ export const speechApi = {
   },
   engines: () => getCoded<{ engines: EngineCaps[] }>("/engines"),
   stress: (text: string, lang: string) => postCoded<StressResult>("/text/stress", { text, lang }),
+  spellNumerals: (body: { locale: string; blocks: { text: string; lang: string; engine: string }[] }) =>
+    postCoded<{ blocks: (string | null)[] }>("/text/spell-numerals", body),
   directSpeech: (text: string) => postCoded<{ parts: { speech: boolean; text: string }[]; speaker: string }>("/text/direct-speech", { text }),
   prepare: (text: string, pid?: string, block?: string, engine?: string) => postCoded<{ prepared: Prepared; stress_applied: boolean; stress_missing: boolean }>("/text/prepare", { text, pid, block, engine }),
   dictionary: () => getCoded<{ entries: DictEntry[] }>("/dictionary"),
   projectDictionary: (pid: string) => getCoded<{ entries: DictEntry[] }>(`/projects/${pid}/dictionary`),
-  saveProjectDictionary: (pid: string, entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", `/projects/${pid}/dictionary`, { entries }),
-  saveDictionary: (entries: DictEntry[]) => sendCoded<{ entries: DictEntry[] }>("PUT", "/dictionary", { entries }),
+  saveProjectDictionary: (pid: string, entries: DictEntry[], base?: number) => putDictionary(pid, entries, base),
+  saveDictionary: (entries: DictEntry[], base?: string) => putDictionary(null, entries, base),
   importDictionary: (file: File) => {
     const form = new FormData();
     form.append("file", file, file.name);
@@ -312,6 +379,16 @@ export const speechApi = {
 };
 
 export const activeTake = (b: Block): Take | null => (b.active == null ? null : b.takes.find((t) => t.n === b.active) ?? null);
+
+export function sameRecording(a: Take | null | undefined, b: Take | null | undefined): boolean {
+  return !!a && !!b && a.n === b.n && !!a.file?.trim() && a.file === b.file && a.key === b.key && a.created === b.created;
+}
+
+export function reviewableTake(block: Block): Take | null {
+  if (block.pinned != null && block.pinned !== block.active) return null;
+  const matches = block.takes.filter(take => take.n === block.active);
+  return matches.length === 1 && matches[0].file?.trim() ? matches[0] : null;
+}
 
 export const newId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 10);
 
@@ -369,7 +446,9 @@ export function sourceOffsets(source: string, value: string, from: number, to: n
   }
   const index = (utf16: number) => Array.from(value.slice(0, Math.max(0, Math.min(utf16, value.length)))).length;
   const offset = (i: number) => (i < starts.length ? starts[i] : source.length);
-  return [offset(index(from)), offset(index(to))];
+  // A split pair counts as one in the prefix, rounding the end up. Round only a nonempty selection's start down.
+  const splitStart = from < to && from > 0 && value.codePointAt(from - 1)! > 0xffff;
+  return [offset(index(splitStart ? from - 1 : from)), offset(index(to))];
 }
 
 export const newEntry = (find = "", say = ""): DictEntry => ({

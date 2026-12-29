@@ -6,6 +6,111 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Added
+
+- **Component catalogue.** The local API can check for a signed catalogue update without applying it, then accept only the revision and digest you reviewed. These controls are for the studio window, not agent tools.
+- **Voice references.** The API can select a clip from the current or original recording, then save it as a separate voice. If the recording or transcript has changed since selection, the edit is refused.
+- **Assistant API.** Chat can use the configured local server without an OpenRouter key. Each request must identify the server that supplied the model list, so a settings change cannot silently redirect the conversation.
+
+- **Editing dialogue.** Set a speaker and add the next line directly in a block, without opening the settings panel. Choose an existing speaker or type a new name.
+- **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
+
+### Fixed
+
+- **Windows packaging.** Verify the six bundled runtime libraries in staging and reject missing, skipped or mismatched setup checks.
+- **Voice selection.** Each block shows which voice or reference the selected engine will use. Language and transcript warnings leave the saved choice intact. Use the arrow keys to switch variants.
+- **Show exported files.** Speech Studio now reports when the file manager cannot start and refuses to reveal links outside the export folder.
+- **Assistant.** Choose between a connected agent, your own model server and OpenRouter. Server model selection is separate from the director. Chats stay with their recipient, and failed model lists can be retried without sending a message.
+- **Model storage.** Installation, repair and removal now use the selected library consistently, even when it is on a different drive. Removing an archive preserves unrelated files next to it.
+- **Privacy.** Anonymous usage statistics and online news now require separate choices. Both start off, even after upgrading from a version with one shared setting. Manual problem reports remain available.
+- **Editing through MCP.** Project and pronunciation dictionary tools now return the revision they read or saved. Editing that revision detects newer changes instead of overwriting them.
+- **Editor drag and speech queue.** Reordering keeps offscreen rows unloaded and preserves selection and undo. Silent Drama cues no longer require a voice or a model; existing recordings remain available for export.
+- **Release checks.** Verify the Windows updater signature before staging its installer and exercise paired media tools offline.
+- **Speech projects.** Projects created from registered corpora keep their imported text without assigning a voice automatically.
+- **Higgs Audio v3 settings.** The external model folder selector now distinguishes saved and draft paths, and uses localized apply, clear and error messages in all six languages.
+- **French editor.** The action menu for a selection now reads “Actions groupées”.
+- **Speech engines.** A loader waits for the previous voice and outstanding unloads sharing its memory, without blocking a separate CPU or accelerator queue.
+- **Editor and tools.** Added a per-snapshot continuation index, tested tool profiles and expanded regression coverage for pronunciation imports, tokenization and project storage.
+- **Editor and player controls.** The bridge now exposes typed commands instead of reading arbitrary page content. It respects hidden text and keeps ordinary clipboard text intact.
+- **Hub privacy.** A refresh after disabling news reports a translated error without contacting the Hub.
+- **Linux playback.** Centered mono take previews in WebKit keep the original file untouched and support repeated and parallel range requests.
+- **Synthesis keys.** A batch shares one pronunciation dictionary snapshot. Drama takes are refreshed for newly spoken parentheticals without invalidating unchanged numeric years.
+- **Device discovery.** Vulkan discovery distinguishes physical adapters from visible GGML slots and rejects ambiguous identities.
+- **Job progress.** Take notifications no longer replace the overall stage and percentage for late listeners. Progress callbacks cannot overwrite a finished job.
+- **Practice projects.** Built-in acting and prosody exercises preserve the original lines and keep Mandarin holdouts separate from practice.
+- **Live speech recognition.** GigaAM reconnects to the current audio server at the start of each phrase. A server restart between phrases no longer leaves the listener tied to the previous process.
+- **Editing with filters.** Holding the play button on a neighbouring row no longer makes the row jump before the click lands. Undo and switching projects no longer bring back obsolete edit panels.
+- **Privacy choices.** First run and Settings offer separate choices for Hub news and anonymous statistics. Downloading a model or continuing setup no longer confirms either choice.
+- **Project text API.** Replace the script with chapters from several files, or use chapter markers in one text. Invalid files no longer risk clearing the previous script.
+- **Book projects.** Reordering chapters retains their own recordings and approvals, even when two chapters contain the same paragraph.
+- **Dictionary tools.** Agents can read long dictionaries in pages. A replacement request that omits its list of rules is rejected rather than emptying the dictionary.
+- **Windows transcription.** Installing the current engine archive retires an older standalone DLL and its receipt only when both match a known release. Unidentified files stay in place.
+- **Live playback.** Stopping a project no longer cuts off queued speech from another project. When a revised audio stream marks a retry, playback skips samples you have already heard.
+- **Listening.** Speech recognition and speaker detection take turns when they use the same audio server. Stopping a waiting job no longer unloads a model on another device.
+- **Pronunciation dictionaries.** Dictionary matches, counts and take reuse now agree for Greek letters with combining marks, dotted İ and other Unicode words. A change to a rule takes effect even if the dictionary file stays the same size.
+- **Saving exports.** Save As and folder copies check destinations before copying. They refuse to overwrite recordings or project files and copy to temporary files first.
+- **Script and subtitle import.** Speaker labels can span chapters and source files. VTT voice tags and ASS speaker names take priority, and repeated lines keep their original time spans.
+- **Microphone recordings.** If cleanup or transcription cannot start, a saved recording stays in the voice library with a warning instead of looking like a failed recording.
+- **Qwen3-TTS Base.** New phrases reconnect to a replaced audio server. If the chosen weights have changed, the app asks you to reload instead of switching voices mid-job.
+- **Pronunciation dictionaries.** After reconnecting, the editor reads the current dictionary before saving. If another window has edited it, your save no longer overwrites those changes.
+- **Floating monitor.** The panel and its return button stay on screen when you drag it, resize the window or change the interface scale. You can dock it again with the keyboard.
+- **Help.** The close button stays visible on narrow screens, including when the monitor floats over the editor. Scroll the article and its engine table separately.
+- **Voice previews.** A preview can be pinned to the recording you selected. A missing recording now returns a not-found response without creating a voice folder or a lock file.
+- **GPU detection.** The studio now matches visible NVIDIA devices to their own memory readings, even when two cards have the same name or the driver lists them in a different order.
+- **Playback.** The editor opens just the current take instead of preloading the next one. This avoids competing for a second decoder on Linux. Late events from the previous take no longer interrupt playback.
+- **Long timelines.** The editor calculates the space available for each line in one pass instead of scanning the whole book for every line.
+- **Speech engines.** Higgs and Supertonic reconnect to the current audio.cpp server between phrases. Switching models on a shared device now waits for the current request.
+- **Agent tools.** Large results retain their complete structured data even when the preview is shortened, up to a 64 MiB message limit. An agent replacing a phrase can also supply the text and take it selected, so that an intervening edit can be detected.
+- **Take checks.** After trimming, speech recognition and audio checks now listen only to the part you kept. A written pause only explains a gap in its own place. Cancelling a check or editing the source while it runs no longer publishes an outdated result.
+- **Live conversations.** Opening settings no longer starts a microphone recording. Start a test explicitly, then play it back. On narrow screens you can still reach the style picker, playback controls and all three settings tabs.
+- **Assistant and setup.** The assistant panel now fits the window at larger interface scales, and model preset choices stay readable on narrow screens.
+
+- **Project recovery.** A speech project and its pronunciation dictionary now reopen as a matching pair after an interrupted save. Conflicting writes can no longer silently combine parts of two saves.
+- **Component updates.** A signed catalogue that disagrees with its mirror stays blocked even if the other mirror goes offline.
+- **Model storage.** Installed model files and their markers are now checked in the models folder you selected, not in another profile's default folder. Shared tools still use the app folder.
+- **Transcript editing.** Clients that send the revision they read now get a conflict instead of overwriting a newer change to a Listening project.
+- **Activity log.** The assistant now records restored projects, imported tracks and voices created from a recording, but skips read-only dictionary imports and reused voice exports.
+- **Small windows and high zoom.** Selection actions now fold into a single row so you can keep typing in a new line. When the top bar runs out of room, its More menu keeps settings, language and other actions in reach.
+- **Retaking a phrase.** Speech Studio now checks that a selection maps to a distinct stretch of audio before splicing a take. If a repeated word is missing from the recording, the editor no longer guesses which occurrence to cut.
+
+- **Component updates.** If a file fails validation or you cancel during installation, Speech Studio keeps the previous installation. A retry can reuse verified downloads.
+
+- **Sentence repair.** A stage direction with several sentences no longer splits a line in the wrong place. Re-recording just one phrase keeps its delivery cues without borrowing them from a neighboring sentence.
+- **Live conversations.** Repeating a short answer such as “Yes” now gives each reply its own place in the conversation. Late replies no longer appear to be speaking after you stop them.
+- **Voice library.** A late transcription can no longer replace your edits. Restoring a trimmed voice also restores its original text and word timings.
+- **Playback.** With continuous playback off, Play stops at the end of the selected block. With it on, Play skips missing or outdated takes without starting a new synthesis job.
+- **Concurrent edits.** Moving a block or sound clip now keeps independent edits made in another window. Reusing a take number no longer transfers approval to a different recording.
+- **Project restore.** A late save no longer leaves an empty folder that prevents restoring a deleted speech or listening project.
+- **Exports.** Switching files or projects clears old save and share messages. A file still loading when you switch is no longer sent to the share sheet, and double-clicking an action starts it only once.
+- **Long projects.** Scrolling while pressing a control no longer interrupts the click or replaces the field you're editing. Escape closes one layer of help at a time.
+- **Project saves.** A late reply no longer replaces the revision number from a newer project or dictionary request. Speech Studio clears those numbers when it reconnects to the service.
+- **Assistant.** When an external agent answers your questions, opening the chat no longer requires the OpenRouter model list. Cancelling a question also removes it from the agent's queue.
+- **Transcripts.** Chinese and Japanese words no longer have artificial gaps between them. Splitting and rejoining a line preserves spacing in mixed-language text and decimal numbers.
+- **Drama 3 status.** A line containing only stage directions or pauses no longer appears to be waiting for speech. Recorded and approved takes keep their existing status.
+- **macOS setup.** The video download tools now use the correct package size and Deno checksum.
+- **Voice library.** Browsing the catalogue leaves local voice cards alone. If the catalogue changes during a batch download, Speech Studio stops, keeps the voices it has already downloaded and refreshes the list so you can choose again.
+- **Assistant privacy.** The built-in chat can no longer create or replace your API key, even in a batch of actions. You can still create one in Settings.
+- **Project saves.** The project revision now travels with the project and survives a restart. If the project changes during a read or a client tries to replace it using an old revision, Speech Studio asks the client to reload.
+- **Voice samples.** Speech Studio can split timed Chinese, Japanese and Korean references at sentence endings without cutting through overlapping words. The selected clip includes only as much silence as the time limit allows.
+- **Windows setup.** The runtime check now reports a missing `MSVCP140_ATOMIC_WAIT.dll`, which ONNX Runtime needs for CUDA.
+- **Voice downloads.** The audio and transcript come from the same catalog revision. An interrupted download leaves the earlier files in place, and a new download will not overwrite a locally edited voice.
+- **App version.** The main window, Live widget and startup logs now use the version of the running desktop app, even if the bundled interface or server has a different version. The web version still shows its own build number.
+- **Drama 3.** Short phrases in parentheses stay in the narration unless they are a known direction. An ordinary number in brackets no longer makes the text before a colon disappear (#79).
+- **Book import.** EPUB chapters that share a file keep their own headings and reading order. FB2 epigraphs, nested headings and text between chapters no longer disappear.
+- **Live conversations.** Smart Turn falls back to a pause when speech recognition is using the same server. Speech that has not passed the voice gate no longer reaches an agent or interrupts playback.
+- **Component updates.** llama.cpp, audio.cpp and Qwen now follow the selected CPU or GPU build. Speech Studio also recognises a library whose size changed after an update.
+- **Long transcripts.** The OpenAI-compatible transcription endpoint returns the full text, subtitles or JSON. Agent previews still fit the MCP response limit.
+- **Linux.** The AppImage can reuse its GStreamer cache on the next launch (#95). On Wayland with XWayland available, set `SPEECH_STUDIO_XWAYLAND=1` to try X11 first without replacing a custom GTK backend (#93).
+- **Reading and project lists.** Opening or retrying the recent project list no longer lets an older response overwrite the new one. Long books keep a visible row on screen when a delayed scroll notification arrives for its old placeholder.
+- **Keyboard, touch and small screens.** Escape and Enter keep the focus in the selection field. Touch a hint to open it, or move the pointer onto the explanation to read the whole text. The main settings window also stays usable at high interface scales (#87).
+- **Voice tools after an update.** Speech Studio now replaces obsolete ONNX Runtime paths from its own installation and respects custom paths you set yourself.
+- **Private settings.** Key and proxy changes no longer put credentials in the activity journal or its diagnostic copy. Assistant step previews hide private inputs and results. The journal also keeps the last entry when a file has no final line break.
+- **Private tool inputs.** Assistant history keeps your conversation without storing raw tool arguments and results. The studio also hides the new local API key and the examples containing it in screenshots it shares with an agent.
+- **Russian stress and voice checks together.** RUAccent and WeSpeaker now share one ONNX Runtime environment, so starting one no longer tries to create a second environment for the other (#76).
+- **Project settings in small windows.** You can reach the title, close button and last setting even when the interface is enlarged (#86).
+- **Interface scale.** Dragging the slider previews the percentage and applies it when you release it. Hints and lists stay beside their controls, and Escape closes the popup before the dialog behind it (#87).
+- **Report a problem.** After a successful report you can open a fresh form without leaving Settings. A failed report keeps your draft, and a hidden form no longer intercepts Escape.
+
 ## 0.6.0 — 2026-12-10
 
 ### Added

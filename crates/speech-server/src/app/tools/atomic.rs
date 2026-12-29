@@ -52,7 +52,8 @@ pub(super) fn tools() -> Vec<Tool> {
 
 pub(super) async fn run(name: &str, args: &Value) -> Result<Value, String> {
     let seconds = args.get("seconds").and_then(Value::as_u64).unwrap_or(WAIT).clamp(1, WAIT_LONGEST);
-    run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await
+    let answer = run_until(name, args, Instant::now() + Duration::from_secs(seconds)).await.map_err(super::agent_text)?;
+    agent_answer(name, answer)
 }
 
 /// The same work with a deadline of the caller's own (the OpenAI-compatible routes wait for the whole result).
@@ -161,6 +162,17 @@ fn local_path(args: &Value) -> Result<String, String> {
 /// The project settings a one-call voicing takes over the engine's defaults, as POST /projects names them.
 pub(crate) const ENGINE_SETTINGS: &[&str] = &["temperature", "top_k", "top_p", "max_tokens", "steps", "loudness"];
 
+pub(super) fn reused_export(made: &Value, exports: &Value, format: &str) -> Option<Value> {
+    if made["existing"] != true {
+        return None;
+    }
+    // The export job strips trailing dots from the title, so use the actual file name (#19).
+    let dir = exports["dir"].as_str()?;
+    let suffix = format!(".{format}");
+    let file = exports["files"].as_array()?.iter().filter_map(|f| f["file"].as_str()).find(|name| name.ends_with(&suffix))?;
+    Some(json!({ "done": true, "reused": true, "project_id": made["project_id"], "file": std::path::Path::new(dir).join(file) }))
+}
+
 async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
     let said = text(args, "text")?;
     let format = args.get("format").and_then(Value::as_str).unwrap_or("flac").to_string();
@@ -187,17 +199,8 @@ async fn speak(args: &Value, until: Instant) -> Result<Value, String> {
     let made = ok(Method::POST, "/projects".into(), Some(asked)).await?;
     let pid = made["project_id"].as_str().ok_or("POST /projects answered no project_id")?.to_string();
     let exports = ok(Method::GET, format!("/projects/{}/exports", segment(&pid)), None).await?;
-    // Reuse an existing project's export of this format by its real name on disk, not one rebuilt from the project
-    // title: a title ending in "." would become "name..format" and never be found (#19 — the export job already
-    // strips a trailing dot when it writes the file).
-    if made["existing"] == true {
-        if let Some(dir) = exports["dir"].as_str() {
-            if let Some(file) =
-                exports["files"].as_array().into_iter().flatten().filter_map(|f| f["file"].as_str()).find(|n| n.ends_with(&format!(".{format}")))
-            {
-                return Ok(json!({ "done": true, "project_id": pid, "file": std::path::Path::new(dir).join(file) }));
-            }
-        }
+    if let Some(answer) = reused_export(&made, &exports, &format) {
+        return Ok(answer);
     }
     if let Some(active) = running_on(&pid).await? {
         match wait(active["id"].as_str().unwrap_or_default(), until).await? {
@@ -257,10 +260,45 @@ async fn transcribe(args: &Value, until: Instant) -> Result<Value, String> {
         Err(waiting) => return Ok(waiting),
     };
     let written = ok(Method::POST, format!("/listen/{}/export", segment(&pid)), Some(json!({ "format": file_format, "speakers": true, "times": true }))).await?;
-    let full = written["text"].as_str().unwrap_or_default();
-    const LIMIT: usize = 60_000;
-    let shown: String = full.chars().take(LIMIT).collect();
-    Ok(json!({ "done": true, "project_id": pid, "format": format, "transcript": shown, "cut": full.chars().count() > LIMIT, "file": written["file"] }))
+    transcript_result(&pid, format, written)
+}
+
+fn transcript_result(pid: &str, format: &str, mut written: Value) -> Result<Value, String> {
+    if !written["text"].is_string() {
+        return Err(format!("POST /listen/{pid}/export answered without a text string"));
+    }
+    let mut answer = json!({ "done": true, "project_id": pid, "format": format, "cut": false, "file": written["file"] });
+    answer["transcript"] = written["text"].take();
+    Ok(answer)
+}
+
+fn agent_answer(name: &str, answer: Value) -> Result<Value, String> {
+    let mut answer = super::redact(answer);
+    if name != "transcribe_file" || answer["done"] != true {
+        return Ok(answer);
+    }
+    let Value::String(mut transcript) = std::mem::replace(&mut answer["transcript"], Value::String(String::new())) else {
+        return Err("transcribe_file answered without a transcript string".into());
+    };
+    // MCP keeps structuredContent only if the entire pretty-printed object fits, including JSON escapes.
+    let overhead = serde_json::to_vec_pretty(&answer).map_err(|e| e.to_string())?.len();
+    let mut remaining = super::LIMIT.checked_sub(overhead).ok_or("transcript metadata exceeds the MCP limit")?;
+    for (offset, ch) in transcript.char_indices() {
+        let bytes = match ch {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{08}' | '\u{0c}' => 2,
+            '\u{00}'..='\u{1f}' => 6,
+            _ => ch.len_utf8(),
+        };
+        if bytes > remaining {
+            transcript.truncate(offset);
+            transcript.shrink_to_fit();
+            answer["cut"] = Value::Bool(true);
+            break;
+        }
+        remaining -= bytes;
+    }
+    answer["transcript"] = Value::String(transcript);
+    Ok(answer)
 }
 
 async fn verify(args: &Value, until: Instant) -> Result<Value, String> {
@@ -282,5 +320,76 @@ async fn separate(args: &Value, until: Instant) -> Result<Value, String> {
         Err(state) => Ok(pending("separate_file", None, &state)),
         Ok(result) if result.is_null() => ok(Method::POST, "/separate".into(), Some(json!({ "path": path }))).await,
         Ok(result) => Ok(result),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::tools::LIMIT;
+
+    #[test]
+    fn only_a_matching_export_of_an_existing_project_is_reused() {
+        let exports = json!({"dir": "exports", "files": [{"file": "chapter.mp3"}, {"file": "chapter.flac"}]});
+        let made = json!({"existing": true, "project_id": "p42", "name": "chapter."});
+        let file = std::path::Path::new("exports").join("chapter.flac");
+        assert_eq!(reused_export(&made, &exports, "flac").unwrap(), json!({
+            "done": true, "reused": true, "project_id": "p42", "file": file
+        }));
+        assert!(reused_export(&made, &exports, "wav").is_none());
+        assert!(reused_export(&made, &json!({"dir": "exports", "files": []}), "flac").is_none());
+        assert!(reused_export(&json!({"existing": false, "project_id": "new"}), &exports, "flac").is_none());
+    }
+
+    fn check_recipients(format: &str, text: &str) -> Value {
+        let file = format!("Запись \"А\".{format}");
+        let full = transcript_result("project-1", format, json!({"file": file, "text": text})).unwrap();
+        assert_eq!(full["cut"], false);
+        assert_eq!(full["transcript"], text);
+        let preview = agent_answer("transcribe_file", full.clone()).unwrap();
+        let shown = preview["transcript"].as_str().unwrap();
+        assert!(text.starts_with(shown) && !shown.contains("ФИНАЛ-4829"));
+        assert_eq!(preview["done"], true);
+        assert_eq!(preview["cut"], true);
+        assert_eq!(preview["project_id"], "project-1");
+        assert_eq!(preview["file"], file);
+        assert_eq!(preview["format"], format);
+        let size = serde_json::to_string_pretty(&preview).unwrap().len();
+        assert!((LIMIT - 6..=LIMIT).contains(&size), "{size}");
+        full
+    }
+
+    #[tokio::test]
+    async fn long_exports_reach_all_five_http_formats_but_only_a_preview_reaches_agents() {
+        crate::app::openai_api::boundary_tests::check_long_transcriptions(check_recipients).await;
+    }
+
+    #[test]
+    fn agent_preview_budgets_utf8_and_json_escapes_not_characters() {
+        let wide = format!("{}ФИНАЛ-4829", "Я\u{1f399}".repeat(16_000));
+        assert!(wide.chars().count() < LIMIT && wide.len() > LIMIT);
+        check_recipients("text", &wide);
+        let escaped = format!("{}ФИНАЛ-4829", "\"\\\n\r\t\u{08}\u{0c}\u{01}".repeat(6_000));
+        assert!(escaped.len() < LIMIT);
+        check_recipients("text", &escaped);
+    }
+
+    #[test]
+    fn agent_preserves_fitting_transcripts_pending_and_other_tools() {
+        let small = transcript_result("p", "text", json!({"file": "a.txt", "text": "Фраза\n"})).unwrap();
+        assert_eq!(small["cut"], false);
+        assert_eq!(small["transcript"], "Фраза\n");
+        assert_eq!(agent_answer("transcribe_file", small.clone()).unwrap(), small);
+        let mut exact = small;
+        let padding = LIMIT - serde_json::to_vec_pretty(&exact).unwrap().len();
+        exact["transcript"] = json!(format!("Фраза\n{}", "x".repeat(padding)));
+        assert_eq!(agent_answer("transcribe_file", exact.clone()).unwrap(), exact);
+        let waiting = json!({"done": false, "job": {"id": "running"}});
+        assert_eq!(agent_answer("transcribe_file", waiting.clone()).unwrap(), waiting);
+        let other = json!({"done": true, "file": "spoken.wav"});
+        assert_eq!(agent_answer("speak_text", other.clone()).unwrap(), other);
+        for broken in [json!({}), json!({"text": null})] {
+            assert!(transcript_result("p", "text", broken).is_err());
+        }
     }
 }

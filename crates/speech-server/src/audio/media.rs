@@ -1,9 +1,101 @@
 //! ffmpeg/ffprobe-обёртки для analyze. Порт нужных кусков dubengine/media.py: probe (длительность,
 //! видеопоток, fps, кодек) и extract_audio -> wav 16k mono. Тяжёлого ничего: только вызовы бинарей.
 
+pub(crate) mod acting_process;
+
 use serde_json::Value;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use crate::app::component_sessions::JobSnapshot;
+
+static SERVICE_ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub(crate) fn set_service_root(root: &Path) -> std::io::Result<()> {
+    let root = std::path::absolute(root)?;
+    if SERVICE_ROOT.get_or_init(|| root.clone()) != &root {
+        return Err(std::io::Error::other("media root changed: restart required"));
+    }
+    Ok(())
+}
+
+pub(crate) fn executable(path: &Path) -> Result<(), String> {
+    let meta = path.metadata().map_err(|e| format!("{}: {e}", path.display()))?;
+    if !path.is_absolute() || !meta.is_file() {
+        return Err(format!("invalid executable: {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!("not executable: {}", path.display()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn tool_snapshot(root: &Path) -> Result<JobSnapshot, String> {
+    match crate::jobs::current_components() {
+        Some(snapshot) => Ok(snapshot),
+        None => crate::model_storage::sessions(root).pin().map_err(|e| e.to_string()),
+    }
+}
+
+struct MediaPair {
+    dir: PathBuf,
+    _snapshot: Option<JobSnapshot>,
+}
+
+fn media_pair() -> Result<MediaPair, String> {
+    let root = SERVICE_ROOT.get().map(PathBuf::as_path);
+    let snapshot = match root {
+        Some(root) => Some(tool_snapshot(root)?),
+        None => crate::jobs::current_components(),
+    };
+    let dir = media_directory(root, snapshot.as_ref())?;
+    Ok(MediaPair { dir, _snapshot: snapshot })
+}
+
+pub(crate) fn media_directory(root: Option<&Path>, snapshot: Option<&JobSnapshot>) -> Result<PathBuf, String> {
+    crate::jobs::check_cancelled()?;
+    let mut version = |cmd: &mut Command| {
+        let output = dub_core::proc::output(cmd).map_err(|e| e.to_string())?;
+        if !output.status.success() {
+            return Err(format!("-version: {}", output.status));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    if let Some(snapshot) = snapshot {
+        match snapshot.acquire("ffmpeg") {
+            Ok(lease) => {
+                let lookup = |name| lease.lookup(&format!("tools/ffmpeg/{name}")).map_err(|e| e.to_string());
+                let pair = [lookup(FFMPEG)?, lookup(FFPROBE)?];
+                for path in &pair { executable(path)?; }
+                smoke::check_build(&pair, &mut version)?;
+                lease.confirm(lease.generation(), true).map_err(|e| e.to_string())?;
+                return Ok(pair[0].parent().unwrap().to_owned());
+            }
+            Err(e) if e.to_string() == "not_selected" => {}
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    let homebrew = cfg!(all(target_os = "macos", target_arch = "aarch64"))
+        .then_some(Path::new("/opt/homebrew/bin"));
+    let paths = media_paths(std::env::var_os("PATH").as_deref(), homebrew);
+    smoke::select_directory(root, &paths, version)
+}
+
+fn media_paths(path: Option<&OsStr>, homebrew: Option<&Path>) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = path.into_iter().flat_map(std::env::split_paths)
+        .filter(|dir| dir.is_absolute() && (dir.join(FFMPEG).is_file() || dir.join(FFPROBE).is_file()))
+        .collect();
+    if let Some(bin) = homebrew {
+        if !paths.iter().any(|dir| dir == bin) {
+            paths.push(bin.to_owned());
+        }
+    }
+    paths
+}
 
 #[cfg(windows)]
 const FFMPEG: &str = "ffmpeg.exe";
@@ -20,9 +112,9 @@ pub struct MediaMeta {
     pub duration: f64,
 }
 
-/// ffprobe -show_format -show_streams (json) -> MediaMeta. Ошибка если нет видеопотока/длительности.
-pub fn probe(input: &Path) -> Result<MediaMeta, String> {
-    let out = dub_core::proc::host_command(FFPROBE)
+fn probe_command(ffprobe: &Path, input: &Path) -> Command {
+    let mut command = dub_core::proc::host_command(ffprobe);
+    command
         .args([
             "-v",
             "error",
@@ -31,8 +123,18 @@ pub fn probe(input: &Path) -> Result<MediaMeta, String> {
             "-show_format",
             "-show_streams",
         ])
-        .arg(input)
-        .output()
+        .arg(input);
+    command
+}
+
+/// ffprobe -show_format -show_streams (json) -> MediaMeta. Ошибка если нет видеопотока/длительности.
+pub fn probe(input: &Path) -> Result<MediaMeta, String> {
+    let pair = media_pair()?;
+    probe_in(&pair, input)
+}
+
+fn probe_in(pair: &MediaPair, input: &Path) -> Result<MediaMeta, String> {
+    let out = dub_core::proc::output(&mut probe_command(&pair.dir.join(FFPROBE), input))
         .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
     if !out.status.success() {
         return Err(t!(
@@ -85,8 +187,15 @@ fn os_args(parts: &[&OsStr]) -> Vec<OsString> {
 
 // ─── Рендер-хелперы (порт media.py: extract_audio/duration/time_stretch/mix/mux/trim) ─────────
 
+fn ffmpeg_command(ffmpeg: &Path, args: &[&OsStr]) -> Command {
+    let mut command = dub_core::proc::host_command(ffmpeg);
+    command.args(args);
+    command
+}
+
 fn run_ff(args: &[&std::ffi::OsStr]) -> Result<(), String> {
-    let out = dub_core::proc::output(dub_core::proc::host_command(FFMPEG).args(args)).map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
+    let pair = media_pair()?;
+    let out = dub_core::proc::output(&mut ffmpeg_command(&pair.dir.join(FFMPEG), args)).map_err(|e| t!("common-ffmpeg-start", error = e.to_string()))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let tail: String = err.chars().rev().take(1500).collect::<String>().chars().rev().collect();
@@ -139,10 +248,10 @@ pub fn to_16k_mono(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Длительность файла в секундах (ffprobe format.duration). Порт media.duration.
 pub fn duration(path: &Path) -> Result<f64, String> {
-    let out = dub_core::proc::host_command(FFPROBE)
+    let pair = media_pair()?;
+    let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFPROBE))
         .args(["-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1"])
-        .arg(path)
-        .output()
+        .arg(path))
         .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
     if !out.status.success() {
         return Err(t!("media-ffprobe-duration-exit", code = format!("{:?}", out.status.code())));
@@ -151,7 +260,7 @@ pub fn duration(path: &Path) -> Result<f64, String> {
     match text.parse::<f64>() {
         Ok(seconds) => Ok(seconds),
         // контейнер без format.duration (ffprobe печатает N/A): длительность есть у потоков
-        Err(_) => probe(path).map(|meta| meta.duration).map_err(|e| format!("{}: {e}", path.display())),
+        Err(_) => probe_in(&pair, path).map(|meta| meta.duration).map_err(|e| format!("{}: {e}", path.display())),
     }
 }
 
@@ -253,10 +362,10 @@ fn trim_ref_args(src: &Path, dst: &Path, start: f64, end: f64, rate: Option<u32>
 
 /// Частота первого звукового потока файла (ffprobe).
 pub fn audio_rate(src: &Path) -> Result<u32, String> {
-    let out = dub_core::proc::host_command(FFPROBE)
+    let pair = media_pair()?;
+    let out = dub_core::proc::output(dub_core::proc::host_command(pair.dir.join(FFPROBE))
         .args(["-v", "error", "-select_streams", "a:0", "-show_entries", "stream=sample_rate", "-of", "csv=p=0"])
-        .arg(src)
-        .output()
+        .arg(src))
         .map_err(|e| t!("media-ffprobe-start", error = e.to_string()))?;
     let text = String::from_utf8_lossy(&out.stdout);
     match (out.status.success(), text.trim().parse::<u32>()) {
@@ -353,6 +462,229 @@ pub fn segment_wav(src: &Path, out_dir: &Path, pattern: &str, win_sec: f64, sr: 
         OsStr::new("-max_muxing_queue_size"), OsStr::new("2048"),
         out_tpl.as_os_str(),
     ])
+}
+
+pub(crate) mod smoke {
+    use super::*;
+
+    pub(super) fn check_build(
+        pair: &[PathBuf; 2],
+        version_output: &mut impl FnMut(&mut Command) -> Result<String, String>,
+    ) -> Result<(), String> {
+        let mut version = |path: &Path, name: &str| -> Result<String, String> {
+            let mut command = dub_core::proc::host_command(path);
+            command.arg("-version");
+            let output = version_output(&mut command).map_err(|e| format!("{}: {e}", path.display()))?;
+            output.lines().next()
+                .and_then(|line| line.strip_prefix(&format!("{name} version ")))
+                .and_then(|text| text.split_whitespace().next())
+                .map(str::to_owned)
+                .ok_or_else(|| format!("{}: invalid {name} version", path.display()))
+        };
+        let build = version(&pair[0], "ffmpeg")?;
+        let probe = version(&pair[1], "ffprobe")?;
+        if build != probe {
+            return Err(format!("{}: ffmpeg {build} != ffprobe {probe}", pair[1].display()));
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ffmpeg_dir(
+        root: &Path,
+        paths: &[PathBuf],
+        version_output: impl FnMut(&mut Command) -> Result<String, String>,
+    ) -> Result<PathBuf, String> {
+        select_directory(Some(root), paths, version_output)
+    }
+
+    pub(crate) fn select_directory(
+        root: Option<&Path>,
+        paths: &[PathBuf],
+        mut version_output: impl FnMut(&mut Command) -> Result<String, String>,
+    ) -> Result<PathBuf, String> {
+        let own = root.map(|root| root.join("tools/ffmpeg"));
+        let mut rejected = Vec::new();
+        for dir in own.iter().chain(paths) {
+            let pair = [dir.join(FFMPEG), dir.join(FFPROBE)];
+            if let Some(missing) = pair.iter().find(|path| !path.is_file()) {
+                rejected.push(format!("missing {}", missing.display()));
+                continue;
+            }
+            if let Err(error) = pair.iter().try_for_each(|path| executable(path)) {
+                rejected.push(error);
+                continue;
+            }
+            if own.as_ref() == Some(dir) {
+                let install_root = dir.parent().unwrap().parent().unwrap();
+                let component = crate::setup::manifest().into_iter().find(|c| c.id == "ffmpeg").expect("ffmpeg in manifest");
+                let status = crate::setup::component_status(install_root, &component);
+                // setup считает системный PATH установкой, но это не проверка файлов данного корня.
+                if !status.installed || status.detail.is_some() {
+                    rejected.push(format!("{}: unverified ffmpeg installation", dir.display()));
+                    continue;
+                }
+            }
+            match check_build(&pair, &mut version_output) {
+                Ok(()) => {
+                    if !rejected.is_empty() {
+                        tracing::debug!("using {} after rejecting {}", dir.display(), rejected.join("; "));
+                    }
+                    return Ok(dir.clone());
+                }
+                Err(error) => rejected.push(error),
+            }
+        }
+        Err(format!("ffmpeg_missing: {}", rejected.join("; ")))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn installed_pair(root: &Path, valid_pin: bool) -> PathBuf {
+        let dir = root.join("tools/ffmpeg");
+        std::fs::create_dir_all(&dir).unwrap();
+        let component = crate::setup::manifest().into_iter().find(|c| c.id == "ffmpeg").unwrap();
+        for archive in component.files {
+            let mut files = Vec::new();
+            for marker in component.markers {
+                // На macOS у каждой программы свой архив.
+                let name = Path::new(marker.rel).file_stem().unwrap().to_str().unwrap();
+                if component.files.len() > 1 && !archive.dest_rel.ends_with(&format!("_{name}.zip")) {
+                    continue;
+                }
+                let size = marker.expect.max(1);
+                std::fs::File::create(root.join(marker.rel)).unwrap().set_len(size).unwrap();
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(root.join(marker.rel), std::fs::Permissions::from_mode(0o755)).unwrap();
+                }
+                files.push(serde_json::json!({"path": marker.rel, "size": size}));
+            }
+            assert!(!files.is_empty());
+            let pin = if valid_pin { archive.sha256 } else { "wrong" };
+            let record = serde_json::json!({"sha256": pin, "url": archive.url, "files": files});
+            std::fs::write(root.join(format!("{}.json", archive.dest_rel)), record.to_string()).unwrap();
+        }
+        dir
+    }
+
+    #[cfg(test)]
+    pub(crate) fn matching_version(cmd: &mut Command) -> Result<String, String> {
+        assert!(cmd.get_args().eq([OsStr::new("-version")]));
+        let program = Path::new(cmd.get_program()).file_stem().unwrap().to_str().unwrap();
+        Ok(format!("{program} version N-123-test build\n"))
+    }
+
+    #[test]
+    fn finder_uses_homebrew_only_after_configured_pairs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Studio Data");
+        let brew = temp.path().join("opt/homebrew/bin");
+        let explicit = temp.path().join("My Media Tools");
+        let select = |path: Option<&OsStr>| {
+            let paths = media_paths(path, Some(&brew));
+            ffmpeg_dir(&root, &paths, matching_version)
+        };
+        assert!(select(None).unwrap_err().contains("ffmpeg_missing"));
+        std::fs::create_dir_all(&brew).unwrap();
+        let tool = |path: PathBuf| {
+            std::fs::write(&path, b"fixture").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        };
+        tool(brew.join(FFMPEG));
+        assert!(select(None).unwrap_err().contains(FFPROBE));
+        tool(brew.join(FFPROBE));
+        assert_eq!(select(None).unwrap(), brew);
+        std::fs::create_dir_all(&explicit).unwrap();
+        let path = std::env::join_paths([&explicit]).unwrap();
+        tool(explicit.join(FFMPEG));
+        assert_eq!(select(Some(&path)).unwrap(), brew);
+        tool(explicit.join(FFPROBE));
+        assert_eq!(select(Some(&path)).unwrap(), explicit);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(brew.join(FFPROBE), std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(select(None).unwrap_err().contains("not executable"));
+        }
+    }
+
+    #[test]
+    fn pinned_pair_supplies_both_media_commands_without_splitting_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Моя студия 音声");
+        let own = installed_pair(&root, true);
+        let other = installed_pair(&temp.path().join("другая сборка"), true);
+        let mut checked = Vec::new();
+        let selected = ffmpeg_dir(&root, &[other], |cmd| {
+            checked.push(PathBuf::from(cmd.get_program()));
+            matching_version(cmd)
+        }).unwrap();
+        assert_eq!(selected, own);
+        assert_eq!(checked, [own.join(FFMPEG), own.join(FFPROBE)]);
+
+        let input = root.join("мой клип.mp4");
+        let output = root.join("мой звук.wav");
+        let probe = probe_command(&selected.join(FFPROBE), &input);
+        assert_eq!(probe.get_program(), checked[1].as_os_str());
+        assert!(probe.get_args().eq([
+            OsStr::new("-v"), OsStr::new("error"), OsStr::new("-print_format"), OsStr::new("json"),
+            OsStr::new("-show_format"), OsStr::new("-show_streams"), input.as_os_str(),
+        ]));
+        let args = to_16k_mono_args(&input, &output);
+        let ffmpeg = ffmpeg_command(&selected.join(FFMPEG), &args.iter().map(OsString::as_os_str).collect::<Vec<_>>());
+        assert_eq!(ffmpeg.get_program(), checked[0].as_os_str());
+        assert_eq!(ffmpeg.get_args().nth(2), Some(input.as_os_str()));
+        assert_eq!(ffmpeg.get_args().last(), Some(output.as_os_str()));
+    }
+
+    #[test]
+    fn incomplete_neighbors_never_form_a_pair() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let own = installed_pair(root, true);
+        let other = installed_pair(&root.join("сосед"), true);
+        std::fs::remove_file(own.join(FFPROBE)).unwrap();
+        std::fs::remove_file(other.join(FFMPEG)).unwrap();
+        let error = ffmpeg_dir(root, &[other.clone()], |_| panic!("incomplete pair")).unwrap_err();
+        assert!(error.starts_with("ffmpeg_missing:"));
+        assert!(error.contains(&own.join(FFPROBE).display().to_string()));
+        assert!(error.contains(&other.join(FFMPEG).display().to_string()));
+        let complete = installed_pair(&root.join("готовый комплект"), true);
+        assert_eq!(ffmpeg_dir(root, &[other, complete.clone()], matching_version).unwrap(), complete);
+    }
+
+    #[test]
+    fn names_alone_do_not_prove_pin_availability_or_build() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        installed_pair(root, false);
+        let error = ffmpeg_dir(root, &[], |_| panic!("unverified archive")).unwrap_err();
+        assert!(error.contains("unverified ffmpeg installation"));
+        let own = installed_pair(root, true);
+        for name in [FFMPEG, FFPROBE] {
+            let error = ffmpeg_dir(root, &[], |cmd| {
+                if cmd.get_program() == own.join(name).as_os_str() {
+                    return Err("permission denied".into());
+                }
+                matching_version(cmd)
+            }).unwrap_err();
+            assert!(error.contains(&format!("{}: permission denied", own.join(name).display())));
+        }
+        for banner in ["ffmpeg version N-123-test", "ffprobe version other"] {
+            let error = ffmpeg_dir(root, &[], |cmd| {
+                if cmd.get_program() == own.join(FFPROBE).as_os_str() {
+                    return Ok(banner.into());
+                }
+                matching_version(cmd)
+            }).unwrap_err();
+            assert!(error.contains(&own.join(FFPROBE).display().to_string()));
+        }
+    }
 }
 
 #[cfg(test)]

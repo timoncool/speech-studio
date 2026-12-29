@@ -3,12 +3,15 @@ import { api, type McpStatus } from "../../lib/api";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { receiveTalkFeed } from "../../lib/talkFeed";
 import { setTalkPrefs, talkPrefs } from "../../lib/talkPrefs";
-import { talkApi, type HeardLine } from "../../lib/talk";
+import { talkApi, type HeardLine, type Played } from "../../lib/talk";
 import { useAfterDownload } from "../../lib/useAfterDownload";
 import { errorText } from "../../lib/voices";
 import type { TalkState } from "./visual";
 
 export type Turn = { who: "person" | "agent"; text: string; at: number };
+type AgentStart = { project: string; index: number; at: number; loading: boolean };
+
+const phraseKey = (project: string, block: string) => JSON.stringify([project, block]);
 
 /** A spoken conversation with an agent through the studio: what the person says heard live, what the agent says as it
  * starts each phrase, and the state of both. `fed`: the sound plays in another window, which sends its loudness. */
@@ -23,64 +26,125 @@ export function useTalk({ fed }: { fed: boolean }) {
   const [saying, setSaying] = useState<string | null>(null);
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [turns, setTurns] = useState<Turn[]>([]);
+  const [evidence, setEvidence] = useState<(Played | undefined)[]>([]);
   const [agent, setAgent] = useState<McpStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [phraseError, setPhraseError] = useState<string | null>(null);
   const [speaking, setSpeaking] = useState(false);
   const micLevel = useRef(0);
   const fedLevel = useRef(0);
   const fedBands = useRef<number[]>([]);
-  const seen = useRef(-1);
-  const texts = useRef(new Map<string, string>());
 
-  // what the person says; the listening itself is the studio's, so every window shows the same
   useEffect(() => {
+    let disposed = false;
+    let seen = -1;
+    const texts = new Map<string, string>();
+    const starts = new Map<string, AgentStart>();
+    const confirmed = new Map<string, Played>();
+    let current: AgentStart | null = null;
+    // Reserve an agent's place at start, even if the person speaks again before its text arrives.
+    const timeline: (Turn | null)[] = [];
+    const publish = () => {
+      setTurns(timeline.filter((turn) => turn !== null));
+      setEvidence(timeline.flatMap((turn, index) => {
+        if (!turn) return [];
+        const entry = [...starts].find(([, start]) => start.index === index);
+        return [entry ? confirmed.get(entry[0]) : undefined];
+      }));
+    };
+    const playback = (event: Event) => {
+      const detail = (event as CustomEvent<{ project: string; block: string; attempt: number; played?: Played }>).detail;
+      const key = phraseKey(detail.project, detail.block);
+      if (detail.played && detail.played.attempt === detail.attempt) confirmed.set(key, detail.played);
+      else confirmed.delete(key);
+      publish();
+    };
+    const playbackError = (event: Event) => setError(errorText((event as CustomEvent<unknown>).detail));
+    window.addEventListener("speech:aloud-error", playbackError);
+    window.addEventListener("speech:played", playback);
+
     const id = window.setInterval(() => {
       talkApi.heard().then((h) => {
+        if (disposed) return;
         setRunning(h.running);
         setMuted(h.muted);
         setHeard(h.lines);
         setPartial(h.partial?.text ?? "");
         if (h.error) setError(h.error);
         else if (h.turn_error) setError(h.turn_error);
-        if (seen.current < 0 || h.lines.length < seen.current) seen.current = h.lines.length;
-        if (h.lines.length > seen.current) {
-          const fresh = h.lines.slice(seen.current).map((l) => ({ who: "person" as const, text: l.text, at: Date.now() }));
-          seen.current = h.lines.length;
-          setTurns((all) => [...all, ...fresh]);
+        if (seen >= 0 && h.lines.length > seen) {
+          for (const line of h.lines.slice(seen)) timeline.push({ who: "person", text: line.text, at: Date.now() });
+          publish();
         }
-      }, (e: unknown) => setError(errorText(e)));
+        seen = h.lines.length;
+      }, (e: unknown) => { if (!disposed) setError(errorText(e)); });
     }, 250);
-    return () => window.clearInterval(id);
-  }, []);
 
-  // what the agent says: each phrase as it starts, its text from its session
-  useEffect(() => {
-    return onLiveEvents((ev) => {
+    const unsubscribe = onLiveEvents((ev) => {
+      if (disposed) return;
       if (ev.kind === "voice") { setVoiceLoading(ev.loading !== null); return; }
       if (ev.kind === "asr") { setTalkPrefs({ asr: ev.engine }); return; }
       if (ev.kind === "chosen") return;
       if (ev.kind === "lagged" || ev.kind === "hello" || !ev.aloud) return;
-      if (ev.kind === "stop") { setSaying(null); return; }
+      if (ev.kind === "stop") {
+        if (current?.project === ev.project) {
+          current = null;
+          setSaying(null);
+        }
+        return;
+      }
       if (ev.kind !== "start") return;
-      const key = `${ev.project}/${ev.block}`;
+      const key = phraseKey(ev.project, ev.block);
+      const previous = starts.get(key);
+      if (previous && (previous.loading || timeline[previous.index])) return;
+      const start = previous ?? { project: ev.project, index: timeline.length, at: Date.now(), loading: false };
+      if (!previous) {
+        starts.set(key, start);
+        timeline.push(null);
+      }
+      if (!previous || !current) current = start;
+      if (current === start) {
+        setSaying(null);
+        setPhraseError(null);
+      }
       const show = (text: string) => {
-        setSaying(text);
-        setTurns((all) => all.some((x) => x.who === "agent" && x.text === text && Date.now() - x.at < 60_000) ? all : [...all, { who: "agent", text, at: Date.now() }]);
+        timeline[start.index] = { who: "agent", text, at: start.at };
+        publish();
+        if (current === start) setSaying(text);
       };
-      const known = texts.current.get(key);
+      const known = texts.get(key);
       if (known) { show(known); return; }
+      start.loading = true;
       talkApi.session(ev.project).then((s) => {
-        for (const p of s.phrases) texts.current.set(`${ev.project}/${p.id}`, p.text);
-        const text = texts.current.get(key);
+        if (disposed) return;
+        start.loading = false;
+        for (const p of s.phrases) {
+          const phrase = phraseKey(ev.project, p.id);
+          texts.set(phrase, p.text);
+          if (p.played && !confirmed.has(phrase)) confirmed.set(phrase, p.played);
+        }
+        const text = texts.get(key);
         if (text) show(text);
-      }, (e: unknown) => setError(errorText(e)));
+      }, (e: unknown) => {
+        if (disposed) return;
+        start.loading = false;
+        if (current === start) setPhraseError(errorText(e));
+      });
     });
+    return () => {
+      disposed = true;
+      window.removeEventListener("speech:aloud-error", playbackError);
+      window.removeEventListener("speech:played", playback);
+      unsubscribe();
+      window.clearInterval(id);
+    };
   }, []);
 
   useEffect(() => {
     if (!running) { micLevel.current = 0; return; }
-    const id = window.setInterval(() => { talkApi.level().then((l) => { micLevel.current = l.level; }, () => undefined); }, 80);
-    return () => window.clearInterval(id);
+    let disposed = false;
+    const id = window.setInterval(() => { talkApi.level().then((l) => { if (!disposed) micLevel.current = l.level; }, () => undefined); }, 80);
+    return () => { disposed = true; window.clearInterval(id); };
   }, [running]);
 
   useEffect(() => {
@@ -90,10 +154,13 @@ export function useTalk({ fed }: { fed: boolean }) {
   }, [fed]);
 
   useEffect(() => {
-    const look = () => { api.mcpStatus().then(setAgent, () => setAgent(null)); };
+    let disposed = false;
+    const look = () => {
+      api.mcpStatus().then((status) => { if (!disposed) setAgent(status); }, () => { if (!disposed) setAgent(null); });
+    };
     look();
     const id = window.setInterval(look, 3000);
-    return () => window.clearInterval(id);
+    return () => { disposed = true; window.clearInterval(id); };
   }, []);
 
   const { waiting: fetching, caught } = useAfterDownload(setError);
@@ -206,5 +273,5 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
   }, [speaking, fed]);
 
-  return { state, running, muted, bands, toggleMute, type, heard, partial, saying, turns, lastPerson, lastAgent, agent, error, fetching, voiceLoading, speaking, loudness, toggleMic, relisten, silence };
+  return { state, running, muted, bands, toggleMute, type, heard, partial, saying, turns, evidence, lastPerson, lastAgent, agent, error: error ?? phraseError, fetching, voiceLoading, speaking, loudness, toggleMic, relisten, silence };
 }

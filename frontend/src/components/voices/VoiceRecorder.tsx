@@ -9,13 +9,18 @@ import { useEscapeLayer } from "../../lib/escape";
 import { errorText } from "../../lib/voices";
 import { followJob } from "../../lib/followJob";
 
+type SavedTake = Pick<Awaited<ReturnType<typeof api.recordStop>>, "name" | "level_problem" | "processing_problem">;
+
 /** Record a voice from a microphone: device, level, name; on stop the voice gets cleaned (if chosen) and its text recognised. */
 export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: boolean; onClose: () => void; onRecorded: (name: string) => void }) {
   const { t } = useTranslation();
   const [devices, setDevices] = useState<string[] | null>(null);
   const [device, setDevice] = useState("");
   const [name, setName] = useState("");
-  const [recording, setRecording] = useState(false);
+  const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "saving" | SavedTake>("idle");
+  const saved = typeof phase === "object" ? phase : null;
+  const live = useRef(false);
+  const starting = useRef(false);
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -23,49 +28,106 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
   const started = useRef(0);
 
   useEffect(() => {
-    api.recordDevices().then((d) => { setDevices(d.devices); setDevice(d.devices[0] ?? ""); }, (e: unknown) => { setDevices([]); setError(errorText(e)); });
-    return () => { if (timer.current) window.clearInterval(timer.current); };
+    live.current = true;
+    let active = true;
+    api.recordDevices().then((d) => {
+      if (active && live.current) { setDevices(d.devices); setDevice(d.devices[0] ?? ""); }
+    }, (e: unknown) => { if (active && live.current) { setDevices([]); setError(errorText(e)); } });
+    return () => {
+      active = live.current = false;
+      if (timer.current !== null) window.clearInterval(timer.current);
+      timer.current = null;
+    };
   }, []);
 
-  const stopTimer = () => { if (timer.current) window.clearInterval(timer.current); timer.current = null; };
   const start = async () => {
+    if (starting.current || phase !== "idle" || !live.current) return;
+    starting.current = true;
+    setPhase("starting");
     setError(null);
-    if (!(await askCloneTerms())) return;
     try {
+      if (!(await askCloneTerms()) || !live.current) return;
       const r = await api.recordStart(name.trim(), device || undefined);
+      if (!live.current) return;
       if (!r.ok) { setError(r.error ?? t("voices.recordFailed")); return; }
-      setRecording(true);
+      setPhase("recording");
+      setSeconds(0);
       started.current = Date.now();
-      timer.current = window.setInterval(() => {
+      const interval = window.setInterval(() => {
+        if (timer.current !== interval) return;
         setSeconds(Math.floor((Date.now() - started.current) / 1000));
-        api.recordLevel().then((l) => setLevel(l.level), (e: unknown) => setError(errorText(e)));
+        api.recordLevel().then((l) => {
+          if (timer.current === interval) setLevel(l.level);
+        }, (e: unknown) => { if (timer.current === interval) setError(errorText(e)); });
       }, 120);
-    } catch (e) { setError(errorText(e)); }
+      timer.current = interval;
+    } catch (e) {
+      if (live.current) setError(errorText(e));
+    } finally {
+      starting.current = false;
+      if (live.current && timer.current === null) setPhase("idle");
+    }
+  };
+  const locked = phase === "recording" || phase === "starting";
+  const close = () => {
+    if (!live.current || starting.current || timer.current !== null) return;
+    live.current = false;
+    onClose();
   };
   const stop = async () => {
-    stopTimer();
-    setRecording(false);
+    if (timer.current === null) return;
+    window.clearInterval(timer.current);
+    timer.current = null;
+    setPhase("saving");
     setLevel(0);
+    setError(null);
+    let r: Awaited<ReturnType<typeof api.recordStop>>;
     try {
-      const r = await api.recordStop({ clean, transcribe: true });
+      r = await api.recordStop({ clean, transcribe: true });
+    } catch (e) {
+      if (live.current) { setError(errorText(e)); setPhase("idle"); }
+      return;
+    }
+    const take = { name: r.name, level_problem: r.level_problem, processing_problem: r.processing_problem };
+    if (live.current) {
+      setPhase(take);
       onRecorded(r.name);
-      if (r.level_problem) setError(r.level_problem);
-      else onClose();
-      if (r.job_id) await followJob(r.job_id, clean ? "voice_clean" : "voice_transcript").catch(() => undefined);
-    } catch (e) { setError(errorText(e)); }
+    }
+    if (r.job_id) {
+      try {
+        await followJob(r.job_id, clean ? "voice_clean" : "voice_transcript");
+      } catch (e) {
+        if (live.current) setPhase({ ...take, processing_problem: errorText(e) });
+        return;
+      }
+    }
+    if (!r.level_problem && !r.processing_problem) close();
   };
-  useEscapeLayer(() => { if (!recording) onClose(); });
+  useEscapeLayer(close);
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!recording) onClose(); }}>
+    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={close}>
       <div role="dialog" aria-modal="true" aria-labelledby="rec-title" className="w-[min(92vw,440px)] rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <span id="rec-title" className="font-semibold flex items-center gap-2"><Mic size={16} className="text-[var(--color-accent)]" />{t("voices.recordTitle")}</span>
-          <button onClick={onClose} disabled={recording} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
+          <button onClick={close} disabled={locked} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
         </div>
+        {saved !== null ? (
+          <>
+            <p role="status" className="text-[13px] break-words">{t("voices.recordSaved", { name: saved.name })}</p>
+            {(saved.level_problem || saved.processing_problem) && (
+              <div role="alert" className="space-y-2 text-[12px] text-[var(--color-warn)] break-words">
+                {saved.level_problem && <p>{saved.level_problem}</p>}
+                {saved.processing_problem && <p>{t("voices.recordProcessingProblem", { error: saved.processing_problem })}</p>}
+              </div>
+            )}
+            <button onClick={close} className="px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[13px]">{t("voices.close")}</button>
+          </>
+        ) : (
+        <>
         <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{t("voices.recordHint")}</p>
         <label className="block text-[12px] text-[var(--color-muted)]">{t("voices.device")}
-          <select value={device} onChange={(e) => setDevice(e.target.value)} disabled={recording || !devices?.length}
+          <select value={device} onChange={(e) => setDevice(e.target.value)} disabled={phase !== "idle" || !devices?.length}
             className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--color-text)]">
             {devices === null && <option>…</option>}
             {devices?.length === 0 && <option value="">{t("voices.noDevices")}</option>}
@@ -73,7 +135,7 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
           </select>
         </label>
         <label className="block text-[12px] text-[var(--color-muted)]">{t("voices.name")}
-          <input value={name} onChange={(e) => setName(e.target.value)} disabled={recording} placeholder={t("voices.namePlaceholder")} maxLength={48}
+          <input value={name} onChange={(e) => setName(e.target.value)} disabled={phase !== "idle"} placeholder={t("voices.namePlaceholder")} maxLength={48}
             className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2.5 py-1.5 text-[13px] text-[var(--color-text)] focus:border-[var(--color-accent)] focus:outline-none" />
         </label>
         <div className="flex items-center gap-3">
@@ -85,12 +147,14 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
         {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] text-[var(--color-muted)]">{clean ? t("voices.willClean") : t("voices.willNotClean")}</span>
-          {recording ? (
+          {phase === "recording" ? (
             <button onClick={stop} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[13px] font-semibold"><Square size={13} />{t("voices.recordStop")}</button>
           ) : (
-            <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={!devices?.length} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40"><Mic size={13} />{t("voices.recordStart")}</button>
+            <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={phase !== "idle" || !devices?.length} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40"><Mic size={13} />{t("voices.recordStart")}</button>
           )}
         </div>
+        </>
+        )}
       </div>
     </div>
   );

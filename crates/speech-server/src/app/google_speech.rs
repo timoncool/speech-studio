@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use crate::speech::SpeechPaths;
 use serde_json::{json, Value};
 
 const SR: u32 = 24_000;
@@ -36,10 +37,43 @@ pub struct Setup {
 }
 
 /// Фраза задачи: текст, указание и номер дубля блока.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Want {
     pub text: String,
     pub style: String,
     pub n: u32,
+}
+
+#[cfg(test)]
+impl Want {
+    pub(crate) fn cache_in_worker(dir: &Path, before_write: impl FnOnce() + Send) -> Result<(), String> {
+        let bind = SpeechPaths::dispatch_worker();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _binding = bind();
+                let response = json!({"candidates":[{"content":{"parts":[{"inlineData":{
+                    "mimeType":"audio/L16", "data":"AAAA".repeat(80)
+                }}]}}]});
+                before_write();
+                keep(dir, "test", &response).map(drop)
+            }).join().unwrap()
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeOrigin {
+    Direct,
+    NewBatch,
+    RestoredBatch,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObservedTake {
+    pub key: String,
+    pub want: Option<Want>,
+    pub samples: Vec<f32>,
+    pub origin: TakeOrigin,
 }
 
 /// Модель (проекта, иначе студии), голос проекта и режим студии; без модели или голоса — ошибка с тем, что задать.
@@ -69,6 +103,13 @@ fn client() -> Result<crate::integrations::google_tts::Client, String> {
 
 fn key_of(s: &Setup, text: &str, style: &str, n: u32) -> String {
     blake3::hash(format!("{}|{}|{text}|{style}|{n}", s.model, s.voice).as_bytes()).to_hex()[..20].to_string()
+}
+
+fn wants_by_key(s: &Setup, wants: &[Want]) -> HashMap<String, Want> {
+    wants
+        .iter()
+        .map(|w| (key_of(s, &w.text, &w.style, w.n), w.clone()))
+        .collect()
 }
 
 fn cloud_dir(project_dir: &Path) -> PathBuf {
@@ -104,6 +145,7 @@ fn samples_of(mime: &str, bytes: &[u8]) -> Result<Vec<f32>, String> {
     let dir = tempfile::Builder::new().prefix("google-").tempdir().map_err(|e| e.to_string())?;
     let (src, wav) = (dir.path().join("in.bin"), dir.path().join("out.wav"));
     std::fs::write(&src, bytes).map_err(|e| e.to_string())?;
+    SpeechPaths::check_dispatch()?;
     crate::audio::media::extract_audio(&src, &wav, SR, 1)?;
     crate::audio::wavio::read_mono_f32(&wav).map(|(s, _)| s)
 }
@@ -129,12 +171,31 @@ fn spend(repo_root: &Path, pid: &str, s: &Setup, usage: &Value, batch: bool) -> 
 fn keep(project_dir: &Path, key: &str, response: &Value) -> Result<Vec<f32>, String> {
     let (mime, bytes) = crate::integrations::google_tts::audio(response)?;
     let samples = samples_of(&mime, &bytes)?;
+    let _publication = SpeechPaths::queued_guard()?;
     let path = cache(project_dir, key);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     crate::audio::wavio::write_mono_f32(&path, &samples, SR)?;
     Ok(samples)
+}
+
+fn keep_observed(
+    project_dir: &Path,
+    key: &str,
+    want: Option<Want>,
+    response: &Value,
+    origin: TakeOrigin,
+    on_take: &(dyn Fn(ObservedTake) + Send + Sync),
+) -> Result<(), String> {
+    let samples = keep(project_dir, key, response)?;
+    on_take(ObservedTake {
+        key: key.to_string(),
+        want,
+        samples,
+        origin,
+    });
+    Ok(())
 }
 
 fn cancelled() -> bool {
@@ -157,6 +218,7 @@ fn retried<T>(what: &str, progress: &dyn Fn(Value), mut f: impl FnMut() -> Resul
     let mut attempt = 0;
     loop {
         attempt += 1;
+        SpeechPaths::check_dispatch()?;
         match f() {
             Ok(v) => return Ok(v),
             Err(e) if attempt < READ_ATTEMPTS => {
@@ -202,6 +264,7 @@ fn direct(c: &crate::integrations::google_tts::Client, s: &Setup, text: &str, st
     let mut attempt = 0;
     loop {
         attempt += 1;
+        SpeechPaths::check_dispatch()?;
         match c.generate(&s.model, &request) {
             Ok(r) => return Ok(r),
             Err(e) if attempt < DIRECT_ATTEMPTS && !account_refused(&e) && (e.contains(" 429 ") || e.contains(" 500 ") || e.contains(" 502 ") || e.contains(" 503 ") || e.contains(" 504 ")) => {
@@ -234,6 +297,20 @@ pub fn phrase(repo_root: &Path, models_root: &Path, project_dir: &Path, pid: &st
 /// Звук всех фраз задачи заранее, в кэш: обычными запросами в несколько потоков или пачкой, по режиму. Фразы, которые
 /// не получились, записываются с причиной; отчёт задачи — в `cloud/google-report.json`.
 pub fn prefetch(repo_root: &Path, models_root: &Path, project_dir: &Path, pid: &str, s: &Setup, wants: &[Want], progress: &dyn Fn(Value)) -> Result<Value, String> {
+    prefetch_observed(repo_root, models_root, project_dir, pid, s, wants, progress, &|_| {})
+}
+
+/// `prefetch` that reports every provider-paid take with the samples returned by `keep` and its actual origin.
+pub fn prefetch_observed(
+    repo_root: &Path,
+    models_root: &Path,
+    project_dir: &Path,
+    pid: &str,
+    s: &Setup,
+    wants: &[Want],
+    progress: &dyn Fn(Value),
+    on_take: &(dyn Fn(ObservedTake) + Send + Sync),
+) -> Result<Value, String> {
     let mut keys: Vec<(String, &Want)> = Vec::new();
     for w in wants {
         let key = key_of(s, &w.text, &w.style, w.n);
@@ -247,8 +324,14 @@ pub fn prefetch(repo_root: &Path, models_root: &Path, project_dir: &Path, pid: &
     }
     let batch = pending || s.mode == Mode::Batch || (s.mode == Mode::Auto && keys.len() > AUTO_DIRECT_MAX);
     let started = Instant::now();
+    // Only the key computed from the current setup proves which current Want a provider row belongs to.
+    let known = wants_by_key(s, wants);
     let c = client()?;
-    let (failed, cost, batch_name) = if batch { batch_run(&c, repo_root, models_root, project_dir, pid, s, &keys, progress)? } else { direct_run(&c, repo_root, models_root, project_dir, pid, s, &keys, progress)? };
+    let (failed, cost, batch_name) = if batch {
+        batch_run_with(&c, repo_root, models_root, project_dir, pid, s, &keys, progress, &known, on_take)?
+    } else {
+        direct_run_with(&c, repo_root, models_root, project_dir, pid, s, &keys, progress, on_take)?
+    };
     let path = failed_path(project_dir);
     let mut all: HashMap<String, String> = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     for (key, _) in &keys {
@@ -279,6 +362,38 @@ pub fn prefetch(repo_root: &Path, models_root: &Path, project_dir: &Path, pid: &
 /// Обычные запросы в `or_concurrency` потоков.
 #[allow(clippy::too_many_arguments)]
 fn direct_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, models_root: &Path, project_dir: &Path, pid: &str, s: &Setup, keys: &[(String, &Want)], progress: &dyn Fn(Value)) -> Result<(HashMap<String, String>, Option<f64>, Option<String>), String> {
+    let on_take = |_: ObservedTake| {};
+    direct_run_with(c, repo_root, models_root, project_dir, pid, s, keys, progress, &on_take)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn direct_run_with(
+    c: &crate::integrations::google_tts::Client,
+    repo_root: &Path,
+    models_root: &Path,
+    project_dir: &Path,
+    pid: &str,
+    s: &Setup,
+    keys: &[(String, &Want)],
+    progress: &dyn Fn(Value),
+    on_take: &(dyn Fn(ObservedTake) + Send + Sync),
+) -> Result<(HashMap<String, String>, Option<f64>, Option<String>), String> {
+    let request = |w: &Want| direct(c, s, &w.text, &w.style);
+    direct_run_requests(repo_root, models_root, project_dir, pid, s, keys, progress, &request, on_take)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn direct_run_requests(
+    repo_root: &Path,
+    models_root: &Path,
+    project_dir: &Path,
+    pid: &str,
+    s: &Setup,
+    keys: &[(String, &Want)],
+    progress: &dyn Fn(Value),
+    request: &(dyn Fn(&Want) -> Result<Value, String> + Send + Sync),
+    on_take: &(dyn Fn(ObservedTake) + Send + Sync),
+) -> Result<(HashMap<String, String>, Option<f64>, Option<String>), String> {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
     crate::app::spending::check_limit(repo_root, models_root, None)?;
@@ -294,9 +409,11 @@ fn direct_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, mod
     let (tell, told) = std::sync::mpsc::channel::<usize>();
     std::thread::scope(|scope| {
         for _ in 0..threads {
-            let (next, done, failed, cost, ctl, tell, refused) = (&next, &done, &failed, &cost, ctl.clone(), tell.clone(), &refused);
+            let (next, done, failed, cost, ctl, tell, refused, request, on_take) = (&next, &done, &failed, &cost, ctl.clone(), tell.clone(), &refused, request, on_take);
+            let bind = SpeechPaths::dispatch_worker();
             scope.spawn(move || {
                 let _entered = ctl.map(crate::jobs::enter);
+                let _binding = bind();
                 loop {
                     if cancelled() {
                         break;
@@ -306,21 +423,27 @@ fn direct_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, mod
                     let stopped = refused.lock().unwrap_or_else(|p| p.into_inner()).clone();
                     let got = match stopped {
                         Some(reason) => Err(reason),
-                        None => direct(c, s, &w.text, &w.style).and_then(|r| keep(project_dir, key, &r).map(|_| r)),
-                    };
-                    match got {
-                        Ok(r) => {
+                        None => SpeechPaths::check_dispatch().and_then(|()| request(w)).and_then(|r| {
+                            let kept = keep_observed(project_dir, key, Some((**w).clone()), &r, TakeOrigin::Direct, on_take);
+                            // A stopped order can discard a paid response, unlike a malformed reply.
+                            if kept.is_err() && SpeechPaths::check_dispatch().is_ok() {
+                                return kept;
+                            }
                             if let Some(usd) = spend(repo_root, pid, s, &r["usageMetadata"], false) {
                                 let mut sum = cost.lock().unwrap_or_else(|p| p.into_inner());
                                 *sum = Some(sum.unwrap_or(0.0) + usd);
                             }
+                            kept
+                        }),
+                    };
+                    if let Err(e) = got {
+                        if SpeechPaths::check_dispatch().is_err() {
+                            break;
                         }
-                        Err(e) => {
-                            if account_refused(&e) {
-                                refused.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| e.clone());
-                            }
-                            failed.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), e);
+                        if account_refused(&e) {
+                            refused.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(|| e.clone());
                         }
+                        failed.lock().unwrap_or_else(|p| p.into_inner()).insert(key.clone(), e);
                     }
                     let _ = tell.send(done.fetch_add(1, Ordering::SeqCst) + 1);
                 }
@@ -334,27 +457,75 @@ fn direct_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, mod
     if cancelled() {
         return Err(crate::jobs::CANCELLED.to_string());
     }
+    SpeechPaths::check_dispatch()?;
     Ok((failed.into_inner().unwrap_or_default(), cost.into_inner().unwrap_or_default(), None))
+}
+
+trait BatchApi {
+    fn upload_requests(&self, requests: &Value) -> Result<String, String>;
+    fn batch_create(&self, model: &str, display: &str, file: &str) -> Result<crate::integrations::google_tts::Created, String>;
+    fn batch_find(&self, display: &str) -> Result<Vec<String>, String>;
+    fn batch_get(&self, name: &str) -> Result<Value, String>;
+}
+
+impl BatchApi for crate::integrations::google_tts::Client {
+    fn upload_requests(&self, requests: &Value) -> Result<String, String> {
+        crate::integrations::google_tts::Client::upload_requests(self, requests)
+    }
+
+    fn batch_create(&self, model: &str, display: &str, file: &str) -> Result<crate::integrations::google_tts::Created, String> {
+        crate::integrations::google_tts::Client::batch_create(self, model, display, file)
+    }
+
+    fn batch_find(&self, display: &str) -> Result<Vec<String>, String> {
+        crate::integrations::google_tts::Client::batch_find(self, display)
+    }
+
+    fn batch_get(&self, name: &str) -> Result<Value, String> {
+        crate::integrations::google_tts::Client::batch_get(self, name)
+    }
 }
 
 /// Пачка: журнал до отправки, поиск по имени после потерянного ответа, ожидание с повторами чтения, результаты в кэш.
 #[allow(clippy::too_many_arguments)]
 fn batch_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, models_root: &Path, project_dir: &Path, pid: &str, s: &Setup, keys: &[(String, &Want)], progress: &dyn Fn(Value)) -> Result<(HashMap<String, String>, Option<f64>, Option<String>), String> {
+    let known: HashMap<String, Want> = keys.iter().map(|(key, want)| (key.clone(), (**want).clone())).collect();
+    let on_take = |_: ObservedTake| {};
+    batch_run_with(c, repo_root, models_root, project_dir, pid, s, keys, progress, &known, &on_take)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn batch_run_with(
+    c: &dyn BatchApi,
+    repo_root: &Path,
+    models_root: &Path,
+    project_dir: &Path,
+    pid: &str,
+    s: &Setup,
+    keys: &[(String, &Want)],
+    progress: &dyn Fn(Value),
+    known: &HashMap<String, Want>,
+    on_take: &(dyn Fn(ObservedTake) + Send + Sync),
+) -> Result<(HashMap<String, String>, Option<f64>, Option<String>), String> {
     let path = journal_path(project_dir);
     std::fs::create_dir_all(cloud_dir(project_dir)).map_err(|e| e.to_string())?;
-    let mut journal: Value = match std::fs::read(&path) {
-        Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display()))?,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({
-            "state": "new",
-            "model": s.model,
-            "voice": s.voice,
-            "display_name": format!("speech-studio-{pid}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
-            "keys": keys.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
-            "texts": keys.iter().map(|(_, w)| w.text.clone()).collect::<Vec<_>>(),
-            "created_at": chrono::Utc::now().to_rfc3339(),
-        }),
+    let (restored, mut journal): (bool, Value) = match std::fs::read(&path) {
+        Ok(b) => (true, serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", path.display()))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => (
+            false,
+            json!({
+                "state": "new",
+                "model": s.model,
+                "voice": s.voice,
+                "display_name": format!("speech-studio-{pid}-{}", &uuid::Uuid::new_v4().simple().to_string()[..8]),
+                "keys": keys.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>(),
+                "texts": keys.iter().map(|(_, w)| w.text.clone()).collect::<Vec<_>>(),
+                "created_at": chrono::Utc::now().to_rfc3339(),
+            }),
+        ),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
+    let origin = if restored { TakeOrigin::RestoredBatch } else { TakeOrigin::NewBatch };
     let display = journal["display_name"].as_str().unwrap_or_default().to_string();
     if journal["name"].is_null() && journal.get("submitted").is_some() {
         // отправка ушла, а ответ потерялся: пачка ищется в Google по своему имени
@@ -386,6 +557,7 @@ fn batch_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, mode
         crate::app::spending::check_limit(repo_root, models_root, None)?;
         if journal["input_file"].is_null() {
             progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("google-batch-sending", n = rows.len() as i64) }));
+            SpeechPaths::check_dispatch()?;
             journal["input_file"] = c.upload_requests(&Value::Array(rows))?.into();
             save(&path, &journal)?;
         }
@@ -395,6 +567,11 @@ fn batch_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, mode
         journal["submitted"] = true.into();
         journal["submitted_at"] = chrono::Utc::now().timestamp().into();
         save(&path, &journal)?;
+        if let Err(error) = SpeechPaths::check_dispatch() {
+            // No request left this process. Do not make the next job search for a lost batch.
+            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            return Err(error);
+        }
         match c.batch_create(&s.model, &display, journal["input_file"].as_str().unwrap_or_default())? {
             crate::integrations::google_tts::Created::Name(name) => {
                 journal["name"] = name.into();
@@ -448,19 +625,28 @@ fn batch_run(c: &crate::integrations::google_tts::Client, repo_root: &Path, mode
     let mut failed: HashMap<String, String> = HashMap::new();
     let mut cost: Option<f64> = None;
     let mut seen: Vec<String> = Vec::new();
+    let mut usage = Vec::new();
     for row in &rows {
         let Some(key) = row.pointer("/metadata/key").and_then(Value::as_str) else { continue };
         seen.push(key.to_string());
         let response = row.get("response").cloned().unwrap_or(Value::Null);
-        match keep(project_dir, key, &response) {
-            Ok(_) => {
-                if let Some(usd) = spend(repo_root, pid, s, &response["usageMetadata"], true) {
-                    cost = Some(cost.unwrap_or(0.0) + usd);
-                }
-            }
+        let want = if wanted.iter().any(|wanted_key| wanted_key.as_str() == key) {
+            known.get(key).cloned()
+        } else {
+            None
+        };
+        match keep_observed(project_dir, key, want, &response, origin, on_take) {
+            Ok(()) => usage.push(response["usageMetadata"].clone()),
             Err(e) => {
+                SpeechPaths::check_dispatch()?;
                 failed.insert(key.to_string(), row.get("error").filter(|e| !e.is_null()).map(Value::to_string).unwrap_or(e));
             }
+        }
+    }
+    // A stopped download resumes from the same journal; account for the rows only once.
+    for metadata in usage {
+        if let Some(usd) = spend(repo_root, pid, s, &metadata, true) {
+            cost = Some(cost.unwrap_or(0.0) + usd);
         }
     }
     for key in wanted.iter().filter(|k| !seen.contains(k)) {
@@ -489,9 +675,117 @@ mod boundary_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use base64::Engine as _;
+    use crate::app::spending;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
 
     fn setup_with(mode: Mode) -> Setup {
         Setup { model: "m".into(), voice: "Kore".into(), mode }
+    }
+
+    fn origin_setup(voice: &str, mode: Mode) -> Setup {
+        Setup {
+            model: "gemini-3.8-flash-lite-tts".into(),
+            voice: voice.into(),
+            mode,
+        }
+    }
+
+    fn origin_audio(value: i16) -> Value {
+        let bytes: Vec<u8> = std::iter::repeat_n(value, 120)
+            .flat_map(|sample| sample.to_le_bytes())
+            .collect();
+        json!({
+            "candidates":[{"finishReason":"STOP","content":{"parts":[{"inlineData":{
+                "mimeType":"audio/L16;codec=pcm;rate=24000",
+                "data":base64::engine::general_purpose::STANDARD.encode(bytes)
+            }}]}}],
+            "usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":85,
+                "candidatesTokensDetails":[{"modality":"AUDIO","tokenCount":85}]}
+        })
+    }
+
+    fn origin_batch(name: &str, rows: Vec<Value>) -> Value {
+        json!({
+            "name": name,
+            "done": true,
+            "metadata": {"state": "BATCH_STATE_SUCCEEDED"},
+            "response": {"inlinedResponses": {"inlinedResponses": rows}}
+        })
+    }
+
+    fn origin_row(key: &str, response: Value) -> Value {
+        json!({"metadata": {"key": key}, "response": response})
+    }
+
+    #[derive(Clone, Copy)]
+    enum FakeCreate {
+        Name(&'static str),
+        Rejected(u16, &'static str),
+        Error(&'static str),
+    }
+
+    struct FakeBatch {
+        uploads: AtomicUsize,
+        creates: AtomicUsize,
+        finds: AtomicUsize,
+        gets: AtomicUsize,
+        expected_name: &'static str,
+        found: Vec<String>,
+        op: Value,
+        create: FakeCreate,
+    }
+
+    impl FakeBatch {
+        fn new(expected_name: &'static str, op: Value, create: FakeCreate) -> Self {
+            Self {
+                uploads: AtomicUsize::new(0),
+                creates: AtomicUsize::new(0),
+                finds: AtomicUsize::new(0),
+                gets: AtomicUsize::new(0),
+                expected_name,
+                found: Vec::new(),
+                op,
+                create,
+            }
+        }
+
+        fn counts(&self) -> (usize, usize, usize, usize) {
+            (
+                self.uploads.load(Ordering::SeqCst),
+                self.creates.load(Ordering::SeqCst),
+                self.finds.load(Ordering::SeqCst),
+                self.gets.load(Ordering::SeqCst),
+            )
+        }
+    }
+
+    impl BatchApi for FakeBatch {
+        fn upload_requests(&self, _requests: &Value) -> Result<String, String> {
+            self.uploads.fetch_add(1, Ordering::SeqCst);
+            Ok("files/uploaded".into())
+        }
+
+        fn batch_create(&self, _model: &str, _display: &str, _file: &str) -> Result<crate::integrations::google_tts::Created, String> {
+            self.creates.fetch_add(1, Ordering::SeqCst);
+            match self.create {
+                FakeCreate::Name(name) => Ok(crate::integrations::google_tts::Created::Name(name.into())),
+                FakeCreate::Rejected(code, message) => Ok(crate::integrations::google_tts::Created::Rejected(code, message.into())),
+                FakeCreate::Error(message) => Err(message.into()),
+            }
+        }
+
+        fn batch_find(&self, _display: &str) -> Result<Vec<String>, String> {
+            self.finds.fetch_add(1, Ordering::SeqCst);
+            Ok(self.found.clone())
+        }
+
+        fn batch_get(&self, name: &str) -> Result<Value, String> {
+            self.gets.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(name, self.expected_name);
+            Ok(self.op.clone())
+        }
     }
 
     #[test]
@@ -559,6 +853,382 @@ mod tests {
         assert_eq!(r["pending"]["name"], "batches/a");
         assert_eq!(r["last"]["ok"], 3);
         assert_eq!(r["batches"][0]["state"], "downloaded");
+    }
+
+    #[test]
+    fn cloud_origin_direct_passes_kept_samples_and_original_wants() {
+        let root = tempfile::tempdir().unwrap();
+        let s = origin_setup("Kore", Mode::Standard);
+        let wants = vec![
+            Want { text: "one".into(), style: "calm".into(), n: 1 },
+            Want { text: "two".into(), style: "loud".into(), n: 2 },
+        ];
+        let keys: Vec<_> = wants.iter().map(|w| (key_of(&s, &w.text, &w.style, w.n), w)).collect();
+        let requests = AtomicUsize::new(0);
+        let seen = Mutex::new(Vec::new());
+        let request = |w: &Want| -> Result<Value, String> {
+            requests.fetch_add(1, Ordering::SeqCst);
+            match w.text.as_str() {
+                "one" => Ok(origin_audio(8192)),
+                "two" => Ok(origin_audio(-8192)),
+                other => Err(format!("unexpected request: {other}")),
+            }
+        };
+        let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+        let (failed, cost, batch) = direct_run_requests(
+            root.path(),
+            root.path(),
+            root.path(),
+            "p",
+            &s,
+            &keys,
+            &|_| {},
+            &request,
+            &on_take,
+        )
+        .unwrap();
+        assert!(failed.is_empty());
+        assert!(cost.is_some());
+        assert!(batch.is_none());
+        assert_eq!(requests.load(Ordering::SeqCst), 2);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        for want in &wants {
+            let key = key_of(&s, &want.text, &want.style, want.n);
+            let take = seen.iter().find(|take| take.key == key).unwrap();
+            assert_eq!(take.origin, TakeOrigin::Direct);
+            assert_eq!(take.want.as_ref(), Some(want));
+            let expected: f32 = if want.text == "one" { 0.25 } else { -0.25 };
+            assert_eq!(take.samples, vec![expected; 120]);
+            assert_eq!(
+                crate::audio::wavio::read_mono_f32(&cache(root.path(), &key)).unwrap().0,
+                take.samples
+            );
+        }
+    }
+
+    #[test]
+    fn cloud_origin_direct_errors_do_not_emit_takes() {
+        for bad_response in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let s = origin_setup("Kore", Mode::Standard);
+            let want = Want { text: "one".into(), style: "calm".into(), n: 1 };
+            let key = key_of(&s, &want.text, &want.style, want.n);
+            let keys = vec![(key.clone(), &want)];
+            let requests = AtomicUsize::new(0);
+            let seen = Mutex::new(Vec::new());
+            let request = |_: &Want| -> Result<Value, String> {
+                requests.fetch_add(1, Ordering::SeqCst);
+                if bad_response {
+                    Ok(json!({}))
+                } else {
+                    Err("Google 500 upstream".into())
+                }
+            };
+            let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+            let (failed, cost, batch) = direct_run_requests(
+                root.path(),
+                root.path(),
+                root.path(),
+                "p",
+                &s,
+                &keys,
+                &|_| {},
+                &request,
+                &on_take,
+            )
+            .unwrap();
+            assert_eq!(failed.len(), 1);
+            assert!(failed.contains_key(&key));
+            assert!(cost.is_none());
+            assert!(batch.is_none());
+            assert_eq!(requests.load(Ordering::SeqCst), 1);
+            assert!(seen.lock().unwrap().is_empty());
+            assert!(!cache(root.path(), &key).exists());
+            assert!(spending::spent(root.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn cloud_origin_new_batch_passes_kept_samples_and_want() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let s = origin_setup("Kore", Mode::Batch);
+        let want = Want { text: "one".into(), style: "calm".into(), n: 1 };
+        let key = key_of(&s, &want.text, &want.style, want.n);
+        let keys = vec![(key.clone(), &want)];
+        let known = wants_by_key(&s, std::slice::from_ref(&want));
+        let op = origin_batch("batches/new", vec![origin_row(&key, origin_audio(8192))]);
+        let api = FakeBatch::new("batches/new", op, FakeCreate::Name("batches/new"));
+        let seen = Mutex::new(Vec::new());
+        let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+        let (failed, cost, batch) = batch_run_with(
+            &api,
+            root.path(),
+            root.path(),
+            &project,
+            "p",
+            &s,
+            &keys,
+            &|_| {},
+            &known,
+            &on_take,
+        )
+        .unwrap();
+        assert!(failed.is_empty());
+        assert!(cost.is_some());
+        assert_eq!(batch.as_deref(), Some("batches/new"));
+        assert_eq!(api.counts(), (1, 1, 0, 1));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].key, key);
+        assert_eq!(seen[0].want.as_ref(), Some(&want));
+        assert_eq!(seen[0].origin, TakeOrigin::NewBatch);
+        assert_eq!(seen[0].samples, vec![0.25; 120]);
+        assert_eq!(
+            crate::audio::wavio::read_mono_f32(&cache(&project, &key)).unwrap().0,
+            seen[0].samples
+        );
+        assert!(!journal_path(&project).exists());
+        assert_eq!(spending::spent(root.path()).len(), 1);
+    }
+
+    #[test]
+    fn cloud_origin_restored_journal_does_not_submit_or_borrow_current_want() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let old_setup = origin_setup("Kore", Mode::Batch);
+        let now_setup = origin_setup("Puck", Mode::Batch);
+        let old_want = Want { text: "one".into(), style: "calm".into(), n: 1 };
+        let now_want = old_want.clone();
+        let old_key = key_of(&old_setup, &old_want.text, &old_want.style, old_want.n);
+        let now_key = key_of(&now_setup, &now_want.text, &now_want.style, now_want.n);
+        assert_ne!(old_key, now_key);
+        std::fs::create_dir_all(cloud_dir(&project)).unwrap();
+        save(
+            &journal_path(&project),
+            &json!({
+                "state": "new",
+                "model": old_setup.model.clone(),
+                "voice": old_setup.voice.clone(),
+                "display_name": "recover-me",
+                "keys": [old_key.clone()],
+                "texts": [old_want.text.clone()],
+                "created_at": "2026-10-21",
+                "name": "batches/paid"
+            }),
+        )
+        .unwrap();
+        let op = origin_batch(
+            "batches/paid",
+            vec![origin_row(&old_key, origin_audio(8192))],
+        );
+        let api = FakeBatch::new("batches/paid", op, FakeCreate::Error("must not submit"));
+        let known = wants_by_key(&now_setup, std::slice::from_ref(&now_want));
+        let keys = vec![(now_key, &now_want)];
+        let seen = Mutex::new(Vec::new());
+        let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+        let (failed, _, batch) = batch_run_with(
+            &api,
+            root.path(),
+            root.path(),
+            &project,
+            "p",
+            &now_setup,
+            &keys,
+            &|_| {},
+            &known,
+            &on_take,
+        )
+        .unwrap();
+        assert!(failed.is_empty());
+        assert_eq!(batch.as_deref(), Some("batches/paid"));
+        assert_eq!(api.counts(), (0, 0, 0, 1));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].key, old_key);
+        assert_eq!(seen[0].want, None);
+        assert_eq!(seen[0].origin, TakeOrigin::RestoredBatch);
+        assert_eq!(seen[0].samples, vec![0.25; 120]);
+        assert!(cache(&project, &old_key).is_file());
+    }
+
+    #[test]
+    fn cloud_origin_restored_lost_answer_is_found_without_submit() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let s = origin_setup("Kore", Mode::Batch);
+        let want = Want { text: "one".into(), style: "calm".into(), n: 1 };
+        let key = key_of(&s, &want.text, &want.style, want.n);
+        std::fs::create_dir_all(cloud_dir(&project)).unwrap();
+        save(
+            &journal_path(&project),
+            &json!({
+                "state": "new",
+                "model": s.model.clone(),
+                "voice": s.voice.clone(),
+                "display_name": "recover-me",
+                "keys": [key.clone()],
+                "texts": [want.text.clone()],
+                "created_at": "2026-10-21",
+                "input_file": "files/uploaded",
+                "submitted": true,
+                "submitted_at": chrono::Utc::now().timestamp()
+            }),
+        )
+        .unwrap();
+        let op = origin_batch("batches/paid", vec![origin_row(&key, origin_audio(-8192))]);
+        let mut api = FakeBatch::new("batches/paid", op, FakeCreate::Error("must not submit"));
+        api.found = vec!["batches/paid".into()];
+        let known = wants_by_key(&s, std::slice::from_ref(&want));
+        let keys = vec![(key.clone(), &want)];
+        let seen = Mutex::new(Vec::new());
+        let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+        let (failed, _, batch) = batch_run_with(
+            &api,
+            root.path(),
+            root.path(),
+            &project,
+            "p",
+            &s,
+            &keys,
+            &|_| {},
+            &known,
+            &on_take,
+        )
+        .unwrap();
+        assert!(failed.is_empty());
+        assert_eq!(batch.as_deref(), Some("batches/paid"));
+        assert_eq!(api.counts(), (0, 0, 1, 1));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].key, key);
+        assert_eq!(seen[0].want.as_ref(), Some(&want));
+        assert_eq!(seen[0].origin, TakeOrigin::RestoredBatch);
+        assert_eq!(seen[0].samples, vec![-0.25; 120]);
+        assert!(!journal_path(&project).exists());
+    }
+
+    #[test]
+    fn cloud_origin_batch_only_attributes_known_successful_rows() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        let s = origin_setup("Kore", Mode::Batch);
+        let wants = vec![
+            Want { text: "one".into(), style: "calm".into(), n: 1 },
+            Want { text: "two".into(), style: "calm".into(), n: 2 },
+            Want { text: "three".into(), style: "calm".into(), n: 3 },
+        ];
+        let keys: Vec<_> = wants.iter().map(|w| (key_of(&s, &w.text, &w.style, w.n), w)).collect();
+        let unsent = Want { text: "old".into(), style: "unknown".into(), n: 9 };
+        let unknown_key = key_of(&s, &unsent.text, &unsent.style, unsent.n);
+        let mut known = wants_by_key(&s, &wants);
+        known.insert(unknown_key.clone(), unsent);
+        assert!(known.contains_key(&unknown_key));
+        let rows = vec![
+            origin_row(&keys[0].0, origin_audio(8192)),
+            json!({"metadata": {"key": keys[1].0.clone()}, "error": {"message": "blocked"}}),
+            origin_row(&unknown_key, origin_audio(-8192)),
+        ];
+        let op = origin_batch("batches/new", rows);
+        let api = FakeBatch::new("batches/new", op, FakeCreate::Name("batches/new"));
+        let seen = Mutex::new(Vec::new());
+        let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+        let (failed, _, batch) = batch_run_with(
+            &api,
+            root.path(),
+            root.path(),
+            &project,
+            "p",
+            &s,
+            &keys,
+            &|_| {},
+            &known,
+            &on_take,
+        )
+        .unwrap();
+        assert_eq!(batch.as_deref(), Some("batches/new"));
+        assert_eq!(api.counts(), (1, 1, 0, 1));
+        assert_eq!(failed.len(), 2);
+        assert!(failed.contains_key(&keys[1].0));
+        assert!(failed.contains_key(&keys[2].0));
+        assert!(!failed.contains_key(&keys[0].0));
+        assert!(!failed.contains_key(&unknown_key));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        let known_take = seen.iter().find(|take| take.key == keys[0].0).unwrap();
+        assert_eq!(known_take.want.as_ref(), Some(&wants[0]));
+        assert_eq!(known_take.samples, vec![0.25; 120]);
+        assert_eq!(known_take.origin, TakeOrigin::NewBatch);
+        let unknown_take = seen.iter().find(|take| take.key == unknown_key).unwrap();
+        assert_eq!(unknown_take.want, None);
+        assert_eq!(unknown_take.samples, vec![-0.25; 120]);
+        assert_eq!(unknown_take.origin, TakeOrigin::NewBatch);
+        assert!(!cache(&project, &keys[1].0).exists());
+        assert!(!cache(&project, &keys[2].0).exists());
+    }
+
+    #[test]
+    fn cloud_origin_batch_refusals_and_lost_answers_emit_no_takes() {
+        for reply in [
+            FakeCreate::Rejected(400, "refused"),
+            FakeCreate::Error("answer lost"),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let project = root.path().join("project");
+            let s = origin_setup("Kore", Mode::Batch);
+            let want = Want { text: "one".into(), style: "calm".into(), n: 1 };
+            let key = key_of(&s, &want.text, &want.style, want.n);
+            let keys = vec![(key, &want)];
+            let known = wants_by_key(&s, std::slice::from_ref(&want));
+            let api = FakeBatch::new("batches/unused", Value::Null, reply);
+            let seen = Mutex::new(Vec::new());
+            let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+            let error = batch_run_with(
+                &api,
+                root.path(),
+                root.path(),
+                &project,
+                "p",
+                &s,
+                &keys,
+                &|_| {},
+                &known,
+                &on_take,
+            )
+            .unwrap_err();
+            assert!(!error.is_empty());
+            assert_eq!(api.counts(), (1, 1, 0, 0));
+            assert!(seen.lock().unwrap().is_empty());
+            assert!(spending::spent(root.path()).is_empty());
+        }
+    }
+
+    #[test]
+    fn cloud_origin_cached_audio_is_not_a_purchase() {
+        let root = tempfile::tempdir().unwrap();
+        let s = origin_setup("Kore", Mode::Standard);
+        let want = Want { text: "one".into(), style: "calm".into(), n: 1 };
+        let key = key_of(&s, &want.text, &want.style, want.n);
+        let path = cache(root.path(), &key);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::audio::wavio::write_mono_f32(&path, &[0.25, -0.25], SR).unwrap();
+        let seen = Mutex::new(Vec::new());
+        let on_take = |take: ObservedTake| seen.lock().unwrap().push(take);
+        let report = prefetch_observed(
+            root.path(),
+            root.path(),
+            root.path(),
+            "p",
+            &s,
+            std::slice::from_ref(&want),
+            &|_| {},
+            &on_take,
+        )
+        .unwrap();
+        assert_eq!(report, json!({"phrases": 1, "cached": 1}));
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(spending::spent(root.path()).is_empty());
     }
 }
 

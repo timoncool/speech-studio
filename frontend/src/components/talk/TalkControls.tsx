@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, ChevronUp, Pause, Play, SendHorizontal, Square, Volume2, VolumeX, X } from "lucide-react";
 import { byPerson, personOnly } from "../../lib/person";
@@ -10,12 +10,13 @@ import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { talkApi } from "../../lib/talk";
 import { errorText } from "../../lib/voices";
 import LevelMeter from "./LevelMeter";
+import TalkSettingsPanel, { type SettingsTab } from "./TalkSettingsPanel";
 import VoicePicker from "../speech/VoicePicker";
 import OwnParams from "../speech/OwnParams";
 import { useEngines } from "../../lib/engines";
 import type { EngineCaps, ParamSpec, SpeechParams } from "../../lib/speech";
 import type { TalkVoice } from "../../lib/talk";
-import { setTalkPrefs, useTalkPrefs } from "../../lib/talkPrefs";
+import { setTalkPrefs, talkPrefs, useTalkPrefs } from "../../lib/talkPrefs";
 import { LANG_CHOICES } from "../speech/langs";
 import Hint, { Tip } from "../Hint";
 import type { useTalk } from "./useTalk";
@@ -25,15 +26,15 @@ type Talk = ReturnType<typeof useTalk>;
 /** The recognisers that hear a conversation as it goes: the local ones. */
 const LIVE_ASR = ["", "parakeet", "nemotron", "gigaam", "whisper"] as const;
 
-const round_ = "grid place-items-center rounded-full transition-colors disabled:opacity-40";
+const round_ = "grid place-items-center rounded-full transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] disabled:opacity-40";
 const quiet = "border border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-accent)]";
 
 /** The speakers the browser can play on; names come only once the page may use a microphone. */
-function useSpeakers() {
+function useSpeakers(setProblem: (error: string) => void) {
   const [speakers, setSpeakers] = useState<MediaDeviceInfo[] | null>(null);
   const look = useCallback(() => {
-    navigator.mediaDevices.enumerateDevices().then((all) => setSpeakers(all.filter((d) => d.kind === "audiooutput")), () => setSpeakers([]));
-  }, []);
+    navigator.mediaDevices.enumerateDevices().then((all) => setSpeakers(all.filter((d) => d.kind === "audiooutput")), (e: unknown) => setProblem(errorText(e)));
+  }, [setProblem]);
   useEffect(() => {
     look();
     navigator.mediaDevices.addEventListener("devicechange", look);
@@ -66,13 +67,15 @@ class SpeakerTest {
       this.meter.connect(this.gain).connect(this.ctx.destination);
     }
     if (this.gain) this.gain.gain.value = volume;
-    if (this.ctx.setSinkId) await this.ctx.setSinkId(output);
-    if (this.ctx.state === "suspended") await this.ctx.resume();
-    return this.ctx;
+    const ctx = this.ctx;
+    if (ctx.setSinkId) await ctx.setSinkId(output);
+    if (ctx === this.ctx && ctx.state === "suspended") await ctx.resume();
+    return ctx;
   }
 
   async chime(output: string, volume: number) {
     const ctx = await this.open(output, volume);
+    if (ctx !== this.ctx) return;
     const start = ctx.currentTime;
     [523.25, 659.25, 783.99].forEach((hz, i) => {
       const tone = ctx.createOscillator();
@@ -89,13 +92,17 @@ class SpeakerTest {
 
   async play(url: string, output: string, volume: number): Promise<void> {
     const ctx = await this.open(output, volume);
+    if (ctx !== this.ctx) return;
     this.element?.pause();
     const element = new Audio(url);
     element.crossOrigin = "anonymous";
     this.element = element;
     ctx.createMediaElementSource(element).connect(this.meter as AnalyserNode);
-    await element.play();
-    await new Promise<void>((done) => { element.onended = () => done(); element.onpause = () => done(); });
+    await new Promise<void>((done, reject) => {
+      element.onended = element.onpause = () => done();
+      element.onerror = () => reject(element.error);
+      element.play().catch(reject);
+    });
   }
 
   peak(): number {
@@ -136,7 +143,7 @@ function VoiceTab() {
     setChosen(next);
     talkApi.setVoice(next).then(() => setProblem(null), (e: unknown) => setProblem(errorText(e)));
   };
-  if (!chosen || !engines) return <p className="text-[11px] text-[var(--color-muted)]">…</p>;
+  if (!chosen || !engines) return problem ? <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p> : <p className="text-[11px] text-[var(--color-muted)]">…</p>;
   const engine = chosen.engine || "qwen3-tts";
   const caps = engines.find((e) => e.id === engine);
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px]";
@@ -217,149 +224,174 @@ function InterruptSetting() {
   );
 }
 
-type SettingsTab = "mic" | "voice" | "speaker";
+const small = "min-h-9 max-w-full rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40";
 
-/** The microphone and the speaker as call apps set them up: each with a live level meter, the microphone heard back
- * (Discord's mic test), the speaker tested with a chime (Zoom's speaker test), the agent's volume and the language.
- * The microphone test runs only when the person opened it (`test`): an agent opening it tests nothing. */
-function TalkSettings({ running, relisten, test }: { running: boolean; relisten: () => void; test: boolean }) {
+// The API has no recording id. Keep the window's slot across unmounts until even a late start has been stopped.
+let micTestBusy = false;
+
+function MicTest({ device, onProblem }: { device: string; onProblem: (message: string | null) => void }) {
   const { t } = useTranslation();
+  const [phase, setPhase] = useState<"idle" | "starting" | "recording" | "stopping" | "playing">("idle");
+  const finish = useRef<(() => void) | null>(null);
+  const player = useRef<SpeakerTest | null>(null);
+
+  useLayoutEffect(() => () => {
+    finish.current?.();
+    finish.current = null;
+    player.current?.close();
+  }, []);
+
+  async function start() {
+    if (micTestBusy) {
+      onProblem(t("talk.testBusy"));
+      return;
+    }
+    micTestBusy = true;
+    onProblem(null);
+    setPhase("starting");
+    const stopped = new Promise<void>((resolve) => { finish.current = resolve; });
+    try {
+      const result = await talkApi.micTest(device);
+      if (result.testing !== true) throw new Error(t("talk.testFailed"));
+      if (finish.current) setPhase("recording");
+      await stopped;
+      if (finish.current) setPhase("stopping");
+      await talkApi.micTestStop();
+      if (!finish.current) return;
+      setPhase("playing");
+      const prefs = talkPrefs();
+      player.current = new SpeakerTest();
+      await player.current.play(`${BASE}/record/test/audio?at=${Date.now()}`, prefs.output, prefs.muted ? 0 : prefs.volume);
+    } catch (e) {
+      if (!finish.current) console.error("[ERROR] mic test:", e);
+      onProblem(errorText(e));
+    } finally {
+      micTestBusy = false;
+      if (finish.current) {
+        player.current?.close();
+        player.current = null;
+        finish.current = null;
+        setPhase("idle");
+      }
+    }
+  }
+
+  const pending = phase === "starting" || phase === "stopping";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2" aria-live="polite">
+      {phase === "recording" && <span>{t("talk.speakToTest")}</span>}
+      <button type="button" {...personOnly(true)} className={small}
+        aria-busy={pending} aria-disabled={pending || phase === "playing"}
+        onClick={(event) => {
+          if (!byPerson(event)) return;
+          if (phase === "idle") void start();
+          if (phase === "recording") finish.current?.();
+        }}>
+        {phase === "playing" ? t("talk.hearingBack") : phase === "recording" || phase === "stopping" ? t("talk.hearBack") : t("talk.startMicTest")}
+      </button>
+    </div>
+  );
+}
+
+function TalkSettings({ running, relisten, onClose, testProblem, onTestProblem }: {
+  running: boolean;
+  relisten: () => void;
+  onClose: () => void;
+  testProblem: string | null;
+  onTestProblem: (message: string | null) => void;
+}) {
+  const { t, i18n } = useTranslation();
   const prefs = useTalkPrefs();
   const [devices, setDevices] = useState<string[] | null>(null);
-  const { speakers, name } = useSpeakers();
   const [problem, setProblem] = useState<string | null>(null);
-  const [hearing, setHearing] = useState(false);
-  const [round, setRound] = useState(0);
+  const { speakers, name } = useSpeakers(setProblem);
   const [tab, setTab] = useState<SettingsTab>("mic");
   const [studioAsr, setStudioAsr] = useState("");
   useEffect(() => { api.capabilities().then((c) => setStudioAsr(c.asr_label), (e: unknown) => setProblem(errorText(e))); }, []);
   // Parakeet takes no language: it picks one itself, so a set language does not keep words of another out
   const parakeet = prefs.asr === "parakeet" || (prefs.asr === "" && studioAsr.startsWith("Parakeet"));
   const micPeak = useRef(0);
-  const tester = useRef<SpeakerTest | null>(null);
-  tester.current ??= new SpeakerTest();
-  /** Ends the test recording now under way, once: whoever asks first stops it, a later ask is a no-op. */
-  const endTest = useRef<() => Promise<void>>(() => Promise.resolve());
+  const [tester] = useState(() => new SpeakerTest());
 
   useEffect(() => {
-    api.recordDevices().then((d) => setDevices(d.devices), (e: unknown) => { setDevices([]); setProblem(errorText(e)); });
-    return () => tester.current?.close();
-  }, []);
-
-  // the microphone heard while this is open: the conversation's own when it runs, a test recording otherwise; a test
-  // that answers after it was ended is stopped as soon as it has started
-  useEffect(() => {
-    if (running || hearing || !test) return;
-    let state: "starting" | "open" | "ended" = "starting";
-    const end = async () => {
-      const was = state;
-      state = "ended";
-      if (was === "open") await talkApi.micTestStop();
-    };
-    endTest.current = end;
-    talkApi.micTest(prefs.device).then(() => {
-      if (state === "ended") { talkApi.micTestStop().catch((e: unknown) => console.error("[ERROR] mic test stop:", e)); return; }
-      state = "open";
-      setProblem(null);
-    }, (e: unknown) => setProblem(errorText(e)));
-    return () => { end().catch((e: unknown) => console.error("[ERROR] mic test stop:", e)); };
-  }, [running, hearing, test, prefs.device, round]);
+    api.recordDevices().then((d) => setDevices(d.devices), (e: unknown) => setProblem(errorText(e)));
+    return () => tester.close();
+  }, [tester]);
 
   useEffect(() => {
     const id = window.setInterval(() => { talkApi.level().then((l) => { micPeak.current = l.level; }, () => { micPeak.current = 0; }); }, 50);
     return () => window.clearInterval(id);
   }, []);
 
-  const hearBack = async () => {
-    setProblem(null);
-    const end = endTest.current;
-    setHearing(true);
-    try {
-      await end();
-      await (tester.current as SpeakerTest).play(`${BASE}/record/test/audio?at=${Date.now()}`, prefs.output, prefs.muted ? 0 : prefs.volume);
-    } catch (e) {
-      setProblem(errorText(e));
-    } finally {
-      setHearing(false);
-      setRound((r) => r + 1);
-    }
-  };
-
-  const outPeak = () => Math.max(tester.current?.peak() ?? 0, aloudPlayback()?.level() ?? 0);
+  const outPeak = () => Math.max(tester.peak(), aloudPlayback()?.level() ?? 0);
   const canChoose = typeof (AudioContext.prototype as { setSinkId?: unknown }).setSinkId === "function";
   const unnamed = !!speakers?.length && speakers.every((s) => !s.label);
   const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[12px] disabled:opacity-50";
   const label = "block space-y-1.5 text-[11px] text-[var(--color-muted)]";
-  const small = "shrink-0 rounded-md border border-[var(--color-border)] px-2 py-1 text-[11px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40";
 
   return (
-    <div role="dialog" aria-label={t("talk.settings")} className="absolute left-0 bottom-full mb-2 z-50 w-80 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xl p-3 space-y-4 text-[var(--color-text)]">
-      <div role="tablist" aria-label={t("talk.settings")} className="flex gap-1 rounded-lg bg-[var(--color-surface-2)] p-0.5">
-        {(["mic", "voice", "speaker"] as const).map((id) => (
-          <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={`flex-1 rounded-md px-2 py-1 text-[12px] font-medium transition-colors ${tab === id ? "bg-[var(--color-surface)] text-[var(--color-text)] shadow-sm" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
-            {t(`talk.tab_${id}`)}
-          </button>
-        ))}
-      </div>
+    <TalkSettingsPanel tab={tab} onTabChange={setTab} onClose={onClose}>
+      {testProblem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{testProblem}</p>}
       {tab === "mic" && (
-        <div role="tabpanel" className="space-y-4">
-      <div className={label}>
-        <span>{t("talk.device")}</span>
-        <select value={prefs.device} disabled={hearing} onChange={(e) => { setTalkPrefs({ device: e.target.value }); relisten(); }} className={field} {...named(t("talk.device"))}>
-          <option value="">{t("talk.deviceDefault")}</option>
-          {devices?.map((d) => <option key={d} value={d}>{d}</option>)}
-        </select>
-        <LevelMeter peak={() => micPeak.current} label={t("talk.inputLevel")} />
-        <span className="flex items-center justify-between gap-2">
-          <span>{hearing ? t("talk.hearingBack") : t("talk.speakToTest")}</span>
-          <button onClick={() => void hearBack()} disabled={running || hearing} className={small}>{t("talk.hearBack")}</button>
-        </span>
-      </div>
-      <label className={label}>{t("talk.asr")}
-        <select value={prefs.asr} onChange={(e) => { setTalkPrefs({ asr: e.target.value }); relisten(); }} className={field}>
-          {LIVE_ASR.map((e) => <option key={e} value={e}>{t(`listen.engine_${e || "default"}`)}</option>)}
-        </select>
-      </label>
-      <label className={label}>{t("talk.lang")}
-        <select value={prefs.lang} onChange={(e) => { setTalkPrefs({ lang: e.target.value }); relisten(); }} className={field}>
-          {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("talk.langAuto") : l.toUpperCase()}</option>)}
-        </select>
-      </label>
-      {parakeet && prefs.lang !== "auto" && <p className="text-[11px] text-[var(--color-muted)]">{t("talk.parakeetLang")}</p>}
-        </div>
+        <>
+          <div className={label}>
+            <span>{t("talk.device")}</span>
+            <select value={prefs.device} onChange={(e) => { setTalkPrefs({ device: e.target.value }); relisten(); }} className={field} {...named(t("talk.device"))}>
+              <option value="">{t("talk.deviceDefault")}</option>
+              {devices?.map((d) => <option key={d} value={d}>{d}</option>)}
+            </select>
+            {prefs.device && <span className="block">{prefs.device}</span>}
+            <LevelMeter peak={() => micPeak.current} label={t("talk.inputLevel")} />
+            {!running && <MicTest key={prefs.device} device={prefs.device} onProblem={onTestProblem} />}
+          </div>
+          <label className={label}>{t("talk.asr")}
+            <select value={prefs.asr} onChange={(e) => { setTalkPrefs({ asr: e.target.value }); relisten(); }} className={field}>
+              {LIVE_ASR.map((e) => <option key={e} value={e}>{t(`listen.engine_${e || "default"}`)}</option>)}
+            </select>
+          </label>
+          <label className={label}>{t("talk.lang")}
+            <select value={prefs.lang} onChange={(e) => { setTalkPrefs({ lang: e.target.value }); relisten(); }} className={field}>
+              {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("talk.langAuto") : l.toUpperCase()}</option>)}
+            </select>
+          </label>
+          {parakeet && prefs.lang !== "auto" && <p className="text-[11px] text-[var(--color-muted)]">{t("talk.parakeetLang")}</p>}
+        </>
       )}
-      {tab === "voice" && <div role="tabpanel" className="space-y-3"><VoiceTab /><InterruptSetting /></div>}
+      {tab === "voice" && <><VoiceTab /><InterruptSetting /></>}
       {tab === "speaker" && (
-        <div role="tabpanel" className="space-y-4">
-      <div className={label}>
-        <span>{t("talk.output")}</span>
-        <select value={prefs.output} disabled={!canChoose} onChange={(e) => setTalkPrefs({ output: e.target.value })} className={field} {...named(t("talk.output"))}>
-          <option value="">{t("talk.outputDefault")}</option>
-          {speakers?.filter((s) => s.deviceId && s.deviceId !== "default").map((s, i) => <option key={s.deviceId} value={s.deviceId}>{s.label || `${t("talk.output")} ${i + 1}`}</option>)}
-        </select>
-        {!canChoose && <span className="block">{t("talk.outputUnsupported")}</span>}
-        {canChoose && unnamed && (
-          <span className="flex items-center justify-between gap-2">
-            <span>{t("talk.outputNamesHint")}</span>
-            <button onClick={() => { name().catch((e: unknown) => setProblem(errorText(e))); }} className={small}>{t("talk.outputNames")}</button>
-          </span>
-        )}
-        <LevelMeter peak={outPeak} label={t("talk.outputLevel")} />
-        <div className="flex items-center gap-2">
-          <Tip text={prefs.muted ? t("talk.agentUnmute") : t("talk.agentMute")}>
-            <button onClick={() => setTalkPrefs({ muted: !prefs.muted })} aria-pressed={prefs.muted} className={`${round_} ${quiet} w-8 h-8 shrink-0`} {...named(prefs.muted ? t("talk.agentUnmute") : t("talk.agentMute"))}>
-              {prefs.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-            </button>
-          </Tip>
-          <input type="range" min={0} max={1} step={0.05} value={prefs.volume} disabled={prefs.muted} onChange={(e) => setTalkPrefs({ volume: Number(e.target.value) })} className="flex-1 accent-[var(--color-accent)]" {...named(t("talk.volume"))} />
-          <span className="mono w-9 text-right text-[11px]">{Math.round(prefs.volume * 100)}%</span>
-          <button onClick={() => { (tester.current as SpeakerTest).chime(prefs.output, prefs.muted ? 0 : prefs.volume).catch((e: unknown) => setProblem(errorText(e))); }} className={small}>{t("talk.testSpeaker")}</button>
-        </div>
-      </div>
+        <div className={label}>
+          <span>{t("talk.output")}</span>
+          <select value={prefs.output} disabled={!canChoose} onChange={(e) => setTalkPrefs({ output: e.target.value })} className={field} {...named(t("talk.output"))}>
+            <option value="">{t("talk.outputDefault")}</option>
+            {speakers?.filter((s) => s.deviceId && s.deviceId !== "default").map((s, i) => <option key={s.deviceId} value={s.deviceId}>{s.label || `${t("talk.output")} ${i + 1}`}</option>)}
+          </select>
+          {prefs.output && <span className="block">{speakers?.find((speaker) => speaker.deviceId === prefs.output)?.label}</span>}
+          {!canChoose && <span className="block">{t("talk.outputUnsupported")}</span>}
+          {canChoose && unnamed && (
+            <span className="flex flex-wrap items-center justify-between gap-2">
+              <span>{t("talk.outputNamesHint")}</span>
+              <button {...personOnly(true)} onClick={(event) => {
+                if (!byPerson(event)) return;
+                setProblem(null);
+                name().catch((e: unknown) => setProblem(errorText(e)));
+              }} className={small}>{t("talk.outputNames")}</button>
+            </span>
+          )}
+          <LevelMeter peak={outPeak} label={t("talk.outputLevel")} />
+          <div className="flex items-center gap-2">
+            <Tip text={prefs.muted ? t("talk.agentUnmute") : t("talk.agentMute")}>
+              <button onClick={() => setTalkPrefs({ muted: !prefs.muted })} aria-pressed={prefs.muted} className={`${round_} ${quiet} w-8 h-8 shrink-0`} {...named(prefs.muted ? t("talk.agentUnmute") : t("talk.agentMute"))}>
+                {prefs.muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+              </button>
+            </Tip>
+            <input type="range" min={0} max={1} step={0.05} value={prefs.volume} disabled={prefs.muted} onChange={(e) => setTalkPrefs({ volume: Number(e.target.value) })} className="flex-1 accent-[var(--color-accent)]" {...named(t("talk.volume"))} />
+            <span className="mono shrink-0 text-right text-[11px]">{prefs.volume.toLocaleString(i18n.language, { style: "percent" })}</span>
+          </div>
+          <button onClick={() => { tester.chime(prefs.output, prefs.muted ? 0 : prefs.volume).catch((e: unknown) => setProblem(errorText(e))); }} className={small}>{t("talk.testSpeaker")}</button>
         </div>
       )}
       {problem && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{problem}</p>}
-    </div>
+    </TalkSettingsPanel>
   );
 }
 
@@ -367,13 +399,15 @@ function TalkSettings({ running, relisten, test }: { running: boolean; relisten:
  * sound, stop the agent, and a field to write to the agent instead of saying it. */
 export default function TalkControls({ talk, compact = false, children }: { talk: Talk; compact?: boolean; children?: ReactNode }) {
   const { t } = useTranslation();
-  const [menu, setMenu] = useState<false | "person" | "agent">(false);
+  const [menu, setMenu] = useState(false);
+  const [testProblem, setTestProblem] = useState<string | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [draft, setDraft] = useState("");
   const { running, muted, speaking } = talk;
 
   useEffect(() => {
+    if (menu) return;
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenu(false);
       const typing = e.target instanceof HTMLElement && (e.target.closest("input, textarea, select, [contenteditable]") !== null);
       if (!typing && running && !e.ctrlKey && !e.metaKey && !e.altKey && e.code === "KeyM") {
         e.preventDefault();
@@ -383,7 +417,7 @@ export default function TalkControls({ talk, compact = false, children }: { talk
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [running, muted, talk]);
+  }, [menu, running, muted, talk]);
 
   const send = async () => {
     const text = draft.trim();
@@ -394,7 +428,7 @@ export default function TalkControls({ talk, compact = false, children }: { talk
   const size = compact ? "w-9 h-9" : "w-11 h-11";
   const main = compact ? "w-11 h-11" : "w-14 h-14";
   return (
-    <div className={`shrink-0 flex flex-col items-center gap-3 ${compact ? "" : "w-full max-w-xl"}`}>
+    <div className={`shrink-0 flex flex-col items-center gap-3 ${compact ? "" : "w-full max-w-xl min-w-0 @container"}`}>
       {!compact && (
         <form onSubmit={(e) => { e.preventDefault(); void send(); }} className="flex w-full items-center gap-2 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] pl-4 pr-1 py-1 focus-within:border-[var(--color-accent)]">
           <input value={draft} onChange={(e) => setDraft(e.target.value)} disabled={!running} placeholder={t("talk.typePlaceholder")} className="flex-1 min-w-0 bg-transparent text-[13px] outline-none disabled:opacity-50" {...named(t("talk.typePlaceholder"))} />
@@ -403,38 +437,36 @@ export default function TalkControls({ talk, compact = false, children }: { talk
           </button>
         </form>
       )}
-      <div className="flex items-center gap-2">
-        <div className="relative">
+      {!menu && testProblem && !compact && <p role="alert" className="max-w-full wrap-anywhere text-[11px] text-[var(--color-warn)]">{testProblem}</p>}
+      <div className={`flex items-center justify-center gap-2 ${compact ? "" : "w-full flex-wrap"}`}>
+        <div className={`flex items-center justify-center ${compact ? "gap-2" : "max-w-full flex-wrap gap-1 @xs:gap-2"}`}>
           <Tip text={t("talk.settings")}>
-            <button onClick={(e) => setMenu((m) => (m ? false : byPerson(e) ? "person" : "agent"))} aria-haspopup="dialog" aria-expanded={menu !== false} className={`${round_} ${quiet} ${size}`} {...named(t("talk.settings"))}>
+            <button ref={trigger} onClick={() => setMenu(!menu)} aria-haspopup="dialog" aria-expanded={menu} className={`${round_} ${quiet} ${size}`} {...named(t("talk.settings"))}>
               <ChevronUp size={16} className={`transition-transform ${menu ? "" : "rotate-180"}`} />
             </button>
           </Tip>
-          {menu && (
-            <>
-              <div className="fixed inset-0 z-40" onClick={() => setMenu(false)} />
-              <TalkSettings running={running} relisten={() => void talk.relisten()} test={menu === "person"} />
-            </>
+          {menu && <TalkSettings running={running} relisten={() => { if (running) void talk.relisten(); }}
+            testProblem={testProblem} onTestProblem={setTestProblem}
+            onClose={() => { setTestProblem(null); setMenu(false); trigger.current?.focus(); }} />}
+          {running && (
+            <Tip text={t("talk.muteHint")}>
+              <button onClick={(e) => { if (muted && !byPerson(e)) return; void talk.toggleMute(); }} aria-pressed={muted} className={`${round_} ${size} ${muted ? "bg-[var(--color-warn)] text-[var(--color-bg)]" : quiet}`} {...personOnly(muted)} {...named(muted ? t("talk.unmute") : t("talk.mute"))}>
+                {muted ? <Play size={16} /> : <Pause size={16} />}
+              </button>
+            </Tip>
           )}
-        </div>
-        {running && (
-          <Tip text={t("talk.muteHint")}>
-            <button onClick={(e) => { if (muted && !byPerson(e)) return; void talk.toggleMute(); }} aria-pressed={muted} className={`${round_} ${size} ${muted ? "bg-[var(--color-warn)] text-[var(--color-bg)]" : quiet}`} {...personOnly(muted)} {...named(muted ? t("talk.unmute") : t("talk.mute"))}>
-              {muted ? <Play size={16} /> : <Pause size={16} />}
+          <Tip text={running ? t("talk.micOffHint") : t("talk.micOnHint")}>
+            <button onClick={(e) => { if (!running && !byPerson(e)) return; void talk.toggleMic(); }} {...personOnly(!running)} className={`${round_} ${main} ${running ? "bg-[var(--color-bad)] text-white" : "bg-[var(--color-accent)] text-[var(--color-on-accent)]"}`} {...named(running ? t("talk.micOff") : t("talk.micOn"))}>
+              {running ? <X size={compact ? 18 : 22} /> : <AudioLines size={compact ? 18 : 22} />}
             </button>
           </Tip>
-        )}
-        <Tip text={running ? t("talk.micOffHint") : t("talk.micOnHint")}>
-          <button onClick={(e) => { if (!running && !byPerson(e)) return; void talk.toggleMic(); }} {...personOnly(!running)} className={`${round_} ${main} ${running ? "bg-[var(--color-bad)] text-white" : "bg-[var(--color-accent)] text-[var(--color-on-accent)]"}`} {...named(running ? t("talk.micOff") : t("talk.micOn"))}>
-            {running ? <X size={compact ? 18 : 22} /> : <AudioLines size={compact ? 18 : 22} />}
-          </button>
-        </Tip>
-        <Tip text={t("talk.silenceHint")}>
-          <button onClick={talk.silence} disabled={!speaking} className={`${round_} ${quiet} ${size}`} {...named(t("talk.silence"))}>
-            <Square size={14} />
-          </button>
-        </Tip>
-        {children}
+          <Tip text={t("talk.silenceHint")}>
+            <button onClick={talk.silence} disabled={!speaking} className={`${round_} ${quiet} ${size}`} {...named(t("talk.silence"))}>
+              <Square size={14} />
+            </button>
+          </Tip>
+        </div>
+        {children && (compact ? children : <div className="flex max-w-full flex-wrap items-center justify-center gap-2">{children}</div>)}
       </div>
     </div>
   );

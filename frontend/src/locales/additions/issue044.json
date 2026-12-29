@@ -1,0 +1,68 @@
+{
+  "en": {
+    "speech": {
+      "exportScope": "Export selection",
+      "exportCheckAgain": "Save and check again",
+      "exportSkippedResult": "Blocks skipped during export: {{n}}",
+      "exportWholeBook": "Whole book",
+      "exportChapterOption": "Chapter {{n}}: {{title}}",
+      "exportChapterGone": "The selected chapter no longer exists. Choose another chapter.",
+      "exportScopeEmpty": "There are no visible blocks to export."
+    }
+  },
+  "ru": {
+    "speech": {
+      "exportScope": "Что экспортировать",
+      "exportCheckAgain": "Сохранить и проверить снова",
+      "exportSkippedResult": "Пропущено блоков при экспорте: {{n}}",
+      "exportWholeBook": "Вся книга",
+      "exportChapterOption": "Глава {{n}}: {{title}}",
+      "exportChapterGone": "Выбранной главы больше нет. Выберите другую.",
+      "exportScopeEmpty": "Нет видимых блоков для экспорта."
+    }
+  },
+  "zh": {
+    "speech": {
+      "exportScope": "导出范围",
+      "exportCheckAgain": "保存并重新检查",
+      "exportSkippedResult": "导出时跳过的文本块数：{{n}}",
+      "exportWholeBook": "整本书",
+      "exportChapterOption": "第 {{n}} 章：{{title}}",
+      "exportChapterGone": "所选章节已不存在。请选择其他章节。",
+      "exportScopeEmpty": "没有可导出的可见文本块。"
+    }
+  },
+  "es": {
+    "speech": {
+      "exportScope": "Selección para exportar",
+      "exportCheckAgain": "Guardar y volver a comprobar",
+      "exportSkippedResult": "Bloques omitidos durante la exportación: {{n}}",
+      "exportWholeBook": "Libro completo",
+      "exportChapterOption": "Capítulo {{n}}: {{title}}",
+      "exportChapterGone": "El capítulo seleccionado ya no existe. Elige otro.",
+      "exportScopeEmpty": "No hay bloques visibles para exportar."
+    }
+  },
+  "pt": {
+    "speech": {
+      "exportScope": "Seleção para exportação",
+      "exportCheckAgain": "Salvar e verificar novamente",
+      "exportSkippedResult": "Blocos ignorados na exportação: {{n}}",
+      "exportWholeBook": "Livro inteiro",
+      "exportChapterOption": "Capítulo {{n}}: {{title}}",
+      "exportChapterGone": "O capítulo selecionado não existe mais. Escolha outro.",
+      "exportScopeEmpty": "Não há blocos visíveis para exportar."
+    }
+  },
+  "fr": {
+    "speech": {
+      "exportScope": "Sélection à exporter",
+      "exportCheckAgain": "Enregistrer et vérifier à nouveau",
+      "exportSkippedResult": "Blocs ignorés lors de l’exportation : {{n}}",
+      "exportWholeBook": "Livre entier",
+      "exportChapterOption": "Chapitre {{n}} : {{title}}",
+      "exportChapterGone": "Le chapitre sélectionné n’existe plus. Choisissez-en un autre.",
+      "exportScopeEmpty": "Aucun bloc visible à exporter."
+    }
+  }
+}

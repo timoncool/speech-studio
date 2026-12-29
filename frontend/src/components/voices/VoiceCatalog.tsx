@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Download, Loader2, Pause, Play, X } from "lucide-react";
-import { api } from "../../lib/api";
+import { api, type VoiceCatalogSnapshot } from "../../lib/api";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { errorText, langName, prettyVoice } from "../../lib/voices";
@@ -9,19 +9,7 @@ import { applyVoiceFilter, NO_FILTER, type VoiceFacts } from "../../lib/voiceFil
 import { useStore } from "../../store";
 import VoiceFilterBar from "./VoiceFilterBar";
 
-type Entry = {
-  name: string;
-  file?: string;
-  displayName?: string;
-  gender?: string | null;
-  age_group?: string | null;
-  language?: string | null;
-  description?: string | null;
-  duration_s?: number | null;
-  birth_year?: number | null;
-  url: string;
-  txt_size?: number | null;
-};
+type Entry = VoiceCatalogSnapshot["voices"][number];
 
 const metaValue = (value: string | null | undefined) => value?.trim().toLowerCase() ?? "";
 const genderOf = (v: Entry) => metaValue(v.gender);
@@ -35,7 +23,11 @@ const langOf = (v: Entry) => metaValue(v.language);
 export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<string>; onClose: () => void; onGot: () => void }) {
   const { t } = useTranslation();
   const pushActivity = useStore((s) => s.pushActivity);
-  const [all, setAll] = useState<Entry[] | null>(null);
+  const [catalog, setCatalog] = useState<VoiceCatalogSnapshot | null>(null);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  const [installed, setInstalled] = useState(new Set<string>());
+  const all = catalog ? catalog.voices : null;
   const [filter, setFilter] = useState(NO_FILTER);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [playing, setPlaying] = useState<string | null>(null);
@@ -43,11 +35,48 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
   const [problems, setProblems] = useState<string[]>([]);
   const audio = useRef<HTMLAudioElement | null>(null);
   const stopRef = useRef(false);
+  const mounted = useRef(false);
 
+  const stopPreview = useCallback(() => {
+    const previous = audio.current;
+    audio.current = null;
+    previous?.pause();
+    setPlaying(null);
+  }, []);
   useEffect(() => {
-    api.voicesCatalog().then((r) => setAll(r.voices), (e: unknown) => { setAll([]); setProblems([t("voice.catalogFailed", { error: errorText(e) })]); });
-    return () => { audio.current?.pause(); stopRef.current = true; };
-  }, [t]);
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      stopRef.current = true;
+      const previous = audio.current;
+      audio.current = null;
+      previous?.pause();
+    };
+  }, []);
+  useEffect(() => {
+    let stale = false;
+    api.voicesCatalog().then((snapshot) => {
+      if (stale) return;
+      stopPreview();
+      setPicked(new Set());
+      const { revision } = snapshot;
+      if (Object.hasOwn(snapshot, "revision") &&
+          (typeof revision !== "string" || !/^[A-Fa-f0-9]{40}$/.test(revision))) {
+        setCatalog(null);
+        setCatalogError(t("voice.catalogFailed", { error: "invalid_revision" }));
+        return;
+      }
+      setCatalogError(null);
+      setCatalog(snapshot);
+    }, (e: unknown) => {
+      if (stale) return;
+      stopPreview();
+      setPicked(new Set());
+      setCatalog(null);
+      setCatalogError(t("voice.catalogFailed", { error: errorText(e) }));
+    });
+    return () => { stale = true; };
+  }, [t, refresh, stopPreview]);
   useEscapeLayer(() => { if (!getting) onClose(); });
 
   const languages = useMemo(() => {
@@ -59,17 +88,21 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
     return [...codes].sort((a, b) => langName(a).localeCompare(langName(b)));
   }, [all]);
 
-  const owned = (n: string) => have.has(n) || have.has(n.split("/").pop() || n);
+  const owned = (n: string) => installed.has(n) || have.has(n) || have.has(n.split("/").pop() || n);
   const name = (v: Entry) => v.displayName || prettyVoice(v.name);
   const genderLabel = useCallback((gender: string) => t(gender === "female" ? "voices.gender_female" : gender === "male" ? "voices.gender_male" : "voices.gender_unknown"), [t]);
   const play = (v: Entry) => {
-    audio.current?.pause();
-    if (playing === v.name) { setPlaying(null); return; }
+    stopPreview();
+    if (playing === v.name) return;
     const a = new Audio(v.url);
     audio.current = a;
     setPlaying(v.name);
-    a.onended = () => setPlaying(null);
-    a.play().catch((e: unknown) => { setPlaying(null); setProblems([errorText(e)]); });
+    a.onended = () => { if (audio.current === a) stopPreview(); };
+    a.play().catch((e: unknown) => {
+      if (audio.current !== a) return;
+      stopPreview();
+      setProblems((current) => [...current, errorText(e)]);
+    });
   };
 
   const filtered = useMemo(() => {
@@ -87,26 +120,42 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
   const toggle = (n: string) => setPicked((p) => { const s = new Set(p); if (s.has(n)) s.delete(n); else s.add(n); return s; });
 
   const download = async (names: string[]) => {
+    if (!catalog || getting) return;
+    const { revision, voices } = catalog;
     const todo = names.filter((n) => !owned(n));
     if (!todo.length) return;
     setProblems([]);
     stopRef.current = false;
     const failed: string[] = [];
     const got: string[] = [];
-    const shown = (n: string) => { const v = (all ?? []).find((e) => e.name === n); return v ? name(v) : prettyVoice(n); };
+    const shown = (n: string) => { const v = voices.find((e) => e.name === n); return v ? name(v) : prettyVoice(n); };
     for (let i = 0; i < todo.length; i++) {
       if (stopRef.current) break;
       setGetting({ done: i, total: todo.length, current: shown(todo[i]) });
       try {
-        const r = await api.voicesGet(todo[i]);
-        if (r.ok) got.push(shown(todo[i]));
+        const r = await api.voicesGet(todo[i], revision);
+        if (!mounted.current) return;
+        if (r.error === "refresh_catalog") {
+          stopPreview();
+          setPicked(new Set());
+          setCatalog(null);
+          setCatalogError(null);
+          failed.unshift(t("voices.catalogChanged"));
+          setRefresh((current) => current + 1);
+          break;
+        }
+        if (r.ok && r.error !== "invalid_revision") got.push(todo[i]);
         else failed.push(t("voice.getFailed", { name: shown(todo[i]), error: r.error ?? "" }));
       } catch (e) { failed.push(t("voice.getFailed", { name: shown(todo[i]), error: errorText(e) })); }
     }
+    if (!mounted.current) return;
     setGetting(null);
     setPicked(new Set());
-    setProblems(failed);
-    if (got.length) pushActivity(t("voices.imported", { names: got.join(", ") }), "done");
+    setProblems((current) => [...current, ...failed]);
+    if (got.length) {
+      setInstalled((current) => new Set([...current, ...got]));
+      pushActivity(t("voices.imported", { names: got.map(shown).join(", ") }), "done");
+    }
     onGot();
   };
 
@@ -121,9 +170,15 @@ export default function VoiceCatalog({ have, onClose, onGot }: { have: Set<strin
         <div className="mb-3">
           <VoiceFilterBar filter={filter} onChange={setFilter} languages={languages} langLabel={langName} shown={filtered.length} total={all?.length ?? 0} t={t} />
         </div>
-        {problems.length > 0 && <div role="alert" className="mb-2 max-h-20 overflow-y-auto text-[12px] text-[var(--color-warn)] break-words space-y-0.5">{problems.map((p, i) => <div key={i}>{p}</div>)}</div>}
+        {catalog?.fallback_reason === "revision_unavailable" && <div role="status" className="mb-2 text-[12px] text-[var(--color-warn)]">{t("voices.catalogPinned")}</div>}
+        {(catalogError !== null || problems.length > 0) && (
+          <div role="alert" className="mb-2 max-h-20 overflow-y-auto text-[12px] text-[var(--color-warn)] break-words space-y-0.5">
+            {problems.map((p, i) => <div key={i}>{p}</div>)}
+            {catalogError && <div>{catalogError}</div>}
+          </div>
+        )}
         <div className="flex-1 overflow-y-auto -mr-2 pr-2 space-y-1">
-          {all === null ? <div className="grid place-items-center py-10"><Loader2 size={18} className="animate-spin text-[var(--color-muted)]" /></div> :
+          {all === null && catalogError === null ? <div className="grid place-items-center py-10"><Loader2 size={18} className="animate-spin text-[var(--color-muted)]" /></div> :
             filtered.slice(0, 400).map((v) => {
               const has = owned(v.name);
               const gender = genderOf(v);

@@ -1,0 +1,140 @@
+{
+  "en": {
+    "clipCompare": {
+      "add": "Blind comparison with a clip",
+      "remove": "Remove comparison",
+      "scope": "The clip is for listening only. Quick transfer still uses the current voice, not the selected range or draft.",
+      "source": "Source clip",
+      "current": "Current recording",
+      "original": "Original recording",
+      "start": "Start (samples)",
+      "end": "End (samples)",
+      "draft": "Clip transcript draft",
+      "prepare": "Check clip",
+      "modes": "Compatible modes (information only)",
+      "timbre": "Timbre only",
+      "refText": "With transcript",
+      "none": "No compatible modes",
+      "use": "Use for comparison",
+      "side": "Recording {{n}}",
+      "generated": "Quick transfer · Qwen3-TTS Base · timbre only",
+      "reveal": "Reveal recordings",
+      "limits": "WeSpeaker measures voice similarity, not accent or naturalness. No score is available for quick transfer."
+    }
+  },
+  "ru": {
+    "clipCompare": {
+      "add": "Слепое сравнение с фрагментом",
+      "remove": "Убрать сравнение",
+      "scope": "Фрагмент нужен только для прослушивания. Быстрый перенос использует текущий голос, а не выбранный диапазон или черновик.",
+      "source": "Исходный фрагмент",
+      "current": "Текущая запись",
+      "original": "Оригинал записи",
+      "start": "Начало (отсчёты)",
+      "end": "Конец (отсчёты)",
+      "draft": "Черновик расшифровки фрагмента",
+      "prepare": "Проверить фрагмент",
+      "modes": "Подходящие режимы (для справки)",
+      "timbre": "Только тембр",
+      "refText": "С расшифровкой",
+      "none": "Нет подходящих режимов",
+      "use": "Взять для сравнения",
+      "side": "Запись {{n}}",
+      "generated": "Быстрый перенос · Qwen3-TTS Base · только тембр",
+      "reveal": "Раскрыть записи",
+      "limits": "WeSpeaker измеряет сходство голосов, а не акцент или естественность. Для быстрого переноса оценка недоступна."
+    }
+  },
+  "zh": {
+    "clipCompare": {
+      "add": "与片段盲听对比",
+      "remove": "取消对比",
+      "scope": "片段仅用于试听。快速迁移仍使用当前声音，不使用所选范围或草稿。",
+      "source": "源片段",
+      "current": "当前录音",
+      "original": "原始录音",
+      "start": "起点（采样点）",
+      "end": "终点（采样点）",
+      "draft": "片段转写草稿",
+      "prepare": "检查片段",
+      "modes": "兼容模式（仅供参考）",
+      "timbre": "仅音色",
+      "refText": "使用转写文本",
+      "none": "无兼容模式",
+      "use": "用于对比",
+      "side": "录音 {{n}}",
+      "generated": "快速迁移 · Qwen3-TTS Base · 仅音色",
+      "reveal": "揭晓录音来源",
+      "limits": "WeSpeaker 衡量声音相似度，不评价口音或自然度。快速迁移不提供评分。"
+    }
+  },
+  "es": {
+    "clipCompare": {
+      "add": "Comparación a ciegas con un fragmento",
+      "remove": "Quitar comparación",
+      "scope": "El fragmento solo sirve para escuchar. La transferencia rápida usa la voz actual, no el intervalo ni el borrador.",
+      "source": "Fragmento de origen",
+      "current": "Grabación actual",
+      "original": "Grabación original",
+      "start": "Inicio (muestras)",
+      "end": "Fin (muestras)",
+      "draft": "Borrador de transcripción",
+      "prepare": "Comprobar fragmento",
+      "modes": "Modos compatibles (solo información)",
+      "timbre": "Solo timbre",
+      "refText": "Con transcripción",
+      "none": "No hay modos compatibles",
+      "use": "Usar para comparar",
+      "side": "Grabación {{n}}",
+      "generated": "Transferencia rápida · Qwen3-TTS Base · solo timbre",
+      "reveal": "Revelar grabaciones",
+      "limits": "WeSpeaker mide la similitud vocal, no el acento ni la naturalidad. La transferencia rápida no ofrece puntuación."
+    }
+  },
+  "fr": {
+    "clipCompare": {
+      "add": "Comparaison à l’aveugle avec un extrait",
+      "remove": "Retirer la comparaison",
+      "scope": "L’extrait sert uniquement à l’écoute. Le transfert rapide utilise la voix actuelle, pas la plage choisie ni le brouillon.",
+      "source": "Extrait source",
+      "current": "Enregistrement actuel",
+      "original": "Enregistrement original",
+      "start": "Début (échantillons)",
+      "end": "Fin (échantillons)",
+      "draft": "Brouillon de transcription",
+      "prepare": "Vérifier l’extrait",
+      "modes": "Modes compatibles (à titre indicatif)",
+      "timbre": "Timbre seul",
+      "refText": "Avec transcription",
+      "none": "Aucun mode compatible",
+      "use": "Utiliser pour comparer",
+      "side": "Enregistrement {{n}}",
+      "generated": "Transfert rapide · Qwen3-TTS Base · timbre seul",
+      "reveal": "Dévoiler les enregistrements",
+      "limits": "WeSpeaker mesure la similarité des voix, pas l’accent ni le naturel. Le transfert rapide ne fournit pas de score."
+    }
+  },
+  "pt": {
+    "clipCompare": {
+      "add": "Comparação às cegas com um trecho",
+      "remove": "Remover comparação",
+      "scope": "O trecho serve apenas para ouvir. A transferência rápida usa a voz atual, não o intervalo selecionado nem o rascunho.",
+      "source": "Trecho de origem",
+      "current": "Gravação atual",
+      "original": "Gravação original",
+      "start": "Início (amostras)",
+      "end": "Fim (amostras)",
+      "draft": "Rascunho da transcrição",
+      "prepare": "Verificar trecho",
+      "modes": "Modos compatíveis (apenas informativo)",
+      "timbre": "Apenas timbre",
+      "refText": "Com transcrição",
+      "none": "Nenhum modo compatível",
+      "use": "Usar na comparação",
+      "side": "Gravação {{n}}",
+      "generated": "Transferência rápida · Qwen3-TTS Base · apenas timbre",
+      "reveal": "Revelar gravações",
+      "limits": "O WeSpeaker mede a semelhança das vozes, não o sotaque nem a naturalidade. A transferência rápida não fornece pontuação."
+    }
+  }
+}

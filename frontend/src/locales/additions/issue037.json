@@ -1,0 +1,50 @@
+{
+  "en": {
+    "speech": {
+      "recheckBook": "Recheck voiced blocks ({{n}})",
+      "recheckBookHint": "Completed checks replace previous results for active takes across the book. Missing and outdated recordings are skipped. No audio is generated and approvals are kept.",
+      "recheckBookDone": "Checked: {{checked}}. Failed: {{failed}}.",
+      "recheckBookPrevious": "Showing the previous report."
+    }
+  },
+  "ru": {
+    "speech": {
+      "recheckBook": "Перепроверить озвученные ({{n}})",
+      "recheckBookHint": "Завершённые проверки заменят прежние оценки активных дублей во всей книге. Отсутствующие и устаревшие записи будут пропущены. Новая озвучка не создаётся, одобрения сохраняются.",
+      "recheckBookDone": "Проверено: {{checked}}. Не прошли проверку: {{failed}}.",
+      "recheckBookPrevious": "Показан предыдущий отчёт."
+    }
+  },
+  "zh": {
+    "speech": {
+      "recheckBook": "重新检查已配音的文本块（{{n}}）",
+      "recheckBookHint": "检查完成后，新结果将替换全书当前所选录音的旧结果。缺失或过时的录音将被跳过。不会生成新音频，也不会撤销审批。",
+      "recheckBookDone": "已检查：{{checked}}。未通过：{{failed}}。",
+      "recheckBookPrevious": "当前显示的是上一次的报告。"
+    }
+  },
+  "es": {
+    "speech": {
+      "recheckBook": "Volver a comprobar los bloques con voz ({{n}})",
+      "recheckBookHint": "Las comprobaciones completadas sustituyen los resultados anteriores de las tomas activas de todo el libro. Se omiten las grabaciones ausentes o desactualizadas. No se genera audio ni se retiran las aprobaciones.",
+      "recheckBookDone": "Bloques comprobados: {{checked}}. No superaron la comprobación: {{failed}}.",
+      "recheckBookPrevious": "Se muestra el informe anterior."
+    }
+  },
+  "pt": {
+    "speech": {
+      "recheckBook": "Verificar novamente os blocos narrados ({{n}})",
+      "recheckBookHint": "As verificações concluídas substituem os resultados anteriores das tomadas ativas de todo o livro. Gravações ausentes ou desatualizadas são ignoradas. Nenhum áudio é gerado e as aprovações são mantidas.",
+      "recheckBookDone": "Blocos verificados: {{checked}}. Reprovados: {{failed}}.",
+      "recheckBookPrevious": "Exibindo o relatório anterior."
+    }
+  },
+  "fr": {
+    "speech": {
+      "recheckBook": "Revérifier les blocs enregistrés ({{n}})",
+      "recheckBookHint": "Les vérifications terminées remplacent les résultats précédents des prises actives de tout le livre. Les enregistrements manquants ou obsolètes sont ignorés. Aucun son n’est généré et les approbations sont conservées.",
+      "recheckBookDone": "Blocs vérifiés : {{checked}}. Échecs : {{failed}}.",
+      "recheckBookPrevious": "Le rapport précédent est affiché."
+    }
+  }
+}

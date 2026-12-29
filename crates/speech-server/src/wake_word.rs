@@ -264,10 +264,81 @@ mod tests {
         assert!(phone_overlap(&coarse("p\u{28c}\u{261}\u{2c8}oda"), &target) < 0.6); // погода ≠ клодик
     }
 
+    fn bundled_fixture() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        espeak_ng::install_bundled_languages(dir.path(), espeak_ng::bundled_languages()).unwrap();
+        dir
+    }
+
+    fn fixture_ipa(dir: &Path, lang: &str, phrase: &str) -> String {
+        let ipa = espeak_ng::EspeakNg::with_data_dir(lang, dir)
+            .and_then(|engine| engine.text_to_phonemes(phrase))
+            .unwrap_or_else(|e| panic!("{lang} {phrase:?}: {e}"));
+        assert!(!coarse(ipa.trim()).is_empty(), "{lang} {phrase:?}: no phones in {ipa:?}");
+        ipa
+    }
+
     #[test]
     fn bundled_g2p_produces_ipa() {
-        // the wake feature is dead without the bundled dictionaries: guard that they load and a phrase renders to IPA
-        assert!(to_ipa("ru", "Клодик").map(|s| !s.is_empty()).unwrap_or(false));
-        assert!(to_ipa("en", "hey claude").map(|s| !s.is_empty()).unwrap_or(false));
+        let dir = bundled_fixture();
+        let english = espeak_ng::EspeakNg::with_data_dir("en", dir.path()).unwrap();
+        for (lang, phrase) in [
+            ("en", "hey claude"),
+            ("ru", "Клодик"),
+            ("cmn", "你好"),
+            ("es", "buenos días"),
+            ("pt", "bom dia"),
+            ("fr", "bonjour"),
+            ("de", "guten Morgen"),
+            ("it", "buongiorno"),
+            ("ja", "こんにちは"),
+            ("ko", "안녕하세요"),
+            ("ar", "مرحبا"),
+            ("hi", "नमस्ते"),
+            ("tr", "merhaba"),
+            ("pl", "dzień dobry"),
+            ("uk", "добрий день"),
+        ] {
+            assert!(espeak_ng::bundled_languages().contains(&lang), "{lang} not bundled");
+            assert!(dir.path().join(format!("{lang}_dict")).is_file(), "{lang} not installed");
+            let expected = fixture_ipa(dir.path(), lang, phrase);
+            if lang != "en" {
+                assert_ne!(expected, english.text_to_phonemes(phrase).unwrap(), "{lang} {phrase:?} rendered as English");
+            }
+            assert_eq!(to_ipa(lang, phrase).unwrap(), expected, "{lang} {phrase:?}");
+        }
+    }
+
+    #[test]
+    fn wake_ipa_tracks_both_language_and_phrase() {
+        let dir = bundled_fixture();
+        let english = fixture_ipa(dir.path(), "en", "radio");
+        let french = fixture_ipa(dir.path(), "fr", "radio");
+        let other = fixture_ipa(dir.path(), "en", "wake up");
+        assert_ne!(english, french);
+        assert_ne!(english, other);
+
+        assert_eq!(to_ipa("en", "radio").unwrap(), english);
+        assert_eq!(to_ipa("fr", "radio").unwrap(), french);
+        assert_eq!(to_ipa("en", "radio").unwrap(), english);
+        assert_eq!(to_ipa("en", "wake up").unwrap(), other);
+    }
+
+    #[test]
+    fn bundled_wake_phones_match_a_close_reading_but_not_an_unrelated_word() {
+        let target = coarse(&to_ipa("ru", "Клодик").unwrap());
+        let unrelated = coarse(&to_ipa("ru", "погода").unwrap());
+        assert!(!unrelated.is_empty());
+        assert!(phone_overlap(&coarse("lodzik"), &target) >= 0.8, "target: {target:?}");
+        assert!(phone_overlap(&unrelated, &target) < 0.6, "{unrelated:?} vs {target:?}");
+    }
+
+    #[test]
+    fn bundled_g2p_rejects_a_truncated_dictionary() {
+        let dir = bundled_fixture();
+        fixture_ipa(dir.path(), "ru", "Клодик");
+        std::fs::write(dir.path().join("ru_dict"), b"").unwrap();
+        let engine = espeak_ng::EspeakNg::with_data_dir("ru", dir.path()).unwrap();
+        assert!(engine.text_to_phonemes("Клодик").is_err());
     }
 }

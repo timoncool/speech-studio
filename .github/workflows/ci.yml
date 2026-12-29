@@ -25,6 +25,10 @@ jobs:
           workspaces: |
             . -> target
             desktop/src-tauri -> target
+      - name: Check for a single dub-core in the workspace
+        run: cargo tree --locked --manifest-path Cargo.toml -i dub-core
+      - name: Check for a single dub-core in the desktop shell
+        run: cargo tree --locked --manifest-path desktop/src-tauri/Cargo.toml -i dub-core
       - name: Build workspace
         run: cargo build --workspace
       - name: Install ffmpeg

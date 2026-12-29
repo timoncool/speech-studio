@@ -29,7 +29,7 @@ fn db_to_amp(db: f64) -> f64 {
 
 /// Громкие кадры клипа. None — кадров выше порога нет (тишина или шум ниже −70 dBFS): такой клип не
 /// режется, его брак ловят проверки синтеза.
-fn level(x: &[f32], sr: u32) -> Option<Level> {
+fn level(x: &[f32], sr: u32, below_peak_db: f64) -> Option<Level> {
     let hop = frame_len(sr);
     if hop == 0 || x.is_empty() {
         return None;
@@ -39,7 +39,7 @@ fn level(x: &[f32], sr: u32) -> Option<Level> {
         .map(|c| (c.iter().map(|&v| v as f64 * v as f64).sum::<f64>() / c.len() as f64).sqrt())
         .collect();
     let peak = rms.iter().copied().fold(0.0f64, f64::max);
-    let thr = (peak * db_to_amp(-THRESHOLD_BELOW_PEAK_DB)).max(db_to_amp(THRESHOLD_FLOOR_DBFS));
+    let thr = (peak * db_to_amp(-below_peak_db)).max(db_to_amp(THRESHOLD_FLOOR_DBFS));
     let loud: Vec<bool> = rms.iter().map(|&r| r > thr).collect();
     loud.contains(&true).then_some(Level { hop, loud })
 }
@@ -81,14 +81,35 @@ pub fn trim_edges(x: &[f32], sr: u32) -> (Vec<f32>, usize) {
 
 /// Где кончается тишина в начале и начинается в конце клипа, с запасом.
 fn edge_bounds(x: &[f32], sr: u32) -> Option<(usize, usize)> {
-    let lv = level(x, sr)?;
-    let (first, last) = (lv.loud.iter().position(|&l| l)?, lv.loud.iter().rposition(|&l| l)?);
-    Some((first.saturating_sub(EDGE_MARGIN_FRAMES) * lv.hop, ((last + 1 + EDGE_MARGIN_FRAMES) * lv.hop).min(x.len())))
+    level(x, sr, THRESHOLD_BELOW_PEAK_DB)?.bounds(x.len())
+}
+
+impl Level {
+    fn bounds(&self, len: usize) -> Option<(usize, usize)> {
+        let first = self.loud.iter().position(|&l| l)?;
+        let last = self.loud.iter().rposition(|&l| l)?;
+        Some((first.saturating_sub(EDGE_MARGIN_FRAMES) * self.hop, ((last + 1 + EDGE_MARGIN_FRAMES) * self.hop).min(len)))
+    }
 }
 
 /// Пауза дубля длиннее 60 кадров (1,2 с) — сбой движка, а не замысел: она становится 30 кадрами (0,6 с).
 const ANOMALOUS_PAUSE_FRAMES: usize = 60;
 const CAPPED_PAUSE_FRAMES: usize = 30;
+
+/// Only raw model padding, before the caller adds written pauses and fades the joins.
+/// A normal edge stays intact even when the opposite edge is anomalous.
+pub(crate) fn limit_padding(samples: &mut Vec<f32>, sr: u32) {
+    // A whispered onset can be over 40 dB below the following word. Only remove frames at the noise floor.
+    let Some(level) = level(samples, sr, -THRESHOLD_FLOOR_DBFS) else { return };
+    let Some((start, end)) = level.bounds(samples.len()) else { return };
+    let excess = (ANOMALOUS_PAUSE_FRAMES - EDGE_MARGIN_FRAMES) * level.hop;
+    if samples.len() - end > excess {
+        samples.truncate(end);
+    }
+    if start > excess {
+        samples.drain(..start);
+    }
+}
 
 /// Дубль, приготовленный к склейке, и где из него что снято: (место в исходном дубле, сколько сэмплов).
 pub struct Tidied {
@@ -161,7 +182,7 @@ pub fn crossfade_join(out: &mut Vec<f32>, next: &[f32], sr: u32) {
 }
 
 fn squeeze_pauses(x: &[f32], sr: u32, long_frames: usize, short_frames: usize) -> (Vec<f32>, Vec<(usize, usize)>) {
-    let Some(lv) = level(x, sr) else {
+    let Some(lv) = level(x, sr, THRESHOLD_BELOW_PEAK_DB) else {
         return (x.to_vec(), Vec::new());
     };
     let (Some(first), Some(last)) = (lv.loud.iter().position(|&l| l), lv.loud.iter().rposition(|&l| l)) else {
@@ -288,6 +309,63 @@ mod tests {
         let (y, cut) = trim_edges(&x, SR);
         assert_eq!(y.len(), secs(1.12));
         assert_eq!(cut, secs(0.88));
+    }
+
+    #[test]
+    fn raw_padding_is_limited_once_without_touching_whispers_consonants_or_written_pauses() {
+        for sr in [16_000, 24_000, 44_100, 48_000] {
+            let hop = frame_len(sr);
+            let quiet = |frames: usize| vec![0.0; frames * hop];
+            let consonant: Vec<f32> = (0..8 * hop).map(|i| ((i * 37 % 101) as f32 - 50.0) * 0.00004).collect();
+            for amplitude in [0.5, db_to_amp(-55.0) as f32] {
+                let word: Vec<f32> = (0..20 * hop).map(|i| (i as f32 * 0.04).sin() * amplitude).collect();
+                let body = cat(&[consonant.clone(), word.clone(), quiet(100), word, consonant.clone()]);
+                let normal = cat(&[quiet(12), body.clone(), quiet(18)]);
+                let mut samples = normal.clone();
+                limit_padding(&mut samples, sr);
+                assert_eq!(samples, normal);
+                for (lead, tail) in [(90, 100), (9, 100), (90, 9)] {
+                    let raw = cat(&[quiet(lead), body.clone(), quiet(tail)]);
+                    let mut samples = raw.clone();
+                    limit_padding(&mut samples, sr);
+                    assert!(samples.len() < raw.len());
+                    let start = samples.iter().position(|&s| s != 0.0).unwrap();
+                    assert_eq!(&samples[start..start + body.len()], body);
+                    if lead == 9 { assert_eq!(start, 9 * hop); }
+                    if tail == 9 { assert_eq!(samples.len() - start - body.len(), 9 * hop); }
+                    let once = samples.clone();
+                    limit_padding(&mut samples, sr);
+                    assert_eq!(samples, once);
+                    assert_eq!(raw.len(), (lead + tail) * hop + body.len());
+                }
+            }
+            for mut samples in [Vec::new(), quiet(150)] {
+                let original = samples.clone();
+                limit_padding(&mut samples, sr);
+                assert_eq!(samples, original);
+            }
+        }
+    }
+
+    #[test]
+    fn written_pauses_sit_outside_the_corrected_raw_audio() {
+        use crate::text::markup::{pieces, Piece};
+        let raw = cat(&[silence(3.0), tone(0.6, 0.5), silence(3.0)]);
+        let mut out = Vec::new();
+        for piece in pieces("[pause 2s] One. [pause 3s] Two. [pause 2s]") {
+            match piece {
+                Piece::Pause(ms) => out.extend(silence(ms as f64 / 1000.0)),
+                Piece::Say(_) => {
+                    let mut samples = raw.clone();
+                    limit_padding(&mut samples, SR);
+                    out.extend(samples);
+                }
+                Piece::Rate(_) => panic!("unexpected rate"),
+            }
+        }
+        assert_eq!(out.len(), secs(7.0) + 2 * secs(0.72));
+        assert_eq!(&out[secs(2.06)..secs(2.66)], &raw[secs(3.0)..secs(3.6)]);
+        assert_eq!(&out[secs(5.78)..secs(6.38)], &raw[secs(3.0)..secs(3.6)]);
     }
 
     #[test]

@@ -1,4 +1,6 @@
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
+import ConfirmDialog from "../ConfirmDialog";
+import type { ClipDraft, TransferDrafts, Trial } from "./transferDraft";
 import { useTranslation } from "react-i18next";
 import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
@@ -9,6 +11,8 @@ import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
 import { useStore } from "../../store";
 import { errorText, voiceLabel } from "../../lib/voices";
+import TransferDialog from "./TransferDialog";
+import TransferAssistant from "./TransferAssistant";
 
 type TransferLanguage = keyof typeof samples;
 const languages = Object.keys(samples) as TransferLanguage[];
@@ -22,51 +26,199 @@ function suggestedName(voice: string, lang: TransferLanguage) {
   return `${base} ${lang.toUpperCase()}`;
 }
 
-export default function VoiceTransfer({ source, onClose, onKept }: { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void }) {
+type Props = { source: VoiceEntry; onClose: () => void; onKept: (name: string) => void; drafts?: TransferDrafts };
+
+function Player({ audio, id, positions, label, onError }: {
+  audio: Blob; id: string; positions: Map<string, number>; label: string; onError: () => void;
+}) {
+  const ref = useRef<HTMLAudioElement>(null);
+  useLayoutEffect(() => {
+    const player = ref.current!;
+    const url = URL.createObjectURL(audio);
+    const resume = () => {
+      const time = positions.get(id);
+      if (time && (!Number.isFinite(player.duration) || time < player.duration)) player.currentTime = time;
+    };
+    player.addEventListener("loadedmetadata", resume, { once: true });
+    player.src = url;
+    return () => {
+      player.removeEventListener("loadedmetadata", resume);
+      if (player.readyState || player.currentTime) positions.set(id, player.ended ? 0 : player.currentTime);
+      player.pause();
+      player.removeAttribute("src");
+      URL.revokeObjectURL(url);
+    };
+  }, [audio, id, positions]);
+  return <audio ref={ref} controls preload="metadata" aria-label={label} className="block w-full"
+    onError={onError} onPlay={e => {
+      for (const player of e.currentTarget.closest('[role="dialog"]')!.querySelectorAll("audio")) {
+        if (player !== e.currentTarget) player.pause();
+      }
+    }} />;
+}
+
+export default function VoiceTransfer(props: Props) {
+  const { name, revision, audio_revision } = props.source;
+  const [local] = useState<TransferDrafts>(() => new Map());
+  const [generation, setGeneration] = useState(0);
+  const identity = JSON.stringify([name, revision, audio_revision]);
+  return <TransferSession key={identity + generation} {...props} drafts={props.drafts ?? local}
+    identity={identity} reset={() => setGeneration(n => n + 1)} />;
+}
+
+function TransferSession({ source, onClose, onKept, drafts, identity, reset }: Props & {
+  drafts: TransferDrafts; identity: string; reset: () => void;
+}) {
   const { t, i18n } = useTranslation();
   const label = voiceLabel(source);
   const display = new Intl.DisplayNames([i18n.resolvedLanguage ?? i18n.language], { type: "language" });
-  const [lang, setLang] = useState<TransferLanguage>(source.card.lang === "zh" ? "en" : "zh");
-  const [text, setText] = useState(samples[lang]);
-  const [name, setName] = useState(() => suggestedName(label, lang));
-  const [preview, setPreview] = useState<string | null>(null);
+  const [saved] = useState(() => drafts.get(identity));
+  const [lang, setLang] = useState<TransferLanguage>(saved?.lang ?? (source.card.lang === "zh" ? "en" : "zh"));
+  const [text, setText] = useState(saved?.text ?? samples[lang]);
+  const [name, setName] = useState(() => saved?.name ?? suggestedName(label, lang));
+  const [selected, setSelected] = useState(saved?.selected ?? null);
+  const [trials, setTrials] = useState<Trial[]>(() => saved ? saved.trials : []);
+  const [sounds, setSounds] = useState(() => new Map<string, Blob>());
+  const [positions] = useState(() => saved?.positions ?? new Map<string, number>());
+  const [editingClip, setEditingClip] = useState(saved?.editingClip ?? false);
+  const [fragment, setFragment] = useState<ClipDraft | null>(saved?.fragment ?? null);
+  const [clip, setClip] = useState<Blob>();
+  const [restoring, setRestoring] = useState(!!saved && (!!saved.trials.length || !!saved.fragment?.reference));
+  const trial = trials.find(item => item.id === selected);
+  const preview = !restoring && !editingClip && trial && sounds.has(trial.id) ? trial.id : null;
+  const sampleFirst = trial?.sampleFirst;
+  const revealed = trial?.revealed;
+  const blind = !!preview && !!clip && !revealed;
+  const [linked, setLinked] = useState(saved?.linked ?? false);
+  const [variant, setVariant] = useState(saved?.variant ?? "");
+  const parent = source.card.variant_of || source.name;
+  const session = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    session.current = controller;
+    const signal = controller.signal;
+    async function restore() {
+      if (!saved) return;
+      const reference = saved.fragment?.reference;
+      const available = new Map<string, Blob>();
+      const failures: string[] = [];
+      const requests = saved.trials.map(async ({ id }) => {
+        try {
+          available.set(id, await api.voiceTransferAudio(id, "sample", signal));
+        } catch (e) {
+          failures.push(errorText(e));
+        }
+      });
+      if (reference) {
+        try {
+          const blob = await api.voiceTransferAudio(reference.reference_id, "reference", signal);
+          if (!signal.aborted) setClip(blob);
+        } catch (e) {
+          if (signal.aborted) return;
+          failures.push(errorText(e));
+          setFragment({ ...saved.fragment!, reference: undefined });
+          setEditingClip(true);
+        }
+      }
+      await Promise.all(requests);
+      if (signal.aborted) return;
+      setSounds(available);
+      setTrials(saved.trials.filter(item => available.has(item.id)));
+      if (saved.selected && !available.has(saved.selected)) setSelected(null);
+      if (failures.length) setError({ detail: failures.join("; ") });
+      setRestoring(false);
+    }
+    void restore();
+    return () => controller.abort();
+  }, [saved]);
   const [busy, setBusy] = useState<"generate" | "save" | null>(null);
+  const inFlight = useRef(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [stopping, setStopping] = useState(false);
   const [status, setStatus] = useState("");
   const [error, setError] = useState<{ detail: string; missingModel?: boolean } | null>(null);
-  useEscapeLayer(() => { if (!busy) onClose(); });
+  const [confirm, setConfirm] = useState(false);
+  const dialog = useRef<HTMLDivElement>(null);
+  const resetButton = useRef<HTMLButtonElement>(null);
+  const returning = useRef(false);
+  useLayoutEffect(() => {
+    if (!confirm && returning.current) resetButton.current?.focus();
+    returning.current = confirm;
+  }, [confirm]);
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    dialog.current?.querySelector("button")?.focus();
+    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+  }, []);
+  const initialLang = source.card.lang === "zh" ? "en" : "zh";
+  const dirty = !!fragment || !!trials.length || lang !== initialLang || text !== samples[lang] ||
+    name !== suggestedName(label, lang) || linked || !!variant;
+  useLayoutEffect(() => {
+    if (restoring) return;
+    if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions });
+    else drafts.delete(identity);
+  }, [dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
+  const close = () => { if (!busy && !confirm) onClose(); };
+  useEscapeLayer(close);
+
+  function clearTrials() {
+    setTrials([]);
+    setSounds(new Map());
+    setSelected(null);
+  }
+
+  function editText(value: string) {
+    setText(value);
+    clearTrials();
+    setStatus("");
+    setError(null);
+  }
 
   const changeLang = (next: TransferLanguage) => {
+    setClip(undefined);
+    setFragment(null);
+    setEditingClip(false);
     setLang(next);
     setText(samples[next]);
     setName(suggestedName(label, next));
-    setPreview(null);
+    clearTrials();
     setStatus("");
     setError(null);
   };
 
   const generate = async () => {
+    const controller = session.current;
+    if (!controller || controller.signal.aborted || inFlight.current) return;
+    inFlight.current = true;
     setBusy("generate");
     setStatus("");
     setError(null);
-    setPreview(null);
     const kind = "voice_transfer";
     const jobLabel = t("jobs.kind.voice_transfer");
     try {
       const { job_id } = await api.voiceTransfer(source.name, lang, text.trim());
+      if (controller.signal.aborted) return;
       setJobId(job_id);
       useStore.getState().setProgress(kind, "", null);
       const result = (await api.watchJob(job_id, (event) => {
+        if (controller.signal.aborted) return;
         if (event.type === "progress" || event.type === "running" || event.type === "queued") {
           useStore.getState().setProgress(event.stage || kind, event.msg || "", event.pct ?? null);
           if (event.msg) setStatus(event.msg);
         }
-      })) as { id: string };
+      }, controller.signal)) as { id: string };
+      if (controller.signal.aborted) return;
+      if (!result || typeof result.id !== "string" || !result.id.trim()) throw new ApiError("invalid_response", "id");
+      const blob = await api.voiceTransferAudio(result.id, "sample", controller.signal);
+      if (controller.signal.aborted) return;
+      setSounds(previous => new Map(previous).set(result.id, blob));
+      const next = { id: result.id, sampleFirst: Math.random() < 0.5, revealed: false };
+      setTrials(previous => [...previous.filter(item => item.id !== result.id), next]);
       useStore.getState().setProgress("done", t("bridge.jobDone", { kind: jobLabel }), null);
       playSfx("success");
-      setPreview(result.id);
+      setSelected(result.id);
     } catch (e) {
+      if (controller.signal.aborted) return;
       if (e instanceof JobCancelledError) {
         const cancelled = t("jobs.cancelledKind", { kind: jobLabel });
         useStore.getState().setProgress("done", cancelled, null);
@@ -79,6 +231,7 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
         setError({ detail: errorText(e), missingModel: e instanceof ApiError && e.code === "transfer_model_missing" });
       }
     } finally {
+      inFlight.current = false;
       setJobId(null);
       setStopping(false);
       setBusy(null);
@@ -96,27 +249,57 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
     }
   };
 
+  function playbackError() {
+    setSelected(null);
+    setError({ detail: t("voices.transferPlaybackError") });
+  }
+
   const save = async () => {
-    if (!preview) return;
+    if (!preview || blind || inFlight.current || !name.trim() || (linked && !variant.trim())) return;
+    inFlight.current = true;
     setBusy("save");
     setError(null);
     try {
-      const { voice } = await api.voiceTransferKeep(preview, name.trim());
-      onKept(voice.name);
+      const link = linked ? { variant_of: parent, variant: variant.trim() } : undefined;
+      const { voice } = await api.voiceTransferKeep(preview, name.trim(), link);
+      if (session.current && !session.current.signal.aborted) {
+        drafts.delete(identity);
+        onKept(voice.name);
+      }
     } catch (e) {
+      if (e instanceof ApiError && e.code === "transfer_gone") {
+        setTrials(items => items.filter(item => item.id !== preview));
+        setSelected(null);
+      }
       setError({ detail: errorText(e) });
     } finally {
+      inFlight.current = false;
       setBusy(null);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); if (!busy) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
+    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); close(); }}>
+      <div ref={dialog} inert={confirm} role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}
+        onKeyDown={e => {
+          if (e.key !== "Tab") return;
+          const controls = e.currentTarget.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio");
+          const first = controls[0], last = controls[controls.length - 1];
+          if (document.activeElement === (e.shiftKey ? first : last)) {
+            e.preventDefault();
+            (e.shiftKey ? last : first).focus();
+          }
+        }}>
         <div className="flex items-center justify-between gap-3">
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>
-          <button type="button" onClick={onClose} disabled={!!busy} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
+          <button type="button" onClick={close} disabled={!!busy} {...named(t("a11y.close"))} className="p-1 text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40"><X size={16} /></button>
         </div>
+        {dirty && <div className="flex items-center gap-2 text-[12px]">
+          <span>{t("voices.draftWindow")}</span>
+          <button ref={resetButton} type="button" disabled={!!busy} className={secondary} onClick={() => setConfirm(true)}>{t("voices.resetTransfer")}</button>
+        </div>}
+        {restoring && <p role="status">{t("voices.transferWorking")}</p>}
+        {!restoring && !blind && <>
         <p className="text-[12px] text-[var(--color-muted)]">{t("voices.transferHint", { name: label })}</p>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.transferLanguage")}</span>
@@ -126,24 +309,67 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
         </label>
         <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
           <span>{t("voices.designSample")}</span>
-          <textarea lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={(e) => { setText(e.target.value); setPreview(null); setStatus(""); setError(null); }} />
+          <textarea data-mcp-secret="" lang={lang} value={text} rows={3} maxLength={240} disabled={!!busy} className={`${field} resize-y`} onChange={e => editText(e.target.value)} />
         </label>
-        <div className="flex flex-wrap items-center gap-2">
+        {!busy && !editingClip && <TransferAssistant key={JSON.stringify([lang, fragment?.reference?.reference_id])}
+          text={text} lang={lang} field={field} secondary={secondary} accept={editText}
+          seconds={fragment?.reference && (fragment.reference.span.end - fragment.reference.span.start) / fragment.reference.rate} />}
+        <button type="button" disabled={!!busy} className={secondary} onClick={() => {
+          clearTrials();
+          setError(null);
+          setStatus("");
+          setClip(undefined);
+          setFragment(fragment ? null : { kind: "current", start: "0", end: "" });
+          setEditingClip(!fragment);
+        }}>{t(editingClip || clip ? "clipCompare.remove" : "clipCompare.add")}</button>
+        {editingClip && fragment && <TransferDialog key={lang} source={source} lang={lang} field={field} secondary={secondary}
+          fragment={fragment} onChange={(value, blob) => { setFragment(value); setClip(blob); }}
+          onReady={() => setEditingClip(false)} />}
+        {!editingClip && <div className="flex flex-wrap items-center gap-2">
           <button type="button" onClick={() => void generate()} disabled={!!busy || !text.trim()} className={preview ? secondary : primary}>
             {busy === "generate" ? <Loader2 size={14} className="animate-spin" /> : <Languages size={14} />}{t(preview ? "voices.designAgain" : "voices.transferGenerate")}
           </button>
           {jobId && <button type="button" onClick={() => void stop()} disabled={stopping} className={secondary}>{t(stopping ? "jobs.cancelling" : "jobs.cancel")}</button>}
-          {!preview && <span role="status" className="text-[12px] text-[var(--color-muted)]">{stopping ? t("jobs.cancelling") : status || (busy === "generate" ? t("voices.transferWorking") : "")}</span>}
-        </div>
-        {preview && (
+          {(!preview || busy === "generate") && <span role="status" className="text-[12px] text-[var(--color-muted)]">{stopping ? t("jobs.cancelling") : status || (busy === "generate" ? t("voices.transferWorking") : "")}</span>}
+        </div>}
+        </>}
+        {!restoring && !editingClip && !blind && (trials.length > 1 || (!preview && trials.length > 0)) &&
+          <div className="flex flex-wrap gap-2">
+            {trials.map((item, index) => <button type="button" key={item.id} className={secondary}
+              disabled={!!busy} aria-pressed={item.id === preview} onClick={() => setSelected(item.id)}>
+              {t("voices.transferPreview")} { (index + 1).toLocaleString(i18n.language) }
+            </button>)}
+          </div>}
+        {preview && clip && <div className="space-y-2 text-[12px]">
+          {[sampleFirst, !sampleFirst].map((sample, index) => {
+            const side = t("clipCompare.side", { n: (index + 1).toLocaleString(i18n.language) });
+            return <div key={index}>
+              {side}{revealed && <> · {t(sample ? "clipCompare.generated" : "clipCompare.source")}</>}
+              <Player audio={sample ? sounds.get(preview)! : clip} positions={positions}
+                id={sample ? preview : "reference:" + fragment!.reference!.reference_id} label={side} onError={playbackError} />
+            </div>;
+          })}
+          {blind ? <button type="button" className={primary} onClick={() => setTrials(items =>
+            items.map(item => item.id === preview ? { ...item, revealed: true } : item))}>{t("clipCompare.reveal")}</button>
+            : <p>{t("clipCompare.limits")}</p>}
+        </div>}
+        {preview && !blind && (
           <div className="space-y-3 border-t border-[var(--color-border)] pt-3">
-            <audio key={preview} controls preload="metadata" src={api.voiceTransferSampleUrl(preview)} aria-label={t("voices.transferPreview")}
-              onError={() => setError({ detail: t("voices.transferPlaybackError") })} className="block w-full" />
+            {!clip && <Player audio={sounds.get(preview)!} id={preview} positions={positions}
+              label={t("voices.transferPreview")} onError={playbackError} />}
             <label className="block space-y-1 text-[12px] text-[var(--color-muted)]">
               <span>{t("voices.designName")}</span>
               <input value={name} onChange={(e) => setName(e.target.value)} maxLength={48} disabled={!!busy} className={field} />
             </label>
-            <button type="button" onClick={() => void save()} disabled={!!busy || !name.trim()} className={primary}>
+            <label className="flex items-center gap-2 text-[12px]">
+              <input type="checkbox" checked={linked} disabled={!!busy} onChange={e => setLinked(e.target.checked)} />
+              {t("voices.variantOf")} {parent}
+            </label>
+            {linked && <label className="block space-y-1 text-[12px]">
+              <span>{t("voices.variantName")}</span>
+              <input className={field} value={variant} disabled={!!busy} maxLength={32} onChange={e => setVariant(e.target.value)} />
+            </label>}
+            <button type="button" onClick={() => void save()} disabled={!!busy || !name.trim() || (linked && !variant.trim())} className={primary}>
               {busy === "save" ? <Loader2 size={14} className="animate-spin" /> : <Save size={14} />}{t("voices.designKeep")}
             </button>
           </div>
@@ -155,6 +381,9 @@ export default function VoiceTransfer({ source, onClose, onKept }: { source: Voi
           </div>
         )}
       </div>
+      {confirm && <ConfirmDialog danger title={t("voices.resetTransfer")} message={t("voices.resetTransferHint")}
+        confirmLabel={t("voices.resetTransfer")} onCancel={() => setConfirm(false)}
+        onConfirm={() => { drafts.delete(identity); reset(); }} />}
     </div>
   );
 }

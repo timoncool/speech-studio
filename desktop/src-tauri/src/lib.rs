@@ -8,37 +8,19 @@
 //!
 //! Где лежат ресурсы, данные, профиль WebView2 и временные файлы — решает модуль `layout`.
 
+#[cfg(target_os = "linux")]
+mod gst_cache;
+mod acting_settings;
 mod layout;
+mod network_policy;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod standalone;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use speech_server::service::{self, Claim};
+use speech_server::service;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
-
-/// Ждать, пока встроенный сервер ответит на /health, или его поток не сообщит, что остановился.
-fn wait_for_own_service(port: u16, stopped: &Receiver<Result<(), String>>) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        if service::wait_until_serving(port, Duration::from_millis(500)) {
-            return Ok(());
-        }
-        match stopped.try_recv() {
-            Ok(Err(e)) => return Err(format!("Встроенный сервер Speech Studio не запустился: {e}")),
-            Ok(Ok(())) => return Err("Встроенный сервер Speech Studio остановился сразу после запуска.".into()),
-            Err(TryRecvError::Disconnected) => {
-                return Err("Поток встроенного сервера Speech Studio аварийно завершился при запуске.".into())
-            }
-            Err(TryRecvError::Empty) => {}
-        }
-        if Instant::now() >= deadline {
-            return Err(format!(
-                "Встроенный сервер Speech Studio не ответил на 127.0.0.1:{port} за 30 с."
-            ));
-        }
-    }
-}
 
 /// Окна ещё нет, консоль скрыта: единственный способ сказать пользователю, почему студия не
 /// открылась, — нативный диалог.
@@ -59,6 +41,11 @@ fn open_in_browser(app: &tauri::AppHandle, url: &tauri::Url) {
     }
 }
 
+fn runtime_version_script(version: &str) -> String {
+    let encoded = serde_json::to_string(version).expect("версия оболочки должна кодироваться в JSON");
+    format!("window.__SPEECH_STUDIO_VERSION__ = {encoded};")
+}
+
 /// Live as a widget: a bar with no frame, no shadow and no background, kept over every other window; the one already
 /// open is brought forward. Built off the WebView2 callback that asked for it: a window made inside that callback
 /// deadlocks WebView2. The bar's close button goes to `?widget&close`, which closes this window alone: a page closing
@@ -73,6 +60,7 @@ fn open_talk_widget(app: tauri::AppHandle, url: tauri::Url) {
         }
         let for_close = app.clone();
         let built = WebviewWindowBuilder::new(&app, "widget", WebviewUrl::External(url))
+            .initialization_script(runtime_version_script(service::app_version()))
             .title(speech_server::i18n::text("talk-widget-title", &[]))
             .inner_size(468.0, 120.0)
             .min_inner_size(360.0, 108.0)
@@ -112,42 +100,6 @@ fn single_instance_wanted() -> bool {
     !cfg!(debug_assertions) && !service::port_is_explicit()
 }
 
-/// Поднять встроенный сервис на порту или найти уже работающий. Err — текст для пользователя.
-fn start_or_reuse_service(repo_root: &std::path::Path) -> Result<u16, String> {
-    let port = service::listen_port()?;
-    match service::claim_port(port, Duration::from_secs(20)).map_err(|busy| busy.to_string())? {
-        Claim::Bound(listener) => {
-            let root = repo_root.to_path_buf();
-            let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::Builder::new()
-                .name("speech-server".into())
-                .spawn(move || {
-                    let result = speech_server::serve_blocking(&root, listener).map_err(|e| format!("{e:#}"));
-                    if let Err(e) = &result {
-                        eprintln!("[ERROR] встроенный speech-server остановился: {e}");
-                    }
-                    let _ = tx.send(result);
-                })
-                .map_err(|e| format!("Не удалось запустить поток сервера Speech Studio: {e}"))?;
-            wait_for_own_service(port, &rx)?;
-        }
-        Claim::AlreadyRunning(running) => {
-            eprintln!(
-                "на 127.0.0.1:{port} уже работает Speech Studio {} ({}): окно откроется на неё",
-                running.version, running.service_executable
-            );
-        }
-    }
-    Ok(port)
-}
-
-/// Окружение сервера до старта: путь к onnxruntime 1.31.1 (PATH под движок/инструменты добавит
-/// augment_path_for_tools внутри serve_blocking).
-fn setup_server_env(repo_root: &PathBuf) {
-    speech_server::apply_gpu_choice(repo_root);
-    speech_server::set_ort_dylib_env(repo_root);
-}
-
 /// Проверка обновления на GitHub-релизе и (по согласию юзера) установка. Драйвится из Rust: фронт
 /// грузится с внешнего http-URL встроенного сервера, где Tauri JS-IPC ненадёжен, а Rust-апдейтер
 /// работает независимо от webview. Тихо выходит при отсутствии апдейта/сети. На лету ставится только
@@ -155,13 +107,16 @@ fn setup_server_env(repo_root: &PathBuf) {
 /// (msiexec не принимает /D=, а Program Files без повышения прав недоступен) и сборка без типа
 /// бандла получают предложение открыть страницу релиза.
 const RELEASES_URL: &str = "https://github.com/timoncool/speech-studio/releases/latest";
-fn spawn_update_check(app: tauri::AppHandle, portable: bool) {
+fn spawn_update_check(app: tauri::AppHandle, portable: bool, permit: speech_server::UpdatePermit) {
     use tauri::utils::config::BundleType;
     use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
     use tauri_plugin_updater::UpdaterExt;
     let install_in_place =
         !portable && tauri::utils::platform::bundle_type() == Some(BundleType::Nsis);
     tauri::async_runtime::spawn(async move {
+        if !permit.active() {
+            return;
+        }
         // Прокси из настроек: GitHub, откуда обновления, — среди сайтов, ради которых прокси и ставят.
         let builder = match speech_server::net::fixed() {
             speech_server::net::Fixed::System => app.updater_builder(),
@@ -186,23 +141,30 @@ fn spawn_update_check(app: tauri::AppHandle, portable: bool) {
         }
         let updater = match builder.build() {
             Ok(u) => u,
-            Err(_) => return,
+            Err(error) => {
+                eprintln!("[ERROR] Update configuration: {error}");
+                return;
+            }
         };
-        let update = match updater.check().await {
-            Ok(Some(u)) => u,
-            _ => return, // нет апдейта или ошибка сети -> тихо
+        let update = match network_policy::check(
+            || permit.active(),
+            || permit.run(updater.check()),
+            || {
+                let waiting = permit.clone();
+                tauri::async_runtime::spawn_blocking(move || {
+                    for _ in 0..100 {
+                        if !waiting.active() || speech_server::i18n::reported() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(200));
+                    }
+                })
+            },
+        ).await {
+            Some(u) => u,
+            None => return,
         };
         let ver = update.version.clone();
-        // the window tells its language a moment after it loads; the question waits for it
-        let _ = tauri::async_runtime::spawn_blocking(|| {
-            for _ in 0..100 {
-                if speech_server::i18n::reported() {
-                    break;
-                }
-                std::thread::sleep(Duration::from_millis(200));
-            }
-        })
-        .await;
         if !install_in_place {
             let open = app
                 .dialog()
@@ -295,8 +257,15 @@ fn hide_console_window() {
 /// The port of the studio's own service and whether the close question is on screen.
 #[derive(Default)]
 struct Shell {
+    repo_root: PathBuf,
     port: std::sync::atomic::AtomicU16,
     asking: std::sync::atomic::AtomicBool,
+}
+
+fn sync_autostart_on_exit(shell: Option<&Shell>, sync: impl FnOnce(&std::path::Path)) {
+    if let Some(started) = shell {
+        sync(&started.repo_root);
+    }
 }
 
 /// A call to the studio's own service on 127.0.0.1: the shell needs no HTTP client for two small requests. Answers the
@@ -420,33 +389,62 @@ fn sync_autostart(app: &tauri::AppHandle, repo_root: &std::path::Path) {
     }
 }
 
+pub fn resource_check(args: impl Iterator<Item = std::ffi::OsString>) -> Option<Result<String, String>> {
+    if !args.into_iter().any(|arg| arg == "--check-standalone-resources") {
+        return None;
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    return Some(standalone::check());
+    #[cfg(not(all(windows, target_arch = "x86_64")))]
+    Some(Err("Standalone resources require Windows x64".into()))
+}
+
 pub fn run() {
     // Что бы ни завершило процесс — окно, диспетчер задач, taskkill, падение, — llama-server,
     // bs_roformer-cli, whisper и ffmpeg уходят вместе с ним.
-    if !speech_server::process_group::bind_children_to_this_process() {
-        eprintln!("[ERROR] процесс не встал в свой job object: сайдкары гасятся только своими деструкторами");
-    }
+    let children_bound = speech_server::process_group::bind_children_to_this_process();
     #[cfg(windows)]
     hide_console_window();
+    let mut context = tauri::generate_context!();
+    acting_settings::authorize(&mut context);
+    service::set_app_version(context.package_info().version.to_string());
+    if !children_bound {
+        eprintln!("[ERROR] процесс не встал в свой job object: сайдкары гасятся только своими деструкторами");
+    }
     speech_server::diagnostics::init_logging();
-    let placed = match layout::resolve().and_then(|l| layout::apply_environment(&l).map(|_| l)) {
+    let (placed, resources) = match layout::resolve().and_then(|pair| {
+        layout::apply_environment(&pair.0)?;
+        Ok(pair)
+    }) {
         Ok(l) => l,
         Err(e) => layout::fatal(&e),
     };
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    {
+        let prepared = match &resources {
+            Some(generation) => standalone::prepare(&placed, &generation.root, false, None, &mut standalone::Windows),
+            None => standalone::prepare(
+                &placed,
+                &layout::executable_directory(),
+                layout::is_portable(),
+                tauri::utils::platform::bundle_type(),
+                &mut standalone::Windows,
+            ),
+        };
+        if let Err(e) = prepared {
+            layout::fatal(&format!("Не удалось подготовить комплект VC++ x64: {e}"));
+        }
+    }
+    let web_root = resources.as_ref().map(|r| r.root.join("frontend/dist"));
+    let standalone = web_root.is_some();
     let repo_root = placed.server_root;
     speech_server::diagnostics::log_to_file(&repo_root);
     speech_server::ensure_library_path(&repo_root);
-    setup_server_env(&repo_root);
-    // Маршрут прокси до проверки обновлений: сервер ставит его в своём потоке, без гарантии, что раньше.
-    speech_server::init_proxy_route(&repo_root);
-    // the exit handler re-syncs launch-on-login, so a setting changed during a session is in force by the next login
-    let repo_for_exit = repo_root.clone();
-
-    let context = tauri::generate_context!();
-    service::set_app_version(context.package_info().version.to_string());
+    #[cfg(target_os = "linux")]
+    let _gst_cache = gst_cache::activate(&placed.state_root);
 
     let mut builder = tauri::Builder::default();
-    if single_instance_wanted() {
+    if !standalone && single_instance_wanted() {
         // Первым: второй запуск должен уйти до остальной настройки, отдав фокус открытому окну.
         // Сервис поднимается только в .setup(), который Tauri зовёт после setup плагинов: второй
         // запуск выходит здесь, не тронув порт, и сервер живёт в процессе, чьё окно останется.
@@ -481,10 +479,11 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--autostarted"]),
         ))
+        .invoke_handler(tauri::generate_handler![acting_settings::author])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
             // Окно открывается только после ответа /health, чтобы не встать на пустую страницу.
-            let port = match start_or_reuse_service(&repo_root) {
+            let port = match speech_server::start_embedded(&repo_root, web_root, |server| tauri::async_runtime::block_on(server)) {
                 Ok(p) => p,
                 Err(message) => {
                     fatal(&message);
@@ -492,7 +491,7 @@ pub fn run() {
                     return Ok(());
                 }
             };
-            app.manage(Shell::default());
+            app.manage(Shell { repo_root: repo_root.clone(), ..Shell::default() });
             app.manage(TalkKey::default());
             let (to_key, keys) = std::sync::mpsc::channel::<bool>();
             app.manage(std::sync::Mutex::new(to_key));
@@ -528,6 +527,8 @@ pub fn run() {
                 "main",
                 WebviewUrl::External(url.parse().expect("валидный URL")),
             )
+            .initialization_script(runtime_version_script(service::app_version()))
+            .initialization_script(acting_settings::main_bridge_script())
             .title(format!("Speech Studio {}", app.package_info().version))
             .inner_size(1600.0, 1040.0)
             .min_inner_size(1280.0, 800.0)
@@ -559,7 +560,11 @@ pub fn run() {
                 let _ = win.set_icon(ic);
             }
             // авто-обновление: проверка на GitHub-релизе в фоне, установка по согласию (см. spawn_update_check)
-            spawn_update_check(app.handle().clone(), layout::is_portable());
+            if !standalone {
+                if let Some(permit) = speech_server::automatic_update_permit() {
+                    spawn_update_check(app.handle().clone(), layout::is_portable(), permit);
+                }
+            }
             Ok(())
         })
         .build(context)
@@ -571,11 +576,66 @@ pub fn run() {
                 std::thread::spawn(move || confirm_close(&app));
             }
             tauri::RunEvent::Exit => {
-                sync_autostart(app, &repo_for_exit);
+                sync_autostart_on_exit(app.try_state::<Shell>().as_deref(), |root| sync_autostart(app, root));
                 speech_server::flush_hub_on_exit();
                 // the servers and engines the studio started end with it, also where no job object ends them (macOS)
                 speech_server::process_group::terminate_group_members();
             }
             _ => {}
         });
+}
+
+#[cfg(test)]
+mod runtime_version {
+    use super::runtime_version_script;
+
+    #[test]
+    fn exit_sync_requires_a_started_service() {
+        super::sync_autostart_on_exit(None, |_| panic!("unrecovered profile"));
+        let shell = super::Shell { repo_root: "profile".into(), ..Default::default() };
+        let mut synced = None;
+        super::sync_autostart_on_exit(Some(&shell), |root| synced = Some(root.to_owned()));
+        assert_eq!(synced, Some(shell.repo_root));
+    }
+
+    #[test]
+    fn resource_check_precedes_the_shell_even_in_an_ordinary_build() {
+        assert!(super::resource_check(std::iter::empty()).is_none());
+        let check = super::resource_check(std::iter::once("--check-standalone-resources".into())).unwrap();
+        assert_eq!(check.is_ok(), cfg!(speech_standalone));
+        let main = include_str!("main.rs");
+        assert!(main.find("::resource_check(").unwrap() < main.find("::run()").unwrap());
+    }
+
+    #[test]
+    fn preserves_prerelease_and_build_metadata() {
+        assert_eq!(
+            runtime_version_script("9.8.7-preview.4+LOCAL"),
+            r#"window.__SPEECH_STUDIO_VERSION__ = "9.8.7-preview.4+LOCAL";"#
+        );
+    }
+
+    #[test]
+    fn escapes_the_version_as_a_single_string_literal() {
+        assert_eq!(
+            runtime_version_script("a\"b\\c\nd"),
+            r#"window.__SPEECH_STUDIO_VERSION__ = "a\"b\\c\nd";"#
+        );
+    }
+
+    #[test]
+    fn registers_version_before_logging_and_in_both_webviews() {
+        let (source, _) = include_str!("lib.rs").split_once("#[cfg(test)]").unwrap();
+        let (before_run, run) = source.split_once("pub fn run()").unwrap();
+        let (_, widget) = before_run.split_once("fn open_talk_widget(").unwrap();
+        let registration = run.find("service::set_app_version(").unwrap();
+        assert!(registration < run.find("diagnostics::init_logging()").unwrap());
+
+        for (label, body) in [("main", run), ("widget", widget)] {
+            let (_, builder) = body.split_once("WebviewWindowBuilder::new(").unwrap();
+            let (builder, _) = builder.split_once(".build()").unwrap();
+            assert!(builder.contains(&format!(r#""{label}""#)));
+            assert!(builder.contains(".initialization_script(runtime_version_script(service::app_version()))"));
+        }
+    }
 }

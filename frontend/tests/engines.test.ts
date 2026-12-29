@@ -1,3 +1,4 @@
+import "./support/initialLanguage";
 import { describe, expect, it, vi } from "vitest";
 import { refreshEngines, subscribeEngines } from "../src/lib/engines";
 

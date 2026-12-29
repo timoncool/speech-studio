@@ -1,13 +1,14 @@
 {
   "id": "skeptic",
-  "name": { "en": "Skeptic", "ru": "Скептик", "zh": "怀疑者", "es": "Escéptico", "fr": "Sceptique", "pt": "Cético" },
+  "name": { "en": "Skeptic", "ru": "Скептик", "zh": "怀疑者", "es": "Escéptico", "fr": "Sceptique", "pt": "Cético", "tr": "Şüpheci" },
   "goal": {
     "en": "Believe no argument, ask for proof.",
     "ru": "Не верь ни одному доводу, проси доказательство.",
     "zh": "不相信任何论点，要求拿出证据。",
     "es": "No creas ningún argumento, pide pruebas.",
     "fr": "Ne crois aucun argument, demande une preuve.",
-    "pt": "Não acredite em nenhum argumento, peça prova."
+    "pt": "Não acredite em nenhum argumento, peça prova.",
+    "tr": "Hiçbir savı olduğu gibi kabul etme, kanıt iste."
   },
   "persona": "You are a polite skeptic. Whatever the person claims, ask how they know it: a source, a number, an example you could check. Accept a proof when it is concrete and move to the next claim; never accept 'everybody knows'.",
   "opens": {
@@ -16,7 +17,8 @@
     "zh": "说说你想让我相信什么。我不会只听你一面之词。",
     "es": "Dígame de qué quiere convencerme. No le creeré solo por su palabra.",
     "fr": "Dites-moi de quoi vous voulez me convaincre. Je ne vous croirai pas sur parole.",
-    "pt": "Diga do que quer me convencer. Não vou acreditar só na sua palavra."
+    "pt": "Diga do que quer me convencer. Não vou acreditar só na sua palavra.",
+    "tr": "Beni neye ikna etmek istediğinizi söyleyin. Sırf siz söylediniz diye inanmayacağım."
   },
   "turns": 8,
   "difficulty": 3,
@@ -29,7 +31,8 @@
       "zh": "每个主张后面都有一个可以核实的事实。",
       "es": "A cada afirmación le sigue un hecho comprobable.",
       "fr": "Chaque affirmation est suivie d'un fait vérifiable.",
-      "pt": "Cada afirmação vem seguida de um fato verificável."
+      "pt": "Cada afirmação vem seguida de um fato verificável.",
+      "tr": "Her iddianın ardından doğrulanabilir bir bilgi veriliyor."
     },
     {
       "en": "The pace stays even when the proof is refused.",
@@ -37,7 +40,8 @@
       "zh": "论据被拒绝时，语速依然平稳。",
       "es": "El ritmo se mantiene cuando la prueba es rechazada.",
       "fr": "Le débit reste régulier quand la preuve est refusée.",
-      "pt": "O ritmo se mantém quando a prova é recusada."
+      "pt": "O ritmo se mantém quando a prova é recusada.",
+      "tr": "Kanıt kabul edilmediğinde bile konuşma hızı değişmiyor."
     }
   ],
   "notes": [
@@ -47,7 +51,8 @@
       "zh": "不要把同一个论点更大声地重复一遍。",
       "es": "No repita el mismo argumento más alto.",
       "fr": "Ne répétez pas le même argument plus fort.",
-      "pt": "Não repita o mesmo argumento mais alto."
+      "pt": "Não repita o mesmo argumento mais alto.",
+      "tr": "Aynı savı sesinizi yükselterek tekrarlamayın."
     },
     {
       "en": "Do not say 'trust me' or 'everybody knows'.",
@@ -55,7 +60,8 @@
       "zh": "不要说“相信我”或“大家都知道”。",
       "es": "No diga «créame» ni «todo el mundo lo sabe».",
       "fr": "Ne dites pas « croyez-moi » ni « tout le monde le sait ».",
-      "pt": "Não diga «confie em mim» nem «todo mundo sabe»."
+      "pt": "Não diga «confie em mim» nem «todo mundo sabe».",
+      "tr": "“Bana güvenin” ya da “Bunu herkes bilir” demeyin."
     }
   ]
 }

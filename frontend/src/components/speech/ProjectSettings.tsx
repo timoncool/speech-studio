@@ -22,8 +22,8 @@ import { defaultLibraryVoice, useVoices } from "../../lib/voices";
 const RU_MARK = "RU";
 
 const LOUDNESS: Loudness[] = ["video", "podcast", "acx", "off"];
-const field = "mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] mono";
-const label = "block text-[12px] text-[var(--color-muted)]";
+const field = "mt-1 min-w-0 w-full max-w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] mono";
+const label = "block min-w-0 text-[12px] text-[var(--color-muted)]";
 
 /** The project's synthesis: language, sampling, seed, pauses between lines and the loudness of the export. */
 const NORMALIZE_GROUPS = ["numbers", "dates", "time", "money", "phones", "web", "codes", "roman"] as const;
@@ -75,11 +75,11 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
   );
   const num = (v: string, lo: number, hi: number, fallback: number) => { const n = Number(v); return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : fallback; };
   return (
-    <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="ps-title" className="w-[min(94vw,560px)] max-h-[88vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
-        <div className="flex items-center justify-between">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 glass-scrim anim-fade" onClick={onClose}>
+      <div role="dialog" aria-modal="true" aria-labelledby="ps-title" className="@container min-w-0 min-h-0 w-full max-w-[560px] max-h-[88%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-[min(5%,20px)] space-y-4 wrap-anywhere [&_fieldset]:min-w-0 [&_legend]:max-w-full [&_input[type=checkbox]]:shrink-0" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center justify-between gap-2">
           <h2 id="ps-title" className="font-semibold">{t("speech.settingsTitle")}</h2>
-          <button onClick={onClose} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
+          <button onClick={onClose} {...named(t("a11y.close"))} className="shrink-0 text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
         <div className="space-y-2">
           <label className={label}>{t("speech.engine")} <Hint text={t("hint.engine")} />
@@ -158,7 +158,7 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
         <fieldset className="space-y-1.5">
           <legend className={label}>{t("speech.langVoices")} <Hint text={t("speech.langVoicesHint")} /></legend>
           {Object.entries(s.lang_voices ?? {}).map(([lang, voice]) => (
-            <div key={lang} className="flex items-center gap-2">
+            <div key={lang} className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-2">
               <span className="w-10 text-[12px] font-medium uppercase">{lang}</span>
               <VoicePicker engine={s.engine} value={voice || null} onChange={(v) => set((p) => { p.settings.lang_voices = { ...(p.settings.lang_voices ?? {}), [lang]: v ?? "" }; })} label={t("speech.langVoiceOf", { lang: lang.toUpperCase() })} className={`${field} flex-1`} />
               <button onClick={() => set((p) => { const next = { ...(p.settings.lang_voices ?? {}) }; delete next[lang]; p.settings.lang_voices = next; })} className="p-1 rounded text-[var(--color-muted)] hover:text-[var(--color-warn)]" {...named(t("speech.langVoiceRemove", { lang: lang.toUpperCase() }))}><X size={13} /></button>
@@ -200,7 +200,7 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
         )}
         <fieldset className="space-y-2">
           <legend className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1">{t("speech.sampling")} <Hint text={t("hint.sampling")} /></legend>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+          <div className="grid grid-cols-1 @[200px]:grid-cols-2 @[480px]:grid-cols-4 gap-2">
             {(engine?.params ?? []).map((spec) => {
               const meta = PARAM_LABEL[spec.key];
               return (
@@ -216,15 +216,15 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
             const name = meta.label.startsWith("speech.") ? t(meta.label as "speech.temperature").toLowerCase() : meta.label;
             return `${name} ${spec.kind === "int" ? spec.default : spec.default.toLocaleString(i18n.language, { minimumFractionDigits: 2 })}`;
           }).join(", ") })}</p>
-          <div className="flex items-end gap-2">
-            <label className={label + " flex-1"}>{t("speech.seed")} <Hint text={t("hint.seed")} />
+          <div className="flex flex-wrap items-end gap-2">
+            <label className={label + " flex-[1_1_180px]"}>{t("speech.seed")} <Hint text={t("hint.seed")} />
               <select value={s.params.seed_mode} onChange={(e) => set((p) => { p.settings.params.seed_mode = e.target.value as SeedMode; })} className={field}>
                 {(engine?.seed_modes ?? ["random", "fixed"]).map((m) => <option key={m} value={m}>{t(`speech.seed_${m}`)}</option>)}
               </select>
             </label>
             {s.params.seed_mode !== "random" && (
               <>
-                <label className={label + " w-36"}>{t("speech.seedValue")}
+                <label className={label + " w-36 max-w-[calc(100%-44px)]"}>{t("speech.seedValue")}
                   <input type="number" min={0} max={2147483647} value={s.params.seed} onChange={(e) => set((p) => { p.settings.params.seed = Math.round(num(e.target.value, 0, 2147483647, 42)); })} className={field} />
                 </label>
                 <button onClick={() => set((p) => { p.settings.params.seed = Math.floor(Math.random() * 2147483647); })} className="mb-0.5 p-2 rounded-md border border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("speech.seedNew"))}><Dices size={14} /></button>
@@ -233,8 +233,8 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
           </div>
         </fieldset>
         </>}
-        <fieldset className="grid grid-cols-2 gap-2">
-          <legend className="col-span-2 text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1">{t("speech.pauses")} <Hint text={t("speech.pausesHint")} /></legend>
+        <fieldset className="grid grid-cols-1 @[320px]:grid-cols-2 gap-2">
+          <legend className="text-[11px] uppercase tracking-[0.14em] text-[var(--color-muted)] mb-1">{t("speech.pauses")} <Hint text={t("speech.pausesHint")} /></legend>
           <label className={label}>{t("speech.pauseSame")}
             <input type="number" step={50} min={-2000} max={10000} value={s.pause_same_ms} onChange={(e) => set((p) => { p.settings.pause_same_ms = Math.round(num(e.target.value, -2000, 10000, 300)); })} className={field} />
           </label>
@@ -264,7 +264,7 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
               {t("speech.similarityCheck")} <Hint text={t("speech.similarityHint")} />
             </label>
           </>}
-          <div className="grid grid-cols-2 gap-2">
+          <div className="grid grid-cols-1 @[320px]:grid-cols-2 gap-2">
             <label className={label}>{t("speech.strictness")} <Hint text={t("hint.strictness")} />
               <select value={s.qc.strictness} onChange={(e) => set((p) => { p.settings.qc.strictness = e.target.value as "strict" | "normal" | "lenient"; })} className={field}>
                 {(["strict", "normal", "lenient"] as const).map((k) => <option key={k} value={k}>{t(`speech.strictness_${k}`)}</option>)}
@@ -294,7 +294,7 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
               <input type="checkbox" checked={s.timeline} onChange={(e) => set((p) => { p.settings.timeline = e.target.checked; })} className="mt-0.5 w-4 h-4 accent-[var(--color-accent)]" />
               <span>{t("speech.timeline")} <Hint text={t("speech.timelineHint")} /></span>
             </label>
-            <div className="grid grid-cols-2 gap-2 items-end">
+            <div className="grid grid-cols-1 @[320px]:grid-cols-2 gap-2 items-end">
               <label className={label}>{t("speech.maxStretch")} <Hint text={t("speech.maxStretchHint")} />
                 <input type="number" step={0.05} min={1} max={2} value={s.max_stretch} disabled={!s.timeline} onChange={(e) => set((p) => { p.settings.max_stretch = num(e.target.value, 1, 2, 1.25); })} className={field} />
               </label>

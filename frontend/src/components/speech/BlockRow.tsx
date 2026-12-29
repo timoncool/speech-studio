@@ -1,17 +1,22 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
-import { activeTake, cueTime, MARKERS, speechApi, VOICE_FX, withCase, type Block, type BlockState, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { activeTake, cueTime, MARKERS, speechApi, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
+import { api } from "../../lib/api";
+import { chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
+import type { EditorModel } from "./ProjectEditor";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
+import { RowHold, useRowRetention } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
+import type { VariantChoices } from "./VoiceVariants";
 import OwnParams from "./OwnParams";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
-import TagPalette, { type TagPlace } from "./TagPalette";
+import DeliveryDialog from "./DeliveryDialog";
 import { useEngines } from "../../lib/engines";
 import PrepareView from "./PrepareView";
 import RefTrim from "../voices/RefTrim";
@@ -19,11 +24,70 @@ import HeardDiff from "./HeardDiff";
 import { cues, spans, withoutCue, type Cue } from "../../lib/prosody";
 import { wordAt, wordTimes } from "../../lib/readAlong";
 import Hint, { Tip } from "../Hint";
+import { DictateButton } from "./BlockDictation";
 
 /** A click that lands on one of these belongs to the control, not to the row's empty space: the row only moves its
  * panel to it. The voice list's options are divs portaled out of the row, so the roles carry them like the tag name does
  * the row's own controls. */
 const ROW_CONTROLS = "input, textarea, button, a, select, summary, label, [contenteditable='true'], [role='option'], [role='listbox']";
+
+function acceptsBlockMenu(row: HTMLElement, target: EventTarget): target is Element {
+  if (!(target instanceof Element) || !row.contains(target)
+    || target.closest("input, textarea, select, [contenteditable], [role='listbox'], [role='option']")) return false;
+  const picked = window.getSelection();
+  return !picked || picked.isCollapsed || !picked.toString().trim();
+}
+
+function editableVoice(block: Chapter["blocks"][number]) {
+  return !block.own_ref && block.pinned == null && block.review !== "approved";
+}
+
+export function ChapterVoicePicker({ model, chapter, engine, errorText }: {
+  model: EditorModel;
+  chapter: Chapter;
+  engine: string;
+  errorText: (error: unknown) => string;
+}) {
+  const { t, edit, engines, setJobError } = model;
+  const pending = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { pending.current = null; }, [model.pid, chapter.id, engine]);
+  if (!chapter.blocks.some(editableVoice)) return null;
+  const choose = async (voice: string | null) => {
+    const request = Symbol();
+    pending.current = request;
+    if (!chapter.blocks.some(block => editableVoice(block) && block.voice !== voice)) return;
+    const caps = engines?.find(item => item.id === engine);
+    const available = new Set(caps?.presets.map(preset => preset.id));
+    if (voice !== null && !available.has(voice)) {
+      if (caps?.presets.length && caps.clone === "none") return;
+      try {
+        const listing = await api.voices();
+        if (pending.current !== request) return;
+        for (const entry of listing.voices) available.add(entry.name);
+      } catch (error) {
+        if (pending.current === request) setJobError(errorText(error));
+        return;
+      }
+    }
+    if (voice !== null && !available.has(voice)) {
+      setJobError(t("speech.voiceMissing", { name: voice }));
+      return;
+    }
+    edit(project => {
+      const current = project.chapters.find(item => item.id === chapter.id);
+      if (current) setChapterVoice(current, voice, { project, engine, available });
+      return project;
+    });
+  };
+  return (
+    <>
+      <span className="text-[11px] text-[var(--color-muted)]">{t("speech.chapterVoice")} <Hint text={t("speech.chapterVoiceHint")} /></span>
+      <VoicePicker engine={engine} value={chapterVoiceOf(chapter)} onChange={choose}
+        inherit={t("speech.voiceAsCast")} label={t("speech.chapterVoice")}
+        className="w-52 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px]" />
+    </>
+  );
+}
 
 const STATE_DOT: Record<BlockState | "rendering", string> = {
   pending: "bg-[var(--color-muted)]",
@@ -113,7 +177,7 @@ function useSpokenWord(audio: React.RefObject<HTMLAudioElement | null> | undefin
   return active && audio && times.length ? word : null;
 }
 
-function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, found, foundHere }: { value: string; onCommit: (v: string) => void; label: string; inputRef: React.RefObject<HTMLTextAreaElement | null>; stale: boolean; locked: boolean; reading: [number, number] | null; found: RegExp | null; foundHere: boolean }) {
+function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, found, foundHere, editingDelivery }: { value: string; onCommit: (v: string) => void; label: string; inputRef: React.RefObject<HTMLTextAreaElement | null>; stale: boolean; locked: boolean; reading: [number, number] | null; found: RegExp | null; foundHere: boolean; editingDelivery: boolean }) {
   const [draft, setDraft] = useState(value);
   const [seen, setSeen] = useState(value);
   if (value !== seen) { setSeen(value); setDraft(value); }
@@ -132,10 +196,10 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
   const commit = useRef(onCommit);
   useEffect(() => { commit.current = onCommit; });
   useEffect(() => {
-    if (draft === value) return;
+    if (draft === value || editingDelivery || locked) return;
     const timer = window.setTimeout(() => commit.current(draft), 700);
     return () => window.clearTimeout(timer);
-  }, [draft, value]);
+  }, [draft, value, editingDelivery, locked]);
   const marks = useMemo(() => [
     ...cues(draft),
     ...(reading && draft === value ? [{ kind: "read" as const, from: reading[0], to: reading[1] }] : []),
@@ -143,7 +207,7 @@ function AutoText({ value, onCommit, label, inputRef, stale, locked, reading, fo
   ], [draft, value, reading, found]);
   const area = (
     <textarea ref={inputRef} value={draft} rows={1} aria-label={label} spellCheck readOnly={locked}
-      onChange={(e) => setDraft(e.target.value)} onBlur={(e) => { const typed = e.currentTarget.value; if (typed !== value) onCommit(typed); }}
+      onChange={(e) => setDraft(e.target.value)} onBlur={() => { if (!editingDelivery && !locked && draft !== value) onCommit(draft); }}
       className={`relative block w-full resize-none overflow-hidden bg-transparent text-[14px] leading-relaxed focus:outline-none placeholder:text-[var(--color-muted)] ${stale ? "underline decoration-dotted decoration-[var(--color-warn)] underline-offset-4" : ""}`} />
   );
   return (
@@ -207,13 +271,6 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-/** Where the sentence holding `cursor` starts: after the last sentence end or line break before it, its tags kept. */
-function sentenceStart(value: string, cursor: number): number {
-  let start = 0;
-  for (const m of value.slice(0, cursor).matchAll(/[.!?…]+["»”)]*\s+|\n+/g)) start = (m.index ?? 0) + m[0].length;
-  return start;
-}
-
 export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
   found?: RegExp | null;
@@ -250,7 +307,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   /** The sampling the block gets from its speaker or the project when it has none of its own. */
   inheritedParams: SpeechParams;
   /** The character's variants this block can speak with: its base voice, the voice it gets from its speaker, and each variant. */
-  variants: { base: string; inherited: string | null; list: { name: string; variant: string }[] } | null;
+  variants: VariantChoices | null;
   tint: string;
   a: BlockActions;
 }) {
@@ -261,57 +318,47 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   // The panel is portaled to `side` on a wide screen: its controls are still this row's, and its focus boundary is the
   // row's too.
   const panelRef = useRef<HTMLDivElement | null>(null);
-  // A row that leaves on a pointer click stays drawn until that click lands, and one that regains focus must not be
-  // released by an older interaction: both go through this one pending release.
-  const pointerDown = useRef(false);
-  const pendingRelease = useRef<(() => void) | null>(null);
-  const releaseTimer = useRef<number | null>(null);
-  const cancelRelease = useCallback(() => {
-    if (pendingRelease.current) window.removeEventListener("pointerup", pendingRelease.current, true);
-    pendingRelease.current = null;
-    if (releaseTimer.current !== null) { window.clearTimeout(releaseTimer.current); releaseTimer.current = null; }
-  }, []);
-  useEffect(() => {
-    const down = () => { pointerDown.current = true; cancelRelease(); };
-    const up = () => { pointerDown.current = false; };
-    window.addEventListener("pointerdown", down, true);
-    window.addEventListener("pointerup", up, true);
-    return () => {
-      window.removeEventListener("pointerdown", down, true);
-      window.removeEventListener("pointerup", up, true);
-      cancelRelease();
-    };
-  }, [cancelRelease]);
+  const panelToggle = useRef<HTMLButtonElement | null>(null);
+  const hold = useContext(RowHold);
+  const focused = useRef<HTMLElement | null>(null);
+  const { cancel, defer } = useRowRetention(() => {
+    hold?.(false);
+    if (focused.current) {
+      focused.current = null;
+      a.release();
+    }
+  });
+  useLayoutEffect(() => {
+    // Removing a focused control (e.g. closing the side panel) need not fire blur.
+    if (focused.current && !focused.current.isConnected) defer(block.id);
+  });
   const take = activeTake(block);
   const sounding = (playingTake != null ? block.takes.find((tk) => tk.n === playingTake) : null) ?? take;
   const reading = useSpokenWord(playhead, block.text, sounding, playing);
-  const insertTag = (tag: string, place: TagPlace) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const cursor = el?.selectionStart ?? value.length;
-    const at = place === "sentence" ? sentenceStart(value, cursor) : cursor;
-    const before = value.slice(0, at);
-    const after = value.slice(at).trimStart();
-    const gap = before && !/\s$/.test(before) ? " " : "";
-    a.setText(place === "inline" ? `${before}${gap}${tag} ${after}`.trimEnd() : `${before}${gap}${tag}${after}`);
-  };
-  const wrapTag = (open: string, close: string) => {
-    const el = text.current;
-    const value = el?.value ?? block.text;
-    const from = el?.selectionStart ?? value.length;
-    const to = el?.selectionEnd ?? from;
-    a.setText(`${value.slice(0, from)}${open}${value.slice(from, to)}${close}${value.slice(to)}`);
-  };
-  const rateTag = (tag: string) => {
-    const el = text.current;
-    if (el && el.selectionEnd > el.selectionStart && tag !== "[rate:1]") wrapTag(tag, "[rate:1]");
-    else insertTag(tag, "inline");
-  };
+  const [delivery, setDelivery] = useState<{ value: string; from: number; to: number } | null>(null);
+  const opener = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
   const caps = useEngines()?.find((e) => e.id === engine);
+  const lang = block.lang || projectLang;
   const shown: BlockState | "rendering" = rendering ? "rendering" : state;
   const icon = "p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] disabled:opacity-30";
+  // Focusing the row can move an open side panel here before click. Keep the focused button mounted.
+  const [insertFocused, setInsertFocused] = useState(false);
+  const insertInPanel = open && side !== null && !insertFocused;
+  const insertAfter = (
+    <Tip text={t("speech.insertAfter")} className="inline-flex max-w-full">
+      <button type="button" aria-label={t("speech.insertAfter")}
+        onFocus={insertInPanel ? undefined : () => setInsertFocused(true)}
+        onBlur={() => setInsertFocused(false)}
+        onClick={(e) => { e.stopPropagation(); a.insertAfter(); }}
+        className="inline-flex min-h-8 min-w-8 items-center justify-center gap-1 rounded-md border border-[var(--color-border)] px-1.5 text-[11px] text-[var(--color-text)] hover:border-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
+        <Plus size={14} className="shrink-0" />
+        <span className={insertInPanel ? "wrap-anywhere" : "hidden @3xl/row:inline max-w-40 wrap-anywhere"}>{t("speech.insertAfter")}</span>
+      </button>
+    </Tip>
+  );
   const panel = (
-    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 sm:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
+    <div ref={panelRef} data-mcp-row={side ? `panel of block ${index + 1} ${block.speaker || "-"}` : undefined} className={`@container space-y-2 ${side ? "p-3" : "mx-2 mb-2 @xl/row:ml-[10.25rem] rounded-lg bg-[var(--color-surface-2)]/60 border border-[var(--color-border)] p-2.5"}`}>
       {side && (
         <div className="flex items-center gap-2 pb-1 border-b border-[var(--color-border)]">
           <span className="text-[12px] tabnum text-[var(--color-muted)]">{t("speech.blockN", { n: index + 1 })}</span>
@@ -320,12 +367,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
       )}
       <div className="grid gap-2 @md:grid-cols-2 @2xl:grid-cols-4">
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockVoice")}
-          <VoicePicker engine={engine} value={block.voice} onChange={(v) => a.patch({ voice: v })} inherit={t("speech.voiceAsCast")} label={t("speech.blockVoice")}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
-        </label>
+        <VoicePicker engine={engine} value={block.voice} onChange={(v) => a.patch({ voice: v })} inherit={t("speech.voiceAsCast")} label={t("speech.blockVoice")}
+          block={{ voice, lang, ownRef: block.own_ref, variants }}
+          className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockEngine")}
-          <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={block.lang || projectLang} onChange={(e, v) => a.patch(v === undefined ? { engine: e } : { engine: e, voice: v })}
+          <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={lang} onChange={(engine) => a.patch({ engine })}
             inherit={speakerEngine ? t("speech.engineAsSpeaker") : t("speech.engineAsProject")} label={t("speech.blockEngine")}
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         </label>
@@ -333,22 +379,18 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           <select value={block.lang ?? ""} onChange={(e) => a.patch({ lang: e.target.value })} aria-label={t("speech.blockLang")}
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
             <option value="">{t("speech.blockLangProject")}</option>
-            {LANG_CHOICES.filter((l) => l !== "auto").map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
+            {block.lang && !LANG_CHOICES.some((l) => l === block.lang) && <option value={block.lang}>{block.lang.toUpperCase()}</option>}
+            {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
           </select>
         </label>
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.voiceFx")} <Hint text={t("hint.voiceFx")} />
-          <select value={block.fx ?? ""} onChange={(e) => a.patch({ fx: e.target.value })} aria-label={t("speech.voiceFx")}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
-            <option value="">{t("speech.voiceFxAsSpeaker")}</option>
-            <option value="none">{t("speech.voiceFx_none")}</option>
-            {VOICE_FX.map((f) => <option key={f} value={f}>{t(`speech.voiceFx_${f}`)}</option>)}
-          </select>
-        </label>
-        <label className="text-[11px] text-[var(--color-muted)]">{t("speech.pauseAfter")} <Hint text={t("hint.pauseAfter")} />
-          <input type="number" step={50} min={-2000} max={10000} value={block.pause_ms ?? ""} placeholder={t("speech.pauseAuto")}
-            onChange={(e) => a.patch({ pause_ms: e.target.value === "" ? null : Math.max(-2000, Math.min(10000, Number(e.target.value))) })}
-            className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] mono" />
-        </label>
+        <button type="button" ref={opener} aria-haspopup="dialog" disabled={block.review === "approved"}
+          onMouseDown={e => e.preventDefault()} onClick={() => {
+            const area = text.current!;
+            setDelivery({ value: area.value, from: area.selectionStart, to: area.selectionEnd });
+          }}
+          className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
+          {t("speech.deliveryOpen")}
+        </button>
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.takes")} <Hint text={t("hint.takes")} />
           <div className="mt-1 flex items-center gap-1">
             <select value={block.active ?? ""} onChange={(e) => a.patch({ active: e.target.value ? Number(e.target.value) : null })} disabled={!block.takes.length} aria-label={t("speech.takes")}
@@ -360,18 +402,6 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
               className={`p-1 rounded-md ${block.pinned != null && block.pinned === block.active ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"} hover:text-[var(--color-text)] disabled:opacity-30`} {...named(t("speech.pinTake"))}><Pin size={13} /></button>
           </div>
         </label>
-        {variants && (
-          <div role="radiogroup" aria-label={t("speech.voiceVariant")} className="col-span-full flex flex-wrap items-center gap-1 text-[11px]">
-            <span className="text-[var(--color-muted)] mr-1">{t("speech.voiceVariant")} <Hint text={t("hint.voiceVariant")} /></span>
-            {[{ name: variants.base, variant: t("speech.variantBase") }, ...variants.list].map((v) => {
-              const on = voice === v.name;
-              return (
-                <button key={v.name} role="radio" aria-checked={on} onClick={() => a.patch({ voice: v.name === variants.inherited ? null : v.name })}
-                  className={`px-2 py-0.5 rounded-md border ${on ? "border-[var(--color-accent)] text-[var(--color-text)]" : "border-[var(--color-border)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>{v.variant}</button>
-              );
-            })}
-          </div>
-        )}
         {!simple && (
           <div className="col-span-full">
             <OwnParams engine={engine} value={block.params} inherited={inheritedParams} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
@@ -398,10 +428,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </div>
       </div>}
       <label className="block text-[11px] text-[var(--color-muted)]">{t("speech.direction")} <Hint text={t("hint.direction")} />
-        <input value={block.direction} onChange={(e) => a.patch({ direction: e.target.value })} placeholder={t("speech.directionHint")}
-          className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
-        {caps && block.direction.trim() && !caps.direction && <span className="mt-0.5 block text-[var(--color-warn)]">{t("speech.directionIgnored", { engine: caps.name })}</span>}
-        {caps && block.direction.trim() && caps.direction && caps.direction_presets_only && voice !== null && !caps.presets.some((p) => p.id === voice) && <span className="mt-0.5 block text-[var(--color-warn)]">{t("speech.directionPresetsOnly", { engine: caps.name })}</span>}
+        <input readOnly value={block.direction} placeholder={t("speech.directionHint")}
+          className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] text-[var(--color-text)]" />
       </label>
       {caps?.direction && take && <RetakeNote take={take} busy={rendering} onRun={(note) => { a.patch({ direction: [take.direction.trim(), note].filter(Boolean).join("; ") }); a.synth(true); }} />}
       {!simple && <>
@@ -428,15 +456,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
         {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} /></div>}
       </details>
-      <details className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
-        <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.tagsTitle")} <Hint text={t("hint.tags")} /></summary>
-        <div className="mt-2"><TagPalette engine={engine} onInsert={insertTag} onWrap={wrapTag} onRate={rateTag} /></div>
-      </details>
       </>}
       <div className="flex flex-wrap gap-1">
         <button onClick={() => a.split(text.current?.selectionStart ?? block.text.length)} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Scissors size={12} />{t("speech.split")}</button>
         <button onClick={a.mergeNext} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Combine size={12} />{t("speech.mergeNext")}</button>
-        <button onClick={a.insertAfter} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Plus size={12} />{t("speech.insertAfter")}</button>
+        {insertInPanel && insertAfter}
         <Tip text={t("speech.stressAllHint")}><button onClick={a.stress} disabled={stressing} className={icon + " inline-flex items-center gap-1 text-[11px]"}>
           {stressing ? <Loader2 size={12} className="animate-spin" /> : <SpellCheck size={12} />}{t("speech.stressBlock")}
         </button></Tip>
@@ -449,7 +473,19 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
     </div>
   );
   return (
-    <li id={`block-${block.id}`} ref={setNodeRef} onFocus={() => { cancelRelease(); a.focus(); }}
+    <li id={`block-${block.id}`} ref={setNodeRef} tabIndex={0}
+      aria-label={t("speech.blockN", { n: index + 1 })} aria-haspopup="menu" aria-keyshortcuts="Shift+F10 ContextMenu"
+      onPointerDownCapture={() => {
+        if (!hold || focused.current === document.activeElement) return;
+        hold(true);
+        defer(block.id);
+      }}
+      onFocus={(e) => {
+        cancel(block.id);
+        focused.current = e.target;
+        hold?.(true);
+        a.focus();
+      }}
       onMouseDown={(e) => {
         // A Shift-click takes a range of rows: without this the browser selects the text from the previous click to
         // this one first, and that selection would swallow the range gesture before the click handler sees it.
@@ -457,20 +493,11 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         if (e.shiftKey && !target.closest(ROW_CONTROLS)) e.preventDefault();
       }}
       onBlur={(e) => {
-        const to = e.relatedTarget as Node | null;
+        const to = e.relatedTarget;
         // Focus moving inside the portaled panel has not left this block: the panel is drawn in `side`, outside the
         // row's own subtree, so its controls are checked against the panel itself.
-        if (to && (e.currentTarget.contains(to) || panelRef.current?.contains(to))) return;
-        // A pointer press takes the focus before its click lands: the row stays until the click completes (no fixed
-        // deadline a held press can outrun), while a keyboard move has no click to protect and leaves at once.
-        cancelRelease();
-        if (!pointerDown.current) { a.release(); return; }
-        const release = () => {
-          cancelRelease();
-          releaseTimer.current = window.setTimeout(() => { releaseTimer.current = null; a.release(); }, 0);
-        };
-        pendingRelease.current = release;
-        window.addEventListener("pointerup", release, true);
+        if (to instanceof Node && (e.currentTarget.contains(to) || panelRef.current?.contains(to) || dialog.current?.contains(to))) return;
+        defer(block.id);
       }}
       onClick={(e) => {
         // A click on the row's own empty space selects it; Ctrl or Cmd adds or drops it from the selection, Shift
@@ -479,60 +506,70 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         const target = e.target as HTMLElement;
         // The open side panel is portaled out of the row's DOM but its clicks still bubble through React: a control
         // inside it (the close button included) must not re-enter the row's focus-retention path.
-        if (panelRef.current?.contains(target)) return;
-        if (target.closest(ROW_CONTROLS)) { a.focus(); return; }
+        if (!e.currentTarget.contains(target) || panelRef.current?.contains(target) || panelToggle.current?.contains(target)) return;
         const picked = window.getSelection();
-        if (picked && !picked.isCollapsed && picked.toString().trim()) { a.focus(); return; }
+        if (target.closest(ROW_CONTROLS) || (picked && !picked.isCollapsed && picked.toString().trim())) {
+          // A click without DOM focus has no matching blur. Only an existing side panel can keep this row.
+          if (!focused.current && !open && side?.firstElementChild) a.panel(true);
+          return;
+        }
         a.select(e.shiftKey, e.ctrlKey || e.metaKey);
       }}
-      onContextMenu={(e) => {
-        // The app menu opens on the row's own space; a field keeps the browser's menu for cutting and pasting text,
-        // and a selection of text keeps it too.
-        const target = e.target as HTMLElement;
-        // A field keeps the browser's menu, a text selection keeps it too, and the voice list's portaled options do not
-        // open the block menu over themselves.
-        if (target.closest("input, textarea, select, [contenteditable], [role='listbox'], [role='option']")) return;
-        const picked = window.getSelection();
-        if (picked && !picked.isCollapsed && picked.toString().trim()) return;
+      onKeyDown={(e) => {
+        if (e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || isDragging
+          || !(e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))
+          || !acceptsBlockMenu(e.currentTarget, e.target)) return;
         e.preventDefault();
+        e.stopPropagation();
+        if (e.repeat) return;
+        const rect = e.target.getBoundingClientRect();
+        a.menu(Math.max(0, rect.left) + 8, Math.max(0, rect.top) + 8);
+      }}
+      onContextMenu={(e) => {
+        if (e.defaultPrevented || !acceptsBlockMenu(e.currentTarget, e.target)) return;
+        e.preventDefault();
+        if (!e.currentTarget.contains(document.activeElement)) e.currentTarget.focus({ preventScroll: true });
         a.menu(e.clientX, e.clientY);
       }}
       data-mcp-row={`block ${index + 1} ${block.speaker || "-"} ${shown}${take ? ` ${take.duration.toFixed(1)}s` : ""}${block.hidden ? " hidden" : ""}: ${block.text.slice(0, 60)}`} style={{ transform: CSS.Transform.toString(transform), transition }}
-      className={`group rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 sm:flex sm:gap-3">
+      className={`group @container/row rounded-xl border transition-colors ${playing ? "border-[var(--color-accent)]" : selected ? "border-[var(--color-accent)]/60 bg-[color-mix(in_oklab,var(--color-accent)_6%,transparent)]" : "border-transparent hover:border-[var(--color-border)]"} ${block.hidden ? "opacity-50" : ""} ${isDragging ? "relative z-10 bg-[var(--color-surface)] shadow-lg" : ""}`}>
+      <div className="grid grid-cols-[auto_minmax(0,1fr)] @sm/row:grid-cols-[auto_minmax(0,1fr)_auto] gap-x-3 gap-y-1 px-2 py-2 @xl/row:flex @xl/row:gap-3">
         <div className="flex flex-col items-center gap-1 pt-1 -mr-1">
           <button type="button" ref={setActivatorNodeRef} {...attributes} {...listeners} aria-label={t("speech.drag")} title={t("speech.drag")}
             className="cursor-grab touch-none rounded text-[var(--color-muted)] pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"><GripVertical size={13} /></button>
           <input type="checkbox" checked={selected} onChange={() => undefined} onClick={(e) => a.select(e.shiftKey, true)} {...named(t("speech.selectBlock"))}
             className={`w-3.5 h-3.5 accent-[var(--color-accent)] ${selecting || selected ? "" : "pointer-fine:opacity-0 pointer-fine:group-hover:opacity-100 focus-visible:opacity-100"}`} />
         </div>
-        <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 sm:block sm:w-36 sm:shrink-0 sm:space-y-1">
-          <div className="flex items-baseline gap-1.5 min-w-0">
+        <div className="min-w-0 pt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 @xl/row:block @xl/row:w-36 @xl/row:shrink-0 @xl/row:space-y-1">
+          <div className="flex items-end gap-1.5 min-w-0">
             <span aria-hidden className="w-7 shrink-0 text-right text-[12px] mono tabnum text-[var(--color-muted)]">{index + 1}</span>
-            <input list="speech-speakers" value={block.speaker} onChange={(e) => a.patch({ speaker: e.target.value })} aria-label={t("speech.speaker")}
-              className="min-w-0 w-32 sm:w-full bg-transparent text-[12px] font-semibold truncate focus:outline-none rounded px-1 -mx-1 focus:bg-[var(--color-surface-2)]" style={{ color: tint }} />
+            <label className="min-w-0 w-32 @xl/row:flex-1 wrap-anywhere text-[11px] text-[var(--color-muted)]">
+              {t("speech.speaker")}
+              <input list="speech-speakers" value={block.speaker} onChange={(e) => a.patch({ speaker: e.target.value })} aria-label={t("speech.speaker")}
+                className="block w-full min-w-0 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-1 text-[12px] font-semibold truncate hover:border-[var(--color-accent)] focus:outline-2 focus:outline-[var(--color-accent)]" style={{ color: tint }} />
+            </label>
           </div>
-          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 sm:pl-[2.125rem] text-[10px] text-[var(--color-muted)]">
+          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 @xl/row:pl-[2.125rem] text-[10px] text-[var(--color-muted)]">
             <span className={`w-2 h-2 rounded-full shrink-0 ${STATE_DOT[shown]}`} title={t(`speech.state_${shown}`)} />
             <span>{t(`speech.state_${shown}`)}</span>
             {block.review && <span className={`px-1 rounded ${block.review === "approved" ? "text-[var(--color-accent)]" : "text-[var(--color-warn)]"}`} title={t(`review.${block.review}Hint`)}>{t(`review.${block.review}`)}</span>}
             {take && <span className="mono tabnum ml-auto">{take.duration.toFixed(1)}{t("settings.sec")}</span>}
           </div>
           {block.start != null && block.end != null && (
-            <Tip text={t("speech.cueHint")} className="flex"><div className="flex items-center gap-1 sm:pl-[2.125rem] text-[10px] mono tabnum text-[var(--color-muted)]">
+            <Tip text={t("speech.cueHint")} className="flex"><div className="flex items-center gap-1 @xl/row:pl-[2.125rem] text-[10px] mono tabnum text-[var(--color-muted)]">
               <span>{cueTime(block.start)}–{cueTime(block.end)}</span>
               {fit && fit !== "fits" && <span className={`px-1 rounded ${fit === "tight" ? "text-[var(--color-warn)]" : "text-[#ff8f8f]"}`} title={t(`speech.fit_${fit}`)}>{fit === "tight" ? "≈" : "!"}</span>}
             </div></Tip>
           )}
           {(block.marker || block.note) && (
-            <div className="flex items-center gap-1 sm:pl-[2.125rem] text-[10px] text-[var(--color-muted)]" title={block.note || undefined}>
+            <div className="flex items-center gap-1 min-w-0 @xl/row:pl-[2.125rem] text-[10px] text-[var(--color-muted)]" title={block.note || undefined}>
               {block.marker && <span className="w-2 h-2 rounded-sm shrink-0" style={{ background: MARKERS[block.marker] }} />}
               {block.note && <span className="truncate italic">{block.note}</span>}
             </div>
           )}
         </div>
-        <div className="col-span-3 order-last min-w-0 sm:order-none sm:flex-1">
-          <AutoText value={block.text} onCommit={a.setText} label={t("speech.blockText", { n: index + 1 })} inputRef={text} stale={state === "stale"} locked={block.review === "approved"} reading={reading} found={found} foundHere={foundHere} />
+        <div className="col-span-full @sm/row:order-last min-w-0 @xl/row:order-none @xl/row:flex-1">
+          <AutoText value={block.text} onCommit={a.setText} label={t("speech.blockText", { n: index + 1 })} inputRef={text} stale={state === "stale"} locked={block.review === "approved"} reading={reading} found={found} foundHere={foundHere} editingDelivery={!!delivery} />
           <CueList text={text} value={block.text} locked={block.review === "approved"} onChange={a.setText} />
           {doubts.length > 0 && (
             <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px]">
@@ -594,7 +631,9 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           {block.error && state === "failed" && <p role="alert" className="mt-1 text-[11px] text-[#ff8f8f] break-words">{block.error.text}</p>}
           {block.direction && !open && <p className="mt-0.5 text-[11px] text-[var(--color-muted)] italic truncate">{t("speech.directionShort", { text: block.direction })}</p>}
         </div>
-        <div className="flex items-start gap-0.5 shrink-0 opacity-70 group-hover:opacity-100 focus-within:opacity-100">
+        <div className="col-span-full @sm/row:col-span-1 flex flex-wrap items-start gap-0.5 shrink-0">
+          {!insertInPanel && insertAfter}
+          <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
           {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           <button onClick={() => (rendering ? a.cancel() : a.synth(state === "ready"))} disabled={!rendering && state === "skipped"}
@@ -602,11 +641,17 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
             {rendering ? <Square size={14} /> : <RefreshCw size={14} />}
           </button>
-          <button onClick={() => a.panel(!open)} aria-expanded={open} className={icon} {...named(t("speech.blockPanel"))}>{open ? <ChevronDown size={14} className="rotate-180" /> : <SlidersHorizontal size={14} />}</button>
+          <button ref={panelToggle} onClick={() => a.panel(!open)} aria-expanded={open} className={icon} {...named(t("speech.blockPanel"))}>{open ? <ChevronDown size={14} className="rotate-180" /> : <SlidersHorizontal size={14} />}</button>
         </div>
       </div>
       {open && !side && panel}
       {open && side && createPortal(panel, side)}
+      {delivery && <DeliveryDialog pid={pid} block={block} engine={engine} voice={voice} lang={lang} index={index}
+        initial={delivery} dialog={dialog} patch={a.patch} close={() => {
+          setDelivery(null);
+          if (opener.current && !opener.current.disabled) opener.current.focus();
+          else text.current?.focus();
+        }} />}
     </li>
   );
 }

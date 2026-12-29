@@ -2,7 +2,7 @@
 //! Корень репо резолвится из env SPEECH_STUDIO_ROOT, иначе — рабочий каталог процесса.
 
 use speech_server::service::{self, Claim};
-use speech_server::{augment_path_for_tools, init_proxy_route, serve, AppState};
+use speech_server::{prepare_service, serve};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -34,14 +34,7 @@ async fn main() -> anyhow::Result<()> {
         Err(busy) => return Err(busy.into()),
     };
 
-    // Прописать в PATH каталоги скачанных бинарей (ffmpeg/llama/higgs-engine) до старта — чтобы после
-    // автозакачки они находились без рестарта процесса.
-    speech_server::apply_gpu_choice(&repo_root);
-    augment_path_for_tools(&repo_root);
-    init_proxy_route(&repo_root);
-    speech_server::set_ort_dylib_env(&repo_root);
-
-    let state = AppState::new(&repo_root);
+    let state = prepare_service(&repo_root)?;
     tracing::info!(
         "speech-server {}: repo_root={}, workspace={}, web_root={:?}",
         service::app_version(),
