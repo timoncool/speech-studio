@@ -1129,6 +1129,10 @@ impl Library {
     /// The trusted runner supplies its persistent private key independently of the
     /// adapter tree, plus the persistent ID from its trusted library registry.
     /// Neither value is loaded from the replaceable publication tree.
+    pub(crate) fn belongs_to(&self, root: &Path) -> bool {
+        self.root == root && self.publication_key != self.producer_key
+    }
+
     pub(crate) fn new(data_root: &Path, publication_key: [u8; 32], library_id: [u8; 16], producer_key: [u8; 32]) -> Self {
         Self {
             root: data_root.to_owned(),

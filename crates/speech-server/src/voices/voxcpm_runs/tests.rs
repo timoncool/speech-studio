@@ -87,7 +87,7 @@ impl Simulation {
     }
 }
 
-fn setup(holdout: bool) -> (tempfile::TempDir, Arc<Runs>, Request) {
+pub(crate) fn setup(holdout: bool) -> (tempfile::TempDir, Arc<Runs>, Request) {
     use sha2::{Digest, Sha256};
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path();
@@ -140,6 +140,33 @@ fn setup(holdout: bool) -> (tempfile::TempDir, Arc<Runs>, Request) {
 }
 
 impl Runs {
+    pub(crate) fn abandon(&self, request: Request) -> Run {
+        let (run, pending) = self.prepare(request).unwrap();
+        drop(pending.unwrap());
+        run
+    }
+
+    pub(crate) fn attach_fixture(self: &Arc<Self>, state: &mut crate::AppState, wait: bool) {
+        if wait { self.simulate(WAIT); }
+        let library = adapter::Library::new(&state.repo_root, [7; 32], [8; 16], [9; 32]);
+        state.bind_voxcpm(library, self.profile.profile_id.clone(), self.release.clone(), self.challenge.clone()).unwrap();
+        let service = Arc::get_mut(state.voxcpm.as_mut().unwrap()).unwrap();
+        service.simulation = self.simulation.clone();
+    }
+
+    pub(crate) fn replace_owner_during_challenge(state: &mut crate::AppState) {
+        let service = Arc::get_mut(state.voxcpm.as_mut().unwrap()).unwrap();
+        let history = service.history();
+        let challenge = service.challenge.clone();
+        service.challenge = Arc::new(move |context, nonce| {
+            let evidence = challenge(context, nonce)?;
+            let run = history.read(&context.run_id)?.run;
+            assert_eq!(run.attempt, context.attempt);
+            history.update(&run, |saved| saved.job_id = jobs::new_job_id())?;
+            Ok(evidence)
+        });
+    }
+
     fn simulate(&self, mode: u8) {
         self.simulation.as_ref().unwrap().mode.store(mode, Ordering::SeqCst);
     }
@@ -153,7 +180,7 @@ impl Runs {
         self.read(&run.run_id).unwrap()
     }
 
-    async fn started(&self) {
+    pub(crate) async fn started(&self) {
         tokio::time::timeout(std::time::Duration::from_secs(5),
             self.simulation.as_ref().unwrap().started.notified()).await.unwrap();
     }

@@ -19,6 +19,8 @@ pub struct AppState {
     pub web_root: Option<PathBuf>,
     pub opts: Arc<EngineOpts>,
     pub jobs: JobQueue,
+    pub(crate) voxcpm: Option<Arc<crate::voices::voxcpm_runs::Runs>>,
+    pub(crate) voxcpm_recovery: Result<(), String>,
     pub(crate) sessions: Arc<super::component_sessions::Sessions>,
     pub(crate) acting: Arc<super::acting_settings::Settings>,
     pub(crate) acting_leases: crate::speech::acting_api::Leases,
@@ -91,7 +93,10 @@ impl AppState {
         let downloads = Downloads::open(&repo_root);
         let sessions = crate::model_storage::sessions(&repo_root);
         let fetches = Fetches::open(&repo_root, &workspace);
+        let voxcpm_recovery = crate::voices::voxcpm_runs::recover_at(&repo_root);
         AppState {
+            voxcpm: None,
+            voxcpm_recovery,
             acting: Arc::new(super::acting_settings::Settings::open(&workspace)),
             acting_leases: Default::default(),
             repo_root,
@@ -111,6 +116,23 @@ impl AppState {
             downloads,
             fetches,
         }
+    }
+
+    pub(crate) fn bind_voxcpm(
+        &mut self, library: crate::voices::voxcpm_adapter::Library, profile_id: String,
+        release: crate::voices::voxcpm_profile::Release, challenge: crate::voices::voxcpm_runs::Challenge,
+    ) -> Result<(), String> {
+        self.voxcpm_recovery.clone()?;
+        if profile_id.is_empty() || !profile_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+            || !library.belongs_to(&self.repo_root) || release.revision != crate::voices::voxcpm_adapter::VOXR
+        {
+            return Err("invalid_profile".into());
+        }
+        self.voxcpm = Some(Arc::new(crate::voices::voxcpm_runs::Runs::new(
+            &self.repo_root, self.jobs.clone(), library, profile_id, release,
+            self.repo_root.clone(), self.models_root.clone(), challenge,
+        )));
+        Ok(())
     }
 
     pub(super) fn proj_dir(&self, pid: &str) -> Result<PathBuf, Response> {

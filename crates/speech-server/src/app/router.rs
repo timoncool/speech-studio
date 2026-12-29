@@ -25,6 +25,7 @@ use crate::speech::book_operations::{full_uuid, BookWindow, IMPORT_HEADER};
 use crate::speech::http::director as director_api;
 use crate::speech::acting_api;
 use crate::voices::http as voice_api;
+use crate::voices::voxcpm_api as vox;
 use axum::routing::{delete, get, post};
 use axum::Router;
 
@@ -222,6 +223,25 @@ fn valid_authority(value: &str) -> bool {
     })
 }
 
+async fn vox_window(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
+    use axum::http::{header, HeaderValue, Method, StatusCode};
+    let headers = request.headers();
+    let origin = match single_header(headers, "origin").and_then(|value| value.split_once("://")) {
+        Some(("tauri", "localhost")) => true,
+        Some(("http" | "https", host)) => valid_authority(host) && guard::local_origin(headers),
+        _ => !headers.contains_key(header::ORIGIN) && request.method() == Method::GET,
+    };
+    if !origin || !single_header(headers, "host").is_some_and(valid_authority)
+        || tools::by_agent(headers) || single_header(headers, "x-speech-window").is_none()
+        || !super::current_actor().starts_with("window:")
+    {
+        return super::refuse(StatusCode::FORBIDDEN, "window_required", "window");
+    }
+    let mut response = next.run(request).await;
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 async fn profiles_window(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
     use axum::http::{header, HeaderValue, StatusCode};
     use axum::response::IntoResponse;
@@ -320,7 +340,20 @@ pub fn build_router(state: AppState) -> Router {
     let catalogue_window = axum::middleware::from_fn(super::catalogue::window_only);
     let catalogue_limit = axum::extract::DefaultBodyLimit::max(super::catalogue::BODY_LIMIT);
     let profile_root = axum::Extension(mcp::profiles::Root(state.repo_root.clone()));
+    let training = Router::new()
+        .route("/voices/voxcpm/status", get(vox::status))
+        .route("/voices/voxcpm/datasets", post(vox::upload).layer(
+            axum::extract::DefaultBodyLimit::max(vox::UPLOAD_LIMIT)))
+        .route("/voices/voxcpm/datasets/{id}", get(vox::dataset).post(vox::edit))
+        .route("/voices/voxcpm/datasets/{id}/clips/{clip_id}", get(vox::clip))
+        .route("/voices/voxcpm/runs", get(vox::runs).post(vox::start))
+        .route("/voices/voxcpm/runs/{id}", get(vox::run))
+        .route("/voices/voxcpm/runs/{id}/cancel", post(vox::cancel))
+        .route("/voices/voxcpm/adapters", get(vox::adapters))
+        .layer(axum::extract::DefaultBodyLimit::max(vox::JSON_LIMIT))
+        .route_layer(axum::middleware::from_fn(vox_window));
     let api = Router::new()
+        .merge(training)
         .route("/health", get(service::health))
         .route("/engine/capabilities", get(capabilities))
         .route("/settings/hf-mirror", axum::routing::put(set_hf_mirror_source))

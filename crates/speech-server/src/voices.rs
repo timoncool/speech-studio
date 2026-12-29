@@ -82,6 +82,7 @@ pub(crate) mod voxcpm_profile;
 pub(crate) mod voxcpm_data;
 pub(crate) mod voxcpm_process;
 pub(crate) mod voxcpm_runs;
+pub(crate) mod voxcpm_api;
 
 #[cfg(test)]
 pub(crate) use library::bind_project;

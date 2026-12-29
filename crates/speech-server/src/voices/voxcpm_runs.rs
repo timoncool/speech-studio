@@ -1,7 +1,7 @@
 mod schedule;
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use super::{voxcpm_adapter as adapter, voxcpm_data as data, voxcpm_process as process,
     voxcpm_profile as profile, voxcpm_train as train};
@@ -32,6 +32,17 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    pub(crate) fn validate(&self) -> Result<()> {
+        if self.request_id.trim().is_empty() || self.request_id.len() > 128
+            || self.seed >= 1 << 53 || self.epochs == 0 || self.rank == 0 || self.max_patches == 0
+            || self.alpha <= 0. || !self.alpha.is_finite() || self.lr <= 0. || !self.lr.is_finite()
+            || self.profile_id.trim().is_empty() || self.device_id.trim().is_empty()
+        {
+            return Err("invalid_request".into());
+        }
+        Ok(())
+    }
+
     fn recipe(&self) -> train::Recipe {
         train::Recipe {
             factors: train::Factors { rank: self.rank, alpha: self.alpha },
@@ -75,6 +86,8 @@ pub(crate) struct Run {
 #[derive(Serialize, Deserialize)]
 struct Record {
     request: Request,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    cancellations: Vec<String>,
     run: Run,
     context: adapter::RunContext,
     cli_sha256: String,
@@ -102,7 +115,56 @@ pub(crate) struct Runs {
     simulation: Option<tests::Simulation>,
 }
 
+fn history_at(root: &Path) -> History {
+    History(root.join("training/voxcpm2/runs"))
+}
+
+pub(crate) fn recover_at(root: &Path) -> Result<()> {
+    history_at(root).recover()
+}
+
+pub(crate) fn list_at(root: &Path) -> Result<Vec<Run>> {
+    Ok(history_at(root).records()?.into_iter().map(|r| r.run).collect())
+}
+
+pub(crate) fn read_at(root: &Path, id: &str) -> Result<Run> {
+    history_at(root).read(id).map(|r| r.run)
+}
+
+pub(crate) fn replay_at(root: &Path, request: &Request) -> Result<Option<Run>> {
+    history_at(root).replay(request)
+}
+
+pub(crate) fn bind_cancel(root: &Path, id: &str, attempt: u32, request_id: &str) -> Result<Run> {
+    let history = history_at(root);
+    history.read(id)?;
+    // Serialize the request binding with History::admit/update, but never
+    // hold its file lock across the queue's synchronous observer.
+    let lock = std::fs::File::options().read(true).write(true)
+        .open(history.0.join(".history")).map_err(|_| "storage_io")?;
+    lock.lock().map_err(|_| "storage_io")?;
+    let mut record = history.read(id)?;
+    if record.run.attempt != attempt {
+        return Err("attempt_conflict".into());
+    }
+    let key = blake3::hash(request_id.as_bytes()).to_hex().to_string();
+    if record.cancellations.contains(&key) {
+        return Ok(record.run);
+    }
+    if history.records()?.iter().any(|r| r.cancellations.contains(&key)) {
+        return Err("request_conflict".into());
+    }
+    record.cancellations.push(key);
+    let bytes = serde_json::to_vec(&record).map_err(|_| "invalid_run")?;
+    crate::platform::fs::write_atomic(&history.0.join(format!("{id}.json")), &bytes).map_err(|_| "storage_io")?;
+    Ok(record.run)
+}
+
 impl Runs {
+    pub(crate) fn installed(&self) -> (&str, &profile::Release) {
+        (&self.profile.profile_id, &self.release)
+    }
+
     pub(crate) fn new(root: &Path, queue: JobQueue, library: adapter::Library, profile_id: String,
         release: profile::Release, repo: PathBuf, models: PathBuf, challenge: Challenge) -> Self {
         let profile = adapter::Profile {
@@ -119,7 +181,7 @@ impl Runs {
     }
 
     fn history(&self) -> History {
-        History(self.root.join("training/voxcpm2/runs"))
+        history_at(&self.root)
     }
 
     pub(crate) fn read(&self, id: &str) -> Result<Run> {
@@ -127,7 +189,7 @@ impl Runs {
     }
 
     pub(crate) fn list(&self) -> Result<Vec<Run>> {
-        Ok(self.history().records()?.into_iter().map(|r| r.run).collect())
+        list_at(&self.root)
     }
 
     pub(crate) fn recover(&self) -> Result<()> {
@@ -178,7 +240,8 @@ impl Runs {
                 service.history().observe(&run, Some(JobStatus::Error))?;
                 return Err("enqueue_failed".into());
             }
-            service.read(&run.run_id)
+            tokio::task::spawn_blocking(move || service.read(&run.run_id))
+                .await.map_err(|_| "training_read_failed")?
         }).await.map_err(|_| "training_admission_failed")?
     }
 }

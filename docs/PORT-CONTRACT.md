@@ -111,6 +111,45 @@ Both filename templates (`export_name` and `clip_name`) accept a width from 1 to
 
 `GET /jobs/{job_id}/events` streams progress and the terminal result. Separate-file progress includes the output `folder` and a `saved` count. `POST /jobs/{job_id}/cancel` requests cancellation. Files that have already been saved remain in the output directory.
 
+# VoxCPM2 local training
+
+All routes below use the prefix `/voices/voxcpm` and require the local author window
+(`apiFetch`, one valid `x-speech-window`, no `x-speech-agent`). POST requires a local
+Origin; a same-origin GET may omit it. Responses are private, not MCP tools.
+Use a fresh `request_id` per operation and keep it when retrying. A changed payload
+with the same ID returns 409. Errors use `{error,detail}`; revision conflicts
+include `current_revision`. Unknown IDs return 404.
+
+- GET `/status` → `{profiles,devices,datasets}`. Check the profile's `ready`, `reason`,
+  `component_ids`, `device_ids` and `can_train`, and device `available` before starting.
+  Dataset summaries contain `dataset_id,revision,train_count,holdout_count`.
+  No installation is triggered. Without a trusted runner release and producer,
+  new training is unavailable (503); the model alone does not qualify.
+- POST `/datasets` accepts multipart up to 128 MiB: one JSON `manifest`
+  (`{request_id,consent:true,clips}`, at most 1 MiB), plus one WAV part
+  (`audio/wav`, `audio/x-wav` or `audio/wave`) named after each clip, up to 1024.
+  Order follows the manifest, not the parts. Clips have `clip_id,text,split,enabled`
+  and optional `ref_clip_id`. Use unique ASCII letters, digits, hyphen or underscore
+  for IDs; split is explicitly `train` or `holdout`, with at least one enabled train clip.
+- GET `/datasets/{id}` accepts optional `?revision=N`. POST there accepts JSON
+  `{request_id,expected_revision,consent,clips}` with unchanged IDs and audio.
+  Revoking consent prevents further starts including older revisions. Both and
+  the upload return the summary plus consent and clips with `sample_rate,frames,patches,warnings`.
+- GET `/datasets/{id}/clips/{clip_id}?revision=N` returns the original WAV
+  with Range support (206/416). Fetch as a Blob rather than using the URL as a media source.
+- POST `/runs` takes JSON `{request_id,dataset_id,revision,profile_id,device_id,epochs,rank,alpha,lr,seed,max_patches,activation_checkpointing,warm_start_adapter_id?}`.
+  GET `/runs` returns `{runs:[...]}`. GET `/runs/{id}`, creation and POST
+  `/runs/{id}/cancel` (JSON `{request_id,attempt}`, wrong attempt → 409) return
+  `{run_id,job_id,attempt,status,dataset_id,revision,profile_id,device_id,recipe,metrics,adapter_ids,can_warm_start,can_resume,reason?}`.
+  Metrics include only observed values; rows and epochs start at one, elapsed time
+  is in ms and sampled memory peaks in bytes. Follow `GET /jobs/{job_id}/events`
+  and reread the run on reconnect. Orphaned attempts become interrupted, never restarted.
+- GET `/adapters` returns `{adapters:[...]}` with version IDs, run, epoch,
+  kind (epoch/best/last), profile, rank, alpha, capabilities and reason. Without
+  a trusted library the list is unavailable (`reason: profile_unavailable`).
+  Warm start uses verified weights in a new attempt; resume, comparison,
+  scaling and rendering are not offered by these routes.
+
 # Exact voice copies
 
 `POST /voices/exact-copies` takes JSON `{"names":["A","B"],"expected_audio":["…","…"]}`.

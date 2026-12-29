@@ -132,10 +132,8 @@ impl Runs {
         if let Some(run) = history.replay(&request)? {
             return Ok((run, None));
         }
-        if request.request_id.trim().is_empty() || request.request_id.len() > 128
-            || request.profile_id != self.profile.profile_id || request.seed >= 1 << 53
-            || request.epochs == 0 || request.rank == 0 || request.max_patches == 0
-            || request.alpha <= 0. || !request.alpha.is_finite() || request.lr <= 0. || !request.lr.is_finite() {
+        request.validate()?;
+        if request.profile_id != self.profile.profile_id {
             return Err("invalid_request".into());
         }
         let device = self.device(&request)?;
@@ -174,6 +172,7 @@ impl Runs {
         let cli = self.release.programs.iter().find(|pin| pin.name == "voxcpm_finetune.exe").ok_or("missing_runner")?;
         let warm_sha256 = parent.as_ref().map(|snapshot| parent_sha(snapshot, &request));
         let mut record = Record {
+            cancellations: Vec::new(),
             request, run, context, output, rows: input.kept_rows, tsv_sha256: prepared.manifest_sha.clone(),
             cli_sha256: cli.sha256.into(), warm_sha256,
         };
@@ -208,7 +207,7 @@ impl Runs {
             return Err(jobs::CANCELLED.into());
         }
         outcome?;
-        Ok(json!(saved))
+        Ok(json!({"run_id":saved.run_id,"attempt":saved.attempt,"status":saved.status}))
     }
 
     fn train(&self, work: Work, progress: &jobs::ProgressFn, versions: &mut Vec<adapter::Adapter>) -> Result<()> {
@@ -247,6 +246,15 @@ impl Runs {
         let result = self.library.produce(attempt, &training, &current, |session| {
             anyhow::ensure!(session.runner_output() == record.output, "output changed");
             let evidence = (self.challenge)(session.context(), session.challenge()).map_err(anyhow::Error::msg)?;
+            let context = serde_json::to_vec(session.context())?;
+            let still_owner = || history.read(&running.run_id).is_ok_and(|owner| {
+                owner.run.job_id == running.job_id && owner.run.attempt == running.attempt
+                    && owner.run.status == Status::Running && owner.request == record.request
+                    && serde_json::to_vec(&owner.context).is_ok_and(|saved| saved == context)
+                    && owner.output == record.output
+            });
+            anyhow::ensure!(still_owner() && !jobs::cancelled(), "stale_attempt");
+            self.input(&record.request, &prepared).map_err(anyhow::Error::msg)?;
             let session = RefCell::new(session);
             let mut count = 0;
             let notify = |event: train::Event| {
@@ -272,7 +280,7 @@ impl Runs {
             let result = match &device {
                 Device::Native(runner, _, _) => runner.run(&self.repo, &self.models, Some(&self.release),
                     record.output.parent().ok_or_else(|| anyhow::anyhow!("invalid output"))?,
-                    op, jobs::cancelled, notify, capture),
+                    op, || !still_owner(), notify, capture),
                 #[cfg(test)]
                 Device::Simulated(sim) => sim.run(op, notify, capture),
             };
