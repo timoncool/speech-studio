@@ -28,6 +28,7 @@ import LintDialog from "./LintDialog";
 import EngineAB from "./EngineAB";
 import QualityReport, { QualityButton } from "./QualityReport";
 import OwnParams from "./OwnParams";
+import { voxParent } from "../../lib/voxAdapterChoice";
 import DirectorAsk from "./DirectorAsk";
 import EnrichDialog from "./EnrichDialog";
 import Transport from "./Transport";
@@ -649,7 +650,7 @@ export function renderEditor(model: EditorModel) {
             <EnsembleCast key={pid} pid={pid} project={project} engines={engines} edit={edit}
               flushStrict={flushStrict} isCurrent={model.isDiagnosticCurrent} onError={setJobError} />
             {speakers.map((s) => (
-            <label key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
+            <div key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
               <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
               <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
@@ -658,7 +659,7 @@ export function renderEditor(model: EditorModel) {
                 inherit={t("speech.engineAsProject")} label={t("speech.engineFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px] text-[var(--color-muted)]" />
               <div className="mt-1">
-                <OwnParams engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast_params?.[s]} inherited={project.settings.params} label={t("speech.ownParamsSpeaker")}
+                <OwnParams pid={pid} oneVoice={project.settings.one_voice} engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast_params?.[s]} inherited={project.settings.params} label={t("speech.ownParamsSpeaker")}
                   onChange={(v) => edit((p) => { const all = { ...(p.cast_params ?? {}) }; if (v) all[s] = v; else delete all[s]; p.cast_params = all; return p; })} />
               </div>
               <select value={project.cast_fx?.[s] ?? ""} onChange={(e) => edit((p) => { const all = { ...(p.cast_fx ?? {}) }; if (e.target.value) all[s] = e.target.value; else delete all[s]; p.cast_fx = all; return p; })} aria-label={t("speech.voiceFxFor", { speaker: s })}
@@ -676,7 +677,7 @@ export function renderEditor(model: EditorModel) {
                   {(["", "child", "teen", "adult", "senior"] as const).map((a) => <option key={a} value={a}>{a ? t(`voices.age_${a}`) : t("speech.ageAny")}</option>)}
                 </select>
               </div>
-            </label>
+            </div>
             ))}
           </div>
         </aside>
@@ -750,7 +751,8 @@ export function renderEditor(model: EditorModel) {
                   const note = notes[b.id];
                   const state = stateOf(b);
                   const row = () => <Fragment key={b.id}>
-                    <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={state} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
+                    <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={state} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={project.settings.one_voice || project.cast_params?.[b.speaker]?.inherit_sampling ? project.settings.params : project.cast_params?.[b.speaker] ?? project.settings.params}
+                    oneVoice={project.settings.one_voice} adapterParent={voxParent(project.settings.params, project.cast_params?.[b.speaker])} tint={tintOf(b.speaker)}
                     seed={panel === b.id ? blockSeed(project, b, model.isDiagnosticCurrent(), actions(b).patch, flushStrict, error => setJobError(errorText(error))) : undefined}
                     changeEngine={change => {
                       touchBlock(b.id);
@@ -868,7 +870,7 @@ export function renderEditor(model: EditorModel) {
           }}
           onClose={() => setRecast(null)} />
       )}
-      {settings && <ProjectSettings project={project} onChange={editEngine} onClose={() => setSettings(false)} />}
+      {settings && <ProjectSettings pid={pid} project={project} onChange={editEngine} onClose={() => setSettings(false)} />}
       {(() => {
         const target = fragment && model.canAssign(fragment) ? blocks.find((b) => b.id === fragment) : null;
         return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}

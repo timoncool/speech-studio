@@ -1271,6 +1271,8 @@ pub fn unload() {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Params {
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) inherit_sampling: bool,
     #[serde(skip_serializing_if = "crate::voices::voxcpm_apply::Choice::inherits")]
     pub(crate) voxcpm_adapter: crate::voices::voxcpm_apply::Choice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1292,6 +1294,7 @@ impl Default for Params {
     fn default() -> Self {
         Params {
             voxcpm_adapter: Default::default(),
+            inherit_sampling: false,
             model_profile: None,
             temperature: 1.0,
             top_k: 50,

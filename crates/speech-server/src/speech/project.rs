@@ -1470,30 +1470,38 @@ impl SpeechProject {
     /// The sampling the block is voiced with: its own, else its speaker's, else the project's; with one voice the
     /// project's.
     pub fn params_of(&self, b: &Block) -> Params {
-        if self.settings.one_voice {
-            return self.settings.params.clone();
-        }
-        let Some(mut params) = b.params.clone() else {
-            return self.cast_params.get(&b.speaker).unwrap_or(&self.settings.params).clone();
+        let mut params = if self.settings.one_voice {
+            self.settings.params.clone()
+        } else if let Some(own) = b.params.as_ref().filter(|p| !p.inherit_sampling) {
+            let mut params = own.clone();
+            if let Some(base) = b.seed_override {
+                params.seed = base.unwrap_or(self.settings.params.seed);
+            }
+            params
+        } else {
+            self.cast_params.get(&b.speaker).filter(|p| !p.inherit_sampling)
+                .unwrap_or(&self.settings.params).clone()
         };
-        if let Some(base) = b.seed_override {
-            params.seed = base.unwrap_or(self.settings.params.seed);
-        }
+        params.voxcpm_adapter = self.adapter_choice(b).cloned().unwrap_or_default();
         params
     }
 
     pub(super) fn voxcpm_adapter<'a>(&'a self, b: &'a Block) -> Option<&'a str> {
+        self.adapter_choice(b)?.id()
+    }
+
+    fn adapter_choice<'a>(&'a self, b: &'a Block) -> Option<&'a crate::voices::voxcpm_apply::Choice> {
         if self.engine_of(b) != speech_engines::voxcpm::ENGINE {
             return None;
         }
         if !self.settings.one_voice {
             for params in [b.params.as_ref(), self.cast_params.get(&b.speaker)].into_iter().flatten() {
                 if !params.voxcpm_adapter.inherits() {
-                    return params.voxcpm_adapter.id();
+                    return Some(&params.voxcpm_adapter);
                 }
             }
         }
-        self.settings.params.voxcpm_adapter.id()
+        Some(&self.settings.params.voxcpm_adapter)
     }
 
     fn check_seed_override(b: &Block, engine: &str) -> Result<(), String> {

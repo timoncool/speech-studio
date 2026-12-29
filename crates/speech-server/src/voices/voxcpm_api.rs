@@ -240,7 +240,7 @@ pub(crate) async fn status(State(state): State<AppState>) -> Reply {
             "label":"VoxCPM2 Q8_0 · voxr","ready":snapshot.ready,"reason":reason,
             "component_ids":snapshot.component_ids,"device_ids":ids,"can_train":snapshot.can_train,
             "can_compare":snapshot.can_compare,"can_render":can_render,"can_warm_start":snapshot.can_warm_start,
-            "can_resume":false,"can_scale":false});
+            "loader":can_render.then_some("voxr"),"can_resume":false,"can_scale":false});
         Ok(Json(json!({"profiles":[profile],"devices":devices,"datasets":datasets})).into_response())
     }).await
 }
@@ -346,12 +346,13 @@ pub(crate) async fn cancel(
 pub(crate) async fn adapters(State(state): State<AppState>) -> Reply {
     disk(move || {
         let Some(service) = state.voxcpm else {
-            return Ok(Json(json!({"adapters":[],"reason":super::voxcpm_apply::BLOCKED})).into_response());
+            return Ok(Json(json!({"adapters":[],"active_loader":null,"reason":super::voxcpm_apply::BLOCKED})).into_response());
         };
         let mut versions = service.adapters().map_err(training_error)?;
         let _pass = profile::render_pass();
         for version in &mut versions {
             version.can_scale = false;
+            version.can_render = false;
             if version.can_compare {
                 match super::voxcpm_apply::Route::capture(&state.repo_root, &state.models_root, &version.adapter_id) {
                     Ok(_) => {
@@ -365,6 +366,13 @@ pub(crate) async fn adapters(State(state): State<AppState>) -> Reply {
                 }
             }
         }
-        Ok(Json(json!({"adapters":versions})).into_response())
+        let loader = versions.iter().any(|v| v.can_render).then(|| {
+            json!({"id":"voxr","profile_id":service.installed().0})
+        });
+        let mut result = json!({"adapters":versions,"active_loader":loader});
+        if loader.is_none() {
+            result["reason"] = json!("render_unavailable");
+        }
+        Ok(Json(result).into_response())
     }).await
 }

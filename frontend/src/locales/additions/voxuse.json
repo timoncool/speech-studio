@@ -1,0 +1,104 @@
+{
+  "en": {
+    "voxuse": {
+      "label": "VoxCPM2 adapter",
+      "inherit": "Inherit",
+      "off": "Off",
+      "refresh": "Refresh versions",
+      "project": "From project",
+      "role": "From role",
+      "local": "Selection",
+      "installed": "Installed for {{loader}}: {{versions}}",
+      "loading": "Checking versions…",
+      "failed": "Could not check versions.",
+      "denied": "Access denied.",
+      "unavailable": "No compatible version for synthesis. A/B results do not confirm loader support.",
+      "scale": "Strength"
+    }
+  },
+  "ru": {
+    "voxuse": {
+      "label": "Адаптер VoxCPM2",
+      "inherit": "Наследовать",
+      "off": "Выключен",
+      "refresh": "Обновить версии",
+      "project": "Из проекта",
+      "role": "Из роли",
+      "local": "Выбор",
+      "installed": "Установлены для {{loader}}: {{versions}}",
+      "loading": "Проверка версий…",
+      "failed": "Не удалось проверить версии.",
+      "denied": "Нет доступа.",
+      "unavailable": "Нет совместимой версии для синтеза. Пробы A/B не подтверждают поддержку загрузчика.",
+      "scale": "Сила"
+    }
+  },
+  "zh": {
+    "voxuse": {
+      "label": "VoxCPM2 适配器",
+      "inherit": "继承",
+      "off": "关闭",
+      "refresh": "刷新版本",
+      "project": "来自项目",
+      "role": "来自角色",
+      "local": "当前选择",
+      "installed": "已安装的兼容版本 {{loader}}: {{versions}}",
+      "loading": "正在检查版本…",
+      "failed": "无法检查版本。",
+      "denied": "访问被拒绝。",
+      "unavailable": "没有可用于合成的兼容版本。A/B 结果不能证明加载器支持该版本。",
+      "scale": "强度"
+    }
+  },
+  "es": {
+    "voxuse": {
+      "label": "Adaptador de VoxCPM2",
+      "inherit": "Heredar",
+      "off": "Desactivado",
+      "refresh": "Actualizar versiones",
+      "project": "Del proyecto",
+      "role": "Del personaje",
+      "local": "Selección",
+      "installed": "Instaladas para {{loader}}: {{versions}}",
+      "loading": "Comprobando versiones…",
+      "failed": "No se pudieron comprobar las versiones.",
+      "denied": "Acceso denegado.",
+      "unavailable": "No hay versión compatible para síntesis. Las pruebas A/B no confirman la compatibilidad del cargador.",
+      "scale": "Intensidad"
+    }
+  },
+  "pt": {
+    "voxuse": {
+      "label": "Adaptador do VoxCPM2",
+      "inherit": "Herdar",
+      "off": "Desativado",
+      "refresh": "Atualizar versões",
+      "project": "Do projeto",
+      "role": "Do personagem",
+      "local": "Seleção",
+      "installed": "Instaladas para {{loader}}: {{versions}}",
+      "loading": "Verificando versões…",
+      "failed": "Não foi possível verificar as versões.",
+      "denied": "Acesso negado.",
+      "unavailable": "Não há versão compatível para síntese. Os testes A/B não confirmam o suporte do carregador.",
+      "scale": "Intensidade"
+    }
+  },
+  "fr": {
+    "voxuse": {
+      "label": "Adaptateur VoxCPM2",
+      "inherit": "Hériter",
+      "off": "Désactivé",
+      "refresh": "Actualiser les versions",
+      "project": "Du projet",
+      "role": "Du personnage",
+      "local": "Sélection",
+      "installed": "Versions installées pour {{loader}}: {{versions}}",
+      "loading": "Vérification des versions…",
+      "failed": "Impossible de vérifier les versions.",
+      "denied": "Accès refusé.",
+      "unavailable": "Aucune version compatible pour la synthèse. Les essais A/B ne confirment pas la prise en charge par le chargeur.",
+      "scale": "Intensité"
+    }
+  }
+}

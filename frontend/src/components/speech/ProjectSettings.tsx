@@ -8,6 +8,7 @@ import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { LANG_CHOICES } from "./langs";
 import VoicePicker from "./VoicePicker";
+import VoxAdapterPicker from "./VoxAdapterPicker";
 import ModelSpeechProfile from "./ModelSpeechProfile";
 import { PARAM_LABEL } from "./paramLabel";
 import OpenRouterModelSelect from "../OpenRouterModelSelect";
@@ -36,7 +37,7 @@ const QUALITY_MODES = {
   best: { asr_check: true, takes: 3, similarity: true, strictness: "strict" },
 } as const;
 
-export default function ProjectSettings({ project, onChange, onClose }: { project: SpeechProject; onChange: (f: (p: SpeechProject) => SpeechProject) => void; onClose: () => void }) {
+export default function ProjectSettings({ project, onChange, onClose, pid = "" }: { project: SpeechProject; pid?: string; onChange: (f: (p: SpeechProject) => SpeechProject) => void; onClose: () => void }) {
   const { t, i18n } = useTranslation();
   useEscapeLayer(onClose);
   const s = project.settings;
@@ -151,6 +152,8 @@ export default function ProjectSettings({ project, onChange, onClose }: { projec
             </div>
           )}
         </div>
+        {engine?.id === "voxcpm2" && <VoxAdapterPicker key={pid} pid={pid} value={s.params.voxcpm_adapter}
+          onChange={choice => set(p => { p.settings.params.voxcpm_adapter = choice; })} />}
         {s.engine === "audio8" && <ModelSpeechProfile value={s.params.model_profile} lang={s.lang}
           onChange={profile => set(p => {
             if (profile) p.settings.params.model_profile = profile;

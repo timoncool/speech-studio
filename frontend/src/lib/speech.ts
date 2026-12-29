@@ -93,7 +93,12 @@ export type Chapter = { id: string; title: string; blocks: Block[] };
 export type SeedMode = "fixed" | "random" | "inc" | "dec";
 export type NextSeed = { base: number; mode: "inc" | "dec"; take: number; seed: number };
 export type SpeechProfile = ProfileSelection & { targetId?: string };
-export type SpeechParams = { model_profile?: SpeechProfile; temperature: number; top_k: number; top_p: number; seed_mode: SeedMode; seed: number; max_tokens: number; steps: number; speed: number };
+export type VoxChoice = { mode: "inherit" } | { mode: "off" } | { mode: "use"; adapter_id: string; scale?: number };
+export type SpeechParams = {
+  voxcpm_adapter?: VoxChoice;
+  inherit_sampling?: boolean;
+  model_profile?: SpeechProfile; temperature: number; top_k: number; top_p: number; seed_mode: SeedMode; seed: number; max_tokens: number; steps: number; speed: number;
+};
 
 export function referenceProblem(listing: VoiceListing, voice: string | null) {
   const matches = listing.voices.filter(item => item.name === voice);

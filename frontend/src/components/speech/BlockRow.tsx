@@ -14,6 +14,7 @@ import { CSS } from "@dnd-kit/utilities";
 import VoicePicker from "./VoicePicker";
 import type { VariantChoices } from "./VoiceVariants";
 import OwnParams from "./OwnParams";
+import { type VoxParent } from "../../lib/voxAdapterChoice";
 import { referenceProblem } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
 import { LANG_CHOICES } from "./langs";
@@ -287,7 +288,7 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, seed, changeEngine, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
+export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, adapterParent, oneVoice, seed, changeEngine, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
   found?: RegExp | null;
   foundHere?: boolean;
@@ -322,6 +323,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   simple: boolean;
   /** The sampling the block gets from its speaker or the project when it has none of its own. */
   inheritedParams: SpeechParams;
+  adapterParent?: VoxParent;
+  oneVoice?: boolean;
   seed?: ReturnType<typeof blockSeed>;
   changeEngine?: BlockActions["patch"];
   /** The character's variants this block can speak with: its base voice, the voice it gets from its speaker, and each variant. */
@@ -469,7 +472,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </label>
         {!simple && (
           <div className="col-span-full">
-            <OwnParams engine={engine} value={block.params} inherited={inheritedParams} seed={seed} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
+            <OwnParams pid={pid} oneVoice={oneVoice} adapterParent={adapterParent} engine={engine} value={block.params} inherited={inheritedParams} seed={seed} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
           </div>
         )}
         {block.takes.length > 1 && take && <TakeCompare block={block} active={take.n} playingTake={playingTake} onAB={a.ab} />}

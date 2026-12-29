@@ -5,6 +5,8 @@ import { useEngines } from "../../lib/engines";
 import type { ParamSpec, SpeechParams } from "../../lib/speech";
 import Hint from "../Hint";
 import ModelSpeechProfile from "./ModelSpeechProfile";
+import VoxAdapterPicker from "./VoxAdapterPicker";
+import { voxParent, type VoxParent } from "../../lib/voxAdapterChoice";
 
 import { PARAM_LABEL } from "./paramLabel";
 
@@ -46,20 +48,45 @@ function SeedField({ seed, params, own, field }: { seed: SeedControl; params: Sp
 }
 
 /** Sampling of a speaker or a block of its own: off, it takes what it inherits; on, it starts from that and changes. */
-export default function OwnParams({ engine, value, inherited, onChange, label, seed }: { engine: string; value: SpeechParams | null | undefined; inherited: SpeechParams; onChange: (v: SpeechParams | null) => void; label: string; seed?: SeedControl }) {
+export default function OwnParams({ engine, value: saved, inherited, onChange, label, seed, pid = "", oneVoice, adapterParent }: {
+  engine: string; value: SpeechParams | null | undefined; inherited: SpeechParams; onChange: (v: SpeechParams | null) => void;
+  label: string; seed?: SeedControl; pid?: string; oneVoice?: boolean; adapterParent?: VoxParent;
+}) {
   const { t } = useTranslation();
   const caps = useEngines()?.find((e) => e.id === engine);
+  const value = saved?.inherit_sampling ? null : saved;
   const params = value ?? inherited;
+  const choice = saved?.voxcpm_adapter;
   const supported = seed && caps?.deterministic_seed && caps.seed_modes.includes(params.seed_mode);
-  if (!caps || (!caps.params.length && !supported)) return null;
+  if (!caps) return null;
+  const sampling = { ...inherited };
+  delete sampling.voxcpm_adapter;
+  delete sampling.inherit_sampling;
+  const adapterOnly = { ...sampling, inherit_sampling: true };
+  delete adapterOnly.model_profile;
+  const picker = engine === "voxcpm2" && !oneVoice && (
+    <VoxAdapterPicker key={pid} pid={pid} value={choice} parent={adapterParent ?? voxParent(inherited)}
+      onChange={next => {
+        if (next.mode === "inherit") {
+          if (!value) return onChange(null);
+          const own = { ...value };
+          delete own.voxcpm_adapter;
+          onChange(own);
+        } else onChange({ ...(saved ?? adapterOnly), voxcpm_adapter: next });
+      }} />
+  );
+  if (!caps.params.length && !supported) return picker || null;
   const specs = caps.params;
   const clamp = (raw: string, spec: ParamSpec) => { const n = Number(raw); const v = Number.isFinite(n) ? Math.min(spec.max, Math.max(spec.min, n)) : spec.default; return spec.kind === "int" ? Math.round(v) : v; };
   const field = "mt-0.5 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-1.5 py-0.5 text-[11px] mono";
   return (
     <div className="text-[11px] text-[var(--color-muted)]">
+      {picker}
       <label className="flex items-center gap-1.5 cursor-pointer">
-        <input type="checkbox" checked={!!value} onChange={(e) => {
-          const params = e.target.checked ? { ...inherited } : null;
+        <input type="checkbox" checked={!!value} disabled={oneVoice} onChange={(e) => {
+          const params = e.target.checked
+            ? { ...sampling, ...(choice && { voxcpm_adapter: choice }) }
+            : choice && choice.mode !== "inherit" ? { ...adapterOnly, voxcpm_adapter: choice } : null;
           if (supported) seed.commit(params ? { params, seed_override: null } : { params });
           else onChange(params);
         }} className="w-3.5 h-3.5 accent-[var(--color-accent)]" />
