@@ -188,7 +188,7 @@ it("requires explicit source, reading and speech languages for Auto", async () =
   await confirm();
   expect(editor.preview).not.toHaveBeenCalled();
   expect(document.querySelector("[role=alert]")?.textContent).toBe("ambiguous_language");
-  for (const select of Array.from(document.querySelectorAll("dialog select")).slice(0, 3)) {
+  for (const select of Array.from(document.querySelectorAll<HTMLSelectElement>("dialog select")).slice(0, 3)) {
     await act(async () => {
       select.value = "zh";
       select.dispatchEvent(new Event("change", { bubbles: true }));
