@@ -118,6 +118,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     : !project.chapters.some((c) => (chapter === undefined || chapter === c.id) && c.blocks.some((b) => !b.hidden));
   const [epub, setEpub] = useState(false);
   const generation = useRef(0);
+  const launching = useRef<number | null>(null);
   const exportName = project.settings.export_name ?? "";
   const clipName = project.settings.clip_name ?? "";
   // Editing the naming template must not unmount the focused input or revoke an exception for the same takes.
@@ -169,6 +170,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   useEscapeLayer(() => { if (!busy) onClose(); });
   const resetOutput = useCallback(() => {
     generation.current++;
+    launching.current = null;
     setOperation((active) => active?.kind === "check" ? null : active);
     setResult(null);
     setPlan(null);
@@ -230,13 +232,14 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     }
   };
   const run = async (index?: number) => {
-    if (busy || !problems || blocking || empty || invalidFolder || (addressed && epub)) return;
+    if (launching.current !== null || busy || !problems || blocking || empty || invalidFolder || (addressed && epub)) return;
     const partRetry = index && plan ? { export_id: plan.id, part_index: index } : undefined;
     if (index !== undefined && !partRetry) return;
     let live = partRetry ? plan : null;
     resetOutput();
     setPlan(live);
     const current = generation.current;
+    launching.current = current;
     setOperation({ kind: "check", owner: current });
     let checked: ExportProblem[] | null = null;
     try {
@@ -301,6 +304,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         setCheckError(errorText(e));
       }
     } finally {
+      if (launching.current === current) launching.current = null;
       if (generation.current === current) {
         generation.current++;
         setJob(undefined);
@@ -440,6 +444,9 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             <ul className="text-[12px] text-[var(--color-muted)] space-y-0.5">
               {Object.entries(counts).map(([state, n]) => <li key={state}>{t(`speech.state_${state as ExportProblem["state"]}`)}: {n}</li>)}
             </ul>
+            {problems.length === 1 && (
+              <p className="text-[12px] break-words">{blocks.find(b => b.id === problems[0].block)?.label ?? problems[0].block}</p>
+            )}
             {epub && unvoiced.length > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.epubNeedsVoiced")}</p>}
             {repair.length > 0 && <button disabled={busy} onClick={() => onVoiceMissing(repair)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Sparkles size={13} />{t("speech.voiceTheMissing")}</button>}
             {counts.failed > 0 && <p className="text-[12px] text-[var(--color-muted)]">{t("speech.exportApproveHint")}</p>}

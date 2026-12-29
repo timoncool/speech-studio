@@ -218,7 +218,9 @@ describe("synchronized EPUB export dialog", () => {
     await select(scopeSelect(container), chapterOne);
     expect(container.textContent).not.toContain(bookFile);
     await click(runButton(container)!);
-    expect(container.textContent).toContain("job cancelled");
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe("Export stopped");
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(done).toHaveBeenCalledWith(bookFile);
     expect(container.textContent).not.toContain(bookFile);
     expect(container.textContent).not.toContain(manifestFile);
     expect(exportPosts()).toHaveLength(2);
