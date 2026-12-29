@@ -734,7 +734,9 @@ function Read-Sources([string]$Directory) {
             $rowKey = "$($binding.platform):$($binding.id)"
             if ($aliases.ContainsKey($binding.alias) -and $aliases[$binding.alias] -cne $rowKey) { throw 'alias_collision' }
             $aliases[$binding.alias] = $rowKey
-            $catalogue.bindings.Add("$rowKey/$($binding.dest_rel)",@{ data=$binding; provider=$name })
+            $bindingKey = "$rowKey/$($binding.dest_rel)"
+            if ($catalogue.bindings.ContainsKey($bindingKey)) { throw 'destination_conflict' }
+            $catalogue.bindings.Add($bindingKey,@{ data=$binding; provider=$name })
         }
         foreach ($unit in $source.units) {
             $pendingUnits.Add(@{unit=$unit; provider=$name; extension=($unit.unit_id -cin $extensions)})
@@ -882,10 +884,26 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             }
         }
     }
-    foreach ($key in $Catalogue.bindings.Keys) {
-        $binding = $Catalogue.bindings[$key].data
-        $row = $Audit.rows["$($binding.platform):$($binding.id)"]
-        if (!$row -or !$row.files.ContainsKey($binding.dest_rel)) { throw 'unknown_inventory_binding' }
+    $inventoryLinks = New-Index
+    foreach ($link in $Catalogue.bindings.Values) {
+        $binding = $link.data
+        $rowKey = "$($binding.platform):$($binding.id)"
+        $row = $Audit.rows[$rowKey]
+        $path = $binding.dest_rel
+        $pin = $link.file.data
+        # The package parser canonicalizes this transport path before reserving destinations.
+        if ($pin.file_id -ceq 'drama3-gitattributes' -and $pin.role -ceq 'gitattributes' -and
+            $pin.root -ceq 'models' -and $pin.extract -ceq 'none' -and $pin.path.Equals('drama3/gitattributes')) {
+            if ($link.provider -cne 'tts.json' -or $link.file.provider -cne 'tts.json' -or
+                $binding.id -cne 'drama3' -or $binding.unit_id -cne 'drama3' -or
+                $binding.platform -cnotin 'windows','linux' -or !$path.Equals('models/drama3/gitattributes')) {
+                throw 'binding_path_mismatch'
+            }
+            if ($row -and $path -in $row.files.Keys) { throw 'destination_conflict' }
+            $path = 'models/drama3/.gitattributes'
+        }
+        if (!$row -or !$row.files.ContainsKey($path)) { throw 'unknown_inventory_binding' }
+        $inventoryLinks.Add("$rowKey/$path",$link)
     }
     foreach ($key in $Audit.rows.Keys) {
         $row = $Audit.rows[$key]
@@ -895,7 +913,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
         $destinations = @{}
         foreach ($path in $row.files.Keys) {
             $original = $row.files[$path]
-            $link = $Catalogue.bindings["$key/$path"]
+            $link = $inventoryLinks["$key/$path"]
             $findings = @(Get-SourceFindings $original)
             if ($inputRow.blockers.Count) { $findings += 'audit_blocker' }
             if ($null -ne $inputRow.declared_bytes -and $inputRow.declared_bytes -ne $inputRow.files_bytes) {
@@ -903,8 +921,8 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             }
             $errors = New-ReasonSet
             $row.links.Add($path,@{ source=$link; findings=$findings; errors=$errors })
-            if ($path.Split('/')[-1].Equals('.gitattributes')) { [void]$errors.Add('unsupported_path') }
             if (!$link) {
+                if ($path.Split('/')[-1].Equals('.gitattributes')) { [void]$errors.Add('unsupported_path') }
                 [void]$errors.Add('missing_source')
                 if ($original.extract -cne 'None') { [void]$errors.Add('missing_contents') }
                 foreach ($reason in $findings) { [void]$errors.Add($reason) }
@@ -941,9 +959,11 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
             }
             foreach ($reason in $link.file.errors) { [void]$errors.Add($reason) }
             $hasMarker = $false
-            foreach ($target in $link.file.targets.Keys) {
-                Add-Destination $destinations $target
-                $targets.Add($target,$link.file.targets[$target])
+            $mapped = $path -cne $binding.dest_rel
+            foreach ($sourceTarget in $link.file.targets.Keys) {
+                $target = if ($mapped) { $path } else { $sourceTarget }
+                Add-Destination $destinations $target -InventoryFile:$mapped
+                $targets.Add($target,$link.file.targets[$sourceTarget])
                 if ($row.markers.ContainsKey($target)) { $hasMarker = $true }
             }
             if ($hasMarker -and $null -eq $file.marker) { [void]$errors.Add('missing_marker') }
