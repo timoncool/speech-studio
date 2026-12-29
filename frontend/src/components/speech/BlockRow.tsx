@@ -384,7 +384,10 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   const dialog = useRef<HTMLDialogElement>(null);
   const caps = useEngines()?.find((e) => e.id === engine);
   const lang = block.lang || projectLang;
-  const canStress = !lang || lang === "ru" || lang === "auto";
+  const stressLanguage = !lang || lang === "ru" || lang === "auto";
+  const canStress = stressLanguage && !!caps?.reads?.stress;
+  const stressLimit = stressLanguage && caps && !caps.reads?.stress
+    ? t("ru2a.unsupported", { engine: caps.name }) : null;
   const profile = engine === "audio8" && (block.params ?? inheritedParams).model_profile;
   const [refusal, setRefusal] = useState("");
   const probe = useRef<symbol | null>(null);
@@ -539,9 +542,10 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         <button onClick={() => a.split(text.current?.selectionStart ?? block.text.length)} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Scissors size={12} />{t("speech.split")}</button>
         <button onClick={a.mergeNext} className={icon + " inline-flex items-center gap-1 text-[11px]"}><Combine size={12} />{t("speech.mergeNext")}</button>
         {insertInPanel && insertAfter}
-        <Tip text={t("speech.stressAllHint")}><button onClick={a.stress} disabled={stressing || !canStress} className={icon + " inline-flex items-center gap-1 text-[11px]"}>
+        <Tip text={stressLimit ?? t("speech.stressAllHint")}><button onClick={a.stress} disabled={stressing || !canStress} className={icon + " inline-flex items-center gap-1 text-[11px]"}>
           {stressing ? <Loader2 size={12} className="animate-spin" /> : <SpellCheck size={12} />}{t("speech.stressBlock")}
         </button></Tip>
+        {stressLimit && <span className="self-center text-[11px] text-[var(--color-warn)]">{stressLimit}</span>}
         <button onClick={() => a.move(-1)} className={icon} {...named(t("speech.moveUp"))}><ArrowUp size={12} /></button>
         <button onClick={() => a.move(1)} className={icon} {...named(t("speech.moveDown"))}><ArrowDown size={12} /></button>
         <button onClick={() => a.patch({ hidden: !block.hidden })} className={icon + " inline-flex items-center gap-1 text-[11px]"}>{block.hidden ? <Eye size={12} /> : <EyeOff size={12} />}{block.hidden ? t("speech.show") : t("speech.hide")}</button>

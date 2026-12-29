@@ -1,0 +1,44 @@
+{
+  "en": {
+    "ru2a": {
+      "shared": "RUAccent 2 settings and downloads are shared across all speech engines. Only engines that support stress marks apply them.",
+      "unsupported": "{{engine}} does not support stress control. Stress marks are not applied.",
+      "downloadOnly": "Download only — not yet available for use"
+    }
+  },
+  "ru": {
+    "ru2a": {
+      "shared": "Настройки и модели RUAccent 2 общие для всех движков синтеза речи. Ударения применяются только в движках с поддержкой ударений.",
+      "unsupported": "{{engine}} не поддерживает управление ударениями. Ударения не применяются.",
+      "downloadOnly": "Можно скачать, но пока нельзя использовать"
+    }
+  },
+  "zh": {
+    "ru2a": {
+      "shared": "所有语音合成引擎共用 RUAccent 2 设置和下载的模型。只有支持重音控制的引擎才会应用重音标记。",
+      "unsupported": "{{engine}} 不支持重音控制，不会应用重音标记。",
+      "downloadOnly": "仅可下载，暂不可使用"
+    }
+  },
+  "es": {
+    "ru2a": {
+      "shared": "Todos los motores de síntesis de voz comparten los ajustes y las descargas de RUAccent 2. Solo los motores compatibles aplican las marcas de acentuación.",
+      "unsupported": "{{engine}} no admite el control de la acentuación. No se aplican las marcas de acentuación.",
+      "downloadOnly": "Solo se puede descargar; aún no se puede usar"
+    }
+  },
+  "fr": {
+    "ru2a": {
+      "shared": "Tous les moteurs de synthèse vocale partagent les réglages et les téléchargements de RUAccent 2. Seuls les moteurs compatibles appliquent les marques d’accent tonique.",
+      "unsupported": "{{engine}} ne prend pas en charge le contrôle de l’accent tonique. Les marques d’accent ne sont pas appliquées.",
+      "downloadOnly": "Téléchargement uniquement, utilisation pas encore disponible"
+    }
+  },
+  "pt": {
+    "ru2a": {
+      "shared": "Todos os motores de síntese de voz compartilham as configurações e os downloads do RUAccent 2. Apenas os motores compatíveis aplicam as marcas de acentuação.",
+      "unsupported": "{{engine}} não permite controlar a acentuação. As marcas de acentuação não são aplicadas.",
+      "downloadOnly": "Disponível para download, mas ainda não para uso"
+    }
+  }
+}

@@ -2,11 +2,13 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, type Selection, type SetupComponent } from "../../lib/api";
 
-export default function RuAccentV2({ selection, components, disabled, reload }: {
+export default function RuAccentV2({ selection, components, disabled, reload, download, canDownload }: {
   selection?: Selection;
   components: Pick<SetupComponent, "id" | "installed" | "size">[];
   disabled: boolean;
   reload: () => Promise<void>;
+  download?: (button: HTMLButtonElement, ids: string[]) => void;
+  canDownload?: (id: string) => boolean;
 }) {
   const { t, i18n } = useTranslation();
   const [busy, setBusy] = useState(false);
@@ -15,7 +17,14 @@ export default function RuAccentV2({ selection, components, disabled, reload }: 
   const dictionary = selection?.ruaccent_dictionary === undefined ? "0" : selection.ruaccent_dictionary;
   const valid = version === "v1" || version === "v2";
   const installed = (id: string) => components.some(c => c.id === id && c.installed);
-  const ready = ["ruaccent2-small", "ruaccent2-stress-small", "ruaccent2-patch"].every(installed);
+  const packages = (["small", "medium", "large"] as const).map(size => {
+    const ids = [size, size === "large" ? "stress-big" : "stress-small", "patch"].map(part => "ruaccent2-" + part);
+    const parts = ids.map(id => components.find(c => c.id === id));
+    const total = parts.every(part => part !== undefined)
+      ? t("ru2.bytes", { size: parts.reduce((sum, part) => sum + part.size, 0).toLocaleString(i18n.language) }) : null;
+    return { size, total, missing: ids.filter(id => !installed(id)) };
+  });
+  const ready = packages[0].missing.length === 0;
   const hasDictionary = installed("ruaccent2-dictionary");
   const save = async (key: string, value: string) => {
     setBusy(true);
@@ -30,25 +39,34 @@ export default function RuAccentV2({ selection, components, disabled, reload }: 
     }
   };
   return (
-    <fieldset disabled={disabled || busy} className="min-w-0 space-y-2 text-xs p-2 rounded-lg border border-[var(--color-border)]">
+    <fieldset data-model="ruaccent2" data-settings-part="ruaccent2" disabled={disabled || busy} className="min-w-0 space-y-2 text-xs p-2 rounded-lg border border-[var(--color-border)]">
       <legend>{t("ru2.title")}</legend>
+      <p>{t("ru2a.shared")}</p>
       <label className="flex flex-wrap items-center gap-2">{t("ru2.version")}
         <select className="min-w-0 max-w-full bg-[var(--color-surface)] rounded border border-[var(--color-border)] p-1"
           value={valid ? version : ""} onChange={event => void save("ruaccent_version", event.target.value)}>
           {!valid && <option value="" disabled>{t("ru2.invalid")}</option>}
           <option value="v1">{t("ru2.legacy")}</option>
-          {(["small", "medium", "large"] as const).map(size => {
-            const parts = [size, size === "large" ? "stress-big" : "stress-small", "patch"]
-              .map(part => components.find(c => c.id === "ruaccent2-" + part));
-            const total = parts.every(part => part !== undefined)
-              ? t("ru2.bytes", { size: parts.reduce((sum, part) => sum + part.size, 0).toLocaleString(i18n.language) }) : null;
+          {packages.map(({ size, total }) => {
             return <option key={size} value={size === "small" ? "v2" : size} disabled={size !== "small" || !ready}>
-              {t(`ru2.${size}`)}{total && ` · ${total}`}{size !== "small" && ` · ${t("ru2.unavailable")}`}
+              {t(`ru2.${size}`)}{total && ` · ${total}`}{size !== "small" && ` · ${t("ru2a.downloadOnly")}`}
             </option>;
           })}
         </select>
       </label>
       {!ready && <p role="status">{t("ru2.install")}</p>}
+      {download && canDownload && packages.map(({ size, total, missing }) => (
+        <div key={size} className="flex flex-wrap items-center gap-2">
+          <span>{t(`ru2.${size}`)} · {total ?? t("ru2.unavailable")}</span>
+          {size !== "small" && <span>{t("ru2a.downloadOnly")}</span>}
+          {missing.length === 0 ? <span>{t("setup.installed")}</span> : (
+            <button type="button" className="underline disabled:opacity-50"
+              disabled={!total || !missing.every(canDownload)}
+              aria-label={t("setup.downloadOne") + ": " + t(`ru2.${size}`)}
+              onClick={event => download(event.currentTarget, missing)}>{t("setup.downloadOne")}</button>
+          )}
+        </div>
+      ))}
       <label className="flex items-center gap-2">
         <input type="checkbox" checked={dictionary === "1"}
           disabled={version !== "v2" || (!hasDictionary && dictionary === "0")}

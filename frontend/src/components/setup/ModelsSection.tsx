@@ -275,10 +275,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   const starting = useRef(false);
   const [pending, setPending] = useState(false);
   const [profileRevision, setProfileRevision] = useState(0);
-  const dl = (button: HTMLButtonElement, id: string, group?: string, training?: string) => {
-    if (legacyBusy || starting.current || waiting(id)) return;
+  const dl = (button: HTMLButtonElement, target: string | string[], group?: string, training?: string) => {
+    const ids = typeof target === "string" ? [target] : target;
+    if (legacyBusy || starting.current || ids.some(waiting)) return;
     opener.current = { button, card: button.closest("[data-model]") };
-    setAsking({ ids: [id], group, training });
+    setAsking({ ids, group, training });
   };
   useLayoutEffect(() => {
     if (asking || pending || !opener.current) return;
@@ -737,7 +738,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
         <FishBatchTool installed={fish.installed} cudaBuild={status.gpu.cudaBuild} capabilities={cap} loadError={capError} />
       </div>}
       {group(t("settings.roleText"), <>
-        {get("ruaccent2-small") && <RuAccentV2 selection={cap?.selection} components={status.components}
+        {status.components.some(c => c.id.startsWith("ruaccent2-")) && <RuAccentV2 selection={cap?.selection} components={status.components}
+          download={dl} canDownload={id => !waiting(id) && get(id)?.delivery === "download"}
           disabled={requirementsDisabled || !cap || !!capError || !!asking} reload={loadCap} />}
         {rowOf("ruaccent")}{rowOf("ruaccent-omograph-big")}
         {rowOf("ruaccent2-small")}{rowOf("ruaccent2-stress-small")}{rowOf("ruaccent2-patch")}
