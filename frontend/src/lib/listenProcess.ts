@@ -1,10 +1,25 @@
 import { api, apiFetch, BASE, coded, isObsoleteSnapshot, postCoded, snapshotRev } from "./api";
-import type { ListenProject } from "./listen";
+import type { DialoguePair, DialogueSpeakers, ListenProject } from "./listen";
 import { validateRegions, type Region, type RegionResult } from "./regionEffect";
 
 export type Interval = { start: number; end: number };
 export const operationSlots = ["sidon", "overtone", "deformer", "beat"] as const;
-export type OperationSlot = { operation: typeof operationSlots[number]; model: string };
+export type OperationSlot = { operation: typeof operationSlots[number] | "separate_dialogue"; model: string };
+export type DialogueOrder = [0, 1] | [1, 0];
+
+export function validDialogue(pair: DialoguePair | null | undefined, duration: number): pair is DialoguePair {
+  if (!pair || pair.rate !== 24000 || !Number.isFinite(pair.start) || !Number.isFinite(pair.end)
+    || pair.start < 0 || pair.end <= pair.start || !(pair.end <= duration + 0.5 / pair.rate)
+    || !Array.isArray(pair.speakers) || pair.speakers.length !== 2
+    || !pair.speakers.every(key => key === null || (typeof key === "string" && key.trim()))
+    || !Array.isArray(pair.tracks) || pair.tracks.length !== 2) return false;
+  const frames = Math.round(pair.end * pair.rate) - Math.round(pair.start * pair.rate);
+  return Number.isSafeInteger(frames) && frames > 0 && pair.tracks.every((track, lane) =>
+    track?.lane === lane && track.frames === frames && typeof track.file === "string"
+    && /^[\p{L}\p{N}_-][\p{L}\p{N} _.-]*\.wav$/iu.test(track.file)
+    && !/^(con|prn|aux|nul|com[1-9]|lpt[1-9]) *\./i.test(track.file))
+    && pair.tracks[0].file.toLowerCase() !== pair.tracks[1].file.toLowerCase();
+}
 export type Preview = Interval & {
   project_id: string; rev: number; preview_id: string; expires_at_ms: number; rate: number;
 } & (
@@ -47,11 +62,30 @@ export async function keepRegion(project: ListenProject, preview: Preview, signa
   return result.project_id;
 }
 
+export async function keepDialogue(project: ListenProject, preview: Preview, order: DialogueOrder,
+  speakers: DialogueSpeakers, signal: AbortSignal, onCancelError: (error: unknown) => void) {
+  const { project_id: pid, preview_id, rev, start, end, rate } = preview;
+  requireLive(preview);
+  if (!currentBase(project, rev)) throw new Error("project_changed");
+  if (rate !== 24000 || preview.tracks.length !== 2 ||
+    speakers.some(key => key !== null && !Object.hasOwn(project.speakers, key))) throw new Error("invalid_preview");
+  const result = await processJob(pid, { operation: "dialogue_keep", preview_id, rev, order, speakers },
+    signal, onCancelError) as Interval & { project_id: string; rate: number; speakers: DialogueSpeakers; dialogue_pair: DialoguePair };
+  signal.throwIfAborted();
+  if (!currentBase(project, rev)) throw new Error("project_changed");
+  const pair = result?.dialogue_pair;
+  if (!validDialogue(pair, project.duration) || typeof result.project_id !== "string"
+    || !/^[a-z0-9]{1,40}$/i.test(result.project_id) || result.project_id.toLowerCase() === pid.toLowerCase()
+    || [result, pair].some(item => item.start !== start || item.end !== end || item.rate !== rate
+      || JSON.stringify(item.speakers) !== JSON.stringify(speakers))) throw new Error("invalid_preview");
+  return result.project_id;
+}
+
 export async function processSelection(pid: string, project: ListenProject, rev: number, range: Interval,
   signal: AbortSignal, onCancelError: (error: unknown) => void, regions?: Region[], slot?: OperationSlot): Promise<Preview> {
   const { start, end } = range;
   if (!currentBase(project, rev)) throw new Error("project_changed");
-  if (slot && (regions || !operationSlots.includes(slot.operation) || !slot.model.trim())) throw new Error("invalid_preview");
+  if (slot && (regions || (slot.operation !== "separate_dialogue" && !operationSlots.includes(slot.operation)) || !slot.model.trim())) throw new Error("invalid_preview");
   const result = await processJob(pid, regions ? { operation: "region_preview", rev, start, end, regions } : {
     operation: slot ? slot.operation : "isolate_speech", model: slot ? slot.model : "roformer", rev, start, end,
   }, signal, onCancelError) as Preview;
@@ -70,6 +104,9 @@ export async function processSelection(pid: string, project: ListenProject, rev:
     throw new Error("invalid_preview");
   }
   requireLive(result);
+  if (slot?.operation === "separate_dialogue" && (rate !== 24000 || tracks.length !== 2 || "markers" in result)) {
+    throw new Error("invalid_preview");
+  }
   if ("markers" in result) {
     const markers = result.markers;
     if (!slot || tracks.length || !Array.isArray(markers) || !markers.length ||

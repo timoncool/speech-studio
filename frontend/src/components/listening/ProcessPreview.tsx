@@ -2,11 +2,11 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { api, ApiError, JobCancelledError, requestSetupDetails } from "../../lib/api";
-import { modelRoutes, profileRegistry, resolveProfile, type ProfileBinding } from "../../lib/modelRoutes";
+import { modelRoutes, resolveProfile, targetProblem, type ProfileBinding } from "../../lib/modelRoutes";
 import ProfileSlot from "../ProfileSlot";
 import { useEscapeLayer } from "../../lib/escape";
-import { listenApi, type ListenProject } from "../../lib/listen";
-import { currentBase, keepRegion, previewAudio, processSelection, operationSlots, type OperationSlot, type Interval, type Preview } from "../../lib/listenProcess";
+import { listenApi, type DialogueSpeakers, type ListenProject } from "../../lib/listen";
+import { currentBase, keepDialogue, keepRegion, previewAudio, processSelection, operationSlots, type DialogueOrder, type OperationSlot, type Interval, type Preview } from "../../lib/listenProcess";
 import RegionEffect from "./RegionEffect";
 import type { Region } from "../../lib/regionEffect";
 import { errorText } from "../../lib/voices";
@@ -16,30 +16,41 @@ type Props = {
   pid: string; project: ListenProject; rev?: number; initial: Interval | null;
   limit: number; time: number; onClose: () => void;
   onCopy?: (pid: string) => void;
+  region?: boolean;
 };
 
 const button = "rounded-lg border border-border px-3 py-1.5 hover:border-accent disabled:opacity-40 focus-visible:outline-accent";
 
-export default function ProcessPreview({ pid, project, rev, initial, limit, time, onClose, onCopy }: Props) {
+export default function ProcessPreview({ pid, project, rev, initial, limit, time, onClose, onCopy, region = !!onCopy }: Props) {
   const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const [base] = useState({ pid, project, rev });
-  const [start, setStart] = useState(initial ? String(initial.start) : "");
+  const [start, setStart] = useState(initial ? String(Math.max(0, initial.start)) : "");
   const [end, setEnd] = useState(initial ? String(Math.min(initial.end, limit)) : "");
   const [cursor, setCursor] = useState(time);
-  const [options, setOptions] = useState<(OperationSlot & { binding: ProfileBinding; name: string })[]>([]);
+  const [options, setOptions] = useState<(OperationSlot & { binding?: ProfileBinding; name: string })[]>([]);
   const [model, setModel] = useState("");
   const [probeFailed, setProbeFailed] = useState(false);
   const slot = options.find(option => option.model === model);
   useEffect(() => {
-    if (onCopy || !operationSlots.some(slug => profileRegistry(slug)?.identity.stages.includes("ops"))) return;
+    if (region) return;
     let live = true;
     const release = requestSetupDetails();
     void api.setupStatus().then(status => {
       if (!live) return;
       const routes = modelRoutes(status);
       if (!routes) throw new Error("invalid_preview");
-      setOptions(routes.flatMap(route => {
+      setOptions(routes.flatMap<OperationSlot & { binding?: ProfileBinding; name: string }>(route => {
+        if ("family" in route && route.family === "dialogue_sidon2") {
+          if (route.engine !== "audio.cpp" || route.task !== "ops" || route.running !== true || route.usable !== true
+            || route.selectable !== true || route.selection_reason
+            || (route.runningReleaseId != null && route.runningReleaseId !== route.release_id)
+            || !route.backend || route.backend !== route.planned_backend || route.reason || route.identity_reason
+            || route.packageReason || route.restartRequired || targetProblem(route)
+            || !route.packages.some(pkg => pkg.installed === true && !pkg.busy && pkg.release_id === route.release_id
+              && pkg.generation && pkg.generation === route.generation)) return [];
+          return [{ operation: "separate_dialogue", model: route.route_id, name: route.model }];
+        }
         const operation = operationSlots.find(slug => slug === route.profile_slug);
         if (!operation) return [];
         return route.packages.flatMap(pkg => {
@@ -49,7 +60,7 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
       }));
     }).catch(() => { if (live) setProbeFailed(true); });
     return () => { live = false; release(); };
-  }, [onCopy]);
+  }, [region]);
   useEscapeLayer(onClose);
   useLayoutEffect(() => {
     const previous = document.activeElement;
@@ -86,12 +97,12 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
   </>;
   return <dialog ref={dialog} aria-labelledby="process-title" onCancel={e => { e.preventDefault(); onClose(); }} className="m-auto w-[min(94vw,520px)] max-h-[90vh] overflow-auto rounded-xl glass-panel backdrop:bg-[var(--scrim)] text-text text-[13px] p-4 space-y-3">
     <header className="flex items-center gap-2">
-      <h2 id="process-title" className="font-semibold">{onCopy ? t("idea10.title") : t("listenProcess.title")}</h2>
-      {!onCopy && <Hint text={t("listenProcess.hint")} />}
+      <h2 id="process-title" className="font-semibold">{region ? t("idea10.title") : t("listenProcess.title")}</h2>
+      {!region && <Hint text={t("listenProcess.hint")} />}
       <button className="ml-auto p-1" aria-label={t("a11y.close")} onClick={onClose}><X size={16} /></button>
     </header>
     {stale ? <p role="alert">{t("speech.changedElsewhere")}</p> : <>
-      {onCopy ? <RegionEffect pid={pid} project={project} bounds={bounds} limit={limit}
+      {region ? <RegionEffect pid={pid} project={project} bounds={bounds} limit={limit}
         range={valid ? range : null} setCursor={setCursor} cursor={cursor}>
         {({ context, regions }) => <Comparison key={JSON.stringify([range, context, regions])} pid={pid} project={project}
           rev={rev} range={context} regions={regions} onCopy={onCopy} />}
@@ -102,15 +113,17 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
       </label>
       {bounds}
       {probeFailed && <p role="alert" className="text-warn">{t("speech.engineUnavailable")}</p>}
+      {!options.some(option => option.operation === "separate_dialogue") && <p className="text-muted">{t("idea11.missing")}</p>}
       {options.length > 0 && <label className="flex flex-wrap items-center gap-2">{t("modelSettings.title")}
         <select className="max-w-full bg-surface-2 p-1" value={model} onChange={e => setModel(e.target.value)}>
           <option value="">{t("listenProcess.run")}</option>
-          {options.map(option => <option key={option.model} value={option.model}>{option.name}</option>)}
+          {options.map(option => <option key={option.model} value={option.model}>{option.operation === "separate_dialogue" ? t("idea11.title") : option.name}</option>)}
         </select>
       </label>}
-      {slot && <ProfileSlot binding={slot.binding} values={{ route_id: slot.model, session: {}, request: {} }}
+      {slot?.binding && <ProfileSlot binding={slot.binding} values={{ route_id: slot.model, session: {}, request: {} }}
         allowed={false} onChange={() => { throw new Error("invalid_preview"); }} />}
-      {valid && <Comparison key={JSON.stringify([range, model])} pid={pid} project={project} rev={rev} range={range} slot={slot} />}
+      {valid && <Comparison key={JSON.stringify([range, model])} pid={pid} project={project} rev={rev} range={range}
+        slot={slot} onCopy={slot?.operation === "separate_dialogue" ? onCopy : undefined} />}
       </>}
     </>}
   </dialog>;
@@ -125,6 +138,19 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
   const [failure, setFailure] = useState<string>();
   const [working, setWorking] = useState(false);
   const [heard, setHeard] = useState(false);
+  const dialogue = slot?.operation === "separate_dialogue";
+  const [order, setOrder] = useState<DialogueOrder>([0, 1]);
+  const [speakers, setSpeakers] = useState<DialogueSpeakers>([null, null]);
+  const neighbours = useMemo(() => {
+    if (!dialogue) return [];
+    const lines = project.lines.filter(line => !line.hidden && !line.flag && line.start >= 0 && line.end > line.start
+      && line.end <= project.duration && !line.words.some(word => word.cut)
+      && (line.end <= range.start || line.start >= range.end));
+    const before = lines.findLast(line => line.end <= range.start);
+    const after = lines.find(line => line.start >= range.end);
+    return [before, after].filter(line => line !== undefined).filter(line => !project.lines.some(other =>
+      other !== line && other.end > line.start && other.start < line.end));
+  }, [dialogue, project, range]);
   const [active, setActive] = useState<number | null>(null);
   const [levels, setLevels] = useState<Record<number, number>>({});
   const [unavailable, setUnavailable] = useState<number[]>([]);
@@ -177,6 +203,8 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
     if (job.current) return;
     stop();
     setHeard(false);
+    setOrder([0, 1]);
+    setSpeakers([null, null]);
     setPreview(null);
     setUnavailable([]);
     setFailure(undefined);
@@ -201,7 +229,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
   }
 
   async function save() {
-    if (!preview || !heard || !onCopy || job.current) return;
+    if (!preview || (!dialogue && !heard) || !onCopy || job.current) return;
     stop();
     const controller = new AbortController();
     job.current = controller;
@@ -210,9 +238,12 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
     setPreview(null);
     setFailure(undefined);
     try {
-      const copy = await keepRegion(project, preview, controller.signal, error => {
+      const cancelError = (error: unknown) => {
         if (attempt === generation.current) fail(error);
-      });
+      };
+      const copy = dialogue
+        ? await keepDialogue(project, preview, order, speakers, controller.signal, cancelError)
+        : await keepRegion(project, preview, controller.signal, cancelError);
       if (!controller.signal.aborted) onCopy(copy);
     } catch (error) {
       if (!controller.signal.aborted) fail(error);
@@ -235,11 +266,14 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
     const audio = new Audio();
     player.current = audio;
     audio.volume = levels[index] ?? 1;
-    const origin = index < 0 ? windowRange.start : 0;
+    const neighbour = neighbours[-index - 2];
+    const origin = neighbour ? neighbour.start : index < 0 ? windowRange.start : 0;
+    const until = neighbour ? neighbour.end : origin + length;
     let url: string | undefined;
     let frame = 0;
     let started = false;
     function sync() {
+      if (neighbour) return;
       offset.current = Math.max(0, Math.min(length, audio.currentTime - origin));
       setPosition(offset.current);
     }
@@ -253,13 +287,14 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
     }, { once: true });
     function finish() {
       stop();
+      if (neighbour) return;
       offset.current = 0;
       setPosition(0);
     }
     function tick() {
       if (signal.aborted) return;
       sync();
-      if (offset.current >= length) finish();
+      if (audio.currentTime >= until) finish();
       else frame = requestAnimationFrame(tick);
     }
     function failed(error: unknown) {
@@ -284,9 +319,9 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
       audio.onended = () => { if (!signal.aborted) finish(); };
       audio.onerror = () => failed(new Error(t("listenProcess.audioError")));
       if (offset.current >= length) offset.current = 0;
-      audio.currentTime = origin + offset.current;
+      audio.currentTime = neighbour ? origin : origin + offset.current;
       audio.addEventListener("timeupdate", () => {
-        if (!signal.aborted && audio.currentTime >= origin + length) finish();
+        if (!signal.aborted && audio.currentTime >= until) finish();
       });
       await audio.play();
       if (signal.aborted) return;
@@ -322,7 +357,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
       <button disabled={regions?.length === 0} className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold disabled:opacity-40" onClick={() => void run()}>{regions || slot ? t("idea10.preview") : t("listenProcess.run")}</button>}
     <input className="block w-full accent-accent" aria-label={t("listenProcess.position")} type="range" min={0} max={length}
       step="any" value={position} onChange={e => { stop(); offset.current = e.target.valueAsNumber; setPosition(offset.current); }} />
-    {row(-1, t("listenProcess.original"))}
+    {row(-1, dialogue ? t("idea11.mix") : t("listenProcess.original"))}
     {preview && <>
       <p className="text-muted">{t("listenProcess.until", { date: new Date(preview.expires_at_ms).toLocaleString(i18n.language) })}</p>
       {preview.markers && <ol className="flex flex-wrap gap-2 tabnum">
@@ -334,7 +369,32 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
           }}>{(preview.start + frame / preview.rate).toLocaleString(i18n.language, { maximumFractionDigits: 6 })}</button>
         </li>)}
       </ol>}
-      {preview.tracks.map(({ index }) => row(index, regions ? t("idea10.result") : t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
+      {dialogue ? <>
+        <p className="text-warn">{t("idea11.risk")}</p>
+        {order.map((index, lane) => {
+          const label = t("idea11.track", { n: (lane + 1).toLocaleString(i18n.language) });
+          return <div key={index} className="space-y-1">
+            <progress className="block w-full accent-accent" aria-label={label} value={position} max={length} />
+            {row(index, label)}
+            <select className="max-w-full bg-surface-2 p-1" aria-label={label} value={speakers[lane] ?? ""}
+              onChange={e => {
+                const next: DialogueSpeakers = [...speakers];
+                next[lane] = e.target.value || null;
+                setSpeakers(next);
+              }}>
+              <option value="">{t("idea11.unknown")}</option>
+              {Object.entries(project.speakers).map(([key, name]) =>
+                <option key={key} value={key} disabled={speakers[1 - lane] === key}>{name}</option>)}
+            </select>
+          </div>;
+        })}
+        <button className={button} aria-pressed={order[0] === 1} onClick={() => {
+          setOrder(order[0] === 0 ? [1, 0] : [0, 1]);
+          setSpeakers([speakers[1], speakers[0]]);
+        }}>{t("idea11.swap")}</button>
+        {neighbours.map((line, i) => row(-2 - i, t(line.end <= range.start ? "idea11.before" : "idea11.after",
+          { name: project.speakers[line.speaker] ?? line.speaker })))}
+      </> : preview.tracks.map(({ index }) => row(index, regions ? t("idea10.result") : t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
       {preview.details?.regions.map(({ start, end }, index) => {
         const frames = Math.round(end * preview.rate) - Math.round(start * preview.rate);
         const fade = Math.min(Math.floor(preview.rate / 200), Math.floor(frames / 2));
@@ -344,8 +404,8 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
             <strong className="block text-warn" key={w.code}>{t(`idea10.${w.code}`)}</strong>)}</p>;
       })}
     </>}
-    {onCopy && <button className={button} disabled={!preview || !heard || working || unavailable.length > 0}
-      onClick={() => void save()}>{t("idea10.keep")}</button>}
+    {onCopy && <button className={button} disabled={!preview || (!dialogue && !heard) || working || unavailable.length > 0}
+      onClick={() => void save()}>{dialogue ? t("idea11.keep") : t("idea10.keep")}</button>}
     {failure && <p role="alert" className="text-warn break-words">{failure}</p>}
   </section>;
 }

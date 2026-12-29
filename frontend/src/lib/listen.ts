@@ -43,7 +43,13 @@ export type LegacySpeakerMark = {
   kind?: undefined; other_speaker?: undefined;
 };
 export type SpeakerMark = FullSpeakerMark | LegacySpeakerMark;
+export type DialogueSpeakers = [string | null, string | null];
+export type DialoguePair = {
+  start: number; end: number; rate: 24000; speakers: DialogueSpeakers;
+  tracks: { lane: 0 | 1; file: string; frames: number }[];
+};
 export type ListenProject = {
+  dialogue_pair?: DialoguePair | null;
   key?: string;
   speaker_marks?: SpeakerMark[];
   recognition_generation?: number;
@@ -130,7 +136,7 @@ export const listenApi = {
     if (staged && stagedSpeakerMarks.get(key)?.version === staged.version) stagedSpeakerMarks.delete(key);
     return saved;
   },
-  audioUrl: (pid: string) => `${BASE}/listen/${pid}/audio`,
+  audioUrl: (pid: string, lane?: 0 | 1) => `${BASE}/listen/${pid}/audio${lane === undefined ? "" : "?lane=" + lane}`,
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
   cueBounds: (pid: string, { rev, recognition_generation }: Revision, cues: Cue[]) =>
     postCoded<Analysis>(`/listen/${pid}/aligned`, { mode: "cue_bounds", rev, recognition_generation, cues }),

@@ -1,0 +1,98 @@
+{
+  "en": {
+    "idea11": {
+      "title": "Separate dialogue · DialogueSidon2",
+      "missing": "DialogueSidon2 is not confirmed available locally.",
+      "mix": "Original mix",
+      "track": "Track {{n}}",
+      "save": "Save track {{n}} as WAV…",
+      "invalid": "The saved track pair is incomplete or invalid.",
+      "risk": "Voices may switch tracks or bleed into each other. Compare with the mix before saving.",
+      "unknown": "Unassigned",
+      "swap": "Swap tracks",
+      "before": "Previous phrase · {{name}}",
+      "after": "Next phrase · {{name}}",
+      "keep": "Save both tracks on a new copy"
+    }
+  },
+  "ru": {
+    "idea11": {
+      "title": "Разделить диалог · DialogueSidon2",
+      "missing": "Локальная доступность DialogueSidon2 не подтверждена.",
+      "mix": "Исходная смесь",
+      "track": "Дорожка {{n}}",
+      "save": "Сохранить дорожку {{n}} как WAV…",
+      "invalid": "Сохранённая пара дорожек неполна или повреждена.",
+      "risk": "Голоса могут меняться местами и проникать на соседнюю дорожку. Сравните со смесью перед сохранением.",
+      "unknown": "Не назначено",
+      "swap": "Поменять дорожки местами",
+      "before": "Предыдущая фраза · {{name}}",
+      "after": "Следующая фраза · {{name}}",
+      "keep": "Сохранить обе дорожки на новой копии"
+    }
+  },
+  "zh": {
+    "idea11": {
+      "title": "分离对话 · DialogueSidon2",
+      "missing": "尚未确认本地可用的 DialogueSidon2。",
+      "mix": "原始混音",
+      "track": "音轨 {{n}}",
+      "save": "将音轨 {{n}} 另存为 WAV…",
+      "invalid": "保存的两条音轨不完整或已损坏。",
+      "risk": "声音可能会交换音轨或串音。保存前请与混音进行对比。",
+      "unknown": "未分配",
+      "swap": "交换音轨",
+      "before": "上一句 · {{name}}",
+      "after": "下一句 · {{name}}",
+      "keep": "将两条音轨保存到新副本"
+    }
+  },
+  "es": {
+    "idea11": {
+      "title": "Separar diálogo · DialogueSidon2",
+      "missing": "No se ha confirmado la disponibilidad local de DialogueSidon2.",
+      "mix": "Mezcla original",
+      "track": "Pista {{n}}",
+      "save": "Guardar pista {{n}} como WAV…",
+      "invalid": "El par de pistas guardado está incompleto o dañado.",
+      "risk": "Las voces pueden cambiar de pista o filtrarse a la otra. Compara con la mezcla antes de guardar.",
+      "unknown": "Sin asignar",
+      "swap": "Intercambiar pistas",
+      "before": "Frase anterior · {{name}}",
+      "after": "Frase siguiente · {{name}}",
+      "keep": "Guardar ambas pistas en una copia nueva"
+    }
+  },
+  "pt": {
+    "idea11": {
+      "title": "Separar diálogo · DialogueSidon2",
+      "missing": "A disponibilidade local do DialogueSidon2 não foi confirmada.",
+      "mix": "Mixagem original",
+      "track": "Faixa {{n}}",
+      "save": "Salvar faixa {{n}} como WAV…",
+      "invalid": "O par de faixas salvo está incompleto ou danificado.",
+      "risk": "As vozes podem trocar de faixa ou vazar para a outra. Compare com a mixagem antes de salvar.",
+      "unknown": "Sem atribuição",
+      "swap": "Trocar faixas",
+      "before": "Frase anterior · {{name}}",
+      "after": "Próxima frase · {{name}}",
+      "keep": "Salvar as duas faixas em uma nova cópia"
+    }
+  },
+  "fr": {
+    "idea11": {
+      "title": "Séparer le dialogue · DialogueSidon2",
+      "missing": "La disponibilité locale de DialogueSidon2 n’est pas confirmée.",
+      "mix": "Mixage d’origine",
+      "track": "Piste {{n}}",
+      "save": "Enregistrer la piste {{n}} au format WAV…",
+      "invalid": "La paire de pistes enregistrée est incomplète ou endommagée.",
+      "risk": "Les voix peuvent changer de piste ou déborder sur l’autre. Comparez avec le mixage avant d’enregistrer.",
+      "unknown": "Non attribuée",
+      "swap": "Intervertir les pistes",
+      "before": "Phrase précédente · {{name}}",
+      "after": "Phrase suivante · {{name}}",
+      "keep": "Enregistrer les deux pistes sur une nouvelle copie"
+    }
+  }
+}

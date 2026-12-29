@@ -34,6 +34,8 @@ import { Captions } from "lucide-react";
 import Hint, { Tip } from "../Hint";
 import SpeakerBoundary from "./SpeakerBoundary";
 import ProcessPreview from "./ProcessPreview";
+import DialogueLanes from "./DialogueLanes";
+import { validDialogue } from "../../lib/listenProcess";
 import { snapshotRev } from "../../lib/api";
 
 
@@ -55,7 +57,7 @@ export default function ListenEditor(props: EditorProps) {
   const editor = useListenProject(props.pid);
   const project = editor.project;
   const [detached, setDetached] = useState<{ pid: string; text: string } | null>(null);
-  const key = project ? JSON.stringify([props.pid, project.source, project.created, recognitionGeneration(project)]) : props.pid;
+  const key = project ? JSON.stringify([props.pid, project.source, project.created, recognitionGeneration(project), project.dialogue_pair]) : props.pid;
   const resolveConflict: typeof editor.resolveConflict = async choice => {
     await editor.resolveConflict(choice);
     if (choice === "server" && project && !editor.conflict?.canKeepLocal) {
@@ -121,6 +123,30 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     previousMarks.current = nextMarks;
   }, [pid, project]);
   const audio = useRef<HTMLAudioElement>(null);
+  const pair = project && validDialogue(project.dialogue_pair, project.duration) ? project.dialogue_pair : null;
+  const [lane, setLane] = useState<0 | 1>();
+  const offset = pair && lane !== undefined ? pair.start : 0;
+  const laneEnd = pair && lane !== undefined ? pair.end : undefined;
+  const [audioError, setAudioError] = useState(false);
+  const playAudio = useCallback((player: HTMLAudioElement) => {
+    void player.play().catch(() => {
+      if (audio.current === player) setAudioError(true);
+    });
+  }, []);
+  const switching = useRef<{ time: number; resume: boolean; volume: number; rate: number } | null>(null);
+  const attach = useCallback((player: HTMLAudioElement | null) => {
+    if (!player) return;
+    audio.current = player;
+    const next = switching.current;
+    if (next) {
+      switching.current = null;
+      player.currentTime = next.time;
+      player.volume = next.volume;
+      player.playbackRate = next.rate;
+      if (next.resume) playAudio(player);
+    }
+    return () => { audio.current = null; player.pause(); };
+  }, [playAudio]);
   const [time, setTime] = useState(0);
   const [duration, setDuration] = useState(0);
   const [playing, setPlaying] = useState(false);
@@ -128,6 +154,20 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [loop, setLoop] = useState(false);
   const loopRange = useRef<[number, number] | null>(null);
   const stopAt = useRef<number | null>(null);
+  function selectLane(next?: 0 | 1) {
+    const player = audio.current;
+    if (!player || !pair || next === lane) return;
+    const absolute = player.currentTime + offset;
+    const at = next === undefined ? absolute : absolute >= pair.start && absolute < pair.end ? absolute - pair.start : 0;
+    switching.current = { time: at, resume: !player.paused, volume: player.volume, rate };
+    setPlaying(false);
+    setTime(at + (next === undefined ? 0 : pair.start));
+    setAudioError(false);
+    setLoop(false);
+    loopRange.current = null;
+    stopAt.current = null;
+    setLane(next);
+  }
   const [selection, setSelection] = useState<Selection>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -182,7 +222,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         }
         if (from !== undefined) seek(from);
         stopAt.current = null;
-        void a.play();
+        playAudio(a);
       },
       pause: () => audio.current?.pause(),
       seek: (seconds) => {
@@ -215,43 +255,45 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
     const tick = () => {
       const a = audio.current;
       if (a) {
-        setTime(a.currentTime);
+        const absolute = a.currentTime + offset;
+        setTime(absolute);
         const round = loopRange.current;
-        if (round && a.currentTime >= round[1]) a.currentTime = round[0];
-        else if (stopAt.current != null && a.currentTime >= stopAt.current) { a.pause(); stopAt.current = null; }
+        if (round && absolute >= round[1]) a.currentTime = Math.max(0, round[0] - offset);
+        else if (stopAt.current != null && absolute >= stopAt.current) { a.pause(); stopAt.current = null; }
       }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing]);
+  }, [playing, offset]);
 
   const seek = useCallback((at: number) => {
     const a = audio.current;
     if (!a) return;
-    a.currentTime = Math.max(0, at);
-    setTime(a.currentTime);
-  }, []);
+    a.currentTime = Math.max(0, Math.min(at, laneEnd ?? Infinity) - offset);
+    setTime(a.currentTime + offset);
+  }, [offset, laneEnd]);
   const toggle = useCallback(() => {
     const a = audio.current;
     if (!a) return;
-    if (a.paused) { stopAt.current = null; void a.play(); } else a.pause();
-  }, []);
+    if (a.paused) { stopAt.current = null; playAudio(a); } else a.pause();
+  }, [playAudio]);
   const playLine = useCallback((l: ListenLine) => {
     const a = audio.current;
     if (!a) return;
-    a.currentTime = l.start;
+    seek(l.start);
+    if (l.end <= offset || (laneEnd !== undefined && l.start >= laneEnd)) { a.pause(); return; }
     stopAt.current = l.end;
     if (loopRange.current) loopRange.current = [l.start, l.end];
-    void a.play();
-  }, []);
+    playAudio(a);
+  }, [seek, offset, laneEnd, playAudio]);
   /** The phrase under the playhead, played round and round until the loop is off. */
   const setLooping = useCallback((on: boolean) => {
     setLoop(on);
-    const at = audio.current?.currentTime ?? 0;
+    const at = (audio.current?.currentTime ?? 0) + offset;
     const line = lines.find((l) => !l.hidden && at >= l.start - 0.05 && at < l.end) ?? lines.filter((l) => !l.hidden && l.start <= at).at(-1);
     loopRange.current = on && line ? [line.start, line.end] : null;
-  }, [lines]);
+  }, [lines, offset]);
 
   const lineEdit = useCallback((change: (lines: ListenLine[]) => ListenLine[]) => edit((p) => ({ ...p, lines: change(p.lines) })), [edit]);
   const onSpeaker = useCallback((line: number, key: string) => edit((p) => {
@@ -559,12 +601,13 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           pause: () => audio.current?.pause(),
         }} />}
       {(dialog === "process" || dialog === "region") && <ProcessPreview pid={pid} project={project}
-        rev={conflict || (dialog === "region" && !editor.isDiagnosticCurrent()) ? undefined : rev}
-        onCopy={dialog === "region" ? copy => {
+        rev={conflict || !editor.isDiagnosticCurrent() ? undefined : rev}
+        region={dialog === "region"}
+        onCopy={copy => {
           copyOrigins.set(copy, pid);
           setDialog(null);
           onOpen(copy);
-        } : undefined}
+        }}
         key={JSON.stringify([selection, first?.start, last?.end])}
         initial={first && last ? { start: first.start, end: last.end } : null}
         time={time} limit={limit} onClose={() => setDialog(null)} />}
@@ -577,6 +620,9 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         onApplied={() => { setDialog(null); setSelection(null); document.querySelector<HTMLElement>("ol[tabindex]")?.focus(); }} />}
       {dialog === "stats" && <ListenStats pid={pid} refresh={saving ? undefined : project} onClose={() => setDialog(null)} />}
       {dialog === "check" && <ReferenceCheck pid={pid} reference={project.reference} onReference={(reference) => edit((p) => ({ ...p, reference }))} onAlign={(lines) => edit((p) => ({ ...p, lines }))} onClose={() => setDialog(null)} />}
+      {pair && <DialogueLanes pid={pid} pair={pair} speakers={project.speakers} lane={lane} select={selectLane} />}
+      {project.dialogue_pair != null && !pair && <p role="alert" className="text-warn">{t("idea11.invalid")}</p>}
+      {audioError && <p role="alert" className="text-warn">{t("listenProcess.audioError")}</p>}
       <div role="region" aria-label={t("transport.label")} className="shrink-0 px-3 md:px-5 py-2 border-t border-[var(--color-border)] bg-[var(--color-surface)]/80 flex items-center gap-2 md:gap-3">
         <button onClick={toggle} className="grid place-items-center w-8 h-8 rounded-full bg-[var(--color-accent)] text-[var(--color-on-accent)]" {...named(playing ? t("listen.pause") : t("listen.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
         <Tip text={t("listen.loopHint")}><button onClick={() => setLooping(!loop)} aria-pressed={loop}
@@ -584,14 +630,17 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         <button onClick={() => seek(Math.max(0, time - 5))} className="grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] max-md:hidden" {...named(t("transport.back5"))}><RotateCcw size={14} /></button>
         <button onClick={() => seek(Math.min(duration || project.duration, time + 5))} className="grid place-items-center w-8 h-8 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-surface-2)] max-md:hidden" {...named(t("transport.forward5"))}><RotateCw size={14} /></button>
         <span className="mono text-[12px] tabnum text-[var(--color-muted)] w-24 shrink-0">{clock(time)} / {clock(duration || project.duration)}</span>
-        <input type="range" min={0} max={duration || project.duration || 1} step={0.05} value={time} onChange={(e) => seek(Number(e.target.value))} aria-label={t("listen.position")} className="flex-1 accent-[var(--color-accent)]" />
+        <input type="range" min={offset} max={laneEnd ?? (duration || project.duration || 1)} step={0.05} value={time} onChange={(e) => seek(Number(e.target.value))} aria-label={t("listen.position")} className="min-w-0 flex-1 accent-[var(--color-accent)]" />
         <select value={rate} onChange={(e) => { const r = Number(e.target.value); setRate(r); if (audio.current) audio.current.playbackRate = r; }} aria-label={t("listen.rate")}
           className="bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px] tabnum">
           {RATES.map((r) => <option key={r} value={r}>{r}×</option>)}
         </select>
-        <audio ref={audio} src={listenApi.audioUrl(pid)} preload="metadata"
-          onLoadedMetadata={(e) => setDuration(e.currentTarget.duration)} onPlay={() => setPlaying(true)} onPause={() => { setPlaying(false); setTime(audio.current?.currentTime ?? 0); }}
-          onEnded={() => setPlaying(false)} onSeeked={(e) => setTime(e.currentTarget.currentTime)} />
+        <audio key={lane ?? "mix"} ref={attach} src={listenApi.audioUrl(pid, lane)} preload="metadata"
+          onError={() => { setPlaying(false); setAudioError(true); }}
+          onLoadedMetadata={(e) => { if (lane === undefined) setDuration(e.currentTarget.duration); e.currentTarget.playbackRate = rate; }}
+          onPlay={() => { setPlaying(true); setAudioError(false); }}
+          onPause={e => { setPlaying(false); setTime(e.currentTarget.currentTime + offset); }}
+          onEnded={() => setPlaying(false)} onSeeked={(e) => setTime(e.currentTarget.currentTime + offset)} />
       </div>
     </main>
   );
