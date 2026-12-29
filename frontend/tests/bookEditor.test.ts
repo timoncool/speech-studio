@@ -75,7 +75,9 @@ it("requires each editor label in French even with English fallback and strict t
   expectTypeOf<Key>().toExtend<ParseKeys>();
   expectTypeOf<"book.missingEditorPhase">().not.toExtend<ParseKeys>();
   const copy = structuredClone(bundles);
-  expect(translation(copy, "en", "book.processing")).not.toBe("");
+  for (const lang of LANGS) {
+    for (const key of keys) expect(translation(copy, lang, key)).not.toBe("");
+  }
   if (!copy.fr.book || typeof copy.fr.book !== "object") throw new Error("fr:book");
   Reflect.deleteProperty(copy.fr.book, "processing");
   expect(() => translation(copy, "fr", "book.processing")).toThrow("fr:book.processing");

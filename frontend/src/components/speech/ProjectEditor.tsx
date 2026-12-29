@@ -168,6 +168,11 @@ type Submission = {
   terminals: Map<string, Discovery>;
 };
 
+function discoveryWindow(durationMs: number) {
+  const at = Date.now();
+  return { at, searchUntil: at + durationMs };
+}
+
 // A delayed response needs recent evidence, not every result ever seen in this session.
 function rememberTerminal(submission: Submission, snapshot: JobSnapshot, discoveryVersion: number) {
   const history = submission.terminals;
@@ -245,13 +250,11 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     const actions = pendingEdits.current;
     return () => { actions.clear(); };
   }, [session]);
-  function editingAction<Args extends unknown[]>(action: (...args: Args) => Promise<void>) {
-    return async (...args: Args) => {
-      if (!session.active || bookDialog.current) return;
-      const work = action(...args);
-      pendingEdits.current.add(work);
-      try { await work; } finally { pendingEdits.current.delete(work); }
-    };
+  async function editingAction(action: () => Promise<void>) {
+    if (!session.active || bookDialog.current) return;
+    const work = action();
+    pendingEdits.current.add(work);
+    try { await work; } finally { pendingEdits.current.delete(work); }
   }
   const latestProject = useRef(project);
   // The writer changes its current snapshot synchronously, before React publishes the next project.
@@ -300,7 +303,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const [jobRevision, refreshJobs] = useState(0);
   const discoveryRequest = useRef<{ reconnect: boolean } | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-  const [queueError, setQueueError] = useState<string | null>(null);
+  const [queueError, setQueueError] = useState<{ owner: NonNullable<typeof job>; session: PlaybackSession; message: string } | null>(null);
   const listenRevision = useRef(0);
   const [waitingForJob, setWaitingForJob] = useState<string | null>(null);
   const [autoplayView, setAutoplayView] = useState<AutoplaySnapshot | null>(null);
@@ -354,7 +357,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const [dictionary, setDictionary] = useState(false);
   const [searching, setSearching] = useState(false);
   const [found, setFound] = useState<{ re: RegExp | null; current: string | null }>({ re: null, current: null });
-  const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), []);
+  const onFound = useCallback((re: RegExp | null, current: string | null) => setFound({ re, current }), [setFound]);
   // стабильная ссылка для окна словаря: новый колбэк на каждый рендер — лишняя зависимость его эффектов
   const onDictionarySaved = reload;
   const [timelineOpen, setTimelineOpen] = useState(false);
@@ -412,10 +415,6 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const [matchAt, setMatchAt] = useState(0);
   const [stageView, setStageView] = useState<{ stage: BookStage; fact: BookStageFact } | null>(null);
   const [returnSelection, setReturnSelection] = useState<string[]>([]);
-  useLayoutEffect(() => {
-    setStageView(null);
-    setReturnSelection([]);
-  }, [pid]);
   const [enriched, setEnriched] = useState<{ changes: EnrichChange[]; refused: number; mode: EnrichMode } | null>(null);
   /** The director's tags for the selected blocks, or every block: shown to keep or drop before anything changes. */
   const enrich = async (ids: string[] | null, mode: "tags" | "punctuation" = "tags") => {
@@ -430,7 +429,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const [asking, setAsking] = useState<{ mode: "extend" | "rewrite"; error: string | null } | null>(null);
   /** The director asked inside the project: the script's next lines are added after the last block, the chosen blocks
    * worded anew are shown to keep or drop. Either is one edit, so Undo takes it back. */
-  const direct = editingAction(async (text: string, minutes: number) => {
+  const direct = (text: string, minutes: number) => editingAction(async () => {
     if (!asking) return;
     const mode = asking.mode;
     setEnriching(true);
@@ -491,9 +490,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       }
     },
   };
-  useLayoutEffect(() => {
-    if (unlink && unlink.lease.pid !== pid) setUnlink(null);
-  }, [pid, unlink]);
+  if (unlink && unlink.lease.pid !== pid) setUnlink(null);
   const takeAccess = (id: string, n: number): TakeAccess | null => {
     if (!project) return { reason: t("fk019.unknown") };
     if (!project.performance && project._managed_takes === undefined) return null;
@@ -542,7 +539,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     }
   }, [pid, selectionKey, cancelSpelling, conflict, textDialog]);
   const canSpell = spellingReady && !textDialog && !bookOpen && !!project && selected.length > 0 && numeralBlocks(project, selected).size > 0;
-  const spellSelection = editingAction(async () => {
+  const spellSelection = () => editingAction(async () => {
     if (!canSpell || spellRequest.current) return;
     const request = Symbol();
     spellRequest.current = request;
@@ -837,10 +834,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }, [blocks, project]);
   const bookStages = useMemo(() => summarizeBookStages(project, engines), [project, engines]);
   const primarySelected = selected[0] ?? null;
-  const stageResultIndex = useMemo(() => {
-    if (!stageView || selected.length !== 1 || !primarySelected) return -1;
-    return bookStages.ids[stageView.fact].indexOf(primarySelected);
-  }, [bookStages, primarySelected, selected.length, stageView]);
+  const stageResultIndex = stageView && selected.length === 1 && primarySelected
+    ? bookStages.ids[stageView.fact].indexOf(primarySelected) : -1;
   const liveReturnSelection = useMemo(
     () => returnSelection.filter((id) => blockIndex.has(id)),
     [blockIndex, returnSelection],
@@ -901,7 +896,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     revealWant.current = { id, focus: how.focus };
     setRevealKeep(id);
     setRevealNonce((n) => n + 1);
-  }, [shownIds]);
+  }, [shownIds, setShownState, setShownReview, setFilterQuery, setMatchAt]);
   useEffect(() => {
     const want = revealWant.current;
     if (!want || !shownIds.has(want.id)) return;
@@ -910,9 +905,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     revealWant.current = null;
     showBlockRow(want.id, { smooth: true, focus: want.focus });
   }, [revealNonce, revealKeep, shownIds]);
-  useLayoutEffect(() => {
-    if (revealKeep && !blockIndex.has(revealKeep)) setRevealKeep(null);
-  }, [blockIndex, revealKeep]);
+  if (revealKeep && !blockIndex.has(revealKeep)) setRevealKeep(null);
   // dnd-kit keeps its sortable items by the identity of the array: one walk per project or filter, not per list render.
   const chapterItemIds = useMemo(
     () => new Map((project?.chapters ?? []).map((c) => [c.id, c.blocks.filter((b) => shownIds.has(b.id)).map((b) => b.id)])),
@@ -1016,6 +1009,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   });
 
   const resetListen = useCallback(() => {
+    setPendingAutoplay(false);
     setWaitingForJob(null);
     setPlaying(null);
     setSounding(null);
@@ -1027,7 +1021,6 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setGapElapsed(0);
   }, []);
   const clearListen = useCallback(() => {
-    setPendingAutoplay(false);
     listenRevision.current++;
     listening.current = false;
     followTail.current = false;
@@ -1046,7 +1039,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   // Reconcile the transport before publishing it; the layout cleanup owns the actual audio element.
   if (playbackPid !== pid) {
     setPlaybackPid(pid);
-    setPendingAutoplay(false);
+    setStageView(null);
+    setReturnSelection([]);
     setDiscoveryError(null);
     setTextDialog(false);
     setCasting(false);
@@ -1090,6 +1084,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       handoff.current?.abort();
       handoff.current = null;
       session.unmount();
+      setPendingAutoplay(false);
       clearListen();
     };
   }, [session, clearListen, stopAudio]);
@@ -1231,7 +1226,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setQueueList(current => withoutRemoved(current, removed));
     // Invalidate these identities in an outstanding read without dropping newer scopes it may carry.
     if (pending?.owner === job && pending.ticket < cutoff) pending.removed.push(...removed);
-  }, [job, session, queueRevision]);
+  }, [job, session, queueRevision, setQueueList]);
   useLayoutEffect(() => {
     if (job) return onQueueRemoved(pid, (n, started) => {
       removalTickets.current.set(synthQueue, started);
@@ -1264,7 +1259,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
             setQueueError(null);
           }
         } catch (error) {
-          if (current()) setQueueError(errorText(error));
+          if (current()) setQueueError({ owner, session, message: errorText(error) });
         }
       } while (read.refresh && current());
     } finally {
@@ -1272,7 +1267,6 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     }
   }, [pid, session]);
   useEffect(() => {
-    setQueueError(null);
     if (!job) return;
     const tick = () => {
       if (queueRead.current?.owner !== job) void readQueue(job);
@@ -1367,7 +1361,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setStoppingJob(null);
     setQueueList([]);
     setQueueOpen(false);
-  }, [session]);
+  }, [session, setQueueList, setQueueOpen]);
   const finishJob = useCallback((finished: NonNullable<typeof job>) => {
     if (!session.active || latestJob.current !== finished) return;
     pendingNotice.current?.settle();
@@ -1388,7 +1382,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     };
     // Keep the caller's scope and autoplay continuation alive while discovery reconnects.
     while (!signal.aborted) {
-      const retryAt = Date.now() + 5000;
+      const { searchUntil: retryAt } = discoveryWindow(5000);
       try {
         await followJob(id, "synth", { pid, signal, isCurrent, onConnection, recoverStream: true, ...discovery });
         return;
@@ -1434,7 +1428,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
         if (!discovery) throw error;
       }
     }
-  }, [pid, session, t]);
+  }, [pid, session]);
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }) => {
     const allowed = () => {
       if (!project) return false;
@@ -1465,7 +1459,6 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     }
     let release!: () => void;
     let cancel!: () => void;
-    let deadline: number | undefined;
     const cancelled = new Promise<void>(resolve => { cancel = resolve; });
     const verification = new AbortController();
     let invalidated = false;
@@ -1496,7 +1489,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       releaseGate();
     };
     submitting.current = submission;
-    deadline = window.setTimeout(() => {
+    const deadline = window.setTimeout(() => {
       releaseGate();
       if (submission.dispatch && !jobObserver.current) submission.dispatch.append = false;
       if (!jobObserver.current || pendingNotice.current || replacement.current) refreshJobs(value => value + 1);
@@ -1536,10 +1529,10 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       // Only recordings made after dispatch can be results of this synthesis.
       const editorAtStart = latestProject.current;
       if (!allowed()) throw new Error(t("fk019.blocked"));
-      const submittedAt = Date.now();
+      const { at: submittedAt, searchUntil } = discoveryWindow(30_000);
       submission.dispatch = {
         at: submittedAt, version: jobProgressVersion(),
-        append: !!jobObserver.current, searchUntil: submittedAt + 30_000,
+        append: !!jobObserver.current, searchUntil,
         baseline: knownSynth.current !== null,
         predecessors: new Set(knownSynth.current),
       };
@@ -2204,7 +2197,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setQueue(rest.map((b) => b.id));
   };
 
-  const splitSpeech = editingAction(async (ids: string[] | null) => {
+  const splitSpeech = (ids: string[] | null) => editingAction(async () => {
     if (!project || roleRequest.current || conflict || textDialog || !session.active) return;
     const request = Symbol();
     roleRequest.current = request;
@@ -2398,11 +2391,13 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const openEditedBook = (file: File) => {
     if (bookDialog.current) return;
     const next = { session, file };
-    const selection: Selection = pendingBook.current ?? { latest: next, retiring: false };
-    if (departure.current?.completed) selection.completed = departure.current.completed;
+    const pending = pendingBook.current;
+    pendingBook.current = {
+      latest: next,
+      retiring: pending?.retiring ?? false,
+      completed: departure.current?.completed ?? pending?.completed,
+    };
     departure.current = null;
-    selection.latest = next;
-    pendingBook.current = selection;
     return prepareBook();
   };
   useLayoutEffect(() => {
@@ -2484,7 +2479,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     closeBook();
   };
   const [picking, setPicking] = useState(false);
-  const autoCast = editingAction(async () => {
+  const autoCast = () => editingAction(async () => {
     if (picking) return;
     setPicking(true);
     setJobError(null);
@@ -2510,7 +2505,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     p.characters = all;
     return p;
   });
-  const stressBlocks = editingAction(async (ids: string[] | null) => {
+  const stressBlocks = (ids: string[] | null) => editingAction(async () => {
     if (!project || stressing) return;
     const todo = blockList(project).filter((b) => b.text.trim() && (ids === null || ids.includes(b.id)));
     setStressing(todo.map((b) => b.id));
@@ -2854,7 +2849,8 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
     conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent, proposalDialog: proposal.dialog,
     blockList, locate, pausedBeforeStart, blocks, blockIndex, counts: displayCounts, stateOf, engines, simple, keys, pushActivity,
-    job, stoppingJob, jobError: jobError ?? discoveryError ?? queueError,
+    job, stoppingJob, jobError: jobError ?? discoveryError ??
+      (queueError && queueError.owner === job && queueError.session === session ? queueError.message : null),
     setJobError: (message: string | null) => {
       setJobError(message);
       if (message === null) {
