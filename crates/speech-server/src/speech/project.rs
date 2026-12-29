@@ -2227,7 +2227,12 @@ fn continuation_for<'a>(
         .rev()
         .filter(|x| !x.hidden && !says_nothing(&x.text))
         .find(|x| voice_of(project, x) == voice)
-        .and_then(|x| x.active.and_then(|n| x.takes.iter().find(|t| t.n == n)).map(|t| (*x, t)))
+        .and_then(|x| continuation_take(x).map(|t| (*x, t)))
+}
+
+fn continuation_take(block: &Block) -> Option<&Take> {
+    // Only acceptance clears the trial marker; active alone is not evidence of acceptance.
+    active_take(block).filter(|take| take.alignment_trial.is_none() && take.source != "private")
 }
 
 pub(super) fn continuation_index(project: &SpeechProject) -> HashMap<&str, (&Block, &Take)> {
@@ -2245,7 +2250,7 @@ pub(super) fn continuation_index(project: &SpeechProject) -> HashMap<&str, (&Blo
         }
         if !block.hidden && !says_nothing(&block.text) {
             // Реплика без выбранного дубля тоже заслоняет предыдущую реплику этого голоса.
-            *previous = active_take(block).map(|take| (block, take));
+            *previous = continuation_take(block).map(|take| (block, take));
         }
     }
     sources

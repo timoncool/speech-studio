@@ -9,6 +9,8 @@ mod replay_dictionary;
 mod source;
 #[cfg(test)]
 mod source_tests;
+#[cfg(test)]
+mod plan_tests;
 
 fn hash(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(value).map(|s| pt::digest(&s)).map_err(|e| e.to_string())
