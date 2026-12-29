@@ -22,6 +22,25 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(line.text);
   const area = useRef<HTMLTextAreaElement>(null);
+  const focusedControl = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    const input = area.current;
+    if (!editing || !input?.parentElement) return;
+    // Removing a focused Cancel button need not dispatch blur.
+    const observer = new MutationObserver(() => {
+      const button = focusedControl.current;
+      if (!button || button.isConnected) return;
+      focusedControl.current = null;
+      if (input.isConnected && (document.activeElement === document.body || document.activeElement === button)) {
+        input.focus({ preventScroll: true });
+      }
+    });
+    observer.observe(input.parentElement, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      focusedControl.current = null;
+    };
+  }, [editing, line.hidden]);
   const color = speakerColor(line.speaker);
   const parts = useMemo(() => transcriptParts(line), [line]);
   if (line.hidden) {
@@ -47,16 +66,30 @@ const Row = memo(function Row({ line, index, first, speakers, active, selected, 
         {line.flag && <Tip text={t("listen.flagHint")} className="block"><span className="block text-[10px] text-[var(--color-warn)]">{t(`listen.flag_${line.flag}`)}</span></Tip>}
       </div>
       {editing ? (
-        <div className="col-span-2 order-last sm:col-span-1 sm:order-none" onBlur={event => {
-          if (event.currentTarget.contains(event.relatedTarget) || event.target.matches("button:disabled")) return;
-          setEditing(false);
-          if (draft.trim() && draft.trim() !== line.text) onText(index, draft.trim());
-        }}>
+        <div className="col-span-2 order-last sm:col-span-1 sm:order-none"
+          onFocus={event => {
+            focusedControl.current = event.target instanceof HTMLButtonElement ? event.target : null;
+          }}
+          onClickCapture={event => {
+            // Finish and Cancel disable the focused control before recognition settles.
+            const button = (event.target as Element).closest("button");
+            if (button && button === document.activeElement && button.getAttribute("aria-pressed") !== "false") {
+              area.current?.focus({ preventScroll: true });
+            }
+          }}
+          onBlur={event => {
+            if (event.currentTarget.contains(event.relatedTarget)) return;
+            if (!event.relatedTarget && event.target.matches("button:disabled")) {
+              area.current?.focus({ preventScroll: true });
+              return;
+            }
+            setEditing(false);
+            if (draft.trim() && draft.trim() !== line.text) onText(index, draft.trim());
+          }}>
           <textarea ref={area} autoFocus value={draft} rows={Math.max(2, Math.ceil(draft.length / 90))} onChange={(e) => setDraft(e.target.value)} aria-label={t("listen.lineText")}
             onKeyDown={(e) => {
-              e.stopPropagation();
               if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); setEditing(false); if (draft.trim() !== line.text) onText(index, draft.trim()); }
-              if (e.key === "Escape") { setEditing(false); setDraft(line.text); }
+              if (e.key === "Escape") { e.stopPropagation(); setEditing(false); setDraft(line.text); }
             }}
             className="w-full bg-[var(--color-surface-2)] border border-[var(--color-accent)] rounded-md px-2 py-1 text-[14px] leading-relaxed focus:outline-none resize-y" />
           <FieldDictation area={area} value={draft} onChange={setDraft} targetKey={JSON.stringify([line.id, line.text])} />
@@ -148,6 +181,7 @@ export default function Transcript(props: {
       }}
       onPointerUp={() => { dragging.current = false; }}
       onKeyDown={(e) => {
+        if (e.target instanceof HTMLTextAreaElement) return;
         if ((e.key === "Delete" || e.key === "Backspace") && selection) { e.preventDefault(); props.onToggleCut(); }
         else if (e.key === "Escape" && selection) { e.stopPropagation(); onSelection(null); }
         else if (e.key === "Enter" && selection) { e.preventDefault(); props.onSplit(); }

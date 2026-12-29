@@ -17,7 +17,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function microphone(container: HTMLElement) {
+function microphone(container: HTMLElement, phrase = "слово") {
   vi.spyOn(person, "byPerson").mockReturnValue(true);
   // Happy DOM reports insertText support without implementing execCommand.
   const original = Object.getOwnPropertyDescriptor(document, "execCommand");
@@ -45,14 +45,14 @@ function microphone(container: HTMLElement) {
     if (op === "cancel") return Response.json({ ok: true });
     if (op !== "finish") throw new Error(op);
     await new Promise<void>(resolve => { finish = resolve; });
-    return Response.json({ final: true, text: "слово" });
+    return Response.json({ final: true, text: phrase });
   });
   const toggle = async () => {
     const button = container.querySelector<HTMLButtonElement>("button[data-person-only]")!;
     expect(button.type).toBe("button");
     await act(async () => button.click());
   };
-  return { calls, deliver: () => act(async () => finish()), dictate: async () => {
+  return { calls, toggle, deliver: () => act(async () => finish()), dictate: async () => {
     await toggle();
     await toggle();
     expect(calls).toEqual(["start", "finish"]);
@@ -90,16 +90,67 @@ it("keeps the reference local until explicit comparison", async () => {
   expect(mic.calls).toEqual(["start", "finish"]);
 });
 
-it("keeps keyboard dictation in the line draft until Enter without splitting tokens", async () => {
+async function editLine() {
   const onText = vi.fn();
   const split = vi.fn();
   const line = { id: "l", speaker: "a", start: 0, end: 1, text: "cat", words: [], hidden: false, approx: false, flag: null, evidence: null };
-  const { container } = await mount(<Transcript lines={[line]} speakers={{ a: "A" }} tokens={[]} hiddenSpeakers={new Set()}
+  const { container } = await mount(<Transcript lines={[line, { ...line, id: "next" }]} speakers={{ a: "A" }} tokens={[]} hiddenSpeakers={new Set()}
     time={0} playing={false} selection={{ anchor: 0, focus: 0 }} matches={[]} currentMatch={-1} activeIndex={-1}
     onSelection={vi.fn()} onSeek={vi.fn()} onPlayLine={vi.fn()} onSpeaker={vi.fn()} onText={onText}
     onHide={vi.fn()} onMerge={vi.fn()} onToggleCut={vi.fn()} onSplit={split} newSpeakerLabel="new" />);
   await act(async () => { container.querySelector("p")!.dispatchEvent(new MouseEvent("dblclick", { bubbles: true })); });
   const input = container.querySelector("textarea")!;
+  return { container, input, onText, split };
+}
+
+it("lets the editor window handle search while editing a line", async () => {
+  const { input } = await editLine();
+  const search = vi.fn();
+  window.addEventListener("keydown", search);
+  try {
+    const event = new KeyboardEvent("keydown", { key: "f", ctrlKey: true, bubbles: true });
+    input.dispatchEvent(event);
+    expect(search).toHaveBeenCalledWith(event);
+  } finally {
+    window.removeEventListener("keydown", search);
+  }
+});
+
+it.each(["empty", "cancel", "focused-empty", "focused-unchanged"])("commits manual edits on leaving the row after keyboard dictation: %s", async outcome => {
+  const { container, input, onText } = await editLine();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "manual");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  input.select();
+  const mic = microphone(container, outcome === "focused-unchanged" ? "manual" : "");
+  await act(async () => container.querySelector<HTMLButtonElement>("button[data-person-only]")!.focus());
+  if (outcome === "cancel") {
+    await mic.toggle();
+    const cancel = container.querySelector<HTMLButtonElement>('button[aria-label="idea15.cancel"]')!;
+    await act(async () => { cancel.focus(); cancel.click(); });
+    expect(mic.calls).toEqual(["start", "cancel"]);
+  } else {
+    await mic.dictate();
+    if (outcome.startsWith("focused-")) {
+      const cancel = container.querySelector<HTMLButtonElement>('button[aria-label="idea15.cancel"]')!;
+      await act(async () => cancel.focus());
+      expect(document.activeElement).toBe(cancel);
+    }
+    await mic.deliver();
+    if (outcome === "focused-unchanged") expect(container.querySelector('[role="alert"]')).toBeNull();
+    else expect(container.querySelector('[role="alert"]')?.textContent).toBe("fieldDictation.empty");
+  }
+  await vi.waitFor(() => expect(document.activeElement).toBe(input));
+  expect(input.value).toBe("manual");
+  expect(onText).not.toHaveBeenCalled();
+  await act(async () => container.querySelectorAll("select")[1].focus());
+  expect(onText).toHaveBeenCalledExactlyOnceWith(0, "manual");
+  expect(container.querySelector("textarea")).toBeNull();
+});
+
+it("keeps keyboard dictation in the line draft until Enter without splitting tokens", async () => {
+  const { container, input, onText, split } = await editLine();
   input.select();
   const mic = microphone(container);
   await act(async () => container.querySelector<HTMLButtonElement>("button[data-person-only]")!.focus());
