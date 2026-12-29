@@ -29,6 +29,29 @@ use crate::voices::voxcpm_api as vox;
 use axum::routing::{delete, get, post};
 use axum::Router;
 
+async fn live_metrics(state: axum::extract::State<AppState>,
+    query: axum::extract::Query<std::collections::HashMap<String, String>>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use crate::listening::process::active_profile;
+    let profile = active_profile();
+    let response = say_api::listen_metrics(state, query).await;
+    if !response.status().is_success() { return response; }
+    if profile != active_profile() {
+        return super::refuse(axum::http::StatusCode::CONFLICT, "generation_changed", t!("listen-live-not-running"));
+    }
+    let bytes = match axum::body::to_bytes(response.into_body(), usize::MAX).await {
+        Ok(bytes) => bytes,
+        Err(e) => return super::refuse(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+    };
+    match serde_json::from_slice::<serde_json::Value>(&bytes) {
+        Ok(mut metrics) => {
+            metrics["live_profile"] = profile;
+            axum::Json(metrics).into_response()
+        }
+        Err(e) => super::refuse(axum::http::StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -578,7 +601,7 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/speech/listen", post(say_api::listen_start).delete(say_api::listen_stop))
         .route("/speech/listen/next", get(say_api::listen_next))
-        .route("/speech/listen/metrics", get(say_api::listen_metrics))
+        .route("/speech/listen/metrics", get(live_metrics))
         .route("/speech/listen/lines", get(say_api::listen_lines))
         .route("/speech/listen/floor", get(say_api::voice_floor))
         .route("/speech/bench", post(say_api::bench))

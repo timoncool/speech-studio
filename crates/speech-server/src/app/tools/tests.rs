@@ -1137,6 +1137,12 @@ async fn ipa_drafts_are_not_direct_or_batch_tools() {
 
 #[test]
 fn every_route_is_a_tool() {
+    let listen = tools().into_iter().find(|tool| tool.name == "voice_listen_start").unwrap();
+    let schema = (listen.schema)();
+    let profile = &schema["properties"]["live_profile"];
+    assert_eq!(profile["additionalProperties"], false);
+    assert_eq!(profile["properties"].as_object().unwrap().len(), 3);
+    assert!(profile["properties"]["asr"]["description"].as_str().unwrap().contains("route_id"));
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("clip.wav");
     std::fs::write(&file, b"x").unwrap();

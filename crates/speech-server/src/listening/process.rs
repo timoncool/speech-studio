@@ -1,4 +1,5 @@
 use super::{jobs::{dialogue_copy, region}, storage, ListenPaths};
+pub(crate) use super::live::{active_profile, configure, validate_profile};
 use crate::app::{joined, refuse, PROJECT_CHANGED};
 use crate::audio::media;
 use crate::engines::profiles::{slots, ProfileSelection};

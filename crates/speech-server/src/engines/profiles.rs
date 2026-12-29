@@ -6,6 +6,45 @@ use std::collections::BTreeMap;
 pub(crate) mod packages;
 pub(crate) mod slots;
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum LiveInput {
+    #[default]
+    Default,
+    HalfDuplex,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LiveProfile {
+    pub input: Option<LiveInput>,
+    pub asr: Option<String>,
+    pub turn: Option<String>,
+}
+
+impl LiveProfile {
+    pub(crate) fn route<'a>(routes: &'a [Value], id: &str, task: &str) -> Result<&'a Value, String> {
+        let row = routes.iter().find(|r| r["route_id"] == id).ok_or("route_missing")?;
+        if row["engine"] != "audio.cpp" || row["task"] != task || !registered(row)
+            || match task {
+                "asr" => row["mode"] != json!(acpp_server::Mode::Streaming)
+                    || !super::acpp::SERVER_ASR.iter().filter_map(|id| super::acpp::live_id(id))
+                        .any(|model| row["model"] == model),
+                "turn" => row["model"] != super::acpp::SMART_TURN,
+                _ => true,
+            }
+        {
+            return Err("unsupported_mode".into());
+        }
+        let selection = ProfileSelection {
+            route_id: id.into(), session: Fields::new(), request: Fields::new(), resource: None,
+            target_id: row["requestedTargetId"].as_str().map(String::from),
+        };
+        resolve_with(routes, &selection, None, registered)?;
+        Ok(row)
+    }
+}
+
 macro_rules! profiles {
     ($($module:ident => $slug:literal),+ $(,)?) => {
         $(

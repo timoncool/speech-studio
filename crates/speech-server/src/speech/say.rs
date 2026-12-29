@@ -727,6 +727,39 @@ fn hushed() -> bool {
 pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: Option<Json<Value>>) -> Response {
     let body = body.map(|Json(v)| v).unwrap_or(Value::Null);
     let lang = body.get("lang").and_then(Value::as_str).unwrap_or("auto");
+    use crate::engines::profiles::LiveProfile;
+    use crate::listening::{process, recognition};
+    let joining = crate::listening::recording().filter(|_| recognition::state()["running"] == true);
+    if joining.is_none() && (crate::app::agent::by_agent(&headers) || body.get("generation").is_some()) {
+        return refuse(StatusCode::CONFLICT, "mic_off", t!("say-mic-off"));
+    }
+    let engine = body.get("engine").and_then(Value::as_str).filter(|s| !s.is_empty());
+    let profile = match body.get("live_profile").map(|v| serde_json::from_value::<LiveProfile>(v.clone())).transpose() {
+        Ok(profile) if !(engine.is_some() && profile.as_ref().is_some_and(|p| p.asr.is_some())) => profile,
+        _ => return refuse(StatusCode::BAD_REQUEST, "bad_live_profile", "bad_live_profile"),
+    };
+    let mut routes = Vec::new();
+    if let Some(p) = &profile {
+        if p.asr.is_some() || p.turn.as_deref().is_some_and(|id| !matches!(id, "default" | "timer")) {
+            let selection = match crate::engines::models::try_load_selection(&st.models_root) {
+                Ok(value) => value,
+                Err(_) => return refuse(StatusCode::CONFLICT, "invalid_selection", "invalid_selection"),
+            };
+            let mut caps = crate::components::capabilities::snapshot(&st, selection).await;
+            match caps["routes"].take() {
+                Value::Array(rows) if !rows.is_empty() => routes = rows,
+                _ => return refuse(StatusCode::CONFLICT, "probe_failed", "probe_failed"),
+            }
+        }
+        if joining.is_none() {
+            if let Err(e) = process::validate_profile(&st.repo_root, &st.models_root, lang, p, &routes) {
+                return refuse(StatusCode::CONFLICT, "bad_live_profile", e);
+            }
+        }
+    }
+    if body.get("generation").is_some_and(|v| !v.is_u64() || v != &process::active_profile()["generation"]) {
+        return refuse(StatusCode::CONFLICT, "generation_changed", t!("listen-live-not-running"));
+    }
     // the voice gate is armed while a Live conversation runs, when the person turned on the owner's-voice gate or set
     // a wake word; the live recogniser then keys each phrase on it
     let gate_cfg = crate::voice_gate::config(&st.models_root);
@@ -745,7 +778,11 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
         tracing::warn!("voice gate: the owner's print is of an earlier version and is not used; every phrase passes");
     }
     // Smart Turn chosen and not here yet: it is downloaded, the pause ends phrases until it is
-    let turn = crate::speech::floor_settings::turn(&st.models_root);
+    let turn = match profile.as_ref().and_then(|p| p.turn.as_deref()) {
+        Some("timer") => crate::speech::floor_settings::Turn::Timer,
+        None | Some("default") => crate::speech::floor_settings::turn(&st.models_root),
+        Some(_) => crate::speech::floor_settings::Turn::SmartTurn,
+    };
     let turn_downloading = turn == crate::speech::floor_settings::Turn::SmartTurn && !crate::engines::acpp::smart_turn_gguf(&st.models_root).is_file();
     if turn_downloading {
         let root = st.repo_root.clone();
@@ -758,30 +795,37 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     let turn_state = json!({ "mode": turn.as_str(), "downloading": turn_downloading, "note": turn_downloading.then(|| t!("live-turn-downloading")) });
     // the microphone is on already (the person turned it on): this conversation listens to it too, and a recogniser
     // named here hears its next phrase while the microphone goes on recording
-    if let Some(pid) = crate::listening::recording().filter(|_| crate::listening::recognition::state()["running"] == true) {
-        let engine = body.get("engine").and_then(Value::as_str).filter(|e| !e.is_empty()).map(str::to_string);
-        let switching = engine.is_some();
-        if let Some(engine) = engine {
-            if !matches!(engine.as_str(), "parakeet" | "nemotron" | "gigaam" | "whisper") {
+    if let Some(pid) = joining {
+        if engine.is_some() || profile.is_some() {
+            let engine = engine.unwrap_or_default().to_owned();
+            if !matches!(engine.as_str(), "" | "parakeet" | "nemotron" | "gigaam" | "whisper") {
                 return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("listen-live-engine", engine = engine));
             }
             let (root, models, asked) = (st.repo_root.clone(), st.models_root.clone(), engine.clone());
-            match tokio::task::spawn_blocking(move || crate::listening::recognition::switch(&root, &models, &asked)).await {
-                Ok(Ok(label)) => crate::speech::live::asr_switched(&engine, &label),
+            let session = pid.clone();
+            let generation = body["generation"].as_u64();
+            match tokio::task::spawn_blocking(move || process::configure(&root, &models, Some(&session), generation,
+                (!asked.is_empty()).then_some(asked.as_str()), profile.unwrap_or_default(), &routes)).await {
+                Ok(Ok(label)) if !engine.is_empty() => crate::speech::live::asr_switched(&engine, &label),
+                Ok(Ok(_)) => {}
                 Ok(Err(e)) => return refuse(StatusCode::CONFLICT, "asr_switch_failed", e),
                 Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
             }
         }
+        if crate::listening::recording().as_deref() != Some(pid.as_str()) {
+            return refuse(StatusCode::CONFLICT, "generation_changed", t!("listen-live-not-running"));
+        }
         crate::voice_gate::arm_live(&st.models_root, owner_guard);
-        watch_interruptions(st.workspace, st.models_root, st.jobs, switching);
+        watch_interruptions(st.workspace, st.models_root, st.jobs, false);
         let (asr, lang) = crate::listening::recognition::engine().unwrap_or_default();
-        return Json(json!({ "pid": pid, "live": true, "joined": true, "asr": asr, "lang": lang, "gate": gate_on, "gate_problem": gate_problem, "echo_guard": guarding, "turn": turn_state })).into_response();
+        return Json(json!({ "pid": pid, "live": true, "joined": true, "asr": asr, "lang": lang, "gate": gate_on, "gate_problem": gate_problem, "echo_guard": guarding, "turn": turn_state, "live_profile": process::active_profile() })).into_response();
     }
     // the microphone is the person's: an agent listens to a conversation the person started and never turns it on
     if crate::app::agent::by_agent(&headers) {
         return refuse(StatusCode::CONFLICT, "mic_off", t!("say-mic-off"));
     }
-    let started = crate::listening::http::record_start(State(st.clone()), HeaderMap::new(), Some(Json(json!({ "live": true, "lang": lang, "device": body.get("device"), "engine": body.get("engine") })))).await;
+    let initial = if profile.as_ref().is_some_and(|p| p.asr.is_some()) { Some("gigaam") } else { engine };
+    let started = crate::listening::http::record_start(State(st.clone()), HeaderMap::new(), Some(Json(json!({ "live": true, "lang": lang, "device": body.get("device"), "engine": initial })))).await;
     if !started.status().is_success() {
         return started;
     }
@@ -789,10 +833,28 @@ pub async fn listen_start(State(st): State<AppState>, headers: HeaderMap, body: 
     super::floor::new_conversation();
     super::roles::new_conversation();
     crate::voice_gate::arm_live(&st.models_root, owner_guard);
-    watch_interruptions(st.workspace, st.models_root, st.jobs, true);
+    watch_interruptions(st.workspace.clone(), st.models_root.clone(), st.jobs.clone(), true);
     let (parts, body) = started.into_parts();
     match axum::body::to_bytes(body, usize::MAX).await.map_err(|e| e.to_string()).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
         Ok(mut answer) => {
+            if let Some(profile) = profile {
+                let Some(pid) = answer["pid"].as_str() else {
+                    return refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", t!("listen-live-not-running"));
+                };
+                let session = pid.to_owned();
+                let (root, models) = (st.repo_root.clone(), st.models_root.clone());
+                let applied = tokio::task::spawn_blocking(move ||
+                    process::configure(&root, &models, Some(&session), None, None, profile, &routes)
+                ).await.map_err(|e| e.to_string()).and_then(|r| r);
+                if let Err(e) = applied {
+                    if crate::listening::recording().as_deref() == Some(pid) {
+                        let stopped = listen_stop(State(st)).await;
+                        if !stopped.status().is_success() { return stopped; }
+                    }
+                    return refuse(StatusCode::CONFLICT, "bad_live_profile", e);
+                }
+            }
+            answer["live_profile"] = process::active_profile();
             answer["gate_problem"] = json!(gate_problem);
             answer["turn"] = turn_state;
             (parts.status, Json(answer)).into_response()
@@ -927,9 +989,10 @@ impl FloorWatch {
             self.told = false;
         }
         let words = crate::audio::qc::normalize(text).len();
-        if !self.told && floor_grew(self.base, words) {
+        let rounded = start.map(|s| (s * 100.0).round() / 100.0);
+        if !self.told && (rounded.is_none() || rounded != self.early) && floor_grew(self.base, words) {
             self.told = true;
-            self.early = start.map(|s| (s * 100.0).round() / 100.0);
+            self.early = rounded;
             raise(text, words, start);
         }
         self.base.get_or_insert(words);
@@ -1524,6 +1587,9 @@ mod tests {
             state["draft"] = Value::Null;
             watch.poll(&AgentSnapshot::new(state.clone(), Some(zero), policy), |_, _, _| panic!("pause"));
             assert!(watch.base.is_none() && !watch.told);
+            let mut resumed = state.clone();
+            resumed["partial"] = json!({"start":2.0,"text":"погоди ещё минутку пожалуйста"});
+            watch.poll(&AgentSnapshot::new(resumed, Some(zero), policy), |_, _, _| panic!("repeated after switch"));
             state["lines"] = json!([{"start": 2.0, "text": "погоди ещё минутку пожалуйста", "owner": true}]);
             watch.poll(&AgentSnapshot::new(state, Some(zero), policy), |_, _, _| panic!("repeated final"));
         }

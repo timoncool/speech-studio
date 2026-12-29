@@ -1,0 +1,74 @@
+{
+  "en": {
+    "liveModel": {
+      "text": "Text-based echo check",
+      "input": "Input processing",
+      "echo": "Suppress speaker echo",
+      "turn": "End of turn",
+      "timer": "Pause",
+      "smart": "Smart Turn",
+      "active": "Active:",
+      "unavailable": "Unavailable"
+    }
+  },
+  "ru": {
+    "liveModel": {
+      "text": "Проверка эха по тексту",
+      "input": "Обработка входа",
+      "echo": "Подавлять эхо динамиков",
+      "turn": "Конец реплики",
+      "timer": "Пауза",
+      "smart": "По смыслу (Smart Turn)",
+      "active": "Работает:",
+      "unavailable": "Недоступно"
+    }
+  },
+  "fr": {
+    "liveModel": {
+      "text": "Vérification de l’écho par le texte",
+      "input": "Traitement de l’entrée",
+      "echo": "Atténuer l’écho des haut-parleurs",
+      "turn": "Fin de parole",
+      "timer": "Silence",
+      "smart": "Détection Smart Turn",
+      "active": "En cours :",
+      "unavailable": "Indisponible"
+    }
+  },
+  "es": {
+    "liveModel": {
+      "text": "Detección de eco por texto",
+      "input": "Procesamiento de entrada",
+      "echo": "Reducir el eco de los altavoces",
+      "turn": "Fin del turno",
+      "timer": "Pausa",
+      "smart": "Detección Smart Turn",
+      "active": "En uso:",
+      "unavailable": "No disponible"
+    }
+  },
+  "pt": {
+    "liveModel": {
+      "text": "Detecção de eco pelo texto",
+      "input": "Processamento de entrada",
+      "echo": "Reduzir o eco dos alto-falantes",
+      "turn": "Fim da fala",
+      "timer": "Pausa",
+      "smart": "Detecção Smart Turn",
+      "active": "Em uso:",
+      "unavailable": "Indisponível"
+    }
+  },
+  "zh": {
+    "liveModel": {
+      "text": "按文本检查回声",
+      "input": "输入处理",
+      "echo": "抑制扬声器回声",
+      "turn": "发言结束判断",
+      "timer": "停顿",
+      "smart": "智能判断（Smart Turn）",
+      "active": "正在使用：",
+      "unavailable": "不可用"
+    }
+  }
+}

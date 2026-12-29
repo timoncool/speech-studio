@@ -191,7 +191,14 @@ connected and the address to paste.
   with Live's button in the window - no tool and no `ui_*` click or key does, and the window shows while it is on
   (`mic_state`, with the recogniser that hears now). With no window of the studio open for a few seconds it turns off by itself. `voice_listen_start` joins
   the conversation the person started (mic_off: ask them to press Live; its `engine` changes the recogniser of the
-  running conversation at once); `voice_listen` (after the last `heard`) waits
+  running conversation at once). Alternatively send `live_profile` (also POST /speech/listen):
+  `input` is `default` or `half_duplex` (additional echo suppression, never disables the owner gate);
+  `asr` is a streaming audio.cpp GigaAM route_id instead of engine, not an offline model or a display name;
+  `turn` is `default`, `timer` or the audio.cpp Smart Turn route_id. Omitted stages remain unchanged on join.
+  Read `live_profile` in the response, recording state and `voice_metrics` for actual handlers, language,
+  generation and failure reason. Pass its `generation` at top level for a join-only update. Only answer
+  confirmed non-echo lines, never drafts or partials; retain the heard cursor across changes.
+  `voice_listen` (after the last `heard`) waits
   for their next phrase; answer with `say_start` / `say_text` as you write; listen again. A line with `echo: true` is
   the studio's own voice heard back through the microphone: do not answer it. The setting `live_echo_guard` keeps the
   studio from hearing itself: `duplex` (the default) does not hear the microphone while the studio's sound is louder

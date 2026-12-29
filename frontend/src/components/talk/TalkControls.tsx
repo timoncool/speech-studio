@@ -8,6 +8,8 @@ import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { voiceGateApi } from "../../lib/voiceGate";
 import { aloudPlayback, onLiveEvents } from "../../lib/livePlayback";
 import { talkApi } from "../../lib/talk";
+import { liveAvailable, liveRoutes, type LiveInput } from "../../lib/liveModel";
+import type { ModelRoute } from "../../lib/modelRoutes";
 import { errorText } from "../../lib/voices";
 import LevelMeter from "./LevelMeter";
 import TalkSettingsPanel, { type SettingsTab } from "./TalkSettingsPanel";
@@ -293,7 +295,8 @@ function MicTest({ device, onProblem }: { device: string; onProblem: (message: s
   );
 }
 
-function TalkSettings({ running, relisten, onClose, testProblem, onTestProblem }: {
+function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestProblem }: {
+  talk: Talk;
   running: boolean;
   relisten: () => void;
   onClose: () => void;
@@ -307,6 +310,22 @@ function TalkSettings({ running, relisten, onClose, testProblem, onTestProblem }
   const { speakers, name } = useSpeakers(setProblem);
   const [tab, setTab] = useState<SettingsTab>("mic");
   const [studioAsr, setStudioAsr] = useState("");
+  const [routes, setRoutes] = useState<ModelRoute[]>([]);
+  const { active, profile, applying, chooseProfile } = talk;
+  const locked = applying || (running && !active);
+  const selectedAsr = active ? active.asr.route_id : profile.asr;
+  const selectedTurn = active ? active.turn_route?.route_id ?? active.turn_selection : profile.turn;
+  useEffect(() => {
+    let disposed = false;
+    liveRoutes().then(rows => { if (!disposed) setRoutes(rows); },
+      (e: unknown) => { if (!disposed) setProblem(errorText(e)); });
+    return () => { disposed = true; };
+  }, []);
+  const options = (task: string) => routes.filter(r => r.task === task).map(route => (
+    <option key={route.route_id} value={route.route_id} disabled={!liveAvailable(route)}>
+      {route.engine} · {route.model} · {route.planned_backend} {!liveAvailable(route) && t("liveModel.unavailable")}
+    </option>
+  ));
   useEffect(() => { api.capabilities().then((c) => setStudioAsr(c.asr_label), (e: unknown) => setProblem(errorText(e))); }, []);
   // Parakeet takes no language: it picks one itself, so a set language does not keep words of another out
   const parakeet = prefs.asr === "parakeet" || (prefs.asr === "" && studioAsr.startsWith("Parakeet"));
@@ -344,17 +363,49 @@ function TalkSettings({ running, relisten, onClose, testProblem, onTestProblem }
             <LevelMeter peak={() => micPeak.current} label={t("talk.inputLevel")} />
             {!running && <MicTest key={prefs.device} device={prefs.device} onProblem={onTestProblem} />}
           </div>
-          <label className={label}>{t("talk.asr")}
-            <select value={prefs.asr} onChange={(e) => { setTalkPrefs({ asr: e.target.value }); relisten(); }} className={field}>
-              {LIVE_ASR.map((e) => <option key={e} value={e}>{t(`listen.engine_${e || "default"}`)}</option>)}
+          <label className={label}>{t("liveModel.input")}
+            <select className={field} disabled={locked} value={active?.input ?? profile.input ?? "default"}
+              onChange={e => void chooseProfile({ input: e.target.value as LiveInput })}>
+              <option value="default">{t("listen.engine_default")}</option>
+              <option value="half_duplex">{t("liveModel.echo")}</option>
             </select>
           </label>
+          <label className={label}>{t("talk.asr")}
+            <select value={selectedAsr ?? prefs.asr} disabled={locked} onChange={e => {
+              const value = e.target.value;
+              if (routes.some(r => r.route_id === value)) void chooseProfile({ asr: value });
+              else void chooseProfile({ asr: undefined }, value);
+            }} className={field}>
+              {LIVE_ASR.map((e) => <option key={e} value={e} disabled={running && !e}>{t(`listen.engine_${e || "default"}`)}</option>)}
+              {selectedAsr && !routes.some(r => r.route_id === selectedAsr) &&
+                <option value={selectedAsr} disabled>{active?.asr.model} {t("liveModel.unavailable")}</option>}
+              {options("asr")}
+            </select>
+          </label>
+          <label className={label}>{t("liveModel.turn")}
+            <select className={field} disabled={locked} value={selectedTurn ?? "default"}
+              onChange={e => void chooseProfile({ turn: e.target.value })}>
+              <option value="default">{t("listen.engine_default")}</option>
+              <option value="timer">{t("liveModel.timer")}</option>
+              {selectedTurn && !["timer", "default"].includes(selectedTurn) && !routes.some(r => r.route_id === selectedTurn) &&
+                <option value={selectedTurn} disabled>{t("liveModel.smart")} {t("liveModel.unavailable")}</option>}
+              {options("turn")}
+            </select>
+          </label>
+          {active && <p role="status" className="wrap-anywhere text-[12px]">
+            {t("liveModel.active")} {active.input_id === "half_duplex" ? t("liveModel.echo") : t("liveModel.text")} ·
+            {" "}{active.asr.engine} · {active.asr.model} · {active.label} · {active.lang} ·
+            {" "}{active.turn === "timer" ? t("liveModel.timer") : t("liveModel.smart")}
+          </p>}
+          {(talk.error || active?.reason) && <p role="alert" className="wrap-anywhere text-[12px] text-[var(--color-warn)]">
+            {talk.error ?? t("liveModel.unavailable")} {active?.reason}
+          </p>}
           <label className={label}>{t("talk.lang")}
             <select value={prefs.lang} onChange={(e) => { setTalkPrefs({ lang: e.target.value }); relisten(); }} className={field}>
               {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("talk.langAuto") : l.toUpperCase()}</option>)}
             </select>
           </label>
-          {parakeet && prefs.lang !== "auto" && <p className="text-[11px] text-[var(--color-muted)]">{t("talk.parakeetLang")}</p>}
+          {parakeet && !selectedAsr && prefs.lang !== "auto" && <p className="text-[11px] text-[var(--color-muted)]">{t("talk.parakeetLang")}</p>}
         </>
       )}
       {tab === "voice" && <><VoiceTab /><InterruptSetting /></>}
@@ -445,7 +496,7 @@ export default function TalkControls({ talk, compact = false, children }: { talk
               <ChevronUp size={16} className={`transition-transform ${menu ? "" : "rotate-180"}`} />
             </button>
           </Tip>
-          {menu && <TalkSettings running={running} relisten={() => { if (running) void talk.relisten(); }}
+          {menu && <TalkSettings talk={talk} running={running} relisten={() => { if (running) void talk.relisten(); }}
             testProblem={testProblem} onTestProblem={setTestProblem}
             onClose={() => { setTestProblem(null); setMenu(false); trigger.current?.focus(); }} />}
           {running && (
