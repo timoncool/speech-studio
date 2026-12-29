@@ -36,6 +36,16 @@ function project(blocks: Block[], extra: Partial<SpeechProject> = {}): SpeechPro
 }
 
 describe("the window's edits on top of a project a job saved meanwhile", () => {
+  it("takes managed take metadata from the server instead of an older local snapshot", () => {
+    const state = { block_id: "a", take: 1, plan_id: "old", recipe_hash: "hash", managed: true };
+    const base = project([block("a", "one", [take(1)])], { _managed_takes: [state] });
+    const local = project([block("a", "two", [take(1)])], { _managed_takes: [{ ...state, plan_id: "local" }] });
+    const server = project([block("a", "one", [take(1)])], { _managed_takes: [{ ...state, plan_id: "new" }] });
+    const merged = rebaseProject(base, local, server);
+    expect(merged._managed_takes).toEqual(server._managed_takes);
+    expect(merged.chapters[0].blocks[0].text).toBe("two");
+  });
+
   it("keeps the job's new take while the window's text change wins", () => {
     const base = project([block("a", "one", [take(1)])]);
     const local = project([block("a", "two", [take(1)])]);

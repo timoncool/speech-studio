@@ -58,6 +58,7 @@ export function cloneProject(project: SpeechProject): SpeechProject {
   const copies = <T,>(map: Record<string, T> | undefined) => (map ? Object.fromEntries(Object.entries(map).map(([key, value]) => [key, { ...value }])) : map);
   return {
     ...project,
+    _managed_takes: project._managed_takes?.map((take) => ({ ...take })),
     settings: {
       ...settings,
       params: { ...settings.params },

@@ -435,7 +435,7 @@ export function planProjectMerge(base: SpeechProject, local: SpeechProject, serv
 } {
   const conflicts: Conflicts = new Set();
   const out = mergeFields(base, local, server, "project", conflicts,
-    ["chapters", "tracks", "settings", "status", "dictionary", ...keyedBySpeaker], ["book"]);
+    ["chapters", "tracks", "settings", "status", "_managed_takes", "dictionary", ...keyedBySpeaker], ["book"]);
   out.settings = mergeFields(base.settings, local.settings, server.settings, "settings", conflicts, ["lang_voices"],
     ["params", "qc", "cloud_values"]);
   out.settings.voice = mergeVoice(base.settings.voice, local.settings.voice, server.settings.voice,

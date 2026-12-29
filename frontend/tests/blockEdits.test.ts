@@ -64,6 +64,14 @@ describe("editing the blocks of a project", () => {
     expect(copy.tracks![0].clips[0]).not.toBe(p.tracks[0].clips[0]);
   });
 
+  it("keeps managed take metadata isolated from the saved project", () => {
+    const p = project([emptyBlock("a", "Anna")]);
+    p._managed_takes = [{ block_id: "a", take: 1, plan_id: "plan", recipe_hash: "hash", managed: true }];
+    const copy = cloneProject(p);
+    copy._managed_takes![0].managed = false;
+    expect(p._managed_takes[0].managed).toBe(true);
+  });
+
   it("duplicates a block after its original without its takes or review", () => {
     const src = { ...emptyBlock("a", "Анна", "Раз"), voice: "Анна", takes: [{ n: 1 } as never], active: 1, review: "approved" as const };
     const p = project([src, emptyBlock("b", "Анна", "Два")]);
