@@ -1102,6 +1102,13 @@ fn retry_cleanup(dir: &Path, project: &SpeechProject) {
 pub(super) fn delete_sample(
     workspace: &Path, pid: &str, id: &str, expected_revision: u64,
 ) -> Result<(), String> {
+    delete_sample_guarded(workspace, pid, id, expected_revision, |publish| publish())
+}
+
+pub(super) fn delete_sample_guarded(
+    workspace: &Path, pid: &str, id: &str, expected_revision: u64,
+    commit: impl FnOnce(&mut dyn FnMut() -> Result<(), String>) -> Result<(), String>,
+) -> Result<(), String> {
     with_write_snapshot(workspace, pid, |snapshot| {
         let dir = workspace.join(pid);
         crate::app::project_revision_at(&dir)?;
@@ -1133,9 +1140,9 @@ pub(super) fn delete_sample(
             take.qc = crate::performance::types::Qc::Unavailable;
             take.reproducible = false;
         }
-        crate::app::RequestContext::with_exact_revision(expected_revision, || {
+        commit(&mut || crate::app::RequestContext::with_exact_revision(expected_revision, || {
             save_snapshot(workspace, pid, &updated, snapshot, Media::Delete(sample))
-        })
+        }))
     })
 }
 

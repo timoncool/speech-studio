@@ -10,9 +10,23 @@ pub(crate) mod capture;
 mod lease;
 mod unlink;
 pub(crate) use unlink::unlink;
-pub(crate) use lease::Leases;
+#[derive(Clone, Default)]
+pub(crate) struct Leases {
+    sessions: lease::Leases,
+    pub(crate) captures: capture::Captures,
+}
+
+impl std::ops::Deref for Leases {
+    type Target = lease::Leases;
+
+    fn deref(&self) -> &Self::Target {
+        &self.sessions
+    }
+}
 #[cfg(test)]
 mod lease_tests;
+#[cfg(test)]
+mod capture_tests;
 
 #[derive(Clone)]
 pub(crate) struct Expected(pub(crate) Option<u64>);

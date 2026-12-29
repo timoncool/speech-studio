@@ -630,6 +630,41 @@ pub fn build_router(state: AppState) -> Router {
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
         )
+        .route(
+            "/projects/{pid}/performance/capture/start",
+            post(acting_api::capture::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/capture/stop",
+            post(acting_api::capture::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/capture/cancel",
+            post(acting_api::capture::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/capture/confirm",
+            post(acting_api::capture::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/capture/{sample_id}",
+            delete(acting_api::capture::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
         .layer(axum::middleware::from_fn(project_access))
         .layer(axum::Extension(super::revisions::Workspace(state.workspace.clone())))
         .merge(hub::router())
