@@ -58,6 +58,43 @@ fn plan(s: &Sessions, route: &str, target: &str) -> Assignment {
 }
 
 #[tokio::test]
+async fn profile_plan_is_invisible_until_confirmed_and_cannot_be_replayed() {
+    let (_dir, app) = studio();
+    let s = &app.sessions;
+    let entry = acpp_server::ModelEntry::audio8_tts(crate::engines::acpp::AUDIO8, std::path::Path::new("fixture"));
+    let mut row = json!({
+        "engine":"audio.cpp", "family":entry.family, "model":entry.id, "mode":entry.mode, "task":entry.task,
+        "planned_backend":"cpu", "backend":"cpu", "installed":true, "available":true,
+        "running":true, "usable":true, "request_params":["seed"], "release_id":"a", "abi":"gguf",
+        "plannedTargetId":"cpu", "requestedTargetId":"cpu",
+        "targets":[{"targetId":"cpu","kind":"cpu","backend":"cpu","state":"ready"}]
+    });
+    let route = profiles::route_id(&row);
+    row["route_id"] = json!(route);
+    let routes = [row];
+    let selection: ProfileSelection = serde_json::from_value(json!({
+        "route_id":route, "targetId":"cpu", "request":{"seed":1}
+    })).unwrap();
+    let revision = s.request_device(request(&route, "cpu")).unwrap();
+    let proposal = s.prepare_device_plan(&routes, &selection, revision, candidate(s, "cpu"), probe).unwrap();
+    let before = s.pin().unwrap();
+    assert!(before.device(&route).is_err());
+    let mut other = selection.clone();
+    other.request.insert("seed".into(), profiles::Parameter::Integer(2));
+    let id = proposal.plan_id();
+    assert_eq!(s.confirm_device_plan(id, &routes, &other).err().unwrap().to_string(), "profile_changed");
+    assert!(s.device_status(&route).unwrap().planned.is_none());
+    s.confirm_device_plan(id, &routes, &selection).unwrap();
+    assert!(before.device(&route).is_err());
+    assert_eq!(s.confirm_device_plan(id, &routes, &selection).err().unwrap().to_string(), "selection_changed");
+    let lease = s.pin().unwrap().start_device(&route, probe).unwrap();
+    assert_eq!(lease.assignment().plan_id(), id);
+    assert_eq!(lease.assignment().profile(), proposal.profile());
+    lease.confirm("cpu", &proposal.generation).unwrap();
+    assert!(!s.device_status(&route).unwrap().pending);
+}
+
+#[tokio::test]
 async fn identical_cards_share_model_not_budget_and_cuda_vulkan_race() {
     let (_dir, app) = studio();
     let s = &app.sessions;
