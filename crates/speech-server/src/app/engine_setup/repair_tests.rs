@@ -41,6 +41,35 @@ fn retained_device_module_cannot_change_under_the_same_native_library() {
 }
 
 #[test]
+fn malformed_quant_cannot_admit_a_default_download_over_a_local_talker() {
+    use crate::engines::qwen_tts::QUANTS;
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path();
+    let models = data.join("models");
+    let dir = models.join("qwen3-tts");
+    fs::create_dir_all(&dir).unwrap();
+    let local = dir.join(QUANTS[1].2);
+    fs::write(&local, b"abc").unwrap();
+    let active = models.join("active.json");
+    for invalid in [json!("Q8_0?"), json!(42), Value::Null] {
+        let saved = json!({"tts_backend":"cpu","local_backend":"cpu","qwen_tts_quant":invalid}).to_string();
+        fs::write(&active, &saved).unwrap();
+        let keys = [format!("qwen-base:{}", models::qwen_quant(&models))];
+        assert!(SynthesisPlan::targets(data, &models, &keys).is_err());
+        let admission = repair::Prepared::requirements(data, &models, &keys)
+            .and_then(|plan| plan.check_admission());
+        assert_eq!(admission.unwrap_err().code, "requirement_changed");
+        assert_eq!(fs::read_to_string(&active).unwrap(), saved);
+        assert_eq!(fs::read(&local).unwrap(), b"abc");
+    }
+    models::set_selection(&models, "qwen_tts_quant", QUANTS[1].0).unwrap();
+    let keys = [format!("qwen-base:{}", models::qwen_quant(&models))];
+    let plan = repair::Prepared::requirements(data, &models, &keys).unwrap();
+    plan.check_admission().unwrap();
+    assert!(plan.transfer.pins().iter().any(|pin| data.join(pin.dest_rel) == local));
+}
+
+#[test]
 fn selection_errors_and_concurrent_changes_abort_before_publication() {
     let root = tempfile::tempdir().unwrap();
     let data = root.path();

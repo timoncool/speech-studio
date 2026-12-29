@@ -173,6 +173,9 @@ impl Prepared {
 
     pub(in crate::app) fn from_modes(data: &Path, models: &Path, all: Vec<Component>, keys: &[String]) -> Result<Self, DlError> {
         let before = models::try_load_selection(models)?;
+        if keys.iter().any(|key| key.starts_with("qwen-")) {
+            selected_quant(&before)?;
+        }
         let modes = modes(data, models, &all, keys)?;
         let addresses: Vec<_> = modes.iter().flat_map(|p| &p.parts)
             .filter_map(|part| part.dest_rel.map(|path| (part.component_id, path))).collect();
@@ -297,13 +300,19 @@ impl Prepared {
     }
 }
 
+fn selected_quant(selection: &Value) -> Result<&'static str, DlError> {
+    let quants = crate::engines::qwen_tts::QUANTS;
+    match selection.get("qwen_tts_quant") {
+        None => Ok(quants[0].0),
+        Some(value) => quants.iter().map(|entry| entry.0)
+            .find(|quant| Some(*quant) == value.as_str()).ok_or_else(changed),
+    }
+}
+
 fn check_selection(models: &Path, keys: &[String]) -> Result<(), String> {
     let selection = models::try_load_selection(models).map_err(|e| e.to_string())?;
     for key in keys.iter().filter(|k| k.starts_with("qwen-")) {
-        let quant = match selection.get("qwen_tts_quant") {
-            None => crate::engines::qwen_tts::QUANTS[0].0,
-            Some(value) => value.as_str().ok_or_else(|| changed().detail)?,
-        };
+        let quant = selected_quant(&selection).map_err(|e| e.detail)?;
         if key.split_once(':').map(|(_, q)| q) != Some(quant) {
             return Err(changed().detail);
         }
