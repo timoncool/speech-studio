@@ -8,13 +8,18 @@ import { bundles, LANGS } from "../src/locales/additions";
 import additions from "../src/locales/additions/issue082.json";
 
 const consent = vi.hoisted(() => vi.fn<() => Promise<boolean>>());
-vi.mock("../src/lib/cloudConsent", () => ({ CLOUD_ENGINE_NAMES: { higgs: "test" }, askCloud: consent }));
+vi.mock("../src/lib/cloudConsent", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/cloudConsent")>(),
+  askCloud: consent,
+}));
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
-vi.mock("../src/lib/engines", () => ({ useEngines: () => [] }));
+vi.mock("../src/lib/engines", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/engines")>(),
+  useEngines: () => [{ id: "higgs", name: "Higgs" }, { id: "openrouter", name: "OpenRouter" }],
+}));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
-vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
 
 const { default: ProjectsHome } = await vi.importActual<{
@@ -40,8 +45,10 @@ const post = vi.fn<(path: string, init: RequestInit) => Promise<Response>>();
 const flush = vi.fn<() => Promise<void>>();
 let container: HTMLDivElement;
 let root: Root;
+let platform: string;
 
 beforeEach(() => {
+  platform = "windows";
   const storage = new Map<string, string>();
   vi.stubGlobal("localStorage", {
     getItem: (key: string) => storage.get(key) ?? null,
@@ -55,6 +62,9 @@ beforeEach(() => {
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url, location.href).pathname;
     if (init.method === "POST") return post(path, init);
+    if (path === "/engine/presets") return Response.json({
+      presets: [], current: "local", hardware: { platform, ready_tts: [], ffmpeg_available: true },
+    });
     if (path === "/projects") return Response.json({ projects: [] });
     throw new Error(path);
   });
@@ -239,16 +249,20 @@ it("does not create empty projects and retries failed imports with the same inpu
 });
 
 it("locks a batch before consent, snapshots the target and voices each file once", async () => {
+  platform = "macos-arm64";
+  localStorage.setItem("speech.start.macEngine", "openrouter");
   await home();
   await toggle();
   type("300");
   consent.mockResolvedValueOnce(false);
   await select(".txt,.md");
+  expect(consent).toHaveBeenCalledExactlyOnceWith("speech", "OpenRouter");
   expect(post).not.toHaveBeenCalled();
   let allow!: () => void;
   consent.mockReturnValueOnce(new Promise<boolean>(resolve => { allow = () => resolve(true); }));
   await select(".txt,.md", files, true);
   expect(consent).toHaveBeenCalledTimes(2);
+  expect(post).not.toHaveBeenCalled();
   type("100");
   for (const id of ["one", "two"]) {
     reply({ project_id: id, project: {} });
@@ -257,7 +271,7 @@ it("locks a batch before consent, snapshots the target and voices each file once
   await act(async () => { allow(); });
   expect(post.mock.calls.map(([route]) => route)).toEqual(["/projects", "/projects/one/synth", "/projects", "/projects/two/synth"]);
   for (const [i, source] of sources.entries()) {
-    expect(body(i * 2)).toEqual({ name: source.name.slice(0, -4), text: source.text, voice: null, engine: "higgs", lang: "auto", split: "paragraphs", block_chars: 300 });
+    expect(body(i * 2)).toEqual({ name: source.name.slice(0, -4), text: source.text, voice: null, engine: "openrouter", lang: "auto", split: "paragraphs", block_chars: 300 });
   }
   expect(api.watchJob).toHaveBeenCalledTimes(2);
 });
@@ -269,6 +283,8 @@ it("keeps independent batch statuses and skips synthesis on bad responses", asyn
   reply({ project_id: "good" });
   reply({ job_id: "job" });
   await select(".txt,.md", [...files, new File(["ok"], "good.txt")]);
+  expect(consent).not.toHaveBeenCalled();
+  expect(body(0).engine).toBe("higgs");
   expect(body(0)).not.toHaveProperty("block_chars");
   expect(post.mock.calls.map(([route]) => route)).toEqual(["/projects", "/projects", "/projects", "/projects/good/synth"]);
   expect(container.querySelectorAll('[role="alert"]')).toHaveLength(2);

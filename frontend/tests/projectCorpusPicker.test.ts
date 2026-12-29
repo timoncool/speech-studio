@@ -8,7 +8,8 @@ import { bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import fk008 from "../src/locales/additions/fk008.json";
 import type { BookPreview } from "../src/lib/speech";
 
-vi.mock("../src/lib/engines", () => ({
+vi.mock("../src/lib/engines", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/engines")>(),
   useEngines: () => [{ id: "higgs", name: "Higgs" }, { id: "qwen", name: "Qwen" }],
 }));
 vi.mock("../src/components/speech/VoicePicker", () => ({
@@ -18,14 +19,13 @@ vi.mock("../src/components/speech/VoicePicker", () => ({
       onChange: (event: ChangeEvent<HTMLInputElement>) => onChange(event.target.value),
     }),
 }));
-vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null }));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
 
 vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response()));
 const { default: i18n } = await import("../src/lib/i18n");
 await i18n.changeLanguage("ru");
-const { BASE, WINDOW_ID } = await import("../src/lib/api");
+const { api, BASE, WINDOW_ID } = await import("../src/lib/api");
 const { speechApi } = await import("../src/lib/speech");
 const { default: ProjectsHome } = await vi.importActual<{
   default: ComponentType<{ onOpen: (pid: string) => void }>;
@@ -150,6 +150,10 @@ describe("ProjectsHome phrase sets", () => {
   beforeEach(async () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.stubGlobal("fetch", request.mockReset());
+    vi.spyOn(api, "hwPresets").mockResolvedValue({
+      presets: [], current: "local",
+      hardware: { platform: "windows", gpuName: "", totalVramGb: 0, totalRamGb: 16, hasGpu: false, recommended: "local", reason: "" },
+    });
     localStorage.removeItem("speech.start.way");
     onOpen.mockReset();
     container = document.createElement("div");
