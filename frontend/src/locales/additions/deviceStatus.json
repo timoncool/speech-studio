@@ -1,0 +1,140 @@
+{
+  "en": {
+    "deviceStatus": {
+      "cpu": "CPU",
+      "mixed": "Metal + CPU (mixed)",
+      "card": "GPU {{number}}",
+      "active": "Active: {{number}}",
+      "shared": "Shared RAM",
+      "used": "Used on device",
+      "total": "Total",
+      "free": "Available",
+      "sensor": "System GPU sensor (not assignment)",
+      "load": "Load",
+      "tasks": {
+        "asr": "Speech recognition",
+        "diar": "Speaker separation",
+        "tts": "Speech synthesis",
+        "clon": "Voice cloning",
+        "voice-gate": "Voice verification",
+        "wake-word": "Wake word",
+        "unknown": "Unknown task"
+      }
+    }
+  },
+  "ru": {
+    "deviceStatus": {
+      "cpu": "Процессор",
+      "mixed": "Metal + ЦП (смешанный)",
+      "card": "Видеокарта {{number}}",
+      "active": "Активно: {{number}}",
+      "shared": "Общая ОЗУ",
+      "used": "Занято на устройстве",
+      "total": "Всего",
+      "free": "Доступно",
+      "sensor": "Датчик видеокарты системы (не назначение)",
+      "load": "Нагрузка",
+      "tasks": {
+        "asr": "Распознавание речи",
+        "diar": "Разделение дикторов",
+        "tts": "Синтез речи",
+        "clon": "Клонирование голоса",
+        "voice-gate": "Проверка голоса",
+        "wake-word": "Слово активации",
+        "unknown": "Неизвестная задача"
+      }
+    }
+  },
+  "zh": {
+    "deviceStatus": {
+      "cpu": "处理器",
+      "mixed": "Metal + CPU（混合）",
+      "card": "显卡 {{number}}",
+      "active": "运行中：{{number}}",
+      "shared": "共享内存",
+      "used": "设备已用",
+      "total": "总计",
+      "free": "可用",
+      "sensor": "系统显卡传感器（非任务分配）",
+      "load": "负载",
+      "tasks": {
+        "asr": "语音识别",
+        "diar": "说话人分离",
+        "tts": "语音合成",
+        "clon": "声音克隆",
+        "voice-gate": "声音验证",
+        "wake-word": "唤醒词",
+        "unknown": "未知任务"
+      }
+    }
+  },
+  "es": {
+    "deviceStatus": {
+      "cpu": "Procesador",
+      "mixed": "Metal + CPU (mixto)",
+      "card": "GPU n.º {{number}}",
+      "active": "En ejecución: {{number}}",
+      "shared": "RAM compartida",
+      "used": "Uso del dispositivo",
+      "total": "Capacidad total",
+      "free": "Disponible",
+      "sensor": "Sensor de GPU del sistema (no indica asignación)",
+      "load": "Carga",
+      "tasks": {
+        "asr": "Reconocimiento de voz",
+        "diar": "Separación de hablantes",
+        "tts": "Síntesis de voz",
+        "clon": "Clonación de voz",
+        "voice-gate": "Verificación de voz",
+        "wake-word": "Palabra de activación",
+        "unknown": "Tarea desconocida"
+      }
+    }
+  },
+  "fr": {
+    "deviceStatus": {
+      "cpu": "Processeur",
+      "mixed": "Metal + CPU (mixte)",
+      "card": "GPU n° {{number}}",
+      "active": "En cours : {{number}}",
+      "shared": "Mémoire partagée",
+      "used": "Utilisée sur l’appareil",
+      "total": "Capacité totale",
+      "free": "Disponible",
+      "sensor": "Capteur GPU du système (hors affectation)",
+      "load": "Charge",
+      "tasks": {
+        "asr": "Reconnaissance vocale",
+        "diar": "Séparation des locuteurs",
+        "tts": "Synthèse vocale",
+        "clon": "Clonage vocal",
+        "voice-gate": "Vérification vocale",
+        "wake-word": "Mot d’activation",
+        "unknown": "Tâche inconnue"
+      }
+    }
+  },
+  "pt": {
+    "deviceStatus": {
+      "cpu": "Processador",
+      "mixed": "Metal + CPU (misto)",
+      "card": "GPU nº {{number}}",
+      "active": "Em execução: {{number}}",
+      "shared": "RAM compartilhada",
+      "used": "Uso no dispositivo",
+      "total": "Capacidade total",
+      "free": "Disponível",
+      "sensor": "Sensor da GPU do sistema (não indica atribuição)",
+      "load": "Carga",
+      "tasks": {
+        "asr": "Reconhecimento de fala",
+        "diar": "Separação de falantes",
+        "tts": "Síntese de fala",
+        "clon": "Clonagem de voz",
+        "voice-gate": "Verificação de voz",
+        "wake-word": "Palavra de ativação",
+        "unknown": "Tarefa desconhecida"
+      }
+    }
+  }
+}

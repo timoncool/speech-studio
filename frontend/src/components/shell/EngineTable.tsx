@@ -2,6 +2,8 @@ import { useTranslation } from "react-i18next";
 import { Check, Download, Minus } from "lucide-react";
 import { CLOUD_ENGINES, useEngines } from "../../lib/engines";
 import { openSettings } from "../../lib/settingsNav";
+import { assignmentText, useAssignments } from "../../lib/deviceStatus";
+import { openDeviceTargets } from "../../lib/deviceTargets";
 
 const yes = (on: boolean, label: string) => on
   ? <Check size={13} className="text-[var(--color-accent)]" aria-label={label} />
@@ -9,7 +11,8 @@ const yes = (on: boolean, label: string) => on
 
 /** What each voicing engine can do, read from the engines themselves, to choose one for a project. */
 export default function EngineTable({ onDownload }: { onDownload?: (engineId: string) => void }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const mapping = useAssignments();
   const engines = useEngines();
   if (!engines) return <p className="text-[12px] text-[var(--color-muted)]">{t("engineTable.loading")}</p>;
   const head = "px-1.5 py-1.5 text-left align-bottom font-medium leading-tight text-[11px] text-[var(--color-muted)]";
@@ -46,7 +49,14 @@ export default function EngineTable({ onDownload }: { onDownload?: (engineId: st
                     </button>
                   )}
                 </td>
-                <td className={`${cell} whitespace-nowrap`}>{cloud ? t("engineTable.cloud") : t("engineTable.local")}</td>
+                <td className={cell}>
+                  {cloud ? t("engineTable.cloud") : t("engineTable.local")}
+                  {!cloud && mapping && mapping.assignments.map(row => row.model === e.id && row.route &&
+                    <button key={row.route} type="button" className="block text-left text-accent-2 focus-visible:outline-2 focus-visible:outline-accent"
+                      onClick={() => openDeviceTargets(row.route!)}>
+                      {assignmentText(row, mapping.kinds, t, i18n.language)}
+                    </button>)}
+                </td>
                 <td className={`${center} whitespace-nowrap`}>{e.languages.length ? (e.languages.length > 3 ? String(e.languages.length) : e.languages.join(", ")) : cloud ? t("engineTable.modelLangs") : t("engineTable.anyLang")}</td>
                 <td className={yesCell}>{yes(e.clone !== "none", t("engineTable.clone"))}</td>
                 <td className={center}>{e.presets.length || yes(false, t("engineTable.voices"))}</td>

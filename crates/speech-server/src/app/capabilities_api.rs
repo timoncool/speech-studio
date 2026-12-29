@@ -240,10 +240,77 @@ pub(super) async fn set_hf_mirror_source(State(st): State<AppState>, Json(body):
     (StatusCode::OK, Json(json!({ "hf_mirror": hf_mirror_saved(&st.models_root), "applied": setup::hf_mirror_on() })))
 }
 
-/// GET /hw/snapshot — снимок GPU/VRAM/темп/мощность + RAM для монитора ресурсов.
-pub(super) async fn hw_snapshot() -> Json<hw::HardwareSnapshot> {
-    Json(tokio::task::spawn_blocking(hw::snapshot).await.unwrap_or_default())
+fn monitor_snapshot(snapshot: hw::HardwareSnapshot, devices: Vec<hw::Observation>,
+    sessions: &super::component_sessions::Sessions) -> anyhow::Result<Value> {
+    use crate::components::capabilities::targets::target_id;
+    use crate::engines::profiles::ProfileSelection;
+    let locate = |target: &str| devices.iter().position(|row| row.keys.iter().any(|key| match key {
+        hw::DeviceKey::Cpu => target_id("cpu", ()) == target,
+        hw::DeviceKey::Cuda(id) => target_id("cuda", id) == target,
+        hw::DeviceKey::Vulkan(id) => target_id("vulkan", id) == target,
+        hw::DeviceKey::MetalAndCpu => false,
+    }));
+    let mut assignments = Vec::new();
+    for route in sessions.requested_devices()?.keys() {
+        let status = sessions.device_status(route)?;
+        let selection = ProfileSelection {
+            route_id: route.clone(), session: Default::default(), request: Default::default(),
+            resource: None, target_id: None,
+        };
+        let mut row = match selection.checked(None) {
+            Ok(spec) => json!({"route":route, "model":spec["model"], "task":spec["task"]}),
+            Err(_) if matches!(route.as_str(), "voice-gate" | "wake-word") => json!({"task":route}),
+            Err(_) => json!({"task":"unknown"}),
+        };
+        if let Some(plan) = status.planned {
+            row["planned"] = json!(locate(&plan.candidate.target_id));
+        }
+        if status.pending {
+            row["pending"] = json!(locate(&status.requested.request.requested_target_id));
+            row["automatic"] = json!(status.requested.request.automatic);
+        }
+        if let [run] = status.running.as_slice() {
+            row["running"] = json!(locate(&run.candidate.target_id));
+        } else if !status.running.is_empty() {
+            row["running"] = Value::Null;
+        }
+        assignments.push(row);
+    }
+    let mut wire = serde_json::to_value(&snapshot)?;
+    let name = snapshot.gpu_name.to_ascii_lowercase();
+    if name.contains("gpu-") || name.contains("uuid") || name.contains("pci")
+        || name.contains([':', '/', '\\']) || name.split(|ch: char| !ch.is_ascii_hexdigit()).any(|part| part.len() >= 12) {
+        wire["gpuName"] = json!("GPU");
+    }
+    wire["devices"] = json!(devices);
+    wire["assignments"] = json!(assignments);
+    Ok(wire)
 }
+
+pub(super) async fn hw_snapshot(State(st): State<AppState>) -> Result<Json<Value>, StatusCode> {
+    tokio::task::spawn_blocking(move || {
+        let snapshot = hw::snapshot();
+        let inventory = hw::local_inventory();
+        // Cached inventory describes topology, not current free memory.
+        let cuda = match inventory.cuda {
+            hw::Availability::Unsupported => None,
+            _ => match hw::cards::inventory() {
+                Ok(scan) => Some(scan),
+                Err(hw::cards::Error::NoDevice | hw::cards::Error::NoDriver) => None,
+                Err(error) => {
+                    tracing::debug!("GPU metrics unavailable: {error:?}");
+                    None
+                }
+            },
+        };
+        let devices = hw::observations(&snapshot, &inventory, cuda.as_ref());
+        monitor_snapshot(snapshot, devices, &crate::model_storage::sessions(&st.repo_root))
+    }).await.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+        .map(Json).map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+#[cfg(test)]
+mod device_status_tests;
 
 #[cfg(test)]
 mod tests {

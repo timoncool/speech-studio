@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { ApiError, postCoded, SELECTION_CHANGED } from "./api";
 import { refreshEngines } from "./engines";
+import { openSettings } from "./settingsNav";
+import i18n from "./i18n";
 import { updateCode } from "./componentUpdates";
 import { sameFields, type ModelRoute, type Package } from "./modelRoutes";
 
@@ -47,6 +49,32 @@ export function useDeviceState(key: string) {
 }
 
 export const validTarget = (value: string) => /^t1-[a-f0-9]{64}$/.test(value);
+
+let cancelNavigation: (() => void) | undefined;
+export function openDeviceTargets(route: string) {
+  cancelNavigation?.();
+  openSettings("models");
+  // ModelRouteSettings mounts after the setup response and owns the controlled select.
+  function selectRoute() {
+    const selector = Array.from(document.querySelectorAll<HTMLSelectElement>("select[aria-label]"))
+      .find(item => item.getAttribute("aria-label") === i18n.t("modelSettings.title") &&
+        Array.from(item.options).some(option => option.value === route));
+    if (!selector) return;
+    cancelNavigation?.();
+    selector.value = route;
+    selector.dispatchEvent(new Event("change", { bubbles: true }));
+    selector.focus();
+  }
+  const observer = new MutationObserver(selectRoute);
+  const timeout = window.setTimeout(() => cancelNavigation?.(), 10000);
+  cancelNavigation = () => {
+    observer.disconnect();
+    window.clearTimeout(timeout);
+    cancelNavigation = undefined;
+  };
+  observer.observe(document.body, { subtree: true, childList: true });
+  selectRoute();
+}
 
 export async function chooseDevice(route: ModelRoute, pkg: Package, targetId: string, plan?: Plan) {
   const session = pkg.session ?? {};

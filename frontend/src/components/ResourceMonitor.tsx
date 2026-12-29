@@ -1,8 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { createPortal } from "react-dom";
 import { Move, PictureInPicture2, Minimize2 } from "lucide-react";
-import { api, type HwSnapshot } from "../lib/api";
+import { assignmentText, deviceLabel, useMonitor, validBytes } from "../lib/deviceStatus";
+import { openDeviceTargets } from "../lib/deviceTargets";
+import { fmtBytes } from "../lib/format";
 import { named } from "../lib/a11y";
 import { pageZoom } from "../lib/uiScale";
 import { useFloatable, dockSlot } from "../lib/useFloatable";
@@ -19,7 +21,6 @@ function moreTrigger(slot: HTMLElement) {
 }
 
 const PANEL_WIDTH = 248;
-const gb = (n: number) => n / 1024 ** 3;
 
 function heat(pct: number): string {
   if (pct >= 90) return "var(--color-danger, #ef4444)";
@@ -51,11 +52,8 @@ function Bar({ label, pct, right }: { label: string; pct: number; right: string 
 }
 
 export default function ResourceMonitor() {
-  const { t } = useTranslation();
-  const unitGb = t("units.gb");
-  const fmtGb = (n: number) => `${gb(n).toFixed(1)} ${unitGb}`;
-  const [hw, setHw] = useState<HwSnapshot | null>(null);
-  const [ok, setOk] = useState(true);
+  const { t, i18n } = useTranslation();
+  const hw = useMonitor();
   const { floating, pos, panelRef, pop, dock, dragging, onDragStart } = useFloatable("monitor", {
     x: window.innerWidth / pageZoom() - PANEL_WIDTH - 20, y: 64,
   });
@@ -80,24 +78,19 @@ export default function ResourceMonitor() {
     }
   });
 
-  useEffect(() => {
-    let alive = true;
-    const poll = async () => {
-      try { const s = await api.hwSnapshot(); if (alive) { setHw(s); setOk(true); } }
-      catch { if (alive) setOk(false); }
-    };
-    poll();
-    const timer = window.setInterval(poll, 1000);
-    return () => { alive = false; window.clearInterval(timer); };
-  }, []);
-
-  if (!ok || !hw || (!hw.gpuName && hw.totalRam === 0)) return null;
-
-  const vramPct = hw.totalVram ? (hw.usedVram / hw.totalVram) * 100 : 0;
-  const ramPct = hw.totalRam ? (hw.usedRam / hw.totalRam) * 100 : 0;
-  const powerPct = hw.powerLimit ? (hw.powerDraw / hw.powerLimit) * 100 : 0;
-  const hasGpu = !!hw.gpuName;
-  const lead = hasGpu ? hw.gpuUtilization : ramPct;
+  if (!hw) return null;
+  const lang = i18n.language;
+  const kinds = hw.devices?.map(device => device.kind);
+  const running = hw.assignments?.filter(row => row.running !== undefined);
+  const unknown = t("queue84.unknown");
+  const active = kinds && running && running.length > 0
+    ? running.length === 1 ? deviceLabel(kinds, running[0].running!, t, lang)
+      : t("deviceStatus.active", { number: running.length.toLocaleString(lang) })
+    : unknown;
+  const ramPct = validBytes(hw.usedRam, hw.totalRam) ? hw.usedRam / hw.totalRam * 100 : null;
+  const lead = ramPct ?? 0;
+  const bytes = (value: number | null, total: number | null) =>
+    validBytes(value, total) ? fmtBytes(value) : unknown;
 
   // компактный чип в шапке (докнутый режим)
   if (!floating) {
@@ -112,8 +105,10 @@ export default function ResourceMonitor() {
       }}
         className="inline-flex shrink-0 whitespace-nowrap items-center gap-2 px-2.5 h-8 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] hover:border-[var(--color-accent)] transition-colors focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
         <Dot pct={lead} />
-        {hasGpu && <span className="mono text-[11px] tabular-nums">{Math.round(hw.gpuUtilization)}%</span>}
-        <span className="mono text-[10px] text-[var(--color-muted)] tabular-nums hidden lg:inline">{hasGpu ? `${fmtGb(hw.usedVram)}/${fmtGb(hw.totalVram)}` : `RAM ${Math.round(ramPct)}%`}</span>
+        <span className="mono text-[11px] tabular-nums">{active}</span>
+        {ramPct !== null && <span className="mono text-[10px] text-muted tabular-nums hidden lg:inline">
+          {t("deviceTargets.ram")} {Math.round(ramPct).toLocaleString(lang)}%
+        </span>}
         <PictureInPicture2 size={13} className="text-[var(--color-muted)]" />
       </button>,
       slot,
@@ -129,8 +124,7 @@ export default function ResourceMonitor() {
           className={`flex flex-1 min-w-0 items-center gap-2 pl-3 h-11 touch-none ${dragging ? "cursor-grabbing" : "cursor-grab"}`}>
           <Move size={12} className="text-[var(--color-muted)]" />
           <Dot pct={lead} />
-          <span className="text-[12px] font-semibold truncate flex-1">{hasGpu ? hw.gpuName.replace(/NVIDIA GeForce /i, "") : t("monitor.title")}</span>
-          {hasGpu && <span className="mono truncate max-w-1/3 text-[11px] text-[var(--color-muted)]">{Math.round(hw.temperature)}°</span>}
+          <span className="text-[12px] font-semibold truncate flex-1">{t("monitor.title")}</span>
         </div>
         <button ref={dockButton} type="button" {...named(t("float.dock"))} onClick={() => {
           action.current = "dock";
@@ -141,23 +135,48 @@ export default function ResourceMonitor() {
       </div>
       <div className="min-h-0 overflow-y-auto overscroll-contain wrap-anywhere">
         <div className="px-3 pb-3 pt-2 space-y-2.5">
-          {hasGpu && (
-            <>
-              <Bar label="GPU" pct={hw.gpuUtilization} right={`${Math.round(hw.gpuUtilization)}%`} />
-              <Bar label="VRAM" pct={vramPct} right={`${fmtGb(hw.usedVram)} / ${fmtGb(hw.totalVram)}`} />
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-[var(--color-muted)]">{t("monitor.power")}</span>
-                <span className="mono tabular-nums">{Math.round(hw.powerDraw)} / {Math.round(hw.powerLimit)} {t("units.watt")}</span>
-              </div>
-              <div className="h-1 rounded-full bg-[var(--color-surface-2)] overflow-hidden">
-                <div className="h-full rounded-full transition-[width] duration-500" style={{ width: `${Math.min(100, powerPct)}%`, background: heat(powerPct) }} />
-              </div>
-            </>
-          )}
-          <Bar label="RAM" pct={ramPct} right={`${fmtGb(hw.usedRam)} / ${fmtGb(hw.totalRam)}`} />
-          <div className="flex items-center justify-between text-[10px] text-[var(--color-muted)]">
-            <span>{t("monitor.process")}</span><span className="mono tabular-nums">{fmtGb(hw.processRam)}</span>
-          </div>
+          <p className="text-xs font-medium">{t("up08.running")}: {active}</p>
+          {kinds && hw.assignments?.map((row, index) => (
+            <div key={row.route || index} className="text-[11px] space-y-1">
+              <p>{row.model} {t(`deviceStatus.tasks.${row.task}` as const)}</p>
+              <p className="text-muted">{assignmentText(row, kinds, t, lang)}</p>
+              {row.route && <button type="button" onClick={() => openDeviceTargets(row.route!)}
+                className="rounded border border-border px-2 py-1 text-accent-2 focus-visible:outline-2 focus-visible:outline-accent">
+                {t("deviceTargets.title")}
+              </button>}
+            </div>
+          ))}
+          {kinds && hw.devices?.map((device, index) => {
+            const { memory, totalBytes: total, usedBytes: used, freeBytes: free } = device;
+            const label = memory === "system" ? t("deviceTargets.ram") : memory === "shared"
+              ? t("deviceStatus.shared") : memory === "dedicated" ? t("deviceTargets.vram") : unknown;
+            return <div key={index} className="border-t border-border pt-2 text-[11px] space-y-1">
+              <p className="font-medium">{deviceLabel(kinds, index, t, lang)} · {label}</p>
+              {memory === "shared" && device.kind === "gpu" ? <p>{t("deviceTargets.ram")}</p> : <>
+                {total && validBytes(used, total)
+                  ? <Bar label={t("deviceStatus.used")} pct={used / total * 100} right={fmtBytes(used)} />
+                  : <p>{t("deviceStatus.used")}: {unknown}</p>}
+                <p>{t("deviceStatus.total")}: {bytes(total, total)}</p>
+                <p>{t("deviceStatus.free")}: {bytes(free, total)}</p>
+                <p className="text-muted">{t("monitor.process")}: {bytes(device.processBytes, total)}</p>
+              </>}
+            </div>;
+          })}
+          {!kinds && <>
+            {ramPct !== null && <Bar label="RAM" pct={ramPct}
+              right={fmtBytes(hw.usedRam) + " / " + fmtBytes(hw.totalRam)} />}
+            <p className="text-[11px]">{t("monitor.process")}: {hw.processRam > 0 ? bytes(hw.processRam, hw.totalRam) : unknown}</p>
+            {validBytes(hw.usedVram, hw.totalVram) && <Bar label="VRAM"
+              pct={hw.usedVram / hw.totalVram * 100} right={fmtBytes(hw.usedVram) + " / " + fmtBytes(hw.totalVram)} />}
+          </>}
+          {hw.gpuName && <div className="border-t border-border pt-2 text-[11px] space-y-1">
+            <p>{t("deviceStatus.sensor")}</p>
+            {Number.isFinite(hw.gpuUtilization) && hw.gpuUtilization > 0 && hw.gpuUtilization <= 100 &&
+              <Bar label="GPU" pct={hw.gpuUtilization} right={t("deviceStatus.load") + ": " + hw.gpuUtilization.toLocaleString(lang) + "%"} />}
+            {Number.isFinite(hw.temperature) && hw.temperature > 0 && <p>{hw.temperature.toLocaleString(lang)}°</p>}
+            {Number.isFinite(hw.powerLimit) && hw.powerLimit > 0 && Number.isFinite(hw.powerDraw) && hw.powerDraw > 0 &&
+              <p>{t("monitor.power")}: {Math.round(hw.powerDraw).toLocaleString(lang)} / {Math.round(hw.powerLimit).toLocaleString(lang)} {t("units.watt")}</p>}
+          </div>}
         </div>
       </div>
     </div>

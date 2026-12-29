@@ -176,9 +176,111 @@ pub fn refresh_local_inventory() -> Arc<LocalInventory> {
     LOCAL.read(true, LocalInventory::probe)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Observation {
+    #[serde(skip)]
+    pub keys: Vec<DeviceKey>,
+    kind: &'static str,
+    memory: &'static str,
+    total_bytes: Option<u64>,
+    free_bytes: Option<u64>,
+    used_bytes: Option<u64>,
+    process_bytes: Option<u64>,
+}
+
+impl Observation {
+    fn new(key: DeviceKey, kind: &'static str, memory: &'static str,
+        total: Option<u64>, free: Option<u64>, process: Option<u64>) -> Self {
+        let total_bytes = total.filter(|n| (1..=9_007_199_254_740_991).contains(n));
+        let free_bytes = free.filter(|n| total_bytes.is_some_and(|size| *n <= size));
+        let used_bytes = total_bytes.zip(free_bytes).and_then(|(size, available)| size.checked_sub(available));
+        let process_bytes = process.filter(|n| *n > 0 && total_bytes.is_some_and(|size| *n <= size));
+        Self { keys: vec![key], kind, memory, total_bytes, free_bytes, used_bytes, process_bytes }
+    }
+}
+
+pub(crate) fn observations(snapshot: &HardwareSnapshot, inventory: &LocalInventory,
+    cuda: Option<&cards::Inventory>) -> Vec<Observation> {
+    let (host, kind, memory) = match inventory.host {
+        HostPackage::Cpu => (DeviceKey::Cpu, "cpu", "system"),
+        HostPackage::MetalAndCpu => (DeviceKey::MetalAndCpu, "mixed", "shared"),
+    };
+    let mut rows = vec![Observation::new(host, kind, memory, Some(snapshot.total_ram),
+        snapshot.total_ram.checked_sub(snapshot.used_ram), Some(snapshot.process_ram))];
+    let cuda = cuda.filter(|scan| scan.complete);
+    if let Some(scan) = cuda {
+        for card in &scan.cards {
+            let Some(id) = &card.id else { continue };
+            if scan.cards.iter().filter(|other| other.id.as_ref() == Some(id)).count() != 1 { continue; }
+            rows.push(Observation::new(DeviceKey::Cuda(id.clone()), "gpu", "dedicated",
+                card.total_bytes, card.free_bytes, None));
+        }
+    }
+    if let Availability::Available(cards) = &inventory.vulkan {
+        for card in cards {
+            let key = DeviceKey::Vulkan(card.id.clone());
+            if let Some(id) = cuda.and_then(|scan| card.cuda_id(scan).ok()) {
+                if let Some(row) = rows.iter_mut().find(|r| r.keys.contains(&DeviceKey::Cuda(id.clone()))) {
+                    if card.memory == VideoMemory::Unified {
+                        *row = Observation::new(DeviceKey::Cuda(id.clone()), "gpu", "shared", None, None, None);
+                    }
+                    row.keys.push(key);
+                }
+                continue;
+            }
+            // An unmatched NVIDIA adapter may alias an existing CUDA budget.
+            if card.nvidia && (cuda.is_some_and(|scan| !scan.cards.is_empty()) ||
+                matches!(inventory.cuda, Availability::Available(_))) {
+                continue;
+            }
+            let (memory, total) = match card.memory {
+                VideoMemory::DeviceLocalHeap(bytes) => ("dedicated", Some(bytes)),
+                VideoMemory::Unified => ("shared", None),
+                VideoMemory::Unknown => ("unknown", None),
+            };
+            rows.push(Observation::new(key, "gpu", memory, total, None, None));
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_name_cards_and_shared_memory_have_distinct_rows_without_identifiers() {
+        let mut cards = vulkan::tests::cards(&[1, 2]).unwrap();
+        for card in &mut cards {
+            card.name = "GPU-secret".into();
+            card.nvidia = false;
+        }
+        cards[0].memory = VideoMemory::DeviceLocalHeap(1024);
+        cards[1].memory = VideoMemory::Unified;
+        let inventory = LocalInventory::read(HostPackage::Cpu, true,
+            || Err(cards::Error::NoDevice), || Ok(cards));
+        let rows = observations(&HardwareSnapshot::default(), &inventory, None);
+        assert_eq!(rows.len(), 3);
+        assert!(rows[1].keys != rows[2].keys);
+        assert_eq!(rows[1].total_bytes, Some(1024));
+        assert_eq!(rows[1].free_bytes, None);
+        assert_eq!(rows[2].memory, "shared");
+        assert_eq!(rows[2].total_bytes, None);
+        let wire = serde_json::to_string(&rows).unwrap();
+        assert!(!wire.contains("secret") && !wire.contains("keys"));
+    }
+
+    #[test]
+    fn card_memory_is_not_process_memory() {
+        let sample = |total, free| Observation::new(DeviceKey::Cpu, "gpu", "dedicated", Some(total), Some(free), None);
+        let row = sample(100, 40);
+        assert_eq!(row.used_bytes, Some(60));
+        assert_eq!(row.process_bytes, None);
+        assert_eq!(sample(0, 0).free_bytes, None);
+        assert_eq!(sample(100, 101).used_bytes, None);
+        assert_eq!(sample(u64::MAX, 0).total_bytes, None);
+    }
 
     #[test]
     fn cpu_needs_no_driver_and_explicit_choices_do_not_fall_back() {
