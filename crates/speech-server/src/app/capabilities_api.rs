@@ -11,6 +11,7 @@ use serde_json::Value;
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static TEST_ROUTES: Value;
+    pub(super) static APPLE_RUNTIME: (acpp_server::ServerConfig, std::path::PathBuf);
 }
 
 pub(super) fn device_state(row: &mut Value, status: &super::component_sessions::devices::Status) {
@@ -131,7 +132,83 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
     }))
 }
 
+pub(super) fn apple_silicon() -> bool {
+    #[cfg(test)]
+    if APPLE_RUNTIME.try_with(|_| ()).is_ok() {
+        return true;
+    }
+    cfg!(all(target_os = "macos", target_arch = "aarch64"))
+}
+
+pub(super) async fn apple_models(st: &AppState) -> Result<(Vec<String>, Option<String>), String> {
+    use crate::engines::acpp;
+    let root = st.repo_root.clone();
+    let library = st.models_root.clone();
+    #[cfg(test)]
+    let fixture = APPLE_RUNTIME.try_with(|(config, _)| config.clone()).ok();
+    #[cfg(not(test))]
+    let fixture: Option<acpp_server::ServerConfig> = None;
+    tokio::task::spawn_blocking(move || {
+        let selection = models::try_load_selection(&library).map_err(|e| e.to_string())?;
+        let mut ready = Vec::new();
+        if let Ok(build) = acpp::build_for(models::server_choice(&library, "tts_backend")) {
+            let server = acpp_server::SERVERS.running(build.backend()).filter(|s| s.alive());
+            let config = fixture.as_ref().or_else(|| server.as_ref().map(|s| s.config()));
+            if let Some(config) = config.filter(|c| c.exe == acpp::exe(&root, build)
+                && c.data_dir == root.join("logs").join(build.folder())) {
+                let higgs = acpp::higgs_gguf(&library);
+                let mut entries = acpp::server_models(&library, higgs.is_file().then_some(higgs.as_path()), None);
+                for stress in [false, true] {
+                    entries.extend(speech_engines::qwen::server_model(&library, &models::qwen_quant(&library), stress));
+                }
+                for engine in crate::engines::for_window(&library) {
+                    if engine.unavailable.is_some() { continue; }
+                    let Some(entry) = entries.iter().find(|m| m.id == engine.id) else { continue };
+                    if !config.models.iter().any(|m| m.id == entry.id) { continue; }
+                    let mut row = json!({});
+                    match crate::components::capabilities::check_speech(config, entry, &mut row, build,
+                        &std::sync::atomic::AtomicBool::new(false)) {
+                        Ok(()) => ready.push(entry.id.clone()),
+                        Err(error) => tracing::warn!("{} unconfirmed: {error}", entry.id),
+                    }
+                }
+                if server.is_some_and(|s| !s.alive() || !acpp_server::SERVERS.running(build.backend())
+                    .is_some_and(|current| std::sync::Arc::ptr_eq(&s, &current))) {
+                    ready.clear();
+                }
+            }
+        }
+        let mut llm = None;
+        if selection["llm_provider"] == "server" {
+            let model = models::server_model(&library, "llm");
+            if let Some(url) = models::assistant_server_url(&selection).filter(|url|
+                !model.is_empty() && reqwest::Url::parse(url).is_ok_and(|u|
+                    matches!(u.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")))) {
+                let endpoint = format!("{}/v1/models", dub_llm::server_base(url));
+                let reply = acpp::request_local(&endpoint, None, std::time::Duration::from_secs(2),
+                    &std::sync::atomic::AtomicBool::new(false))
+                    .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).map_err(|e| e.to_string()));
+                match reply {
+                    Ok(body) if body["data"].as_array().is_some_and(|rows| rows.iter().any(|m| m["id"] == model)) =>
+                        llm = Some(model),
+                    Ok(_) => tracing::warn!("local LLM not listed"),
+                    Err(error) => tracing::warn!("local LLM unconfirmed: {error}"),
+                }
+            }
+        }
+        if selection != models::try_load_selection(&library).map_err(|e| e.to_string())? {
+            return Err("selection_changed".into());
+        }
+        Ok((ready, llm))
+    }).await.map_err(|e| e.to_string())?
+}
+
 pub(super) async fn which_ffmpeg(st: &AppState) -> bool {
+    #[cfg(test)]
+    if let Ok(path) = APPLE_RUNTIME.try_with(|(_, path)| path.clone()) {
+        use crate::audio::media::smoke;
+        return smoke::ffmpeg_dir(&st.repo_root, &[path], smoke::matching_version).is_ok();
+    }
     if !cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         return setup::ffmpeg_on_path();
     }

@@ -200,7 +200,44 @@ pub async fn proxy_test(State(st): State<AppState>, Json(body): Json<Value>) -> 
 
 // ─── Пресеты железа: GET /engine/presets (список + детект GPU + рекомендация + текущий), POST /engine/preset {id} ──
 
+async fn apple_inventory(st: &AppState) -> Result<Value, String> {
+    use crate::engines::presets::{by_id, APPLE_LOCAL};
+    let (models, media) = tokio::join!(
+        super::capabilities_api::apple_models(st), super::capabilities_api::which_ffmpeg(st)
+    );
+    let (tts, llm) = models?;
+    let selection = models::try_load_selection(&st.models_root).map_err(|e| e.to_string())?;
+    let local = models::tts_provider(&st.models_root) == "local" && selection["llm_provider"] == "server";
+    let state = if !local { "unavailable" }
+        else if tts.is_empty() || llm.is_none() { "unconfirmed" }
+        else { "ready" };
+    let custom = by_id("custom").expect("custom preset");
+    let current = if APPLE_LOCAL.keys.iter().all(|&(key, value)| selection[key] == value) {
+        APPLE_LOCAL.id
+    } else { custom.id };
+    Ok(json!({
+        "current": current,
+        "hardware": {
+            "platform":"macos-arm64", "ffmpeg_available":media, "ready_tts":tts,
+            "recommended":if media && state == "ready" { APPLE_LOCAL.id } else { custom.id },
+            "reason":"", "gpuName":"", "totalVramGb":0, "hasGpu":false,
+            "totalRamGb":hw::snapshot().total_ram as f64 / hw::GIB
+        },
+        "presets":[
+            {"id":APPLE_LOCAL.id, "title":(APPLE_LOCAL.title)(), "subtitle":(APPLE_LOCAL.subtitle)(),
+             "availability":{"state":state, "reason":null, "tts":tts.first(), "llm":llm}},
+            {"id":custom.id, "title":(custom.title)(), "subtitle":(custom.subtitle)()}
+        ]
+    }))
+}
+
 pub async fn presets_list(State(st): State<AppState>) -> Response {
+    if super::capabilities_api::apple_silicon() {
+        return match apple_inventory(&st).await {
+            Ok(inventory) => Json(inventory).into_response(),
+            Err(error) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error}))).into_response(),
+        };
+    }
     let models_root = st.models_root.clone();
     let lookup = move || {
         let rec = crate::engines::presets::recommend();
@@ -227,7 +264,21 @@ pub async fn presets_list(State(st): State<AppState>) -> Response {
 
 pub async fn preset_apply(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    match crate::engines::presets::apply(&st.models_root, &id) {
+    use crate::engines::presets;
+    let result = if super::capabilities_api::apple_silicon() && id != "custom" {
+        let inventory = match apple_inventory(&st).await {
+            Ok(value) => value,
+            Err(error) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error}))).into_response(),
+        };
+        if id != presets::APPLE_LOCAL.id || inventory["hardware"]["ffmpeg_available"] != true
+            || inventory["presets"][0]["availability"]["state"] != "ready" {
+            return (StatusCode::CONFLICT, Json(json!({"error":"preset_unavailable"}))).into_response();
+        }
+        presets::apply_preset(&st.models_root, &presets::APPLE_LOCAL)
+    } else {
+        presets::apply(&st.models_root, &id)
+    };
+    match result {
         Ok(applied) => Json(json!({
             "ok": true,
             "id": id,

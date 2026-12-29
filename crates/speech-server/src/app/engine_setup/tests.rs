@@ -32,13 +32,87 @@ async fn preset_inventory_keeps_custom_selection_and_reports_media_capability() 
     let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
     let body: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(body["current"], "custom");
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     assert_eq!(body["presets"].as_array().unwrap().len(), crate::engines::presets::PRESETS.len());
+    assert!(body["presets"].as_array().unwrap().iter().any(|p| p["id"] == "custom"));
     assert!(body["hardware"]["recommended"].is_string());
     assert!(body["hardware"]["platform"].is_string());
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     assert_eq!(body["hardware"]["platform"], "macos-arm64");
     assert_eq!(body["hardware"]["ffmpeg_available"], ffmpeg);
     assert_eq!(std::fs::read(file).unwrap(), before);
+}
+
+#[tokio::test]
+async fn verify29_apple_presets_require_live_local_models() {
+    use crate::app::capabilities_api::APPLE_RUNTIME;
+    use crate::engines::acpp;
+    use axum::{body::Body, http::Request};
+    use dub_llm::test_http::{serve, Reply};
+    use tower::ServiceExt;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let media = crate::audio::media::smoke::installed_pair(&root.join("Homebrew tools"), true);
+    let build = acpp::build_for("cpu").unwrap();
+    let backend = acpp::backend_key(build.backend());
+    let mut replies = Vec::new();
+    for available in [false, true, true, true, true] {
+        replies.push(Reply::json(200, if backend == "metal" {
+            r#"{"backend":"metal","status":"ok"}"#
+        } else { r#"{"backend":"cpu","status":"ok"}"# }));
+        replies.push(Reply::json(200, if available {
+            r#"{"data":[{"id":"supertonic","params":[]}]}"#
+        } else { r#"{"data":[]}"# }));
+    }
+    let speech = serve(replies);
+    let director = serve([true, true, true, false, false].into_iter().map(|available|
+        Reply::json(200, if available { r#"{"data":[{"id":"gemma"}]}"# }
+            else { r#"{"data":[{"id":"other"}]}"# })).collect());
+    let mut st = crate::AppState::new(root);
+    crate::engines::ready_binding_fixture(root, "supertonic", "cpu");
+    st.models_root = selection(root, json!({
+        "tts_backend":"cpu", "llm_provider":"server", "srv_url":director.base(), "srv_llm":"gemma"
+    }));
+    let file = st.models_root.join("active.json");
+    let config = acpp::config(root, acpp::server_models(&st.models_root, None, None), build);
+    std::fs::create_dir_all(&config.data_dir).unwrap();
+    std::fs::write(config.config_path(), json!({
+        "host":"127.0.0.1", "port":reqwest::Url::parse(&speech.base()).unwrap().port().unwrap(),
+        "backend":backend,"device":0,"models":config.models
+    }).to_string()).unwrap();
+    let router = crate::build_router(st);
+    let request = |id: Option<&'static str>, status: u16| {
+        let router = router.clone();
+        let runtime = (config.clone(), media.clone());
+        async move {
+            let (builder, body) = match id {
+                Some(id) => (Request::post("/engine/preset").header("content-type", "application/json"),
+                    Body::from(json!({"id":id}).to_string())),
+                None => (Request::get("/engine/presets"), Body::empty()),
+            };
+            let req = builder.header("host", "127.0.0.1:8797").body(body).unwrap();
+            let response = APPLE_RUNTIME.scope(runtime, router.oneshot(req)).await.unwrap();
+            assert_eq!(response.status().as_u16(), status);
+            let bytes = axum::body::to_bytes(response.into_body(), 1 << 20).await.unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let missing = request(None, 200).await;
+    assert_eq!(missing["hardware"]["ready_tts"], json!([]));
+    assert_eq!(missing["presets"][0]["availability"]["state"], "unconfirmed");
+    let live = request(None, 200).await;
+    assert_eq!(live["hardware"]["ready_tts"], json!(["supertonic"]));
+    assert_eq!(live["presets"][0]["availability"]["state"], "ready");
+    assert_eq!(request(Some("apple-local"), 200).await["ok"], true);
+    let saved = std::fs::read(&file).unwrap();
+    let reopened = request(None, 200).await;
+    assert_eq!(reopened["current"], "apple-local");
+    assert_eq!(reopened["presets"][0]["availability"]["llm"], Value::Null);
+    assert_eq!(reopened["hardware"]["ready_tts"], json!(["supertonic"]));
+    request(Some("apple-local"), 409).await;
+    request(Some("custom"), 200).await;
+    assert_eq!(std::fs::read(file).unwrap(), saved);
 }
 
 fn install_files(root: &Path, id: &str) {

@@ -80,6 +80,14 @@ pub const PRESETS: &[Preset] = &[
     },
 ];
 
+pub(crate) const APPLE_LOCAL: Preset = Preset {
+    id: "apple-local",
+    title: || "Apple Silicon".into(),
+    subtitle: || "TTS + LLM".into(),
+    min_vram_gb: 0.0,
+    keys: &[("tts_provider", "local"), ("llm_provider", "server"), ("or_tts_on", "0")],
+};
+
 /// Найти пресет по id.
 pub fn by_id(id: &str) -> Option<&'static Preset> {
     PRESETS.iter().find(|p| p.id == id)
@@ -131,6 +139,11 @@ pub fn recommend() -> HardwareRecommendation {
 /// список применённых пар для показа/лога.
 pub fn apply(models_root: &Path, id: &str) -> Result<Vec<(String, String)>, String> {
     let preset = by_id(id).ok_or_else(|| t!("preset-unknown", id = id.to_string()))?;
+    apply_preset(models_root, preset)
+}
+
+pub(crate) fn apply_preset(models_root: &Path, preset: &Preset) -> Result<Vec<(String, String)>, String> {
+    let id = preset.id;
     if !preset.keys.is_empty() {
         super::models::set_slots(models_root, preset.keys)
             .map_err(|e| t!("common-write", what = id.to_string(), error = e.to_string()))?;
