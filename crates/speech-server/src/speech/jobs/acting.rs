@@ -4,13 +4,132 @@ use crate::engines::models;
 use crate::performance::{scenes::Row, types as pt};
 use crate::speech::acting::language::Preview;
 use crate::speech::preparation::reading_map::MappedReading;
+use crate::speech::acting_api::capture::Access;
+use crate::performance::compile;
+use axum::http::HeaderMap;
+use crate::jobs::{JobFn, JobMeta};
 
 mod replay_dictionary;
+mod render;
+mod attestation;
+#[cfg(test)]
+mod tests;
 mod source;
 #[cfg(test)]
 mod source_tests;
 #[cfg(test)]
 mod plan_tests;
+
+pub(in crate::speech) struct Ticket {
+    actor: String,
+    job: Option<(JobMeta, JobFn)>,
+}
+
+impl Ticket {
+    pub(in crate::speech) fn spend(&mut self) -> Result<(JobMeta, JobFn), String> {
+        if self.actor != crate::app::current_actor() {
+            return Err("acting_forbidden".into());
+        }
+        self.job.take().ok_or_else(|| "candidate already spent".into())
+    }
+}
+
+struct Attempt {
+    inputs: Inputs,
+    plan: pt::PerformancePlan,
+    keys: compile::Keys,
+    rows: Vec<Row>,
+    state: crate::AppState,
+    headers: HeaderMap,
+    access: Access,
+    recognition: crate::app::recognition::CheckModel,
+}
+
+impl Inputs {
+    pub(in crate::speech) fn ticket(
+        self, state: crate::AppState, headers: HeaderMap, access: Access,
+        plan: pt::PerformancePlan, rows: Vec<Row>, keys: compile::Keys, accepted_losses: &[String],
+    ) -> Result<Ticket, String> {
+        let paths = crate::speech::api::paths(&state);
+        let snapshot = &self.snapshot;
+        if access.target() != (snapshot.project_id.as_str(), snapshot.block_id.as_str())
+            || plan.losses != accepted_losses || self.candidate.performance.budget != 1
+            || plan.route != pt::Route::TtsStyle || !plan.commands.is_empty() || plan.conversion.is_some()
+        {
+            return Err("unconfirmed or unsupported candidate".into());
+        }
+        access.check_block(&state, &headers, None)?;
+        self.check_plan(&paths, &plan, &rows).map_err(|e| format!("{e:?}"))?;
+        let actual = compile::keys(&plan, &self.render_base, Some(&compile::Applied {
+            artifacts: self.artifacts.iter().map(|(k,v)| (k.as_str(), v.as_str())).collect(),
+            audio: BTreeMap::new(), seed: Some(self.seed),
+            fit_multiplier: self.candidate.rate.filter(|r| *r != 1.0),
+        })).map_err(|e| format!("{e:?}"))?;
+        if keys != actual { return Err("stale candidate keys".into()); }
+        let recognition = crate::app::recognition::CheckModel::selected(&paths.repo_root, &paths.models_root)?;
+        recognition.supports(&snapshot.language_plan.speech_lang.effective, true)?;
+        let meta = JobMeta::probe(Some(&snapshot.project_id));
+        let attempt = Attempt { inputs: self, state, headers, access, plan, rows, keys, recognition };
+        attempt.current()?;
+        Ok(Ticket {
+            actor: crate::app::current_actor(),
+            job: Some((meta, Box::new(move |_| attempt.run()))),
+        })
+    }
+}
+
+impl Attempt {
+    fn guard(&self) -> Result<(), String> {
+        crate::jobs::check_cancelled()?;
+        self.access.verify(&self.state, &self.headers)?;
+        let paths = &self.inputs.paths;
+        if crate::app::project_revision_at(&paths.workspace.join(&self.inputs.snapshot.project_id))?
+            != self.inputs.snapshot.revision
+        {
+            return Err(crate::app::PROJECT_CHANGED.into());
+        }
+        Ok(())
+    }
+
+    fn current(&self) -> Result<SpeechProject, String> {
+        self.guard()?;
+        self.access.check_block(&self.state, &self.headers, None)?;
+        let paths = &self.inputs.paths;
+        let snapshot = &self.inputs.snapshot;
+        let book = read_book(paths, &snapshot.project_id, snapshot.revision)?;
+        self.inputs.verify_book(paths, &book, &self.rows)?;
+        self.recognition.verify(&paths.repo_root, &paths.models_root, true)?;
+        let doc = book.performance.as_ref().ok_or("missing performance")?;
+        if doc.plans.iter().flatten().any(|p| p.id == self.plan.id) {
+            return Err("candidate plan already recorded".into());
+        }
+        let block = book.blocks().find(|b| b.id == snapshot.block_id).ok_or("missing block")?;
+        if !crate::engines::vad::installed(&paths.models_root) {
+            return Err("missing candidate VAD".into());
+        }
+        if book.settings.qc.similarity && book.voice_of(block).is_some_and(|v| preset_of(&self.inputs.engine, Some(&v)).is_none())
+            && !dub_faces::wespeaker_path(&paths.models_root).is_file()
+        {
+            return Err("missing speaker model".into());
+        }
+        let context = context(&book, block, &self.rows)?;
+        self.plan.check_current_binding(context.binding).map_err(|e| format!("{e:?}"))?;
+        let sample = self.plan.sample.as_ref().map(|reference| {
+            doc.samples.iter().flatten().find(|s| s.id == reference.id && s.purpose == reference.purpose
+                && s.consent && context.style == Some(&format!("{}@{}", s.id, s.rev)))
+                .ok_or("missing style sample")
+        }).transpose()?;
+        self.plan.check(sample).map_err(|e| format!("{e:?}"))?;
+        if let Some(sample) = sample.filter(|s| s.storage == pt::Storage::Project) {
+            crate::speech::acting::raw_take::Reader {
+                state: &self.state, headers: &self.headers, access: &self.access,
+                cancelled: &crate::jobs::cancelled,
+            }.private(sample)?;
+        }
+        self.guard()?;
+        Ok(book)
+    }
+}
 
 fn hash(value: &impl serde::Serialize) -> Result<String, String> {
     serde_json::to_string(value).map(|s| pt::digest(&s)).map_err(|e| e.to_string())
@@ -160,10 +279,11 @@ pub(in crate::speech) struct Inputs {
     document: String,
     candidate: pt::Candidate,
     model: JobSnapshot,
-    selection: QueuedSelection,
+    selection: std::sync::Arc<QueuedSelection>,
     modes: Vec<SynthesisPlan>,
     limit: f64,
     mapped: MappedReading,
+    identity: String,
 }
 
 impl Inputs {
@@ -282,10 +402,13 @@ impl Inputs {
             selected, neighbors_hash, transition: reference.transition.clone(), reference_mode: requested,
             map_version: mapped.map.version.clone(), original_key, proposed_key,
         };
+        let render_base = identity.into_render();
+        let identity = hash(&(&render_base, &snapshot, engine, &adapter_version, &voice_id,
+            voice_kind, &policy, seed, &versions))?;
         let result = Self {
-            render_base: identity.into_render(), snapshot, engine: engine.into(), adapter_version, voice_id, voice_kind, policy, seed,
+            render_base, identity, snapshot, engine: engine.into(), adapter_version, voice_id, voice_kind, policy, seed,
             artifacts: versions, reference, paths: paths.clone(), document, candidate: candidate.clone(),
-            model, selection, modes, limit, mapped: preview.mapped,
+            model, selection: std::sync::Arc::new(selection), modes, limit, mapped: preview.mapped,
         };
         result.verify(paths, candidate, rows)?;
         Ok(result)
@@ -301,6 +424,17 @@ impl Inputs {
         }
         let pid = &snapshot.project_id;
         let book = read_book(paths, pid, snapshot.revision)?;
+        self.verify_book(paths, &book, rows)
+    }
+
+    fn verify_book(&self, paths: &SpeechPaths, book: &SpeechProject, rows: &[Row]) -> Result<(), String> {
+        let snapshot = &self.snapshot;
+        if self.identity != hash(&(&self.render_base, snapshot, &self.engine, &self.adapter_version,
+            &self.voice_id, self.voice_kind, &self.policy, self.seed, &self.artifacts))?
+        {
+            return Err("modified candidate inputs".into());
+        }
+        let pid = &snapshot.project_id;
         let block = book.blocks().find(|b| b.id == snapshot.block_id).ok_or("missing block")?;
         if hash(&book)? != self.document || neighbors(&book, block, rows)? != snapshot.neighbors_hash
             || replay_dictionary::capture(paths, &book, block, &self.mapped, &snapshot.reading,
@@ -311,6 +445,20 @@ impl Inputs {
         let blocks = [(0, block)];
         self.selection.verify(paths, &book, &blocks)?;
         self.model.verify(&self.engine, render_preset(&book, block), &self.adapter_version)?;
+        let params = book.checked_params(block)?;
+        // Random draws belong to the plan, not to each verification.
+        let fixed = self.seed.to_string();
+        let requested = self.candidate.performance.seed.as_deref()
+            .or_else(|| (params.seed_mode == "random").then_some(fixed.as_str()));
+        if seed(block, &params, last_attempt(block, 1)?, requested)? != self.seed {
+            return Err("stale seed".into());
+        }
+        if let Some(profile) = &params.model_profile {
+            let JobSnapshot::Host(host) = &self.model else { return Err("unsupported profile".into()) };
+            if self.artifacts.get("profile") != Some(&host.prepare_profile(&paths.repo_root, profile)?) {
+                return Err("stale profile".into());
+            }
+        }
         let current = check_requirements(&paths.repo_root, &paths.models_root,
             &mode_keys(paths, &book, &blocks), Readiness::Ready).map_err(|(_, e)| e)?;
         if reference_limit_for(paths, &self.engine) != self.limit

@@ -1,0 +1,105 @@
+use super::*;
+use crate::audio::media::acting_process::{content_digest, FlacError, TemporaryFlac};
+use crate::speech::storage;
+use std::io::{Read, Write};
+
+pub(super) fn stage(
+    audio: &TemporaryFlac, dir: &Path, guard: &dyn Fn() -> Result<(), String>,
+) -> Result<(tempfile::NamedTempFile, blake3::Hash), String> {
+    let check = || guard().map_err(FlacError::Cancelled);
+    let held = crate::voices::RenderInput::open(audio.path())?;
+    audio.verify_encoded(check).map_err(|e| e.to_string())?;
+    let mut source = std::fs::File::open(audio.path()).map_err(|e| e.to_string())?;
+    let mut staged = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+    let mut buffer = [0u8; 65536];
+    loop {
+        guard()?;
+        let count = source.read(&mut buffer).map_err(|e| e.to_string())?;
+        if count == 0 { break; }
+        staged.write_all(&buffer[..count]).map_err(|e| e.to_string())?;
+    }
+    staged.as_file().sync_all().map_err(|e| e.to_string())?;
+    let digest = content_digest(staged.path(), check).map_err(|e| e.to_string())?;
+    if content_digest(audio.path(), check).map_err(|e| e.to_string())? != digest {
+        return Err("candidate changed during copy".into());
+    }
+    audio.verify_encoded(check).map_err(|e| e.to_string())?;
+    held.verify(audio.path())?;
+    Ok((staged, digest))
+}
+
+pub(super) fn commit(
+    staged: tempfile::NamedTempFile, path: &Path, digest: blake3::Hash,
+    guard: &dyn Fn() -> Result<(), String>, save: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    guard()?;
+    staged.persist_noclobber(path).map_err(|e| e.error.to_string())?;
+    let result = (|| {
+        let held = crate::voices::RenderInput::open(path)?;
+        let actual = content_digest(path, || guard().map_err(FlacError::Cancelled)).map_err(|e| e.to_string())?;
+        if digest != actual { return Err("staged candidate changed".into()); }
+        held.verify(path)?;
+        guard()?;
+        save()
+    })();
+    if let Err(error) = result {
+        std::fs::remove_file(path).map_err(|e| format!("{error}; candidate cleanup: {e}"))?;
+        return Err(error);
+    }
+    Ok(())
+}
+
+impl Attempt {
+    pub(super) fn publish(&self, mut take: Take, audio: TemporaryFlac) -> Result<Value, String> {
+        let input = &self.inputs;
+        let paths = &input.paths;
+        let snapshot = &input.snapshot;
+        let pid = &snapshot.project_id;
+        let dir = takes_dir(paths, pid);
+        self.guard()?;
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let parent = paths.workspace.join(pid).canonicalize().map_err(|e| e.to_string())?;
+        if dir.canonicalize().map_err(|e| e.to_string())? != parent.join("takes") {
+            return Err("invalid takes directory".into());
+        }
+        let guard = || self.guard();
+        let (staged, digest) = stage(&audio, &dir, &guard)?;
+        take.bytes = staged.as_file().metadata().map_err(|e| e.to_string())?.len();
+        take.file = format!("{}-{}.flac", sp::new_id(), digest.to_hex());
+        let path = dir.join(&take.file);
+        let number = take.n;
+        let passed = take.qc.as_ref().ok_or("missing candidate QC")?.passed;
+        let entry = pt::TakePerformance {
+            block_id: snapshot.block_id.clone(), take: number, plan_id: self.plan.id.clone(),
+            recipe_hash: hash(&(&self.plan, input.seed, &self.keys.render_key, &self.keys.target_key))?,
+            seed: Some(take.seed.to_string()), render_key: self.keys.render_key.clone(),
+            target_key: self.keys.target_key.clone(), alignment_id: None,
+            evaluator_version: "candidate-qc-v1".into(), before: BTreeMap::new(), after: BTreeMap::new(),
+            fit: None, reasons: self.plan.losses.clone(),
+            qc: if passed { pt::Qc::Passed } else { pt::Qc::Failed }, reproducible: true,
+        };
+        self.current()?;
+        storage::with_writer(&paths.workspace, pid, snapshot.revision, |book| {
+            input.verify_book(paths, book, &self.rows)?;
+            self.recognition.verify(&paths.repo_root, &paths.models_root, true)?;
+            let mut updated = book.clone();
+            let block = updated.chapters.iter_mut().flat_map(|c| &mut c.blocks)
+                .find(|b| b.id == snapshot.block_id).ok_or("missing block")?;
+            if number != last_attempt(block, 1)? { return Err("stale candidate number".into()); }
+            block.takes.push(take);
+            let doc = updated.performance.as_mut().ok_or("missing performance")?;
+            doc.plans.get_or_insert_with(Vec::new).push(self.plan.clone());
+            doc.takes.get_or_insert_with(Vec::new).push(entry);
+            updated.validate_performance_pid(pid)?;
+            let job = crate::jobs::current().ok_or("missing candidate job")?;
+            commit(staged, &path, digest, &guard, || {
+                let mut saved = None;
+                job.commit_preview(|| {
+                    saved = Some(storage::save_samples(&paths.workspace, pid, &updated, &[]));
+                })?;
+                saved.ok_or("missing candidate publication")?
+            })
+        })?;
+        Ok(json!({ "take": number, "passed": passed }))
+    }
+}
