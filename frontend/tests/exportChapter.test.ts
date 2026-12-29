@@ -1,8 +1,12 @@
 import { act, createElement } from "react";
+import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ExportDialog from "../src/components/speech/ExportDialog";
+import DirectorChapterBaseline from "../src/components/speech/DirectorChapterBaseline";
+import * as baselines from "../src/lib/directorBaseline";
 import { followJob } from "../src/lib/followJob";
+import i18n from "../src/lib/i18n";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
 
 vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn() }));
@@ -47,10 +51,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function mount(project: SpeechProject) {
+async function mount(project: SpeechProject, pid = "book") {
   await act(async () => {
     root.render(createElement(ExportDialog, {
-      pid: "book", project, flush, onClose: closeDialog, onDone: done, onVoiceMissing: voiceMissing, onChange: vi.fn(),
+      pid, project, flush, onClose: closeDialog, onDone: done, onVoiceMissing: voiceMissing, onChange: vi.fn(),
     }));
   });
 }
@@ -191,6 +195,233 @@ it("blocks modified takes, a rejected check and flush, and clears a duration exc
   expect(container.textContent).not.toContain("save rejected");
   expect(runButton()).toBeUndefined();
   expect(exceptionCheckbox()!.checked).toBe(false);
+});
+
+function fileList() {
+  const summary = [...container.querySelectorAll("details > summary")]
+    .find(node => node.textContent === i18n.t("files.title"));
+  return summary!.closest("details")!;
+}
+
+async function toggleFiles(open: boolean) {
+  const details = fileList();
+  expect(details.open).toBe(!open);
+  await act(async () => {
+    const toggled = new Promise<void>(resolve => details.addEventListener("toggle", () => resolve(), { once: true }));
+    details.open = open;
+    await toggled;
+  });
+}
+
+it.each([
+  ["success", "another"], ["failure", "another"],
+  ["success", "same"], ["failure", "same"],
+] as const)("ignores an obsolete file-list %s after reopening in the %s chapter", async (outcome, chapter) => {
+  const listing = (file: string) => ({ dir: "exports", files: [{ file, bytes: 1, mtime: 1 }] });
+  let settle!: () => void;
+  const files = vi.spyOn(speechApi, "exports")
+    .mockReturnValueOnce(new Promise((resolve, reject) => {
+      settle = () => outcome === "success" ? resolve(listing("old.wav")) : reject(new Error("obsolete list error"));
+    }))
+    .mockResolvedValueOnce(listing("fresh.wav"));
+  await mount(book);
+  await toggleFiles(true);
+  if (chapter === "another") await select(second);
+  else await toggleFiles(false);
+  await toggleFiles(true);
+  expect(files).toHaveBeenCalledTimes(2);
+  const details = fileList();
+  expect(details.textContent).toContain("fresh.wav");
+  await act(async () => settle());
+  expect(details.textContent).toContain("fresh.wav");
+  expect(details.textContent).not.toMatch(/old\.wav|obsolete list error/);
+});
+
+it("keeps the new chapter export error when the previous file list fails", async () => {
+  let fail!: (reason: Error) => void;
+  vi.spyOn(speechApi, "exports").mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  vi.mocked(followJob).mockRejectedValueOnce(new Error("chapter export failed"));
+  await mount(book);
+  await toggleFiles(true);
+  const original = fileList();
+  await select(second);
+  await click(runButton()!);
+  expect(container.textContent).toContain("chapter export failed");
+  await act(async () => fail(new Error("obsolete list error")));
+  expect(original.isConnected).toBe(false);
+  expect(fileList().open).toBe(false);
+  expect(container.textContent).toContain("chapter export failed");
+  expect(container.textContent).not.toContain("obsolete list error");
+});
+
+it.each(["pack", "files"] as const)("reports a pending %s failure only in its project", async (action) => {
+  let fail!: (error: Error) => void;
+  const pending = new Promise<never>((_, reject) => { fail = reject; });
+  await mount(book);
+  if (action === "pack") {
+    const pack = vi.spyOn(speechApi, "pack").mockReturnValueOnce(pending);
+    await click(buttons().find(button => button.textContent === "Make the project file")!);
+    expect(pack).toHaveBeenCalledWith("book", true);
+    await select(second);
+  } else {
+    const files = vi.spyOn(speechApi, "exports").mockReturnValueOnce(pending);
+    await toggleFiles(true);
+    expect(files).toHaveBeenCalledWith("book");
+  }
+  await act(async () => fail(new Error("project request failed")));
+  if (action === "files") expect(fileList().open).toBe(true);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("project request failed");
+  await mount(book, "other");
+  expect(container.textContent).not.toContain("project request failed");
+});
+
+function switchChapterSync() {
+  flushSync(() => {
+    scope().value = second;
+    scope().dispatchEvent(new Event("change", { bubbles: true }));
+  });
+}
+
+it.each(["job", "error"] as const)("hides a queued export %s when switching chapters", async (stage) => {
+  let launch!: (result: { job_id: string }) => void;
+  let fail!: (error: Error) => void;
+  const pending = new Promise<{ job_id: string }>((resolve, reject) => {
+    launch = resolve;
+    fail = reject;
+  });
+  const start = vi.spyOn(speechApi, "export").mockReturnValueOnce(pending);
+  let finish!: (output: unknown) => void;
+  vi.mocked(followJob).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await mount(book);
+  await click(runButton()!);
+  expect(start).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    if (stage === "job") launch({ job_id: "old-job" });
+    else fail(new Error("previous export failed"));
+    await Promise.resolve();
+    switchChapterSync();
+  });
+  expect(scope().value).toBe(second);
+  expect(container.querySelector("progress")).toBeNull();
+  expect(container.textContent).not.toContain("previous export failed");
+  expect(runButton()!.disabled).toBe(stage === "job");
+  if (stage === "job") {
+    expect(followJob).toHaveBeenCalledWith("old-job", "export", expect.any(Object));
+    await act(async () => finish({ file: "old.wav", duration: 1 }));
+    expect(container.querySelector("progress")).toBeNull();
+    expect(runButton()!.disabled).toBe(false);
+    expect(done).not.toHaveBeenCalled();
+  }
+});
+
+it.each(["completion", "part"] as const)("hides queued export %s after a synchronous chapter change", async (stage) => {
+  let finish!: (output: unknown) => void;
+  const pending = new Promise<unknown>(resolve => { finish = resolve; });
+  vi.mocked(followJob).mockReturnValueOnce(pending);
+  await mount(book);
+  await click(runButton()!);
+  const progress = vi.mocked(followJob).mock.calls[0][2]!.onProgress!;
+  const part = { file: "previous.wav", duration: 2 };
+  await act(async () => {
+    if (stage === "completion") {
+      finish(part);
+      await pending;
+      expect(done).toHaveBeenCalledWith(part.file);
+    } else {
+      const event = {
+        type: "progress", stage: "speech_export_part", export_id: "previous", part_index: 1, part_total: 2, part,
+      } as const;
+      progress(event);
+    }
+    switchChapterSync();
+  });
+  expect(scope().value).toBe(second);
+  expect(container.textContent).not.toContain(part.file);
+  expect(runButton()!.disabled).toBe(stage === "part");
+  if (stage === "part") {
+    await act(async () => finish(part));
+    expect(done).not.toHaveBeenCalled();
+    expect(runButton()!.disabled).toBe(false);
+    expect(container.textContent).not.toContain(part.file);
+  }
+});
+
+it("keeps a queued book preflight hidden while the chapter check fails", async () => {
+  let finish!: (result: { problems: [] }) => void;
+  const pending = new Promise<{ problems: [] }>(resolve => { finish = resolve; });
+  let fail!: (reason: Error) => void;
+  const check = vi.spyOn(speechApi, "exportCheck").mockReturnValueOnce(pending)
+    .mockReturnValueOnce(new Promise((_, reject) => { fail = reject; }));
+  await mount(book);
+  await act(async () => {
+    finish({ problems: [] });
+    // Queue both checkSavedExport and its consumer before the synchronous selection.
+    await pending.then(() => undefined);
+    switchChapterSync();
+  });
+  expect(check).toHaveBeenLastCalledWith("book", second);
+  expect(runButton()).toBeUndefined();
+  await act(async () => fail(new Error("chapter rejected")));
+  expect(container.textContent).toContain("chapter rejected");
+  expect(runButton()).toBeUndefined();
+});
+
+it("does not replay a queued baseline catalog after a synchronous refresh", async () => {
+  let finish!: (catalog: baselines.Catalog) => void;
+  const pending = new Promise<baselines.Catalog>(resolve => { finish = resolve; });
+  let replace!: (catalog: baselines.Catalog) => void;
+  const list = vi.spyOn(baselines, "listBaselines").mockReturnValueOnce(pending)
+    .mockReturnValueOnce(new Promise(resolve => { replace = resolve; }));
+  const render = (refresh: number) => root.render(createElement(DirectorChapterBaseline, {
+    pid: "book", chapter: book.chapters[0], refresh, onJump: vi.fn(),
+  }));
+  const catalog = (name: string) => ({
+    revision: 1, snapshot: name,
+    baselines: [{ id: "one", chapter: "first", name, snapshot: name, baseline_revision: 1 }],
+  });
+  await act(async () => render(1));
+  await act(async () => {
+    finish(catalog("obsolete"));
+    await pending;
+    flushSync(() => render(2));
+  });
+  expect(list).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("select")).toBeNull();
+  await act(async () => replace(catalog("fresh")));
+  expect(scope().textContent).toContain("fresh");
+});
+
+it("ignores a pending final check after switching projects with identical chapters", async () => {
+  await mount(book);
+  await select(second);
+  let finish!: (response: Response) => void;
+  request.mockReturnValueOnce(new Promise<Response>((resolve) => { finish = resolve; }));
+  await click(runButton()!);
+  expect(runButton()!.disabled).toBe(true);
+  request.mockResolvedValueOnce(checked("duration"));
+  await mount(book, "other");
+  expect(request.mock.calls.at(-1)![0]).toMatch(/\/projects\/other\/export-check\?chapter=two%20%2B%2F%26%3F$/);
+  await act(async () => finish(ready()));
+  expect(exceptionCheckbox()!.checked).toBe(false);
+  expect(runButton()).toBeUndefined();
+  expect(posts()).toHaveLength(0);
+  expect(done).not.toHaveBeenCalled();
+});
+
+it("invalidates a pending export on external template edits without revoking the take exception", async () => {
+  request.mockResolvedValueOnce(checked("duration"));
+  await mount(book);
+  await click(exceptionCheckbox()!);
+  let finish!: () => void;
+  flush.mockReturnValueOnce(new Promise<void>((resolve) => { finish = resolve; }));
+  await click(runButton()!);
+  expect(runButton()!.disabled).toBe(true);
+  await mount({ ...book, settings: { ...book.settings, export_name: "{n}" } });
+  expect(exceptionCheckbox()!.checked).toBe(true);
+  expect(runButton()!.disabled).toBe(false);
+  await act(async () => finish());
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(posts()).toHaveLength(0);
 });
 
 it("invalidates a pending save and rechecks an updated project with the same chapter IDs", async () => {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Flag, Play, Square, X } from "lucide-react";
@@ -78,7 +78,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     window.addEventListener(LAYER_OPENED, stop);
     return () => {
       window.removeEventListener(LAYER_OPENED, stop);
-      generation.current++;
+      generation.current += 1;
       stop();
     };
   }, [pid, refresh]);
@@ -206,6 +206,20 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   const label = (id: string) => textOf(id) || id;
   const remaining = report ? report.joins.length - urls.size : 0;
 
+  function openSession({ currentTarget }: MouseEvent<HTMLButtonElement>) {
+    const { name: mode, value: id } = currentTarget;
+    const owner = owners.get(id);
+    if (!saved || !report || !owner || (mode !== "pronunciation" && mode !== "blindComparison")) return;
+    stop();
+    setSession({ project: saved, chapter: owner, id, snapshot: report.snapshot, mode });
+  }
+
+  function playJoin({ currentTarget }: MouseEvent<HTMLButtonElement>) {
+    const id = currentTarget.value;
+    const url = urls.get(id);
+    if (url) void listen(id, url);
+  }
+
   return (
     <section aria-label={t("directorReviewUi.report")} className="space-y-1 text-[12px]">
       <div className="flex flex-wrap items-center gap-2">
@@ -282,10 +296,9 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
               <button className="max-w-48 truncate text-[var(--color-accent)]" onClick={() => onJump(block.id)}
                 {...named(t("directorReviewUi.jumpToBlock", { block: label(block.id) }))}>{label(block.id)}</button>
               {saved && owner && block.start !== null && (["pronunciation", "blindComparison"] as const).map(mode =>
-                <button key={mode} className={button} onClick={() => {
-                  stop();
-                  setSession({ project: saved, chapter: owner, id: block.id, snapshot: report.snapshot, mode });
-                }}>{t(`directorCompareUi.${mode}`)}</button>)}
+                <button key={mode} className={button} name={mode} value={block.id} onClick={openSession}>
+                  {t(`directorCompareUi.${mode}`)}
+                </button>)}
               {block.wpm === null || block.active_wpm === null
                 ? t(block.reason === "no_timings" ? "directorReviewUi.noTimings" : block.reason === "too_few_words" ? "directorReviewUi.tooFewWords" : "directorReviewUi.noAudio")
                 : <>
@@ -303,7 +316,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
               {join && (url === null || join.reason === "no_audio" ? t("directorReviewUi.noAudio") :
                 <button className={button} disabled={!url} aria-pressed={playing === join.join_id}
                   {...named(t("directorReviewUi.listenJoin", { from: label(join.left), to: label(join.right) }))}
-                  onClick={() => url && void listen(join.join_id, url)}><Play size={12} /></button>)}
+                  value={join.join_id} onClick={playJoin}><Play size={12} /></button>)}
             </div>;
           })}
         </div>

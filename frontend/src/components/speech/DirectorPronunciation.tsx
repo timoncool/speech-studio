@@ -2,9 +2,15 @@ import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { expired, pronunciation, type Pronunciation } from "../../lib/directorReview";
 
-export default function DirectorPronunciation({ pid, snapshot, blockId, take }: {
+type Props = {
   pid: string; snapshot: string; blockId: string; take: number;
-}) {
+};
+
+export default function DirectorPronunciation(props: Props) {
+  return <PronunciationTake key={JSON.stringify([props.pid, props.snapshot, props.blockId, props.take])} {...props} />;
+}
+
+function PronunciationTake({ pid, snapshot, blockId, take }: Props) {
   const { t, i18n } = useTranslation();
   const [data, setData] = useState<Pronunciation | null>(null);
   const [issue, setIssue] = useState<"pairExpired" | "loadFailed" | "playbackFailed" | null>(null);
@@ -27,8 +33,6 @@ export default function DirectorPronunciation({ pid, snapshot, blockId, take }: 
 
   useLayoutEffect(() => {
     let current = true;
-    setData(null);
-    setIssue(null);
     pronunciation(pid, { snapshot, block_id: blockId, take }).then(result => {
       if (current) setData(result);
     }, reason => {

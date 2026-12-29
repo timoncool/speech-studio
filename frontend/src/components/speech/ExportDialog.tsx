@@ -1,4 +1,4 @@
-import { useCallback, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type MouseEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { Download, FolderInput, Loader2, Package, Sparkles, X } from "lucide-react";
 import { EXPORT_FORMATS, speechApi, type AcxReport, type ExportAudioResult, type ExportBookResult, type ExportFormat, type ExportPart, type ExportProblem, type ExportResult, type SpeechProject } from "../../lib/speech";
@@ -149,25 +149,31 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const scope = useMemo(() => JSON.stringify({
     ...project, settings: { ...project.settings, clip_name: undefined, export_name: undefined },
   }), [project]);
-  const [check, setCheck] = useState<ExportCheck | null>(null);
-  const [sourcesChanged, setSourcesChanged] = useState(false);
-  const problems = check?.problems ?? null;
-  const [checkError, setCheckError] = useState<string | null>(null);
+  const [preflightResult, setPreflightResult] = useState<{
+    id: number; check: ExportCheck | null; sourcesChanged: boolean; error: string | null;
+  } | null>(null);
   const [retry, setRetry] = useState(0);
   const [format, setFormat] = useState<ExportFormat>(project.settings.loudness === "acx" ? "mp3" : "wav");
   const [operation, setOperation] = useState<{ kind: "check" | "job" | "save"; owner: number } | null>(null);
   const busy = operation !== null;
-  const [plan, setPlan] = useState<Plan | null>(null);
-  const [job, setJob] = useState<string>();
-  const [stopping, setStopping] = useState(false);
-  const [percent, setPercent] = useState<number>();
-  const [result, setResult] = useState<ExportResult | null>(null);
+  const [previous, setPrevious] = useState({ pid, targetKey, scope, empty, retry, exportName, clipName, template, subfolder, checkId: 0 });
+  const [delivery, setDelivery] = useState<{
+    source: typeof previous; plan: Plan | null; result: ExportResult | null;
+  } | null>(null);
+  // Template edits invalidate files and retries even when the preflight remains valid.
+  const plan = delivery?.source === previous ? delivery.plan : null;
+  const result = delivery?.source === previous ? delivery.result : null;
+  const [progress, setProgress] = useState<{
+    source: typeof previous; job: string; stopping: boolean; percent?: number;
+  } | null>(null);
+  const activeJob = progress?.source === previous ? progress : null;
   const book = isEpubResult(result) ? result : null;
   const ready = plan && [...plan.ready].sort(([a], [b]) => a - b).map(([, part]) => part);
   const audioResult: ExportAudioResult | null = result && !book ? result as ExportAudioResult : null;
   const joined = audioResult && "file" in audioResult ? audioResult : null;
   const clips = audioResult && "files" in audioResult ? audioResult.files : null;
   const [files, setFiles] = useState<{ file: string; bytes: number; mtime: number }[] | null>(null);
+  const fileListGeneration = useRef(0);
   const [perBlock, setPerBlock] = useState(false);
   const [partMinutes, setPartMinutes] = useState(0);
   const [chapterMinutes, setChapterMinutes] = useState(0);
@@ -175,10 +181,14 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const [allowDuration, setAllowDuration] = useState(false);
   const [allowUnvoiced, setAllowUnvoiced] = useState(false);
   const [withStems, setWithStems] = useState(false);
-  const [savedFolder, setSavedFolder] = useState<string | null>(null);
+  const [saved, setSaved] = useState<{ source: typeof previous; folder: string } | null>(null);
+  const savedFolder = saved?.source === previous ? saved.folder : null;
   /** An error shows beside what failed: the export (and the check before it), the package or the list of files. */
-  const [error, setFailure] = useState<{ at: "export" | "pack" | "files"; text: string } | null>(null);
-  const setError = (text: string | null, at: "export" | "pack" | "files" = "export") => setFailure(text ? { at, text } : null);
+  const [failure, setFailure] = useState<{ source: typeof previous; at: "export" | "pack" | "files"; text: string } | null>(null);
+  const error = failure && (failure.at === "export" ? failure.source === previous : failure.source.pid === pid)
+    ? failure : null;
+  const setError = (text: string | null, at: "export" | "pack" | "files" = "export") =>
+    setFailure(text ? { source: previous, at, text } : null);
   const shown = (at: "export" | "pack" | "files") => error?.at === at && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error.text}</p>;
   const [withAudio, setWithAudio] = useState(true);
   const [rate, setRate] = useState(0);
@@ -225,42 +235,56 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
     };
   }, [i18n]);
-  const resetOutput = useCallback(() => {
+  function clearOutput() {
+    setOperation((active) => active?.kind === "check" ? null : active);
+    setDelivery(null);
+    setProgress(null);
+    setSaved(null);
+    setFailure((failure) => failure?.at === "export" ? null : failure);
+  }
+  function resetOutput() {
     generation.current++;
     launching.current = null;
-    setOperation((active) => active?.kind === "check" ? null : active);
-    setResult(null);
-    setPlan(null);
-    setJob(undefined);
-    setStopping(false);
-    setPercent(undefined);
-    setSavedFolder(null);
-    setFailure((failure) => failure?.at === "export" ? null : failure);
-  }, []);
-  // A parent can replace either template without going through the input handler.
+    clearOutput();
+  }
+  const { checkId } = previous;
+  // A queued response can be replayed after a higher-priority scope change.
+  const currentCheck = preflightResult?.id === checkId ? preflightResult : null;
+  const check = currentCheck?.check;
+  const problems = check?.problems ?? null;
+  const checkError = currentCheck?.error ?? null;
+  const checkChanged = previous.pid !== pid || previous.targetKey !== targetKey || previous.scope !== scope
+    || previous.empty !== empty || previous.retry !== retry;
+  if (checkChanged || previous.exportName !== exportName || previous.clipName !== clipName
+    || previous.template !== template || previous.subfolder !== subfolder) {
+    setPrevious({ pid, targetKey, scope, empty, retry, exportName, clipName, template, subfolder,
+      checkId: checkChanged ? checkId + 1 : checkId });
+    clearOutput();
+    if (checkChanged) {
+      if (previous.pid !== pid) setFailure(null);
+      setPreflightResult(null);
+      setAllowDuration(false);
+      setAllowUnvoiced(false);
+    }
+  }
   useLayoutEffect(() => {
-    resetOutput();
-    return () => { generation.current++; };
-  }, [resetOutput, pid, targetKey, scope, empty, retry, exportName, clipName, template, subfolder]);
+    generation.current++;
+    launching.current = null;
+    return () => { generation.current += 1; };
+  }, [previous]);
 
   const preflight = useEffectEvent((current: () => boolean) => checkSavedExport(pid, target, flush, current));
   useLayoutEffect(() => {
     let active = true;
-    setFailure(null);
-    setCheck(null);
-    setSourcesChanged(false);
-    setCheckError(null);
-    setAllowDuration(false);
-    setAllowUnvoiced(false);
     if (!empty) {
       preflight(() => active).then((checked) => {
-        if (checked && active) setCheck(checked);
+        if (checked && active) setPreflightResult({ id: checkId, check: checked, sourcesChanged: false, error: null });
       }, (e: unknown) => {
-        if (active) setCheckError(errorText(e));
+        if (active) setPreflightResult({ id: checkId, check: null, sourcesChanged: false, error: errorText(e) });
       });
     }
     return () => { active = false; };
-  }, [pid, targetKey, scope, empty, retry]);
+  }, [checkId, empty]);
 
   const counts: Record<string, number> = {};
   const unvoiced: string[] = [];
@@ -277,14 +301,14 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   }
   const tooLong = counts.duration > 0;
   const stop = async () => {
-    if (!job || stopping) return;
+    if (!activeJob || activeJob.stopping) return;
     const owner = generation.current;
-    setStopping(true);
+    setProgress(current => current && { ...current, stopping: true });
     try {
-      await api.cancelJob(job);
+      await api.cancelJob(activeJob.job);
     } catch (e) {
       if (generation.current === owner) {
-        setStopping(false);
+        setProgress(current => current && { ...current, stopping: false });
         setError(errorText(e));
       }
     }
@@ -295,7 +319,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     if (index !== undefined && !partRetry) return;
     let live = partRetry ? plan : null;
     resetOutput();
-    setPlan(live);
+    if (live) setDelivery({ source: previous, plan: live, result: null });
     const current = generation.current;
     launching.current = current;
     setOperation({ kind: "check", owner: current });
@@ -303,11 +327,10 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     try {
       checked = await checkSavedExport(pid, target, flush, () => current === generation.current);
       if (!checked || current !== generation.current) return;
-      setCheck(checked);
       const fields = ["engine", "model", "weights_version", "weights_digest", "app_version",
         "voice_kind", "reference_id", "restriction", "state", "kept", "count"];
       const changed = JSON.stringify(checked.sources, fields) !== JSON.stringify(check?.sources, fields);
-      setSourcesChanged(changed);
+      setPreflightResult({ id: checkId, check: checked, sourcesChanged: changed, error: null });
       if (changed || checked.problems.length !== problems.length || checked.problems.some((p, i) =>
         p.block !== problems[i].block || p.state !== problems[i].state)) {
         setAllowDuration(false);
@@ -321,12 +344,13 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
           tooLong && allowDuration, { sample_rate: rate || undefined, bits: bits || undefined, kbps: kbps || undefined },
           !perBlock && chapter === undefined && split === -1, !perBlock && withStems, unvoiced.length > 0 && allowUnvoiced,
           { template: addressed && template || undefined, subfolder: addressed && subfolder || undefined, retry: partRetry });
-      if (current === generation.current) setJob(job_id);
+      if (current === generation.current) setProgress({ source: previous, job: job_id, stopping: false });
       // The server owns the project slot until this job finishes, even if its output is no longer wanted.
       const output = await followJob(job_id, "export", {
         onProgress(event) {
           if (current !== generation.current) return;
-          if (event.pct != null) setPercent(event.pct);
+          const percent = event.pct;
+          if (percent != null) setProgress(state => state && { ...state, percent });
           if (epub || event.stage !== "speech_export_part") return;
           const { export_id, part_index, part_total, part } = event as typeof event & ExportProgress;
           if (!export_id || !Number.isSafeInteger(part_index) || !Number.isSafeInteger(part_total)
@@ -336,7 +360,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
           const ready = new Map(live?.ready);
           ready.set(part_index, { ...part, part_number: part.part_number ?? part_index });
           live = { id: export_id, total: part_total, ready };
-          setPlan(live);
+          setDelivery({ source: previous, plan: live, result: null });
         },
       }) as ExportResult;
       if (current !== generation.current) return;
@@ -353,11 +377,9 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         if (!part?.file) throw new Error(t("fk070.invalidPart"));
         const ready = new Map(live.ready);
         ready.set(partRetry.part_index, { ...part, part_number: partRetry.part_index });
-        setPlan({ ...live, ready, retried: partRetry.part_index });
-        setResult(output);
+        setDelivery({ source: previous, plan: { ...live, ready, retried: partRetry.part_index }, result: output });
       } else {
-        setPlan(null);
-        setResult(output);
+        setDelivery({ source: previous, plan: null, result: output });
       }
       if ("file" in output) onDone(output.file);
     } catch (e) {
@@ -365,14 +387,13 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
       if (checked) {
         setError(e instanceof JobCancelledError ? t("fk070.stopped") : errorText(e));
       } else {
-        setCheck(null);
-        setCheckError(errorText(e));
+        setPreflightResult({ id: checkId, check: null, sourcesChanged: false, error: errorText(e) });
       }
     } finally {
       if (launching.current === current) launching.current = null;
       if (generation.current === current) {
         generation.current++;
-        setJob(undefined);
+        setProgress(null);
       }
       setOperation((active) => active?.owner === current ? null : active);
     }
@@ -416,17 +437,22 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   if (joined?.stems) allFiles.add(joined.stems);
   if (joined?.stems_float) allFiles.add(joined.stems_float);
   if (joined?.manifest) allFiles.add(joined.manifest);
+  function retryPart({ currentTarget }: MouseEvent<HTMLButtonElement>) {
+    void run(Number(currentTarget.value));
+  }
+  function changeName({ currentTarget }: ChangeEvent<HTMLInputElement>) {
+    const { name, value } = currentTarget;
+    if (name !== "clip_name" && name !== "export_name") return;
+    resetOutput();
+    onChange((p) => ({ ...p, settings: { ...p.settings, [name]: value } }));
+  }
   const nameEditor = (clips: boolean) => {
     const setting = clips ? "clip_name" : "export_name";
     return (
       <label className="block text-[12px] space-y-1">
         <span>{t(clips ? "speech.clipName" : "speech.exportName")} <Hint text={t(clips ? "speech.clipNameHint" : "speech.exportNameHint")} /></span>
         <input name={setting} value={clips ? clipName : exportName} spellCheck={false} disabled={epub}
-          onChange={(e) => {
-            const value = e.target.value;
-            resetOutput();
-            onChange((p) => ({ ...p, settings: { ...p.settings, [setting]: value } }));
-          }}
+          onChange={changeName}
           placeholder={t(clips ? "speech.clipNamePlaceholder" : "speech.exportNamePlaceholder")}
           className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] mono focus:border-[var(--color-accent)] outline-none disabled:opacity-50" />
       </label>
@@ -438,7 +464,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     setError(null);
     try {
       const { folder } = await speechApi.exportsToFolder(pid, [...allFiles]);
-      if (current === generation.current) setSavedFolder(folder);
+      if (current === generation.current) setSaved({ source: previous, folder });
     } catch (e) {
       if (current === generation.current) setError(errorText(e));
     } finally {
@@ -515,7 +541,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               <button className={pickClass} disabled={busy} onClick={() => setRetry((n) => n + 1)}>{t("speech.exportCheckAgain")}</button>
             </>
           ) : <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />)}
-        {check && !result && !busy && <ExportSources sources={check.sources} changed={sourcesChanged} />}
+        {currentCheck?.check && !result && !busy && <ExportSources sources={currentCheck.check.sources} changed={currentCheck.sourcesChanged} />}
         {problems && problems.length > 0 && (
           <div role="alert" className="rounded-lg border border-[var(--color-warn)]/40 bg-[color-mix(in_oklab,var(--color-warn)_8%,transparent)] p-3 space-y-2">
             <p className="text-[13px]">{blocking ? t("speech.exportBlocked", { n: blocking }) : !epub && allowUnvoiced ? t("speech.allowUnvoiced", { n: unvoiced.length }) : t("speech.exportDurationAllowed")}</p>
@@ -627,14 +653,14 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                 </div>
               </div>
             )}
-            {job && <div className="flex gap-2 items-center">
-              <progress aria-label={t("speech.exportTitle")} max={100} value={percent} />
-              <button className={pickClass} disabled={stopping} onClick={() => void stop()}>{t("fk070.stop")}</button>
+            {activeJob && <div className="flex gap-2 items-center">
+              <progress aria-label={t("speech.exportTitle")} max={100} value={activeJob.percent} />
+              <button className={pickClass} disabled={activeJob.stopping} onClick={() => void stop()}>{t("fk070.stop")}</button>
             </div>}
             {plan && <div className="space-y-1 text-[12px]">
               <p role="status">{t("fk070.ready", { n: plan.ready.size.toLocaleString(i18n.language), total: plan.total.toLocaleString(i18n.language) })}</p>
               {!busy && Array.from({ length: plan.total }, (_, i) => i + 1).filter(n => !plan.ready.has(n)).map(n =>
-                <button className={pickClass} key={n} onClick={() => void run(n)}>{t("fk070.retry", { n: n.toLocaleString(i18n.language) })}</button>)}
+                <button className={pickClass} key={n} value={n} onClick={retryPart}>{t("fk070.retry", { n: n.toLocaleString(i18n.language) })}</button>)}
             </div>}
             {!plan && reportActions}
             {(result || plan) && allFiles.size > 0 && (
@@ -711,12 +737,15 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         </div>
         <details key={JSON.stringify([pid, chapter])} onToggle={(e) => {
           const details = e.currentTarget;
+          const ticket = ++fileListGeneration.current;
           if (!details.open) return;
+          const isCurrent = () => ticket === fileListGeneration.current && details.isConnected && details.open;
+          setFailure(current => current?.at === "files" ? null : current);
           setFiles(null);
           speechApi.exports(pid).then((r) => {
-            if (details.isConnected && details.open) setFiles(r.files);
+            if (isCurrent()) setFiles(r.files);
           }, (er: unknown) => {
-            if (details.isConnected && details.open) setError(errorText(er), "files");
+            if (isCurrent()) setError(errorText(er), "files");
           });
         }} className="pt-3 border-t border-[var(--color-border)]">
           <summary tabIndex={0} className="cursor-pointer text-[12px] font-semibold">{t("files.title")}</summary>

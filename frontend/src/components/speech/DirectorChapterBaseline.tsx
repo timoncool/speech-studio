@@ -15,52 +15,57 @@ function failure(error: unknown, issue: Issue): Issue {
 
 export default function DirectorChapterBaseline({ pid, chapter, refresh, onJump }: Props) {
   const { t, i18n } = useTranslation();
-  const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [reload, setReload] = useState(0);
+  const [source, setSource] = useState({ pid, chapterId: chapter.id, refresh, reload });
+  const [response, setResponse] = useState<{
+    source: typeof source; catalog: Catalog | null; result: Comparison | null; issue: Issue | null;
+  } | null>(null);
+  const { catalog, result, issue } = response?.source === source ? response : { catalog: null, result: null, issue: null };
   const [name, setName] = useState("");
   const [selection, setSelection] = useState("");
   const [confirm, setConfirm] = useState(false);
-  const [result, setResult] = useState<Comparison | null>(null);
-  const [issue, setIssue] = useState<Issue | null>(null);
   const [busy, setBusy] = useState<"save" | "compare" | null>(null);
-  const [reload, setReload] = useState(0);
   const generation = useRef(0);
   const pending = useRef(false);
   const title = chapter.title || chapter.id;
   const selected = catalog?.baselines.find(item => item.id === selection);
   const disabled = !catalog || !!busy || issue === "conflict" || refresh === undefined;
 
+  if (source.pid !== pid || source.chapterId !== chapter.id || !Object.is(source.refresh, refresh) || source.reload !== reload) {
+    setSource({ pid, chapterId: chapter.id, refresh, reload });
+    setBusy(null);
+    setConfirm(false);
+    setResponse(null);
+  }
+
   useLayoutEffect(() => {
     const ticket = ++generation.current;
     pending.current = false;
-    setBusy(null);
-    setConfirm(false);
-    setCatalog(null);
-    setResult(null);
-    setIssue(null);
-    if (refresh !== undefined) {
-      listBaselines(pid, chapter.id).then(data => {
+    if (source.refresh !== undefined) {
+      listBaselines(source.pid, source.chapterId).then(data => {
         if (ticket !== generation.current) return;
-        setCatalog(data);
+        setResponse({ source, catalog: data, result: null, issue: null });
         setSelection(previous => data.baselines.some(item => item.id === previous) ? previous : data.baselines[0]?.id || "");
       }, error => {
-        if (ticket === generation.current) setIssue(failure(error, "compareFailed"));
+        if (ticket === generation.current) {
+          setResponse({ source, catalog: null, result: null, issue: failure(error, "compareFailed") });
+        }
       });
     }
-    return () => { generation.current++; };
-  }, [pid, chapter.id, refresh, reload]);
+    return () => { generation.current = ticket + 1; };
+  }, [source]);
 
   async function submit(action: "save" | "compare", target?: Baseline) {
     if (disabled || !catalog || pending.current) return;
     pending.current = true;
     const ticket = generation.current;
     setBusy(action);
-    setResult(null);
+    setResponse({ source, catalog, result: null, issue: null });
     setConfirm(false);
-    setIssue(null);
     try {
       if (action === "compare") {
         const comparison = await compareBaseline(pid, target!, catalog);
-        if (ticket === generation.current) setResult(comparison);
+        if (ticket === generation.current) setResponse({ source, catalog, result: comparison, issue: null });
       } else {
         const { baseline, revision } = await saveBaseline(pid, chapter.id, target ? target.name : name.trim(), catalog, target);
         if (ticket !== generation.current) return;
@@ -68,14 +73,17 @@ export default function DirectorChapterBaseline({ pid, chapter, refresh, onJump 
             (target && target.id !== baseline.id) || revision !== catalog.revision + 1) {
           throw new ApiError("invalid_response", "baseline");
         }
-        setCatalog({ ...catalog, revision, baselines: target
+        const updated = { ...catalog, revision, baselines: target
           ? catalog.baselines.map(item => item.id === target.id ? baseline : item)
-          : [...catalog.baselines, baseline] });
+          : [...catalog.baselines, baseline] };
+        setResponse({ source, catalog: updated, result: null, issue: null });
         setSelection(baseline.id);
         if (!target) setName("");
       }
     } catch (error) {
-      if (ticket === generation.current) setIssue(failure(error, action === "save" ? "saveFailed" : "compareFailed"));
+      if (ticket === generation.current) {
+        setResponse({ source, catalog, result: null, issue: failure(error, action === "save" ? "saveFailed" : "compareFailed") });
+      }
     } finally {
       if (ticket === generation.current) {
         pending.current = false;
@@ -110,7 +118,7 @@ export default function DirectorChapterBaseline({ pid, chapter, refresh, onJump 
         value={selection} onChange={event => {
           setSelection(event.target.value);
           setConfirm(false);
-          setResult(null);
+          setResponse({ source, catalog, result: null, issue });
         }}>
         {catalog.baselines.map(item => <option key={item.id} value={item.id}>{item.name} · {number.format(item.baseline_revision)}</option>)}
       </select>

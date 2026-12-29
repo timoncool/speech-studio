@@ -40,7 +40,7 @@ export default function ExpressionLibrary({ caps, area, value, commit, locked }:
     const offset = (at: number) => value.slice(0, at).replace(/\r\n?/g, "\n").length;
     input.focus();
     input.setSelectionRange(offset(edit.from), offset(edit.to));
-    input.dataset.expressionUndo = "true";
+    input.setAttribute("data-expression-undo", "true");
   }, [value, area]);
 
   const apply = (edit: ReturnType<typeof insertExpression>) => {
