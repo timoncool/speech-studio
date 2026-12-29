@@ -33,6 +33,7 @@ struct Entry {
 
 #[derive(Default)]
 struct Registry {
+    packages: HashMap<Key, PackageReply>,
     sessions: HashMap<Uuid, Session>,
     requests: HashMap<Key, Entry>,
     #[cfg(test)]
@@ -86,6 +87,8 @@ impl Leases {
         let mut registry = self.0.lock().map_err(|_| denied())?;
         let now = registry.now();
         registry.sessions.retain(|_, session| session.expires > now);
+        let Registry { packages, sessions, .. } = &mut *registry;
+        packages.retain(|_, reply| sessions.contains_key(&reply.nonce));
         for session in registry.sessions.values_mut().filter(|session| session.owner == owner) {
             session.active = None;
         }
@@ -113,6 +116,79 @@ pub(super) struct Ticket {
     revision: u64,
     revoked: watch::Receiver<()>,
     expires: Instant,
+}
+
+struct PackageReply {
+    nonce: Uuid,
+    body: serde_json::Value,
+    snapshot: Option<[u8; 32]>,
+}
+
+pub(in crate::speech) struct PackageTicket(Ticket);
+
+impl PackageTicket {
+    pub(in crate::speech) fn begin(
+        state: &AppState, headers: &axum::http::HeaderMap, pid: String, revision: u64,
+        id: Uuid, content: &[u8],
+    ) -> Result<Result<Self, serde_json::Value>, &'static str> {
+        let (owner, nonce) = super::credentials(headers, pid).map_err(|_| "acting_forbidden")?;
+        let nonce = nonce.ok_or("acting_forbidden")?;
+        {
+            let registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
+            if registry.sessions.get(&nonce).is_some_and(|session| session.owner == owner)
+                && registry.active(&owner, nonce).is_none()
+            {
+                return Err("expired");
+            }
+        }
+        let key = Key { pid: owner.pid.clone(), operation: "personal_package", request_id: id };
+        match Ticket::begin(state, owner.clone(), nonce, revision, key.operation, id, content)? {
+            Some(ticket) => Ok(Ok(Self(ticket))),
+            None => {
+                let registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
+                registry.active(&owner, nonce).ok_or("expired")?;
+                let reply = registry.packages.get(&key).filter(|r| r.nonce == nonce).ok_or("request_conflict")?;
+                Ok(Err(reply.body.clone()))
+            }
+        }
+    }
+
+    pub(in crate::speech) fn verify(&self, state: &AppState) -> Result<(), String> {
+        if !state.acting.current().m1 || app::current_actor() != format!("window:{}", self.0.owner.window) {
+            return Err("acting_forbidden".into());
+        }
+        state.acting_leases.verify(&self.0.owner, self.0.nonce).map_err(|_| "expired".into())
+    }
+
+    pub(in crate::speech) fn expires_at(&self) -> u64 {
+        crate::speech::project::now() + self.0.expires.saturating_duration_since(Instant::now()).as_secs()
+    }
+
+    pub(in crate::speech) fn consume(
+        &self, state: &AppState, preview: Uuid, snapshot: [u8; 32],
+    ) -> Result<(), String> {
+        let mut registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
+        registry.active(&self.0.owner, self.0.nonce).ok_or("expired")?;
+        let preview = preview.to_string();
+        let reply = registry.packages.values_mut().find(|r| r.body["preview_id"] == preview)
+            .ok_or("expired")?;
+        if reply.nonce != self.0.nonce { return Err("acting_forbidden".into()); }
+        if reply.snapshot.ok_or("expired")? != snapshot { return Err("request_conflict".into()); }
+        reply.snapshot = None;
+        Ok(())
+    }
+
+    pub(in crate::speech) fn publish(
+        &self, state: &AppState, body: serde_json::Value, snapshot: Option<[u8; 32]>,
+        publish: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.0.commit_locked(state, publish).map_err(|e| {
+            if e == "acting_forbidden" { "expired".to_owned() } else { e }
+        })?;
+        let mut registry = state.acting_leases.0.lock().map_err(|_| "acting_unavailable")?;
+        registry.packages.insert(self.0.key.clone(), PackageReply { nonce: self.0.nonce, body, snapshot });
+        Ok(())
+    }
 }
 
 impl Ticket {

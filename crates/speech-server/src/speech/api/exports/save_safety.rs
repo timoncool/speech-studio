@@ -332,12 +332,32 @@ fn save(workspace: &Path, pid: &str, files: Vec<String>, target: Destination) ->
             return Err(io::Error::other("save directory changed"));
         }
         plan.verify(&output)?;
-        temp.publish(plan)?;
+        temp.publish(&plan.name, plan.previous.is_some())?;
     }
     Ok(match single {
         Some(path) => json!({ "path": path.to_string_lossy(), "bytes": plans[0].original.bytes }),
         None => json!({ "folder": folder.to_string_lossy(), "copied": plans.len() }),
     })
+}
+
+pub(in crate::speech) fn save_personal(
+    workspace: &Path, target: &Path, bytes: &[u8],
+    commit: impl for<'a> FnOnce(Box<dyn FnOnce() -> Result<(), String> + 'a>) -> Result<(), String>,
+) -> Result<(), String> {
+    use io::Write;
+    let failed = |_: io::Error| "save_failed".to_owned();
+    let name = target.file_name().ok_or("save_failed")?;
+    if !target.is_absolute() || !name.to_str().is_some_and(|s| valid_part(s) && s.ends_with(".speechproj")) {
+        return Err("save_failed".into());
+    }
+    let workspace = Directory::open(workspace, None).map_err(failed)?;
+    let dir = Directory::open(target.parent().ok_or("save_failed")?, Some(workspace.id)).map_err(failed)?;
+    if dir.inspect(name).map_err(failed)?.is_some() {
+        return Err("save_failed".into());
+    }
+    let mut temp = Temporary::new(&dir).map_err(failed)?;
+    temp.file.write_all(bytes).and_then(|_| temp.file.sync_all()).map_err(failed)?;
+    commit(Box::new(move || temp.publish(name, false).map_err(failed)))
 }
 
 struct Temporary<'a> {
@@ -377,7 +397,7 @@ impl<'a> Temporary<'a> {
         Ok(())
     }
 
-    fn publish(mut self, plan: &CopyPlan) -> io::Result<()> {
+    fn publish(mut self, name: &OsStr, replace: bool) -> io::Result<()> {
         self.check_name()?;
         #[cfg(windows)]
         {
@@ -385,8 +405,8 @@ impl<'a> Temporary<'a> {
             use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
             let wide = |name: &OsStr| self.dir.path.join(name).as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
             let from = wide(&self.name);
-            let to = wide(&plan.name);
-            let flags = if plan.previous.is_some() { MOVEFILE_REPLACE_EXISTING } else { 0 };
+            let to = wide(name);
+            let flags = if replace { MOVEFILE_REPLACE_EXISTING } else { 0 };
             // Both paths are nul-terminated siblings below the pinned directory.
             if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), flags) } == 0 {
                 return Err(io::Error::last_os_error());
@@ -397,9 +417,9 @@ impl<'a> Temporary<'a> {
             use std::os::fd::AsRawFd;
             let fd = self.dir.handle.as_raw_fd();
             let from = component(&self.name)?;
-            let to = component(&plan.name)?;
+            let to = component(name)?;
             // linkat is exclusive for a new name. Only a verified replacement may use renameat.
-            if plan.previous.is_some() {
+            if replace {
                 if unsafe { libc::renameat(fd, from.as_ptr(), fd, to.as_ptr()) } != 0 {
                     return Err(io::Error::last_os_error());
                 }

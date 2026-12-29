@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use axum::http::HeaderMap;
 use crate::app::agent::by_agent;
 
-mod save_safety;
+pub(in crate::speech) mod save_safety;
 mod render_version;
 #[cfg(test)]
 mod render_version_tests;
@@ -15,6 +15,132 @@ use save_safety::Destination;
 
 #[cfg(test)]
 mod save_safety_tests;
+
+#[cfg(test)]
+mod personal_package_tests {
+    use super::save_safety_tests::PICK;
+    use crate::{speech, AppState};
+    use axum::{body::{to_bytes, Body}, http::{Request, StatusCode}, Router};
+    use serde_json::{json, Value};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+
+    fn id() -> String { Uuid::new_v4().to_string() }
+
+    async fn send(api: &Router, nonce: &str, body: &Value, window: &str, agent: bool, status: StatusCode) -> Value {
+        let mut request = Request::post("/projects/book/package")
+            .header("host", "127.0.0.1:8797").header("content-type", "application/json")
+            .header("x-speech-window", window).header("x-acting-editor", "one").header("x-acting-nonce", nonce);
+        if agent { request = request.header("x-speech-agent", "1"); }
+        let response = api.clone().oneshot(request.body(Body::from(body.to_string())).unwrap()).await.unwrap();
+        let actual = response.status();
+        let bytes = to_bytes(response.into_body(), 16384).await.unwrap();
+        assert_eq!(actual, status, "{}", String::from_utf8_lossy(&bytes));
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn personal_package_checks_review_owner_and_replay() {
+        if !crate::mcp::isolated_test("speech::api::exports::personal_package_tests::personal_package_checks_review_owner_and_replay") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        std::fs::create_dir(&ws).unwrap();
+        std::fs::write(ws.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let state = AppState::new(root.path());
+        speech::save(&ws, "book", &speech::from_text("Book", "Text.", "A")).unwrap();
+        let api = crate::build_router(state.clone());
+        let lease = AppState::author_performance_request(8797, "book", "one", None, Some(1), false).unwrap();
+        let response = api.clone().oneshot(lease).await.unwrap();
+        let nonce = response.headers()["x-acting-nonce"].to_str().unwrap();
+        let public = send(&api, nonce, &json!({"audio":true}), "main", false, StatusCode::OK).await;
+        let dir = ws.join("book/exports");
+        let file = dir.join(public["file"].as_str().unwrap());
+        let original = std::fs::read(&file).unwrap();
+        let preview = || json!({"audio":true,"personal":{"op":"preview","request_id":id(),"expected_revision":1,
+            "groups":{"notes":true,"samples":false,"transcripts":false}}});
+        let request = preview();
+        for (window, token, agent) in [("main", nonce, true), ("other", nonce, false), ("main", "", false)] {
+            send(&api, token, &request, window, agent, StatusCode::FORBIDDEN).await;
+        }
+        send(&api, &id(), &request, "main", false, StatusCode::FORBIDDEN).await;
+        send(&api, nonce, &json!({"personal":null}), "main", false, StatusCode::BAD_REQUEST).await;
+        let review = send(&api, nonce, &request, "main", false, StatusCode::OK).await;
+        assert_eq!(send(&api, nonce, &request, "main", false, StatusCode::OK).await, review);
+        let commit = |review: &Value| json!({"audio":true,"personal":{"op":"commit","request_id":id(),
+            "expected_revision":1,"groups":review["groups"],"preview_id":review["preview_id"],
+            "accepted_losses":review["losses"],"confirmed":true}});
+        for path in ["/audio", "/personal/groups/samples", "/personal/expected_revision", "/personal/accepted_losses"] {
+            let mut changed = commit(&review);
+            *changed.pointer_mut(path).unwrap() = match path {
+                "/audio" => json!(false),
+                "/personal/expected_revision" => json!(2),
+                "/personal/accepted_losses" => json!([]),
+                _ => json!(true),
+            };
+            send(&api, nonce, &changed, "main", false, StatusCode::CONFLICT).await;
+        }
+        let cancel = commit(&review);
+        let cancelled = PICK.scope(Box::new(|_| None), send(&api, nonce, &cancel, "main", false, StatusCode::OK)).await;
+        assert_eq!(cancelled, json!({"saved":false,"file":null,"bytes":0}));
+        assert_eq!(send(&api, nonce, &cancel, "main", false, StatusCode::OK).await, cancelled);
+        send(&api, nonce, &commit(&review), "main", false, StatusCode::GONE).await;
+        let review = send(&api, nonce, &preview(), "main", false, StatusCode::OK).await;
+        let save = commit(&review);
+        let target = root.path().join("private.speechproj");
+        let destination = target.clone();
+        let saved = PICK.scope(Box::new(move |name| {
+            assert!(name.unwrap().starts_with("personal-"));
+            Some(destination.clone())
+        }), send(&api, nonce, &save, "main", false, StatusCode::OK)).await;
+        assert_eq!(saved["saved"], true);
+        assert_eq!(saved["file"], "private.speechproj");
+        assert_eq!(saved["bytes"], target.metadata().unwrap().len());
+        assert_eq!(send(&api, nonce, &save, "main", false, StatusCode::OK).await, saved);
+        let previous = std::fs::read(&target).unwrap();
+        let review = send(&api, nonce, &preview(), "main", false, StatusCode::OK).await;
+        let destination = target.clone();
+        PICK.scope(Box::new(move |_| Some(destination.clone())),
+            send(&api, nonce, &commit(&review), "main", false, StatusCode::INTERNAL_SERVER_ERROR)).await;
+        assert_eq!(std::fs::read(&target).unwrap(), previous);
+        let review = send(&api, nonce, &preview(), "main", false, StatusCode::OK).await;
+        let destination = dir.join("private.speechproj");
+        PICK.scope(Box::new(move |_| Some(destination.clone())),
+            send(&api, nonce, &commit(&review), "main", false, StatusCode::INTERNAL_SERVER_ERROR)).await;
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(std::fs::read(file).unwrap(), original);
+        let mut altered = save.clone();
+        altered["audio"] = json!(false);
+        send(&api, nonce, &altered, "main", false, StatusCode::CONFLICT).await;
+        let review = send(&api, nonce, &preview(), "main", false, StatusCode::OK).await;
+        let revoked = root.path().join("revoked.speechproj");
+        let destination = revoked.clone();
+        let owner = AppState::author_performance_request(8797, "book", "one", Some(nonce), None, true).unwrap();
+        let headers = owner.headers().clone();
+        let closing = state.clone();
+        PICK.scope(Box::new(move |_| {
+            use futures_util::FutureExt;
+            let close = speech::acting_api::close(
+                axum::extract::State(closing.clone()), axum::extract::Path("book".into()), headers.clone(),
+            );
+            assert_eq!(close.now_or_never().unwrap().unwrap(), StatusCode::NO_CONTENT);
+            Some(destination.clone())
+        }), send(&api, nonce, &commit(&review), "main", false, StatusCode::GONE)).await;
+        assert!(!revoked.exists());
+        let lease = AppState::author_performance_request(8797, "book", "one", None, Some(1), false).unwrap();
+        let response = api.clone().oneshot(lease).await.unwrap();
+        let nonce = response.headers()["x-acting-nonce"].to_str().unwrap();
+        let review = send(&api, nonce, &preview(), "main", false, StatusCode::OK).await;
+        let expired = root.path().join("expired.speechproj");
+        let destination = expired.clone();
+        PICK.scope(Box::new(move |_| {
+            state.acting_leases.set_time(std::time::Instant::now() + std::time::Duration::from_secs(601));
+            Some(destination.clone())
+        }), send(&api, nonce, &commit(&review), "main", false, StatusCode::GONE)).await;
+        assert!(!expired.exists());
+    }
+}
 
 fn export_retry(body: &Value) -> Result<Option<speech_jobs::ExportRetry>, String> {
     let Some(value) = body.get("retry") else { return Ok(None) };
@@ -348,7 +474,7 @@ pub async fn save_export(State(st): State<AppState>, AxPath(pid): AxPath<String>
     save_safety::publish(st.workspace.clone(), pid, vec![relative_export_path(&parts)], Destination::Path(target.into())).await
 }
 
-async fn choose(name: Option<String>) -> Result<Option<PathBuf>, Response> {
+pub(in crate::speech) async fn choose(name: Option<String>) -> Result<Option<PathBuf>, Response> {
     #[cfg(test)]
     let choice = save_safety_tests::PICK.with(|pick| pick(name.as_deref()));
     joined(tokio::task::spawn_blocking(move || {

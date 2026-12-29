@@ -20,6 +20,7 @@ pub const VERSION: u32 = 3;
 
 mod media;
 mod performance;
+pub(super) mod personal;
 mod portable;
 mod stage;
 
@@ -331,22 +332,7 @@ fn export_project(
 ) -> Result<(String, u64), String> {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     performance::export(&p.workspace.join(pid), &mut project, with_audio, review.map(|(_, ids)| ids), &mut files)?;
-    if !with_audio {
-        for c in &mut project.chapters {
-            for b in &mut c.blocks {
-                b.takes.clear();
-                b.active = None;
-                b.pinned = None;
-                b.approved_take = None;
-                b.approved_take_inferred = false;
-                if b.review == "approved" {
-                    b.review.clear();
-                }
-                b.ab.clear();
-                b.error = None;
-            }
-        }
-    }
+    if !with_audio { omit_audio(&mut project); }
     if project.version != SpeechProject::default().version {
         return Err(t!("speechproj-not-a-package"));
     }
@@ -445,6 +431,21 @@ fn export_project(
     Ok((name, length))
 }
 
+fn omit_audio(project: &mut SpeechProject) {
+    for b in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
+        b.takes.clear();
+        b.active = None;
+        b.pinned = None;
+        b.approved_take = None;
+        b.approved_take_inferred = false;
+        if b.review == "approved" {
+            b.review.clear();
+        }
+        b.ab.clear();
+        b.error = None;
+    }
+}
+
 /// Разобрать `.speechproj` в новый проект; ответ — его id и голоса, добавленные в библиотеку.
 pub fn unpack(p: &SpeechPaths, bytes: &[u8]) -> Result<(String, Vec<String>), String> {
     unpack_reader(p, std::io::Cursor::new(bytes))
@@ -474,6 +475,11 @@ pub(super) fn unpack_reviewed<R: Read + Seek>(
         }
         stage::prepare_reviewed(p, snapshot, Some(ids))?
     } else {
+        let archive = CheckedZip::package(&mut reader)?;
+        if archive.names().contains("personal.json") {
+            return personal::import(p, archive);
+        }
+        drop(archive);
         stage::prepare_import(p, reader)?
     };
     stage::publish_prepared(p, prepared)

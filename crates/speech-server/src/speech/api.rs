@@ -28,7 +28,7 @@ use crate::{jobs, AppState};
 
 mod actions;
 mod books;
-mod exports;
+pub(super) mod exports;
 mod ipa_annotations;
 pub(crate) use ipa_annotations::{get as ipa_get, post as ipa_post};
 mod package_upload;
@@ -812,6 +812,9 @@ pub async fn direct_speech(Json(req): Json<DirectSpeechReq>) -> Response {
 pub async fn package(State(st): State<AppState>, AxPath(pid): AxPath<String>, headers: axum::http::HeaderMap, Json(body): Json<Value>) -> Response {
     if !sp::is_pid(&pid) {
         return refuse(StatusCode::BAD_REQUEST, "bad_request", pid);
+    }
+    if body.get("personal").is_some() {
+        return crate::speech::package::personal::handle(st, pid, headers, body).await;
     }
     let audio = body.get("audio").and_then(Value::as_bool).unwrap_or(true);
     let p = paths(&st);
