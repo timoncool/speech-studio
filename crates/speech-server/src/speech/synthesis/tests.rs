@@ -73,19 +73,37 @@ async fn malformed_dictionary_keeps_the_parse_error_without_exposing_the_root() 
 
 #[tokio::test]
 async fn new_job_keeps_the_server_quant_until_dispatch() {
+    run_pending("q6_k", "cpu").await;
+}
+
+#[tokio::test]
+async fn new_job_keeps_the_server_backend_until_dispatch() {
+    run_pending("q8_0", "vulkan").await;
+}
+
+#[tokio::test]
+async fn new_job_rejects_a_switch_to_the_client_supplied_selection() {
+    run_pending("q6_k", "vulkan").await;
+}
+
+async fn run_pending(quant: &str, backend: &str) {
     let _language = crate::i18n::test_language("en");
     let root = tempfile::tempdir().unwrap();
     let (paths, pid) = fixture(root.path());
     install(&paths);
     let queue = jobs::JobQueue::new();
+    let (started, ready) = tokio::sync::oneshot::channel();
     let (release, waiting) = std::sync::mpsc::channel();
     queue.enqueue(jobs::JobMeta::new(jobs::JobKind::Synth, None), Box::new(move |_| {
+        started.send(()).unwrap();
         waiting.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
         Ok(Value::Null)
     })).await.unwrap();
+    ready.await.unwrap();
     let response = submit(&paths, &queue, &pid).await;
     assert!(response.get("queued").is_none());
-    fs::write(paths.models_root.join("active.json"), r#"{"tts":"q6_k","tts_backend":"cpu"}"#).unwrap();
+    let active = json!({"tts": quant, "tts_backend": backend});
+    fs::write(paths.models_root.join("active.json"), active.to_string()).unwrap();
     release.send(()).unwrap();
     assert_conflict(&paths, &queue, &pid, response["job_id"].as_str().unwrap()).await;
 }
