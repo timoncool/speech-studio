@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-type Identity = (u64, u64, i128);
+pub(super) type Identity = (u64, u64, i128);
 
 #[cfg(windows)]
 fn identity(file: &File) -> io::Result<Identity> {
@@ -41,15 +41,15 @@ fn identity(file: &File) -> io::Result<Identity> {
     super::unix_identity(file)
 }
 
-struct Pin {
-    path: PathBuf,
+pub(super) struct Pin {
+    pub(super) path: PathBuf,
     file: File,
     // Identity of the public entry, even when file is a private sidecar copy.
-    id: Identity,
+    pub(super) id: Identity,
 }
 
 impl Pin {
-    fn open(path: &Path) -> Result<Option<Self>, String> {
+    pub(super) fn open(path: &Path) -> Result<Option<Self>, String> {
         let failure = |e: io::Error| format!("{}: {e}", path.display());
         let mut options = File::options();
         options.read(true);
@@ -75,7 +75,7 @@ impl Pin {
         Ok(Some(Self { path: path.into(), file, id }))
     }
 
-    fn matches(&self) -> Result<bool, String> {
+    pub(super) fn matches(&self) -> Result<bool, String> {
         if !Self::open(&self.path)?.is_some_and(|now| now.id == self.id) {
             return Ok(false);
         }
@@ -86,7 +86,7 @@ impl Pin {
         Ok(true)
     }
 
-    fn guard(&self) -> Result<RenderInput, String> {
+    pub(super) fn guard(&self) -> Result<RenderInput, String> {
         let input = RenderInput::open(&self.path)?;
         if identity(input.file()).map_err(|e| e.to_string())? != self.id {
             return Err(CHANGED.into());
@@ -112,7 +112,7 @@ impl Pin {
         Ok(())
     }
 
-    fn bytes(&self) -> Result<Vec<u8>, String> {
+    pub(super) fn bytes(&self) -> Result<Vec<u8>, String> {
         let mut bytes = Vec::new();
         (&self.file).read_to_end(&mut bytes).map_err(|e| format!("{}: {e}", self.path.display()))?;
         (&self.file).rewind().map_err(|e| e.to_string())?;
