@@ -1,21 +1,24 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { ApiError, JobCancelledError } from "../../lib/api";
 import { useEscapeLayer } from "../../lib/escape";
 import { listenApi, type ListenProject } from "../../lib/listen";
-import { currentBase, previewAudio, processSelection, type Interval, type Preview } from "../../lib/listenProcess";
+import { currentBase, keepRegion, previewAudio, processSelection, type Interval, type Preview } from "../../lib/listenProcess";
+import RegionEffect from "./RegionEffect";
+import type { Region } from "../../lib/regionEffect";
 import { errorText } from "../../lib/voices";
 import Hint from "../Hint";
 
 type Props = {
   pid: string; project: ListenProject; rev?: number; initial: Interval | null;
   limit: number; time: number; onClose: () => void;
+  onCopy?: (pid: string) => void;
 };
 
 const button = "rounded-lg border border-border px-3 py-1.5 hover:border-accent disabled:opacity-40 focus-visible:outline-accent";
 
-export default function ProcessPreview({ pid, project, rev, initial, limit, time, onClose }: Props) {
+export default function ProcessPreview({ pid, project, rev, initial, limit, time, onClose, onCopy }: Props) {
   const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const [base] = useState({ pid, project, rev });
@@ -34,7 +37,7 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
   }, []);
 
   const number = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 6 });
-  const range = { start: Number(start), end: Number(end) };
+  const range = useMemo(() => ({ start: Number(start), end: Number(end) }), [start, end]);
   const valid = start !== "" && end !== "" && range.start >= 0 && range.end > range.start && range.end <= limit;
   const stale = pid !== base.pid || project !== base.project || rev !== base.rev || rev === undefined || !currentBase(project, rev);
   const field = (label: string, value: string, change: (value: string) => void) => (
@@ -48,33 +51,45 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
       </button>
     </div>
   );
-  return <dialog ref={dialog} aria-labelledby="process-title" className="m-auto w-[min(94vw,520px)] max-h-[90vh] overflow-auto rounded-xl glass-panel backdrop:bg-[var(--scrim)] text-text text-[13px] p-4 space-y-3">
+  const bounds = <>
+    {field(t("listenProcess.start"), start, setStart)}
+    {field(t("listenProcess.end"), end, setEnd)}
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span role="status">{valid ? t("listenProcess.range", { start: number.format(range.start), end: number.format(range.end) }) : t("listenProcess.invalid")}</span>
+      <button className={button} onClick={() => { setStart(""); setEnd(""); }}>{t("listenProcess.reset")}</button>
+    </div>
+  </>;
+  return <dialog ref={dialog} aria-labelledby="process-title" onCancel={e => { e.preventDefault(); onClose(); }} className="m-auto w-[min(94vw,520px)] max-h-[90vh] overflow-auto rounded-xl glass-panel backdrop:bg-[var(--scrim)] text-text text-[13px] p-4 space-y-3">
     <header className="flex items-center gap-2">
-      <h2 id="process-title" className="font-semibold">{t("listenProcess.title")}</h2>
-      <Hint text={t("listenProcess.hint")} />
+      <h2 id="process-title" className="font-semibold">{onCopy ? t("idea10.title") : t("listenProcess.title")}</h2>
+      {!onCopy && <Hint text={t("listenProcess.hint")} />}
       <button className="ml-auto p-1" aria-label={t("a11y.close")} onClick={onClose}><X size={16} /></button>
     </header>
     {stale ? <p role="alert">{t("speech.changedElsewhere")}</p> : <>
+      {onCopy ? <RegionEffect pid={pid} project={project} bounds={bounds} limit={limit}
+        range={valid ? range : null} setCursor={setCursor} cursor={cursor}>
+        {({ context, regions }) => <Comparison key={JSON.stringify([range, context, regions])} pid={pid} project={project}
+          rev={rev} range={context} regions={regions} onCopy={onCopy} />}
+      </RegionEffect> : <>
       <label className="block">{t("listen.position")} {number.format(cursor)} / {number.format(limit)}
         <input type="range" min={0} max={limit} step="any" value={cursor} onChange={e => setCursor(e.target.valueAsNumber)}
           className="block w-full accent-accent" />
       </label>
-      {field(t("listenProcess.start"), start, setStart)}
-      {field(t("listenProcess.end"), end, setEnd)}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span role="status">{valid ? t("listenProcess.range", { start: number.format(range.start), end: number.format(range.end) }) : t("listenProcess.invalid")}</span>
-        <button className={button} onClick={() => { setStart(""); setEnd(""); }}>{t("listenProcess.reset")}</button>
-      </div>
+      {bounds}
       {valid && <Comparison key={JSON.stringify(range)} pid={pid} project={project} rev={rev} range={range} />}
+      </>}
     </>}
   </dialog>;
 }
 
-function Comparison({ pid, project, rev, range }: { pid: string; project: ListenProject; rev: number; range: Interval }) {
+function Comparison({ pid, project, rev, range, regions, onCopy }: {
+  pid: string; project: ListenProject; rev: number; range: Interval; regions?: Region[]; onCopy?: (pid: string) => void;
+}) {
   const { t, i18n } = useTranslation();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [failure, setFailure] = useState<string>();
   const [working, setWorking] = useState(false);
+  const [heard, setHeard] = useState(false);
   const [active, setActive] = useState<number | null>(null);
   const [levels, setLevels] = useState<Record<number, number>>({});
   const [unavailable, setUnavailable] = useState<number[]>([]);
@@ -83,7 +98,8 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
   const playback = useRef<AbortController | null>(null);
   const player = useRef<HTMLAudioElement | null>(null);
   const offset = useRef(0);
-  const length = range.end - range.start;
+  const windowRange = preview ?? range;
+  const length = windowRange.end - windowRange.start;
 
   useLayoutEffect(() => () => {
     job.current?.abort();
@@ -108,10 +124,10 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
 
   function fail(error: unknown) {
     const code = error instanceof ApiError ? error.code : error instanceof Error ? error.message : "";
-    if (code === "expired" || code === "project_changed") {
+    if (code === "expired" || code === "project_changed" || code === "http_410" || code === "http_409") {
       stop();
       setPreview(null);
-      setFailure(code === "expired" ? t("listenProcess.expired") : t("speech.changedElsewhere"));
+      setFailure(code === "expired" || code === "http_410" ? t("listenProcess.expired") : t("speech.changedElsewhere"));
     } else if (code === "separator unavailable") setFailure(t("listenProcess.missing"));
     else if (code === "invalid_preview") setFailure(t("listenProcess.invalidResult"));
     else if (error instanceof JobCancelledError) setFailure(t("listenProcess.cancelled"));
@@ -119,7 +135,9 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
   }
 
   async function run() {
+    if (job.current) return;
     stop();
+    setHeard(false);
     setPreview(null);
     setUnavailable([]);
     setFailure(undefined);
@@ -128,14 +146,38 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
     job.current = controller;
     try {
       const result = await processSelection(pid, project, rev, range, controller.signal, error => {
-        if (job.current === controller) fail(error);
-      });
+        if (!job.current || job.current === controller) fail(error);
+      }, regions);
       if (controller.signal.aborted) return;
       setPreview(result);
     } catch (error) {
       if (!controller.signal.aborted) fail(error);
     } finally {
-      if (!controller.signal.aborted) setWorking(false);
+      if (job.current === controller) {
+        job.current = null;
+        if (!controller.signal.aborted) setWorking(false);
+      }
+    }
+  }
+
+  async function save() {
+    if (!preview || !heard || !onCopy || job.current) return;
+    stop();
+    const controller = new AbortController();
+    job.current = controller;
+    setWorking(true);
+    setPreview(null);
+    setFailure(undefined);
+    try {
+      const copy = await keepRegion(project, preview, controller.signal, fail);
+      if (!controller.signal.aborted) onCopy(copy);
+    } catch (error) {
+      if (!controller.signal.aborted) fail(error);
+    } finally {
+      if (job.current === controller) {
+        job.current = null;
+        if (!controller.signal.aborted) setWorking(false);
+      }
     }
   }
 
@@ -150,7 +192,7 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
     const audio = new Audio();
     player.current = audio;
     audio.volume = levels[index] ?? 1;
-    const origin = index < 0 ? range.start : 0;
+    const origin = index < 0 ? windowRange.start : 0;
     let url: string | undefined;
     let frame = 0;
     let started = false;
@@ -163,6 +205,7 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
       cancelAnimationFrame(frame);
       audio.pause();
       audio.removeAttribute("src");
+      if (player.current === audio) player.current = null;
       if (url) URL.revokeObjectURL(url);
     }, { once: true });
     function finish() {
@@ -180,6 +223,7 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
       if (signal.aborted) return;
       stop();
       if (index >= 0) setUnavailable(previous => [...previous, index]);
+      if (regions) setHeard(false);
       fail(error);
     }
     try {
@@ -204,13 +248,14 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
       await audio.play();
       if (signal.aborted) return;
       started = true;
+      if (index >= 0) setHeard(true);
       tick();
     } catch (error) { failed(error); }
   }
 
   const row = (index: number, label: string) => (
     <div key={index} className="flex flex-wrap items-center gap-2">
-      <button className={button} disabled={unavailable.includes(index)} aria-pressed={active === index} onClick={() => void play(index)}>
+      <button className={button} disabled={working || unavailable.includes(index)} aria-pressed={active === index} onClick={() => void play(index)}>
         {active === index ? t("listen.pause") : t("listen.play")} {label}
       </button>
       {unavailable.includes(index) ? <span className="text-warn">{t("listenProcess.unavailable")}</span> :
@@ -226,17 +271,29 @@ function Comparison({ pid, project, rev, range }: { pid: string; project: Listen
   return <section className="space-y-2 border-t border-border pt-3">
     {working ? <button className={button} onClick={() => {
       job.current?.abort();
+      job.current = null;
+      stop();
       setWorking(false);
       setFailure(t("listenProcess.cancelled"));
     }}>{t("listenProcess.cancel")}</button> :
-      <button className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold" onClick={() => void run()}>{t("listenProcess.run")}</button>}
+      <button disabled={regions?.length === 0} className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold disabled:opacity-40" onClick={() => void run()}>{regions ? t("idea10.preview") : t("listenProcess.run")}</button>}
     <input className="block w-full accent-accent" aria-label={t("listenProcess.position")} type="range" min={0} max={length}
       step="any" value={position} onChange={e => { stop(); offset.current = e.target.valueAsNumber; setPosition(offset.current); }} />
     {row(-1, t("listenProcess.original"))}
     {preview && <>
       <p className="text-muted">{t("listenProcess.until", { date: new Date(preview.expires_at_ms).toLocaleString(i18n.language) })}</p>
-      {preview.tracks.map(({ index }) => row(index, t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
+      {preview.tracks.map(({ index }) => row(index, regions ? t("idea10.result") : t("listenProcess.track", { n: (index + 1).toLocaleString(i18n.language) })))}
+      {preview.details?.regions.map(({ start, end }, index) => {
+        const frames = Math.round(end * preview.rate) - Math.round(start * preview.rate);
+        const fade = Math.min(Math.floor(preview.rate / 200), Math.floor(frames / 2));
+        const format = new Intl.NumberFormat(i18n.language, { maximumFractionDigits: 6 });
+        return <p key={index}>{t("idea10.fade", { start: format.format(start), end: format.format(end), ms: format.format(fade * 1000 / preview.rate) })}
+          {preview.details?.warnings.filter(w => w.index === index).map(w =>
+            <strong className="block text-warn" key={w.code}>{t(`idea10.${w.code}`)}</strong>)}</p>;
+      })}
     </>}
+    {onCopy && <button className={button} disabled={!preview || !heard || working || unavailable.length > 0}
+      onClick={() => void save()}>{t("idea10.keep")}</button>}
     {failure && <p role="alert" className="text-warn break-words">{failure}</p>}
   </section>;
 }

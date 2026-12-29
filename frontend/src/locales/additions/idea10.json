@@ -1,0 +1,116 @@
+{
+  "en": {
+    "idea10": {
+      "title": "Local effect",
+      "help": "Set both edges in seconds on the waveform. The end is excluded. Compare with one second of context on each side, then play the result before saving.",
+      "refine": "Move approximate boundaries off the word markers.",
+      "level": "Gain (dB)",
+      "missing": "Noise reduction unavailable. Check the installed models.",
+      "batch": "Process only checked pauses instead of the whole selection",
+      "unknown": "Unchecked signal",
+      "energy_without_words": "Sound without words: check for speech, laughter or breaths.",
+      "quiet": "Quiet pause",
+      "speech": "Contains transcribed speech.",
+      "preview": "Create preview",
+      "result": "With effect",
+      "fade": "[{{start}}, {{end}}) s · Fade at each edge: {{ms}} ms",
+      "keep": "Save a copy",
+      "return": "Return to original"
+    }
+  },
+  "ru": {
+    "idea10": {
+      "title": "Локальный эффект",
+      "help": "Укажите обе границы на волне в секундах. Конец не включается. Сравните с секундой контекста по краям и прослушайте результат перед сохранением.",
+      "refine": "Сдвиньте приблизительные границы с меток слов.",
+      "level": "Уровень (дБ)",
+      "missing": "Шумоподавление недоступно. Проверьте установленные модели.",
+      "batch": "Обработать только отмеченные паузы вместо всего выделения",
+      "unknown": "Сигнал не проверен",
+      "energy_without_words": "Звук без текста: проверьте, нет ли речи, смеха или вдоха.",
+      "quiet": "Тихая пауза",
+      "speech": "Есть распознанная речь.",
+      "preview": "Создать пробу",
+      "result": "С эффектом",
+      "fade": "[{{start}}, {{end}}) с · Переход с каждой стороны: {{ms}} мс",
+      "keep": "Сохранить копию",
+      "return": "Вернуться к оригиналу"
+    }
+  },
+  "zh": {
+    "idea10": {
+      "title": "局部效果",
+      "help": "在波形上以秒为单位设置起止点，不含终点。比较时两端各保留一秒，保存前请试听效果。",
+      "refine": "请将近似边界移离字词标记。",
+      "level": "增益（分贝）",
+      "missing": "降噪不可用。请检查已安装的模型。",
+      "batch": "仅处理勾选的停顿，不处理整个选区",
+      "unknown": "信号未检查",
+      "energy_without_words": "有声音但无文字，请检查是否有说话声、笑声或呼吸声。",
+      "quiet": "安静的停顿",
+      "speech": "包含已转写的语音。",
+      "preview": "生成试听",
+      "result": "处理后",
+      "fade": "[{{start}}, {{end}}) 秒 · 两端各渐变 {{ms}} 毫秒",
+      "keep": "保存副本",
+      "return": "返回原录音"
+    }
+  },
+  "es": {
+    "idea10": {
+      "title": "Efecto local",
+      "help": "Marca ambos límites en segundos en la onda. El final se excluye. Compara con un segundo de contexto a cada lado y escucha el resultado antes de guardar.",
+      "refine": "Aleja los límites aproximados de las marcas de palabras.",
+      "level": "Ganancia (dB)",
+      "missing": "Reducción de ruido no disponible. Revisa los modelos instalados.",
+      "batch": "Procesar solo las pausas marcadas en vez de toda la selección",
+      "unknown": "Señal sin verificar",
+      "energy_without_words": "Sonido sin texto: comprueba si hay voces, risas o respiraciones.",
+      "quiet": "Pausa silenciosa",
+      "speech": "Contiene voz transcrita.",
+      "preview": "Crear muestra",
+      "result": "Con efecto",
+      "fade": "[{{start}}, {{end}}) s · Fundido en cada extremo: {{ms}} ms",
+      "keep": "Guardar una copia",
+      "return": "Volver al original"
+    }
+  },
+  "pt": {
+    "idea10": {
+      "title": "Efeito local",
+      "help": "Marque os dois limites em segundos na onda. O fim não é incluído. Compare com um segundo de contexto de cada lado e ouça o resultado antes de salvar.",
+      "refine": "Afaste os limites aproximados das marcas de palavras.",
+      "level": "Ganho (dB)",
+      "missing": "Redução de ruído indisponível. Confira os modelos instalados.",
+      "batch": "Processar apenas as pausas marcadas em vez de toda a seleção",
+      "unknown": "Sinal não verificado",
+      "energy_without_words": "Som sem texto: confira se há fala, risos ou respiração.",
+      "quiet": "Pausa silenciosa",
+      "speech": "Contém fala transcrita.",
+      "preview": "Criar prévia",
+      "result": "Com efeito",
+      "fade": "[{{start}}, {{end}}) s · Transição em cada ponta: {{ms}} ms",
+      "keep": "Salvar uma cópia",
+      "return": "Voltar ao original"
+    }
+  },
+  "fr": {
+    "idea10": {
+      "title": "Effet local",
+      "help": "Marquez les deux limites en secondes sur la forme d’onde. La fin est exclue. Comparez avec une seconde de contexte de chaque côté et écoutez le résultat avant d’enregistrer.",
+      "refine": "Éloignez les limites approximatives des repères des mots.",
+      "level": "Niveau (dB)",
+      "missing": "Réduction du bruit indisponible. Vérifiez les modèles installés.",
+      "batch": "Traiter uniquement les pauses cochées au lieu de toute la sélection",
+      "unknown": "Signal non vérifié",
+      "energy_without_words": "Son sans texte : vérifiez la présence de paroles, de rires ou de respirations.",
+      "quiet": "Pause silencieuse",
+      "speech": "Contient des paroles transcrites.",
+      "preview": "Créer un aperçu",
+      "result": "Avec effet",
+      "fade": "[{{start}}, {{end}}) s · Fondu à chaque extrémité : {{ms}} ms",
+      "keep": "Enregistrer une copie",
+      "return": "Revenir à l’original"
+    }
+  }
+}

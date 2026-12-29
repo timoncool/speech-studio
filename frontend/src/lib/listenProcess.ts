@@ -1,8 +1,10 @@
 import { api, apiFetch, BASE, coded, isObsoleteSnapshot, postCoded, snapshotRev } from "./api";
 import type { ListenProject } from "./listen";
+import { validateRegions, type Region, type RegionResult } from "./regionEffect";
 
 export type Interval = { start: number; end: number };
 export type Preview = Interval & {
+  details?: RegionResult;
   project_id: string; rev: number; preview_id: string; expires_at_ms: number; rate: number;
   tracks: { index: number; frames: number }[];
 };
@@ -15,22 +17,39 @@ function requireLive(result: Preview) {
   if (result.expires_at_ms <= Date.now()) throw new Error("expired");
 }
 
-export async function processSelection(pid: string, project: ListenProject, rev: number, range: Interval,
-  signal: AbortSignal, onCancelError: (error: unknown) => void): Promise<Preview> {
-  const { start, end } = range;
-  if (!currentBase(project, rev)) throw new Error("project_changed");
-  const { job_id } = await postCoded<{ job_id: string }>(`/listen/${pid}/process`, {
-    operation: "isolate_speech", model: "roformer", rev, start, end,
-  });
+async function processJob(pid: string, body: object, signal: AbortSignal, onCancelError: (error: unknown) => void) {
+  const { job_id } = await postCoded<{ job_id: string }>(`/listen/${pid}/process`, body);
+  if (!job_id || typeof job_id !== "string") throw new Error("invalid_preview");
   const cancel = () => void api.cancelJob(job_id).catch(onCancelError);
   if (signal.aborted) cancel();
   signal.addEventListener("abort", cancel, { once: true });
-  let result: Preview;
   try {
-    result = await api.watchJob(job_id, () => {}, signal) as Preview;
+    signal.throwIfAborted();
+    return await api.watchJob(job_id, () => {}, signal);
   } finally {
     signal.removeEventListener("abort", cancel);
   }
+}
+
+export async function keepRegion(project: ListenProject, preview: Preview, signal: AbortSignal, onCancelError: (error: unknown) => void) {
+  const { project_id: pid, rev, preview_id } = preview;
+  requireLive(preview);
+  if (!preview.details || !currentBase(project, rev)) throw new Error("project_changed");
+  const result = await processJob(pid, { operation: "region_keep", rev, preview_id }, signal, onCancelError) as { project_id: string };
+  signal.throwIfAborted();
+  if (!currentBase(project, rev)) throw new Error("project_changed");
+  if (typeof result?.project_id !== "string" || !/^[a-z0-9]{1,40}$/i.test(result.project_id) ||
+      result.project_id.toLowerCase() === pid.toLowerCase()) throw new Error("invalid_preview");
+  return result.project_id;
+}
+
+export async function processSelection(pid: string, project: ListenProject, rev: number, range: Interval,
+  signal: AbortSignal, onCancelError: (error: unknown) => void, regions?: Region[]): Promise<Preview> {
+  const { start, end } = range;
+  if (!currentBase(project, rev)) throw new Error("project_changed");
+  const result = await processJob(pid, regions ? { operation: "region_preview", rev, start, end, regions } : {
+    operation: "isolate_speech", model: "roformer", rev, start, end,
+  }, signal, onCancelError) as Preview;
   if (!currentBase(project, rev) || result?.project_id !== pid || result.rev !== rev) throw new Error("project_changed");
   const { rate, tracks } = result;
   const first = Math.round(start * rate);
@@ -44,6 +63,10 @@ export async function processSelection(pid: string, project: ListenProject, rev:
     throw new Error("invalid_preview");
   }
   requireLive(result);
+  if (regions) {
+    if (tracks.length !== 1) throw new Error("invalid_preview");
+    return { ...result, details: validateRegions(result as Preview & RegionResult, regions) };
+  }
   return result;
 }
 

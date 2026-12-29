@@ -38,6 +38,8 @@ import { snapshotRev } from "../../lib/api";
 
 /** A recording and its transcript: playback, recognition, speakers, editing, cutting by text, exports. */
 type EditorProps = { pid: string; onBack: () => void; onOpen: (pid: string) => void };
+// ListeningPage remounts the entire editor on every project switch.
+const copyOrigins = new Map<string, string>();
 type MarkTransition = {
   before: ListenProject; after: ListenProject;
   beforeMarks: SpeakerMark[] | undefined; afterMarks: SpeakerMark[] | undefined;
@@ -129,7 +131,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
   const [busy, setBusy] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
-  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | "speakers" | "process" | null>(null);
+  const [dialog, setDialog] = useState<"settings" | "export" | "check" | "stats" | "bounds" | "compare" | "speakers" | "process" | "region" | null>(null);
+  const origin = copyOrigins.get(pid);
   const [editedLines, setEditedLines] = useState(new Set<string>());
   const [query, setQuery] = useState("");
   const [searching, setSearching] = useState(false);
@@ -343,7 +346,7 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (dialog === "bounds" || dialog === "compare" || dialog === "speakers" || dialog === "process") return;
+      if (dialog === "bounds" || dialog === "compare" || dialog === "speakers" || dialog === "process" || dialog === "region") return;
       const typing = typingIn(e.target) || (e.target instanceof HTMLSelectElement);
       if (matches(e, "search")) { e.preventDefault(); setSearching(true); setTimeout(() => searchBox.current?.focus(), 0); }
       else if (typing) return;
@@ -402,6 +405,10 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           <button onClick={redo} disabled={!canRedo} className="p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("speech.redo"))}><Redo2 size={15} /></button>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
+          {origin && <button className={bar} disabled={!!busy || !!conflict}
+            onClick={() => void flushStrict().then(() => onOpen(origin), e => setFailure(errorText(e)))}>
+            <Undo2 size={13} />{t("idea10.return")}
+          </button>}
           <button onClick={() => setDialog("settings")} className={`${bar} max-md:hidden`}><Settings2 size={13} />{t("listen.settings")}</button>
           <button onClick={() => void run("transcribe")} disabled={!!busy} className={`${bar} ${project.made ? "" : "bg-[var(--color-accent)] text-[var(--color-on-accent)] border-transparent font-semibold"}`}>
             {busy === "transcribe" ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}{project.made ? t("listen.retranscribe") : t("listen.transcribe")}
@@ -413,6 +420,8 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
           <button onClick={() => setDialog("process")} disabled={!!busy || !!conflict || saving || rev === undefined} className={bar}>
             <AudioLines size={13} />{t("listenProcess.title")}
           </button>
+          <button className={bar} disabled={!!busy || !!conflict || saving || rev === undefined || limit <= 0}
+            onClick={() => setDialog("region")}><AudioLines size={13} />{t("idea10.title")}</button>
           <button onClick={() => setDialog("speakers")} disabled={!!busy || lines.length === 0} className={bar}><Users size={13} />{t("idea09.title")}</button>
           <Tip text={t("listen.statsHint")}><button onClick={() => setDialog("stats")} disabled={!shown} className={`${bar} max-md:hidden`}><ChartPie size={13} />{t("listen.stats")}</button></Tip>
           <button onClick={() => void toSpeech()} disabled={!shown || !!busy} className={`${bar} max-md:hidden`}><AudioLines size={13} />{t("listen.toSpeech")}</button>
@@ -511,7 +520,13 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
       )}
 
       {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)} />}
-      {dialog === "process" && <ProcessPreview pid={pid} project={project} rev={conflict ? undefined : rev}
+      {(dialog === "process" || dialog === "region") && <ProcessPreview pid={pid} project={project}
+        rev={conflict || (dialog === "region" && !editor.isDiagnosticCurrent()) ? undefined : rev}
+        onCopy={dialog === "region" ? copy => {
+          copyOrigins.set(copy, pid);
+          setDialog(null);
+          onOpen(copy);
+        } : undefined}
         key={JSON.stringify([selection, first?.start, last?.end])}
         initial={first && last ? { start: first.start, end: last.end } : null}
         time={time} limit={limit} onClose={() => setDialog(null)} />}
