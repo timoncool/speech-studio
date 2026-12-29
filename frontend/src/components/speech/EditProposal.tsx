@@ -94,7 +94,7 @@ export default function EditProposal(props: ProposalDialog) {
     }
   }
 
-  async function confirm() {
+  async function applySelectedEdits() {
     setSaving(true);
     setProblem("");
     try {
@@ -164,7 +164,7 @@ export default function EditProposal(props: ProposalDialog) {
           <button type="button" className={button} disabled={saving} onClick={close}>{t("common.cancel")}</button>
           <button type="button" data-mcp-secret="proposal-apply" disabled={saving || busy || !changes.size}
             className={`${button} bg-[var(--color-accent)] text-[var(--color-on-accent)]`}
-            onClick={event => { if (event.nativeEvent.isTrusted) void confirm(); }}>{t("idea16.apply")}</button>
+            onClick={event => { if (event.nativeEvent.isTrusted) void applySelectedEdits(); }}>{t("idea16.apply")}</button>
         </div>
       </footer>
     </div>

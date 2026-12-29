@@ -14,7 +14,7 @@ type Props = {
   confirm: (preview: Preview) => Promise<void>;
 };
 
-export default function IpaSuggestions({ view, selection, request, suggest, busy, confirm }: Props) {
+export default function IpaSuggestions({ view, selection, request, suggest, busy, confirm: confirmReading }: Props) {
   const { t, i18n } = useTranslation();
   const group = useId();
   const trigger = useRef<HTMLButtonElement>(null);
@@ -67,7 +67,7 @@ export default function IpaSuggestions({ view, selection, request, suggest, busy
     const token = generation.current;
     try {
       if (preview) {
-        await confirm(preview);
+        await confirmReading(preview);
       } else {
         const { start, end, source } = picked.piece;
         const checked = await ipaClient(request).preview(view, { from: start, to: end, expected: source }, picked.ipa);
