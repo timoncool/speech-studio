@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ASR_VARIANT_I18N, GIGAAM_VARIANT_I18N, activeVariantId, type VariantI18n } from "../../lib/modelVariants";
 import { useTranslation } from "react-i18next";
-import { Download, FolderDown, LoaderCircle, RefreshCw, Undo2, X } from "lucide-react";
+import { Download, FolderDown, RefreshCw, Undo2, X } from "lucide-react";
+import ComponentUpdates from "./ComponentUpdates";
 import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
@@ -200,7 +201,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   // бэке — после закачки перечитываем выбор.
   const [initialStatus] = useState(cachedStatus);
   useLayoutEffect(requestSetupDetails, []);
-  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue } = useSetupStatus(() => { loadCap(); }, initialStatus);
+  const setup = useSetupStatus(() => { loadCap(); }, initialStatus);
+  const { status, error: statusErr, refresh: refreshStatus, adopt, downloading } = setup;
   const voxInstalled = status?.components.find(c => c.id === "voxcpm2")?.installed;
   const [awaitingInstall, setAwaitingInstall] = useState(voxInstalled === false);
   if (voxInstalled === false && !awaitingInstall) setAwaitingInstall(true);
@@ -537,46 +539,9 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
       {confirmDownload()}
       <DownloadQueuePanel status={status} refresh={refreshStatus} onResume={startDownload} onResumeRequirement={startDownload} />
       {statusErr && !get("voxcpm2") && <div role="alert" className="text-[var(--color-warn)]">{statusErr}</div>}
-      {/* The signed catalogue channel: its revision and state, an update check and a rollback when one exists. */}
-      <div className="mb-3 px-2.5 py-2 rounded-lg bg-[var(--color-surface-2)] border border-[var(--color-border)]">
-        <div className="flex items-center gap-2.5">
-          <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-[var(--color-accent)]" />
-          <div className="min-w-0 flex-1">
-            <div className="text-[12px] font-medium truncate">
-              {t("setup.catalogTitle")} <Hint text={t("setup.catalogHint")} />
-            </div>
-            <div className="flex items-center gap-1.5 flex-wrap mt-0.5">
-              {catalogue ? (
-                <>
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-[var(--color-accent)]/20 text-[var(--color-accent)] mono">v{catalogue.revision}</span>
-                  <span className={`text-[10px] px-1.5 py-0.5 rounded uppercase tracking-wider ${catalogue.status === "error" ? "bg-[var(--color-warn)]/15 text-[var(--color-warn)]" : "bg-[var(--color-accent)]/15 text-[var(--color-accent)]"}`}>
-                    {catalogue.status === "updated" ? t("setup.catalogUpdated") : catalogue.status === "error" ? t("setup.catalogOffline") : t("setup.catalogUpToDate")}
-                  </span>
-                </>
-              ) : (
-                <span className="text-[10px] text-[var(--color-muted)]">{t("setup.catalogUnavailable")}</span>
-              )}
-            </div>
-          </div>
-          <button onClick={() => { void refreshCatalogue(); }} disabled={!!catalogueBusy} title={t("setup.catalogCheckHint")}
-            className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
-            {catalogueBusy === "refresh" ? <LoaderCircle size={12} className="animate-spin" /> : <RefreshCw size={12} />}
-            {t("setup.catalogCheck")}
-          </button>
-          {catalogue?.can_rollback && (
-            <button onClick={() => { void rollbackCatalogue(); }} disabled={!!catalogueBusy} title={t("setup.catalogRollbackHint")}
-              className="shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[12px] border border-[var(--color-border)] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] disabled:opacity-40">
-              {catalogueBusy === "rollback" ? <LoaderCircle size={12} className="animate-spin" /> : <Undo2 size={12} />}
-              {t("setup.catalogRollback")}
-            </button>
-          )}
-        </div>
-        {catalogueErr && (
-          <div className="mt-1.5 text-[11px] text-[var(--color-danger,#ef4444)] break-words">
-            {t(catalogueErr.op === "rollback" ? "setup.catalogRollbackError" : catalogueErr.op === "refresh" ? "setup.catalogCheckError" : "setup.catalogError")}: {catalogueErr.message}
-          </div>
-        )}
-      </div>
+      <ComponentUpdates setup={setup} status={status} loadCap={loadCap}
+        selection={JSON.stringify([cap?.selection, picks, tab])}
+        disabled={requirementsProps.disabled || !!capError || !cap || !!asking} />
       <div role="tablist" aria-label={t("engineTable.pageTitle")} className="flex gap-1 mb-3">
         {([["models", t("engineTable.modelsByTask")], ["engines", t("engineTable.engines")], ["storage", t("engineTable.storage")]] as const).map(([id, label]) => (
           <button key={id} role="tab" aria-selected={tab === id} onClick={() => setTab(id)}

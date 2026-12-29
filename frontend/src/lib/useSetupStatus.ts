@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, getCodedPolled, postCoded, type DownloadJob, type SetupStatus } from "./api";
+import { api, getCodedPolled, postCoded, type DownloadJob, type QueueJob, type SetupStatus } from "./api";
 import { refreshEngines } from "./engines";
 import { runningProgress, useStore } from "../store";
 import { validateQueue } from "./setupQueue";
+import { updateCode, type Candidate, type checks } from "./componentUpdates";
 
 // The last status this window saw (components, gpu and the active download): a reopened Models tab seeds from it,
 // so a running download keeps its progress bar and Cancel instead of flashing a loader until the next poll.
@@ -17,6 +18,9 @@ export function cachedStatus(): SetupStatus | null {
 // The signed component catalogue channel as `GET /setup/catalogue` reports it: which revision the downloads
 // follow, whether a check or a rollback can run and why the last refresh failed when it did.
 export type SetupCatalogue = {
+  digest?: string;
+  check_status?: typeof checks[number];
+  candidate?: Candidate | null;
   revision: number;
   updated_at: string;
   source: string;
@@ -30,7 +34,8 @@ export type SetupCatalogue = {
 };
 
 // Which catalogue operation an error belongs to — a failed rollback is not a failed update check.
-export type CatalogueError = { op: "load" | "refresh" | "rollback"; message: string };
+type CatalogueAction = "refresh" | "rollback" | "check" | "accept";
+export type CatalogueError = { op: "load" | CatalogueAction; message: string };
 
 // Статус «Первого запуска» с фоновой закачкой: пока закачка идёт, опрашиваем /setup/status раз в секунду
 // (прогресс, скорость, ожидание сервера); onSettled — когда идущая закачка завершилась, встала на паузу или упала.
@@ -39,7 +44,9 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   const [error, setError] = useState<string | null>(null);
   const [catalogue, setCatalogue] = useState<SetupCatalogue | null>(null);
   const [catalogueErr, setCatalogueErr] = useState<CatalogueError | null>(null);
-  const [catalogueBusy, setCatalogueBusy] = useState<"refresh" | "rollback" | null>(null);
+  const [catalogueBusy, setCatalogueBusy] = useState<CatalogueAction | null>(null);
+  const catalogueOrder = useRef(0);
+  const changing = useRef(false);
   const previous = useRef<SetupStatus | null>(status);
   const delivered = useRef(new Set<string>());
   const request = useRef(0);
@@ -109,24 +116,47 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
   }, [apply, fail]);
 
   // The catalogue revision is read once when the section opens; a failure is shown, not retried in a loop.
-  const loadCatalogue = useCallback(() => {
-    getCodedPolled<SetupCatalogue>("/setup/catalogue").then(
-      (c) => { setCatalogue(c); setCatalogueErr(null); },
-      (e: unknown) => setCatalogueErr({ op: "load", message: e instanceof Error ? e.message : String(e) }),
-    );
+  const loadCatalogue = useCallback(async (notice: CatalogueError | null = null) => {
+    const ticket = ++catalogueOrder.current;
+    try {
+      const state = await getCodedPolled<SetupCatalogue>("/setup/catalogue");
+      if (ticket !== catalogueOrder.current) return;
+      setCatalogue(state);
+      setCatalogueErr(notice);
+    } catch (error) {
+      if (ticket === catalogueOrder.current) {
+        setCatalogue(null);
+        setCatalogueErr({ op: "load", message: updateCode(error) });
+      }
+    }
   }, []);
   useEffect(() => { loadCatalogue(); }, [loadCatalogue]);
 
   // A refresh or a rollback changes which component versions the downloads follow, so the setup status is
   // re-read right after — the update marks below light up at once.
-  const runCatalogue = useCallback((op: "refresh" | "rollback") => {
+  const runCatalogue = useCallback(async (op: CatalogueAction, body: object = {}) => {
+    if (changing.current) return;
+    changing.current = true;
+    const ticket = ++catalogueOrder.current;
     setCatalogueBusy(op);
     setCatalogueErr(null);
-    return postCoded<SetupCatalogue>(`/setup/catalogue/${op}`, {})
-      .then((c) => { setCatalogue(c); return refresh(); })
-      .catch((e: unknown) => setCatalogueErr({ op, message: e instanceof Error ? e.message : String(e) }))
-      .finally(() => setCatalogueBusy(null));
-  }, [refresh]);
+    try {
+      const state = await postCoded<SetupCatalogue>(`/setup/catalogue/${op}`, body);
+      if (ticket !== catalogueOrder.current) return;
+      setCatalogue(state);
+      if (op !== "check") await refresh();
+    } catch (error) {
+      if (ticket !== catalogueOrder.current) return;
+      const notice = { op, message: updateCode(error) };
+      if (notice.message === "catalogue_changed") {
+        await loadCatalogue(notice);
+        await refresh().catch(fail);
+      } else setCatalogueErr(notice);
+    } finally {
+      changing.current = false;
+      setCatalogueBusy(null);
+    }
+  }, [refresh, loadCatalogue, fail]);
   const refreshCatalogue = useCallback(() => runCatalogue("refresh"), [runCatalogue]);
   const rollbackCatalogue = useCallback(() => runCatalogue("rollback"), [runCatalogue]);
 
@@ -158,5 +188,30 @@ export function useSetupStatus(onSettled?: (job: DownloadJob, status: SetupStatu
     refreshEngines();
   }, [apply]);
 
-  return { status, error, refresh, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue };
+  const settlePackage = useCallback(async (before: SetupStatus, result: SetupStatus | QueueJob) => {
+    if ("components" in result) {
+      if (previous.current === before && lastStatus === before &&
+          (!before.queue || (result.queue && result.queue.revision >= before.queue.revision))) {
+        adopt(result);
+      } else {
+        await refresh();
+        refreshEngines();
+      }
+      return true;
+    }
+    // A poll may already have seen this attempt, even if a different job is now active.
+    try {
+      await refresh();
+    } catch (error) {
+      if (!(error instanceof Error && error.message === "obsolete setup status" && mounted.current)) throw error;
+    }
+    const job = previous.current?.queue?.items.find(item => item.id === result.id && item.attempt === result.attempt);
+    if (!job) throw new Error("invalid_response");
+    if (job.status === "queued" || job.status === "downloading" ||
+        delivered.current.has(JSON.stringify([job.id, job.attempt]))) return false;
+    refreshEngines();
+    return true;
+  }, [adopt, refresh]);
+
+  return { status, error, refresh, adopt, downloading, catalogue, catalogueErr, catalogueBusy, refreshCatalogue, rollbackCatalogue, runCatalogue, loadCatalogue, settlePackage };
 }
