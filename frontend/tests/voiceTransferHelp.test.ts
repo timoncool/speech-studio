@@ -18,15 +18,30 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+function requestTarget(input: RequestInfo | URL, init?: RequestInit) {
+  const url = new URL(input instanceof Request ? input.url : input, location.href);
+  const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+  const local = url.origin === location.origin || url.href === "http://127.0.0.1:8797/engines";
+  return `${method} ${local ? url.pathname : url.href}`;
+}
+
 async function setup() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  const request = vi.fn(async (_url: string) => Response.json({}));
+  const request = vi.fn<typeof fetch>(async (input, init) => {
+    const target = requestTarget(input, init);
+    if (target !== "PUT /settings/ui-lang" && target !== "GET /engines") {
+      throw new Error("Unexpected request: " + target);
+    }
+    return Response.json({});
+  });
   vi.stubGlobal("fetch", request);
   const { default: i18n, LANGS } = await import("../src/lib/i18n");
   const { default: HelpModal } = await import("../src/components/shell/HelpModal");
   const change = async (language: string) => {
     await act(async () => { await i18n.changeLanguage(language); });
-    expect(request.mock.calls.map(([url]) => new URL(url, location.href).pathname).every(path => path === "/settings/ui-lang")).toBe(true);
+    const targets = request.mock.calls.map(args => requestTarget(...args));
+    expect(targets.length).toBeGreaterThan(0);
+    expect(targets.every(target => target === "PUT /settings/ui-lang")).toBe(true);
     request.mockClear();
   };
   await change("en");
@@ -39,7 +54,7 @@ async function setup() {
   const help = async () => {
     await mount(createElement(HelpModal, { onClose }));
     // The existing engine table reads local capabilities when Help mounts.
-    expect(request.mock.calls.map(([url]) => new URL(url, location.href).pathname)).toEqual(["/engines"]);
+    expect(request.mock.calls.map(args => requestTarget(...args))).toEqual(["GET /engines"]);
     request.mockClear();
   };
   return { open, change, request, LANGS, i18n, onClose, help };
@@ -54,6 +69,14 @@ async function loaded() {
 }
 const escape = () => act(async () => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })); });
 
+it("rejects nonlocal and unexpected requests even with a matching language path", async () => {
+  const { request } = await setup();
+  await expect(request("https://example.invalid/settings/ui-lang", { method: "PUT" })).rejects.toThrow("Unexpected request");
+  await expect(request("https://example.invalid/engines")).rejects.toThrow("Unexpected request");
+  await expect(request("/settings/ui-lang")).rejects.toThrow("Unexpected request");
+  await expect(request("/unexpected")).rejects.toThrow("Unexpected request");
+});
+
 it("reads every local article from Help, ignoring a late result after a language switch", async () => {
   const { help, open, change, request, LANGS, i18n, onClose } = await setup();
   await help();
@@ -62,6 +85,7 @@ it("reads every local article from Help, ignoring a late result after a language
   const button = await open();
   await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(request).not.toHaveBeenCalled();
+  expect(LANGS).toHaveLength(6);
   for (const language of [...LANGS.filter(l => l !== "en"), "en"]) {
     await change(language);
     await loaded();
