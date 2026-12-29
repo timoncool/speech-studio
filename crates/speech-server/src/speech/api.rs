@@ -975,15 +975,7 @@ mod route_tests {
         req
     }
 
-    #[tokio::test]
-    async fn editor_put_preserves_recorded_identity_and_exposes_only_the_current_binding() {
-        use std::fs;
-        let root = tempfile::tempdir().unwrap();
-        let state = AppState::new(root.path());
-        let pid = sp::new_id();
-        let dir = state.workspace.join(&pid);
-        let route = format!("/projects/{pid}");
-        let text = "Снова та же фраза.";
+    fn recorded_book(pid: &str, text: &str) -> (SpeechProject, Value) {
         let hash = crate::performance::types::digest(text);
         let mut doc: Value = serde_json::from_str(include_str!("../../../../contracts/performance-v1/example.json")).unwrap();
         doc.as_object_mut().unwrap().remove("scenes");
@@ -1013,6 +1005,150 @@ mod route_tests {
                  "takes":[{"n":1,"file":"two.wav","text":text,"duration":1.0}]}
             ]}]
         })).unwrap();
+        (book, doc)
+    }
+
+    #[tokio::test]
+    async fn unlink_is_exact_revocable_and_preserves_recording_across_restart() {
+        use std::fs;
+        use uuid::Uuid;
+        if !crate::mcp::isolated_test("speech::api::route_tests::unlink_is_exact_revocable_and_preserves_recording_across_restart") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let ws = root.path().join("workspace");
+        fs::create_dir(&ws).unwrap();
+        fs::write(ws.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let state = AppState::new(root.path());
+        let pid = "book";
+        let dir = ws.join(pid);
+        let (book, doc) = recorded_book(pid, "Снова та же фраза.");
+        crate::speech::save(&ws, pid, &book).unwrap();
+        fs::create_dir_all(dir.join("takes")).unwrap();
+        let wav = dir.join("takes/one.wav");
+        fs::write(&wav, b"RIFF-recorded").unwrap();
+        let file = dir.join("project.json");
+        let before = fs::read(&file).unwrap();
+        let api = crate::build_router(state);
+        let mut events = crate::app::subscribe_project_events();
+        let open = || async {
+            let req = AppState::author_performance_request(8797, pid, "edit", None, None, false).unwrap();
+            let response = api.clone().oneshot(req).await.unwrap();
+            response.headers()["x-acting-nonce"].to_str().unwrap().to_owned()
+        };
+        let close = |nonce: &str| AppState::author_performance_request(8797, pid, "edit", Some(nonce), None, true).unwrap();
+        let action = || json!({
+            "request_id":Uuid::new_v4().to_string(), "expected_revision":1, "take":1,
+            "plan_id":"plan-1", "recipe_hash":doc["takes"][0]["recipeHash"], "confirmed":true
+        });
+        let post = |token: &str, block: &str, body: Value| {
+            let mut req = AppState::author_performance_request(8797, pid, "edit", Some(token), None, false).unwrap();
+            *req.uri_mut() = format!("/projects/book/blocks/{block}/performance/unlink").parse().unwrap();
+            *req.method_mut() = axum::http::Method::POST;
+            req.headers_mut().insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+            *req.body_mut() = Body::from(body.to_string());
+            req
+        };
+        let (other, _) = recorded_book("race", "Снова та же фраза.");
+        crate::speech::save(&ws, "race", &other).unwrap();
+        let request = AppState::author_performance_request(8797, "race", "edit", None, None, false).unwrap();
+        let response = api.clone().oneshot(request).await.unwrap();
+        let token = response.headers()["x-acting-nonce"].to_str().unwrap();
+        let mut late = post(token, "b17", action());
+        *late.uri_mut() = "/projects/race/blocks/b17/performance/unlink".parse().unwrap();
+        let boundary = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        late.extensions_mut().insert(boundary.clone());
+        let racing = tokio::spawn(api.clone().oneshot(late));
+        boundary.wait().await;
+        crate::speech::edit(&ws, "race", |project| {
+            let block = &mut project.chapters[0].blocks[0];
+            let mut replacement = block.takes[0].clone();
+            replacement.n = 2;
+            replacement.file = "replacement.wav".into();
+            replacement.source.clear();
+            block.takes.push(replacement);
+            block.active = Some(2);
+            block.pinned = None;
+        }).unwrap();
+        boundary.wait().await;
+        assert_eq!(direct(racing.await.unwrap().unwrap()).await.1["error"], PROJECT_CHANGED);
+        let raced = crate::speech::load(&ws, "race").unwrap();
+        assert_eq!(raced.chapters[0].blocks[0].active, Some(2));
+        assert_eq!(raced.managed_takes()[0]["managed"], true);
+
+        let old = open().await;
+        let gate = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let mut pending = post(&old, "b17", action());
+        pending.extensions_mut().insert(gate.clone());
+        let task = tokio::spawn(api.clone().oneshot(pending));
+        gate.wait().await;
+        assert_eq!(api.clone().oneshot(close(&old)).await.unwrap().status(), StatusCode::NO_CONTENT);
+        gate.wait().await;
+        assert_eq!(task.await.unwrap().unwrap().status(), StatusCode::FORBIDDEN);
+        let nonce = open().await;
+        let submit = |body| post(&nonce, "b17", body);
+        for (key, value, expected) in [
+            ("confirmed", json!(false), 400), ("nonce", json!("private"), 400),
+            ("expected_revision", json!(1u64 << 53), 400), ("take", json!(0), 400),
+            ("take", json!(2), 404), ("plan_id", json!("other"), 409),
+            ("recipe_hash", json!("a".repeat(64)), 409), ("expected_revision", json!(0), 409),
+        ] {
+            let mut body = action();
+            body[key] = value;
+            let (status, reply) = send(&api, submit(body)).await;
+            assert_eq!(status.as_u16(), expected, "{key}: {reply}");
+            assert!(!reply.to_string().contains(&nonce));
+        }
+        assert_eq!(send(&api, post(&nonce, "b18", action())).await.1["error"], "managed_take_changed");
+        let get = || request("GET", "/projects/book", Value::Null);
+        let put = |revision, mut body: Value| {
+            body["chapters"][0]["blocks"][0]["takes"][0]["cut"] = json!([0.1,0.9]);
+            window_request("PUT", &format!("/projects/book?rev={revision}"), "main", body)
+        };
+        assert_eq!(send(&api, put(1, send(&api, get()).await.1)).await.0, StatusCode::BAD_REQUEST);
+        fs::create_dir(dir.join("project.json.tmp")).unwrap();
+        assert_eq!(send(&api, submit(action())).await.0, StatusCode::SERVICE_UNAVAILABLE);
+        fs::remove_dir(dir.join("project.json.tmp")).unwrap();
+        assert_eq!(fs::read(&file).unwrap(), before);
+        assert_eq!(fs::read(&wav).unwrap(), b"RIFF-recorded");
+        assert!(changes(&mut events, pid).is_empty());
+        let exact = action();
+        for _ in 0..2 {
+            let (status, result) = send(&api, submit(exact.clone())).await;
+            assert_eq!(status, StatusCode::OK, "{result}");
+            assert_eq!(result, json!({"unlinked":true,"block_id":"b17","take":1}));
+        }
+        assert_eq!(send(&api, post(&nonce, "b18", exact.clone())).await.1["error"], "managed_take_changed");
+        assert_eq!(send(&api, submit(action())).await.1["error"], PROJECT_CHANGED);
+        assert_eq!(project_revision_at(&dir).unwrap(), 2);
+        assert_eq!(changes(&mut events, pid).len(), 1);
+        assert_eq!(api.clone().oneshot(close(&nonce)).await.unwrap().status(), StatusCode::NO_CONTENT);
+        assert_eq!(send(&api, submit(exact.clone())).await.0, StatusCode::FORBIDDEN);
+        let fresh = open().await;
+        assert_eq!(send(&api, post(&fresh, "b17", exact)).await.0, StatusCode::FORBIDDEN);
+        let restarted = AppState::new(root.path());
+        let saved = crate::speech::load(&restarted.workspace, pid).unwrap();
+        assert_eq!(saved.acting_history("b17", 1).unwrap().1, book.acting_history("b17", 1).unwrap().1);
+        assert_eq!(saved.reading_revisions, book.reading_revisions);
+        assert_eq!(saved.chapters[0].blocks[0].active, Some(1));
+        assert_eq!(saved.chapters[0].blocks[0].pinned, Some(1));
+        assert!(!fs::read_to_string(file).unwrap().contains(&nonce));
+        let updated = send(&api, get()).await.1;
+        assert_eq!(updated["_managed_takes"][0]["reason"], "unlinked");
+        assert_eq!(send(&api, put(2, updated)).await.0, StatusCode::OK);
+        assert_eq!(fs::read(wav).unwrap(), b"RIFF-recorded");
+    }
+
+    #[tokio::test]
+    async fn editor_put_preserves_recorded_identity_and_exposes_only_the_current_binding() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let pid = sp::new_id();
+        let dir = state.workspace.join(&pid);
+        let route = format!("/projects/{pid}");
+        let text = "Снова та же фраза.";
+        let (book, doc) = recorded_book(&pid, text);
         crate::speech::save(&state.workspace, &pid, &book).unwrap();
         fs::create_dir_all(dir.join("takes")).unwrap();
         let wav = dir.join("takes/one.wav");

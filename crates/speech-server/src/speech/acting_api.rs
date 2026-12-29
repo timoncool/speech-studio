@@ -7,6 +7,8 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 mod lease;
+mod unlink;
+pub(crate) use unlink::unlink;
 pub(crate) use lease::Leases;
 #[cfg(test)]
 mod lease_tests;

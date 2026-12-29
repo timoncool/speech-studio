@@ -2,6 +2,17 @@ use super::SpeechProject;
 use crate::performance::types::{Availability, BlockBinding, PerformancePlan, TakePerformance, TextRevision};
 use std::collections::{HashMap, HashSet};
 
+impl TakePerformance {
+    pub(in crate::speech) fn unlink(&mut self) {
+        self.reproducible = false;
+        self.reasons.push("author_unlinked".into());
+    }
+
+    pub(in crate::speech) fn unlinked(&self) -> bool {
+        !self.reproducible && self.reasons.iter().any(|reason| reason == "author_unlinked")
+    }
+}
+
 impl SpeechProject {
     pub(in crate::speech) fn acting_binding(
         &self, role_id: &str, block_id: &str, selected: &TextRevision, sample_id: &str, sample_rev: u32,
@@ -41,12 +52,12 @@ impl SpeechProject {
             .map(move |entry| (entry, plans[&(&entry.block_id, &entry.plan_id)]))
     }
 
-    pub(in crate::speech) fn managed_takes(&self) -> Vec<serde_json::Value> {
-        let Some(doc) = &self.performance else { return Vec::new() };
-        let bindings: HashMap<_, _> = doc.bindings.iter().flatten().map(|b| (&b.block_id, b)).collect();
-        let available: HashSet<_> = doc.samples.iter().flatten()
+    pub(in crate::speech) fn resolved_takes(&self) -> impl Iterator<Item = (&TakePerformance, bool)> {
+        let bindings: HashMap<_, _> = self.performance.iter().flat_map(|doc| doc.bindings.iter().flatten())
+            .map(|b| (&b.block_id, b)).collect();
+        let available: HashSet<_> = self.performance.iter().flat_map(|doc| doc.samples.iter().flatten())
             .filter(|s| s.consent && s.availability == Availability::Available).map(|s| &s.id).collect();
-        self.recorded_plans().map(|(entry, plan)| {
+        self.recorded_plans().map(move |(entry, plan)| {
             let managed = entry.reproducible && entry.qc != crate::performance::types::Qc::Unavailable
                 && bindings.get(&entry.block_id).is_some_and(|binding| {
                     binding.reading.as_ref() == Some(&plan.snapshot.reading)
@@ -55,12 +66,18 @@ impl SpeechProject {
                             binding.sample.as_ref() == Some(sample) && available.contains(&sample.id)
                         })
                 });
+            (entry, managed)
+        })
+    }
+
+    pub(in crate::speech) fn managed_takes(&self) -> Vec<serde_json::Value> {
+        self.resolved_takes().map(|(entry, managed)| {
             let mut row = serde_json::json!({
                 "block_id": entry.block_id, "take": entry.take, "plan_id": entry.plan_id,
                 "recipe_hash": entry.recipe_hash, "managed": managed,
             });
             if !managed {
-                row["reason"] = "listen_only".into();
+                row["reason"] = if entry.unlinked() { "unlinked" } else { "listen_only" }.into();
             }
             row
         }).collect()
@@ -120,7 +137,17 @@ impl SpeechProject {
             let number = entry.take;
             let recorded = before.takes.iter().find(|t| t.n == number).ok_or("missing recording")?;
             let mut matching = after.takes.iter().filter(|t| t.n == number);
-            if matching.next() != Some(recorded) || matching.next().is_some() {
+            let submitted = matching.next().ok_or("missing recording")?;
+            if matching.next().is_some() || submitted.file != recorded.file || submitted.source != recorded.source {
+                return Err("cannot edit a recorded performance".into());
+            }
+            if !recorded.file.is_empty() {
+                protected.insert(recorded.file.to_lowercase());
+            }
+            if entry.unlinked() {
+                continue;
+            }
+            if submitted != recorded {
                 return Err("cannot edit a recorded performance".into());
             }
             for (prior, submitted) in [(before.active, after.active), (before.pinned, after.pinned),
@@ -129,9 +156,6 @@ impl SpeechProject {
                 if (prior == Some(number)) != (submitted == Some(number)) {
                     return Err("cannot change a recorded performance selection".into());
                 }
-            }
-            if !recorded.file.is_empty() {
-                protected.insert(recorded.file.to_lowercase());
             }
         }
         for block in next.blocks() {
