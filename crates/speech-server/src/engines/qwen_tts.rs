@@ -492,7 +492,7 @@ enum Talker {
     VoiceDesign,
 }
 
-fn talker_generation(quant: &str, path: &Path, role: &str)
+pub(super) fn talker_generation(quant: &str, path: &Path, role: &str)
     -> Result<Option<(PathBuf, Arc<crate::app::component_sessions::Lease>)>, String>
 {
     let suffix = match quant {

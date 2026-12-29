@@ -85,7 +85,8 @@ impl<T> Resident<T> {
     }
 
     fn completed(&self, attempt: &Attempt) {
-        let warm = attempt.server.get().map_or(Warm::Local, |server| Warm::Server(server.clone()));
+        let server = attempt.server.lock().unwrap_or_else(|p| p.into_inner());
+        let warm = server.clone().map_or(Warm::Local, Warm::Server);
         *self.warm.lock().unwrap_or_else(|p| p.into_inner()) = Some(warm);
     }
 }
@@ -105,7 +106,7 @@ pub(super) struct Model {
     physical_higgs: Option<PathBuf>,
     weights: Vec<speech_setup::FileIdentity>,
     path: PathBuf,
-    choice: &'static str,
+    generation: Option<String>,
     build: Build,
 }
 
@@ -278,6 +279,9 @@ impl Model {
                     return Err(t!("render-model-changed"));
                 }
                 let build = qwen_tts::build(root)?;
+                if acpp::build_for(choice)? != build {
+                    return Err(t!("render-model-changed"));
+                }
                 let path = match talker {
                     Talker::Qwen { clone, stress } => {
                         if !qwen_tts::installed(root, &quant, clone, stress) {
@@ -305,14 +309,26 @@ impl Model {
         if physical_higgs.is_none() {
             weights.push(revision(&path)?);
         }
+        let mut generation = None;
         if talker != Talker::Higgs {
-            let dir = qwen_tts::dir(root);
+            let role = match talker {
+                Talker::Qwen { clone: true, .. } => "base",
+                Talker::Qwen { clone: false, .. } => "custom_voice",
+                Talker::Design => "voice_design",
+                Talker::Higgs => unreachable!(),
+            };
+            let pinned = super::qwen_runtime::talker_generation(&quant, &path, role)?;
+            let dir = qwen_tts::dir(pinned.as_ref().map_or(root, |(library, _)| library.as_path()));
+            if let Some((_, lease)) = pinned {
+                generation = Some(lease.generation().to_owned());
+                weights.push(revision(&dir.join(path.file_name().ok_or_else(|| t!("render-model-changed"))?))?);
+            }
             weights.push(revision(&dir.join(qwen_tts::CODEC))?);
             if matches!(talker, Talker::Qwen { stress: true, .. }) {
                 weights.push(revision(&dir.join(qwen_tts::STRESS_LORA))?);
             }
         }
-        Ok(Self { root: root.into(), talker, quant, physical_higgs, weights, path, choice, build })
+        Ok(Self { root: root.into(), talker, quant, physical_higgs, weights, path, generation, build })
     }
 
     pub(super) fn check_selection(&self) -> Result<(), String> {
@@ -325,8 +341,7 @@ impl Model {
             settings.get("higgs_model").is_none_or(|v| v == "none")
                 && installed_higgs(&self.root, &settings).is_ok_and(|(path, quant)| path == self.path && quant == self.quant)
         };
-        if !same_source || models::server_choice(&self.root, "tts_backend") != self.choice
-            || acpp::build_for(self.choice).ok() != Some(self.build)
+        if !same_source || acpp::build_for(models::server_choice(&self.root, "tts_backend")).ok() != Some(self.build)
             || (self.physical_higgs.is_none() && self.weights.first() != Some(&revision(&self.path)?))
         {
             return Err(t!("render-model-changed"));
@@ -582,9 +597,6 @@ impl VersionedSnapshot {
         if let Some(watch) = &self.watch {
             // Only observers that prove continuity can skip the content
             // check at publication.
-            if acpp::build_for(self.model.choice).ok() != Some(self.model.build) {
-                return Err(t!("render-model-changed"));
-            }
             return self.model.check_watched(watch);
         }
         self.model.check()
@@ -1638,7 +1650,7 @@ struct Attempt {
     started: OnceLock<Instant>,
     base: Duration,
     previous: Option<Warm>,
-    server: OnceLock<Weak<()>>,
+    server: Mutex<Option<Weak<()>>>,
     observed: OnceLock<Option<&'static str>>,
     cold: std::sync::atomic::AtomicBool,
     stopped: std::sync::atomic::AtomicBool,
@@ -1655,12 +1667,18 @@ impl Attempt {
             single_shot: crate::jobs::current().is_some_and(|job| job.probe),
             now: Arc::new(Instant::now), owner: None, started: OnceLock::new(), base,
             cold: std::sync::atomic::AtomicBool::new(previous.is_none()),
-            previous, server: OnceLock::new(), observed: OnceLock::new(), stopped: Default::default(),
+            previous, server: Mutex::new(None), observed: OnceLock::new(), stopped: Default::default(),
         }
     }
 
     fn begin(&self) {
-        self.started.get_or_init(|| (self.now)());
+        self.started.get_or_init(|| {
+            // The previous weights may have been unloaded while waiting for the backend gate.
+            if matches!(&self.previous, Some(Warm::Server(old)) if old.strong_count() == 0) {
+                self.cold.store(true, std::sync::atomic::Ordering::Release);
+            }
+            (self.now)()
+        });
     }
 
     fn elapsed(&self) -> Duration {
@@ -1676,17 +1694,22 @@ impl Attempt {
     }
 
     fn remaining(&self) -> Duration {
-        self.timeout().saturating_sub(self.elapsed())
+        let elapsed = self.elapsed();
+        self.timeout().saturating_sub(elapsed)
     }
 }
 
 pub(super) fn admitted() -> Result<(), String> {
+    validate_admission(None)
+}
+
+fn validate_admission(backend: Option<Backend>) -> Result<(), String> {
     ATTEMPT.with(|slot| {
         let Some(attempt) = slot.get() else { return Ok(()) };
         attempt.begin();
         let Some(owner) = &attempt.owner else { return Ok(()) };
         let resident = owner.upgrade().ok_or_else(|| t!("render-model-changed"))?;
-        if resident.retired.get().is_some() {
+        if resident.retired.get().is_some() || backend.is_some_and(|actual| actual != resident.backend) {
             return Err(t!("render-model-changed"));
         }
         match &resident.key {
@@ -1718,25 +1741,27 @@ pub(super) fn single_shot() -> bool {
     ATTEMPT.with(|slot| slot.get().is_some_and(|attempt| attempt.single_shot))
 }
 
-pub(super) fn observe_session(server: &Arc<acpp_server::Server>, model: &str) {
+pub(super) fn observe_session(server: &Arc<acpp_server::Server>, model: &str) -> Result<(), String> {
+    validate_admission(Some(server.config().backend))?;
     ATTEMPT.with(|slot| {
         if let Some(attempt) = slot.get() {
             let _ = attempt.observed.set(crate::app::hub::device::observed(server, model));
         }
     });
+    Ok(())
 }
 
 pub(super) fn server_session(weights: Option<&Arc<()>>) -> Result<(), String> {
     remaining(Duration::MAX)?;
     ATTEMPT.with(|slot| {
         let Some(attempt) = slot.get() else { return };
-        if let Some(weights) = weights {
-            let current = attempt.server.get_or_init(|| Arc::downgrade(weights));
-            if matches!(&attempt.previous, Some(Warm::Server(old)) if old.ptr_eq(current)) {
-                return;
-            }
+        let current = weights.map(Arc::downgrade);
+        let reused = matches!((&attempt.previous, &current),
+            (Some(Warm::Server(old)), Some(new)) if old.ptr_eq(new));
+        *attempt.server.lock().unwrap_or_else(|p| p.into_inner()) = current;
+        if !reused {
+            attempt.cold.store(true, std::sync::atomic::Ordering::Release);
         }
-        attempt.cold.store(true, std::sync::atomic::Ordering::Release);
     });
     Ok(())
 }
@@ -1839,7 +1864,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     let drama = matches!(engine.0.engine, Voice::Drama(_));
     let gate = match &engine.0.engine {
         Voice::Drama(_) => Some(&DRAMA_GATE),
-        Voice::Higgs(_) | Voice::Qwen(_) => Some(&engine.0.gate),
+        Voice::Higgs(_) | Voice::Qwen(_) | Voice::Audio8(_) | Voice::Voxcpm(_) => Some(&engine.0.gate),
         _ => None,
     };
     let guard = Guard {
@@ -1849,7 +1874,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     let aloud = played_aloud(&live);
     let eng = engine.clone();
     let retire = || retire_if_current(&HOST, &engine.0);
-    if !matches!(engine.0.engine, Voice::Audio8(_) | Voice::Higgs(_))
+    if !matches!(engine.0.engine, Voice::Audio8(_) | Voice::Higgs(_) | Voice::Voxcpm(_))
         && !matches!(&engine.0.key, HostKey::Model(Model { talker: Talker::Qwen { clone: true, .. }, .. }))
     {
         attempt.begin();
@@ -2508,6 +2533,58 @@ pub(crate) mod tests {
             } else {
                 assert_eq!(result, Ok(2));
             }
+        }
+    }
+
+    #[test]
+    fn queued_qwen_unload_is_cold_before_start_and_only_the_last_session_stays_warm() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let resident = load_or_reuse(&host, HostKey::Other("qwen".into()), Backend::Cpu,
+            &pending, || Ok(()), || Ok(())).unwrap();
+        let guard = Guard { name: "Qwen3-TTS", ..test_guard(&resident.gate) };
+        let unloaded = Arc::new(());
+        let previous = resident.attempt(guard.timeout);
+        *previous.server.lock().unwrap() = Some(Arc::downgrade(&unloaded));
+        resident.completed(&previous);
+        let mut attempt = resident.attempt(guard.timeout);
+        assert_eq!(attempt.timeout(), guard.timeout);
+        let epoch = Instant::now();
+        let ticks = Arc::new(AtomicU64::new(0));
+        let clock = ticks.clone();
+        attempt.now = Arc::new(move || epoch + Duration::from_secs(clock.load(Ordering::SeqCst)));
+        let attempt = Arc::new(attempt);
+        let budget = guard.timeout + Duration::from_secs(WEIGHTS_LOAD_SECS);
+        let loaded = Arc::new(());
+        let current = loaded.clone();
+        guard.run_attempt(attempt.clone(), None, || false, || panic!(), || panic!(), move |_| {
+            ticks.store(3600, Ordering::SeqCst);
+            drop(unloaded);
+            super::super::qwen_runtime::tests::controlled_base(&AtomicBool::new(false), || {
+                assert_eq!(remaining(Duration::MAX)?, budget);
+                ticks.fetch_add(30, Ordering::SeqCst);
+                server_session(Some(&current))
+            }, |request, _| {
+                assert_eq!(request.stall, budget - Duration::from_secs(30));
+                Ok(())
+            })
+        }).unwrap();
+        resident.completed(&attempt);
+        let replacement = Arc::new(());
+        for (first, last, cold) in [
+            (loaded.clone(), loaded.clone(), false),
+            (loaded, replacement.clone(), true),
+            (replacement.clone(), replacement.clone(), false),
+        ] {
+            let attempt = Arc::new(resident.attempt(guard.timeout));
+            guard.run_attempt(attempt.clone(), None, || false, || panic!(), || panic!(), move |_| {
+                admitted()?;
+                server_session(Some(&first))?;
+                server_session(Some(&last))
+            }).unwrap();
+            assert_eq!(attempt.timeout(), if cold { budget } else { guard.timeout });
+            resident.completed(&attempt);
         }
     }
 

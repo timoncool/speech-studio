@@ -544,7 +544,7 @@ pub(super) fn speech_session(server: &Arc<Server>, model: &str) -> Result<(), St
     if !tts_host::controlled() {
         return Ok(());
     }
-    tts_host::observe_session(server, model);
+    tts_host::observe_session(server, model)?;
     let mut weights = WEIGHTS.lock().unwrap_or_else(|p| p.into_inner());
     weights.retain(|entry| entry.server.strong_count() != 0);
     let target = Arc::downgrade(server);
@@ -560,7 +560,7 @@ pub(super) fn speech_session(server: &Arc<Server>, model: &str) -> Result<(), St
     Ok(())
 }
 
-fn unload_under_gate(server: &Arc<Server>, ids: &[&str]) {
+fn unload_under_gate(server: &Arc<Server>, ids: &[&str]) -> Result<(), String> {
     let error = server.unload(ids).err().map(|e| localize(&e));
     if let Some(error) = &error {
         tracing::error!("[ERROR] audiocpp_server {} did not unload {ids:?}: {error}", server.pid());
@@ -573,6 +573,7 @@ fn unload_under_gate(server: &Arc<Server>, ids: &[&str]) {
         }
         entry.server.strong_count() != 0
     });
+    error.map_or(Ok(()), Err)
 }
 
 /// Frees the memory of these models on every running server; their next request loads them again.
@@ -590,7 +591,7 @@ pub fn unload(ids: &[&str]) {
         if !acpp_server::SERVERS.running(backend).is_some_and(|current| Arc::ptr_eq(&server, &current)) {
             continue;
         }
-        unload_under_gate(&server, &present);
+        let _ = unload_under_gate(&server, &present);
     }
 }
 
@@ -686,7 +687,7 @@ fn defer_unload_owned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'st
             return;
         }
         let ids: Vec<&str> = ids.iter().map(AsRef::as_ref).collect();
-        unload_under_gate(&server, &ids);
+        let _ = unload_under_gate(&server, &ids);
     };
     if let Err(e) = PENDING_UNLOADS.pool(backend).start(unload, |work| {
         std::thread::Builder::new().name("acpp-unload".into()).spawn(work)
@@ -2379,7 +2380,7 @@ impl Higgs {
             if self.cancel.load(Ordering::SeqCst) {
                 return Err(crate::jobs::CANCELLED.into());
             }
-            let unload = || server.unload(&[req.model.as_str()]).map_err(|error| localize(&error));
+            let unload = || unload_under_gate(&server, &[req.model.as_str()]);
             DIRTY_HIGGS.clear(&server, speaking, false, unload)?;
             speech_session(&server, &req.model)?;
             operation.stream(&self.connection.model, &server, speaking,
