@@ -123,7 +123,7 @@ impl Sessions {
         let token = match &action {
             Action::Start { device, lang, engine, names } => {
                 let engine = engine.as_deref().unwrap_or("");
-                if !matches!(engine, "" | "parakeet" | "nemotron" | "whisper")
+                if !matches!(engine, "" | "parakeet" | "nemotron" | "whisper" | "tinyasr")
                     || !(lang == "auto" || (2..=3).contains(&lang.len()) && lang.bytes().all(|b| b.is_ascii_lowercase()))
                     || names.len() > 64 || names.iter().any(|n| n.trim().is_empty() || n.len() > 128
                         || !n.chars().all(|c| c.is_alphabetic() || " -'’".contains(c)))
@@ -262,6 +262,9 @@ fn local(state: &AppState, lang: String, engine: &str, names: Vec<String>) -> Re
         Ok(out)
     }))
 }
+
+#[cfg(test)]
+mod tinyasr_tests;
 
 #[cfg(test)]
 mod tests {

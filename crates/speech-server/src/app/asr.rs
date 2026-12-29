@@ -413,11 +413,45 @@ pub fn choice(repo_root: &Path, models_root: &Path, lang: &str, what: &str) -> R
     choice_of(repo_root, models_root, lang, what, "")
 }
 
+fn tinyasr_requested(selection: &Value, engine: &str) -> bool {
+    if !engine.is_empty() {
+        return engine == "tinyasr";
+    }
+    selection["asr_engine"].as_str().map(str::trim) == Some("tinyasr")
+}
+
+fn tinyasr_options(lang: &str) -> (String, Vec<String>) {
+    let mut language = reference_language(lang);
+    if (lang.is_empty() || lang == "auto") && crate::i18n::reported() {
+        language = crate::i18n::language().language.to_string();
+    }
+    let units = super::component_sessions::tinyasr::PACKS.iter()
+        .filter(|(_, file, _)| file.strip_suffix(".tzf.gz")
+            .is_some_and(|group| group.split('-').any(|code| code == language)))
+        .map(|(unit, _, _)| (*unit).to_owned())
+        .collect();
+    (language, units)
+}
+
+// No approved CPU release or AsrChoice adapter: never let the generic resolver
+// reinterpret a TinyASR request as a request for the default GGUF model.
+fn tinyasr_unavailable(lang: &str) -> String {
+    let (language, units) = tinyasr_options(lang);
+    if language.is_empty() {
+        return t!("voice-reference-language-needed");
+    }
+    let engine = if units.is_empty() { "TinyASR".to_owned() } else { units.join(" / ") };
+    t!("voice-reference-asr-override", engine = engine, lang = language)
+}
+
 /// The recogniser for `lang` with `engine` (parakeet, nemotron, whisper) in place of the settings' one; empty
 /// keeps it. A recogniser that was asked for but is not downloaded, or does not know the language, is an error, not
 /// another recogniser; only Parakeet, the default, gives way to Whisper for a language it lacks.
 pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, engine: &str) -> Result<crate::engines::models::AsrChoice, String> {
     let mut sel = crate::engines::models::load_selection(models_root);
+    if tinyasr_requested(&sel, engine) {
+        return Err(tinyasr_unavailable(lang));
+    }
     if !engine.is_empty() {
         if let Some(obj) = sel.as_object_mut() {
             obj.insert("asr_engine".into(), json!(engine));
@@ -469,7 +503,14 @@ fn check_installed(models_root: &Path, choice: &AsrChoice) -> Result<(), String>
 /// What the recogniser `engine` (parakeet, nemotron, whisper; empty: the settings' one) needs and this computer does
 /// not have yet: its model and its engine, with their CUDA libraries when recognition runs on the card.
 pub fn missing_parts(repo_root: &Path, models_root: &Path, engine: &str) -> Vec<String> {
-    let mut sel = crate::engines::models::load_selection(models_root);
+    missing_for_selection(repo_root, models_root, engine, models::load_selection(models_root))
+}
+
+fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut sel: Value) -> Vec<String> {
+    if tinyasr_requested(&sel, engine) {
+        let (_, units) = tinyasr_options("auto");
+        return if units.is_empty() { vec![super::component_sessions::tinyasr::ENGINE.into()] } else { units };
+    }
     if !engine.is_empty() {
         if let Some(obj) = sel.as_object_mut() {
             obj.insert("asr_engine".into(), json!(engine));
@@ -517,7 +558,11 @@ pub fn missing_parts(repo_root: &Path, models_root: &Path, engine: &str) -> Vec<
 
 /// Downloads in the running job what the recogniser `engine` lacks (see `missing_parts`).
 pub fn ensure(repo_root: &Path, models_root: &Path, engine: &str, progress: &crate::setup::ProgressCb) -> Result<(), String> {
-    let ids = missing_parts(repo_root, models_root, engine);
+    let selection = models::try_load_selection(models_root).map_err(|error| format!("active.json: {error}"))?;
+    if tinyasr_requested(&selection, engine) {
+        return Err(tinyasr_unavailable("auto"));
+    }
+    let ids = missing_for_selection(repo_root, models_root, engine, selection);
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     super::engine_setup::ensure_components(repo_root, &ids, progress)
 }
