@@ -3,12 +3,187 @@
 //! speaker verification, 192-d, run on ONNX Runtime) is kept, and later speech is let through only when its embedding
 //! matches the enrolled one by cosine similarity. Off by default.
 
-use crate::wake_word::says_wake;
+use crate::wake_word::says_wake_live;
 use ort::session::Session;
 use ort::value::TensorRef;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
+
+use crate::app::component_sessions::{JobSnapshot, devices::{DeviceLease, Resources}};
+use crate::components::capabilities::targets::{target_device, target_id};
+use crate::engines::{hw, models};
+
+pub(crate) fn snapshot(root: &Path) -> Result<Option<JobSnapshot>, String> {
+    if let Some(snapshot) = crate::jobs::current_components() {
+        return Ok(Some(snapshot));
+    }
+    models::LAUNCH.get().filter(|launch| launch.library == root)
+        .map(|launch| crate::model_storage::sessions(&launch.root).pin().map_err(|e| e.to_string()))
+        .transpose()
+}
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) enum Provider {
+    Cpu,
+    Cuda { target: String, ordinal: i32 },
+}
+
+impl Provider {
+    fn resolve(inventory: &hw::LocalInventory, target: &str) -> Result<Self, String> {
+        let key = target_device(inventory, target)?;
+        match inventory.resolve(&key).map_err(|_| "device_missing")? {
+            hw::LocalDevice::Cpu => Ok(Self::Cpu),
+            hw::LocalDevice::Cuda(card) if card.cuda_build == Some(hw::CudaBuild::Cuda13) => {
+                let ordinal = i32::try_from(card.ordinal).map_err(|_| "invalid CUDA ordinal")?;
+                Ok(Self::Cuda { target: target.into(), ordinal })
+            }
+            _ => Err("backend_unavailable".into()),
+        }
+    }
+
+    pub(crate) fn local(gpu: bool) -> Result<Self, String> {
+        if !gpu { return Ok(Self::Cpu); }
+        if models::LAUNCH.get().is_some_and(|launch| !launch.unchanged()) {
+            return Err("visibility_changed".into());
+        }
+        let inventory = hw::refresh_local_inventory();
+        let hw::Availability::Available(cuda) = &inventory.cuda else { return Err("device_missing".into()) };
+        let mut cards = cuda.cards.iter().filter(|card| card.cuda_build == Some(hw::CudaBuild::Cuda13));
+        let id = cards.next().and_then(|card| card.id.as_ref()).ok_or("device_missing")?;
+        if cards.next().is_some() { return Err("ambiguous CUDA target".into()); }
+        Self::resolve(&inventory, &target_id("cuda", id))
+    }
+
+    pub(crate) fn session(&self, onnx: &Path) -> Result<Session, String> {
+        if matches!(self, Self::Cuda { .. }) {
+            let path = std::env::var_os("ORT_DYLIB_PATH").ok_or("missing ORT_DYLIB_PATH")?;
+            if !speech_text::ort_runtime::cuda_provider_files(Path::new(&path)) {
+                return Err("CUDA provider unavailable for active ORT library".into());
+            }
+        }
+        let mut builder = crate::app::ort_session()?;
+        if let Self::Cuda { ordinal, .. } = self {
+            builder = builder.with_config_entry("session.record_ep_graph_assignment_info", "1")
+                .map_err(|e| format!("ORT assignment recording: {e}"))?
+                .with_execution_providers([ort::ep::CUDA::default().with_device_id(*ordinal).build().error_on_failure()])
+                .map_err(|e| format!("CUDA for {}: {e}", onnx.display()))?;
+        }
+        let session = builder.commit_from_file(onnx).map_err(|e| format!("commit_from_file {}: {e}", onnx.display()))?;
+        if let Self::Cuda { ordinal, .. } = self {
+            let providers = graph_providers(&session)?;
+            if !providers.iter().any(|name| name == "CUDAExecutionProvider") {
+                return Err(format!("CUDA:{ordinal} not assigned: {providers:?}"));
+            }
+            tracing::info!("{}: CUDA:{ordinal} graph providers {providers:?}", onnx.display());
+        }
+        Ok(session)
+    }
+}
+
+fn graph_providers(session: &Session) -> Result<Vec<String>, String> {
+    use ort::AsPointer;
+    let mut graphs = std::ptr::null();
+    let mut count = 0;
+    let mut names = Vec::new();
+    // ORT owns the recorded subgraphs and their NUL-terminated names for the lifetime of the session.
+    unsafe {
+        ort::Error::result_from_status((ort::api().Session_GetEpGraphAssignmentInfo)(
+            session.ptr(), &mut graphs, &mut count)).map_err(|e| e.to_string())?;
+        if graphs.is_null() { return Err("ORT graph assignment unavailable".into()); }
+        for &graph in std::slice::from_raw_parts(graphs, count) {
+            let mut name = std::ptr::null();
+            ort::Error::result_from_status((ort::api().EpAssignedSubgraph_GetEpName)(graph, &mut name))
+                .map_err(|e| e.to_string())?;
+            if name.is_null() { return Err("missing ORT provider name".into()); }
+            let name = std::ffi::CStr::from_ptr(name).to_string_lossy().into_owned();
+            if !names.contains(&name) { names.push(name); }
+        }
+    }
+    Ok(names)
+}
+
+pub(crate) struct VoiceTarget {
+    provider: Provider,
+    lease: Option<DeviceLease>,
+    automatic: bool,
+}
+
+impl VoiceTarget {
+    pub(crate) fn start(root: &Path, snapshot: Option<&JobSnapshot>, unit: &str, gpu: Option<bool>) -> Result<Self, String> {
+        if let Some(snapshot) = snapshot.filter(|s| s.device(unit).is_ok()) {
+            let plan = snapshot.device(unit).map_err(|e| e.to_string())?;
+            if plan.request.unit != unit || plan.candidate.fixed_dll || !matches!(
+                (unit, plan.candidate.abi.as_str()),
+                ("voice-gate", "waveform-16k-192") | ("wake-word", "onnx-vocab")
+            ) {
+                return Err(format!("{unit}: incompatible assignment"));
+            }
+            if models::LAUNCH.get().is_some_and(|launch| !launch.unchanged()) {
+                return Err("visibility_changed".into());
+            }
+            let inventory = hw::refresh_local_inventory();
+            let provider = Provider::resolve(&inventory, &plan.candidate.target_id)?;
+            let lease = snapshot.start_device(unit, |target| {
+                let ram = (plan.candidate.requirements.ram > 0).then(|| {
+                    let memory = hw::snapshot();
+                    memory.total_ram.saturating_sub(memory.used_ram)
+                });
+                Resources::read(&inventory, target, ram)
+            }).map_err(|e| format!("{unit}: {e:#}"))?;
+            return Ok(Self { provider, lease: Some(lease), automatic: false });
+        }
+        if let Some(launch) = models::LAUNCH.get().filter(|launch| launch.library == root) {
+            if crate::model_storage::sessions(&launch.root).requested_devices()
+                .map_err(|e| e.to_string())?.contains_key(unit) {
+                return Err(format!("{unit}: not_planned"));
+            }
+        }
+        // Only unplanned Live checks are Auto. A leased target must never confirm another provider.
+        let provider = match gpu {
+            Some(explicit) => Provider::local(explicit)?,
+            None => match std::env::var_os("ORT_DYLIB_PATH") {
+                Some(path) if speech_text::ort_runtime::cuda_provider_files(Path::new(&path)) => {
+                    Provider::local(true).unwrap_or_else(|error| {
+                        tracing::warn!("voice Auto: {error}; using CPU");
+                        Provider::Cpu
+                    })
+                }
+                _ => Provider::Cpu,
+            },
+        };
+        Ok(Self { provider, lease: None, automatic: gpu.is_none() })
+    }
+
+    pub(crate) fn run<T, R, K: Eq>(
+        self, cache: &Mutex<Option<(K, Provider, T)>>, key: K,
+        load: impl Fn(&Provider) -> Result<T, String>,
+        run: impl FnOnce(&mut T) -> Result<R, String>,
+    ) -> Result<R, String> {
+        if let Some(lease) = self.lease {
+            let mut session = load(&self.provider)?;
+            lease.confirm(&lease.assignment().candidate.target_id, lease.component().generation())
+                .map_err(|e| e.to_string())?;
+            return run(&mut session);
+        }
+        let mut slot = cache.lock().map_err(|_| "voice session lock poisoned")?;
+        if slot.as_ref().is_none_or(|(old, provider, _)| old != &key || provider != &self.provider) {
+            let (provider, session) = match load(&self.provider) {
+                Ok(session) => (self.provider, session),
+                Err(error) if self.automatic && self.provider != Provider::Cpu => {
+                    tracing::warn!("voice Auto: {error}; using CPU");
+                    if let Some((old, Provider::Cpu, session)) = slot.as_mut() {
+                        if old == &key { return run(session); }
+                    }
+                    (Provider::Cpu, load(&Provider::Cpu)?)
+                }
+                Err(error) => return Err(error),
+            };
+            *slot = Some((key, provider, session));
+        }
+        run(&mut slot.as_mut().expect("just loaded").2)
+    }
+}
 
 /// The embedder works on 16 kHz mono audio.
 pub const SR: u32 = 16_000;
@@ -27,13 +202,11 @@ pub struct Embedder {
 impl Embedder {
     /// Load the model; `gpu` runs it on CUDA (a failure to reach CUDA is an error, not a silent fall back to CPU).
     pub fn load(onnx: &Path, gpu: bool) -> Result<Self, String> {
-        let mut builder = crate::app::ort_session()?;
-        if gpu {
-            builder = builder
-                .with_execution_providers([ort::ep::CUDA::default().build().error_on_failure()])
-                .map_err(|e| format!("CUDA for {}: {e}", onnx.display()))?;
-        }
-        let session = builder.commit_from_file(onnx).map_err(|e| format!("commit_from_file {}: {e}", onnx.display()))?;
+        Self::load_on(onnx, &Provider::local(gpu)?)
+    }
+
+    fn load_on(onnx: &Path, provider: &Provider) -> Result<Self, String> {
+        let session = provider.session(onnx)?;
         if session.inputs().len() != 1 || !session.inputs()[0].dtype().tensor_shape()
             .is_some_and(|shape| shape.len() == 2 && matches!(shape[0], 1 | -1) && shape[1] == -1)
         {
@@ -175,7 +348,7 @@ enum Enrolment {
 const ORIGINAL: &str = "waveform-16k-192:23db044710b8a30b1208ac4f6ed9a909398232a99c53e66313720b295051d014";
 
 fn source(models_root: &Path) -> Result<(PathBuf, String, Option<crate::app::component_sessions::JobSnapshot>), String> {
-    let snapshot = crate::jobs::current_components();
+    let snapshot = snapshot(models_root)?;
     let path = crate::engines::models::analysis_path(models_root, snapshot.as_ref(),
         "voice-gate", "voice-gate/redimnet2_b3_lm.onnx").map_err(|e| format!("voice gate: {e:#}"))?;
     let digest = speech_setup::sha256_file(&path, &|| false)
@@ -184,14 +357,18 @@ fn source(models_root: &Path) -> Result<(PathBuf, String, Option<crate::app::com
 }
 
 fn enrolment(models_root: &Path) -> Enrolment {
+    enrolment_for(models_root, || source(models_root).map(|(_, key, _)| key))
+}
+
+fn enrolment_for(models_root: &Path, model: impl FnOnce() -> Result<String, String>) -> Enrolment {
     let Ok(body) = std::fs::read(gate_dir(models_root).join("owner.json")) else {
         return Enrolment::None;
     };
     if let Ok(p) = serde_json::from_slice::<Print>(&body) {
         if p.print.len() == EMB_DIM && p.print.iter().all(|x| x.is_finite())
             && p.print.iter().map(|x| (*x as f64).powi(2)).sum::<f64>() > 1e-16 {
-            match source(models_root) {
-                Ok((_, key, _)) if p.model.as_deref().unwrap_or(ORIGINAL) == key => {}
+            match model() {
+                Ok(key) if p.model.as_deref().unwrap_or(ORIGINAL) == key => {}
                 Ok(_) => return Enrolment::Stale,
                 Err(e) => {
                     tracing::warn!("{e}");
@@ -236,17 +413,13 @@ pub fn forget_owner(models_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn with_embedder<T>(models_root: &Path, gpu: bool, f: impl FnOnce(&mut Embedder, &str) -> Result<T, String>) -> Result<T, String> {
-    let (path, key, _snapshot) = source(models_root)?;
-    if path != model_path(models_root) {
-        return f(&mut Embedder::load(&path, gpu)?, &key);
-    }
-    static CACHE: Mutex<Option<(String, bool, Embedder)>> = Mutex::new(None);
-    let mut slot = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.as_ref().is_none_or(|(old, device, _)| old != &key || *device != gpu) {
-        *slot = Some((key.clone(), gpu, Embedder::load(&path, gpu)?));
-    }
-    f(&mut slot.as_mut().expect("just loaded").2, &key)
+fn with_embedder<T>(models_root: &Path, gpu: Option<bool>, (path, key, snapshot): (PathBuf, String, Option<JobSnapshot>),
+    f: impl FnOnce(&mut Embedder, &str) -> Result<T, String>) -> Result<T, String> {
+    let target = VoiceTarget::start(models_root, snapshot.as_ref(), "voice-gate", gpu)?;
+    static CACHE: Mutex<Option<((PathBuf, String), Provider, Embedder)>> = Mutex::new(None);
+    let local = Mutex::new(None);
+    let cache = if path == model_path(models_root) { &CACHE } else { &local };
+    target.run(cache, (path.clone(), key.clone()), |provider| Embedder::load_on(&path, provider), |e| f(e, &key))
 }
 
 /// Enrol the owner from 16 kHz mono samples in [-1, 1]: keep the voice print of their speech, the silence and noise
@@ -259,7 +432,7 @@ pub fn enroll(models_root: &Path, gpu: bool, samples: &[f32]) -> Result<f64, Str
     if speech_secs < 1.0 {
         return Err(t!("voice-gate-too-short"));
     }
-    let print = with_embedder(models_root, gpu, |e, key| Ok(Print {
+    let print = with_embedder(models_root, Some(gpu), source(models_root)?, |e, key| Ok(Print {
         print: e.embed(&speech)?, speech_secs, model: Some(key.to_owned()),
     }))?;
     let dir = gate_dir(models_root);
@@ -282,10 +455,18 @@ fn speech_of(samples: &[f32], spans: &[(f64, f64)]) -> Vec<f32> {
 
 /// The cosine of this speech against the enrolled owner; None if no one is enrolled.
 pub fn score(models_root: &Path, gpu: bool, samples: &[f32]) -> Result<Option<f32>, String> {
-    let Some(owner) = owner_print(models_root) else {
+    score_on(models_root, Some(gpu), samples)
+}
+
+fn score_on(models_root: &Path, gpu: Option<bool>, samples: &[f32]) -> Result<Option<f32>, String> {
+    if !gate_dir(models_root).join("owner.json").is_file() {
+        return Ok(None);
+    }
+    let model = source(models_root)?;
+    let Enrolment::Ready(owner) = enrolment_for(models_root, || Ok(model.1.clone())) else {
         return Ok(None);
     };
-    let print = with_embedder(models_root, gpu, |e, _| e.embed(samples))?;
+    let print = with_embedder(models_root, gpu, model, |e, _| e.embed(samples))?;
     Ok(Some(cosine(&owner, &print)))
 }
 
@@ -312,13 +493,13 @@ pub fn test_clear() {
 }
 
 /// The live match of the test window against the enrolled voice, 0..=1; None while there is under a second of audio or
-/// no one is enrolled. CPU: a short window is light and keeps off the agent's GPU.
+/// no one is enrolled.
 pub fn test_score(models_root: &Path) -> Result<Option<f32>, String> {
     let samples = TEST_WINDOW.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if samples.len() < SR as usize {
         return Ok(None);
     }
-    score(models_root, use_gpu(), &samples)
+    score_on(models_root, None, &samples)
 }
 
 
@@ -340,7 +521,7 @@ pub fn wake_test_score(models_root: &Path) -> Result<Option<f32>, String> {
     // only the most recent ~1.5 s: the phrase is short, and a shorter clip is a faster recogniser pass, so the live
     // check tracks the voice without lag
     let recent = &full[full.len().saturating_sub((SR as usize) * 3 / 2)..];
-    crate::wake_word::overlap_score(models_root, use_gpu(), &lang, &phrase, recent)
+    crate::wake_word::overlap_live(models_root, &lang, &phrase, recent)
 }
 
 /// Whether this speech is the owner, at or above the configured threshold.
@@ -467,18 +648,9 @@ pub fn is_awake() -> bool {
     gate().awake
 }
 
-/// The device the voice gate runs its ONNX models on: the GPU when the card chosen in the settings can run the
-/// studio's CUDA build, otherwise the CPU — the same decision the rest of the studio makes, never a hard-coded device.
-fn use_gpu() -> bool {
-    crate::engines::hw::gpu_report().cuda13_ok
-}
-
 /// For the live recogniser: whether a phrase reaches the agent. `None` means the gate does not apply here (not armed,
 /// or nothing is configured) so the phrase is let through. `Some(false)` suppresses the phrase — it is not the owner,
-/// or a wake word is set and has not been heard yet. `Some(true)` lets it through. The checks run on CPU: they fire
-/// only on short spoken phrases, and the 582 MB wake recogniser runs only while dormant, so keeping both off VRAM
-/// leaves the GPU free for the voicing and recognition that must be fast once the conversation is under way. On any
-/// error the gate fails open (a slip never silences a real conversation).
+/// or a wake word is set and has not been heard yet. `Some(true)` lets it through.
 pub fn gate_line(models_root: &Path, samples: &[f32]) -> Option<bool> {
     if !is_armed() {
         return None;
@@ -489,12 +661,10 @@ pub fn gate_line(models_root: &Path, samples: &[f32]) -> Option<bool> {
     if !owner_gate && wake.is_none() {
         return None;
     }
-    // the ONNX checks run on the GPU when the chosen card supports it, like the rest of the studio, else on the CPU
-    let gpu = use_gpu();
     // speaker identity, when the owner gate is on; otherwise any voice counts as the owner for the wake step
     let is_owner_voice = if owner_gate {
-        match is_owner(models_root, gpu, &cfg, samples) {
-            Ok(v) => v,
+        match score_on(models_root, None, samples) {
+            Ok(v) => v.is_some_and(|score| score >= cfg.threshold),
             Err(e) => {
                 tracing::warn!("voice gate check: {e}");
                 return None; // fail open
@@ -507,12 +677,19 @@ pub fn gate_line(models_root: &Path, samples: &[f32]) -> Option<bool> {
     if let Some(phrase) = wake {
         if !is_awake() {
             let lang = cfg.wake_lang.as_deref().unwrap_or("");
-            let woke = is_owner_voice && says_wake(models_root, gpu, lang, phrase, cfg.wake_threshold, samples).unwrap_or(false);
+            let woke = is_owner_voice && says_wake_live(models_root, lang, phrase, cfg.wake_threshold, samples)
+                .unwrap_or_else(|error| {
+                    tracing::warn!("wake check: {error}");
+                    false
+                });
             return Some(woke && gate().accept_wake(phrase));
         }
     }
     Some(is_owner_voice)
 }
+
+#[cfg(test)]
+mod device_tests;
 
 #[cfg(test)]
 mod tests {

@@ -32,12 +32,11 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
                 let snapshot = sessions.pin().map_err(std::io::Error::other)?;
                 match snapshot.acquire("onnxruntime") {
                     Ok(lease) => {
-                        let cpu = dub_core::runtime::ort_candidates(&root.join("models"))
-                            .pop().ok_or_else(|| std::io::Error::other("unsupported ORT platform"))?;
-                        let relative = cpu.strip_prefix(root).map_err(std::io::Error::other)?
-                            .to_str().context("invalid ORT path").map_err(std::io::Error::other)?
-                            .replace('\\', "/");
+                        let relative = ort_member()?;
                         let path = lease.lookup(&relative).map_err(std::io::Error::other)?;
+                        if !path.is_file() {
+                            return Err(std::io::Error::other("missing ORT library"));
+                        }
                         // ORT loads lazily and cannot be unloaded between jobs.
                         lease.confirm(lease.generation(), false).map_err(std::io::Error::other)?;
                         std::env::set_var("ORT_DYLIB_PATH", path);
@@ -54,6 +53,17 @@ pub fn prepare_service(repo_root: &Path) -> anyhow::Result<crate::AppState> {
         set_ort_dylib_env,
         |root| crate::AppState::new(root),
     )
+}
+
+// The signed runtime adapter exposes only the CPU member, independently of the model's target.
+fn ort_member() -> std::io::Result<String> {
+    if !matches!((std::env::consts::OS, std::env::consts::ARCH),
+        ("windows" | "linux", "x86_64") | ("macos", "aarch64")) {
+        return Err(std::io::Error::other("unsupported ORT platform"));
+    }
+    let cpu = dub_core::runtime::ort_candidates(Path::new("models"))
+        .pop().ok_or_else(|| std::io::Error::other("unsupported ORT platform"))?;
+    Ok(cpu.to_str().context("invalid ORT path").map_err(std::io::Error::other)?.replace('\\', "/"))
 }
 
 fn prepare_with<T>(

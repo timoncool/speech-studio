@@ -8,6 +8,7 @@
 //! in any language. Off unless a wake word is set, and paired with the speaker gate so it is the owner's own voice.
 
 use ort::session::Session;
+use crate::voice_gate::{snapshot, Provider, VoiceTarget};
 use ort::value::TensorRef;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -24,6 +25,10 @@ pub struct PhoneRecognizer {
 impl PhoneRecognizer {
     /// Load the model and its IPA vocabulary (`{symbol: id}`); `gpu` runs it on CUDA.
     pub fn load(onnx: &Path, vocab_json: &Path, gpu: bool) -> Result<Self, String> {
+        Self::load_on(onnx, vocab_json, &Provider::local(gpu)?)
+    }
+
+    fn load_on(onnx: &Path, vocab_json: &Path, provider: &Provider) -> Result<Self, String> {
         let text = std::fs::read_to_string(vocab_json).map_err(|e| format!("{}: {e}", vocab_json.display()))?;
         let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", vocab_json.display()))?;
         // the vocab is either a flat {symbol: id} map or a {"blank": 0, "vocab": {symbol: id}} object
@@ -35,13 +40,7 @@ impl PhoneRecognizer {
                 vocab[id] = sym;
             }
         }
-        let mut builder = crate::app::ort_session()?;
-        if gpu {
-            builder = builder
-                .with_execution_providers([ort::ep::CUDA::default().build().error_on_failure()])
-                .map_err(|e| format!("CUDA for {}: {e}", onnx.display()))?;
-        }
-        let session = builder.commit_from_file(onnx).map_err(|e| format!("commit_from_file {}: {e}", onnx.display()))?;
+        let session = provider.session(onnx)?;
         Ok(Self { session, vocab })
     }
 
@@ -149,17 +148,19 @@ pub fn coarse(ipa: &str) -> Vec<char> {
         .collect()
 }
 
-/// The recogniser is loaded once and kept for the process (it is large; a reload per phrase would be wasteful).
-fn with_recognizer<T>(models_root: &Path, gpu: bool, f: impl FnOnce(&mut PhoneRecognizer) -> Result<T, String>) -> Result<T, String> {
-    static CACHE: Mutex<Option<PhoneRecognizer>> = Mutex::new(None);
-    let mut slot = CACHE.lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_none() {
-        *slot = Some(PhoneRecognizer::load(&model_path(models_root), &vocab_path(models_root), gpu)?);
-    }
-    f(slot.as_mut().expect("just loaded"))
+#[derive(PartialEq, Eq)]
+struct WakeFiles {
+    model: PathBuf,
+    vocab: PathBuf,
+    modified: [std::time::SystemTime; 2],
 }
 
-impl PhoneRecognizer {
+impl WakeFiles {
+    fn read(model: PathBuf, vocab: PathBuf) -> Result<Self, String> {
+        let modified = |path: &Path| path.metadata().and_then(|m| m.modified())
+            .map_err(|error| format!("{}: {error}", path.display()));
+        Ok(Self { modified: [modified(&model)?, modified(&vocab)?], model, vocab })
+    }
 }
 
 /// The bundled eSpeak-ng dictionaries, extracted once to a cache directory the G2P reads from. Without this the
@@ -197,19 +198,15 @@ fn to_ipa(lang: &str, phrase: &str) -> Result<String, String> {
 /// Whether the owner's set wake phrase is heard in these 16 kHz mono samples: the phone overlap of what was heard with
 /// the phrase's phones is at or above `threshold`. False when no phrase is set or the recogniser is not installed.
 pub fn says_wake(models_root: &Path, gpu: bool, lang: &str, phrase: &str, threshold: f32, samples: &[f32]) -> Result<bool, String> {
-    let lang = if lang.trim().is_empty() { "en" } else { lang };
-    let ipa = match to_ipa(lang, phrase) {
-        Ok(s) => s,
-        Err(_) => return Ok(false),
-    };
-    let target = coarse(&ipa);
-    if target.is_empty() {
-        return Ok(false);
-    }
-    with_recognizer(models_root, gpu, |r| {
-        let heard = coarse(&r.phones(samples)?.concat());
-        Ok(phone_overlap(&heard, &target) >= threshold)
-    })
+    Ok(overlap_score(models_root, gpu, lang, phrase, samples)?.is_some_and(|s| s >= threshold))
+}
+
+pub(crate) fn says_wake_live(models_root: &Path, lang: &str, phrase: &str, threshold: f32, samples: &[f32]) -> Result<bool, String> {
+    Ok(overlap_live(models_root, lang, phrase, samples)?.is_some_and(|s| s >= threshold))
+}
+
+pub(crate) fn overlap_live(models_root: &Path, lang: &str, phrase: &str, samples: &[f32]) -> Result<Option<f32>, String> {
+    overlap_on(models_root, None, lang, phrase, samples)
 }
 
 
@@ -217,9 +214,23 @@ pub fn says_wake(models_root: &Path, gpu: bool, lang: &str, phrase: &str, thresh
 /// thresholds, returned raw so the settings can show it live and the person can try different voices. None when no
 /// phrase is set, the recogniser is not installed, or the phrase has no phones.
 pub fn overlap_score(models_root: &Path, gpu: bool, lang: &str, phrase: &str, samples: &[f32]) -> Result<Option<f32>, String> {
-    if phrase.trim().is_empty() || !model_path(models_root).exists() {
+    overlap_on(models_root, Some(gpu), lang, phrase, samples)
+}
+
+fn overlap_on(models_root: &Path, gpu: Option<bool>, lang: &str, phrase: &str, samples: &[f32]) -> Result<Option<f32>, String> {
+    if phrase.trim().is_empty() {
         return Ok(None);
     }
+    let snapshot = snapshot(models_root)?;
+    let path = |file| crate::engines::models::analysis_path(models_root, snapshot.as_ref(), "wake-word", file)
+        .map_err(|error| format!("wake-word: {error:#}"));
+    let model = path("wake-word/model.int8.onnx")?;
+    let local_model = model == model_path(models_root);
+    if local_model && !model.try_exists().map_err(|e| e.to_string())? {
+        return Ok(None);
+    }
+    let vocab = path("wake-word/vocab.json")?;
+    let key = WakeFiles::read(model.clone(), vocab.clone())?;
     let lang = if lang.trim().is_empty() { "en" } else { lang };
     let ipa = match to_ipa(lang, phrase) {
         Ok(s) => s,
@@ -229,11 +240,18 @@ pub fn overlap_score(models_root: &Path, gpu: bool, lang: &str, phrase: &str, sa
     if target.is_empty() {
         return Ok(None);
     }
-    with_recognizer(models_root, gpu, |r| {
+    static CACHE: Mutex<Option<(WakeFiles, Provider, PhoneRecognizer)>> = Mutex::new(None);
+    let local = Mutex::new(None);
+    let cache = if local_model { &CACHE } else { &local };
+    let device = VoiceTarget::start(models_root, snapshot.as_ref(), "wake-word", gpu)?;
+    device.run(cache, key, |provider| PhoneRecognizer::load_on(&model, &vocab, provider), |r| {
         let heard = coarse(&r.phones(samples)?.concat());
         Ok(Some(phone_overlap(&heard, &target)))
     })
 }
+
+#[cfg(test)]
+mod device_tests;
 
 #[cfg(test)]
 mod tests {
