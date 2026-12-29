@@ -15,31 +15,62 @@ export type AuthorIpaRequest = (pid: string, bid: string, revision: number,
 type Span = { start: number; end: number; source: string };
 export type StressChoice = Span & { vowel: number };
 export type AuthorIpaSuggestionsRequest = (pid: string, bid: string, revision: number,
-  body: { selection: Span; choices: StressChoice[] }) => Promise<unknown>;
+  body: { selection: Span; choices: StressChoice[]; include_local_stress_hints?: true }) => Promise<unknown>;
+const sourceIds = ["uccharan_stress_ru", "ruaccent_homographs", "ruaccent_yo_homographs"] as const;
+type SourceId = typeof sourceIds[number];
+export type StressSource = {
+  id: SourceId; version: string; license: string;
+  status: "verified" | "unavailable"; reason: string | null;
+};
 const origins = ["author", "lexical", "context", "acute", "yo", "parsed_plus", "drama3"] as const;
 const classes = ["proposal", "context_option", "lexical_option", "manual", "needs_stress", "conflict", "protected", "gap"] as const;
 export type IpaPiece = Span & {
+  local_stress_hints?: { id: SourceId; vowel: number; yo: number[] }[];
+  local_stress_conflict?: boolean;
   class: typeof classes[number];
   reason: string | null;
   vowels: { vowel: number; start: number }[];
   options: { origin: typeof origins[number]; ipa: string; vowel: number; draft?: boolean }[];
 };
 
-export async function ipaSuggestions(request: AuthorIpaSuggestionsRequest, view: IpaView, focus: Focus, choices: StressChoice[]) {
+export async function ipaSuggestions(request: AuthorIpaSuggestionsRequest, view: IpaView, focus: Focus, choices: StressChoice[], local = false) {
   check(view.writable);
   toSelection(view.text, focus);
   const selection = { start: focus.from, end: focus.to, source: focus.expected };
-  const reply = await request(view.pid, view.block_id, view.rev, { selection, choices }) as {
-    rev: number; selection: Span; pieces: IpaPiece[];
+  const reply = await request(view.pid, view.block_id, view.rev, {
+    selection, choices, ...(local && { include_local_stress_hints: true as const }),
+  }) as {
+    rev: number; selection: Span; pieces: IpaPiece[]; local_stress_sources?: StressSource[];
   };
   check(reply?.rev === view.rev && reply.selection?.start === focus.from && reply.selection.end === focus.to &&
     reply.selection.source === focus.expected && Array.isArray(reply.pieces));
+  const sources = reply.local_stress_sources;
+  if (local) {
+    check(Array.isArray(sources) && sources.length === sourceIds.length && sourceIds.every(id => sources.some(s => s.id === id)));
+    for (const s of sources) {
+      check(typeof s.version === "string" && s.version.trim() && typeof s.license === "string" && s.license.trim());
+      check(s.status === "verified" ? s.reason === null :
+        s.status === "unavailable" && typeof s.reason === "string" && s.reason.trim());
+    }
+  } else check(sources === undefined);
   let cursor = focus.from;
   for (const piece of reply.pieces) {
     const { start, end, source, options, vowels } = piece;
     check(start === cursor && end <= focus.to && classes.includes(piece.class) &&
       Array.isArray(options) && Array.isArray(vowels));
     toSelection(view.text, { from: start, to: end, expected: source });
+    const hints = piece.local_stress_hints;
+    if (hints !== undefined || piece.local_stress_conflict !== undefined) {
+      check(local && piece.class !== "protected" && piece.class !== "gap" && Array.isArray(hints) && hints.length);
+      check(piece.local_stress_conflict === undefined || typeof piece.local_stress_conflict === "boolean");
+      // Marked words can have hints even when the server omits the manual vowel picker.
+      const letters = Array.from(source.normalize("NFC")).filter(c => /[аеёиоуыэюя]/iu.test(c));
+      for (const hint of hints) {
+        check(sources?.some(s => s.id === hint.id && s.status === "verified"));
+        check(Number.isInteger(hint.vowel) && hint.vowel >= 0 && hint.vowel < letters.length &&
+          Array.isArray(hint.yo) && hint.yo.every(i => Number.isInteger(i) && i >= 0 && i < letters.length && /[её]/iu.test(letters[i])));
+      }
+    }
     if (piece.class === "protected" || piece.class === "gap") check(!options.length && !vowels.length);
     if (view.entries.some(note => note.source.from < end && note.source.to > start)) check(piece.class === "protected");
     vowels.forEach((v, index) => check(v.vowel === index && Number.isInteger(v.start) && v.start >= start && v.start < end));
@@ -50,7 +81,7 @@ export async function ipaSuggestions(request: AuthorIpaSuggestionsRequest, view:
     cursor = end;
   }
   check(cursor === focus.to);
-  return reply.pieces;
+  return { pieces: reply.pieces, sources };
 }
 
 export function ipaSelection(text: string, value: string, start: number, end: number) {

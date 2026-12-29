@@ -1,0 +1,116 @@
+{
+  "en": {
+    "ipaLocal": {
+      "enable": "Use local stress hints for this selection",
+      "models": "Open model settings",
+      "uccharan_stress_ru": "Uccharan: Russian stress",
+      "ruaccent_homographs": "RUAccent: homographs",
+      "ruaccent_yo_homographs": "RUAccent: ё variants",
+      "verified": "Verified",
+      "missing": "Package not installed",
+      "disk": "Storage changed or unavailable",
+      "unsupported": "Not supported or not trusted",
+      "invalid": "Damaged or incompatible file",
+      "cancelled": "Request cancelled",
+      "timeout": "Request timed out",
+      "conflict": "Local readings conflict",
+      "stress": "Stressed vowel: {{position}}",
+      "yo": " · Possible ё at vowel: {{positions}}"
+    }
+  },
+  "ru": {
+    "ipaLocal": {
+      "enable": "Использовать локальные подсказки ударения для выделения",
+      "models": "Открыть настройки моделей",
+      "uccharan_stress_ru": "Uccharan: русские ударения",
+      "ruaccent_homographs": "RUAccent: омографы",
+      "ruaccent_yo_homographs": "RUAccent: варианты с ё",
+      "verified": "Проверено",
+      "missing": "Пакет не установлен",
+      "disk": "Диск изменился или недоступен",
+      "unsupported": "Не поддерживается или не прошёл проверку доверия",
+      "invalid": "Файл повреждён или несовместим",
+      "cancelled": "Запрос отменён",
+      "timeout": "Время ожидания истекло",
+      "conflict": "Конфликт локальных чтений",
+      "stress": "Ударная гласная: {{position}}",
+      "yo": " · Возможна ё на месте гласной: {{positions}}"
+    }
+  },
+  "zh": {
+    "ipaLocal": {
+      "enable": "为所选内容使用本地重音提示",
+      "models": "打开模型设置",
+      "uccharan_stress_ru": "Uccharan：俄语重音",
+      "ruaccent_homographs": "RUAccent：同形异音词",
+      "ruaccent_yo_homographs": "RUAccent：含 ё 的变体",
+      "verified": "已验证",
+      "missing": "未安装资源包",
+      "disk": "存储已更改或不可用",
+      "unsupported": "不支持或不受信任",
+      "invalid": "文件损坏或不兼容",
+      "cancelled": "请求已取消",
+      "timeout": "请求超时",
+      "conflict": "本地读音冲突",
+      "stress": "重读元音序号：{{position}}",
+      "yo": " · 可能读作 ё 的元音序号：{{positions}}"
+    }
+  },
+  "fr": {
+    "ipaLocal": {
+      "enable": "Utiliser les indications d’accentuation locales pour la sélection",
+      "models": "Ouvrir les paramètres des modèles",
+      "uccharan_stress_ru": "Uccharan : accentuation russe",
+      "ruaccent_homographs": "RUAccent : homographes",
+      "ruaccent_yo_homographs": "RUAccent : variantes avec ё",
+      "verified": "Vérifié",
+      "missing": "Paquet non installé",
+      "disk": "Stockage modifié ou inaccessible",
+      "unsupported": "Non pris en charge ou non fiable",
+      "invalid": "Fichier endommagé ou incompatible",
+      "cancelled": "Requête annulée",
+      "timeout": "Délai dépassé",
+      "conflict": "Conflit entre les lectures locales",
+      "stress": "Voyelle accentuée : {{position}}",
+      "yo": " · ё possible à la voyelle : {{positions}}"
+    }
+  },
+  "es": {
+    "ipaLocal": {
+      "enable": "Usar sugerencias locales de acentuación para la selección",
+      "models": "Abrir ajustes de modelos",
+      "uccharan_stress_ru": "Uccharan: acentuación rusa",
+      "ruaccent_homographs": "RUAccent: homógrafos",
+      "ruaccent_yo_homographs": "RUAccent: variantes con ё",
+      "verified": "Verificado",
+      "missing": "Paquete no instalado",
+      "disk": "El almacenamiento ha cambiado o no está disponible",
+      "unsupported": "No compatible o no fiable",
+      "invalid": "Archivo dañado o incompatible",
+      "cancelled": "Solicitud cancelada",
+      "timeout": "Se agotó el tiempo de espera",
+      "conflict": "Conflicto entre lecturas locales",
+      "stress": "Vocal tónica: {{position}}",
+      "yo": " · Posible ё en la vocal: {{positions}}"
+    }
+  },
+  "pt": {
+    "ipaLocal": {
+      "enable": "Usar sugestões locais de acentuação para a seleção",
+      "models": "Abrir configurações de modelos",
+      "uccharan_stress_ru": "Uccharan: acentuação russa",
+      "ruaccent_homographs": "RUAccent: homógrafos",
+      "ruaccent_yo_homographs": "RUAccent: variantes com ё",
+      "verified": "Verificado",
+      "missing": "Pacote não instalado",
+      "disk": "Armazenamento alterado ou indisponível",
+      "unsupported": "Sem suporte ou não confiável",
+      "invalid": "Arquivo danificado ou incompatível",
+      "cancelled": "Solicitação cancelada",
+      "timeout": "Tempo de espera esgotado",
+      "conflict": "Conflito entre leituras locais",
+      "stress": "Vogal tônica: {{position}}",
+      "yo": " · Possível ё na vogal: {{positions}}"
+    }
+  }
+}

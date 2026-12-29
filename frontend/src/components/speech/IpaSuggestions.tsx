@@ -3,6 +3,19 @@ import { useTranslation } from "react-i18next";
 import { ipaClient, ipaSuggestions, type AuthorIpaRequest, type AuthorIpaSuggestionsRequest,
   type IpaPiece, type IpaView, type StressChoice } from "../../lib/ipaAnnotations";
 import type { Focus } from "../../lib/performance/ranges";
+import IpaSuggestionAccess from "./IpaSuggestionAccess";
+
+function failureKey(error: unknown) {
+  if (error instanceof Error && error.name === "AbortError") return "ipaLocal.cancelled";
+  if (error instanceof Error && error.name === "TimeoutError") return "ipaLocal.timeout";
+  if (error && typeof error === "object" && "code" in error) {
+    if (error.code === "request_expired") return "detail" in error && error.detail === "deadline"
+      ? "ipaLocal.timeout" : "ipaLocal.cancelled";
+    if (error.code === "storage_changed") return "ipaLocal.disk";
+    if (error.code === "unsupported_language") return "ipaLocal.unsupported";
+  }
+  return "ipaRead.error";
+}
 
 type Preview = Awaited<ReturnType<ReturnType<typeof ipaClient>["preview"]>>;
 type Props = {
@@ -20,40 +33,45 @@ export default function IpaSuggestions({ view, selection, request, suggest, busy
   const trigger = useRef<HTMLButtonElement>(null);
   const generation = useRef(0);
   const submitting = useRef(false);
-  const [pieces, setPieces] = useState<IpaPiece[] | null>(null);
+  const [local, setLocal] = useState(false);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof ipaSuggestions>> | null>(null);
+  const pieces = result?.pieces;
   const [choices, setChoices] = useState<StressChoice[]>([]);
   const [picked, setPicked] = useState<{ piece: IpaPiece; ipa: string } | null>(null);
   const [preview, setPreview] = useState<Preview | null>(null);
   const [loading, setLoading] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  const [failure, setFailure] = useState<ReturnType<typeof failureKey> | null>(null);
   useLayoutEffect(() => () => { generation.current++; }, []);
 
   function reset() {
     generation.current++;
-    setPieces(null);
+    setLocal(false);
+    setResult(null);
     setChoices([]);
     setPicked(null);
     setPreview(null);
     setLoading(false);
-    setFailed(false);
+    setFailure(null);
     trigger.current?.focus();
   }
 
-  async function load(next: StressChoice[]) {
+  async function load(next: StressChoice[], enabled = local) {
     const token = ++generation.current;
+    setLocal(enabled);
+    if (enabled !== local) setResult(null);
     setChoices(next);
     setPicked(null);
     setPreview(null);
-    setFailed(false);
+    setFailure(null);
     setLoading(true);
     try {
-      const result = await ipaSuggestions(suggest, view, selection, next);
-      if (token === generation.current) setPieces(result);
-    } catch {
+      const response = await ipaSuggestions(suggest, view, selection, next, enabled);
+      if (token === generation.current) setResult(response);
+    } catch (error) {
       if (token === generation.current) {
-        setPieces(null);
-        setFailed(true);
+        setResult(null);
+        setFailure(failureKey(error));
       }
     } finally {
       if (token === generation.current) setLoading(false);
@@ -76,7 +94,7 @@ export default function IpaSuggestions({ view, selection, request, suggest, busy
     } catch {
       if (token === generation.current) {
         reset();
-        setFailed(true);
+        setFailure("ipaRead.error");
       }
     } finally {
       submitting.current = false;
@@ -87,7 +105,7 @@ export default function IpaSuggestions({ view, selection, request, suggest, busy
   return (
     <div data-mcp-secret="" data-mcp-pronunciation="hint" className="space-y-2 select-none"
       onCopy={event => event.preventDefault()} onKeyDown={event => {
-        if (event.key === "Escape" && (pieces || loading) && !busy && !checking) {
+        if (event.key === "Escape" && (pieces || loading || local) && !busy && !checking) {
           event.preventDefault();
           event.stopPropagation();
           reset();
@@ -97,8 +115,10 @@ export default function IpaSuggestions({ view, selection, request, suggest, busy
         onClick={() => pieces || loading ? reset() : load([])}>
         {pieces || loading ? t("ipaRead.cancel") : t("ipaSuggest.open")}
       </button>
+      <IpaSuggestionAccess enabled={local} disabled={busy || checking} sources={loading ? undefined : result?.sources}
+        change={enabled => void load([], enabled)} />
       {loading && <p role="status">{t("ipaRead.loading")}</p>}
-      {failed && <p role="alert">{t("ipaRead.error")}</p>}
+      {failure && <p role="alert">{t(failure)}</p>}
       {pieces && <fieldset disabled={busy || checking} className="space-y-1">
         <legend>{t("ipaSuggest.choose")}</legend>
         {pieces.map(piece => {
@@ -109,6 +129,13 @@ export default function IpaSuggestions({ view, selection, request, suggest, busy
             <strong>{source}</strong>
             {piece.class === "protected" ? <span>{t("ipaSuggest.protected")}</span> : <>
               {conflict && <span>{t("ipaSuggest.conflict")}</span>}
+              {!loading && piece.local_stress_hints && <ul className="w-full">
+                {piece.local_stress_conflict && <li className="font-semibold">{t("ipaLocal.conflict")}</li>}
+                {piece.local_stress_hints.map(({ id, vowel, yo }, index) => <li key={index}>
+                  {t(`ipaLocal.${id}`)} · {t("ipaLocal.stress", { position: (vowel + 1).toLocaleString(i18n.language) })}
+                  {yo.length > 0 && t("ipaLocal.yo", { positions: yo.map(n => (n + 1).toLocaleString(i18n.language)).join(", ") })}
+                </li>)}
+              </ul>}
               {!conflict && !options.length && <span>{t(reason === "needs_stress" ? "ipaSuggest.stress" : "ipaSuggest.manual")}</span>}
               {vowels.length > 0 && <select aria-label={t("ipaSuggest.vowel", { word: source })}
                 value={choices.find(choice => choice.start === start)?.vowel ?? ""}
