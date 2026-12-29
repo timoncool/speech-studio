@@ -156,6 +156,36 @@ export function emptyBlock(id: string, speaker: string, text = ""): Block {
   return { id, speaker, voice: null, text, direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null };
 }
 
+export function newStory(project: SpeechProject, narrator: string, makeId: () => string): SpeechProject {
+  const roles = new Set<string>();
+  const used = new Set<string>();
+  for (const chapter of project.chapters) {
+    used.add(chapter.id);
+    for (const block of chapter.blocks) {
+      used.add(block.id);
+      if (block.speaker.trim()) roles.add(block.speaker);
+    }
+  }
+  for (const map of [project.cast, project.cast_engines, project.cast_params, project.cast_fx, project.characters]) {
+    if (map) for (const role of Object.keys(map)) if (role.trim()) roles.add(role);
+  }
+  const nextId = () => {
+    const id = makeId();
+    if (!id || used.has(id)) throw new Error("Duplicate story ID");
+    used.add(id);
+    return id;
+  };
+  const draft = structuredClone(project);
+  draft.name = "";
+  delete draft.book;
+  delete draft.status;
+  delete draft._managed_takes;
+  delete draft.reading_revisions;
+  const id = nextId();
+  draft.chapters = [{ id, title: "", blocks: Array.from(roles.size ? roles : [narrator], role => emptyBlock(nextId(), role)) }];
+  return draft;
+}
+
 // The project keeps the narrator's name in the language used at import, even after a UI language change.
 const narrators = new Set(Object.values(baseBundles).map((locale) => locale.speech.narrator));
 
