@@ -23,13 +23,34 @@ if [ "${1:-}" = "--inside" ]; then
     curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable >/dev/null
   fi
   # the tests run ffmpeg; the build the app downloads on Linux, not Ubuntu's 4.4
-  ffmpeg_build=ffmpeg-N-126342-gf88b741dbf-linux64-gpl
-  if [ ! -x /cache/$ffmpeg_build/bin/ffmpeg ]; then
+  ffmpeg_build=ffmpeg-N-127021-ge0c94b2d1c-linux64-gpl
+  archive=/cache/$ffmpeg_build.tar.xz
+  if [ ! -f "$archive" ]; then
     echo "[..] ffmpeg $ffmpeg_build"
-    curl -sSfL -o /tmp/ffmpeg.tar.xz "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-08-31-13-27/$ffmpeg_build.tar.xz"
-    echo "d1cf19f669510448f18a4cffcdbd8fa9592ee7c15c92feb5b96ad7e9ccc30114  /tmp/ffmpeg.tar.xz" | sha256sum -c - >/dev/null
-    tar -xJf /tmp/ffmpeg.tar.xz -C /cache && rm /tmp/ffmpeg.tar.xz
+    curl -sSfL -o "$archive.part" "https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-09-30-13-08/$ffmpeg_build.tar.xz"
+    archive=$archive.part
   fi
+  echo "3a2a94e704752287833604501a79505c2319ad1d8b2f5577c63f2b1b7a6f2b66  $archive" | sha256sum -c -
+  if [[ "$archive" == *.part ]]; then
+    mv "$archive" "/cache/$ffmpeg_build.tar.xz"
+    archive=/cache/$ffmpeg_build.tar.xz
+  fi
+  tar -xJf "$archive" -C /cache "$ffmpeg_build/bin/ffmpeg" "$ffmpeg_build/bin/ffprobe"
+  expected=${ffmpeg_build#ffmpeg-}
+  expected=${expected%-linux64-gpl}
+  pair_version=
+  for program in ffmpeg ffprobe; do
+    binary=/cache/$ffmpeg_build/bin/$program
+    [ -f "$binary" ] && [ -x "$binary" ] || { echo "[ERROR] not executable: $binary"; exit 1; }
+    banner=$("$binary" -version)
+    read -r tool label version rest <<< "$banner"
+    if [[ "$tool" != "$program" || "$label" != version || ( "$version" != "$expected" && "$version" != "$expected"-* ) ||
+          ( -n "$pair_version" && "$version" != "$pair_version" ) ]]; then
+      echo "[ERROR] unexpected $program version: $version (expected $expected)"
+      exit 1
+    fi
+    pair_version=$version
+  done
   export PATH=/cache/$ffmpeg_build/bin:$PATH
   echo "[..] source $(git -c safe.directory=/src -C /src rev-parse --short HEAD)"
   rm -rf /cache/src && mkdir -p /cache/src
