@@ -191,9 +191,28 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "models_select",
-                description: "Use a downloaded variant for its stage (id from models_status): a quantisation of Higgs (higgs, higgs-q6_k, higgs-q4_k_m), of Gemma (gemma, gemma-q5_0, gemma-q6_k, gemma-q8_0) or of the separator (roformer, roformer-q5, roformer-q4), or a speech recogniser (parakeet, parakeet-ultra, asr-gguf-nemotron, asr-gguf-gigaam-v4, asr-gguf-gigaam-multilingual, crisperwhisper-turbo). Applies from the next job, no restart.",
-                schema: || id_only("id", "component id from models_status"),
-                call: |args| post("/engine/select".into(), json!({ "id": text(args, "id")? })),
+                description: "Select a downloaded component by id from models_status, or an installed base profile by route_id and release_id from settings_get engine_capabilities.routes and its packages. Preserve targetId, revision and planId when published. No download. Selected does not mean running.",
+                schema: || json!({
+                    "type":"object","additionalProperties":false,
+                    "properties":{
+                        "id":{"type":"string","minLength":1},
+                        "route_id":{"type":"string","minLength":1},
+                        "release_id":{"type":"string","minLength":1},
+                        "targetId":{"type":"string","minLength":1},
+                        "revision":{"type":"string","minLength":1},
+                        "planId":{"type":"string","format":"uuid"}
+                    },
+                    "oneOf":[{"required":["id"],"maxProperties":1},
+                        {"required":["route_id","release_id"],"not":{"required":["id"]}}]
+                }),
+                call: |args| {
+                    use crate::engines::profiles::packages::Input;
+                    let input: Input = serde_json::from_value(args.clone()).map_err(|_| "invalid selection")?;
+                    if !input.valid() || matches!(input, Input::Slot { .. }) {
+                        return Err("invalid selection".into());
+                    }
+                    post("/engine/select".into(), json!(input))
+                },
             },
             Tool {
                 name: "settings_get",

@@ -39,6 +39,13 @@ pub(super) async fn capabilities(State(st): State<AppState>) -> Json<Value> {
         models::LlmBackend::Agent => String::new(),
     };
     let engine_capabilities = crate::components::capabilities::snapshot(&st, sel.clone()).await;
+    let root = st.repo_root.clone();
+    let library = st.models_root.clone();
+    let engine_capabilities = tokio::task::spawn_blocking(move || {
+        let mut caps = engine_capabilities;
+        crate::engines::profiles::packages::publish(&root, &library, &mut caps);
+        caps
+    }).await.unwrap_or_else(|_| json!({"schema":1,"routes":[],"reason":"verification_failed"}));
     Json(json!({
         "engine_capabilities": engine_capabilities,
         "device": o.device,

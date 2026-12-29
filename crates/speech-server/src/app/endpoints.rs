@@ -273,10 +273,22 @@ async fn select_higgs(st: AppState, key: String, value: String) -> Response {
     }
 }
 
-pub async fn select_model(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
-    if body.get("key").is_some() && (!body["key"].is_string() || !body["value"].is_string() || body.get("id").is_some()) {
+pub async fn select_model(State(st): State<AppState>,
+    input: Result<Json<crate::engines::profiles::packages::Input>, axum::extract::rejection::JsonRejection>) -> Response {
+    use crate::engines::profiles::packages::{self, Input};
+    let Ok(Json(input)) = input else {
+        return (StatusCode::BAD_REQUEST, "invalid selection").into_response();
+    };
+    if !input.valid() {
         return (StatusCode::BAD_REQUEST, "invalid selection").into_response();
     }
+    if let Input::Route(request) = input {
+        return match packages::select(st, request).await {
+            Ok(receipt) => Json(receipt).into_response(),
+            Err(reason) => (StatusCode::CONFLICT, Json(json!({"code":reason,"detail":reason}))).into_response(),
+        };
+    }
+    let body = json!(input);
     // Форма 1: {"key":"asr_engine","value":"whisper"} — прямая установка слота (движок/модель/квант ASR
     // и т.п.) из настроек, без скачивания. Ключ валидируем по белому списку.
     if let (Some(key), Some(val)) =

@@ -1,7 +1,7 @@
 import type { Window as HappyWindow } from "happy-dom";
 import { act } from "react";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
-import type { DownloadJob, SetupComponent, SetupStatus } from "../src/lib/api";
+import type { DownloadJob, HardwarePresets, SetupComponent, SetupStatus } from "../src/lib/api";
 import { mount } from "./support/mounted";
 
 const { device } = (window as unknown as HappyWindow).happyDOM.settings;
@@ -21,13 +21,6 @@ beforeAll(() => {
   });
   vi.spyOn(window, "matchMedia").mockImplementation(query =>
     query === preference.media ? preference : matchMedia(query));
-  vi.stubGlobal("fetch", async (url: string) => {
-    if (url.includes("/v1/hub/state")) return Response.json({
-      items: [], privacyError: null, news: { enabled: false },
-      telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
-    });
-    return Response.json(url.endsWith("/engine/presets") ? { presets: [], current: "" } : {});
-  });
 });
 
 afterAll(() => {
@@ -50,11 +43,43 @@ async function activate(button: HTMLButtonElement) {
   });
 }
 
-it.each(["no-preference", "reduce"])("FirstRun remains usable after re-entry with %s", async mode => {
+it.each([
+  ["no-preference", "windows-x64"],
+  ["reduce", "windows-x64"],
+  ["no-preference", "macos-arm64"],
+  ["reduce", "macos-arm64"],
+])("FirstRun remains usable after re-entry with %s on %s", async (mode, platform) => {
   device.prefersReducedMotion = mode;
   preference.dispatchEvent(new Event("change"));
   expect(window.matchMedia(`(prefers-reduced-motion: ${mode})`).matches).toBe(true);
   expect(preference.matches).toBe(mode === "reduce");
+  const inventory: HardwarePresets = {
+    hardware: {
+      platform, gpuName: "", totalVramGb: 0, totalRamGb: 16, hasGpu: false,
+      recommended: "cpu", reason: "CPU", ffmpeg_available: true, ready_tts: ["supertonic"],
+    },
+    current: "custom",
+    presets: [
+      { id: "custom", title: "Custom", subtitle: "" },
+      { id: "cpu", title: "CPU", subtitle: "Supertonic",
+        availability: { state: "ready", reason: null, tts: "supertonic", llm: "local" } },
+      { id: "cuda", title: "CUDA", subtitle: "NVIDIA",
+        availability: { state: "unavailable", reason: "no_nvidia", tts: null, llm: null } },
+    ],
+  };
+  vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+    if (url.includes("/v1/hub/state")) return Response.json({
+      items: [], privacyError: null, news: { enabled: false },
+      telemetry: { enabled: false, acknowledged: false, disabledByEnv: false, install: null },
+    });
+    if (url.endsWith("/engine/presets")) return Response.json(inventory);
+    if (url.endsWith("/engine/preset") && init?.method === "POST") {
+      const { id } = JSON.parse(String(init.body));
+      inventory.current = id;
+      return Response.json({ ok: true, id, applied: [] });
+    }
+    return Response.json({});
+  });
   const { default: FirstRun } = await import("../src/components/setup/FirstRun");
   const { default: i18n } = await import("../src/lib/i18n");
   const { useStore } = await import("../src/store");
@@ -102,6 +127,19 @@ it.each(["no-preference", "reduce"])("FirstRun remains usable after re-entry wit
   }
   try {
     const first = await open();
+    const preset = first.container.querySelector<HTMLSelectElement>("select")!;
+    expect(preset.disabled).toBe(false);
+    expect(preset.value).toBe("custom");
+    expect(preset.querySelector<HTMLOptionElement>('option[value="cuda"]')!.disabled).toBe(platform === "macos-arm64");
+    poll.mockClear();
+    await act(async () => {
+      preset.value = "cpu";
+      preset.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(poll).toHaveBeenCalled();
+    expect(preset.value).toBe("cpu");
+    expect(preference.matches).toBe(mode === "reduce");
+    expect(useStore.getState().stage).toBe("setup");
     const action = first.button("setup.download");
     expect(action.disabled).toBe(true);
     action.click();
@@ -119,6 +157,8 @@ it.each(["no-preference", "reduce"])("FirstRun remains usable after re-entry wit
     status = { ...status, active: null, ready: true, components: [], downloadPending: 0 };
     poll.mockClear();
     const second = await open();
+    expect(second.container.querySelector("select")!.value).toBe("cpu");
+    expect(preference.matches).toBe(mode === "reduce");
     expect(poll).toHaveBeenCalled();
     expect(useStore.getState().stage).toBe("setup");
     await activate(second.button("setup.continue"));

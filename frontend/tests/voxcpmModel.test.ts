@@ -62,7 +62,7 @@ function server() {
     gpu: { nvidia: false, cards: [], cuda13Ok: false, minDriver: 580, minCompute: "7.5", reason: "no_nvidia" },
   };
   const state = {
-    component, status, engines: [higgs, vox], reads: 0, statusReads: 0, failStatus: false,
+    component, status, engines: [higgs, vox], reads: 0, statusReads: 0, statusError: "",
     pending: null as Promise<Response> | null,
     writes: [] as { route: string; body: unknown }[],
     voices: [] as VoiceEntry[], listings: [] as VoiceListing[],
@@ -81,7 +81,7 @@ function server() {
           job: { running: false, copied_bytes: 0, total_bytes: 0, error: null } });
       case "GET /setup/status":
         state.statusReads++;
-        if (state.failStatus) return new Response("Offline", { status: 503 });
+        if (state.statusError) return new Response(state.statusError, { status: 503 });
         return Response.json(status);
       case "GET /setup/catalogue":
         return Response.json({ revision: 1, status: "current", can_rollback: false });
@@ -248,16 +248,28 @@ it.each([true, false])("reports failed setup refresh instead of trusting cached 
   const api = server();
   if (installed) api.install();
   const first = await mount(createElement(ModelsSection));
+  expect(message()).toBe(i18n.t(installed ? "settings.voxcpm2.ready" : "settings.notInstalled"));
   await first.unmount();
-  api.failStatus = true;
+  const privatePath = "C:\\Users\\PrivateOwner\\Models\\voxcpm2.gguf";
+  api.statusError = "Catalogue failed: " + privatePath;
   const { container } = await mount(createElement(ModelsSection));
-  const alert = container.querySelector('[role="alert"]')!;
-  expect(alert?.textContent).toContain(i18n.t("setup.catalogError"));
-  expect(alert.textContent).toContain("VoxCPM2");
-  expect(row()).toBeNull();
-  expect(container.textContent).not.toContain(i18n.t("settings.voxcpm2.ready"));
+  const alert = Array.from(container.querySelectorAll('[role="alert"]'))
+    .find(item => item.textContent?.includes(vox.name))!;
+  for (const lang of LANGS) {
+    await act(async () => { await i18n.changeLanguage(lang); });
+    const t = i18n.getFixedT(lang);
+    expect(alert?.textContent).toContain(t("setup.catalogError"));
+    expect(alert.textContent).toContain("VoxCPM2");
+    expect(alert.textContent).toContain(t("url.retry"));
+    expect(container.textContent).not.toContain("Catalogue failed:");
+    expect(container.textContent).not.toContain(privatePath);
+    expect(container.textContent).not.toContain("PrivateOwner");
+    expect(row()).toBeNull();
+    expect(container.textContent).not.toContain(t("settings.voxcpm2.ready"));
+    expect(alert.textContent).not.toContain(t("settings.notInstalled"));
+  }
   expect(container.querySelector('[data-model="audio8"]')).not.toBeNull();
-  api.failStatus = false;
+  api.statusError = "";
   await click(alert, i18n.t("url.retry"));
   expect(container.querySelector('[role="alert"]')).toBeNull();
   expect(message()).toBe(i18n.t(installed ? "settings.voxcpm2.ready" : "settings.notInstalled"));
