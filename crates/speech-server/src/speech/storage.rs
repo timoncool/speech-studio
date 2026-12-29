@@ -952,8 +952,15 @@ pub(super) fn check_sample_metadata(sample: &PerformanceSample) -> Result<(), St
 }
 
 pub(super) fn check_wav(sample: &PerformanceSample, wav: &[u8]) -> Result<(), String> {
+    verify_sample_pcm(sample, std::io::Cursor::new(wav), || Ok(()), false).map(|_| ())
+}
+
+pub(super) fn verify_sample_pcm(
+    sample: &PerformanceSample, source: impl std::io::Read,
+    check: impl Fn() -> Result<(), String>, retain: bool,
+) -> Result<Vec<i16>, String> {
     use sha2::{Digest, Sha256};
-    let mut reader = hound::WavReader::new(std::io::Cursor::new(wav)).map_err(|e| e.to_string())?;
+    let mut reader = hound::WavReader::new(source).map_err(|e| e.to_string())?;
     let spec = reader.spec();
     let audio = &sample.audio;
     if audio.format != "pcm_s16le_mono" || spec.sample_format != hound::SampleFormat::Int
@@ -965,13 +972,22 @@ pub(super) fn check_wav(sample: &PerformanceSample, wav: &[u8]) -> Result<(), St
     let mut pcm = Sha256::new();
     pcm.update(b"pcm_s16le_mono\0");
     pcm.update(spec.sample_rate.to_le_bytes());
-    for value in reader.samples::<i16>() {
-        pcm.update(value.map_err(|e| e.to_string())?.to_le_bytes());
+    // Only buffer the requested frames, but authenticate every decoded frame before release.
+    let mut selected = Vec::new();
+    let range = audio.from as usize..audio.to as usize;
+    for (index, value) in reader.samples::<i16>().enumerate() {
+        if index % 8192 == 0 { check()?; }
+        let value = value.map_err(|e| e.to_string())?;
+        pcm.update(value.to_le_bytes());
+        if retain && range.contains(&index) {
+            selected.push(value);
+        }
     }
     if crate::voices::checked_zip::digest_hex(pcm) != audio.hash {
         return Err("decoded sample hash mismatch".into());
     }
-    Ok(())
+    check()?;
+    Ok(selected)
 }
 
 

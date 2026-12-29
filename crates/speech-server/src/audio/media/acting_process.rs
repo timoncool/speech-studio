@@ -398,6 +398,16 @@ fn stage_pcm(
 }
 
 fn verify_streaminfo(path: &Path, rate: u32, frames: usize) -> Result<(), FlacError> {
+    let (native_rate, channels, bits, total) = streaminfo(path)?;
+    if rate == 0 || native_rate != rate || channels != 1 || bits != 24 || total == 0 || total != frames as u64 {
+        return Err(FlacError::Encode(format!(
+            "invalid FLAC STREAMINFO: {native_rate} Hz, {channels} channels, {bits} bits, {total} frames"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn streaminfo(path: &Path) -> Result<(u32, u64, u64, u64), FlacError> {
     let mut file = std::fs::File::open(path)?;
     let mut header = [0u8; 42];
     if let Err(error) = file.read_exact(&mut header) {
@@ -412,7 +422,7 @@ fn verify_streaminfo(path: &Path, rate: u32, frames: usize) -> Result<(), FlacEr
     let max_block = u16::from_be_bytes([header[10], header[11]]);
     let bad_frames = header[15..18] != [0; 3] && header[12..15] > header[15..18];
     if &header[..4] != b"fLaC" || header[4] & 0x7f != 0 || header[5..8] != [0, 0, 34]
-        || min_block < 16 || max_block < min_block || bad_frames || rate == 0 {
+        || min_block < 16 || max_block < min_block || bad_frames {
         return Err(FlacError::Encode("invalid FLAC STREAMINFO header".into()));
     }
     // STREAMINFO packs sample rate, channels minus one, depth minus one and total samples into 64 bits.
@@ -421,15 +431,10 @@ fn verify_streaminfo(path: &Path, rate: u32, frames: usize) -> Result<(), FlacEr
     let channels = ((format >> 41) & 7) + 1;
     let bits = ((format >> 36) & 31) + 1;
     let total = format & ((1 << 36) - 1);
-    if native_rate != rate || channels != 1 || bits != 24 || total == 0 || total != frames as u64 {
-        return Err(FlacError::Encode(format!(
-            "invalid FLAC STREAMINFO: {native_rate} Hz, {channels} channels, {bits} bits, {total} frames"
-        )));
-    }
-    Ok(())
+    Ok((native_rate, channels, bits, total))
 }
 
-fn decode_flac(
+pub(crate) fn decode_flac(
     file: &Path, decoded: &Path, deadline: Instant, guard: &dyn Fn() -> Result<(), String>,
     work: Arc<tempfile::TempDir>,
 ) -> Result<(), FlacError> {

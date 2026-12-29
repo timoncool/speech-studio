@@ -27,6 +27,10 @@ pub(crate) struct Access {
 }
 
 impl Access {
+    pub(in crate::speech) fn target(&self) -> (&str, &str) {
+        (&self.owner.pid, &self.block)
+    }
+
     pub(crate) fn bind(
         state: &AppState, headers: &HeaderMap, pid: String, revision: u64,
         block: String, role: Option<String>,
@@ -49,6 +53,12 @@ impl Access {
     pub(crate) fn check_target(
         &self, state: &AppState, headers: &HeaderMap, purpose: Purpose, reading: Option<&TextRevision>,
     ) -> Result<(), String> {
+        self.check_block(state, headers, Some((purpose, reading)))
+    }
+
+    pub(in crate::speech) fn check_block(
+        &self, state: &AppState, headers: &HeaderMap, capture: Option<(Purpose, Option<&TextRevision>)>,
+    ) -> Result<(), String> {
         self.verify(state, headers)?;
         let (_, body) = snapshot(state, &self.owner.pid, Some(self.revision))
             .map_err(|response| match response.status() {
@@ -61,9 +71,9 @@ impl Access {
         {
             return Err("acting_forbidden".into());
         }
-        match (purpose, reading) {
-            (Purpose::Style, None) => (),
-            (Purpose::Line, Some(selected)) => {
+        match capture {
+            None | Some((Purpose::Style, None)) => (),
+            Some((Purpose::Line, Some(selected))) => {
                 let book = speech::load(&state.workspace, &self.owner.pid)?;
                 let line = book.blocks().find(|b| b.id == self.block).ok_or("acting_forbidden")?;
                 let text = digest(&line.text);
