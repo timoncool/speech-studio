@@ -3,6 +3,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import FragmentRevoice from "../src/components/speech/FragmentRevoice";
 import { askCloud } from "../src/lib/cloudConsent";
+import * as person from "../src/lib/person";
 import { charOffset, sourceOffsets, type Block, type Take } from "../src/lib/speech";
 
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
@@ -53,7 +54,14 @@ function select(start: number, end: number) {
   });
 }
 
-const run = () => container.querySelectorAll("button")[1];
+function button(name: string) {
+  const matches = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'))
+    .filter(element => (element.getAttribute("aria-label") ?? element.textContent.trim()) === name);
+  expect(matches, name).toHaveLength(1);
+  return matches[0];
+}
+
+const run = () => button("speech.fragmentRevoiceRun");
 const field = () => container.querySelectorAll("textarea")[1];
 
 beforeEach(() => {
@@ -70,14 +78,41 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("starts dictation without revoicing and submits the literal selection only on Run", async () => {
+  vi.spyOn(person, "byPerson").mockReturnValue(true);
+  request.mockResolvedValueOnce(Response.json({ session: "local" }))
+    .mockResolvedValueOnce(Response.json({ ok: true }));
+  render();
+  select(0, 11);
+  expect(field().value).toBe(symbol + "\nма\u0301ма\n中文");
+  await act(async () => button("fieldDictation.start").click());
+  expect(button("fieldDictation.finish").getAttribute("aria-pressed")).toBe("true");
+  await act(async () => button("idea15.cancel").click());
+  expect(request.mock.calls.map(([url, init]) => {
+    expect(url.endsWith("/record/dictation")).toBe(true);
+    return JSON.parse(String(init.body)).op;
+  })).toEqual(["start", "cancel"]);
+  expect(askCloud).not.toHaveBeenCalled();
+  expect(follow).not.toHaveBeenCalled();
+  await act(async () => run().click());
+  expect(request).toHaveBeenCalledTimes(3);
+  const [url, init] = request.mock.calls[2];
+  expect(url.endsWith("/projects/project/blocks/line/fragment")).toBe(true);
+  expect(init.method).toBe("POST");
+  expect(JSON.parse(String(init.body))).toEqual({
+    from: 0, to: 11, expect_text: source, expect_take: 7, text: symbol + "\r\nма\u0301ма\r中文",
+  });
 });
 
 it("posts the edited middle of a word against the original multiline text once", async () => {
   render();
   select(4, 11);
-  expect(field().value).toBe("а\u0301ма\r中文");
+  expect(field().value).toBe("а\u0301ма\n中文");
   const phrase = "  а\u0301ня 中  ";
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field(), phrase);
