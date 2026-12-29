@@ -74,6 +74,7 @@ struct Resident<T> {
     key: HostKey,
     backend: Backend,
     warm: Mutex<Option<Warm>>,
+    gate: OperationGate,
     retired: OnceLock<Unloading>,
 }
 
@@ -802,7 +803,9 @@ fn load_or_reuse<T>(
         }
         check()?;
         let engine = load()?;
-        let current = Arc::new(Resident { engine, key, backend, warm: Mutex::new(None), retired: OnceLock::new() });
+        let current = Arc::new(Resident {
+            engine, key, backend, warm: Mutex::new(None), gate: OperationGate::default(), retired: OnceLock::new(),
+        });
         *slot = Some(Slot { pool: pool.clone(), current: current.clone(), higgs_watch: None });
         return Ok(current);
     }
@@ -935,26 +938,27 @@ impl std::fmt::Display for Operation {
 // Both the native thread and its watchdog own the same reservation. Neither can admit
 // a successor while the other is still speaking, cancelling or retiring this call.
 #[derive(Default)]
-struct DramaGate(Mutex<Weak<Operation>>);
+struct OperationGate(Mutex<Weak<(&'static str, Operation)>>);
 
-impl DramaGate {
-    fn available(&self) -> Result<std::sync::MutexGuard<'_, Weak<Operation>>, String> {
+impl OperationGate {
+    fn available(&self) -> Result<std::sync::MutexGuard<'_, Weak<(&'static str, Operation)>>, String> {
         let active = self.0.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(operation) = active.upgrade() {
-            return Err(format!("{ENGINE_STUCK}: Drama 3 ({operation})"));
+        if let Some(lease) = active.upgrade() {
+            let (name, operation) = lease.as_ref();
+            return Err(format!("{ENGINE_STUCK}: {name} ({operation})"));
         }
         Ok(active)
     }
 
-    fn reserve(&self, operation: Operation) -> Result<Arc<Operation>, String> {
+    fn reserve(&self, name: &'static str, operation: Operation) -> Result<Arc<(&'static str, Operation)>, String> {
         let mut active = self.available()?;
-        let lease = Arc::new(operation);
+        let lease = Arc::new((name, operation));
         *active = Arc::downgrade(&lease);
         Ok(lease)
     }
 }
 
-static DRAMA_GATE: DramaGate = DramaGate(Mutex::new(Weak::new()));
+static DRAMA_GATE: OperationGate = OperationGate(Mutex::new(Weak::new()));
 
 pub fn drama(models_root: &Path) -> Result<Tts, String> {
     let limit = crate::engines::models::drama_vram_limit_mb(models_root);
@@ -963,7 +967,7 @@ pub fn drama(models_root: &Path) -> Result<Tts, String> {
         crate::jobs::check_cancelled()?;
         DRAMA_GATE.available().map(drop)
     }, || {
-        let _lease = DRAMA_GATE.reserve(Operation::Load)?;
+        let _lease = DRAMA_GATE.reserve("Drama 3", Operation::Load)?;
         load_drama(models_root, limit)
     })?;
     touch();
@@ -1687,7 +1691,7 @@ pub(super) fn server_session(weights: Option<&Arc<()>>) -> Result<(), String> {
 struct Guard<'a> {
     name: &'static str,
     operation: Operation,
-    drama: Option<&'a DramaGate>,
+    gate: Option<&'a OperationGate>,
     timeout: Duration,
     grace: Duration,
     poll: Duration,
@@ -1715,7 +1719,7 @@ impl Guard<'_> {
             return Err(crate::jobs::CANCELLED.into());
         }
         let operation = self.operation;
-        let lease = self.drama.map(|gate| gate.reserve(operation)).transpose()?;
+        let lease = self.gate.map(|gate| gate.reserve(self.name, operation)).transpose()?;
         let worker_lease = lease.clone();
         let live = live.map(|phrase| Arc::new(LiveSink(Mutex::new(Some(phrase)))));
         let sink = live.clone();
@@ -1743,11 +1747,11 @@ impl Guard<'_> {
                 if let Some(sink) = &live {
                     sink.close();
                 }
-                let reason = if stop_requested { "stop requested" } else { "phrase timed out" };
+                let reason = if stop_requested { "cancel" } else { "timeout" };
                 tracing::warn!("voicing guard: asking {} ({operation}) to stop after {:.1}s ({reason})", self.name, attempt.elapsed().as_secs_f64());
-                stopping = Some(Instant::now() + self.grace);
+                stopping = Some((Instant::now() + self.grace, reason));
             }
-            let left = if let Some(deadline) = stopping {
+            let left = if let Some((deadline, _)) = stopping {
                 // A native call can clear its stop flag as it starts.
                 cancel();
                 deadline.saturating_duration_since(Instant::now())
@@ -1757,9 +1761,10 @@ impl Guard<'_> {
             match rx.recv_timeout(left.min(self.poll)) {
                 Err(mpsc::RecvTimeoutError::Timeout) if stopping.is_some() && left.is_zero() => {
                     let error = t!("render-engine-stuck", engine = self.name, seconds = attempt.elapsed().as_secs());
-                    tracing::error!("voicing guard: {error} ({operation})");
+                    let (_, reason) = stopping.unwrap();
+                    tracing::error!("voicing guard: {error} ({operation}) [{reason}]");
                     retire();
-                    return Err(format!("{ENGINE_STUCK}: {error} ({operation})"));
+                    return Err(format!("{ENGINE_STUCK}: {error} ({operation}) [{reason}]"));
                 }
                 Err(mpsc::RecvTimeoutError::Timeout) => continue,
                 _ if stop_requested || cancelled() => return Err(crate::jobs::CANCELLED.into()),
@@ -1779,8 +1784,13 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
         return Err(t!("render-model-changed"));
     }
     let drama = matches!(engine.0.engine, Voice::Drama(_));
+    let gate = match &engine.0.engine {
+        Voice::Drama(_) => Some(&DRAMA_GATE),
+        Voice::Higgs(_) | Voice::Qwen(_) => Some(&engine.0.gate),
+        _ => None,
+    };
     let guard = Guard {
-        name: engine.name(), operation, drama: drama.then_some(&DRAMA_GATE),
+        name: engine.name(), operation, gate,
         timeout: attempt.base, grace: Duration::from_secs(GUARD_GRACE_SECS), poll: GUARD_POLL,
     };
     let aloud = played_aloud(&live);
@@ -2213,6 +2223,8 @@ pub(crate) mod tests {
     use super::*;
     use super::HostSnapshot as RenderSnapshot;
 
+    include!("tts_host/guard_tests.rs");
+
     #[test]
     fn higgs_transfer_rejects_the_last_decodable_frame_at_the_token_limit() {
         assert!(check_higgs_length(119 * 960, 24000, 128).is_ok());
@@ -2314,8 +2326,8 @@ pub(crate) mod tests {
 
     #[test]
     fn controlled_stream_uses_the_weight_generation_and_does_not_replay_transport_errors() {
-        let gate = DramaGate::default();
-        let guard = Guard { name: "Audio8 TTS", drama: None, ..test_guard(&gate) };
+        let gate = OperationGate::default();
+        let guard = Guard { name: "Audio8 TTS", gate: None, ..test_guard(&gate) };
         let loaded = Arc::new(());
         for (generation, cold) in [(loaded.clone(), false), (Arc::new(()), true)] {
             let previous = Some(Warm::Server(Arc::downgrade(&loaded)));
@@ -2367,8 +2379,8 @@ pub(crate) mod tests {
         });
         let queue = crate::jobs::JobQueue::new();
         let (id, done) = queue.enqueue_awaitable(crate::jobs::JobMeta::probe(None), Box::new(move |_| {
-            let gate = DramaGate::default();
-            let guard = Guard { name: "VoxCPM2", drama: None, grace: TEST_WAIT, ..test_guard(&gate) };
+            let gate = OperationGate::default();
+            let guard = Guard { name: "VoxCPM2", gate: None, grace: TEST_WAIT, ..test_guard(&gate) };
             let stop = Arc::new(AtomicBool::new(false));
             let token = stop.clone();
             guard.run(None, crate::jobs::cancelled, || stop.store(true, Ordering::SeqCst), || panic!(), move |_| {
@@ -2388,8 +2400,8 @@ pub(crate) mod tests {
         use std::io::Write;
         use std::net::TcpListener;
         use std::sync::atomic::AtomicBool;
-        let gate = DramaGate::default();
-        let guard = Guard { name: "VoxCPM2", drama: None, ..test_guard(&gate) };
+        let gate = OperationGate::default();
+        let guard = Guard { name: "VoxCPM2", gate: None, ..test_guard(&gate) };
         for probe in [true, false] {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let base = format!("http://{}", listener.local_addr().unwrap());
@@ -2424,8 +2436,8 @@ pub(crate) mod tests {
     #[test]
     fn queued_qwen_start_and_empty_stream_spend_one_deadline() {
         use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-        let gate = DramaGate::default();
-        let guard = Guard { name: "Qwen3-TTS", drama: None, grace: TEST_WAIT, ..test_guard(&gate) };
+        let gate = OperationGate::default();
+        let guard = Guard { name: "Qwen3-TTS", gate: None, grace: TEST_WAIT, ..test_guard(&gate) };
         let ticks = Arc::new(AtomicU64::new(0));
         let now = ticks.clone();
         let epoch = Instant::now();
@@ -3375,8 +3387,8 @@ pub(crate) mod tests {
         phrase.pause(2, 24_000);
         let prefix = phrase.mark();
         assert_eq!(prefix.from, 52);
-        let gate = DramaGate::default();
-        let guard = Guard { drama: None, ..test_guard(&gate) };
+        let gate = OperationGate::default();
+        let guard = Guard { gate: None, ..test_guard(&gate) };
         let block = phrase.clone();
         let stale = guard.run(Some(phrase.clone()), || false, || {}, || {}, move |live| {
             let sink = live.unwrap();
@@ -3406,11 +3418,11 @@ pub(crate) mod tests {
         assert_eq!(phrase.mark(), saved);
     }
 
-    fn test_guard(gate: &DramaGate) -> Guard<'_> {
+    fn test_guard(gate: &OperationGate) -> Guard<'_> {
         Guard {
             name: "Drama 3",
             operation: Operation::Block { phrase: 7, joined: false },
-            drama: Some(gate),
+            gate: Some(gate),
             timeout: TEST_WAIT,
             grace: Duration::from_millis(20),
             poll: Duration::from_millis(1),
@@ -3418,9 +3430,9 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn simulate_stall(name: &'static str, operation: Operation, drama: bool) -> String {
-        let gate = DramaGate::default();
+        let gate = OperationGate::default();
         let guard = Guard {
-            name, operation, drama: drama.then_some(&gate), timeout: Duration::ZERO,
+            name, operation, gate: drama.then_some(&gate), timeout: Duration::ZERO,
             ..test_guard(&gate)
         };
         let phrase = Arc::new(crate::speech::stream::Phrase::begin("guard-test", "late"));
@@ -3442,11 +3454,11 @@ pub(crate) mod tests {
         let retry = Guard { timeout: TEST_WAIT, ..guard };
         if drama {
             assert!(gate.available().unwrap_err().starts_with(ENGINE_STUCK));
-            assert!(gate.reserve(Operation::Load).unwrap_err().starts_with(ENGINE_STUCK));
+            assert!(gate.reserve("Drama 3", Operation::Load).unwrap_err().starts_with(ENGINE_STUCK));
             let blocked = retry.run::<()>(None, || false, || {}, || {}, |_| panic!("alias entered native code")).unwrap_err();
             assert!(blocked.starts_with(ENGINE_STUCK) && blocked.contains("synth phrase #7"), "{blocked}");
         }
-        let independent = Guard { name: "Qwen3-TTS", drama: None, ..retry };
+        let independent = Guard { name: "Qwen3-TTS", gate: None, ..retry };
         assert_eq!(independent.run(None, || false, || {}, || {}, |_| Ok(42)), Ok(42));
         release.send(()).unwrap();
         done.recv_timeout(TEST_WAIT).unwrap();
@@ -3468,7 +3480,7 @@ pub(crate) mod tests {
 
     #[test]
     fn completion_during_retirement_cannot_expose_a_new_call_to_old_cleanup() {
-        let gate = DramaGate::default();
+        let gate = OperationGate::default();
         let guard = Guard { timeout: Duration::ZERO, ..test_guard(&gate) };
         let (release, wait) = mpsc::channel();
         let result = guard.run(None, || false, || {}, || {
@@ -3478,14 +3490,14 @@ pub(crate) mod tests {
                 assert!(Instant::now() < deadline);
                 std::thread::yield_now();
             }
-            assert!(gate.reserve(Operation::Synth).is_err(), "old watchdog still retiring");
+            assert!(gate.reserve("Drama 3", Operation::Synth).is_err(), "old watchdog still retiring");
         }, move |_| {
             wait.recv_timeout(TEST_WAIT).unwrap();
             Ok(())
         });
         assert!(result.unwrap_err().starts_with(ENGINE_STUCK));
-        let next = gate.reserve(Operation::Block { phrase: 8, joined: false }).unwrap();
-        assert!(gate.reserve(Operation::Synth).unwrap_err().contains("phrase #8"));
+        let next = gate.reserve("Drama 3", Operation::Block { phrase: 8, joined: false }).unwrap();
+        assert!(gate.reserve("Drama 3", Operation::Synth).unwrap_err().contains("phrase #8"));
         drop(next);
         assert!(gate.available().is_ok());
     }
@@ -3493,7 +3505,7 @@ pub(crate) mod tests {
     #[test]
     fn timeout_user_stop_panic_and_native_error_are_distinct_and_release_drama() {
         use std::sync::atomic::{AtomicBool, Ordering};
-        let gate = DramaGate::default();
+        let gate = OperationGate::default();
         for user_stop in [false, true] {
             let guard = Guard {
                 timeout: if user_stop { TEST_WAIT } else { Duration::ZERO },
