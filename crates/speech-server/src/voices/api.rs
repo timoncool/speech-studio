@@ -113,9 +113,11 @@ struct SampleQuery {
     expected_revision: Option<String>,
 }
 
-enum Sample {
-    Recording { audio: super::snapshot::FrozenAudio, _lock: std::fs::File },
-    Profile { path: PathBuf, _work: tempfile::TempDir },
+struct Sample {
+    path: PathBuf,
+    _lock: std::fs::File,
+    _input: super::RenderInput,
+    _work: tempfile::TempDir,
 }
 
 pub(crate) async fn sample_response(
@@ -131,11 +133,7 @@ pub(crate) async fn sample_response(
     let mut response = match prepared {
         Ok(Ok(sample)) => {
             // ServeFile открывает дескриптор до возврата ответа. Дальше ни замок, ни путь уже не нужны.
-            let path = match &sample {
-                Sample::Recording { audio, .. } => &audio.path,
-                Sample::Profile { path, .. } => path,
-            };
-            crate::app::serve_file_range(path, req, None).await
+            crate::app::serve_file_range(&sample.path, req, None).await
         }
         Ok(Err(response)) | Err(response) => response,
     };
@@ -164,6 +162,10 @@ fn reject_link(path: &Path) -> Result<(), Response> {
 }
 
 fn sample_source(dir: &Path, name: &str, original: bool) -> Result<(std::fs::File, PathBuf), Response> {
+    let work = dir.join(lib::WORK);
+    reject_link(&work)?;
+    reject_link(&work.join(format!("{name}.lock")))?;
+    reject_link(&work.join(format!("{name}.pending")))?;
     lib::published(dir, name).map_err(bad)?;
     let locate = || -> Result<Option<PathBuf>, Response> {
         if original {
@@ -177,10 +179,6 @@ fn sample_source(dir: &Path, name: &str, original: bool) -> Result<(std::fs::Fil
     if locate()?.is_none() {
         return Err(missing(name));
     }
-    let work = dir.join(lib::WORK);
-    reject_link(&work)?;
-    reject_link(&work.join(format!("{name}.lock")))?;
-    reject_link(&work.join(format!("{name}.pending")))?;
     let guard = lib::read_lock(dir, name).map_err(bad)?;
     let _visible = lib::published(dir, name).map_err(bad)?;
     let path = locate()?.ok_or_else(|| bad(lib::CHANGED))?;
@@ -189,7 +187,22 @@ fn sample_source(dir: &Path, name: &str, original: bool) -> Result<(std::fs::Fil
     if resolved.parent() != path.parent() || resolved.file_stem() != path.file_stem() {
         return Err(bad(t!("voices-bad-name")));
     }
-    Ok((guard, resolved))
+    Ok((guard, path))
+}
+
+fn sample_input(dir: &Path, name: &str, path: &Path) -> Result<super::RenderInput, Response> {
+    let pin = super::snapshot::Pin::open(path).map_err(bad)?.ok_or_else(|| bad(lib::CHANGED))?;
+    let input = pin.guard().map_err(bad)?;
+    reject_link(&dir.join(".originals"))?;
+    super::namespace::ownership(dir, name).map_err(bad)?;
+    let folder = path.parent().ok_or_else(|| bad(lib::CHANGED))?;
+    for ext in lib::AUDIO_EXTS {
+        let other = folder.join(format!("{name}.{ext}"));
+        if other != path && other.try_exists().map_err(|e| bad(e.to_string()))? {
+            return Err(bad(lib::CHANGED));
+        }
+    }
+    Ok(input)
 }
 
 fn prepare_sample(
@@ -221,48 +234,61 @@ fn prepare_sample(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(missing(&name)),
         Err(e) => return Err(bad(e.to_string())),
     };
-    let (guard, _) = sample_source(&dir, &name, original).map_err(|response| {
+    let (guard, path) = sample_source(&dir, &name, original).map_err(|response| {
         if required.is_some() && response.status() == StatusCode::NOT_FOUND {
             refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED)
         } else {
             response
         }
     })?;
-    let source = if original { "original" } else { "current" };
-    let voice = super::snapshot::capture_in(&dir, &name, source).map_err(bad)?;
-    if required.as_ref().is_some_and(|value| value != &voice.audio_revision) {
-        return Err(refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED));
-    }
-    if expected.is_some_and(|value| value != voice.audio_revision) {
+    let source = sample_input(&dir, &name, &path)?;
+    let profile = query.profile.as_deref() == Some("1");
+
+    // Открытый дескриптор переживает rename, но не перезапись на месте.
+    // Фиксируем только выбранную запись, без карточки, текста и таймингов.
+    let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
+    let ext = path.extension().ok_or_else(|| bad(lib::CHANGED))?;
+    let audio = work.path().join("source").with_extension(ext);
+    let mut output = std::fs::File::create_new(&audio).map_err(|e| bad(e.to_string()))?;
+    let size = std::io::copy(&mut source.file(), &mut output).map_err(|e| bad(e.to_string()))?;
+    drop(output);
+    let frozen = super::RenderInput::open(&audio).map_err(bad)?;
+    source.verify(&path).map_err(bad)?;
+    let revision = (profile || expected.is_some() || required.is_some())
+        .then(|| lib::audio_revision(&audio)).transpose().map_err(bad)?;
+    frozen.verify(&audio).map_err(bad)?;
+    if expected.is_some() && expected != revision {
         return Err(bad(lib::CHANGED));
     }
-    let audio = voice.freeze_audio().map_err(bad)?;
-    if query.profile.as_deref() != Some("1") {
-        if !super::snapshot::same_snapshot_in(&dir, &voice).map_err(bad)? {
-            return Err(bad(lib::CHANGED));
-        }
-        return Ok(Sample::Recording { audio, _lock: guard });
+    if required.is_some() && required != revision {
+        return Err(refuse(StatusCode::CONFLICT, lib::CHANGED, lib::CHANGED));
     }
-    drop(guard);
-    let work = tempfile::tempdir().map_err(|e| bad(e.to_string()))?;
-    if audio.path.metadata().map_err(|e| bad(e.to_string()))?.len() == 0 {
+    if !profile {
+        return Ok(Sample { path: audio, _lock: guard, _input: frozen, _work: work });
+    }
+    if size == 0 {
         return Err(bad(t!("voice-ref-invalid")));
     }
+    drop(source);
+    drop(guard);
     let window = work.path().join("window.wav");
-    slice(&audio.path, &window, 0.0, SECONDS as f64, RATE).map_err(bad)?;
-    audio.verify().map_err(bad)?;
+    slice(&audio, &window, 0.0, SECONDS as f64, RATE).map_err(bad)?;
+    frozen.verify(&audio).map_err(bad)?;
     let (samples, rate) = wavio::read_mono_f32_head(&window, RATE as usize * SECONDS).map_err(bad)?;
     if rate != RATE || samples.is_empty() || samples.iter().any(|sample| !sample.is_finite()) {
         return Err(bad(t!("voice-ref-invalid")));
     }
     std::fs::write(&window, wavio::encode_wav(&samples, RATE as i32, 1)).map_err(|e| bad(e.to_string()))?;
-    let (_guard, _) = sample_source(&dir, &name, original).map_err(|response| {
+    let window_input = super::RenderInput::open(&window).map_err(bad)?;
+    let (guard, live) = sample_source(&dir, &name, original).map_err(|response| {
         if response.status() == StatusCode::NOT_FOUND { bad(lib::CHANGED) } else { response }
     })?;
-    if !super::snapshot::same_snapshot_in(&dir, &voice).map_err(bad)? {
+    let current = sample_input(&dir, &name, &live)?;
+    if Some(lib::audio_revision(&live).map_err(bad)?) != revision {
         return Err(bad(lib::CHANGED));
     }
-    Ok(Sample::Profile { path: window, _work: work })
+    current.verify(&live).map_err(bad)?;
+    Ok(Sample { path: window, _lock: guard, _input: window_input, _work: work })
 }
 
 /// POST /voices/design {description, sample, lang?, count?} — кандидаты голоса по описанию задачей (VoiceDesign).
@@ -2403,6 +2429,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sample_refuses_hard_links_to_another_recording() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("voices");
+        let outside = tmp.path().join("outside.wav");
+        std::fs::write(&outside, wavio::encode_wav(&[0.1; 64], 16000, 1)).unwrap();
+        std::fs::create_dir_all(dir.join(".originals")).unwrap();
+        for file in ["A.wav", ".originals/A.wav"] {
+            std::fs::hard_link(&outside, dir.join(file)).unwrap();
+        }
+        for query in ["name=A", "name=A&original=1", "name=A&profile=1", "name=A&original=1&profile=1"] {
+            assert_eq!(recording(&dir, query, None).await.status(), StatusCode::BAD_REQUEST);
+        }
+    }
+
+    #[tokio::test]
     async fn preview_body_never_reads_an_equal_length_overwrite_after_validation() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("A.wav");
@@ -2514,6 +2555,45 @@ mod tests {
             let expected = wavio::encode_wav(&wavio::read_mono_f32(&path).unwrap().0, 16000, 1);
             assert_eq!(to_bytes(profile.into_body(), expected.len()).await.unwrap(), expected);
         }
+        assert!(!dir.join(".originals/.work").exists());
+    }
+
+    #[tokio::test]
+    async fn profile_rechecks_only_the_requested_audio_during_extraction() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let selected = selected(&p, "current");
+        let revision = selected["audio_revision"].as_str().unwrap();
+        let current = dir.join("A.wav");
+        let original = dir.join(".originals/A.wav");
+        std::fs::create_dir(dir.join(".originals")).unwrap();
+        wavio::write_mono_f32(&original, &[0.5; 800], 16000).unwrap();
+
+        let root = dir.to_owned();
+        let query = format!("name=A&profile=1&rev={revision}");
+        let response = request_sample(dir, &query, None, move |src, dst, start, end, rate| {
+            let _guard = lib::lock(&root, "A")?;
+            std::fs::remove_file(root.join("A.words.json")).unwrap();
+            lib::write_transcript(&root, "A", "edited during playback")?;
+            lib::write_card(&root, "A", &lib::VoiceCard::default())?;
+            copy_window(src, dst, start, end, rate)
+        }).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let expected = wavio::encode_wav(&wavio::read_mono_f32(&current).unwrap().0, 16000, 1);
+        assert_eq!(to_bytes(response.into_body(), expected.len()).await.unwrap(), expected);
+
+        let revision = lib::audio_revision(&original).unwrap();
+        let query = format!("name=A&original=1&profile=1&rev={revision}");
+        let root = dir.to_owned();
+        let response = request_sample(dir, &query, None, move |src, dst, start, end, rate| {
+            let _guard = lib::lock(&root, "A")?;
+            wavio::write_mono_f32(&current, &vec![-0.25; 48_000], 16000)?;
+            copy_window(src, dst, start, end, rate)
+        }).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let expected = wavio::encode_wav(&[0.5; 800], 16000, 1);
+        assert_eq!(to_bytes(response.into_body(), expected.len()).await.unwrap(), expected);
+        assert_eq!(lib::audio_revision(&original).unwrap(), revision);
         assert!(!dir.join(".originals/.work").exists());
     }
 
