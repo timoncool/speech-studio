@@ -7,25 +7,31 @@ import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import FileActions from "../speech/FileActions";
+import ListeningProfile from "./ListeningProfile";
+import { useListeningRoutes } from "./engines";
 
 /** A file recognised at once, without opening the editor: who says what, as text to copy or save; the recording stays
  * a Listening recording to open later, as the agent's transcribe_file keeps it. */
 export default function QuickListen({ start, onOpen, onClose }: { start: Start; onOpen: (pid: string) => void; onClose: () => void }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
+  const [config, setConfig] = useState(start);
+  const routes = useListeningRoutes(config);
+  const dialog = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [made, setMade] = useState<{ pid: string; file: string; text: string } | null>(null);
   const [copied, setCopied] = useState(false);
   const input = useRef<HTMLInputElement>(null);
-  useEscapeLayer(() => { if (!busy) onClose(); });
+  useEscapeLayer(() => { if (!busy) onClose(); }, true, true, dialog);
   const run = async (f: File) => {
+    if (busy || routes.invalid) return;
     setBusy(true);
     setError(null);
     setMade(null);
     setCopied(false);
     try {
       const r = await listenApi.upload(f);
-      await prepare(r.pid, r.project, start);
+      await prepare(r.pid, r.project, config);
       await followJob((await listenApi.transcribe(r.pid)).job_id, "analyze");
       const out = await listenApi.export(r.pid, "txt", true, true);
       setMade({ pid: r.pid, file: out.file, text: out.text });
@@ -37,14 +43,15 @@ export default function QuickListen({ start, onOpen, onClose }: { start: Start; 
   };
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={() => { if (!busy) onClose(); }}>
-      <div role="dialog" aria-modal="true" aria-label={t("listen.quickTitle")} onClick={(e) => e.stopPropagation()} className="w-[min(94vw,620px)] max-h-[90vh] flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3">
+      <div ref={dialog} role="dialog" aria-modal="true" aria-label={t("listen.quickTitle")} onClick={(e) => e.stopPropagation()} className="w-[min(94vw,620px)] max-h-[90vh] overflow-y-auto flex flex-col rounded-xl glass-panel anim-pop p-5 gap-3">
         <div className="flex items-center justify-between">
           <h2 className="font-semibold flex items-center gap-2"><Sparkles size={16} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</h2>
           <button onClick={onClose} disabled={busy} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
         <p className="text-[12px] text-[var(--color-muted)]">{t("listen.quickHint")}</p>
+        <ListeningProfile value={config} routes={routes} onChange={setConfig} disabled={busy} />
         <div className="flex items-center gap-2">
-          <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+          <button onClick={() => input.current?.click()} disabled={busy || routes.invalid} className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={14} className="animate-spin" /> : <FileAudio size={14} />}{t("listen.quickPick")}
           </button>
           <input ref={input} type="file" accept={MEDIA} hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(f); }} />

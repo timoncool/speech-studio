@@ -335,7 +335,15 @@ export const slot = (sel: Selection | undefined, key: string): string | undefine
   const v = sel?.[key];
   return typeof v === "string" ? v : undefined;
 };
+export type EngineRoute = {
+  route_id: string; model: string; task: string; family: string; mode: string;
+  selectable: boolean; selection_reason?: string; planned_backend?: string;
+  requestedTargetId?: string; plannedTargetId?: string; packageReason?: string;
+  packages: { installed: boolean; selected: boolean; restartRequired?: boolean }[];
+};
+
 export type Capabilities = {
+  engine_capabilities?: { schema: number; routes: EngineRoute[]; reason?: string };
   device: string; tts_quant: string; asr_model: string; asr_label: string; ffmpeg: boolean;
   languages: string[]; voice_modes: string[]; models?: ModelStack; llm_provider?: LlmProviderKind; tts_provider?: "local" | "openrouter" | "google";
   // Выбор ASR-движка (active.json): parakeet | nemotron | gigaam | whisper (CrisperWhisper).

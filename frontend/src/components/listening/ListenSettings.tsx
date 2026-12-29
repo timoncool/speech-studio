@@ -1,35 +1,30 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2, X } from "lucide-react";
-import { DENOISE_LEVELS, VAD_DEFAULTS, type ListenEngine, type ListenProject, type VadConfig } from "../../lib/listen";
+import { DENOISE_LEVELS, VAD_DEFAULTS, type ListenProject, type VadConfig } from "../../lib/listen";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import OpenRouterModelSelect from "../OpenRouterModelSelect";
 import CloudModelPicker from "../cloud/CloudModelPicker";
-import { LANG_CHOICES } from "../speech/langs";
-import { api, slot } from "../../lib/api";
 import Hint from "../Hint";
 
-import { ENGINES } from "./engines";
+import { useListeningRoutes } from "./engines";
+import ListeningProfile, { type RecordingActions } from "./ListeningProfile";
 
 const SPEAKERS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
 
 /** How the recording is recognised: engine, language, speakers, noise removal, voice separation, hallucination filter, a
  * hint for Whisper (the only engine that takes one), how Parakeet's pieces are cut at pauses, corrections. */
-export default function ListenSettings({ project, onChange, onClose }: { project: ListenProject; onChange: (p: ListenProject) => void; onClose: () => void }) {
+export default function ListenSettings({ project, onChange, onClose, actions }: { project: ListenProject; onChange: (p: ListenProject) => void; onClose: () => void; actions?: RecordingActions }) {
   const { t } = useTranslation();
-  useEscapeLayer(onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(onClose, true, true, dialog);
   const s = project.settings;
   const promptArea = useRef<HTMLTextAreaElement>(null);
   const set = (patch: Partial<ListenProject["settings"]>) => onChange({ ...project, settings: { ...s, ...patch } });
-  const [studioAsr, setStudioAsr] = useState<string | undefined>();
-  useEffect(() => {
-    api.capabilities().then((c) => setStudioAsr(slot(c.selection, "or_asr_on") === "1" ? "openrouter" : slot(c.selection, "asr_engine") ?? "parakeet"), () => undefined);
-  }, []);
-  const effective = s.engine || studioAsr;
-  const whisper = effective === "whisper";
-  const local = effective === "parakeet" || effective === "nemotron" || effective === "gigaam";
+  const routes = useListeningRoutes(s);
+  const { whisper, local } = routes;
   const vad = { ...VAD_DEFAULTS, ...s.vad };
   const setVad = (patch: Partial<VadConfig>) => set({ vad: { ...vad, ...patch } });
   const vadFields: { key: keyof VadConfig; step: number; min: number; max: number }[] = [
@@ -46,27 +41,17 @@ export default function ListenSettings({ project, onChange, onClose }: { project
   const check = "flex items-start gap-2 text-[13px] cursor-pointer";
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,560px)] max-h-[90vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="ls-title" className="w-[min(94vw,560px)] max-h-[90vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h2 id="ls-title" className="font-semibold">{t("listen.settingsTitle")}</h2>
           <button onClick={onClose} className="text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
         </div>
-        <label className={label}>{t("listen.engine")} <Hint text={t("hint.listenEngine")} />
-          <select value={s.engine} onChange={(e) => set({ engine: e.target.value as ListenEngine })} className={field}>
-            {ENGINES.map((e) => <option key={e} value={e}>{t(`listen.engine_${e || "default"}`)}</option>)}
-          </select>
-          <span className="block text-[11px] leading-relaxed">{t(`listen.engineHint_${s.engine || "default"}`)}</span>
-        </label>
+        <ListeningProfile value={s} onChange={set} routes={routes} project={project} actions={actions} />
         {s.engine === "fal" && <CloudModelPicker task="transcribe" provider="fal" value={s.cloud_model} onChange={(id) => set({ cloud_model: id })} />}
         {s.engine === "openrouter" && (
           <OpenRouterModelSelect kind="asr" value={s.cloud_model} onChange={(id) => set({ cloud_model: id })} placeholder={t("listen.cloudModelDefault")} />
         )}
         <div className="grid grid-cols-2 gap-3">
-          <label className={label}>{t("speech.lang")} <Hint text={t("hint.listenLang")} />
-            <select value={s.lang} onChange={(e) => set({ lang: e.target.value })} className={field}>
-              {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
-            </select>
-          </label>
           <label className={label}>{t("listen.speakers")} <Hint text={t("hint.listenSpeakers")} />
             <select value={s.speakers} onChange={(e) => set({ speakers: Number(e.target.value) })} className={field}>
               {SPEAKERS.map((n) => <option key={n} value={n}>{n === 0 ? t("listen.speakersAuto") : n === 1 ? t("listen.speakersOne") : n}</option>)}

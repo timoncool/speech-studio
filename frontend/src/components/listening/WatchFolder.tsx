@@ -5,6 +5,8 @@ import { api } from "../../lib/api";
 import { listenApi, TRANSCRIPT_FORMATS, type Start, type SubtitleRules, type TranscriptFormat, type WatchStatus } from "../../lib/listen";
 import { errorText } from "../../lib/voices";
 import Hint from "../Hint";
+import ListeningProfile from "./ListeningProfile";
+import { useListeningRoutes } from "./engines";
 
 /** A folder of recordings recognised in the background into subtitle or text files next to them, once or watching it
  * for new files; the studio goes on with it after a restart. */
@@ -12,6 +14,8 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
   const { t } = useTranslation();
   const [status, setStatus] = useState<WatchStatus | null>(null);
   const [folder, setFolder] = useState("");
+  const [config, setConfig] = useState(start);
+  const routes = useListeningRoutes(config);
   const [out, setOut] = useState("");
   const [formats, setFormats] = useState<TranscriptFormat[]>(["srt", "txt"]);
   const [keep, setKeep] = useState(false);
@@ -24,6 +28,8 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
   const show = (s: WatchStatus) => {
     setStatus(s);
     if (s.config.folder) {
+      const { engine, lang, profiles } = s.config;
+      setConfig({ engine, lang, profiles });
       setFolder(s.config.folder);
       setOut(s.config.out);
       setFormats(s.config.formats);
@@ -60,6 +66,7 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
         {on && <span className="ml-auto inline-flex items-center gap-1.5 text-[11px] text-[var(--color-accent)]"><Loader2 size={12} className="animate-spin" />{status?.running && !status.queued && status.config.keep ? t("listen.watchWatching") : t("listen.watchWorking")}</span>}
       </div>
       <p className="text-[12px] text-[var(--color-muted)] leading-relaxed">{t("listen.watchHint")}</p>
+      <ListeningProfile value={config} routes={routes} onChange={setConfig} disabled={on || busy || !status} />
       <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1.5 text-[12px]">
         <span className="text-[var(--color-muted)]">{t("listen.watchFolder")}</span>
         <span className={`truncate ${folder ? "mono text-[11px]" : "text-[var(--color-muted)]"}`} title={folder}>{folder || t("listen.watchNoFolder")}</span>
@@ -99,7 +106,7 @@ export default function WatchFolder({ start, onOpen }: { start: Start; onOpen: (
         {on ? (
           <button onClick={() => void act(listenApi.watchStop)} disabled={busy} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40"><Square size={12} />{t("listen.watchStop")}</button>
         ) : (
-          <button onClick={() => void act(() => listenApi.watchStart({ folder, out, formats, keep, engine: start.engine, lang: start.lang, rules: subtitles ? rules : "", digits }))} disabled={busy || !folder || !formats.length}
+          <button onClick={() => void act(() => listenApi.watchStart({ folder, out, formats, keep, ...config, rules: subtitles ? rules : "", digits }))} disabled={busy || !status || routes.invalid || !folder || !formats.length}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[12px] font-semibold disabled:opacity-40">
             {busy ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}{t(items.some((i) => i.state === "queued" || i.state === "working") ? "listen.watchGoOn" : "listen.watchStart")}
           </button>

@@ -6,12 +6,25 @@ import type { RangeRequest } from "./compareAsr";
 export type HallucinationFlag = "wordless" | "numeric" | "bracketed" | "credit" | "subtitle_word" | "shouted" | "known_phrase";
 export type ListenWord = { text: string; start: number; end: number; cut: boolean };
 export type ListenLine = {
+  timing?: "none" | "segment" | "word" | "token" | null;
   id: string; start: number; end: number; speaker: string; text: string; words: ListenWord[];
   approx: boolean; flag: HallucinationFlag | null; evidence: string | null; hidden: boolean;
 };
 export type ListenEngine = "" | "parakeet" | "nemotron" | "gigaam" | "whisper" | "openrouter" | "fal";
 export type VadConfig = { threshold: number; hysteresis: number; min_speech_ms: number; min_silence_ms: number; pad_ms: number };
+export type ListenTask = "asr" | "vad" | "align" | "diar";
+export type ListenProfiles = Partial<Record<ListenTask, { route_id: string; targetId?: string } | null>>;
+export type SampleRanges = {
+  source_version: string; rate: number; frames: number;
+  segments: { start_sample: number; end_sample: number }[];
+};
+type RouteRequest = Revision & { route_id: string };
+export type VadPreview = RouteRequest & SampleRanges & { project_id: string };
+type PairRequest = RouteRequest & { speaker: string; reference_voice: string };
+export type PairScore = Omit<PairRequest, keyof Revision> & { score: number; threshold: number; calibration: string };
+
 export type ListenSettings = {
+  profiles?: ListenProfiles | null;
   engine: ListenEngine; cloud_model: string; lang: string; speakers: number; separate: boolean; filter: boolean; prompt: string;
   denoise: boolean; denoise_db: number; vad: VadConfig;
 };
@@ -121,7 +134,8 @@ export const listenApi = {
   aligned: (pid: string, reference: string) => postCoded<{ lines: ListenLine[] }>(`/listen/${pid}/aligned`, { reference }),
   cueBounds: (pid: string, { rev, recognition_generation }: Revision, cues: Cue[]) =>
     postCoded<Analysis>(`/listen/${pid}/aligned`, { mode: "cue_bounds", rev, recognition_generation, cues }),
-  transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
+  transcribe: (pid: string, operation?: RouteRequest & ({ operation: "vad_preview" } | (SampleRanges & { operation: "transcribe_ranges" }))) =>
+    postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, operation ?? {}),
   rangePreview: (pid: string, { rev, recognition_generation, start, end, engine, lang }: RangeRequest) =>
     postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, { mode: "range_preview", rev, recognition_generation, start, end, engine, lang }),
   async checkRangeBase(pid: string, rev: number, project: ListenProject, conflictRev?: number) {
@@ -146,7 +160,8 @@ export const listenApi = {
   watchStop: () => postCoded<WatchStatus>("/listen/watch/stop", {}),
   check: (pid: string, reference: string) => postCoded<ReferenceCheck>(`/listen/${pid}/check`, { reference }),
   toSpeech: (pid: string) => postCoded<{ pid: string }>(`/listen/${pid}/to-speech`, {}),
-  speakersMatch: (pid: string) => postCoded<{ speakers: SpeakerMatch[]; threshold: number }>(`/listen/${pid}/speakers/match`, {}),
+  speakersMatch: <T extends PairRequest | undefined = undefined>(pid: string, pair?: T) =>
+    postCoded<T extends PairRequest ? PairScore : { speakers: SpeakerMatch[]; threshold: number }>(`/listen/${pid}/speakers/match`, pair ?? {}),
   speakerRemember: (pid: string, speaker: string) => postCoded<{ name: string; recordings: number }>(`/listen/${pid}/speakers/remember`, { speaker }),
   voices: (pid: string, speaker?: string) => postCoded<{ made: { speaker: string; voice: string; seconds: number }[]; skipped: string[] }>(`/listen/${pid}/voices`, speaker ? { speaker } : {}),
 };
@@ -338,7 +353,7 @@ export const speakerColor = (key: string) => SPEAKER_COLORS[(Number.parseInt(key
 export type SubtitleRules = { name: string; max_line_len: number; max_lines: number; max_cps: number; min_display_ms: number; max_display_ms: number };
 /** A folder recognised in the background: every recording in it written as `formats` into `out` (empty — the folder
  * itself), `keep` watching it for new files; the work survives a restart. */
-export type WatchConfig = { folder: string; out: string; formats: TranscriptFormat[]; keep: boolean; engine: string; lang: string; rules: string; digits: boolean };
+export type WatchConfig = Start & { folder: string; out: string; formats: TranscriptFormat[]; keep: boolean; rules: string; digits: boolean };
 export type WatchItem = { file: string; pid: string | null; state: "queued" | "working" | "done" | "error"; error: string | null; outputs: string[] };
 export type WatchStatus = { config: WatchConfig; on: boolean; running: boolean; items: WatchItem[]; done: number; errors: number; queued: number };
 /** Who speaks how much: per speaker talk seconds, share of all talk (%), lines, words, words a minute, longest stretch. */
@@ -347,14 +362,16 @@ export type SpeakerStats = { talk_seconds: number; duration: number; speakers: {
 /** What Listening opens: sound and video files. */
 export const MEDIA = "audio/*,video/*,.mkv,.avi,.wma,.opus,.flac,.m4a";
 /** The recogniser and language a new recording starts with. */
-export type Start = { engine: ListenEngine; lang: string };
+export type Start = Pick<ListenSettings, "engine" | "lang" | "profiles">;
 
 /** A new recording takes the start's recogniser and language, unless it was made already. */
 export async function prepare(pid: string, project: ListenProject, start: Start): Promise<void> {
-  if (project.made || (project.settings.engine === start.engine && project.settings.lang === start.lang)) return;
+  const matches = ({ settings, made }: ListenProject) => made || (settings.engine === start.engine && settings.lang === start.lang
+    && JSON.stringify(settings.profiles ?? null) === JSON.stringify(start.profiles ?? null));
+  if (matches(project)) return;
   const fresh = await listenApi.get(pid);
-  if (fresh.made || (fresh.settings.engine === start.engine && fresh.settings.lang === start.lang)) return;
+  if (matches(fresh)) return;
   const base = snapshotRev(fresh);
   if (base === undefined) throw new ApiError("invalid_revision", "x-project-rev");
-  await listenApi.put(pid, { ...fresh, settings: { ...fresh.settings, engine: start.engine, lang: start.lang } }, base);
+  await listenApi.put(pid, { ...fresh, settings: { ...fresh.settings, engine: start.engine, lang: start.lang, profiles: start.profiles } }, base);
 }

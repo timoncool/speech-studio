@@ -3,11 +3,12 @@ import { useTranslation } from "react-i18next";
 import { Ear, FileAudio, FolderOpen, Link2, Loader2, Mic, Sparkles, Square, Trash2 } from "lucide-react";
 import { PERSON_ONLY, byPerson } from "../../lib/person";
 import { api } from "../../lib/api";
-import { listenApi, clock, MEDIA, prepare, TRANSCRIPT_FORMATS, type ListenCard, type ListenEngine, type ListenProject, type Start, type TranscriptFormat } from "../../lib/listen";
+import { listenApi, clock, MEDIA, prepare, TRANSCRIPT_FORMATS, type ListenCard, type ListenProject, type Start, type TranscriptFormat } from "../../lib/listen";
 import QuickListen from "./QuickListen";
 import WatchFolder from "./WatchFolder";
 import BatchList, { type BatchItem } from "../BatchList";
-import { ENGINES } from "./engines";
+import ListeningProfile from "./ListeningProfile";
+import { tasks, useListeningRoutes } from "./engines";
 import { LANG_CHOICES } from "../speech/langs";
 import { speechApi } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
@@ -23,7 +24,18 @@ const START = "listen.start";
 function savedStart(): Start {
   try {
     const s = JSON.parse(localStorage.getItem(START) ?? "{}") as Partial<Start>;
-    return { engine: ENGINES.includes(s.engine as ListenEngine) ? (s.engine as ListenEngine) : "", lang: (LANG_CHOICES as readonly string[]).includes(s.lang ?? "") ? s.lang! : "auto" };
+    const profiles: NonNullable<Start["profiles"]> = {};
+    for (const task of tasks) {
+      const entry = s.profiles?.[task];
+      if (entry && typeof entry.route_id === "string") {
+        profiles[task] = { route_id: entry.route_id, targetId: typeof entry.targetId === "string" ? entry.targetId : undefined };
+      }
+    }
+    return {
+      engine: typeof s.engine === "string" ? s.engine : "",
+      profiles: Object.keys(profiles).length ? profiles : undefined,
+      lang: (LANG_CHOICES as readonly string[]).includes(s.lang ?? "") ? s.lang! : "auto",
+    };
   } catch { return { engine: "", lang: "auto" }; }
 }
 
@@ -75,6 +87,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   const [formats, setFormats] = useState<TranscriptFormat[]>(["srt", "txt"]);
   const file = useRef<HTMLInputElement>(null);
   const [start, setStart] = useState<Start>(savedStart);
+  const routes = useListeningRoutes(start);
   const [source, setSource] = useState<Source>(savedSource);
   const pickSource = (next: Source) => {
     setSource(next);
@@ -86,7 +99,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   };
 
   const upload = async (files: File[]) => {
-    if (!files.length) return;
+    if (!files.length || routes.invalid) return;
     setBusy(true);
     setError(null);
     try {
@@ -142,22 +155,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             <Tip text={t("listen.quickHint")} className="ml-auto inline-flex"><button onClick={() => setQuick(true)} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)]"><Sparkles size={13} className="text-[var(--color-accent)]" />{t("listen.quickTitle")}</button></Tip>
           </div>
           <p className="text-[13px] text-[var(--color-muted)] leading-relaxed">{t("listen.newHint")}</p>
-          <div className="grid gap-2 grid-cols-2">
-            <label className="text-[11px] text-[var(--color-muted)] space-y-1">
-              <span className="block">{t("listen.engine")} <Hint text={t("hint.listenEngine")} /></span>
-              <select value={start.engine} onChange={(e) => pickStart({ ...start, engine: e.target.value as ListenEngine })}
-                className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px] text-[var(--color-text)]">
-                {ENGINES.map((e) => <option key={e} value={e}>{t(`listen.engine_${e || "default"}`)}</option>)}
-              </select>
-            </label>
-            <label className="text-[11px] text-[var(--color-muted)] space-y-1">
-              <span className="block">{t("speech.lang")} <Hint text={t("hint.listenLang")} /></span>
-              <select value={start.lang} onChange={(e) => pickStart({ ...start, lang: e.target.value })}
-                className="w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px] text-[var(--color-text)]">
-                {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
-              </select>
-            </label>
-          </div>
+          {source !== "folder" && <ListeningProfile value={start} onChange={pickStart} routes={routes} disabled={busy || batchRunning} />}
           <div role="tablist" aria-label={t("listen.sources")} className="flex gap-1 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1">
             {SOURCES.map(({ id, icon: Icon }) => (
               <button key={id} role="tab" id={`listen-source-${id}`} aria-selected={source === id} aria-controls="listen-source-panel" onClick={() => pickSource(id)}
@@ -176,7 +174,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             >
               {busy ? <Loader2 size={22} className="animate-spin text-[var(--color-accent)]" /> : <FileAudio size={22} className="text-[var(--color-accent)]" />}
               <p className="text-[13px]">{busy ? t("listen.uploading") : t("listen.drop")}</p>
-              <button onClick={() => file.current?.click()} disabled={busy} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
+              <button onClick={() => file.current?.click()} disabled={busy || routes.invalid} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
               <input ref={file} type="file" accept={MEDIA} multiple hidden onChange={(e) => { const all = [...(e.target.files ?? [])]; e.target.value = ""; void upload(all); }} />
               <p className="text-[11px] text-[var(--color-muted)]">{t("listen.formats")}</p>
             </div>

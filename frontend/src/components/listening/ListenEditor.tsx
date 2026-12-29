@@ -544,7 +544,20 @@ function Recording({ pid, onBack, onOpen, editor }: EditorProps & { editor: Retu
         </footer>
       )}
 
-      {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)} />}
+      {dialog === "settings" && <ListenSettings project={project} onChange={(p) => edit(() => p)} onClose={() => setDialog(null)}
+        actions={{
+          pid, rev, flushStrict, current: () => !busy && editor.isDiagnosticCurrent(),
+          trackJob: editor.trackJob, reload: editor.reload,
+          play: async (start, end) => {
+            const player = audio.current;
+            if (!player || player.error) throw new Error(t("speech.changedElsewhere"));
+            setLooping(false);
+            seek(start);
+            stopAt.current = end;
+            return player.play();
+          },
+          pause: () => audio.current?.pause(),
+        }} />}
       {(dialog === "process" || dialog === "region") && <ProcessPreview pid={pid} project={project}
         rev={conflict || (dialog === "region" && !editor.isDiagnosticCurrent()) ? undefined : rev}
         onCopy={dialog === "region" ? copy => {
