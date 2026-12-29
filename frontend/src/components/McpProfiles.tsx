@@ -5,6 +5,7 @@ import { api, ApiError } from "../lib/api";
 import { useEscapeLayer } from "../lib/escape";
 import ConfirmDialog from "./ConfirmDialog";
 import FieldDictation from "./FieldDictation";
+import { byPerson, PERSON_ONLY } from "../lib/person";
 import {
   CLAUDE, claudeCommand, clientConfig, clients, customProfiles, parseDraft, profileJson, profileUrl,
   readProfiles, replaceProfiles, type Client, type Profiles,
@@ -269,8 +270,10 @@ export default function McpProfiles() {
               aria-invalid={invalid && typeof parsed === "string"} aria-describedby={validationId}
               value={draft.text} onChange={e => editDraft(e.target.value)} />
           </label>
-          <FieldDictation area={editor} value={draft.text} onChange={editDraft}
-            targetKey={JSON.stringify([data.revision, draft.original])} disabled={busy || !!pending} />
+          <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
+            <FieldDictation area={editor} value={draft.text} onChange={editDraft}
+              targetKey={JSON.stringify([data.revision, draft.original])} disabled={busy || !!pending} />
+          </span>
           <div id={validationId} role="alert" className={warning}>
             {invalid && typeof parsed === "string" && t(`mcpProfiles.${parsed}`)}
           </div>

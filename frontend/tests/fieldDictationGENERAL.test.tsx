@@ -42,7 +42,7 @@ const click = (button: HTMLButtonElement) => act(async () => button.click());
 const microphones = (container: HTMLElement) =>
   container.querySelectorAll<HTMLButtonElement>('button[aria-label="fieldDictation.start"]');
 
-async function dictate(container: HTMLElement, area: HTMLTextAreaElement) {
+function mockNativeInsertion(area: HTMLTextAreaElement) {
   const insert = vi.fn((command: string, _show: boolean, phrase: string) => {
     expect(command).toBe("insertText");
     expect(document.activeElement).toBe(area);
@@ -58,9 +58,19 @@ async function dictate(container: HTMLElement, area: HTMLTextAreaElement) {
       else Reflect.deleteProperty(document, name);
     });
   }
+  return insert;
+}
+
+async function dictate(container: HTMLElement, area: HTMLTextAreaElement) {
+  const insert = mockNativeInsertion(area);
   const mic = microphones(container)[0];
   await click(mic);
   expect(mic.getAttribute("aria-label"), container.textContent!).toBe("fieldDictation.finish");
+  const cancel = container.querySelector<HTMLButtonElement>('button[aria-label="idea15.cancel"]')!;
+  expect(cancel.closest("[data-person-only]")).not.toBeNull();
+  vi.mocked(person.byPerson).mockReturnValueOnce(false);
+  await click(cancel);
+  expect(network).toHaveBeenCalledTimes(1);
   await click(mic);
   expect(network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish"]);
   expect(insert, container.textContent!).toHaveBeenCalledTimes(1);
@@ -88,16 +98,16 @@ it("discards a delayed finish when the assistant switches recipient with an empt
   expect(network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish", "cancel"]);
 });
 
-it.each(["setter", "linked setter", "linked editor_open", "linked Back"])("cancels delayed assistant dictation on project switch: %s", async transition => {
+it.each(["setter", "linked setter", "linked editor_open", "linked Back", "reopen", "linked reopen"])("checks delayed assistant dictation on project navigation: %s", async transition => {
   const mode = useStore.getState().mode;
   const closing = transition === "linked Back";
   const pageMode = closing ? "listening" : "speech";
   const storageKey = PROJECT_KEY[pageMode];
   const url = location.href;
   const previous = localStorage.getItem(storageKey);
-  if (transition !== "setter") {
+  if (transition.startsWith("linked")) {
     history.replaceState(null, "", `?mode=${pageMode}&pid=first`);
-    if (closing) localStorage.removeItem(storageKey);
+    if (closing || transition === "linked reopen") localStorage.removeItem(storageKey);
     else localStorage.setItem(storageKey, transition === "linked editor_open" ? "second" : "first");
   }
   useStore.setState({ mode: pageMode });
@@ -116,15 +126,27 @@ it.each(["setter", "linked setter", "linked editor_open", "linked Back"])("cance
   network.mockResolvedValueOnce(reply({ assistant: "agent", agent_connected: true, agent_polling: true,
     models: [], has_key: false, default: null }));
   const { container } = await mount(<><Page /><AssistantPanel onClose={vi.fn()} /></>);
-  if (transition === "setter") await act(async () => open("first"));
+  if (!transition.startsWith("linked")) await act(async () => open("first"));
   expect(container.querySelector("main")!.textContent).toBe("first");
   const area = container.querySelector("textarea")!;
+  mockNativeInsertion(area);
   area.focus();
   const mic = microphones(container)[0];
   await click(mic);
+  if (transition.endsWith("reopen")) {
+    await act(async () => requestOpen(pageMode, "first"));
+    expect(mic.getAttribute("aria-label")).toBe("fieldDictation.finish");
+  }
   let finish!: (response: Response) => void;
   network.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await click(mic);
+  if (transition.endsWith("reopen")) {
+    await act(async () => requestOpen(pageMode, "first"));
+    await act(async () => finish(reply({ final: true, text: "retained" })));
+    expect(area.value).toBe("retained");
+    expect(network.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish"]);
+    return;
+  }
   await act(async () => {
     if (transition === "linked editor_open") requestOpen("speech", "second");
     else open(closing ? null : "second");
@@ -135,12 +157,62 @@ it.each(["setter", "linked setter", "linked editor_open", "linked Back"])("cance
   expect(area.value).toBe("");
 });
 
+it.each(["speech", "listening"] as const)("dictates without storage and cancels on navigation in %s", async mode => {
+  const previousMode = useStore.getState().mode;
+  const url = location.href;
+  history.replaceState(null, "", mode === "speech" ? "?mode=speech" : "?mode=listening&pid=first");
+  useStore.setState({ mode });
+  onTestFinished(() => {
+    history.replaceState(null, "", url);
+    useStore.setState({ mode: previousMode });
+  });
+  const denied = vi.fn(() => { throw new DOMException("Denied", "SecurityError"); });
+  vi.stubGlobal("localStorage", { getItem: denied, setItem: denied, removeItem: denied });
+  function Page() {
+    const [pid] = useOpenProject(PROJECT_KEY[mode]);
+    return <main key={pid}>{pid ?? "Home"}</main>;
+  }
+  network.mockResolvedValueOnce(reply({ assistant: "agent", agent_connected: true, agent_polling: true,
+    models: [], has_key: false, default: null }));
+  const { container } = await mount(<><Page /><AssistantPanel onClose={vi.fn()} /></>);
+  expect(denied).toHaveBeenCalled();
+  expect(container.querySelector("main")!.textContent).toBe(mode === "speech" ? "Home" : "first");
+  network.mockClear();
+  const area = container.querySelector("textarea")!;
+  area.focus();
+  await dictate(container, area);
+  expect(area.value).toBe("новый текст");
+  await click(microphones(container)[0]);
+  await act(async () => requestOpen(mode, "second"));
+  expect(container.querySelector("main")!.textContent).toBe("second");
+  expect(network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish", "start", "cancel"]);
+  expect(area.value).toBe("новый текст");
+});
+
 it.each([
+  ["key", "openai_key"], ["label", "OpenAI Key"], ["key", "openrouter_key"], ["label", "OpenRouter Key"],
+  ["key", "jwt"], ["label", "JSON Web Token"], ["role", "jwt_token"], ["label", "JWT (optional)"],
+  ["label", "Ключ OpenRouter"], ["label", "Токен GitHub"], ["label", "Ключ для OpenAI"],
+  ["label", "Ключ от Runware"], ["label", "OpenRouter ключ"],
+  ["key", "elevenlabs_key"], ["label", "ElevenLabs Key"], ["key", "webhook_key"], ["label", "Webhook key"],
+  ["label", "GitHub token"], ["label", "Webhook secret"], ["label", "Vendor secret (optional)"],
+  ["label", "GitHub OAuth token"], ["label", "GitHub OAuth2 token"], ["label", "OAuth client secret"],
+  ["role", "oauth_token_value"], ["label", "GitHub OAuth 2.0 token (optional)"],
+  ["role", "customProviderKey"], ["key", "third_party_key"], ["label", "Vendor key (optional)"],
+  ["label", "API-ключ"], ["label", "API-токен"], ["role", "fal_key"], ["key", "runwareKey"],
   ["key", "access_key"], ["key", "signing_key"], ["role", "accessKey"], ["role", "password"],
   ["key", "passphrase"], ["label", "Passphrase"], ["role", "pwd"], ["key", "pwd"],
   ["key", "access_token"], ["label", "Token"], ["role", "apiToken"],
+  ["key", "api_keys"], ["label", "API keys"], ["key", "access_tokens"], ["label", "Access tokens"],
+  ["role", "apiKeys"], ["role", "accessTokens"], ["label", "Client secrets"], ["key", "provider_secrets"],
+  ["key", "keys"], ["label", "Tokens (optional)"], ["label", "Vendor keys"], ["key", "api_keys_list"],
   ["key", "clientToken"], ["label", "Client token (optional)"], ["role", "client_token"],
   ["key", "passwd"], ["key", "secret"], ["role", "client_secret"], ["label", "Secret"],
+  ["key", "secret_key_pem"], ["label", "Secret key (PEM)"], ["role", "secretKeyPem"],
+  ["key", "secret_value"], ["label", "Secret value"], ["role", "secretValue"],
+  ["label", "Clé secrète"], ["label", "Clef secrète"], ["label", "Clave secreta"], ["label", "Chave secreta"],
+  ["key", "provider_key"], ["key", "service_key"], ["key", "master_key"], ["key", "public_key"],
+  ["key", "ssh_key"], ["key", "key_pem"], ["label", "Secret token (optional)"],
   ["label", "Mot de passe"], ["label", "Contraseña"], ["label", "Senha"], ["label", "Пароль"],
   ["key", "key"], ["label", "Key (required)"], ["label", "Token (optional)"], ["label", "Token:"],
   ["label", "Токен доступа"], ["label", "Токен"], ["label", "令牌"], ["label", "访问令牌（可选）"],
@@ -152,11 +224,23 @@ it.each([
   ["role", "private_key"], ["key", "authToken"], ["key", "encryption_key"], ["key", "bearer_token"],
   ["key", "refresh_token"], ["role", "sessionToken"], ["label", "Security key"], ["key", "provider_token"],
   ["label", "Clé d’accès"], ["label", "Clave de acceso"], ["label", "Chave de API"],
+  ["label", "Clé de sécurité"], ["label", "Clave de seguridad"], ["label", "Chave de segurança"],
+  ["label", "Clé d’API"], ["label", "Clave privada"], ["label", "Chave privada"],
+  ["label", "Clef"], ["label", "Jeton d’authentification"], ["label", "Clave de autenticación"],
+  ["label", "Chave de autenticação"],
   ["label", "Ключ доступа"], ["label", "访问密钥"], ["label", "Signing key"],
 ] as const)("excludes credentials identified by %s: %s", async (property, name) => {
   const field = { key: "data", label: "Data", type: "textarea", advanced: false, required: true, [property]: name } as const;
   const { container } = await mount(<FormFields fields={[field]} values={{}} onChange={vi.fn()} />);
   expect(container.querySelector("textarea")).not.toBeNull();
+  expect(microphones(container)).toHaveLength(0);
+});
+
+it("keeps credential roles and explicit API keys protected even under a musical label", async () => {
+  const field = { key: "key", label: "Musical key", type: "textarea", advanced: false, required: true } as const;
+  const { container } = await mount(<FormFields fields={[{ ...field, role: "secret" }, { ...field, key: "api_key" }]}
+    values={{}} onChange={vi.fn()} />);
+  expect(container.querySelectorAll("textarea")).toHaveLength(2);
   expect(microphones(container)).toHaveLength(0);
 });
 
@@ -196,6 +280,13 @@ it("dictates MCP instructions without saving and blocks recording on reload and 
 
 it.each([["prompt", "Prompt"], ["key_changes", "Key changes"], ["token_instructions", "Token instructions"],
   ["keywords", "Ключевые слова"], ["secretary", "Secretary notes"],
+  ["clef_notes", "Скрипичный ключ"], ["jwt_notes", "Notes on JWT usage"],
+  ["musical_key", "Musical key"], ["song_key", "Song key"], ["minorKey", "Minor key"],
+  ["musical_keys", "Musical keys"], ["keys", "Musical keys"],
+  ["key", "Musical key"],
+  ["clef", "Clave de sol"], ["treble_clef", "Clé de sol"], ["bass_clef", "Clef de fa"],
+  ["music_key", "Music key"], ["major_key", "Major key"], ["track_key", "Track key"],
+  ["melody_key", "Melody key"], ["pitch_key", "Pitch key"], ["tonal_key", "Tonal key"],
   ["lyrics", "Lyrics in a minor key"], ["story", "Tell me a secret"], ["notes", "Secret garden"],
   ["directions", "Change the musical key"], ["instructions", "Describe a token"]])(
   "dictates into ordinary %s text, respecting limits and excluding keys", async (key, label) => {

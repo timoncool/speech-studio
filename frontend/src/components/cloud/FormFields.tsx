@@ -1,19 +1,28 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { CloudField } from "../../lib/cloud";
+import { byPerson, PERSON_ONLY } from "../../lib/person";
 import FieldDictation from "../FieldDictation";
 
 const password = /(?:^|[^\p{L}\p{N}])(?:password|passwd|pass ?phrase|pwd|пароль|contraseña|senha|mot de passe)(?![\p{L}\p{N}])|密码|密钥|令牌/iu;
-const credentialPair = /(?:^| )(?:api|client|private|access|signing|auth|encryption|refresh|bearer|session|security) ?(?:key|token|secret)\b/i;
-const localizedCredential = /^(?:(?:clé|clef|jeton|clave|chave|token) (?:d['’]|de |api|priv)|(?:ключ|токен) (?:доступа|авторизации|api)|(?:секретный|приватный) ключ)/i;
+const credentialPair = /(?:^| )(?:api|client|private|access|signing|(?:o ?)?auth(?: ?2(?:\.0)?)?|encryption|refresh|bearer|session|security|secret|provider|service|master|public|ssh|open ?ai|open ?router|fal|runware) ?(?:key|token|secret)\b/i;
+const credentialMaterial = /(?:^| )(?:key pem|secret value|json web token|jwt token)\b|(?:^| )jwt$/i;
+const providerCredential = /^(?:(?:ключ|токен) (?:(?:от|для) )?[a-z][a-z0-9.]*|[a-z][a-z0-9.]* (?:ключ|токен))$/i;
+const localizedCredential = /^(?:(?:ключ|токен) (?:доступа|авторизации|api)|(?:секретный|приватный) ключ|api (?:ключ|токен))/i;
+const accessLabel = /^(?:clé|clef|jeton|clave|chave|token) (?:d['’]|de )?(?:api|accès|acceso|acesso|sécurité|seguridad|segurança|privée|privada|secrète|secreta|authentification|autenticación|autenticação)(?!\p{L})/iu;
+const musicalKey = /(?:^| )(?:music|musical|song|track|major|minor|melody|pitch|tonal) keys?$/i;
 
 function isCredential(name: string, displayLabel: boolean) {
-  const text = name.normalize("NFKC").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2")
-    .replace(/[-_\s]+/g, " ").replace(/[\s:*]+$/u, "").trim();
-  if (password.test(text) || credentialPair.test(text) || localizedCredential.test(text)) return true;
-  // A provider identifier can end in "_key"; a display label can end in "minor key".
+  const normalized = name.normalize("NFKC").replace(/[-_\s]+/g, " ").replace(/[\s:*]+$/u, "").trim()
+    .replace(/(?:\s*\([^)]*\)| optional| required)$/i, "")
+    .replace(/(key|token|secret)s\b/gi, "$1");
+  const text = normalized.replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2");
+  if (password.test(text) || credentialPair.test(text) || credentialMaterial.test(text)
+    || localizedCredential.test(text) || accessLabel.test(text) || providerCredential.test(normalized)) return true;
+  if (musicalKey.test(text)) return false;
   if (!displayLabel && /(?:^| )(?:key|token|secret)$/i.test(text)) return true;
-  return /^(?:key|token|secret|ключ|токен|clé|clef|jeton|clave|chave)(?:\s*\([^)]*\)| optional| required)?$/i.test(text);
+  if (displayLabel && /^(?:[\p{L}\p{N}.]+ (?:key|token|secret)|clef)$/iu.test(normalized)) return true;
+  return /^(?:key|token|secret|ключ|токен|clé|jeton|clave|chave)$/i.test(text);
 }
 
 function LongField({ field, value, onChange, className }: {
@@ -22,7 +31,8 @@ function LongField({ field, value, onChange, className }: {
   const area = useRef<HTMLTextAreaElement>(null);
   const [schema, setSchema] = useState({ field, revision: 0 });
   if (schema.field !== field) setSchema({ field, revision: schema.revision + 1 });
-  const secret = isCredential(field.key, false) || isCredential(field.label, true)
+  const musical = /^keys?$/i.test(field.key) && musicalKey.test(field.label.trim());
+  const secret = (!musical && isCredential(field.key, false)) || isCredential(field.label, true)
     || (field.role && isCredential(field.role, false));
   return <div className="flex items-end gap-1 text-[11px] text-[var(--color-muted)]">
     <label className="min-w-0 flex-1 space-y-0.5" title={field.description}>
@@ -30,7 +40,9 @@ function LongField({ field, value, onChange, className }: {
       <textarea ref={area} value={value} rows={2} maxLength={field.max_length ?? undefined}
         onChange={event => onChange(event.target.value)} className={className} />
     </label>
-    {!secret && <FieldDictation area={area} value={value} onChange={onChange} targetKey={field.key + ":" + schema.revision} />}
+    {!secret && <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
+      <FieldDictation area={area} value={value} onChange={onChange} targetKey={field.key + ":" + schema.revision} />
+    </span>}
   </div>;
 }
 

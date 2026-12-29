@@ -15,6 +15,7 @@ import { named } from "../lib/a11y";
 import { useStore, type Mode } from "../store";
 import { Tip } from "./Hint";
 import FieldDictation from "./FieldDictation";
+import { byPerson, PERSON_ONLY } from "../lib/person";
 import { AnswerReading, AnswerReadings } from "./AnswerReading";
 
 const SUGGESTIONS = ["what", "voice", "check", "listen"] as const;
@@ -75,12 +76,12 @@ async function serverSettings() {
   return { address, model: slot(selection, "assistant_server_model") };
 }
 
-function currentProject(mode: Mode) {
+function storedProject(mode: Mode) {
   if (mode === "talk") return null;
   try {
-    return JSON.stringify([openProjectId(mode), localStorage.getItem(PROJECT_KEY[mode])]);
+    return localStorage.getItem(PROJECT_KEY[mode]);
   } catch (cause) {
-    if (cause instanceof DOMException && cause.name === "SecurityError") return undefined;
+    if (cause instanceof DOMException && cause.name === "SecurityError") return openProjectId(mode);
     throw cause;
   }
 }
@@ -92,7 +93,7 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const fresh = useStore(s => s.fresh);
   // A deep link masks ordinary setter writes in openProjectId, and editor_open
   // can switch to the already remembered project without changing storage.
-  const projectId = currentProject(mode);
+  const remembered = useRef<string | null>(null);
   const page = useRef<HTMLElement | null>(null);
   const opened = useRef(0);
   const [generation, setGeneration] = useState(0);
@@ -101,22 +102,29 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
     // Back replaces the editor's main with the home page even when a deep
     // link and an empty storage slot leave both project identifiers unchanged.
     page.current = document.querySelector("main");
-    let project = currentProject(mode);
+    let project = openProjectId(mode);
+    remembered.current = storedProject(mode);
     const invalidate = () => {
       opened.current++;
       setGeneration(opened.current);
     };
     const observer = new MutationObserver(() => {
       const nextPage = document.querySelector("main");
-      const nextProject = currentProject(mode);
-      if (page.current === nextPage && project === nextProject) return;
+      const nextProject = storedProject(mode);
+      if (page.current === nextPage && remembered.current === nextProject) return;
+      if (remembered.current !== nextProject) project = nextProject;
       page.current = nextPage;
-      project = nextProject;
+      remembered.current = nextProject;
       invalidate();
     });
     observer.observe(document.body, { subtree: true, childList: true, characterData: true });
     const onOpen = (event: Event) => {
-      if (event instanceof CustomEvent && event.detail.key === PROJECT_KEY[mode]) invalidate();
+      if (!(event instanceof CustomEvent) || event.detail.key !== PROJECT_KEY[mode]) return;
+      // requestOpen writes storage even when it only reopens the linked editor.
+      remembered.current = storedProject(mode);
+      if (event.detail.pid === project) return;
+      project = event.detail.pid;
+      invalidate();
     };
     window.addEventListener("speech:open-project", onOpen);
     return () => {
@@ -141,7 +149,8 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const dictationArea = {
     get current() {
       if (mode !== "talk" && page.current !== document.querySelector("main")) return null;
-      return opened.current === generation && currentProject(mode) === projectId ? composer.current : null;
+      if (mode !== "talk" && storedProject(mode) !== remembered.current) return null;
+      return opened.current === generation ? composer.current : null;
     },
   };
   const panel = useRef<HTMLElement>(null);
@@ -404,9 +413,10 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
             <textarea ref={composer} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }}
               placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")} className={`${box} min-w-0 max-h-40 min-h-[52px] flex-1 resize-none`} />
-            {projectId === undefined && <span role="alert" className="text-xs text-[var(--color-warn)]">{t("fieldDictation.changed")}</span>}
-            <FieldDictation area={dictationArea} value={draft} onChange={setDraft} disabled={pending || projectId === undefined}
-              targetKey={JSON.stringify([recipientKey(who), model, mode, fresh, projectId, generation])} />
+            <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
+              <FieldDictation area={dictationArea} value={draft} onChange={setDraft} disabled={pending}
+                targetKey={JSON.stringify([recipientKey(who), model, mode, fresh, generation])} />
+            </span>
             {busy
               ? <button type="button" onClick={stopChat} {...named(t("chat.stop"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md border border-[var(--color-border)] hover:border-[var(--color-warn)]"><Square size={14} /></button>
               : <button type="submit" disabled={!draft.trim() || !available} {...named(t("chat.send"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40"><Send size={14} /></button>}

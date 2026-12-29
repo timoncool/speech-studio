@@ -8,6 +8,7 @@ import { appVersion } from "../../lib/appVersion";
 import { useEscapeLayer } from "../../lib/escape";
 import { named } from "../../lib/a11y";
 import FieldDictation from "../FieldDictation";
+import { byPerson, PERSON_ONLY } from "../../lib/person";
 
 type Filed = { number: number; url: string };
 type FailureBody = { error?: unknown; retry_after_s?: unknown };
@@ -150,7 +151,9 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
         <textarea ref={area} value={value} rows={rows} disabled={busy} placeholder={placeholder}
           onChange={e => change(e.target.value)} className={box} />
       </label>
-      <FieldDictation area={area} value={value} onChange={change} targetKey={kind + ":" + key} disabled={busy} />
+      <span {...PERSON_ONLY} className="contents" onClickCapture={event => { if (!byPerson(event)) event.stopPropagation(); }}>
+        <FieldDictation area={area} value={value} onChange={change} targetKey={kind + ":" + key} disabled={busy} />
+      </span>
     </div>;
   };
 
