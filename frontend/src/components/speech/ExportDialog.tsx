@@ -4,7 +4,8 @@ import { Download, FolderInput, Loader2, Package, Sparkles, X } from "lucide-rea
 import { EXPORT_FORMATS, speechApi, type AcxReport, type ExportAudioResult, type ExportBookResult, type ExportFormat, type ExportPart, type ExportProblem, type ExportResult, type SpeechProject } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
 import { api, JobCancelledError } from "../../lib/api";
-import type { ExportProgress, ExportScope } from "../../lib/speech";
+import type { ExportCheck, ExportProgress, ExportScope } from "../../lib/speech";
+import ExportSources from "./ExportSources";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import FileActions from "./FileActions";
@@ -48,25 +49,48 @@ function isEpubResult(result: ExportResult | null): result is ExportBookResult {
     && (value.sync === "word" || value.sync === "phrase" || value.sync === "mixed");
 }
 
-type Plan = { id: string; total: number; ready: Map<number, ExportPart> };
+type DisplayPart = Partial<ExportPart> & { file: string };
+type Plan = { id: string; total: number; ready: Map<number, DisplayPart>; retried?: number };
 
-function validFolder(path: string) {
+function validFolder(path: string, report = false) {
   const bytes = new TextEncoder();
   const segments = path.split(/[/\\]/);
-  return bytes.encode(path).length <= 1024 && segments.length <= 32 && segments.every(name =>
+  return (report ? segments.length <= 64 : bytes.encode(path).length <= 1024 && segments.length <= 32) && segments.every(name =>
     name && name.trim() === name && bytes.encode(name).length <= 255 && !name.includes("..") && !name.endsWith(".")
     && !/[<>:"|?*\p{Cc}]/u.test(name)
     && !/^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/i.test(name));
 }
 
+function reportId(file: unknown, clips: boolean): string | null {
+  if (typeof file !== "string") return null;
+  let name = file;
+  if (file.startsWith("@export-")) {
+    const hex = file.slice(8);
+    if (!/^(?:[0-9a-f]{2})+$/i.test(hex)) return null;
+    const bytes = Uint8Array.from(hex.match(/../g)!, pair => parseInt(pair, 16));
+    try {
+      name = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+    } catch (error) {
+      if (error instanceof TypeError) return null;
+      throw error;
+    }
+    if (!name.includes("/")) return null;
+  }
+  if (!/(?:^|\/)[^/]+\.sources\.json$/.test(name) || name.includes("\\") || !validFolder(name, true)) return null;
+  if (!file.includes("/")) return file;
+  // Unscoped clips return a relative name, but single-file routes require one export ID.
+  if (!clips || !/^[^/]+\/clips\.sources\.json$/.test(file)) return null;
+  return "@export-" + Array.from(new TextEncoder().encode(file), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 async function checkSavedExport(pid: string, target: string | ExportScope | undefined, flush: () => Promise<unknown>, current: () => boolean) {
   await flush();
   if (!current()) return null;
-  const { problems } = await speechApi.exportCheck(pid, target);
+  const check = await speechApi.exportCheck(pid, target);
   if (!current()) return null;
-  const failure = problems.find((p) => "detail" in p);
+  const failure = check.problems.find((p) => "detail" in p);
   if (failure && "detail" in failure) throw new Error(String(failure.detail));
-  return problems;
+  return check;
 }
 
 // -1: a file per chapter
@@ -125,7 +149,9 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const scope = useMemo(() => JSON.stringify({
     ...project, settings: { ...project.settings, clip_name: undefined, export_name: undefined },
   }), [project]);
-  const [problems, setProblems] = useState<ExportProblem[] | null>(null);
+  const [check, setCheck] = useState<ExportCheck | null>(null);
+  const [sourcesChanged, setSourcesChanged] = useState(false);
+  const problems = check?.problems ?? null;
   const [checkError, setCheckError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
   const [format, setFormat] = useState<ExportFormat>(project.settings.loudness === "acx" ? "mp3" : "wav");
@@ -138,8 +164,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const [result, setResult] = useState<ExportResult | null>(null);
   const book = isEpubResult(result) ? result : null;
   const ready = plan && [...plan.ready].sort(([a], [b]) => a - b).map(([, part]) => part);
-  const audioResult: ExportAudioResult | null = result && !book ? result as ExportAudioResult
-    : ready?.length ? { files: ready.map(part => part.file), parts: ready } : null;
+  const audioResult: ExportAudioResult | null = result && !book ? result as ExportAudioResult : null;
   const joined = audioResult && "file" in audioResult ? audioResult : null;
   const clips = audioResult && "files" in audioResult ? audioResult.files : null;
   const [files, setFiles] = useState<{ file: string; bytes: number; mtime: number }[] | null>(null);
@@ -168,6 +193,38 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     try { setPack(await speechApi.pack(pid, withAudio)); } catch (e) { setError(errorText(e), "pack"); } finally { setPacking(false); }
   };
   useEscapeLayer(() => { if (!busy) onClose(); });
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const close = closeButton.current!;
+    const dialog = close.closest<HTMLElement>('[role="dialog"]')!;
+    // EditorMore removes its focused menu item in the same commit that mounts this dialog.
+    const activeElement = document.activeElement;
+    const editor = dialog.closest("main");
+    const opener = editor && (activeElement === document.body || !activeElement?.isConnected)
+      ? Array.from(editor.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]'))
+        .find(button => button.getAttribute("aria-label") === i18n.t("nav.editorMore"))
+      : activeElement;
+    const containTab = (event: KeyboardEvent) => {
+      if (event.key !== "Tab" || event.defaultPrevented) return;
+      const active = document.activeElement;
+      // Starting a job can disable or remove the focused action, leaving focus on body.
+      if (active !== document.body && !dialog.contains(active)) return;
+      const controls = [...dialog.querySelectorAll<HTMLElement>("button, input, select, textarea, a[href], summary, [tabindex]")]
+        .filter(node => node.tabIndex >= 0 && !node.matches(":disabled") && !node.closest("[hidden], [inert]")
+          && (!node.closest("details:not([open])") || node.matches("details > summary")));
+      const first = controls[0];
+      const last = controls.at(-1);
+      if (active !== document.body && active !== (event.shiftKey ? first : last)) return;
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+    };
+    document.addEventListener("keydown", containTab);
+    close.focus();
+    return () => {
+      document.removeEventListener("keydown", containTab);
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus();
+    };
+  }, [i18n]);
   const resetOutput = useCallback(() => {
     generation.current++;
     launching.current = null;
@@ -190,13 +247,14 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   useLayoutEffect(() => {
     let active = true;
     setFailure(null);
-    setProblems(null);
+    setCheck(null);
+    setSourcesChanged(false);
     setCheckError(null);
     setAllowDuration(false);
     setAllowUnvoiced(false);
     if (!empty) {
       preflight(() => active).then((checked) => {
-        if (checked && active) setProblems(checked);
+        if (checked && active) setCheck(checked);
       }, (e: unknown) => {
         if (active) setCheckError(errorText(e));
       });
@@ -241,13 +299,17 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     const current = generation.current;
     launching.current = current;
     setOperation({ kind: "check", owner: current });
-    let checked: ExportProblem[] | null = null;
+    let checked: ExportCheck | null = null;
     try {
       checked = await checkSavedExport(pid, target, flush, () => current === generation.current);
       if (!checked || current !== generation.current) return;
-      if (checked.length !== problems.length || checked.some((p, i) =>
+      setCheck(checked);
+      const fields = ["engine", "model", "weights_version", "weights_digest", "app_version",
+        "voice_kind", "reference_id", "restriction", "state", "kept", "count"];
+      const changed = JSON.stringify(checked.sources, fields) !== JSON.stringify(check?.sources, fields);
+      setSourcesChanged(changed);
+      if (changed || checked.problems.length !== problems.length || checked.problems.some((p, i) =>
         p.block !== problems[i].block || p.state !== problems[i].state)) {
-        setProblems(checked);
         setAllowDuration(false);
         setAllowUnvoiced(false);
         return;
@@ -284,12 +346,15 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         throw new Error(t("speech.epubInvalidResult"));
       }
       if (partRetry && live && !isEpubResult(output)) {
-        const part = output.parts?.[0] ?? ("file" in output ? output : undefined);
-        if (!part) throw new Error(t("fk070.invalidPart"));
+        const clip = "files" in output && output.files.length === 1 ? output.files[0] : undefined;
+        const progress = live.ready.get(partRetry.part_index);
+        const part = output.parts?.[0] ?? ("file" in output ? output :
+          clip ? (progress?.file === clip ? progress : { file: clip }) : undefined);
+        if (!part?.file) throw new Error(t("fk070.invalidPart"));
         const ready = new Map(live.ready);
         ready.set(partRetry.part_index, { ...part, part_number: partRetry.part_index });
-        setPlan({ ...live, ready });
-        setResult({ ...output, parts: [...ready].sort(([a], [b]) => a - b).map(([, value]) => value) });
+        setPlan({ ...live, ready, retried: partRetry.part_index });
+        setResult(output);
       } else {
         setPlan(null);
         setResult(output);
@@ -300,7 +365,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
       if (checked) {
         setError(e instanceof JobCancelledError ? t("fk070.stopped") : errorText(e));
       } else {
-        setProblems(null);
+        setCheck(null);
         setCheckError(errorText(e));
       }
     } finally {
@@ -312,7 +377,8 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
       setOperation((active) => active?.owner === current ? null : active);
     }
   };
-  const parts: (Partial<ExportPart> & { file: string })[] = audioResult?.parts?.length ? audioResult.parts.map((part) => {
+  const outputs = ready ?? audioResult?.parts;
+  const parts: DisplayPart[] = outputs?.length ? outputs.map((part) => {
     if (!joined || part.file !== joined.file) return part;
     // Some multipart responses list sidecars only on the top-level file. Its report is never a part report.
     return {
@@ -326,6 +392,17 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   })) : clips ? clips.map(file => ({ file })) : [];
   const showAcx = !book && (project.settings.loudness === "acx" || !!audioResult?.acx || parts.some((p) => !!p.acx));
   const allFiles = new Set<string>(clips || undefined);
+  const report = result && reportId(result.sources_file, !!clips);
+  if (report && !plan) allFiles.add(report);
+  const reportActions = result && (
+    <div className="space-y-1 text-[12px] break-words [&_[role=alert]]:basis-full [&>div]:flex-wrap">
+      {plan?.retried && <p className="font-semibold">{t("idea06.retry", { n: plan.retried.toLocaleString(i18n.language) })}</p>}
+      {report ? <FileActions pid={pid} file={report} label={t("idea06.save")} />
+        : result.sources_file === undefined ? <p role="status">{t("idea06.absent")}</p>
+        : <p role="alert" className="text-[var(--color-warn)]">{t("idea06.invalid")}</p>}
+      <p className="text-[var(--color-muted)]">{t("idea06.notice")}</p>
+    </div>
+  );
   if (book) {
     allFiles.add(book.file);
     allFiles.add(book.manifest);
@@ -382,7 +459,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         }}>
         <div className="flex items-center justify-between">
           <h2 id="ex-title" className="font-semibold">{t("speech.exportTitle")}</h2>
-          <button onClick={onClose} disabled={busy} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
+          <button ref={closeButton} onClick={onClose} disabled={busy} {...named(t("a11y.close"))} className="text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-30"><X size={16} /></button>
         </div>
         <div role="group" aria-label={t("speech.exportScope")} className="flex flex-wrap gap-1">
           {(["book", "project", "blocks", "range"] as const).map(kind => (
@@ -438,6 +515,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               <button className={pickClass} disabled={busy} onClick={() => setRetry((n) => n + 1)}>{t("speech.exportCheckAgain")}</button>
             </>
           ) : <Loader2 size={16} className="animate-spin text-[var(--color-muted)]" />)}
+        {check && !result && !busy && <ExportSources sources={check.sources} changed={sourcesChanged} />}
         {problems && problems.length > 0 && (
           <div role="alert" className="rounded-lg border border-[var(--color-warn)]/40 bg-[color-mix(in_oklab,var(--color-warn)_8%,transparent)] p-3 space-y-2">
             <p className="text-[13px]">{blocking ? t("speech.exportBlocked", { n: blocking }) : !epub && allowUnvoiced ? t("speech.allowUnvoiced", { n: unvoiced.length }) : t("speech.exportDurationAllowed")}</p>
@@ -558,6 +636,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               {!busy && Array.from({ length: plan.total }, (_, i) => i + 1).filter(n => !plan.ready.has(n)).map(n =>
                 <button className={pickClass} key={n} onClick={() => void run(n)}>{t("fk070.retry", { n: n.toLocaleString(i18n.language) })}</button>)}
             </div>}
+            {!plan && reportActions}
             {(result || plan) && allFiles.size > 0 && (
               <div className="space-y-1.5">
                 {clips && !plan && <p className="text-[12px]">{t("speech.clipsDone", { n: clips.length })}</p>}
@@ -589,6 +668,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
                           {part.duration !== undefined && Number.isFinite(part.duration) && t("speech.partN", { n: number.toLocaleString(i18n.language), time: clock(part.duration) })} {part.file}
                         </p>
                         <FileActions pid={pid} file={part.file} primary={k === 0} />
+                        {plan?.retried && plan.ready.get(plan.retried)?.file === part.file && reportActions}
                         {part.acx ? <AcxChecks report={part.acx} /> :
                           showAcx &&
                             <p role="status" className="text-[12px]">{t("speech.acxUnavailable")}</p>}
@@ -639,7 +719,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             if (details.isConnected && details.open) setError(errorText(er), "files");
           });
         }} className="pt-3 border-t border-[var(--color-border)]">
-          <summary className="cursor-pointer text-[12px] font-semibold">{t("files.title")}</summary>
+          <summary tabIndex={0} className="cursor-pointer text-[12px] font-semibold">{t("files.title")}</summary>
           <ul tabIndex={0} aria-label={t("files.title")} className="mt-2 space-y-1.5 max-h-48 has-[[role=menu]]:max-h-[55vh] overflow-y-auto">
             {files?.length === 0 && <li className="text-[11px] text-[var(--color-muted)]">{t("files.none")}</li>}
             {files?.map((f) => <li key={f.file}><FileActions pid={pid} file={f.file} label={f.file} /></li>)}

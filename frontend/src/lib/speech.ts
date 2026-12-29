@@ -212,6 +212,12 @@ export type TimelineBlock = { block: string; speaker: string; start: number; end
   /** The block before it in the export, its take file, the take's whole length, the part kept and the clip's montage. */
   prev: string | null; take: string | null; take_secs: number | null; cut: [number, number] | null; mix: Mix };
 export type ExportProblem = { block: string; state: BlockState | "missing" | "modified" | "duration" };
+export type ExportSource = {
+  engine?: string; model?: string; weights_version?: string; weights_digest?: string; app_version?: string;
+  voice_kind?: string; reference_id?: string; restriction?: string;
+  state: "known" | "partial" | "unknown"; kept: boolean; count: number;
+};
+export type ExportCheck = { problems: ExportProblem[]; sources?: ExportSource[] };
 export type ExportPart = {
   file: string; duration: number; chapter?: string | null; chapter_number?: number | null; chapter_title?: string | null;
   part_number?: number | null; acx?: AcxReport | null;
@@ -219,10 +225,10 @@ export type ExportPart = {
   recipe?: string | null; timings?: string; chapters?: string | null;
 };
 export type EpubSync = "word" | "phrase" | "mixed";
-export type ExportBookResult = { file: string; manifest: string; duration: number; sync: EpubSync };
-export type ExportAudioResult = (ExportPart & {
+export type ExportBookResult = { file: string; manifest: string; duration: number; sync: EpubSync; sources_file?: string };
+export type ExportAudioResult = { sources_file?: string } & ((ExportPart & {
   parts?: ExportPart[] | null; stems?: string | null; stems_float?: string | null; manifest?: string; skipped?: number;
-}) | { files: string[]; recipe?: string; parts?: ExportPart[]; duration?: number; acx?: AcxReport | null; skipped?: number };
+}) | { files: string[]; recipe?: string; parts?: ExportPart[]; duration?: number; acx?: AcxReport | null; skipped?: number });
 export type ExportResult = ExportAudioResult | ExportBookResult;
 export type ExportScope = { kind: "project" } | { kind: "blocks"; ids: string[] } | { kind: "range"; first: string; last: string };
 export type ExportRetry = { export_id: string; part_index: number };
@@ -272,7 +278,7 @@ export const speechApi = {
   history: (pid?: string) => getCoded<{ takes: HistoryTake[] }>(pid ? `/history?pid=${pid}` : "/history"),
   lint: (pid: string) => getCoded<{ issues: LintIssue[] }>(`/projects/${pid}/lint`),
   autoCast: (pid: string) => getCoded<{ picks: { speaker: string; voice: string | null }[] }>(`/projects/${pid}/auto-cast`),
-  exportCheck: (pid: string, target?: string | ExportScope) => getCoded<{ problems: ExportProblem[] }>(
+  exportCheck: (pid: string, target?: string | ExportScope) => getCoded<ExportCheck>(
     `/projects/${pid}/export-check${target === undefined ? "" : typeof target === "string"
       ? `?chapter=${encodeURIComponent(target)}` : `?scope=${encodeURIComponent(JSON.stringify(target))}`}`,
   ),
