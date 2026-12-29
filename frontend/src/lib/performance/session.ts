@@ -46,6 +46,7 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
   useLayoutEffect(() => {
     if (!window) return;
     const next = ownerFor(pid, window);
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setOwner(next);
     return next.close;
   }, [pid, window]);

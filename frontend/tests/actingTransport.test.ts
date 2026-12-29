@@ -1,3 +1,4 @@
+/* eslint-disable react-hooks/globals */
 import "./support/initialLanguage";
 import { act, createElement, useContext } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";

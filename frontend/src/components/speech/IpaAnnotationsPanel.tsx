@@ -42,6 +42,7 @@ function Session({ target, selection, request, onChanged, readOnly, draft, updat
   const { pid, block_id, rev, text } = target;
   useEffect(() => {
     const token = ++generation.current;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     setView(null);
     setFailed(false);
     setPreview(null);

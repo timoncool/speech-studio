@@ -297,6 +297,7 @@ export function ActingRestartGuard({ model }: { model: EditorModel }) {
   return null;
 }
 
+// eslint-disable-next-line react-refresh/only-export-components
 export function renderEditor(model: EditorModel) {
   const editorBack = createRef<HTMLButtonElement>();
   const {

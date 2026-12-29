@@ -92,6 +92,7 @@ function ActingPreferences() {
   }
 
   useLayoutEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void run("read");
     return () => {
       request.current?.abort();
@@ -119,6 +120,7 @@ function ActingPreferences() {
             current: t(snapshot.current[mode] ? "fk033Prefs.on" : "fk033Prefs.off"),
           })}
           on={snapshot.pending[mode]} disabled={locked || !snapshot.supported[mode]}
+          // eslint-disable-next-line react-hooks/refs
           onToggle={() => void run({ ...snapshot.pending, [mode]: !snapshot.pending[mode] })} />
       ))}
       <div className="space-y-2 px-3 pb-2 text-[12px]">
