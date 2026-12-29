@@ -807,6 +807,7 @@ pub(crate) fn annotations(name: &str) -> Value {
     ];
     // reads whose names the rules above miss
     const READ_NAMES: &[&str] = &[
+        "text_spell_numerals",
         "voices_exact_copies",
         "studio_wait",
         "proxy_test",

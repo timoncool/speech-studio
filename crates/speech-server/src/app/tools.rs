@@ -162,7 +162,7 @@ async fn fetch(path: &str) -> Result<Value, String> {
     if !status.is_success() {
         return Err(format!("GET {path}: {status} {}", agent_text(text)));
     }
-    serde_json::from_str(&text).map(redact).map_err(|error| format!("GET {path} did not answer JSON: {error}"))
+    serde_json::from_str(&text).map(redact_generic).map_err(|error| format!("GET {path} did not answer JSON: {error}"))
 }
 
 pub(crate) use super::service::app_version;
@@ -450,7 +450,7 @@ impl Answer {
     fn for_model(self) -> Self {
         match self {
             Self::Json(value) => Self::Json(redact(value)),
-            Self::Window(value) => Self::Window(redact(value)),
+            Self::Window(value) => Self::Window(redact_generic(value)),
             Self::Text(text) => Self::Text(agent_text(text)),
             Self::Image { .. } => self,
         }

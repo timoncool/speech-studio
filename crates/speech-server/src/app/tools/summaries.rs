@@ -23,7 +23,7 @@ pub(super) fn job_rows(listed: &Value) -> Result<Vec<Value>, String> {
 /// A job as an agent follows it: what it is, where it got, what it made. A
 /// result that is a whole project is left to project_get.
 pub(super) fn compact_job(job: &Value) -> Value {
-    let job = redact(job.clone());
+    let job = redact_generic(job.clone());
     let result = &job["result"];
     let result = if result.get("segments").is_some() {
         json!("the project, updated: project_get reads it")
@@ -49,7 +49,7 @@ pub(super) fn compact_job(job: &Value) -> Value {
 
 /// Where a running job is, in one line.
 pub(super) fn describe_job(job: &Value) -> String {
-    let job = redact(job.clone());
+    let job = redact_generic(job.clone());
     let text = |key: &str| job[key].as_str().map(str::to_string).unwrap_or_default();
     let pct = job["pct"].as_f64().map(|pct| format!(" {pct:.0}%")).unwrap_or_default();
     format!(
@@ -212,8 +212,17 @@ pub(super) fn compact_models(setup: &Value) -> Value {
 enum Scope {
     Result,
     Batch,
-    Director,
-    AnnotationIds,
+    BatchCall,
+    Numerals,
+    Literals,
+    Annotations,
+    Saved,
+    Deleted,
+    Annotation,
+    Plan,
+    Review,
+    Signal,
+    Decision,
     Speech,
     Block,
     Names,
@@ -249,22 +258,60 @@ fn private_field(key: &str) -> bool {
     }
 }
 
-pub(super) fn redact(mut value: Value) -> Value {
+pub(super) fn redact_generic(mut value: Value) -> Value {
     project(&mut value, Scope::Result, 0);
     value
 }
 
-fn result_scope(name: &str) -> Scope {
-    if DIRECTOR_WRITES.contains(&name) || matches!(name, "project_director_annotations" | "project_director_review"
-        | "project_director_baselines" | "project_director_baseline_compare") {
-        Scope::Director
-    } else {
-        Scope::Result
+// Only a complete response (or a successful batch item) can establish a contract.
+fn result_scope(tool: Option<&str>, value: &Value) -> Scope {
+    let Some(fields) = value.as_object() else { return Scope::Result };
+    let matches_tool = |name| tool.is_none_or(|actual| actual == name);
+    let only = |keys: &[&str]| fields.keys().all(|key| keys.contains(&key.as_str()) || private_field(&field_name(key)));
+    if matches_tool("studio_batch") && only(&["calls"]) && value["calls"].is_array() {
+        return Scope::Batch;
     }
+    if matches_tool("text_spell_numerals") && only(&["blocks"])
+        && value["blocks"].as_array().is_some_and(|items| items.iter().all(|v| v.is_string() || v.is_null()))
+    {
+        return Scope::Numerals;
+    }
+    if !value["revision"].is_u64() {
+        return Scope::Result;
+    }
+    if matches_tool("project_director_annotations")
+        && value["annotations"].as_array().is_some_and(|items| items.iter().all(|entry| entry["id"].is_string() && entry["plan"].is_object()))
+        && value["invalid_ids"].as_array().is_some_and(|ids| ids.iter().all(Value::is_string))
+    {
+        return Scope::Annotations;
+    }
+    if matches_tool("project_director_annotation_save") && value["annotation"].is_object() {
+        return Scope::Saved;
+    }
+    if matches_tool("project_director_annotation_delete") && value["id"].is_string()
+        && only(&["revision", "id", "changed"])
+    {
+        return Scope::Deleted;
+    }
+    if matches_tool("project_director_decision") && value["fingerprint"].as_str().is_some_and(|s| !s.is_empty())
+        && only(&["revision", "fingerprint", "decision", "remark", "changed", "snapshot"])
+    {
+        return Scope::Decision;
+    }
+    if matches_tool("project_director_review") && value["signals"].is_array() {
+        return Scope::Review;
+    }
+    Scope::Result
+}
+
+pub(super) fn redact(mut value: Value) -> Value {
+    let scope = result_scope(None, &value);
+    project(&mut value, scope, 0);
+    value
 }
 
 pub(super) fn tool_result_copy(name: &str, mut value: Value) -> Value {
-    let scope = if name == "studio_batch" { Scope::Batch } else { result_scope(name) };
+    let scope = result_scope(Some(name), &value);
     project(&mut value, scope, 0);
     value
 }
@@ -426,10 +473,33 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
             let recording = matches!(tag("source"), Some("own" | "own-fragment" | "recording" | "private" | "managed"));
             let speech = tag("kind") != Some("listening")
                 && (matches!(scope, Scope::Speech | Scope::Block) || tag("kind") == Some("speech") || fields.contains_key("chapters"));
-            let batch_result = if scope == Scope::Batch { tag("name").map(result_scope) } else { None };
             let block = scope == Scope::Block || speech && fields.contains_key("speaker") && fields.contains_key("text");
             let sensitive = fields.keys().any(|key| private_field(&field_name(key)));
             let service = fields.contains_key("stage") || fields.contains_key("progress") || fields.contains_key("status");
+            let scope = match scope {
+                Scope::Result | Scope::Speech | Scope::Block | Scope::Names => scope,
+                _ if private || recording || service || fields.contains_key("error") || fields.contains_key("detail")
+                    || matches!(tag("type").or_else(|| tag("kind")), Some("error" | "failure")) => Scope::Result,
+                Scope::Annotation if tag("id").is_none() || !matches!(
+                    fields.get("plan").and_then(|plan| plan["kind"].as_str()), Some("note" | "pause" | "tempo" | "reference")
+                ) => Scope::Result,
+                Scope::Signal if tag("fingerprint").is_none_or(str::is_empty) => Scope::Result,
+                Scope::Decision if !matches!(tag("decision"), Some("accept" | "fix" | "dismiss" | "approve")) => Scope::Result,
+                _ => scope,
+            };
+            let batch_result = if scope == Scope::BatchCall && fields.len() == 2 {
+                match (tag("name"), fields.get("result")) {
+                    (Some(name), Some(result)) if name != "studio_batch" => result_scope(Some(name), result),
+                    _ => Scope::Result,
+                }
+            } else {
+                Scope::Result
+            };
+            let plan_literal = match tag("kind") {
+                Some("note") => Some("text"),
+                Some("reference") => Some("block_id"),
+                _ => None,
+            };
             let untrusted = service && !speech && (sensitive || ["kind", "type", "event", "stage", "status"]
                 .iter().any(|key| fields.get(*key).is_some_and(|v| v.is_object() || v.is_array())));
             if let Some(key) = fields.remove("or_key") {
@@ -482,18 +552,25 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
                     "blocks" => Scope::Block,
                     "project" | "chapters" | "legacy" | "legacyjson" | "projectjson" => Scope::Speech,
                     _ if speech || block => Scope::Speech,
-                    "calls" if scope == Scope::Batch => Scope::Batch,
-                    "result" if scope == Scope::Batch => batch_result.unwrap_or(Scope::Result),
-                    "annotations" | "annotation" | "plan" | "signals" | "decision" | "baselines" | "baseline"
-                        if scope == Scope::Director => Scope::Director,
-                    "invalidids" if scope == Scope::Director => Scope::AnnotationIds,
                     _ => Scope::Result,
+                };
+                let next = match (scope, key.as_str()) {
+                    (Scope::Batch, "calls") => Scope::BatchCall,
+                    (Scope::BatchCall, "result") => batch_result,
+                    (Scope::Numerals, "blocks") | (Scope::Annotations, "invalid_ids") => Scope::Literals,
+                    (Scope::Annotations, "annotations") | (Scope::Saved, "annotation") => Scope::Annotation,
+                    (Scope::Annotation, "plan") => Scope::Plan,
+                    (Scope::Review, "signals") => Scope::Signal,
+                    (Scope::Signal, "decision") if child.is_object() => Scope::Decision,
+                    _ => next,
                 };
                 if let Value::String(text) = child {
                     // A literal ID or author's prose can contain JSON followed by more text.
                     // Treating it as a broken diagnostic envelope can alias two different IDs.
-                    if scope == Scope::Director && matches!(key.as_str(),
-                        "id" | "chapter" | "start_id" | "end_id" | "block_id" | "text" | "remark")
+                    if matches!((scope, key.as_str()),
+                        (Scope::Deleted, "id") | (Scope::Annotation, "id" | "chapter" | "start_id" | "end_id")
+                        | (Scope::Decision, "remark"))
+                        || scope == Scope::Plan && plan_literal == Some(key.as_str())
                     {
                         return true;
                     }
@@ -512,10 +589,14 @@ fn project(value: &mut Value, scope: Scope, depth: usize) -> bool {
         }
         Value::Array(items) => {
             for item in items {
-                changed |= project(item, scope, depth + 1);
+                let item_scope = match scope {
+                    Scope::BatchCall | Scope::Annotation | Scope::Signal if !item.is_object() => Scope::Result,
+                    _ => scope,
+                };
+                changed |= project(item, item_scope, depth + 1);
             }
         }
-        Value::String(text) if scope != Scope::AnnotationIds => changed |= project_text(text, scope, depth, false),
+        Value::String(text) if scope != Scope::Literals => changed |= project_text(text, scope, depth, false),
         _ => {}
     }
     changed
@@ -654,13 +735,13 @@ pub(super) async fn status_summary() -> Value {
         }
         Err(problem) => summary["url_downloads_error"] = problem.into(),
     }
-    redact(summary)
+    redact_generic(summary)
 }
 
 /// A download by link runs beside the job queue like the models download: it is shown and waited for as work of
 /// kind download, and its result names the project it made.
 pub(super) fn fetch_row(fetch: &Value) -> Value {
-    let fetch = redact(fetch.clone());
+    let fetch = redact_generic(fetch.clone());
     let status = match fetch["status"].as_str() {
         Some("downloading") => "running",
         Some("completed") => "done",
@@ -857,6 +938,78 @@ pub(super) async fn graphics_card_free() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn authored_projection_route_model_and_batch_keep_literals() {
+        let id = r#"cue{"n":1}-A"#;
+        let other = "cue[private data omitted]";
+        let remark = r#"Listen after {"beat":2} before deciding."#;
+        let entry = json!({"id":id,"chapter":"ch","start_id":"a","end_id":"b",
+            "plan":{"kind":"note","text":r#"Hold {"beat":2} then breathe."#}});
+        let mut second = entry.clone();
+        second["id"] = json!(other);
+        let decision = json!({"decision":"approve","remark":remark});
+        let mut calls = Vec::new();
+        assert_eq!(annotations("text_spell_numerals")["readOnlyHint"], true);
+        for (name, expected) in [
+            ("text_spell_numerals", json!({"blocks":[r#"Say {name} "hello""#,r#"Say {name} "hello" two"#,null]})),
+            ("text_spell_numerals", json!({"blocks":[r#"Hold {"beat":2} then breathe."#]})),
+            ("project_director_annotations", json!({"revision":1,"annotations":[entry,second],"invalid_ids":[id,other]})),
+            ("project_director_annotation_save", json!({"revision":1,"annotation":entry})),
+            ("project_director_annotation_delete", json!({"revision":1,"id":id})),
+            ("project_director_decision", json!({"revision":1,"fingerprint":"abc","decision":"approve","remark":remark})),
+            ("project_director_review", json!({"revision":1,"signals":[{"fingerprint":"abc","decision":decision}]})),
+        ] {
+            let mut raw = expected.clone();
+            raw["grants"] = json!(["PRIVATE-grant"]);
+            if name == "project_director_annotation_save" {
+                raw["annotation"]["session_key"] = json!("PRIVATE-key");
+            }
+            assert_eq!(redact(raw.clone()), expected);
+            let api = Router::new().fallback(move || async move { Json(raw) });
+            let answer = route_answer(api, get("/test".into()).unwrap(), name, &json!({}), |_| {}).await.unwrap();
+            let Answer::Json(value) = answer.for_model() else { panic!("expected JSON") };
+            assert_eq!(value, expected, "{name}");
+            calls.push(json!({"name":name,"result":value}));
+        }
+        let batch = json!({"calls":calls});
+        assert_eq!(redact(tool_result_copy("studio_batch", batch.clone())), batch);
+    }
+
+    #[tokio::test]
+    async fn authored_projection_diagnostics_never_inherit_success_contracts() {
+        let secret = r#"failure: {"session_key":"PRIVATE-key"} after"#;
+        let fake = json!({"revision":1,"fingerprint":"abc","decision":"approve","remark":secret,
+            "id":secret,"invalid_ids":[secret],"plan":{"kind":"note","text":secret},"blocks":[secret]});
+        let name = "project_director_decision";
+        let diagnostic = json!({"error":{"detail":fake},"detail":fake,"session_key":"PRIVATE-key"});
+        assert!(!redact(fake.clone()).to_string().contains("PRIVATE"));
+        assert!(!tool_result_copy(name, fake.clone()).to_string().contains("PRIVATE"));
+        let mixed = json!({"calls":[
+            {"name":name,"result":{"revision":1,"fingerprint":"abc","decision":"fix","remark":"ok","grants":["PRIVATE"]}},
+            {"name":name,"error":fake},
+            {"name":name,"result":diagnostic},
+            {"name":"job_get","result":fake},
+            {"name":"text_spell_numerals","result":{"blocks":[secret,{"detail":fake}]}},
+            {"name":name,"result":fake,"error":"failed"}
+        ]});
+        let clean = tool_result_copy("studio_batch", mixed.clone());
+        assert_eq!(clean["calls"][0]["result"]["remark"], "ok");
+        assert!(!clean.to_string().contains("PRIVATE"));
+        assert_eq!(redact(mixed), clean);
+        assert_eq!(redact(clean.clone()), clean);
+        let spoof = json!({"revision":1,"fingerprint":"abc","decision":"approve","remark":secret});
+        let Answer::Window(window) = Answer::Window(spoof.clone()).for_model() else { panic!("expected window") };
+        assert!(!window.to_string().contains("PRIVATE"));
+        let mut line = crate::app::journal::Line::default();
+        line.text = spoof.to_string();
+        line.project_content();
+        assert!(!line.text.contains("PRIVATE"));
+        let api = Router::new().fallback(move || async move { (StatusCode::BAD_REQUEST, Json(spoof)) });
+        let error = route_answer(api, get("/test".into()).unwrap(), name, &json!({}), |_| panic!("journaled failure"))
+            .await.err().expect("HTTP failure");
+        assert!(!error.contains("PRIVATE"));
+    }
 
     #[test]
     fn own_fragment_redaction_hides_private_fields_in_selected_and_nested_takes() {
