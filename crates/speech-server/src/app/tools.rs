@@ -353,6 +353,7 @@ fn chrono_stamp() -> u128 {
 #[cfg(test)]
 tokio::task_local! {
     pub(super) static TEST_KEY_CREATOR: fn(&Value) -> Result<Answer, String>;
+    static TEST_API: Router;
 }
 
 /// Runs a tool as `tools/call` runs one, for an agent and for the Assistant panel alike, and journals its change.
@@ -435,7 +436,11 @@ async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Resu
             if QUEUED_BEHIND_JOBS.contains(&name) {
                 graphics_card_free().await?;
             }
-            return route_answer(studio_api()?, call, name, args, |answer| journal_call(name, &target, answer)).await;
+            #[cfg(test)]
+            let api = TEST_API.try_with(Clone::clone).or_else(|_| studio_api())?;
+            #[cfg(not(test))]
+            let api = studio_api()?;
+            return route_answer(api, call, name, args, |answer| journal_call(name, &target, answer)).await;
         }
     };
     Ok(answer.for_model())
@@ -462,6 +467,16 @@ async fn route_answer(
     let asked = call.path.clone();
     let response = respond_with(api, call).await?;
     if !response.status().is_success() {
+        if name == "models_select" {
+            let reply = reply_of(response).await?;
+            if reply.status == StatusCode::CONFLICT {
+                let error: Value = serde_json::from_slice(&reply.bytes).map_err(|_| "invalid selection response")?;
+                if let Some(code) = error["code"].as_str().filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')) {
+                    return Err(json!({"code":code}).to_string());
+                }
+            }
+            return Err(format!("model selection failed: {}", reply.status));
+        }
         return Err(agent_text(reply_text(&reply_of(response).await?)));
     }
     let read_tool = match name {
@@ -498,6 +513,9 @@ async fn route_answer(
         }
         let text = reply_text(&reply);
         let Ok(value) = serde_json::from_str::<Value>(&text) else {
+            if name == "models_select" {
+                return Err("invalid selection response".into());
+            }
             journal(None);
             return Ok(Answer::Text(agent_text(text)));
         };
@@ -508,6 +526,13 @@ async fn route_answer(
     } else {
         tool_result_copy(name, value)
     };
+    if name == "models_select" {
+        let receipt = shape(name, args, value);
+        if args["mode"] != "plan" {
+            journal(Some(&receipt));
+        }
+        return Ok(Answer::Json(receipt));
+    }
     if !DIRECTOR_WRITES.contains(&name) || args.get("revision").is_none()
         || args["revision"].as_u64().and_then(|n| n.checked_add(1)) == value["revision"].as_u64()
     {
@@ -565,6 +590,8 @@ pub(crate) async fn chat_call(name: &str, args: &Value) -> Result<ChatAnswer, St
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod device_tests;
 
 pub(super) fn tool_step(id: &str, name: &str, args: &Value) -> Value {
     let visible = match (name, args.get("topic").and_then(Value::as_str)) {

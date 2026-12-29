@@ -118,6 +118,62 @@ pub(super) fn queue_items(setup: &Value) -> Result<&[Value], String> {
     Ok(items)
 }
 
+fn device_summary(value: &Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.iter().map(device_summary).collect()),
+        Value::Object(fields) => {
+            let mut result = json!({});
+            for (key, child) in fields {
+                match key.as_str() {
+                    "routes" | "targets" | "packages" | "closure" | "dependencies" | "missingRoles" if child.is_array() => {
+                        result[key] = device_summary(child);
+                    }
+                    "planId" if child.is_null() || child.as_str().is_some_and(|id| uuid::Uuid::parse_str(id).is_ok()) => {
+                        result[key] = child.clone();
+                    }
+                    "schema" | "route_id" | "release_id" | "releaseId" | "unitId" | "variant" | "family"
+                    | "engine" | "model" | "task" | "mode" | "kind" | "backend" | "build" | "protocol" | "abi"
+                    | "requested_backend" | "planned_backend" | "actual_backend" | "running_backend"
+                    | "state" | "installed" | "available" | "usable" | "selectable" | "selected" | "running" | "busy" | "held"
+                    | "reason" | "targetReason" | "packageReason" | "selection_reason" | "restartRequired"
+                    | "revision" | "deviceRevision" | "generation" | "selectedGeneration" | "previousGeneration"
+                    | "selectedReleaseId" | "previousReleaseId" | "installedReleaseId" | "runningReleaseId"
+                    | "targetId" | "requestedTargetId" | "plannedTargetId" | "confirmedTargetId"
+                    | "runningTargetId" | "pendingTargetId" | "previousTargetId"
+                    | "requiredBytes" | "availableBytes" | "localBytes" | "downloadBytes"
+                        if !child.is_object() && !child.is_array() => result[key] = device_summary(child),
+                    _ => {}
+                }
+            }
+            result
+        }
+        Value::String(s) if s.contains(['/', '\\', ':', '=', '@']) || s.contains("GPU-")
+            || s.starts_with("sk-") || uuid::Uuid::parse_str(s).is_ok() => Value::Null,
+        _ => value.clone(),
+    }
+}
+
+fn safe_settings(mut selection: Value) -> Value {
+    if let Some(fields) = selection.as_object_mut() {
+        fields.retain(|key, value| {
+            if !crate::engines::models::is_selection_key(key)
+                && !matches!(key.as_str(), "or_key_set" | "google_key_set" | "proxy_password_set" | "proxy_on"
+                    | "proxy_mode" | "proxy_kind" | "proxy_url" | "hf_mirror")
+            {
+                return false;
+            }
+            if value.is_object() || value.is_array()
+                || value.as_str().is_some_and(|s| s.contains(['\\', ':', '@', '=']) || s.starts_with('/')
+                    || s.contains("GPU-") || s.starts_with("sk-") || uuid::Uuid::parse_str(s).is_ok())
+            {
+                *value = Value::Null;
+            }
+            true
+        });
+    }
+    selection
+}
+
 /// Every component in one line: what it is, whether it is there, what it takes.
 pub(super) fn compact_models(setup: &Value) -> Value {
     let components: Vec<Value> = setup["components"]
@@ -132,6 +188,11 @@ pub(super) fn compact_models(setup: &Value) -> Value {
         })
         .collect();
     let mut models = json!({ "ready": setup["ready"], "driver_ok": setup["driverOk"], "download_pending_bytes": setup["downloadPending"], "components": components });
+    for key in ["engine_capabilities", "packages"] {
+        if let Some(value) = setup.get(key) {
+            models[key] = device_summary(value);
+        }
+    }
     if setup.get("queue").is_some() {
         match queue_items(setup) {
             Ok(items) => models["queue"] = json!({
@@ -467,6 +528,23 @@ pub(super) fn shape(name: &str, args: &Value, value: Value) -> Value {
     match name {
         "url_probe" => compact_probe(value),
         "models_status" => compact_models(&value),
+        "models_select" if args.get("id").is_some() => safe_settings(value),
+        "models_select" => {
+            let mut receipt = device_summary(&value);
+            if args["mode"] == "plan" {
+                receipt["mode"] = json!("plan");
+            }
+            receipt
+        }
+        "settings_get" => json!({
+            "settings": safe_settings(value["selection"].clone()),
+            "engine_capabilities": device_summary(&value["engine_capabilities"]),
+            "choices": {
+                "asr_engine": value["asr_engines"],
+                "llama_ubatch": value["llama_ubatches"], "higgs_ref_secs": value["higgs_ref_secs_opts"],
+                "local_backend": ["auto", "gpu", "vulkan", "cpu"], "tts_backend": ["auto", "gpu", "vulkan", "cpu"], "sep_backend": ["auto", "gpu", "vulkan", "cpu"], "diar_backend": ["auto", "gpu", "vulkan", "cpu"], "asr_backend": ["auto", "gpu", "vulkan", "cpu"],
+            },
+        }),
         "models_download" | "models_cancel_download" => {
             let mut answer = json!({});
             if let Some(paused) = value["paused"].as_bool() {
@@ -491,14 +569,6 @@ pub(super) fn shape(name: &str, args: &Value, value: Value) -> Value {
             Err(problem) => json!({ "error": problem }),
         },
         "job_get" => compact_job(&value),
-        "settings_get" => json!({
-            "settings": value["selection"],
-            "choices": {
-                "asr_engine": value["asr_engines"],
-                "llama_ubatch": value["llama_ubatches"], "higgs_ref_secs": value["higgs_ref_secs_opts"],
-                "local_backend": ["auto", "gpu", "vulkan", "cpu"], "tts_backend": ["auto", "gpu", "vulkan", "cpu"], "sep_backend": ["auto", "gpu", "vulkan", "cpu"], "diar_backend": ["auto", "gpu", "vulkan", "cpu"], "asr_backend": ["auto", "gpu", "vulkan", "cpu"],
-            },
-        }),
         "projects_list" => {
             let query = args.get("query").and_then(Value::as_str).unwrap_or_default().to_lowercase();
             let bound = |name: &str, end: bool| match args.get(name).and_then(Value::as_str) {

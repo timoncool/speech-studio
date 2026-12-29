@@ -149,7 +149,7 @@ pub(super) fn tools() -> &'static [Tool] {
             // ---------------------------------------------------------------- models and settings
             Tool {
                 name: "models_status",
-                description: "Installed models and engines, sizes, VRAM, required set readiness and download queue. queue.items includes past attempts, status, position (one-based while queued), progress and errorCode. Use id and attempt for control or studio_wait download_id. Without queue only legacy controls are available.",
+                description: "Inspect engine_capabilities.routes for mode, targets, build, packages, installation, targetReason and packageReason. Use models_select for device plans. Installed models and engines, sizes, VRAM, required set readiness and download queue. queue.items includes past attempts, status, position (one-based while queued), progress and errorCode. Use id and attempt for control or studio_wait download_id. Without queue only legacy controls are available.",
                 schema: nothing,
                 call: |_| get("/setup/status".into()),
             },
@@ -191,32 +191,49 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "models_select",
-                description: "Select a downloaded component by id from models_status, or an installed base profile by route_id and release_id from settings_get engine_capabilities.routes and its packages. Preserve targetId, revision and planId when published. No download. Selected does not mean running.",
+                description: "Select a component by id or a base profile by route_id and release_id. For devices, read settings_get or models_status engine_capabilities.routes. Use mode=plan with route_id, its package release_id and exact targetId. This records intent only. Review costs, plannedTargetId and restartRequired. Without planId stop and check reason. Confirm the same triple without mode, adding planId and revision unchanged. On conflict reread and replan. No download; selected is not running.",
                 schema: || json!({
                     "type":"object","additionalProperties":false,
                     "properties":{
                         "id":{"type":"string","minLength":1},
                         "route_id":{"type":"string","minLength":1},
                         "release_id":{"type":"string","minLength":1},
-                        "targetId":{"type":"string","minLength":1},
+                        "mode":{"type":"string","enum":["plan"]},
+                        "targetId":{"type":"string","pattern":"^t1-[0-9a-f]{64}$"},
                         "revision":{"type":"string","minLength":1},
                         "planId":{"type":"string","format":"uuid"}
                     },
                     "oneOf":[{"required":["id"],"maxProperties":1},
-                        {"required":["route_id","release_id"],"not":{"required":["id"]}}]
+                        {"required":["route_id","release_id"],"maxProperties":2},
+                        {"required":["mode","route_id","release_id","targetId"],"maxProperties":4},
+                        {"required":["route_id","release_id","targetId","planId","revision"],"maxProperties":5}]
                 }),
                 call: |args| {
                     use crate::engines::profiles::packages::Input;
-                    let input: Input = serde_json::from_value(args.clone()).map_err(|_| "invalid selection")?;
-                    if !input.valid() || matches!(input, Input::Slot { .. }) {
+                    let mut fields = args.as_object().ok_or("invalid selection")?.clone();
+                    let mode = fields.remove("mode");
+                    let count = fields.len();
+                    let input: Input = serde_json::from_value(Value::Object(fields)).map_err(|_| "invalid selection")?;
+                    let valid = match (&input, mode.as_ref()) {
+                        (Input::Component { .. }, None) => true,
+                        (Input::Route(_), None) if count == 2 => true,
+                        (Input::Route(_), mode) if args["targetId"].as_str().is_some_and(crate::app::endpoints::valid_target) => {
+                            match mode {
+                                Some(value) => value == "plan" && count == 3,
+                                None => count == 5 && args["planId"].is_string() && args["revision"].is_string(),
+                            }
+                        }
+                        _ => false,
+                    };
+                    if !valid || !input.valid() {
                         return Err("invalid selection".into());
                     }
-                    post("/engine/select".into(), json!(input))
+                    post("/engine/select".into(), args.clone())
                 },
             },
             Tool {
                 name: "settings_get",
-                description: "The studio's settings and the values each takes: the model variant of each stage (tts, mt, sep, asr, asr_engine: parakeet, nemotron, gigaam (asr: v4 or multilingual) or whisper = CrisperWhisper 2.0 turbo), where each local stage runs (diar_backend, the diarization device (the audio.cpp engine): auto, gpu, vulkan, cpu; sep_backend, the separation device: auto, gpu, vulkan, cpu; tts_backend, the device of voicing with Higgs (the audio.cpp engine) and Qwen3-TTS, whose build changes after a restart, local_backend, the common one, and asr_backend: auto, gpu, vulkan, cpu), the voicing switches (qc_asr, qc_duration, multitake, breath_on, speech_rate_on, emo_ref_on, duck_on, auto_shorten: rewrite the translation of lines that do not fit their slot and voice them again during a render, lead_into_silence: a line that does not fit starts up to a second earlier, into the silence before it, instead of being sped up; off by default), the memory limits (llama_ubatch, higgs_ref_secs), who translates and who reads frames (llm_provider, vision_provider: local = the studio's Gemma, server = a local OpenAI-compatible server at srv_url with the models srv_llm and srv_vision, openrouter = the cloud with or_llm and or_vision), the other cloud stages through OpenRouter (or_tts_on, or_tts_model, or_tts_voice, or_tts_autocast, or_asr_on, or_asr, or_concurrency), whether the proxy is on (proxy_on; proxy_settings_set sets its address), the stage benchmark (bench), and in Live who stops the studio when the person speaks over it (live_interrupt: agent - the default, you decide through voice_floor -, always or never) and how long it waits for your word before it stops by itself (live_interrupt_ms, 200 to 10000, 1200 by default), and how Live keeps the studio from hearing itself through the speakers (live_echo_guard: duplex - the default, the microphone not heard while the studio's sound is louder than it by 18 dB, 200 ms after it too, the person speaking over it heard at once; gate - the owner's voice gate on top, which needs the owner's voice enrolled; text - only a line heard while a phrase of the studio sounded and saying it is marked echo). The OpenRouter key is never shown: or_key_set says whether there is one.",
+                description: "Device availability comes from engine_capabilities.routes, not backend preference values. Match route_id, mode, targets and packages; inspect requested/planned/confirmed/running/pending/previous TargetId, reason and restartRequired. Use models_select to plan and confirm. The studio's settings and the values each takes: the model variant of each stage (tts, mt, sep, asr, asr_engine: parakeet, nemotron, gigaam (asr: v4 or multilingual) or whisper = CrisperWhisper 2.0 turbo), where each local stage runs (diar_backend, the diarization device (the audio.cpp engine): auto, gpu, vulkan, cpu; sep_backend, the separation device: auto, gpu, vulkan, cpu; tts_backend, the device of voicing with Higgs (the audio.cpp engine) and Qwen3-TTS, whose build changes after a restart, local_backend, the common one, and asr_backend: auto, gpu, vulkan, cpu), the voicing switches (qc_asr, qc_duration, multitake, breath_on, speech_rate_on, emo_ref_on, duck_on, auto_shorten: rewrite the translation of lines that do not fit their slot and voice them again during a render, lead_into_silence: a line that does not fit starts up to a second earlier, into the silence before it, instead of being sped up; off by default), the memory limits (llama_ubatch, higgs_ref_secs), who translates and who reads frames (llm_provider, vision_provider: local = the studio's Gemma, server = a local OpenAI-compatible server at srv_url with the models srv_llm and srv_vision, openrouter = the cloud with or_llm and or_vision), the other cloud stages through OpenRouter (or_tts_on, or_tts_model, or_tts_voice, or_tts_autocast, or_asr_on, or_asr, or_concurrency), whether the proxy is on (proxy_on; proxy_settings_set sets its address), the stage benchmark (bench), and in Live who stops the studio when the person speaks over it (live_interrupt: agent - the default, you decide through voice_floor -, always or never) and how long it waits for your word before it stops by itself (live_interrupt_ms, 200 to 10000, 1200 by default), and how Live keeps the studio from hearing itself through the speakers (live_echo_guard: duplex - the default, the microphone not heard while the studio's sound is louder than it by 18 dB, 200 ms after it too, the person speaking over it heard at once; gate - the owner's voice gate on top, which needs the owner's voice enrolled; text - only a line heard while a phrase of the studio sounded and saying it is marked echo). The OpenRouter key is never shown: or_key_set says whether there is one.",
                 schema: nothing,
                 call: |_| get("/engine/capabilities".into()),
             },
@@ -228,7 +245,7 @@ pub(super) fn tools() -> &'static [Tool] {
             },
             Tool {
                 name: "settings_set",
-                description: "Change one setting to a text value. TTS: tts_provider=local|openrouter|google, google_tts_model=<id without models/>, google_tts_mode=standard|batch|auto (auto: direct up to 10 phrases, batch from 11). Voice/autocast use or_tts_voice/or_tts_autocast, parallel requests use or_concurrency (1..16). Live: live_interrupt=always|agent|never, live_interrupt_ms=200..10000, live_echo_guard=duplex|gate|text. Applies from the next job. Secrets: openrouter_set_key, google_set_key; proxy: proxy_settings_set.",
+                description: "Use models_select, not settings_set or a GPU index, for exact device selection. Change one setting to a text value. TTS: tts_provider=local|openrouter|google, google_tts_model=<id without models/>, google_tts_mode=standard|batch|auto (auto: direct up to 10 phrases, batch from 11). Voice/autocast use or_tts_voice/or_tts_autocast, parallel requests use or_concurrency (1..16). Live: live_interrupt=always|agent|never, live_interrupt_ms=200..10000, live_echo_guard=duplex|gate|text. Applies from the next job. Secrets: openrouter_set_key, google_set_key; proxy: proxy_settings_set.",
                 schema: || object(json!({ "key": { "type": "string" }, "value": { "type": "string" } }), &["key", "value"]),
                 call: |args| {
                     let key = text(args, "key")?;
