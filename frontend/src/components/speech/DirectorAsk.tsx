@@ -1,15 +1,31 @@
-import { useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import FieldDictation from "../FieldDictation";
 import { useTranslation } from "react-i18next";
 import { Loader2, X } from "lucide-react";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
+import type { Block } from "../../lib/speech";
 
 const MINUTES = [1, 2, 3, 5, 10];
 
+type Props = {
+  mode: "extend" | "rewrite";
+  pid: string;
+  blocks: readonly Block[];
+  selected: readonly string[];
+  busy: boolean;
+  error: string | null;
+  onRun: (text: string, minutes: number) => void;
+  onClose: () => void;
+};
+
 /** What the director is asked inside an open project: where the script goes next, or how to word the chosen blocks anew. */
-export default function DirectorAsk({ mode, count, targetKey, busy, error, onRun, onClose }: { mode: "extend" | "rewrite"; count: number; targetKey: string; busy: boolean; error: string | null; onRun: (text: string, minutes: number) => void; onClose: () => void }) {
+export default function DirectorAsk({ mode, pid, blocks, selected, busy, error, onRun, onClose }: Props) {
   const { t } = useTranslation();
+  const count = selected.length;
+  const targetKey = useMemo(() => JSON.stringify([
+    mode, pid, blocks.map(block => [block.id, block.text, block.speaker, block.hidden]), selected,
+  ]), [mode, pid, blocks, selected]);
   const [text, setText] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const [minutes, setMinutes] = useState(3);
@@ -30,7 +46,7 @@ export default function DirectorAsk({ mode, count, targetKey, busy, error, onRun
           <span className="text-[var(--color-muted)]">{t(mode === "extend" ? "enrich.extendDirection" : "enrich.rewriteHow")}</span>
           <textarea ref={area} autoFocus value={text} onChange={(e) => setText(e.target.value)} rows={3} disabled={busy} placeholder={t(mode === "extend" ? "enrich.extendPlaceholder" : "enrich.rewritePlaceholder")} className={`w-full resize-y ${box}`} />
         </label>
-        <FieldDictation area={area} value={text} onChange={setText} targetKey={`${mode}:${targetKey}`} disabled={busy} />
+        <FieldDictation area={area} value={text} onChange={setText} targetKey={targetKey} disabled={busy} />
         {mode === "extend" && (
           <label className="flex items-center gap-2 text-[12px]">
             <span className="text-[var(--color-muted)]">{t("enrich.extendMinutes")}</span>

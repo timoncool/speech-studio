@@ -1,6 +1,8 @@
 import { act } from "react";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import DirectorAsk from "../src/components/speech/DirectorAsk";
+import FragmentRevoice from "../src/components/speech/FragmentRevoice";
+import { speechApi } from "../src/lib/speech";
 import { OwnRefField } from "../src/components/speech/BlockRow";
 import DirectorReviewAnnotations from "../src/components/speech/DirectorReviewAnnotations";
 import * as marks from "../src/lib/directorAnnotations";
@@ -58,16 +60,52 @@ async function dictate(button: HTMLButtonElement) {
   await act(async () => button.click());
 }
 
-it.each(["project", "text", "selection", "close"])("rejects late director dictation after %s", async change => {
+it("dictates into a normalized multiline fragment and submits literal line endings only on Run", async () => {
+  const audio = recording();
+  const submit = vi.spyOn(speechApi, "fragmentVoice").mockResolvedValue({ job_id: "job" });
+  const source = "\u{1f600}\r\nма\u0301ма\r中文\n!";
+  const line = block("line", source, [], { active: null });
+  const done = vi.fn();
+  const { container } = await mount(<FragmentRevoice pid="p" block={line} engine="local"
+    follow={async () => ({ adopted: true, passed: true })} onClose={vi.fn()} onDone={done} onWarn={vi.fn()} />);
+  const [area, phrase] = container.querySelectorAll("textarea");
+  const mic = container.querySelector<HTMLButtonElement>("button[data-person-only]")!;
+  expect(mic.disabled).toBe(true);
+  await act(async () => {
+    area.value = source.replace(/\r\n?/g, "\n");
+    area.setSelectionRange(4, 11);
+    area.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  });
+  expect(phrase.value).toBe("а\u0301ма\n中文");
+  phrase.focus();
+  phrase.setSelectionRange(0, 4);
+  await dictate(mic);
+  await audio.deliver();
+  expect(phrase.value).toBe("тише\n中文");
+  expect(submit).not.toHaveBeenCalled();
+  const run = Array.from(container.querySelectorAll("button"))
+    .find(button => button.textContent === "speech.fragmentRevoiceRun")!;
+  await act(async () => run.click());
+  expect(submit).toHaveBeenCalledExactlyOnceWith("p", "line", {
+    from: 4, to: 11, expect_text: source, expect_take: null, text: "тише\r中文",
+  });
+  expect(done).toHaveBeenCalledOnce();
+});
+
+it.each(["project", "text", "selection", "close", "speaker", "hidden"])("rejects late director dictation after %s", async change => {
   const audio = recording();
   const direct = vi.fn();
   const render = (changed: boolean) => {
     const pid = changed && change === "project" ? "other" : "p";
     const text = changed && change === "text" ? "replacement" : "original";
     const selected = changed && change === "selection" ? ["b"] : ["a"];
+    const blocks = [block("a", text, [], {
+      speaker: changed && change === "speaker" ? "Bob" : "Alice",
+      hidden: changed && change === "hidden",
+    }), block("b", "second")];
     return changed && change === "close" ? <></> :
-      <DirectorAsk mode={change === "text" ? "extend" : "rewrite"} count={selected.length}
-        targetKey={JSON.stringify([pid, [["a", text], ["b", "second"]], selected])}
+      <DirectorAsk mode={change === "text" ? "extend" : "rewrite"}
+        pid={pid} blocks={blocks} selected={selected}
         busy={false} error={null} onRun={direct} onClose={vi.fn()} />;
   };
   const { container, rerender } = await mount(render(false));
@@ -83,7 +121,8 @@ it.each(["project", "text", "selection", "close"])("rejects late director dictat
 it("keeps dictation across queue rerenders and runs only on explicit submit", async () => {
   const audio = recording();
   const run = vi.fn();
-  const render = (queue: number) => <DirectorAsk mode="rewrite" count={1} targetKey="same"
+  const render = (queue: number) => <DirectorAsk mode="rewrite"
+    pid="p" blocks={[block("a", "same")]} selected={["a"]}
     busy={false} error={null} onRun={(text, minutes) => run(queue, text, minutes)} onClose={vi.fn()} />;
   const { container, rerender } = await mount(render(0));
   const area = container.querySelector("textarea")!;

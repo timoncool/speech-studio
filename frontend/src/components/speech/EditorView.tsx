@@ -794,8 +794,8 @@ export function renderEditor(model: EditorModel) {
       <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}
         onPlay={listenFrom} onPause={pauseAudio} onResume={resumeAudio} onStop={stopAudio} onSkip={skip} onRate={changeRate} onShow={showBlock} onEdit={editSpoken} />
-      {asking && <DirectorAsk mode={asking.mode} count={selected.length} busy={enriching} error={asking.error}
-        targetKey={JSON.stringify([pid, blocks.map(block => [block.id, block.text]), selected])}
+      {asking && <DirectorAsk mode={asking.mode} busy={enriching} error={asking.error}
+        pid={pid} blocks={blocks} selected={selected}
         onRun={(text, minutes) => void direct(text, minutes)} onClose={() => setAsking(null)} />}
       {enriched && (
         <EnrichDialog changes={enriched.changes} refused={enriched.refused} mode={enriched.mode} onClose={() => setEnriched(null)}
