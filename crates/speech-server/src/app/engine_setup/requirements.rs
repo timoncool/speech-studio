@@ -7,7 +7,7 @@ use serde::Serialize;
 use speech_engines::supertonic;
 use speech_setup::{Component, ComponentStatus, Extract, FileSpec};
 
-use crate::engines::{acpp, qwen_tts as qwen};
+use crate::engines::{acpp, hw, models, qwen_tts as qwen};
 
 const QWEN_ENGINE: &str = "qwen3-tts-engine";
 
@@ -26,6 +26,8 @@ pub struct Plan {
     pub(crate) submitted_blocks: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
     pub key: String,
     pub backend: Option<&'static str>,
     #[serde(skip)]
@@ -160,11 +162,71 @@ pub(super) fn requested(data: &Path, models: &Path, manifest: &[Component], keys
 }
 
 fn resolve(repo_root: &Path, models_root: &Path, snapshot: Snapshot<'_>) -> Vec<Plan> {
-    let device = qwen::resolve_build(models_root).map(|build| (build, acpp::component(build)));
+    let device = synthesis_device(models_root);
     let external = device.as_ref().ok().and_then(|&(build, _)| {
         std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").map(|_| acpp::exe(repo_root, build))
     });
-    plans_for(snapshot, device, external.as_deref())
+    let mut plans = plans_for(snapshot, device.as_ref().map(|(build, _)| (*build, acpp::component(*build)))
+        .map_err(|reason| reason.to_string()), external.as_deref());
+    for plan in &mut plans {
+        match &device {
+            Ok((_, target)) => plan.target_id = target.clone(),
+            Err(reason) => plan.reason = Some(reason),
+        }
+    }
+    plans
+}
+
+fn synthesis_device(root: &Path) -> Result<(Build, Option<String>), &'static str> {
+    use crate::components::capabilities::targets::{target_device, target_id, visible_cards};
+    let selection = models::try_load_selection(root).map_err(|_| "selection_invalid")?;
+    let saved = &selection["device_selection"]["tts_backend"];
+    let choice = models::server_choice(root, "tts_backend");
+    if models::LAUNCH.get().is_some_and(|launch| launch.library == root && !launch.unchanged()) {
+        return Err("visibility_changed");
+    }
+    let build = acpp::build_for(choice).map_err(|_| "backend_unavailable")?;
+    let inventory = matches!(build, Build::Cuda12 | Build::Cuda13 | Build::Vulkan)
+        .then(hw::refresh_local_inventory);
+    let cards = inventory.as_deref().map(visible_cards);
+    if !saved.is_null() {
+        if saved["backend"] != choice { return Err("selection_changed"); }
+        match &cards {
+            Some(cards) => models::check_target(saved, cards)?,
+            None => models::check_target(saved, &[])?,
+        }
+    } else if matches!(choice, "gpu" | "auto") && selection.get("gpu_index").is_some_and(|i| i != "auto") {
+        return Err("identity_unknown");
+    }
+    let target = match build {
+        Build::Metal => None,
+        Build::Cpu => Some(target_id("cpu", ())),
+        Build::Cuda12 | Build::Cuda13 | Build::Vulkan => {
+            let inventory = inventory.as_deref().ok_or("device_unknown")?;
+            let backend = if build == Build::Vulkan { "vulkan" } else { "gpu" };
+            let mut matches = cards.as_ref().ok_or("device_unknown")?.iter()
+                .filter(|card| card.backend == backend && card.slot == 0);
+            let card = matches.next().ok_or("device_missing")?;
+            if matches.next().is_some() { return Err("identity_unknown"); }
+            if !card.supported { return Err("backend_unavailable"); }
+            let device = target_device(inventory, &card.id)?;
+            match inventory.resolve(&device).map_err(|_| "device_missing")? {
+                hw::LocalDevice::Cuda(cuda) => {
+                    let hw::Availability::Available(list) = &inventory.cuda else { return Err("device_unknown") };
+                    let actual = speech_setup::build::build_for_card(cuda.compute.ok_or("device_unknown")?,
+                        list.cuda_driver.ok_or("device_unknown")?);
+                    if actual != Some(build) { return Err("backend_conflict"); }
+                }
+                hw::LocalDevice::Vulkan(_) if build == Build::Vulkan => {}
+                _ => return Err("backend_conflict"),
+            }
+            Some(card.id.clone())
+        }
+    };
+    if models::try_load_selection(root).map_err(|_| "selection_invalid")? != selection {
+        return Err("selection_changed");
+    }
+    Ok((build, target))
 }
 
 pub(super) fn executable_identity(path: &Path) -> std::io::Result<speech_setup::FileIdentity> {
@@ -200,7 +262,7 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
         let mut plan = Plan {
             key, backend, state: State::Ready, reason: None, parts: Vec::new(), download_bytes: 0,
             build: device.as_ref().ok().map(|(build, _)| *build),
-            submitted_blocks: Vec::new(), target: None, external_server: None,
+            submitted_blocks: Vec::new(), target: None, target_id: None, external_server: None,
             external_identity: None,
             verified: Vec::new(),
         };

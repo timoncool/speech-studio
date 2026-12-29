@@ -1,4 +1,5 @@
 use super::{ProfileSelection, ProfileSnapshot};
+use acpp_server::asset::Build;
 use crate::app::component_sessions::{Action, Plan, Request, Sessions};
 use crate::components::packages::Snapshot;
 use crate::engines::{acpp, hw, models, qwen_tts};
@@ -104,6 +105,36 @@ fn owner(row: &Value, models_root: &Path, settings: &Value) -> Check<&'static st
     Ok(id)
 }
 
+fn route_build(row: &Value) -> Check<Option<Build>> {
+    let target = if let Some(id) = row["plannedTargetId"].as_str() {
+        let mut matches = row["targets"].as_array().ok_or("target_missing")?.iter()
+            .filter(|target| target["targetId"] == id);
+        let target = matches.next().ok_or("target_missing")?;
+        if matches.next().is_some() { return Err("identity_unknown"); }
+        if target["backend"] != row["planned_backend"] { return Err("target_conflict"); }
+        if !matches!(target["state"].as_str(), Some("ready" | "missing")) {
+            return Err("target_unavailable");
+        }
+        Some(target)
+    } else if row["requestedTargetId"].is_string() || row["targetReason"].is_string() {
+        return Err("target_missing");
+    } else {
+        None
+    };
+    match row["planned_backend"].as_str() {
+        Some("cpu") => Ok(Some(Build::Cpu)),
+        Some("metal") => Ok(Some(Build::Metal)),
+        Some("vulkan") => Ok(Some(Build::Vulkan)),
+        Some("cuda") => match target.and_then(|t| t["build"].as_str()) {
+            Some("cuda12") => Ok(Some(Build::Cuda12)),
+            Some("cuda13") => Ok(Some(Build::Cuda13)),
+            _ => Err("backend_unavailable"),
+        },
+        _ if target.is_none() && row["engine"] != "audio.cpp" => Ok(None),
+        _ => Err("backend_unavailable"),
+    }
+}
+
 fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
     release_id: Option<&str>) -> Check<Vec<Plan>>
 {
@@ -115,6 +146,7 @@ fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
         None => legacy_family(id),
     };
     if unit.family != family { return Err("unsupported_family"); }
+    let build = route_build(row)?;
     let mut plans = Vec::new();
     for release in unit.releases.iter().filter(|r| release_id.is_none_or(|s| s == r.release_id)) {
         if extension.is_some_and(|(_, _, r)| release.protocol != r.protocol || release.abi != r.abi) {
@@ -124,16 +156,24 @@ fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
         for variant in variants {
             let request = Request { unit_id: id.into(), release_id: release.release_id.clone(),
                 variant: variant.clone(), digest: snapshot.digest(), action: Action::Select, offline: true };
+            let expected = if let Some(build) = build {
+                let Ok(selection) = snapshot.resolve(build, std::slice::from_ref(&request.unit_id),
+                    &[(request.unit_id.clone(), request.release_id.clone())].into(),
+                    [(request.unit_id.clone(), request.variant.clone())].into()) else { continue };
+                Some(selection)
+            } else {
+                None
+            };
             let plan = match sessions.prepare(request) {
                 Ok(plan) => plan,
                 Err(e) if e.to_string() == "digest_changed" => return Err("digest_changed"),
                 Err(_) => continue,
             };
             let selection = plan.selection();
-            if selection.builds().iter().any(|b| b.backend != "any" && row["planned_backend"] != b.backend
-                && !(row["planned_backend"] == "cuda" && row["targets"].as_array().is_some_and(|targets|
-                    targets.iter().any(|t| t["targetId"] == row["plannedTargetId"] && t["build"] == b.backend))))
-            { continue; }
+            // Never offer a host-default receipt for a different device closure.
+            if expected.as_ref().is_some_and(|s| !s.same_execution(selection)) { continue; }
+            if build.is_none() && selection.builds().iter()
+                .any(|b| b.backend != "any" && row["planned_backend"] != b.backend) { continue; }
             if selection.choices().iter().any(|c| c.unit_id != id &&
                 !(id.starts_with("qwen3-tts") && c.unit_id == "qwen3-tts-codec"))
             { continue; }
@@ -168,12 +208,29 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
         let local = if installed { selection.bytes() } else { plan.local_bytes().map_err(|_| "verification_failed")? };
         let selected = plan.profile_selected(row["route_id"].as_str().ok_or("route_missing")?)
             .map_err(|_| "selection_changed")?;
-        let files: Vec<_> = selection.files().iter().map(|f| json!({
-            "fileId":f.file_id,"role":f.role,"bytes":f.bytes
+        let transfer = if local < selection.bytes() {
+            let transfer = plan.transfer().map_err(|_| "verification_failed")?;
+            if transfer.bytes() != selection.bytes() - local { return Err("selection_changed"); }
+            Some(transfer)
+        } else {
+            None
+        };
+        let mut missing_roles = Vec::new();
+        let files: Vec<_> = selection.files().iter().map(|f| {
+            let destination = f.root.destination(&f.path);
+            let missing = transfer.as_ref().is_some_and(|transfer| transfer.pins().iter()
+                .any(|pin| Path::new(pin.dest_rel).ends_with(&destination) && pin.sha256 == f.sha256));
+            if missing { missing_roles.push(&f.role); }
+            json!({"fileId":f.file_id,"role":f.role,"bytes":f.bytes,"missing":missing})
+        }).collect();
+        let closure: Vec<_> = selection.choices().iter().zip(selection.builds()).map(|(c, b)| json!({
+            "unitId":c.unit_id,"releaseId":c.release_id,"variant":c.variant,"backend":b.backend
         })).collect();
         let dependencies: Vec<_> = selection.choices().iter().filter(|c| c.unit_id != id)
             .map(|c| json!({"unitId":c.unit_id,"releaseId":c.release_id,"variant":c.variant})).collect();
         result.push(json!({
+            "route_id":row["route_id"],"targetId":row["plannedTargetId"],"revision":row["revision"],
+            "closure":closure,"missingRoles":missing_roles,
             "unitId":id,"family":choice.family,"release_id":choice.release_id,"variant":choice.variant,
             "protocol":choice.protocol,"abi":choice.abi,"generation":status["available"],
             "files":files,"dependencies":dependencies,"localBytes":local,"downloadBytes":selection.bytes()-local,
@@ -287,13 +344,19 @@ pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> 
 }
 
 #[cfg(test)]
+mod device_tests;
+
+#[cfg(test)]
+pub(crate) use tests::fixture;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::components::capabilities;
     use sha2::{Digest, Sha256};
     use std::fs;
 
-    fn fixture() -> Snapshot {
+    pub(crate) fn fixture() -> Snapshot {
         let sha: String = Sha256::digest(b"abc").iter().map(|b| format!("{b:02x}")).collect();
         let doc = json!({"format":1,"files":[{
             "file_id":"sample","role":"weights","root":"models","bytes":3,"sha256":sha,
@@ -309,7 +372,7 @@ mod tests {
         Snapshot::fixture(speech_setup::package_catalogue::parse(&serde_json::to_vec(&doc).unwrap()).unwrap())
     }
 
-    fn route() -> Value {
+    pub(super) fn route() -> Value {
         let mut row = capabilities::route("audio.cpp", "audio8_tts", acpp::AUDIO8, "tts",
             acpp_server::Mode::Streaming, false);
         row["planned_backend"] = json!("cpu");

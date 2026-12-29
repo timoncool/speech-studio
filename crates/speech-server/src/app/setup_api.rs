@@ -389,6 +389,13 @@ pub(super) async fn setup_storage(State(st): State<AppState>) -> Response {
 /// POST /setup/storage/move {target} — move the models folder (junction/symlink left behind), or {target:null}
 /// to bring it back into the studio folder. Refused while a download or a studio job is running.
 pub(super) async fn setup_storage_move(State(st): State<AppState>, Json(body): Json<model_storage::MoveRequest>) -> Response {
+    // A queued job takes its session read permit only when the worker starts.
+    // Taking the exclusive permit just to reject the move can fail that job.
+    if st.jobs.list(None).await.iter().any(|job| matches!(job["status"].as_str(), Some("queued" | "running"))) {
+        return (StatusCode::CONFLICT, Json(json!({
+            "error":"busy", "detail":"Wait for running jobs to finish before moving models."
+        }))).into_response();
+    }
     let dl = st.downloads.clone();
     let _mutation = match tokio::task::spawn_blocking(move || dl.begin_mutation(None)).await {
         Ok(Ok(guard)) => guard,

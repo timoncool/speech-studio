@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::component_sessions::{Action, Request};
-use crate::components::packages::{Selection, Snapshot};
+use crate::components::packages::Snapshot;
 use crate::model_storage;
 use serde_json::json;
 
@@ -40,17 +40,6 @@ fn failure(error: anyhow::Error) -> DlError {
     DlError::new(code, code)
 }
 
-fn resolve(snapshot: &Snapshot, request: &Request) -> anyhow::Result<Selection> {
-    let backend = if matches!(request.variant.as_str(), "cpu" | "q8_0") {
-        acpp_server::asset::Build::Cpu
-    } else {
-        speech_setup::build::build()
-    };
-    snapshot.resolve(backend, std::slice::from_ref(&request.unit_id),
-        &[(request.unit_id.clone(), request.release_id.clone())].into(),
-        [(request.unit_id.clone(), request.variant.clone())].into())
-}
-
 impl Downloads {
     pub(crate) fn package_job(&self, id: &str) -> Result<bool, DlError> {
         Ok(self.snapshot()?.queue.items.iter().any(|job| job.id == id
@@ -63,23 +52,24 @@ impl Downloads {
             || folder.is_some() && (!target.offline || !matches!(target.action, Action::Install | Action::Repair | Action::Update)) {
             return Err(invalid());
         }
-        let snapshot = Snapshot::current();
+        let root = &self.inner.repo_root;
+        let sessions = model_storage::sessions(root);
+        let snapshot = sessions.catalogue();
         if hex(&snapshot) != target.digest { return Err(DlError::new("digest_changed", "Catalogue changed")); }
         let release = snapshot.units().and_then(|units| units.iter().find(|u| u.unit_id == target.unit_id))
             .and_then(|unit| unit.releases.iter().find(|r| r.release_id == target.release_id)).ok_or_else(invalid)?;
         if !release.builds.iter().any(|b| b.variant == target.variant) { return Err(invalid()); }
         let request = Request { unit_id: target.unit_id, release_id: target.release_id, variant: target.variant,
             digest: snapshot.digest(), action: target.action, offline: target.offline };
-        let root = &self.inner.repo_root;
         let _permit = model_storage::writer(root)?;
-        let plan = model_storage::sessions(root).prepare(request.clone()).map_err(failure)?;
+        let plan = sessions.prepare(request.clone()).map_err(failure)?;
         if request.action == Action::Update {
             let status = serde_json::to_value(plan.status().map_err(failure)?).map_err(|_| invalid())?;
             if status["held"] == true { return Err(DlError::new("held", "Package held")); }
         }
         if let Some(folder) = folder {
             let _mutation = self.begin_mutation(None)?;
-            let selection = resolve(&snapshot, &request).map_err(failure)?;
+            let selection = plan.selection();
             let stage = tempfile::tempdir_in(&self.inner.models_root)?;
             speech_setup::TransferPlan::stage_offline(folder, stage.path(), selection.files()).map_err(|e| {
                 if e.code == "disk_space" { e } else { DlError::new("offline_import_failed", "Invalid package files") }
@@ -93,10 +83,10 @@ impl Downloads {
 }
 
 pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
-    let snapshot = Snapshot::current();
+    let sessions = model_storage::sessions(root);
+    let snapshot = sessions.catalogue();
     let mut rows = Vec::new();
     let Some(units) = snapshot.units() else { return Ok(rows) };
-    let sessions = model_storage::sessions(root);
     let digest = hex(&snapshot);
     for unit in units {
         let mut available = Vec::new();
@@ -107,18 +97,28 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
                 if !variants.insert(&build.variant) { continue; }
                 let request = Request { unit_id: unit.unit_id.clone(), release_id: release.release_id.clone(),
                     variant: build.variant.clone(), digest: snapshot.digest(), action: Action::Install, offline: true };
-                let Ok(selection) = resolve(&snapshot, &request) else { continue };
-                let plan = sessions.prepare(request)?;
+                let plan = match sessions.prepare(request) {
+                    Ok(plan) => plan,
+                    Err(error) if error.to_string() == "digest_changed" => return Err(error),
+                    Err(_) => continue,
+                };
                 let status = serde_json::to_value(plan.status()?)?;
                 let key = status["available"].as_str().ok_or_else(|| anyhow::anyhow!("missing generation key"))?;
                 keys.insert(key.to_owned(), release.release_id.clone());
-                available.push((release, build, selection, status));
+                available.push((release, plan, status));
             }
         }
-        for (release, build, selection, status) in available {
+        for (release, plan, status) in available {
+            let selection = plan.selection();
+            let (_, build) = selection.choices().iter().zip(selection.builds())
+                .find(|(choice, _)| choice.unit_id == unit.unit_id)
+                .ok_or_else(|| anyhow::anyhow!("missing_unit"))?;
             let name = |key: &Value| key.as_str().and_then(|k| keys.get(k));
             let selected = name(&status["selected"]);
             let installed = status["verified"] == true;
+            let download_bytes = if installed { 0 } else {
+                selection.bytes().checked_sub(plan.local_bytes()?).ok_or_else(|| anyhow::anyhow!("invalid_size"))?
+            };
             let held = status["held"] == true;
             let current = status["selected"] == status["available"];
             let running = status["in_use"].as_array().and_then(|keys| keys.iter().find_map(name));
@@ -143,7 +143,7 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
                 "installedReleaseId":installed.then_some(&release.release_id), "selectedReleaseId":selected,
                 "runningReleaseId":running, "previousReleaseId":name(&status["previous"]),
                 "held":held, "busy":busy, "restartRequired":status["restart_required"],
-                "reason":release.reason, "downloadBytes":selection.bytes(),
+                "reason":release.reason, "downloadBytes":download_bytes,
                 "dependencies":dependencies, "actions":actions
             }));
         }
