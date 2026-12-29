@@ -65,7 +65,7 @@ pub(in crate::listening) struct Preview {
     source: Source,
     pub(in crate::listening) settings: lp::Settings,
     prompt: Option<String>,
-    fixes: Vec<lp::Fix>,
+    base: ListenProject,
 }
 
 impl Request {
@@ -104,12 +104,12 @@ impl Request {
         let source = Source::read(workspace, pid, &project)?;
         let prompt = lp::whisper_prompt(&project);
         let selected = profile.is_some();
-        let mut settings = project.settings;
+        let mut settings = project.settings.clone();
         if !selected {
             settings.lang = self.lang.clone();
             settings.engine = self.engine.clone();
         }
-        Ok(Preview { pid: pid.into(), request: self, source, settings, prompt, fixes: project.fixes })
+        Ok(Preview { pid: pid.into(), request: self, source, settings, prompt, base: project })
     }
 
     fn choice(&self, p: &ListenPaths) -> Result<AsrChoice, String> {
@@ -178,15 +178,25 @@ impl Request {
 }
 
 impl Preview {
-    fn verify(&self, workspace: &Path, pid: &str) -> Result<(), String> {
+    fn checked_revision(&self, workspace: &Path, pid: &str) -> Result<u64, String> {
         if pid != self.pid {
             return Err(format!("{PROJECT_CHANGED}: wrong project"));
         }
         let (project, revision) = storage::snapshot(workspace, pid)?;
-        if revision != self.request.rev
+        if revision < self.request.rev || revision > 9_007_199_254_740_991
             || project.recognition_generation != self.request.recognition_generation
+            || project.settings != self.base.settings || project.made != self.base.made
+            || project.origin != self.base.origin || project.key != self.base.key
+            || project.version != self.base.version || project.source != self.base.source
             || Source::read(workspace, pid, &project)? != self.source
         {
+            return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
+        }
+        Ok(revision)
+    }
+
+    fn verify(&self, workspace: &Path, pid: &str) -> Result<(), String> {
+        if self.checked_revision(workspace, pid)? != self.request.rev {
             return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
         }
         Ok(())
@@ -195,12 +205,24 @@ impl Preview {
     pub(in crate::listening) fn run(self, p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
         check_cancelled()?;
         self.verify(&p.workspace, pid)?;
-        let choice = match self.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
-            Some(profile) => crate::listening::model_routes::asr(p, profile, &self.settings.lang)?.0,
-            None => self.request.choice(p)?,
+        let resolve = || match self.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
+            Some(profile) => crate::listening::model_routes::asr(p, profile, &self.settings.lang).map(|pair| pair.0),
+            None => self.request.choice(p),
         };
+        let choice = resolve()?;
         self.run_with(&p.workspace, pid, progress, |wav, work| {
-            recognise_local(p, &choice, wav, work, &self.settings, LocalPass::Preview, self.prompt.clone(), progress)
+            let lines = recognise_local(p, &choice, wav, work, &self.settings, LocalPass::Preview, self.prompt.clone(), progress)?;
+            check_cancelled()?;
+            let route = |choice: &AsrChoice| match choice {
+                AsrChoice::Ggml { build, model, .. } => (std::mem::discriminant(build), None, Some(model.file)),
+                AsrChoice::Server { build, choice, model, .. } => (std::mem::discriminant(build), Some(*choice), Some(model.file)),
+                AsrChoice::CrisperWhisper { build, choice, .. } => (std::mem::discriminant(build), Some(*choice), None),
+            };
+            if route(&resolve()?) != route(&choice) {
+                return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
+            }
+            crate::listening::model_routes::verify_packages(p, &self.base)?;
+            Ok(lines)
         })
     }
 
@@ -219,9 +241,11 @@ impl Preview {
         crate::audio::media::slice_window(&self.source.path, &wav, offset, end, 16_000)?;
         check_cancelled()?;
         step(progress, t!("listen-step-asr"), 45);
+        self.verify(workspace, pid)?;
+        check_cancelled()?;
         let heard = recognise(&wav, work.path())?;
         check_cancelled()?;
-        let lines = request.lines(heard, offset, &self.fixes)?;
+        let lines = request.lines(heard, offset, &self.base.fixes)?;
         let mut speakers = serde_json::Map::new();
         if !lines.is_empty() {
             speakers.insert("preview-0".into(), json!(t!("listen-speaker-n", n = 1i64)));
@@ -231,9 +255,13 @@ impl Preview {
             "start": request.start, "end": request.end, "engine": request.engine, "lang": request.lang,
             "lines": lines, "speakers": speakers,
         });
-        self.verify(workspace, pid)?;
         check_cancelled()?;
         step(progress, t!("listen-step-done", lines = lines.len() as i64), 100);
+        let revision = self.checked_revision(workspace, pid)?;
+        check_cancelled()?;
+        if revision != request.rev {
+            return Ok(json!({"conflict": PROJECT_CHANGED, "current_rev": revision, "candidate": result}));
+        }
         Ok(result)
     }
 }
@@ -351,29 +379,43 @@ mod tests {
     }
 
     #[test]
-    fn manual_edit_and_new_recognition_invalidate_the_candidate() {
-        for recognition in [false, true] {
+    fn manual_edit_keeps_both_versions_only_for_the_same_recording_and_route() {
+        for change in ["manual", "recognition", "route", "origin", "source"] {
             let root = tempfile::tempdir().unwrap();
             let ws = root.path();
             let preview = fixture(ws);
             let mut edited = None;
             let result = preview.run_with(ws, PID, &|_| {}, |_, _| {
                 let (mut project, rev) = storage::snapshot(ws, PID)?;
-                if recognition {
+                if change == "recognition" {
                     storage::commit_recognition(ws, PID, rev, project)?;
                 } else {
                     project.lines[0].text = "Соколова-Иванова".into();
+                    match change {
+                        "route" => project.settings.engine = "parakeet".into(),
+                        "origin" => project.origin = "other.wav".into(),
+                        "source" => fs::write(&preview.source.path, b"replacement").unwrap(),
+                        _ => {}
+                    }
                     storage::save_exact(ws, PID, rev, &project)?;
                 }
                 edited = Some(original(ws));
                 Ok(vec![phrase("Соколов", 0.5, 1.0)])
             });
             assert_eq!(original(ws), edited.unwrap());
-            assert!(result.unwrap_err().starts_with(PROJECT_CHANGED));
-            if !recognition {
+            if change == "manual" {
                 let (current, revision) = storage::snapshot(ws, PID).unwrap();
                 assert_eq!(current.lines[0].text, "Соколова-Иванова");
                 assert_eq!(preview.request.rev, revision - 1);
+                let conflict = result.unwrap();
+                assert_eq!(conflict["conflict"], "project_changed");
+                assert_eq!(conflict["current_rev"], revision);
+                assert!(conflict.get("lines").is_none());
+                assert_eq!(conflict["candidate"]["rev"], preview.request.rev);
+                assert_eq!(conflict["candidate"]["lines"][0]["text"], "Соколов");
+                assert!(preview.run_with(ws, PID, &|_| {}, |_, _| panic!("stale start")).unwrap_err().starts_with(PROJECT_CHANGED));
+            } else {
+                assert!(result.unwrap_err().starts_with(PROJECT_CHANGED));
             }
         }
     }

@@ -179,10 +179,43 @@ it.each(["edit", "project", "generation"])("handles a delayed result after %s", 
   if (scenario === "project") expect(root.querySelector("dialog")).toBeNull();
   else {
     expect(dialog.querySelector('[role="alert"]')).toBeTruthy();
-    expect(dialog.textContent).toContain("Смирнов,");
-    if (scenario === "edit") expect(dialog.textContent).toContain("Петрова,");
-    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+    if (scenario === "edit") {
+      expect(dialog.textContent).toContain("Смирнов,");
+      expect(dialog.textContent).toContain("Петрова,");
+      expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+    } else {
+      expect(dialog.textContent).not.toContain("Смирнов,");
+      expect(dialog.textContent).not.toContain("Петрова,");
+    }
   }
+  expect(writes).toEqual([]);
+});
+
+it.each(["manual", "source", "generation", "route", "pid", "revision", "cancel"])("checks read-only conflict after %s", async scenario => {
+  const { dialog, run } = await open();
+  vi.mocked(api.watchJob).mockImplementationOnce(async () => {
+    saved.lines[0] = line("first", 0, ["Смирнова-Иванова,", "hello"]);
+    revision++;
+    if (scenario === "source") saved.source = "other.wav";
+    if (scenario === "generation") saved.recognition_generation = 4;
+    if (scenario === "route") saved.settings.lang = "en";
+    if (scenario === "cancel") throw new Error("cancelled");
+    return { conflict: "project_changed", current_rev: scenario === "revision" ? 10 : 9,
+      candidate: { ...answer, project_id: scenario === "pid" ? "q" : "p" } };
+  });
+  await run();
+  expect(dialog.querySelector('[role="alert"]')).toBeTruthy();
+  if (scenario === "manual") {
+    expect(dialog.textContent).toContain(i18n.t("idea07.stale"));
+    expect(dialog.textContent).toContain("Смирнова-Иванова,");
+    expect(dialog.textContent).toContain("Смирнов,");
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')?.disabled).toBe(true);
+    expect(button(dialog, i18n.t("idea07.apply", { n: "0" })).disabled).toBe(true);
+  } else {
+    expect(dialog.textContent).not.toContain("Смирнова-Иванова,");
+    expect(dialog.textContent).not.toContain("Смирнов,");
+  }
+  expect(posts()).toHaveLength(1);
   expect(writes).toEqual([]);
 });
 

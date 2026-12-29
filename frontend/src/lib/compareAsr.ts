@@ -1,15 +1,31 @@
-import { separator, transcriptParts, type ListenLine, type ListenProject, type ListenWord, type Token } from "./listen";
+import { recognitionGeneration, separator, transcriptParts, type ListenLine, type ListenProject, type ListenWord, type Token } from "./listen";
 import type { Revision } from "./subtitleBounds";
 
 export const localEngines = ["parakeet", "nemotron", "gigaam", "whisper"] as const;
 export type RangeRequest = Revision & { start: number; end: number; engine: typeof localEngines[number]; lang: string };
 type Preview = RangeRequest & { project_id: string; lines: ListenLine[]; speakers: Record<string, string> };
+type Conflict = { conflict: "project_changed"; current_rev: number; candidate: Preview };
+
+export function sameRecording(base: ListenProject, current: ListenProject) {
+  return current.kind === base.kind && current.version === base.version && current.source === base.source
+    && current.created === base.created && current.origin === base.origin && current.duration === base.duration
+    && current.key === base.key && recognitionGeneration(current) === recognitionGeneration(base)
+    && JSON.stringify(current.settings) === JSON.stringify(base.settings)
+    && JSON.stringify(current.made) === JSON.stringify(base.made);
+}
+
+export function validConflict(value: unknown, pid: string, request: RangeRequest): value is Conflict {
+  const result = value as Conflict;
+  return result?.conflict === "project_changed" && Number.isSafeInteger(result.current_rev)
+    && result.current_rev > request.rev && validPreview(result.candidate, pid, request);
+}
 
 export function validPreview(value: unknown, pid: string, request: RangeRequest): value is Preview {
   const result = value as Preview;
   const inside = (item: ListenWord | ListenLine) => Number.isFinite(item?.start) && Number.isFinite(item.end)
     && item.start >= request.start && item.start <= item.end && item.end <= request.end;
-  return result?.project_id === pid && Object.entries(request).every(([key, field]) => result[key as keyof RangeRequest] === field)
+  return result?.project_id === pid && !("conflict" in result) && !("candidate" in result) && !("current_rev" in result)
+    && Object.entries(request).every(([key, field]) => result[key as keyof RangeRequest] === field)
     && !!result.speakers && typeof result.speakers === "object" && Array.isArray(result.lines)
     && result.lines.every(line => inside(line) && typeof line.text === "string" && typeof result.speakers[line.speaker] === "string"
       && Array.isArray(line.words) && line.words.length > 0 && line.words.every(word => inside(word)

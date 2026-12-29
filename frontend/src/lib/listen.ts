@@ -31,6 +31,7 @@ export type LegacySpeakerMark = {
 };
 export type SpeakerMark = FullSpeakerMark | LegacySpeakerMark;
 export type ListenProject = {
+  key?: string;
   speaker_marks?: SpeakerMark[];
   recognition_generation?: number;
   kind: "listening"; version: number; name: string; created: number; source: string; origin: string; duration: number;
@@ -123,11 +124,14 @@ export const listenApi = {
   transcribe: (pid: string) => postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, {}),
   rangePreview: (pid: string, { rev, recognition_generation, start, end, engine, lang }: RangeRequest) =>
     postCoded<{ job_id: string }>(`/listen/${pid}/transcribe`, { mode: "range_preview", rev, recognition_generation, start, end, engine, lang }),
-  async checkRangeBase(pid: string, rev: number, project: ListenProject) {
+  async checkRangeBase(pid: string, rev: number, project: ListenProject, conflictRev?: number) {
     // Decoding a second signed snapshot would supersede the editor's base even at the same revision.
     const response = await apiFetch(`${BASE}/listen/${pid}`, { cache: "no-store" });
     if (!response.ok) return coded<never>(response);
     const current: ListenProject = await response.json();
+    if (conflictRev !== undefined) {
+      return response.headers.get("x-project-rev") === String(conflictRev) ? current : null;
+    }
     return response.headers.get("x-project-rev") === String(rev) && current.source === project.source
       && current.created === project.created && recognitionGeneration(current) === recognitionGeneration(project)
       ? null : current;

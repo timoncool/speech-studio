@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { recognitionGeneration, snapshotRev } from "../../lib/api";
-import { applyTerms, compareTerms, localEngines, phrase, validPreview, type Difference, type RangeRequest } from "../../lib/compareAsr";
+import { applyTerms, compareTerms, localEngines, phrase, sameRecording, validConflict, validPreview, type Difference, type RangeRequest } from "../../lib/compareAsr";
 import { useEscapeLayer } from "../../lib/escape";
 import { followJob } from "../../lib/followJob";
 import { listenApi, tokensOf, type ListenProject } from "../../lib/listen";
@@ -14,13 +14,14 @@ type Props = {
   pid: string; editor: ReturnType<typeof useListenProject>; selection: NonNullable<Selection>;
   hidden: Set<string>; editedLines: Set<string>; onClose: () => void; onApplied: () => void;
 };
-type Review = { base: ListenProject; request: RangeRequest; rows: Difference[] };
+type Review = { pid: string; base: ListenProject; request: RangeRequest; rows: Difference[]; readOnly: boolean };
 
 export default function CompareAsr({ pid, editor, selection, hidden, editedLines, onClose, onApplied }: Props) {
   const { t, i18n } = useTranslation();
   const panel = useRef<HTMLDialogElement>(null);
   const alert = useRef<HTMLParagraphElement>(null);
   const current = useRef(editor);
+  const currentPid = useRef(pid);
   const serial = useRef(0);
   const committing = useRef(false);
   const project = editor.project!;
@@ -55,13 +56,21 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
 
   useLayoutEffect(() => {
     current.current = editor;
+    currentPid.current = pid;
     if (!review) return;
+    if (review.pid !== pid || !sameRecording(review.base, project)) {
+      setReview(undefined);
+      setRemote(undefined);
+      setStale(false);
+      setError(t("idea07.invalid"));
+      return;
+    }
     function invalidate() {
       if (!committing.current && (editor.project !== review?.base || !editor.isDiagnosticCurrent())) setStale(true);
     }
     invalidate();
     return editor.diagnosticActivity.subscribe(invalidate);
-  }, [editor, review]);
+  }, [editor, review, pid, project, t]);
 
   useEffect(() => { if (error || stale) alert.current?.focus(); }, [error, stale]);
 
@@ -70,6 +79,9 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
     const ticket = ++serial.current;
     setBusy(true);
     setError("");
+    setReview(undefined);
+    setRemote(undefined);
+    setStale(false);
     try {
       await editor.flushStrict();
       if (serial.current === ticket) setPending(ticket);
@@ -98,11 +110,19 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
         if (serial.current !== ticket) return;
         const answer = await followJob(job_id, "analyze");
         if (serial.current !== ticket) return;
-        if (!validPreview(answer, pid, request)) throw new Error(t("idea07.invalid"));
-        setReview({ base: project, request, rows: compareTerms(project, selected, hidden, answer) });
+        const conflict = validConflict(answer, pid, request) ? answer : undefined;
+        const candidate = conflict ? conflict.candidate : answer;
+        if (!validPreview(candidate, pid, request)) throw new Error(t("idea07.invalid"));
+        // A completed job can arrive after another recognition, before the editor has reloaded.
+        const changed = await listenApi.checkRangeBase(pid, rev, project, conflict?.current_rev);
+        if (serial.current !== ticket) return;
+        const latest = current.current.project;
+        if (currentPid.current !== pid || !latest || !sameRecording(project, latest)
+          || (conflict && !changed) || (changed && !sameRecording(project, changed))) throw new Error(t("idea07.invalid"));
+        setReview({ pid, base: project, request, rows: compareTerms(project, selected, hidden, candidate), readOnly: !!changed });
         setChoices(new Set());
-        setRemote(undefined);
-        setStale(!editor.isDiagnosticCurrent());
+        setRemote(changed || undefined);
+        setStale(!!changed || !editor.isDiagnosticCurrent());
       } catch (problem) {
         if (serial.current === ticket) setError(errorText(problem));
       } finally {
@@ -116,7 +136,7 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
   }, [pending, editor, project, pid, engine, lang, start, end, selection, initial, hidden, t]);
 
   async function apply() {
-    if (!review || busy || stale || !choices.size) return;
+    if (!review || review.readOnly || review.pid !== pid || busy || stale || !choices.size) return;
     const { base, request, rows } = review;
     const ticket = ++serial.current;
     const fresh = () => current.current.project === base && current.current.isDiagnosticCurrent()
@@ -127,6 +147,11 @@ export default function CompareAsr({ pid, editor, selection, hidden, editedLines
     try {
       const changed = await listenApi.checkRangeBase(pid, request.rev, base);
       if (ticket !== serial.current) return;
+      if (currentPid.current !== pid || (changed && !sameRecording(base, changed))) {
+        setReview(undefined);
+        setStale(false);
+        throw new Error(t("idea07.invalid"));
+      }
       if (changed || !fresh()) {
         setStale(true);
         if (changed) {
