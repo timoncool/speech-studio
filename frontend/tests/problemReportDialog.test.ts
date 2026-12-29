@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,14 +9,23 @@ import type { Kind } from "../src/lib/reportPreview";
 const apiFetch = vi.hoisted(() => vi.fn());
 const translation = vi.hoisted(() => ({ language: "en", localize: false }));
 vi.mock("../src/lib/api", () => ({ apiFetch, BASE: "" }));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({
-  i18n: translation,
-  t: (key: string, params?: { minutes?: number }) => {
-    if (params?.minutes) return key + ":" + params.minutes;
-    if (!translation.localize) return key;
-    return key.split(".").reduce<Record<string, unknown>>((node, part) => node[part] as Record<string, unknown>, bundles[translation.language as Lang]);
-  },
-}) }));
+vi.hoisted(() => {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url !== "/settings/ui-lang" || init.method !== "PUT") throw new Error(`Unexpected fetch: ${url}`);
+    return new Response(null, { status: 204 });
+  });
+});
+vi.mock("react-i18next", async importOriginal => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
+  useTranslation: () => ({
+    i18n: translation,
+    t: (key: string, params?: { minutes?: number }) => {
+      if (params?.minutes) return key + ":" + params.minutes;
+      if (!translation.localize) return key;
+      return key.split(".").reduce<Record<string, unknown>>((node, part) => node[part] as Record<string, unknown>, bundles[translation.language as Lang]);
+    },
+  }),
+}));
 
 type DialogModule = { default: ComponentType<{ open: boolean; onClose: () => void }> };
 const { default: Dialog } = await vi.importActual<DialogModule>("../src/components/settings/ProblemReportDialog.tsx");
@@ -318,6 +328,12 @@ it("offers an explicit safe template with no Hub and leaves the draft intact", a
   expect(link().search).toBe("?template=1-bug.yml");
   expect(container.querySelector('[role="status"]')?.textContent).toBe("report.cleanTemplate");
   expect(container.querySelectorAll("textarea")[1].value).toBe("me@example.com");
+  fill("Playback stops", "Press play", "Sound");
+  expect(boxes()[1].checked).toBe(false);
+  expect(link().search).toBe("?template=1-bug.yml");
+  act(() => boxes()[1].click());
+  expect(link().searchParams.get("steps")).toBe("Press play");
+  expect(container.querySelector('[role="status"]')).toBeNull();
   expect(requests()).toHaveLength(1);
 });
 

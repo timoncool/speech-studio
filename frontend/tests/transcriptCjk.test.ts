@@ -6,7 +6,16 @@ import Transcript from "../src/components/listening/Transcript";
 import { activeToken, mergeNext, splitLine, tokensOf, type ListenLine } from "../src/lib/listen";
 import { findTranscriptWordMatches } from "../src/lib/transcriptFuzzy";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.hoisted(() => {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url !== "/settings/ui-lang" || init.method !== "PUT") throw new Error(`Unexpected fetch: ${url}`);
+    return new Response(null, { status: 204 });
+  });
+});
+vi.mock("react-i18next", async importOriginal => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
 vi.mock("../src/lib/api", () => ({ BASE: "" }));
 vi.mock("../src/components/Hint", () => ({ Tip: () => null }));
 

@@ -1,10 +1,20 @@
+// @vitest-environment happy-dom
 import { act, createElement, type ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { appVersion } from "../src/lib/appVersion";
 import { issueReportUrl } from "../src/lib/links";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
+vi.hoisted(() => {
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url !== "/settings/ui-lang" || init.method !== "PUT") throw new Error(`Unexpected fetch: ${url}`);
+    return new Response(null, { status: 204 });
+  });
+});
+vi.mock("react-i18next", async importOriginal => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+}));
 const apiFetch = vi.hoisted(() => vi.fn());
 vi.mock("../src/lib/api", () => ({ apiFetch, BASE: "" }));
 
