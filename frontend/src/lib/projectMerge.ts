@@ -315,6 +315,15 @@ function mergeBlock(
   const both = base !== undefined && local !== undefined && server !== undefined;
   const out = both ? mergeFields(base, local, server, path, conflicts,
     ["takes", "review", "approved_take", "approved_take_inferred"], ["params", "mix"]) : { ...(local ?? server!) };
+  // Disabling sampling and editing its seed cannot be combined independently.
+  if (both && base.params && !!local.params !== !!server.params && local.seed_override !== server.seed_override
+    && (local.params ? local : server).seed_override !== base.seed_override) {
+    conflicts.add(path + ".seed_override");
+    out.params = local.params;
+    if (local.seed_override === undefined) delete out.seed_override;
+    else out.seed_override = local.seed_override;
+  }
+  if (!out.params) delete out.seed_override;
   const takes = both ? mergeTakes(before, mine, theirs, path, conflicts) : local ? mine : theirs;
   out.takes = [...takes.values()].sort((a, b) => a.n - b.n);
 

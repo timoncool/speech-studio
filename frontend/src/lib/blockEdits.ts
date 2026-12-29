@@ -1,7 +1,33 @@
 import { baseBundles } from "../locales/additions";
 import { ApiError } from "./api";
 import { isCloudEngine } from "./engines";
-import { engineOf, reviewableTake, sameRecording, type Block, type Chapter, type SpeechProject, type speechApi } from "./speech";
+import { engineOf, reviewableTake, sameRecording, type Block, type Chapter, type EngineCaps, type SpeechProject, type speechApi } from "./speech";
+
+export function blockSeed(project: SpeechProject, block: Block, confirmed: boolean, patch: (change: Partial<Block>) => void,
+  flush: () => Promise<void>, report: (error: unknown) => void) {
+  if (project.settings.one_voice) return;
+  const override = block.seed_override;
+  const projectBase = project.settings.params.seed;
+  const next = confirmed ? project.status?.[block.id]?.next_seed : undefined;
+  return {
+    override, projectBase, next,
+    commit(change: Pick<Partial<Block>, "params" | "seed_override">) {
+      // The writer groups edits until its debounce is flushed. Keep both adjacent edits out of this undo step.
+      void flush().catch(report);
+      patch(change);
+      void flush().catch(report);
+    },
+  };
+}
+
+export function clearUnsupportedSeeds(project: SpeechProject, engines: readonly EngineCaps[] | null | undefined) {
+  if (!engines) return;
+  for (const chapter of project.chapters) for (const block of chapter.blocks) {
+    if (typeof block.seed_override !== "number") continue;
+    const engine = engineOf(project, block);
+    if (engines.find(item => item.id === engine)?.deterministic_seed === false) block.seed_override = null;
+  }
+}
 
 export function patchReviewedBlock(block: Block, change: Partial<Block>): void {
   const id = block.id;
@@ -9,6 +35,7 @@ export function patchReviewedBlock(block: Block, change: Partial<Block>): void {
   const { review, approved_take, ...fields } = change;
   delete fields.approved_take_inferred;
   Object.assign(block, fields);
+  if (Object.hasOwn(change, "params") && !block.params) delete block.seed_override;
   if (review === "" || review === "fix") {
     block.review = review;
     block.approved_take = null;
@@ -44,6 +71,7 @@ export function unvoicedCopy(block: Block, id: string): Block {
     voice: block.voice, engine: block.engine, lang: block.lang, fx: block.fx,
     direction: block.direction, hidden: block.hidden, word_notes: [],
     params: block.params ? { ...block.params } : block.params,
+    ...(block.params && block.seed_override !== undefined ? { seed_override: block.seed_override } : {}),
     ab: undefined, review: undefined, approved_take: undefined, approved_take_inferred: undefined,
     mix: undefined, cut_previous: undefined,
   };
@@ -148,6 +176,7 @@ export async function planSpeechSplit(project: SpeechProject, ids: readonly stri
             next.voice = null;
             next.engine = undefined;
             next.params = undefined;
+            delete next.seed_override;
           }
           return next;
         });

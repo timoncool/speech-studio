@@ -45,6 +45,8 @@ export type Block = {
   lang?: string;
   /** The block's own sampling, over its speaker's and the project's. */
   params?: SpeechParams | null;
+  /** Missing keeps params.seed; null follows the project, not the speaker. */
+  seed_override?: number | null;
   /** The block's voice effect: one of VOICE_FX, `none` to take its speaker's off, empty for its speaker's. */
   fx?: string;
   /** The clip's montage from the track editor; the take file stays as it is. */
@@ -62,6 +64,7 @@ export type Marker = "red" | "amber" | "green" | "blue" | "violet";
 export const MARKERS: Record<Marker, string> = { red: "#ff6b6b", amber: "#ffc46b", green: "#7ee0c3", blue: "#4cc2ff", violet: "#b8a4ff" };
 export type Chapter = { id: string; title: string; blocks: Block[] };
 export type SeedMode = "fixed" | "random" | "inc" | "dec";
+export type NextSeed = { base: number; mode: "inc" | "dec"; take: number; seed: number };
 export type SpeechParams = { temperature: number; top_k: number; top_p: number; seed_mode: SeedMode; seed: number; max_tokens: number; steps: number; speed: number };
 export type ParamSpec = { key: "temperature" | "top_k" | "top_p" | "max_tokens" | "steps" | "speed"; kind: "float" | "int"; min: number; max: number; step: number; default: number };
 export type EnginePreset = { id: string; name: string; gender: "female" | "male"; native: string; description: string };
@@ -129,7 +132,7 @@ export type SpeechProject = {
   cast_fx?: Record<string, string>;
   /** A project made from a book: its title, author and cover file. */
   book?: { title: string; author: string; cover: string | null } | null;
-  status?: Record<string, { state: BlockState; key: string; fit?: "fits" | "tight" | "impossible" }>;
+  status?: Record<string, { state: BlockState; key: string; fit?: "fits" | "tight" | "impossible"; next_seed?: NextSeed }>;
   /** The book's or the play's own tracks beside the voices, mixed into the export. */
   tracks?: Track[];
 };

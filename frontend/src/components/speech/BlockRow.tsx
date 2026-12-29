@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { ArrowDown, ArrowUp, AudioLines, ChevronDown, Combine, Eye, EyeOff, GripVertical, Loader2, Pause, Pin, Play, Plus, RefreshCw, Scale, Scissors, SlidersHorizontal, SpellCheck, Square, Trash2, X } from "lucide-react";
 import { activeTake, cueTime, MARKERS, speechApi, withCase, type Block, type BlockState, type Chapter, type Marker, type QcCheck, type SpeechParams, type StressWord, type Take } from "../../lib/speech";
 import { api } from "../../lib/api";
-import { chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
+import { type blockSeed, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
 import type { EditorModel } from "./ProjectEditor";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
@@ -271,7 +271,7 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
+export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, seed, changeEngine, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
   found?: RegExp | null;
   foundHere?: boolean;
@@ -306,6 +306,8 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
   simple: boolean;
   /** The sampling the block gets from its speaker or the project when it has none of its own. */
   inheritedParams: SpeechParams;
+  seed?: ReturnType<typeof blockSeed>;
+  changeEngine?: BlockActions["patch"];
   /** The character's variants this block can speak with: its base voice, the voice it gets from its speaker, and each variant. */
   variants: VariantChoices | null;
   tint: string;
@@ -371,7 +373,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           block={{ voice, lang, ownRef: block.own_ref, variants }}
           className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockEngine")}
-          <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={lang} onChange={(engine) => a.patch({ engine })}
+          <EngineSelect value={block.engine ?? null} projectEngine={projectEngine} inheritEngine={speakerEngine ?? projectEngine} voice={voice} lang={lang} onChange={(engine) => (changeEngine ?? a.patch)({ engine })}
             inherit={speakerEngine ? t("speech.engineAsSpeaker") : t("speech.engineAsProject")} label={t("speech.blockEngine")}
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         </label>
@@ -404,7 +406,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
         </label>
         {!simple && (
           <div className="col-span-full">
-            <OwnParams engine={engine} value={block.params} inherited={inheritedParams} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
+            <OwnParams engine={engine} value={block.params} inherited={inheritedParams} seed={seed} label={t("speech.ownParamsBlock")} onChange={(v) => a.patch({ params: v })} />
           </div>
         )}
         {block.takes.length > 1 && take && <TakeCompare block={block} active={take.n} playingTake={playingTake} onAB={a.ab} />}
@@ -545,7 +547,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
             <span aria-hidden className="w-7 shrink-0 text-right text-[12px] mono tabnum text-[var(--color-muted)]">{index + 1}</span>
             <label className="min-w-0 w-32 @xl/row:flex-1 wrap-anywhere text-[11px] text-[var(--color-muted)]">
               {t("speech.speaker")}
-              <input list="speech-speakers" value={block.speaker} onChange={(e) => a.patch({ speaker: e.target.value })} aria-label={t("speech.speaker")}
+              <input list="speech-speakers" value={block.speaker} onChange={(e) => (changeEngine ?? a.patch)({ speaker: e.target.value })} aria-label={t("speech.speaker")}
                 className="block w-full min-w-0 rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-1.5 py-1 text-[12px] font-semibold truncate hover:border-[var(--color-accent)] focus:outline-2 focus:outline-[var(--color-accent)]" style={{ color: tint }} />
             </label>
           </div>

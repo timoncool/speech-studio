@@ -1,0 +1,80 @@
+{
+  "en": {
+    "fk009": {
+      "base": "Base seed",
+      "invalid": "Enter an integer from 0 to 2147483647.",
+      "set": "Set block seed",
+      "reset": "Use project seed ({{seed}})",
+      "project": "Using the project seed",
+      "legacy": "Using the seed saved in the block parameters",
+      "own": "Using a custom block seed",
+      "random": "Random: the seed is unknown until synthesis.",
+      "next": "Seed for take {{take}}: {{seed}}"
+    }
+  },
+  "ru": {
+    "fk009": {
+      "base": "Базовый сид",
+      "invalid": "Введите целое число от 0 до 2147483647.",
+      "set": "Задать сид блока",
+      "reset": "Взять сид проекта ({{seed}})",
+      "project": "Используется сид проекта",
+      "legacy": "Используется сид из сохранённых параметров блока",
+      "own": "У блока свой сид",
+      "random": "Случайный сид станет известен только после синтеза.",
+      "next": "Сид для дубля {{take}}: {{seed}}"
+    }
+  },
+  "zh": {
+    "fk009": {
+      "base": "基础种子",
+      "invalid": "请输入 0 到 2147483647 之间的整数。",
+      "set": "设置文本块种子",
+      "reset": "使用项目种子（{{seed}}）",
+      "project": "正在使用项目种子",
+      "legacy": "正在使用文本块参数中保存的种子",
+      "own": "正在使用文本块的自定义种子",
+      "random": "随机种子在合成后才会确定。",
+      "next": "第 {{take}} 次录制的种子：{{seed}}"
+    }
+  },
+  "es": {
+    "fk009": {
+      "base": "Semilla base",
+      "invalid": "Introduce un entero entre 0 y 2147483647.",
+      "set": "Fijar semilla del bloque",
+      "reset": "Usar la semilla del proyecto ({{seed}})",
+      "project": "Se usa la semilla del proyecto",
+      "legacy": "Se usa la semilla guardada en los parámetros del bloque",
+      "own": "Se usa una semilla personalizada del bloque",
+      "random": "La semilla aleatoria solo se conoce tras la síntesis.",
+      "next": "Semilla para la toma {{take}}: {{seed}}"
+    }
+  },
+  "fr": {
+    "fk009": {
+      "base": "Graine de départ",
+      "invalid": "Saisissez un entier entre 0 et 2147483647.",
+      "set": "Définir la graine du bloc",
+      "reset": "Utiliser la graine du projet ({{seed}})",
+      "project": "Graine du projet utilisée",
+      "legacy": "Graine enregistrée dans les paramètres du bloc utilisée",
+      "own": "Graine personnalisée du bloc utilisée",
+      "random": "La graine aléatoire ne sera connue qu’après la synthèse.",
+      "next": "Graine pour la prise {{take}} : {{seed}}"
+    }
+  },
+  "pt": {
+    "fk009": {
+      "base": "Semente inicial",
+      "invalid": "Insira um número inteiro de 0 a 2147483647.",
+      "set": "Definir a semente do bloco",
+      "reset": "Usar a semente do projeto ({{seed}})",
+      "project": "Usando a semente do projeto",
+      "legacy": "Usando a semente salva nos parâmetros do bloco",
+      "own": "Usando uma semente personalizada do bloco",
+      "random": "A semente aleatória só será conhecida após a síntese.",
+      "next": "Semente para a tomada {{take}}: {{seed}}"
+    }
+  }
+}

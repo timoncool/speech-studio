@@ -14,7 +14,7 @@ import { AGENT_ACTION, bridgeError, SECRET } from "../../lib/mcpBridge";
 import { matches } from "../../lib/shortcuts";
 import { useStore } from "../../store";
 import { BOOK_STAGES, STAGE_FACTS, STATUS_FILTERS, type BookStage, type BookStageFact, type StatusFilter } from "../../lib/blockFilter";
-import { chapterVoiceEngine, patchReviewedBlock } from "../../lib/blockEdits";
+import { blockSeed, chapterVoiceEngine, clearUnsupportedSeeds, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
 import ErrorNote from "../ErrorNote";
@@ -332,6 +332,11 @@ export function renderEditor(model: EditorModel) {
   }
   // A listen is between two blocks while its queue waits and nothing sounds: the transport keeps its pause and stop.
   const waiting = !playing && queue.length > 0;
+  const editEngine: typeof edit = change => edit(draft => {
+    const next = change(draft);
+    clearUnsupportedSeeds(next, engines);
+    return next;
+  });
   const menuTarget = menu ? blocks.find((b) => b.id === menu.id) ?? null : null;
   const menuPresent = menuIds().filter((id) => blockIndex.has(id));
   const zoom = menu ? currentUiZoom() : 1;
@@ -587,7 +592,7 @@ export function renderEditor(model: EditorModel) {
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
             </label>
             <label className="flex items-start gap-2 text-[12px] cursor-pointer">
-              <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => edit((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
+              <input type="checkbox" checked={!!project.settings.one_voice} onChange={(e) => editEngine((p) => { p.settings.one_voice = e.target.checked; return p; })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
               <span>{t("speech.oneVoice")} <Hint text={t("speech.oneVoiceHint")} /></span>
             </label>
             <Tip text={t("speech.autoCastHint")} className="flex">
@@ -604,7 +609,7 @@ export function renderEditor(model: EditorModel) {
               <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
               <EngineSelect value={project.cast_engines?.[s] ?? null} projectEngine={project.settings.engine} inheritEngine={project.settings.engine} voice={project.cast[s] || project.settings.voice || null} lang={project.settings.lang}
-                onChange={(e, v) => edit((p) => { const all = { ...(p.cast_engines ?? {}) }; if (e) all[s] = e; else delete all[s]; p.cast_engines = all; if (v) p.cast[s] = v; else if (v === null) delete p.cast[s]; return p; })}
+                onChange={(e, v) => editEngine((p) => { const all = { ...(p.cast_engines ?? {}) }; if (e) all[s] = e; else delete all[s]; p.cast_engines = all; if (v) p.cast[s] = v; else if (v === null) delete p.cast[s]; return p; })}
                 inherit={t("speech.engineAsProject")} label={t("speech.engineFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1 text-[11px] text-[var(--color-muted)]" />
               <div className="mt-1">
@@ -699,6 +704,15 @@ export function renderEditor(model: EditorModel) {
                   const rendering = !!job && runCovers(job, b, stateOf(b));
                   const note = notes[b.id];
                   const row = () => <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={stateOf(b)} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
+                    seed={panel === b.id ? blockSeed(project, b, model.isDiagnosticCurrent(), actions(b).patch, flushStrict, error => setJobError(errorText(error))) : undefined}
+                    changeEngine={change => {
+                      touchBlock(b.id);
+                      editEngine(p => {
+                        const at = locate(p, b.id);
+                        if (at) patchReviewedBlock(p.chapters[at[0]].blocks[at[1]], change);
+                        return p;
+                      });
+                    }}
                     stressing={!!stressing?.includes(b.id)} doubts={note && note.text === b.text ? note.words : []}
                     selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
                     found={found.re} foundHere={found.current === b.id} />;
@@ -794,7 +808,7 @@ export function renderEditor(model: EditorModel) {
           }}
           onClose={() => setRecast(null)} />
       )}
-      {settings && <ProjectSettings project={project} onChange={edit} onClose={() => setSettings(false)} />}
+      {settings && <ProjectSettings project={project} onChange={editEngine} onClose={() => setSettings(false)} />}
       {(() => {
         const target = fragment ? blocks.find((b) => b.id === fragment) : null;
         return target ? <FragmentRevoice pid={pid} block={target} engine={engineOf(project, target)} follow={(jobId) => followJob(jobId, "synth")}
