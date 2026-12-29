@@ -20,6 +20,7 @@ import { openSettings } from "../../lib/settingsNav";
 import { LANG_CHOICES } from "./langs";
 import EngineSelect from "./EngineSelect";
 import DeliveryDialog from "./DeliveryDialog";
+import ActingHelp from "../performance/ActingHelp";
 import IpaReadingText from "./IpaReadingText";
 import { ActingContext } from "../../lib/performance/editor";
 import { ipaClient, type IpaView } from "../../lib/ipaAnnotations";
@@ -457,6 +458,7 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
           className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40">
           {t("speech.deliveryOpen")}
         </button>
+        <ActingHelp speaker={block.speaker} blockId={block.id} />
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.takes")} <Hint text={t("hint.takes")} />
           <div className="mt-1 flex items-center gap-1">
             <select value={block.active ?? ""} onChange={(e) => {

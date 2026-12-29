@@ -5,6 +5,7 @@ import { binding } from "../../lib/shortcuts";
 import { useEngines, voiceName } from "../../lib/engines";
 import { useEscapeLayer } from "../../lib/escape";
 import { named } from "../../lib/a11y";
+import ActingHelp from "../performance/ActingHelp";
 
 /** A character's voice changed across the project (Pandrator Recast): the blocks it touches, before anything changes;
  * the old takes stay in each block's history and undo takes the change back. */
@@ -19,13 +20,14 @@ export default function RecastDialog({ speaker, from, to, blocks, engine, onAppl
   const name = (v: string | null) => (v ? voiceName(v, engines, engine) : t("speech.voiceAsProject"));
   return (
     <div className="fixed inset-0 z-[60] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="recast-title" className="w-[min(94vw,520px)] max-h-[86vh] flex flex-col rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="recast-title" className="w-[min(94%,520px)] max-h-[86%] overflow-auto wrap-anywhere flex flex-col rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2">
           <Users size={15} className="text-[var(--color-accent)]" />
           <h2 id="recast-title" className="font-semibold">{t("recast.title", { speaker })}</h2>
           <button onClick={onClose} {...named(t("a11y.close"))} className="ml-auto text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={16} /></button>
         </div>
         <p className="mt-2 text-[13px]">{name(from)} → <span className="font-semibold">{name(to)}</span></p>
+        <ActingHelp speaker={speaker} />
         <p className="mt-1 text-[12px] text-[var(--color-muted)]">{t("recast.touches", { n: blocks.length, voiced })}</p>
         <ol className="mt-2 flex-1 min-h-0 overflow-y-auto space-y-1 text-[12px]">
           {blocks.map((b) => (

@@ -6,6 +6,7 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react";
 import { useEscapeLayer } from "../../lib/escape";
+import ActingHelp from "../performance/ActingHelp";
 import { useEngines } from "../../lib/engines";
 import { activeTake, sameRecording, type Block } from "../../lib/speech";
 import { editTextareaSource, pendingTextareaSource, textareaSourceRange, textareaText } from "../../lib/textareaSource";
@@ -201,6 +202,7 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           <button type="button" aria-label={t("a11y.close")} onClick={dismiss} className="p-2"><X size={16} /></button>
         </header>
         <div className="min-h-0 space-y-3 overflow-y-auto p-3">
+          <ActingHelp speaker={block.speaker} blockId={block.id} />
           {(target || mode !== "initial") && <button type="button" className={button} disabled={saving || (!reading && !target)}
             onClick={() => setMode(reading ? "delivery" : "reading")}>
             {t(reading ? "speech.deliveryTitle" : "readingMode.open")}

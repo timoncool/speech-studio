@@ -33,6 +33,7 @@ import DirectorAsk from "./DirectorAsk";
 import EnrichDialog from "./EnrichDialog";
 import Transport from "./Transport";
 import RecastDialog from "./RecastDialog";
+import { MannerHost } from "../performance/ActingHelp";
 import EnsembleCast from "./EnsembleCast";
 import EditProposal from "./EditProposal";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
@@ -427,6 +428,7 @@ export function renderEditor(model: EditorModel) {
     <BlockDictation key={pid} pid={pid} blocks={blocks} selected={selected} edit={edit} locate={locate} flushStrict={flushStrict}
       isCurrent={model.isDiagnosticCurrent} undo={undo} canUndo={canUndo}
       subscribe={model.diagnosticActivity.subscribe} editorBack={editorBack}>
+    <MannerHost pid={pid} project={project}>
     <main inert={!!currentBook?.preview}
       onChangeCapture={guardEditorInput}
       onClickCapture={guardEditorInput}
@@ -652,7 +654,7 @@ export function renderEditor(model: EditorModel) {
             {speakers.map((s) => (
             <div key={s} className={`block text-[11px] ${project.settings.one_voice ? "opacity-50" : ""}`}>
               <span className="flex items-baseline gap-1.5"><span className="font-semibold" style={{ color: tintOf(s) }}>{s}</span><span className="text-[10px] tabnum text-[var(--color-muted)]">{t("speech.castBlocks", { n: blocks.filter((b) => b.speaker === s && !b.hidden).length })}</span><Hint text={t("hint.castCard")} /></span>
-              <VoicePicker engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
+              <VoicePicker mannerSpeaker={s} engine={project.cast_engines?.[s] || project.settings.engine} value={project.cast[s] ?? null} onChange={(v) => castVoice(s, v)} inherit={t("speech.voiceAsProject")} label={t("speech.voiceFor", { speaker: s })}
                 className="mt-1 w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]" />
               <EngineSelect value={project.cast_engines?.[s] ?? null} projectEngine={project.settings.engine} inheritEngine={project.settings.engine} voice={project.cast[s] || project.settings.voice || null} lang={project.settings.lang}
                 onChange={(e, v) => editEngine((p) => { const all = { ...(p.cast_engines ?? {}) }; if (e) all[s] = e; else delete all[s]; p.cast_engines = all; if (v) p.cast[s] = v; else if (v === null) delete p.cast[s]; return p; })}
@@ -946,6 +948,7 @@ export function renderEditor(model: EditorModel) {
         </>
       )}
     </main>
+    </MannerHost>
     {currentBook?.preview && <div ref={bookDialog} className="contents" data-book-escape-guard={currentBook.guardEscape}
       onClickCapture={event => rememberApplyOutcome(event.target)}>
       <BookImport preview={currentBook.preview} into={pid} beforeSubmit={beforeBookSubmit}

@@ -1,0 +1,56 @@
+{
+  "en": {
+    "fk038": {
+      "role": "Role style",
+      "block": "Block style",
+      "noRole": "This role has no unique character ID. Check the cast.",
+      "stale": "The project has changed. Reopen the editor.",
+      "off": "Style is turned off for this block."
+    }
+  },
+  "ru": {
+    "fk038": {
+      "role": "Манера роли",
+      "block": "Манера блока",
+      "noRole": "У роли нет однозначного идентификатора. Проверьте состав.",
+      "stale": "Проект изменился. Откройте редактор заново.",
+      "off": "Для этого блока манера отключена."
+    }
+  },
+  "zh": {
+    "fk038": {
+      "role": "角色风格",
+      "block": "文本块风格",
+      "noRole": "此角色没有唯一标识。请检查角色分配。",
+      "stale": "项目已更改。请重新打开编辑器。",
+      "off": "此文本块已禁用风格。"
+    }
+  },
+  "es": {
+    "fk038": {
+      "role": "Estilo del personaje",
+      "block": "Estilo del bloque",
+      "noRole": "El personaje no tiene un identificador único. Revisa el reparto.",
+      "stale": "El proyecto ha cambiado. Vuelve a abrir el editor.",
+      "off": "El estilo está desactivado para este bloque."
+    }
+  },
+  "pt": {
+    "fk038": {
+      "role": "Estilo do personagem",
+      "block": "Estilo do bloco",
+      "noRole": "O personagem não tem um identificador único. Confira o elenco.",
+      "stale": "O projeto mudou. Abra o editor novamente.",
+      "off": "O estilo está desativado neste bloco."
+    }
+  },
+  "fr": {
+    "fk038": {
+      "role": "Style du personnage",
+      "block": "Style du bloc",
+      "noRole": "Ce personnage n’a pas d’identifiant unique. Vérifiez la distribution.",
+      "stale": "Le projet a changé. Rouvrez l’éditeur.",
+      "off": "Le style est désactivé pour ce bloc."
+    }
+  }
+}

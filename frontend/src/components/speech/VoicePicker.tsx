@@ -9,6 +9,7 @@ import { isCloudEngine, useEngines } from "../../lib/engines";
 import { DUB_LANGS } from "../../lib/i18n";
 import type { EngineCaps, OwnRef } from "../../lib/speech";
 import Combobox, { type ComboOption } from "../Combobox";
+import ActingHelp from "../performance/ActingHelp";
 import VoiceVariants, { type VariantChoices } from "./VoiceVariants";
 
 type BlockSelection = {
@@ -36,7 +37,8 @@ function blockSource(caps: EngineCaps, { voice, ownRef, matchPrevious }: BlockSe
  * first — alone when it does not clone, beside the library when it does. `inherit` adds "as the project". */
 const RECORD = "\u0000record";
 
-export default function VoicePicker({ value, onChange, inherit, label, className, engine, block }: {
+export default function VoicePicker({ value, onChange, inherit, label, className, engine, block, mannerSpeaker }: {
+  mannerSpeaker?: string;
   value: string | null;
   onChange: (v: string | null) => void;
   inherit?: string;
@@ -99,7 +101,7 @@ export default function VoicePicker({ value, onChange, inherit, label, className
       {createPortal(<VoiceRecorder clean={recording} onClose={() => setRecording(null)} onRecorded={(name) => { reload(); rememberVoice(name); onChange(name); }} />, document.body)}
     </>
   );
-  if (!block) return control;
+  if (!block) return mannerSpeaker === undefined ? control : <>{control}<ActingHelp speaker={mannerSpeaker} /></>;
 
   const entry = source?.kind === "library" && !error ? listing?.voices.find((v) => v.name === source.voice) : undefined;
   const lang = block.lang.toLowerCase();
