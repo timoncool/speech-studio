@@ -95,7 +95,7 @@ it("edits the comparison draft without generating audio or changing the protecte
   const sample = container.querySelector("textarea")!;
   const original = sample.value;
   await click(Array.from(container.querySelectorAll("button")).find(button => button.textContent === "clipCompare.add")!);
-  const draft = container.querySelector("section textarea")!;
+  const draft = container.querySelector<HTMLTextAreaElement>("section textarea")!;
   draft.focus();
   const mic = container.querySelector<HTMLButtonElement>('section button[aria-label="fieldDictation.start"]')!;
   expect(mic).toBeTruthy();
