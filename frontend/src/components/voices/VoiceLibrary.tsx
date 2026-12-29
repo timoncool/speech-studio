@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, Check, Cloud, FileAudio, FolderInput, Languages, Loader2, Mic, Package, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
 import VoicePairs from "./VoicePairs";
+import VoxTraining from "./VoxTraining";
 import VoiceCopies from "./VoiceCopies";
 import VoicePreview from "./VoicePreview";
 import { stopPreview } from "../../lib/voicePreview";
@@ -59,6 +60,8 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [recording, setRecording] = useState(false);
   const [catalog, setCatalog] = useState(false);
   const [designing, setDesigning] = useState(false);
+  const [training, setTraining] = useState(false);
+  const trainingButton = useRef<HTMLButtonElement>(null);
   const [transferName, setTransfer] = useState<string | null>(null);
   const [transferDrafts] = useState<TransferDrafts>(() => new Map());
   const transfer = listing?.voices.find(voice => voice.name === transferName);
@@ -80,7 +83,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   useEscapeLayer(() => {
     if (closeCopies.current) closeCopies.current.click();
     else onClose();
-  }, !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
+  }, !training && !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
   const cleanOn = (slot(sel ?? undefined, "voice_clean") ?? "1") !== "0";
   const setCleanOn = (on: boolean) => { api.setSelection("voice_clean", on ? "1" : "0").then(setSel, (e: unknown) => setError(errorText(e))); };
 
@@ -211,6 +214,11 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           <h2 id="voices-title" className="font-semibold">{t("voices.title")}</h2>
           <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
             <button onClick={() => setRecording(true)} className={tool}><Mic size={13} />{t("voices.record")}</button>
+            <button ref={trainingButton} type="button" className={tool} onClick={() => {
+              stopPreview();
+              setSource("");
+              setTraining(true);
+            }}>{t("voxdata.title")}</button>
             <button onClick={() => fileInput.current?.click()} disabled={!!busy} className={tool}>{busy === "import" ? <Loader2 size={13} className="animate-spin" /> : <FileAudio size={13} />}{t("voices.importFiles")}</button>
             <Tip text={t("hint.voiceCatalog")}><button onClick={() => setCatalog(true)} className={tool}><Cloud size={13} />{t("voices.catalog")}</button></Tip>
             <Tip text={t("voices.designHint")}><button onClick={() => setDesigning(true)} className={tool}><Wand2 size={13} />{t("voices.design")}</button></Tip>
@@ -327,6 +335,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
         </div>
       </div>
 
+      {training && <VoxTraining onClose={() => { setTraining(false); trainingButton.current?.focus({ preventScroll: true }); }} />}
       {editingVoice && (
         <div onClick={event => event.stopPropagation()}>
           <VoiceEditor key={editingVoice.name} voice={editingVoice} all={voices} onClose={() => setEditing(null)} onChanged={patch}
