@@ -197,10 +197,25 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const pickClass = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]";
   const [pack, setPack] = useState<{ file: string; bytes: number } | null>(null);
   const [packing, setPacking] = useState(false);
+  const packRequest = useRef<symbol | null>(null);
+  useLayoutEffect(() => () => { packRequest.current = null; }, [pid]);
   const runPack = async () => {
+    if (packRequest.current) return;
+    const request = Symbol();
+    packRequest.current = request;
     setPacking(true);
     setError(null);
-    try { setPack(await speechApi.pack(pid, withAudio)); } catch (e) { setError(errorText(e), "pack"); } finally { setPacking(false); }
+    try {
+      const result = await speechApi.pack(pid, withAudio);
+      if (packRequest.current === request) setPack(result);
+    } catch (e) {
+      if (packRequest.current === request) setError(errorText(e), "pack");
+    } finally {
+      if (packRequest.current === request) {
+        packRequest.current = null;
+        setPacking(false);
+      }
+    }
   };
   useEscapeLayer(() => { if (!busy) onClose(); });
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -261,7 +276,12 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
       checkId: checkChanged ? checkId + 1 : checkId });
     clearOutput();
     if (checkChanged) {
-      if (previous.pid !== pid) setFailure(null);
+      if (previous.pid !== pid) {
+        setFailure(null);
+        setPack(null);
+        setPacking(false);
+        setWithAudio(true);
+      }
       setPreflightResult(null);
       setAllowDuration(false);
       setAllowUnvoiced(false);
@@ -724,7 +744,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
           <h3 className="text-[12px] font-semibold">{t("speech.packTitle")} <Hint text={t("speech.packHint")} /></h3>
           <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-            <input type="checkbox" checked={withAudio} onChange={(e) => { setWithAudio(e.target.checked); setPack(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.packAudio")} <Hint text={t("hint.packAudio")} />
+            <input type="checkbox" disabled={packing} checked={withAudio} onChange={(e) => { setWithAudio(e.target.checked); setPack(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.packAudio")} <Hint text={t("hint.packAudio")} />
           </label>
           {pack ? (
             <FileActions pid={pid} file={pack.file} />

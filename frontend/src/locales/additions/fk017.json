@@ -1,0 +1,44 @@
+{
+  "en": {
+    "fk017": {
+      "importHint": "Import a portable project or personal copy (.speechproj).",
+      "imported": "Project imported with the audio included in the archive. Voices added: {{n}}. Permissions and consent from the previous session do not carry over.",
+      "open": "Open imported project"
+    }
+  },
+  "ru": {
+    "fk017": {
+      "importHint": "Импортировать переносимый проект или личную копию (.speechproj).",
+      "imported": "Проект импортирован вместе со звуком, который был в архиве. Добавлено голосов: {{n}}. Права доступа и согласия из прежнего сеанса не переносятся.",
+      "open": "Открыть импортированный проект"
+    }
+  },
+  "zh": {
+    "fk017": {
+      "importHint": "导入便携项目或个人副本（.speechproj）。",
+      "imported": "项目及归档内的音频已导入。新增语音：{{n}}。上次会话的权限和授权同意不会沿用。",
+      "open": "打开导入的项目"
+    }
+  },
+  "es": {
+    "fk017": {
+      "importHint": "Importar un proyecto portátil o una copia personal (.speechproj).",
+      "imported": "Se ha importado el proyecto con el audio incluido en el archivo. Voces añadidas: {{n}}. Los permisos y consentimientos de la sesión anterior no se transfieren.",
+      "open": "Abrir el proyecto importado"
+    }
+  },
+  "fr": {
+    "fk017": {
+      "importHint": "Importer un projet portable ou une copie personnelle (.speechproj).",
+      "imported": "Projet importé avec les fichiers audio inclus dans l’archive. Voix ajoutées : {{n}}. Les autorisations et les consentements de la session précédente ne sont pas transférés.",
+      "open": "Ouvrir le projet importé"
+    }
+  },
+  "pt": {
+    "fk017": {
+      "importHint": "Importar um projeto portátil ou uma cópia pessoal (.speechproj).",
+      "imported": "Projeto importado com o áudio incluído no arquivo. Vozes adicionadas: {{n}}. As permissões e os consentimentos da sessão anterior não são transferidos.",
+      "open": "Abrir projeto importado"
+    }
+  }
+}

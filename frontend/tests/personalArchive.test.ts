@@ -1,0 +1,73 @@
+import { act, createElement } from "react";
+import { afterEach, expect, it, vi } from "vitest";
+import ExportDialog from "../src/components/speech/ExportDialog";
+import ProjectsHome from "../src/components/speech/ProjectsHome";
+import { WINDOW_ID } from "../src/lib/api";
+import type { SpeechProject } from "../src/lib/speech";
+import { mount } from "./support/mounted";
+
+vi.mock("../src/lib/i18n", () => ({ default: { language: "en" }, DUB_LANGS: [] }));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, params?: { n?: string }) => params?.n === undefined ? key : key + ":" + params.n,
+    i18n: { language: "en", t: (key: string) => key },
+  }),
+}));
+
+afterEach(() => vi.unstubAllGlobals());
+
+it("keeps portable audio independent of editor access and drops late responses after a project switch", async () => {
+  let finish!: (value: Response) => void;
+  const pending = new Promise<Response>(resolve => { finish = resolve; });
+  const http = vi.fn((_url: string, _init: RequestInit) => pending);
+  vi.stubGlobal("fetch", http);
+  const project = { chapters: [], settings: { loudness: "off" } } as unknown as SpeechProject;
+  const dialog = (pid: string) => createElement(ExportDialog, {
+    pid, project, flush: async () => undefined, onClose: vi.fn(), onVoiceMissing: vi.fn(), onDone: vi.fn(), onChange: vi.fn(),
+  });
+  const { container, rerender } = await mount(dialog("book"));
+  const pack = () => [...container.querySelectorAll("button")].find(button => button.textContent === "speech.packRun")!;
+  await act(async () => { pack().click(); });
+  expect(http).toHaveBeenCalledTimes(1);
+  const [url, request] = http.mock.calls[0];
+  expect(url).toMatch(/\/projects\/book\/package$/);
+  expect(request.method).toBe("POST");
+  expect(JSON.parse(String(request.body))).toEqual({ audio: true });
+  const headers = new Headers(request.headers);
+  expect(headers.get("x-speech-window")).toBe(WINDOW_ID);
+  expect(headers.has("x-acting-editor")).toBe(false);
+  expect(headers.has("x-acting-nonce")).toBe(false);
+  await rerender(dialog("next"));
+  await act(async () => { finish(Response.json({ file: "old.speechproj", bytes: 20 })); });
+  expect(pack().disabled).toBe(false);
+  expect(container.textContent).not.toContain("old.speechproj");
+});
+
+it("reports an import into an empty library before opening the new project, without editor credentials", async () => {
+  const sent: RequestInit[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    const path = new URL(url, window.location.href).pathname;
+    if (path === "/projects") return Response.json({ projects: [] });
+    if (path === "/engines") return Response.json({ engines: [] });
+    if (path === "/engine/presets") return Response.json({ hardware: {}, presets: [] });
+    if (path === "/speechproj/import") {
+      sent.push(init);
+      return Response.json({ project_id: "newbook", voices_added: [] });
+    }
+    throw new Error(path);
+  });
+  const onOpen = vi.fn();
+  const { container } = await mount(createElement(ProjectsHome, { onOpen }));
+  const input = container.querySelector<HTMLInputElement>('input[accept=".speechproj"]')!;
+  const file = new File(["synthetic"], "personal-test.speechproj");
+  Object.defineProperty(input, "files", { value: [file] });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(sent).toHaveLength(1);
+  expect(sent[0].method).toBe("POST");
+  expect([...(sent[0].body as FormData).keys()]).toEqual(["file"]);
+  expect(new Headers(sent[0].headers).has("x-acting-nonce")).toBe(false);
+  expect(container.textContent).toContain("fk017.imported:0");
+  expect(onOpen).not.toHaveBeenCalled();
+  await act(async () => { [...container.querySelectorAll("button")].find(button => button.textContent === "fk017.open")!.click(); });
+  expect(onOpen).toHaveBeenCalledWith("newbook");
+});

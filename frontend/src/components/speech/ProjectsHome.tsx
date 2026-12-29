@@ -119,6 +119,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     } catch (e) { setError(errorText(e)); }
   };
   const packFile = useRef<HTMLInputElement>(null);
+  const [imported, setImported] = useState<{ project_id: string; voices_added: string[] } | null>(null);
   const subsFile = useRef<HTMLInputElement>(null);
   const [book, setBook] = useState<BookPreview | null>(null);
   const [podcast, setPodcast] = useState(false);
@@ -148,9 +149,22 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     try { onOpen((await speechApi.fromSubtitles(f, name.trim() || undefined)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const openPack = async (f: File) => {
+    if (busy || importing.current) return;
+    importing.current = true;
+    setImported(null);
     setBusy(true);
     setError(null);
-    try { onOpen((await speechApi.importPackage(f)).project_id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try {
+      const result = await speechApi.importPackage(f);
+      if (!result?.project_id?.trim() || !Array.isArray(result.voices_added)) throw new ApiError("invalid_response", "speechproj");
+      setImported(result);
+      void load();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      importing.current = false;
+      setBusy(false);
+    }
   };
 
   const readText = async (file: File) => {
@@ -351,7 +365,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
             {way === "more" && (
               <div className="grid gap-2 sm:grid-cols-2">
                 <button onClick={() => setQuick(true)} disabled={busy || corpusBusy} className={start}><Sparkles size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("quick.title")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("quick.hint")}</span></span></button>
-                <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("speech.openPackHint")}</span></span></button>
+                <button onClick={() => packFile.current?.click()} disabled={busy || corpusBusy} className={start}><FolderOpen size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" /><span><span className="block text-[13px] font-medium">{t("speech.openPack")}</span><span className="block text-[11px] text-[var(--color-muted)]">{t("fk017.importHint")}</span></span></button>
                 <div className="col-span-full min-w-0 space-y-2 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-[12px] leading-relaxed break-words">
                   <label className="block space-y-1">
                     <span className="block text-[13px] font-medium">{t("speech.corpusSet")}</span>
@@ -392,6 +406,10 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
               </div>
             )}
           </div>
+          {imported && <div className="space-y-2 text-[12px]">
+            <p role="status">{t("fk017.imported", { n: imported.voices_added.length.toLocaleString(i18n.language) })}</p>
+            <button className={start} disabled={busy || corpusBusy} onClick={() => onOpen(imported.project_id)}>{t("fk017.open")}</button>
+          </div>}
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}
           {batch && (
             <BatchList title={t("batch.speechTitle")} items={batch} running={batchRunning} onOpen={onOpen} onSaveAll={saveBatch} onClose={() => setBatch(null)}
