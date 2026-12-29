@@ -1,5 +1,6 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { chapterVoiceEngine, chapterVoiceOf, cloneProject, duplicateBlocks, emptyBlock, insertBlock, removeBlocks, setChapterVoice } from "../src/lib/blockEdits";
+import { visibleBlocks } from "../src/lib/blockFilter";
 import type { Block, SpeechProject } from "../src/lib/speech";
 
 // These are pure edits. Do not initialize the UI language service (it sends a PUT).
@@ -70,6 +71,107 @@ describe("editing the blocks of a project", () => {
     const copy = cloneProject(p);
     copy._managed_takes![0].managed = false;
     expect(p._managed_takes[0].managed).toBe(true);
+  });
+
+  it("drops linked target readiness when direction, speed or effective seed changes", () => {
+    const target = emptyBlock("b", "Anna", "Two");
+    target.match_previous = { source: "a", target: "b", baseline_wpm: null };
+    const saved = project([emptyBlock("a", "Anna", "One"), target]);
+    target.params = { ...saved.settings.params, speed: 1, seed: 10 };
+    saved.status = { b: { state: "ready", key: "linked" } };
+    for (const change of [{ direction: "Quiet" }, { params: { ...target.params, speed: 1.1 } }, { seed_override: 0 }]) {
+      const draft = cloneProject(saved);
+      Object.assign(draft.chapters[0].blocks[1], change);
+      expect(draft.status?.b.state).toBe("stale");
+      expect(visibleBlocks(draft.chapters[0].blocks, block => draft.status?.[block.id]?.state ?? "pending",
+        "ready", "all", "", new Set())).toEqual([]);
+    }
+  });
+
+  it("tracks effective source speed and seed, ignoring displaced overrides", () => {
+    const source = emptyBlock("a", "Anna", "One");
+    const target = emptyBlock("b", "Anna", "Two");
+    target.match_previous = { source: "a", target: "b", baseline_wpm: null };
+    const saved = project([source, target]);
+    saved.status = { b: { state: "ready", key: "linked" } };
+    saved.settings.params = { ...saved.settings.params, speed: 1, seed: 10 };
+    saved.cast_params = { Anna: { ...saved.settings.params, seed: 20 } };
+    source.params = { ...saved.settings.params, seed: 30 };
+    source.seed_override = 40;
+    saved.settings.one_voice = true;
+    const single = cloneProject(saved);
+    single.chapters[0].blocks[0].seed_override = 41;
+    expect(single.status?.b.state).toBe("ready");
+    single.settings.params.speed = 1.1;
+    expect(single.status?.b.state).toBe("stale");
+
+    saved.settings.one_voice = false;
+    const draft = cloneProject(saved);
+    const previous = draft.chapters[0].blocks[0];
+    previous.seed_override = 0;
+    expect(draft.status?.b.state).toBe("stale");
+    previous.seed_override = null;
+    draft.settings.params.seed = 40;
+    expect(draft.status?.b.state).toBe("ready");
+    delete previous.seed_override;
+    expect(draft.status?.b.state).toBe("stale");
+    previous.params = null;
+    draft.cast_params!.Anna.seed = 40;
+    expect(draft.status?.b.state).toBe("stale");
+    draft.chapters[0].blocks[1].params = { ...saved.cast_params.Anna };
+    expect(draft.status?.b.state).toBe("ready");
+  });
+
+  it("invalidates only links whose inputs changed across pending edits", () => {
+    const source = emptyBlock("a", "Anna", "One");
+    source.active = 1;
+    source.takes = [{ n: 1 }, { n: 2 }] as never;
+    const target = emptyBlock("b", "Anna", "Two");
+    target.match_previous = { target: "b", source: "a", baseline_wpm: null };
+    const saved = project([source, target, emptyBlock("c", "Anna")]);
+    saved.status = { b: { state: "ready", key: "linked" } };
+    const edit = cloneProject(saved);
+    edit.chapters[0].blocks[2].text = "Unrelated";
+    const next = cloneProject(edit);
+    const chapter = next.chapters[0];
+    const state = (block: Block) => next.status?.[block.id]?.state ?? "pending";
+    const visible = (filter: "ready" | "problem") =>
+      visibleBlocks(chapter.blocks, state, filter, "all", "", new Set()).map(block => block.id);
+    expect(visible("ready")).toEqual(["b"]);
+    expect(visible("problem")).not.toContain("b");
+    chapter.blocks[0].active = 2;
+    expect(state(target)).toBe("stale");
+    expect(visible("ready")).toEqual([]);
+    expect(visible("problem")).toContain("b");
+    expect(chapter.blocks.filter(block => state(block) === "stale")).toHaveLength(1);
+    chapter.blocks[0].active = 1;
+    expect(state(target)).toBe("ready");
+    chapter.blocks[0].speaker = "Bob";
+    expect(state(target)).toBe("stale");
+    chapter.blocks[0].speaker = "Anna";
+    chapter.blocks.reverse();
+    expect(state(target)).toBe("stale");
+    chapter.blocks.reverse();
+    chapter.blocks.shift();
+    expect(state(target)).toBe("stale");
+    expect(saved.status.b.state).toBe("ready");
+  });
+
+  it("duplicates a linked line with its original reference but no link or trial", () => {
+    const original: Block = {
+      ...emptyBlock("b", "Anna"), own_ref: { file: "original.wav", text: "Hi", whole: false },
+      match_previous: { target: "b", source: "a", baseline_wpm: 120 },
+      takes: [{ n: 1, alignment_trial: { link: null, inputs: "token", audio: "hash" } } as never],
+    };
+    const before = structuredClone(original);
+    const book = project([emptyBlock("a", "Anna"), original]);
+    duplicateBlocks(book, ["b"], () => "copy");
+    const copy = book.chapters[0].blocks[2];
+    expect(copy.match_previous).toBeUndefined();
+    expect(copy.takes).toEqual([]);
+    expect(copy.own_ref).toEqual(original.own_ref);
+    expect(copy.own_ref).not.toBe(original.own_ref);
+    expect(original).toEqual(before);
   });
 
   it("duplicates a block after its original without its takes or review", () => {

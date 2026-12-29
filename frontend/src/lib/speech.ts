@@ -1,4 +1,4 @@
-import { ApiError, BASE, WINDOW_ID, apiFetch, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, type VoiceAge, type VoiceGender } from "./api";
+import { ApiError, BASE, WINDOW_ID, apiFetch, coded, postCoded, putDictionary, sendCoded, getCoded, getCodedPolled, snapshotRev, type VoiceAge, type VoiceGender } from "./api";
 import type { Performance } from "./performance/types";
 
 export type ManagedTakeState = { block_id: string; take: number; plan_id: string; recipe_hash: string; managed: boolean; reason?: string };
@@ -23,7 +23,10 @@ export function managedTakeState(project: SpeechProject, blockId: string, take: 
   return entry?.managed === false && entry.reason === "unlinked" ? null : entry;
 }
 
+export type Alignment = { target: string; source: string; baseline_wpm: number | null };
 export type Take = {
+  alignment_trial?: { link: Alignment | null; inputs: string; audio: string };
+  matched_audio?: string;
   n: number; file: string; duration: number; seed: number; temperature: number; key: string; created: number;
   source: string; synth_secs: number; retried: string[];
   qc: QcCheck | null; cost: number | null; estimate: number | null; text: string; direction: string; fit_stretch: number; fit_lead: number; fit_over: boolean; first_ms?: number;
@@ -46,6 +49,7 @@ export type QcSettings = { asr_check: boolean; strictness: "strict" | "normal" |
 export const SOUND_CHECKS = ["defect", "clipping", "length", "edge", "long_pause", "little_speech", "loudness", "pause_noise", "audio_repeat", "whistle"] as const;
 export const COSTLY_SOUND_CHECKS: readonly string[] = ["audio_repeat", "whistle"];
 export type Block = {
+  match_previous?: Alignment;
   id: string; speaker: string; voice: string | null; text: string; direction: string; pause_ms: number | null; cut_previous?: boolean; engine?: string | null;
   hidden: boolean; takes: Take[]; active: number | null; pinned: number | null; error: { key: string; text: string } | null;
   note: string; marker: Marker | ""; start: number | null; end: number | null;
@@ -245,6 +249,17 @@ export type ReferenceHint = { block: string; take: number; kind: "possible" | "l
 export type ReferenceBindingFailure = "unknown_file";
 export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[]; reference_hints?: ReferenceHint[] };
 
+function putProject(pid: string, project: SpeechProject, base?: number) {
+  const { status: _status, _managed_takes, ...body } = project;
+  void _status;
+  void _managed_takes;
+  return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
+}
+
+function sameReference(left: OwnRef | null | undefined, right: OwnRef) {
+  return left?.file === right.file && left.text === right.text && left.whole === right.whole;
+}
+
 export const speechApi = {
   list: (signal?: AbortSignal) => getCoded<{ projects: ProjectCard[] }>("/projects", signal),
   podcast: (body: { topic: string; speakers: { name: string; manner: string }[]; minutes: number; lang: string; name?: string }) => postCoded<{ job_id: string }>("/projects/podcast", body),
@@ -258,11 +273,34 @@ export const speechApi = {
    * move the revision that copy is at. The read goes around the wrapping fetch of `api` exactly so that its answer's
    * revision is not remembered as the window's own. */
   peek: (pid: string) => globalThis.fetch(`${BASE}/projects/${pid}`, { headers: { "x-speech-window": WINDOW_ID } }).then(coded<SpeechProject>),
-  put: (pid: string, project: SpeechProject, base?: number) => {
-    const { status: _status, _managed_takes, ...body } = project;
-    void _status;
-    void _managed_takes;
-    return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
+  put: async (pid: string, project: SpeechProject, base?: number) => {
+    // New IDs are sanitized on creation. Assign their existing project reference only
+    // against the revision that created them, never against a later editor snapshot.
+    const copies = new Map<string, OwnRef>();
+    for (const chapter of project.chapters) for (const block of chapter.blocks) {
+      if (block.own_ref && !block.match_previous && !block.takes.length) copies.set(block.id, { ...block.own_ref });
+    }
+    const saved = await putProject(pid, project, base);
+    if (!copies.size) return saved;
+    const rows = saved.chapters.flatMap(chapter => chapter.blocks);
+    const assignments = new Map<string, OwnRef>();
+    for (const row of rows) {
+      const reference = copies.get(row.id);
+      if (!reference || row.own_ref || row.match_previous || row.takes.length) continue;
+      assignments.set(row.id, reference);
+    }
+    if (!assignments.size) return saved;
+    const revision = snapshotRev(saved);
+    if (revision === undefined) throw new ApiError("invalid_revision", "x-project-rev");
+    const chapters = saved.chapters.map(chapter => ({ ...chapter, blocks: chapter.blocks.map(block =>
+      assignments.has(block.id) ? { ...block, own_ref: assignments.get(block.id) } : block) }));
+    const updated = await putProject(pid, { ...saved, chapters }, revision);
+    for (const chapter of updated.chapters) for (const block of chapter.blocks) {
+      const reference = assignments.get(block.id);
+      if (reference && sameReference(block.own_ref, reference)) assignments.delete(block.id);
+    }
+    if (assignments.size) throw new ApiError("invalid_response", "own_ref");
+    return updated;
   },
   /** Replaces the chapters and optionally the name; empty text without files clears the project. */
   replaceText: (pid: string, body: { text: string; split?: "paragraphs" | "lines" | "blank" | "markers"; name?: string; files?: { name: string; text: string }[] }) => postCoded<SpeechProject>(`/projects/${pid}/text`, body),

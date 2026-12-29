@@ -35,7 +35,9 @@ import EnsembleCast from "./EnsembleCast";
 import EditProposal from "./EditProposal";
 import BlockRow, { ChapterVoicePicker } from "./BlockRow";
 import BlockDictation from "./BlockDictation";
-import { createRef, type SyntheticEvent } from "react";
+import { createRef, Fragment, type SyntheticEvent } from "react";
+import { PreviousDialog } from "./DirectorCompare";
+import { TimelineDecisionReload } from "../../lib/directorMatchPrevious";
 import LazyBlock from "./LazyBlock";
 import { LAZY_FROM } from "./blockRows";
 import VoicePicker from "./VoicePicker";
@@ -706,7 +708,9 @@ export function renderEditor(model: EditorModel) {
                   const index = blockIndex.get(b.id) ?? 0;
                   const rendering = !!job && runCovers(job, b, stateOf(b));
                   const note = notes[b.id];
-                  const row = () => <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={stateOf(b)} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
+                  const state = stateOf(b);
+                  const row = () => <Fragment key={b.id}>
+                    <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={state} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={(project.settings.one_voice ? undefined : project.cast_params?.[b.speaker]) ?? project.settings.params} tint={tintOf(b.speaker)}
                     seed={panel === b.id ? blockSeed(project, b, model.isDiagnosticCurrent(), actions(b).patch, flushStrict, error => setJobError(errorText(error))) : undefined}
                     changeEngine={change => {
                       touchBlock(b.id);
@@ -718,7 +722,11 @@ export function renderEditor(model: EditorModel) {
                     }}
                     stressing={!!stressing?.includes(b.id)} doubts={note && note.text === b.text ? note.words : []}
                     selected={selected.includes(b.id)} selecting={selected.length > 0} open={panel === b.id} side={wide ? side : null} a={actions(b)}
-                    found={found.re} foundHere={found.current === b.id} />;
+                    found={found.re} foundHere={found.current === b.id} />
+                    {panel === b.id && engineOf(project, b) === "drama3" && <li className="px-3 py-2 text-[12px]">
+                      <PreviousDialog pid={pid} project={project} chapter={c.id} block={b} flush={flushStrict} onChanged={reload} />
+                    </li>}
+                  </Fragment>;
                   if (blocks.length < LAZY_FROM) return row();
                   return <LazyBlock key={b.id} id={b.id} neighbors={neighbors} chars={b.text.length} keep={panel === b.id || playing === b.id || found.current === b.id || keptIds.has(b.id) || revealKeep === b.id} label={t("speech.blockN", { n: index + 1 })}>{row}</LazyBlock>;
                 })}
@@ -732,6 +740,7 @@ export function renderEditor(model: EditorModel) {
         <aside ref={setSide} aria-label={t("speech.blockPanel")} className={`${wide && panel ? "block" : "hidden"} w-80 shrink-0 border-l border-[var(--color-border)] bg-[var(--color-surface)]/60 overflow-y-auto`} />
       </div>
       {timelineOpen && (
+        <TimelineDecisionReload.Provider value={reload}>
         <ProjectTimeline pid={pid} speakers={speakers} tintOf={tintOf} textOf={(id) => blocks.find((b) => b.id === id)?.text ?? ""} refresh={saving ? undefined : project} onClose={() => setTimelineOpen(false)}
           cueTimed={project.settings.timeline}
           tracks={project.tracks ?? []}
@@ -790,6 +799,7 @@ export function renderEditor(model: EditorModel) {
             if (choice === "join") p.chapters[before[0]].blocks[before[1]].pause_ms = 0;
             return p;
           })} />
+        </TimelineDecisionReload.Provider>
       )}
       <Transport blocks={transportBlocks} audio={audio} playing={playing} paused={paused} waiting={waiting} waitAt={waitAt} rate={speed} start={selected[0] ?? blocks[0]?.id ?? null} tint={tintOf}
         continuous={continuous} audition={auditioning} onContinuous={toggleContinuous} timeline={timeline.entries} duration={timeline.total} onSeekProject={seekToProject}

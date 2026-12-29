@@ -1,4 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useLayoutEffect, useRef, useState } from "react";
+import { useEscapeLayer } from "../../lib/escape";
+import { previousContext, TimelineDecisionReload, type Trial } from "../../lib/directorMatchPrevious";
+import { linkInputs } from "../../lib/blockEdits";
+import DirectorMatchPrevious, { type MatchError } from "./DirectorMatchPrevious";
 import { useTranslation } from "react-i18next";
 import { api, ApiError, apiFetch, JobCancelledError } from "../../lib/api";
 import { named } from "../../lib/a11y";
@@ -136,13 +140,46 @@ function BlindPlayer({ pair, onError, onPick, onClose }: {
 type Props = {
   pid: string; project: SpeechProject; block: Block; chapter: string; snapshot: string;
   onClose: () => void; onChanged: () => void;
+  previousOnly?: boolean;
 };
 
-export default function DirectorCompare(props: Props) {
-  return <Attempt key={JSON.stringify([props.pid, props.block.id, props.snapshot])} {...props} />;
+export function PreviousDialog({ flush, ...props }: Omit<Props, "snapshot" | "onClose"> & { flush: () => Promise<void> }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const close = () => setOpen(false);
+  useEscapeLayer(close, open);
+  useLayoutEffect(() => {
+    if (open) dialog.current?.showModal();
+  }, [open]);
+  const label = t("directorPreviousUi.matchPrevious");
+  return <>
+    <button className={control} {...named(label)} onClick={async () => {
+      setFailed(false);
+      try { await flush(); setOpen(true); }
+      catch { setFailed(true); }
+    }}>{label}</button>
+    {failed && <p role="alert">{t("directorPreviousUi.unavailable")}</p>}
+    {open && <dialog ref={dialog} aria-label={label} onCancel={close}
+      className="m-auto w-[min(94vw,560px)] rounded-xl glass-panel p-4 text-[var(--color-text)]">
+      <button className={control} onClick={close}>{t("a11y.close")}</button>
+      <DirectorCompare {...props} snapshot="" previousOnly onClose={close} />
+    </dialog>}
+  </>;
 }
 
-function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }: Props) {
+export default function DirectorCompare(props: Props) {
+  const { pid, project, block, chapter, snapshot } = props;
+  const context = engineOf(project, block) === "drama3" && previousContext(project, chapter, block);
+  const identity = context && context.at !== undefined && context.at >= 0
+    ? linkInputs(project, project.chapters[context.index], context.at) : null;
+  const key = JSON.stringify([pid, chapter, block.id, snapshot]);
+  return <Attempt key={key} {...props} identity={identity} />;
+}
+
+function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, previousOnly, identity }: Props & { identity: string | null }) {
+  const reloadTimeline = useContext(TimelineDecisionReload);
   const { t } = useTranslation();
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [engine, setEngine] = useState<EngineCaps>();
@@ -153,9 +190,23 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
   const [source, setSource] = useState<Against>({ against: "current" });
   const [take, setTake] = useState<number | null>(null);
   const [pair, setPair] = useState<BlindPair | null>(null);
+  const [trial, setTrial] = useState<Trial | null>(null);
+  const trialTake = useRef<number | null>(null);
+  const [matchError, setMatchError] = useState<MatchError | null>(null);
+  const [selection, setSelection] = useState<Side | null>(null);
   const [issue, setIssue] = useState<Issue | null>(null);
   const [busy, setBusy] = useState<"generate" | "compare" | "decision" | null>(null);
   const task = useRef<AbortController | null>(null);
+  const trialIdentity = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!trial || trialIdentity.current === identity || (!pair && busy !== "generate" && busy !== "compare")) return;
+    task.current?.abort();
+    task.current = null;
+    setBusy(null);
+    setPair(null);
+    setSelection(null);
+    setMatchError("changedSource");
+  }, [identity, trial, pair, busy]);
   const engineId = engineOf(project, block);
   const speed = engine?.params.find(param => param.key === "speed");
   const approved = block.review === "approved" && !(block.approved_take_inferred && block.approved_take == null)
@@ -163,6 +214,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
   const available = (n: number | null) => n != null && block.takes.filter(item => item.n === n && item.file.trim()).length === 1;
   const fail = useCallback((problem: Issue, url?: string) => {
     setPair(null);
+    setSelection(null);
     setIssue(problem);
     if (url) {
       const attempt = task.current;
@@ -175,6 +227,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
   }, []);
 
   useLayoutEffect(() => {
+    if (previousOnly) return () => task.current?.abort();
     let current = true;
     async function load() {
       const [saved, engines] = await Promise.all([listBaselines(pid, chapter), speechApi.engines()]);
@@ -197,34 +250,40 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
     }
     void load().catch(error => { if (current) fail(expired(error) ? "pairExpired" : "loadFailed"); });
     return () => { current = false; task.current?.abort(); };
-  }, [pid, chapter, snapshot, engineId, fail]);
+  }, [pid, chapter, snapshot, engineId, fail, previousOnly]);
 
-  async function prepare(number: number, signal: AbortSignal) {
+  async function prepare(number: number, signal: AbortSignal, action?: Trial) {
     setBusy("compare");
     setIssue(null);
     const saved = await listBaselines(pid, chapter);
     if (signal.aborted) return;
-    if (source.against === "baseline") {
+    if (!action && source.against === "baseline") {
       const original = catalog?.baselines.find(item => item.id === source.baseline_id);
       const latest = saved.baselines.find(item => item.id === source.baseline_id);
       if (!latest || latest.baseline_revision !== original?.baseline_revision) return fail("unavailableSource");
     }
-    const result = await compare(pid, { snapshot: saved.snapshot, block_id: block.id, candidate: number, ...source });
+    const against: Against = action ? { against: "current" } : source;
+    const result = await compare(pid, { snapshot: saved.snapshot, block_id: block.id, candidate: number, ...against });
     if (!signal.aborted) setPair(result);
   }
 
-  async function run() {
-    if (busy || !catalog) return;
+  async function run(action?: Trial) {
+    if (busy || (!catalog && !action)) return;
+    setTrial(action ?? null);
+    trialIdentity.current = identity;
+    setMatchError(null);
     const controller = new AbortController();
     task.current = controller;
     const { signal } = controller;
     setIssue(null);
-    let number = take;
+    let number = action ? null : take;
     try {
       if (number === null) {
         setBusy("generate");
-        const { job_id } = await candidate(pid, { snapshot, block_id: block.id, check,
-          ...(voice && { voice }), ...(rate && { rate: Number(rate) }) });
+        const request = action
+          ? { snapshot: action.snapshot, block_id: block.id, check, match_previous: action.enable }
+          : { snapshot, block_id: block.id, check, ...(voice && { voice }), ...(rate && { rate: Number(rate) }) };
+        const { job_id } = await candidate(pid, request);
         if (!job_id?.trim()) throw new ApiError("invalid_response", "job");
         const cancel = () => {
           void api.cancelJob(job_id).catch(() => { if (task.current === controller) fail("generationFailed"); });
@@ -240,13 +299,17 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
           throw new ApiError("invalid_response", "candidate");
         }
         number = result.take;
-        setTake(number);
-        onChanged();
+        if (action) trialTake.current = number;
+        else {
+          setTake(number);
+          onChanged();
+        }
       }
-      await prepare(number, signal);
+      await prepare(number, signal, action);
     } catch (error) {
       if (!signal.aborted && !(error instanceof JobCancelledError)) {
-        fail(expired(error) ? "pairExpired" : number === null ? "generationFailed"
+        if (action) setMatchError(expired(error) ? "changedSource" : action.enable ? "linkFailed" : "unlinkFailed");
+        else fail(expired(error) ? "pairExpired" : number === null ? "generationFailed"
           : error instanceof ApiError && error.code === "invalid_review" ? "unavailableSource" : "loadFailed");
       }
     } finally {
@@ -256,24 +319,65 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
 
   async function pick(choice: Side | "tie") {
     if (!pair || busy) return;
+    if (trial && choice !== "tie" && !selection) {
+      setSelection(choice);
+      return;
+    }
     const controller = new AbortController();
     task.current = controller;
     setPair(null);
     setBusy("decision");
     try {
       const result = await decide(pid, pair.comparison_token, choice);
-      if (controller.signal.aborted) return;
       if (typeof result.changed !== "boolean") throw new ApiError("invalid_response", "decision");
-      if (result.changed) onChanged();
-      onClose();
+      if (trial && !trial.enable && !result.changed && choice !== "tie") {
+        setSelection(null);
+        setMatchError(result.active === trial.block.active ? "unlinkFailed" : "changedSource");
+        return;
+      }
+      if (result.changed) {
+        try {
+          if (trial && !controller.signal.aborted) {
+            const saved = await speechApi.peek(pid);
+            const current = saved.chapters.find(item => item.id === chapter)?.blocks.find(item => item.id === block.id);
+            const link = current?.match_previous;
+            const recording = current?.takes.find(item => item.n === result.active);
+            if (!current || result.active !== trialTake.current || current.active !== result.active || !recording || recording.alignment_trial
+              || current.own_ref?.file !== trial.block.own_ref?.file || current.own_ref?.text !== trial.block.own_ref?.text
+              || current.own_ref?.whole !== trial.block.own_ref?.whole
+              || (trial.enable ? !link || link.target !== block.id || link.source !== trial.source : !!link)) {
+              throw new ApiError("snapshot_changed", "");
+            }
+          }
+        } finally {
+          onChanged();
+          if (trial) reloadTimeline?.();
+        }
+      }
+      if (!controller.signal.aborted) onClose();
     } catch (error) {
-      if (!controller.signal.aborted) fail(expired(error) ? "pairExpired" : "decisionFailed");
+      if (!controller.signal.aborted) {
+        setSelection(null);
+        if (trial) setMatchError(expired(error) ? "changedSource" : trial.enable ? "linkFailed" : "unlinkFailed");
+        else fail(expired(error) ? "pairExpired" : "decisionFailed");
+      }
     } finally {
       if (!controller.signal.aborted) setBusy(null);
     }
   }
 
-  if (pair) return <BlindPlayer pair={pair} onError={fail} onPick={pick} onClose={onClose} />;
+  if (pair && trial && selection) {
+    const label = t(trial.enable ? "directorPreviousUi.acceptLink" : "directorPreviousUi.unlink");
+    return <section>
+      <p>{t("directorCompareUi.acceptSide", { side: selection.toUpperCase() })}</p>
+      <button className={control} {...named(label)} onClick={() => pick(selection)}>{label}</button>
+      <button className={control} onClick={onClose}>{t("common.cancel")}</button>
+    </section>;
+  }
+  if (pair) return <BlindPlayer pair={pair} onError={fail} onPick={pick} onClose={() => {
+    setPair(null);
+    onClose();
+  }} />;
   if (busy === "generate") return <div role="status">
     {t("directorCompareUi.generating")}
     <button className={control} onClick={() => { task.current?.abort(); setBusy(null); }}>{t("directorCompareUi.cancelGeneration")}</button>
@@ -281,8 +385,12 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
   const validRate = !rate || (speed && Number(rate) >= speed.min && Number(rate) <= speed.max);
   const missing = t("directorCompareUi.unavailableSource");
   return <section className="space-y-2">
-    {issue && <p role="alert">{t(`directorCompareUi.${issue}`)}</p>}
-    {take !== null ? <button className={control} disabled={!!busy} onClick={run}>{t("directorCompareUi.refreshPair")}</button>
+    {issue && !(trial && issue === "pairExpired") && <p role="alert">{t(`directorCompareUi.${issue}`)}</p>}
+    {engineId === "drama3" && take === null && !busy && <DirectorMatchPrevious key={identity} pid={pid} project={project} block={block}
+      chapter={chapter} snapshot={snapshot} run={run}
+      error={trial && issue === "pairExpired" ? "changedSource" : matchError}
+      retry={() => { setIssue(null); setMatchError(null); task.current?.abort(); }} />}
+    {take !== null ? <button className={control} disabled={!!busy} onClick={() => run()}>{t("directorCompareUi.refreshPair")}</button>
       : catalog && <fieldset disabled={!!busy} className="grid gap-2">
         <legend>{t("directorCompareUi.candidate")}</legend>
         <label>{t("speech.voice")}
@@ -314,7 +422,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged }:
             {item.name}
           </label>)}
         </fieldset>
-        <button className={control} disabled={!available(block.active) || !validRate} onClick={run}>
+        <button className={control} disabled={!available(block.active) || !validRate} onClick={() => run()}>
           {t("directorCompareUi.generateCandidate")}
         </button>
       </fieldset>}

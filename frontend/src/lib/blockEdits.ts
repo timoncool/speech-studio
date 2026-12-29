@@ -1,7 +1,28 @@
 import { baseBundles } from "../locales/additions";
 import { ApiError } from "./api";
 import { isCloudEngine } from "./engines";
-import { engineOf, reviewableTake, sameRecording, type Block, type Chapter, type EngineCaps, type SpeechProject, type speechApi } from "./speech";
+import { activeTake, engineOf, reviewableTake, sameRecording, type Block, type Chapter, type EngineCaps, type SpeechProject, type speechApi } from "./speech";
+
+type Status = NonNullable<SpeechProject["status"]>;
+const linkedInputs = new WeakMap<Status, { original: Status; inputs: Map<string, string> }>();
+
+function effectiveParams(project: SpeechProject, block: Block) {
+  if (project.settings.one_voice) return project.settings.params;
+  if (!block.params) return project.cast_params?.[block.speaker] ?? project.settings.params;
+  if (block.seed_override === undefined) return block.params;
+  return { ...block.params, seed: block.seed_override ?? project.settings.params.seed };
+}
+
+export function linkInputs(project: SpeechProject, chapter: Chapter, index: number) {
+  const block = chapter.blocks[index];
+  const source = chapter.blocks[index - 1];
+  return JSON.stringify([chapter.id, index, project.settings.lang, block.match_previous, block.active,
+    block.speaker, block.lang, block.hidden, block.text, block.cut_previous, engineOf(project, block),
+    block.direction, effectiveParams(project, block),
+    source && [source.id, source.speaker, source.lang, source.text, source.direction, source.hidden,
+      source.own_ref, source.match_previous, effectiveParams(project, source),
+      activeTake(source)]]);
+}
 
 export function blockSeed(project: SpeechProject, block: Block, confirmed: boolean, patch: (change: Partial<Block>) => void,
   flush: () => Promise<void>, report: (error: unknown) => void) {
@@ -84,7 +105,7 @@ export function unvoicedCopy(block: Block, id: string): Block {
 export function cloneProject(project: SpeechProject): SpeechProject {
   const settings = project.settings;
   const copies = <T,>(map: Record<string, T> | undefined) => (map ? Object.fromEntries(Object.entries(map).map(([key, value]) => [key, { ...value }])) : map);
-  return {
+  const draft: SpeechProject = {
     ...project,
     _managed_takes: project._managed_takes?.map((take) => ({ ...take })),
     settings: {
@@ -106,6 +127,28 @@ export function cloneProject(project: SpeechProject): SpeechProject {
       blocks: chapter.blocks.map((block) => ({ ...block, takes: block.takes.map((take) => ({ ...take })) })),
     })),
   };
+  if (!project.status) return draft;
+  const previous = linkedInputs.get(project.status);
+  const original = previous?.original ?? project.status;
+  const inputs = previous?.inputs ?? new Map<string, string>();
+  const status = { ...original };
+  // Edits run after cloning. All readers, including filters and counts, need the same live state.
+  for (const chapter of draft.chapters) chapter.blocks.forEach((block, index) => {
+    const id = block.id;
+    const saved = original[id];
+    if (!block.match_previous || saved?.state !== "ready") return;
+    if (!previous) inputs.set(id, linkInputs(draft, chapter, index));
+    const stale = { ...saved, state: "stale" as const };
+    Object.defineProperty(status, id, {
+      enumerable: true,
+      get: () => chapter.blocks[index]?.id === id && linkInputs(draft, chapter, index) === inputs.get(id) ? saved : stale,
+    });
+  });
+  if (inputs.size) {
+    linkedInputs.set(status, { original, inputs });
+    draft.status = status;
+  }
+  return draft;
 }
 
 /** A block with nothing voiced yet: what a new empty block starts as. */
@@ -217,6 +260,7 @@ export function duplicateBlocks(project: SpeechProject, ids: readonly string[], 
       out.push(b);
       if (!wanted.has(b.id)) continue;
       const copy = unvoicedCopy(b, makeId());
+      if (b.match_previous && b.own_ref) copy.own_ref = { ...b.own_ref };
       if (!copy.id.trim() || used.has(copy.id)) throw new ApiError("invalid_response", "block.id");
       used.add(copy.id);
       made.push(copy.id);
