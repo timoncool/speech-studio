@@ -5,14 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError, resetProjectRevisions, WINDOW_ID } from "../src/lib/api";
 import { PROJECT_CHANGED } from "../src/lib/mcpBridge";
 import type { Block, QcSettings, SpeechParams, SpeechProject, SpeechSettings, Take } from "../src/lib/speech";
-import { speechApi } from "../src/lib/speech";
+import { managedTakeState, speechApi } from "../src/lib/speech";
 import { acceptDirectorSnapshot, useSpeechProject } from "../src/lib/useSpeechProject";
 
 /** The saves of the window, driven by the test: `get` answers with the server's copy, `put` records what was sent. */
 const speech = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }));
 vi.mock("../src/lib/speech", async (importOriginal) => {
-  const { sameRecording, speechApi } = await importOriginal<typeof import("../src/lib/speech")>();
-  return { sameRecording, speechApi: { ...speechApi, get: speech.get, put: speech.put }, engineOf: () => "higgs" };
+  const { managedTakeProjection, managedTakeState, sameRecording, speechApi } = await importOriginal<typeof import("../src/lib/speech")>();
+  return { managedTakeProjection, managedTakeState, sameRecording, speechApi: { ...speechApi, get: speech.get, put: speech.put }, engineOf: () => "higgs" };
 });
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -91,6 +91,142 @@ function deferred<T>() {
   const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
   return { promise, resolve, reject };
 }
+
+describe("managed recordings across saves", () => {
+  const state = { block_id: "a", take: 1, plan_id: "plan", recipe_hash: "hash", managed: true };
+  const historical = { ...state, take: 2, managed: false, reason: "history" };
+  const linked = project([block("a", "one", [take(1), take(2)])], {
+    _managed_takes: [state, historical],
+    performance: { schema: 1, takes: [{
+      blockId: "a", take: 1, planId: "plan", recipeHash: "hash", renderKey: "render", targetKey: "target",
+      evaluatorVersion: "1", before: {}, after: {}, reasons: [], qc: "passed", reproducible: true,
+    }] },
+  });
+  const unlinked = { ...state, managed: false, reason: "unlinked" };
+  const free: SpeechProject = {
+    ...linked, _managed_takes: [unlinked, historical],
+    performance: { schema: 1, takes: [
+      { ...linked.performance!.takes![0], reproducible: false, reasons: ["author_unlinked"] },
+    ] },
+  };
+  function expectUnlinked(book: SpeechProject) {
+    expect(book._managed_takes).toStrictEqual([unlinked, historical]);
+    expect(managedTakeState(book, "a", 1)).toBeNull();
+    expect(managedTakeState(book, "a", 2)).toEqual(historical);
+    expect(book.performance).toStrictEqual(free.performance);
+    expect(book.chapters[0].blocks[0].takes).toEqual(linked.chapters[0].blocks[0].takes);
+  }
+  const request = vi.fn<typeof fetch>();
+  const reply = (rev: number, body: SpeechProject) => Response.json(body, { headers: { "x-project-rev": String(rev) } });
+
+  beforeEach(async () => {
+    resetProjectRevisions();
+    const actual = await vi.importActual<typeof import("../src/lib/speech")>("../src/lib/speech");
+    speech.get.mockImplementation(actual.speechApi.get);
+    speech.put.mockImplementation(actual.speechApi.put);
+    vi.stubGlobal("fetch", request.mockReset().mockResolvedValueOnce(reply(1, linked)));
+    await render();
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    resetProjectRevisions();
+  });
+
+  it.each([
+    { mismatch: "missing target", entries: [historical] },
+    { mismatch: "different plan", entries: [{ ...unlinked, plan_id: "other" }, historical] },
+    { mismatch: "different recipe", entries: [{ ...unlinked, recipe_hash: "other" }, historical] },
+  ])("does not acknowledge unlink with a $mismatch in the refreshed projection", async ({ entries }) => {
+    const inconsistent = { ...free, _managed_takes: entries };
+    request.mockResolvedValueOnce(reply(2, inconsistent)).mockResolvedValueOnce(reply(2, inconsistent));
+    await act(async () => {
+      await expect(api!.unlinkManaged(state, "request", async () => ({
+        unlinked: true, block_id: "a", take: 1,
+      }))).rejects.toThrow();
+    });
+    expect(api!.conflict?.kind).toBe("unknownWrite");
+    expect(managedTakeState(api!.project!, "a", 1)).toEqual(state);
+    expect(speech.put).not.toHaveBeenCalled();
+  });
+
+  it("retries a second editor's deferred edit after unlink and reopens with both recordings", async () => {
+    let author!: Api;
+    function Author() {
+      const editor = useSpeechProject("p1");
+      useEffect(() => { author = editor; });
+      return null;
+    }
+    // Mount the second editor after the first GET has settled: both share the test window's revision cache.
+    const authorRoot = createRoot(document.createElement("div"));
+    request.mockResolvedValueOnce(reply(1, linked));
+    await act(async () => { authorRoot.render(createElement(Author)); });
+    await tick();
+    act(() => api!.edit(book => ({ ...book, name: "draft", performance: { ...book.performance!, styles: [] } })));
+    request.mockResolvedValueOnce(reply(2, free));
+    try {
+      await act(async () => {
+        await author.unlinkManaged(state, "request", async () => ({ unlinked: true, block_id: "a", take: 1 }));
+      });
+      expectUnlinked(author.project!);
+    } finally {
+      await act(async () => { authorRoot.unmount(); });
+    }
+    const delayed = deferred<Response>();
+    request.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(reply(2, free));
+    let stored!: SpeechProject;
+    request.mockImplementationOnce(async (_, init) => {
+      stored = JSON.parse(String(init!.body));
+      return reply(3, { ...stored, _managed_takes: free._managed_takes });
+    });
+    await act(async () => {
+      const saving = api!.flushStrict();
+      await Promise.resolve();
+      delayed.resolve(Response.json({ error: "project_changed" }, { status: 409 }));
+      await saving;
+    });
+    expect(speech.put.mock.calls.map(call => call[2])).toEqual([1, 2]);
+    expect(speech.put.mock.calls[0][1].performance).toStrictEqual(linked.performance);
+    expect(stored).not.toHaveProperty("_managed_takes");
+    expect(stored.performance).toStrictEqual(free.performance);
+    expect(stored.name).toBe("draft");
+    expectUnlinked(api!.project!);
+    request.mockResolvedValueOnce(reply(3, { ...stored, _managed_takes: free._managed_takes }));
+    await act(async () => { root.render(null); });
+    await render();
+    expect(request.mock.calls.at(-1)![1]?.method ?? "GET").toBe("GET");
+    expectUnlinked(api!.project!);
+  });
+
+  it("keeps the acknowledged unlink through a queued edit and undo", async () => {
+    const delayed = deferred<Response>();
+    request.mockReturnValueOnce(delayed.promise);
+    let saving!: Promise<void>;
+    await act(async () => {
+      api!.edit(book => ({ ...book, name: "first" }));
+      saving = api!.flush();
+    });
+    await act(async () => {
+      api!.edit(book => ({ ...book, name: "second", performance: { ...book.performance!, styles: [] } }));
+      delayed.resolve(reply(2, { ...free, name: "first" }));
+      await saving;
+    });
+    expect(api!.project!.name).toBe("second");
+    expectUnlinked(api!.project!);
+    request.mockResolvedValueOnce(reply(3, { ...free, name: "second" }));
+    await act(async () => { await api!.flushStrict(); });
+    expect(JSON.parse(String(request.mock.calls.at(-1)![1]!.body)).performance).toStrictEqual(free.performance);
+    request.mockResolvedValueOnce(reply(4, { ...free, name: "first" }));
+    await act(async () => {
+      api!.undo();
+      await api!.flushStrict();
+    });
+    expect(JSON.parse(String(request.mock.calls.at(-1)![1]!.body)).performance).toStrictEqual(free.performance);
+    expectUnlinked(api!.project!);
+    expect(api!.project!.name).toBe("first");
+    expect(api!.canRedo).toBe(true);
+  });
+});
 
 describe("director snapshots", () => {
   type DirectorFixture = {

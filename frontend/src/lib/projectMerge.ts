@@ -437,6 +437,16 @@ function mergeVoices(
 
 const keyedBySpeaker = ["cast", "cast_engines", "cast_params", "characters", "cast_fx"] as const;
 
+// The persisted links and their UI projection belong to the same server revision, even on undo.
+export function withServerTakes(draft: SpeechProject, server: SpeechProject): SpeechProject {
+  const out = { ...draft };
+  if (server._managed_takes === undefined) delete out._managed_takes;
+  else out._managed_takes = server._managed_takes.map(entry => ({ ...entry }));
+  if (server.performance === undefined) delete out.performance;
+  else out.performance = server.performance;
+  return out;
+}
+
 /** The local proposal is not an automatic save when conflicts exist. An invalid: id marks ambiguous input,
  * for which even the local proposal is only a preview. */
 export function planProjectMerge(base: SpeechProject, local: SpeechProject, server: SpeechProject): {
@@ -444,7 +454,7 @@ export function planProjectMerge(base: SpeechProject, local: SpeechProject, serv
 } {
   const conflicts: Conflicts = new Set();
   const out = mergeFields(base, local, server, "project", conflicts,
-    ["chapters", "tracks", "settings", "status", "_managed_takes", "dictionary", ...keyedBySpeaker], ["book"]);
+    ["chapters", "tracks", "settings", "status", "performance", "_managed_takes", "dictionary", ...keyedBySpeaker], ["book"]);
   out.settings = mergeFields(base.settings, local.settings, server.settings, "settings", conflicts, ["lang_voices"],
     ["params", "qc", "cloud_values"]);
   out.settings.voice = mergeVoice(base.settings.voice, local.settings.voice, server.settings.voice,
@@ -492,7 +502,7 @@ export function planProjectMerge(base: SpeechProject, local: SpeechProject, serv
   if (base.dictionary && local.dictionary && server.dictionary) {
     out.dictionary = mergeDictionary(base.dictionary, local.dictionary, server.dictionary, conflicts);
   }
-  return { project: out, conflicts: [...conflicts].sort() };
+  return { project: withServerTakes(out, server), conflicts: [...conflicts].sort() };
 }
 
 export function rebaseProject(base: SpeechProject, local: SpeechProject, server: SpeechProject): SpeechProject {

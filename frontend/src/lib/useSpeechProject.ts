@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import i18n from "./i18n";
 import { ApiError, isObsoleteSnapshot, projectRev, snapshotRev } from "./api";
-import { managedTakeState, sameRecording, speechApi, type ManagedTakeState, type SpeechProject, type UnlinkTransport } from "./speech";
+import { managedTakeProjection, sameRecording, speechApi, type ManagedTakeState, type SpeechProject, type UnlinkTransport } from "./speech";
 import { cloneProject, patchReviewedBlock } from "./blockEdits";
 import { numeralPlan, numeralSnapshot } from "./numerals";
-import { planProjectMerge } from "./projectMerge";
+import { planProjectMerge, withServerTakes } from "./projectMerge";
 import { readableProject, rejectedBeforeWrite, type ConflictChoice, type ProjectConflict } from "./saveRecovery";
 import { listenApi, type ListenProject } from "./listen";
 import { differentTranscript, planListening, readableListening } from "./listenRecovery";
@@ -230,7 +230,8 @@ const SPEECH: Doc<SpeechProject> = {
       reads.noticeRev = Math.max(reads.noticeRev, notice.rev);
     }
   },
-  get: pid => speechApi.get(pid), put: speechApi.put, keep: (cur, saved) => ({ ...cur, status: saved.status }),
+  get: pid => speechApi.get(pid), put: speechApi.put,
+  keep: (cur, saved) => withServerTakes({ ...cur, status: saved.status }, saved),
   plan: planProjectMerge, clone: cloneProject, readable: readableProject,
 };
 const LISTEN: Doc<ListenProject> = {
@@ -300,7 +301,7 @@ export function useSpeechProject(pid: string) {
     if (!project || unlinking.current || !recovery.isDiagnosticCurrent() || !requestId.trim()) throw changed();
     const revision = snapshotRev(project);
     const { block_id, take, plan_id, recipe_hash } = expected;
-    const state = managedTakeState(project, block_id, take);
+    const state = managedTakeProjection(project, block_id, take);
     const recording = (book: SpeechProject) => {
       const blocks = book.chapters.flatMap(chapter => chapter.blocks.filter(block => block.id === block_id));
       if (blocks.length !== 1) return;
@@ -323,9 +324,11 @@ export function useSpeechProject(pid: string) {
         const sequence = reads.sequence + 1;
         const fresh = await speechApi.get(pid);
         const next = snapshotRev(fresh);
+        const updated = managedTakeProjection(fresh, block_id, take);
         if (next === undefined || next <= revision || next < reads.noticeRev || next !== snapshotRev(reads.highest)
           || reads.sequence !== sequence || reads.pending || sources.get(fresh)?.pid !== pid
-          || !Array.isArray(fresh._managed_takes) || managedTakeState(fresh, block_id, take) !== null
+          || !updated || updated.managed || updated.reason !== "unlinked"
+          || updated.plan_id !== plan_id || updated.recipe_hash !== recipe_hash
           || !sameRecording(original, recording(fresh))) throw changed();
         return fresh;
       });
@@ -652,6 +655,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
             } else if (doc.readable) {
               const plan = doc.plan(lastSaved, snapshot, lastSaved);
               if (doc.boundary) body = plan.project;
+              else if (doc.keep) body = doc.keep(snapshot, lastSaved);
               if (plan.conflicts.some(path => path.startsWith("invalid:"))) {
                 hold("merge", lastSaved, plan.conflicts);
                 return;
@@ -780,7 +784,8 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     if (!active || !latest || !from.length || replacing || conflict) return;
     batchGeneration++;
     to.push(structuredClone(latest));
-    latest = from.pop()!;
+    const entry = from.pop()!;
+    latest = doc.keep && lastSaved ? doc.keep(entry, lastSaved) : entry;
     void save();
     show();
   }

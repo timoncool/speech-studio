@@ -6,7 +6,7 @@ export type UnlinkBody = { request_id: string; expected_revision: number; take: 
 export type UnlinkTransport = (pid: string, bid: string, body: UnlinkBody) => Promise<{ unlinked: true; block_id: string; take: number }>;
 
 // A missing projection on a performance book is not proof that the take is free.
-export function managedTakeState(project: SpeechProject, blockId: string, take: number): ManagedTakeState | null | undefined {
+export function managedTakeProjection(project: SpeechProject, blockId: string, take: number): ManagedTakeState | null | undefined {
   if (!Array.isArray(project._managed_takes)) return project.performance || project._managed_takes !== undefined ? undefined : null;
   let result: ManagedTakeState | null = null;
   for (const entry of project._managed_takes) {
@@ -15,6 +15,12 @@ export function managedTakeState(project: SpeechProject, blockId: string, take: 
     result = entry;
   }
   return result;
+}
+
+// Explicit unlink releases the editor lock without removing the server's provenance entry.
+export function managedTakeState(project: SpeechProject, blockId: string, take: number): ManagedTakeState | null | undefined {
+  const entry = managedTakeProjection(project, blockId, take);
+  return entry?.managed === false && entry.reason === "unlinked" ? null : entry;
 }
 
 export type Take = {

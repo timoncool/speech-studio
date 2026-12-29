@@ -30,6 +30,7 @@ vi.mock("../src/lib/voices", async importOriginal => ({
 
 const link: ManagedTakeState = { block_id: "a", take: 1, managed: true, plan_id: "plan", recipe_hash: "private-hash" };
 const old = { ...link, take: 2, managed: false, reason: "history" };
+const unlinked: ManagedTakeState = { ...link, managed: false, reason: "unlinked" };
 const take = (n: number) => ({
   n, file: `take-${n}.wav`, duration: 2, seed: n, temperature: 1, key: `k${n}`, created: n, source: "synth",
   synth_secs: 1, retried: [], qc: null, cost: null, estimate: null, text: "one", direction: "", fit_stretch: 1,
@@ -213,7 +214,7 @@ describe("managed take controls", () => {
     });
     expect(model.canAssign("a")).toBe(false);
     const before = model.blocks[0].takes;
-    server = book([old]);
+    server = book([unlinked, old]);
     revision++;
     await act(async () => finish(reply()));
     expect(model.blocks[0].takes).toEqual(before);
@@ -272,13 +273,13 @@ it("two writers require their own current revision and refresh on the other wind
     await act(async () => root.render(indices.map(index => createElement(Tab, { key: index, index }))));
   }
   expect(reads).toBe(2);
-  server = book([old]);
+  server = book([unlinked, old]);
   revision++;
   await act(async () => tabs[0].unlinkManaged(link, "request", transport));
   await expect(tabs[1].unlinkManaged(link, "stale", transport)).rejects.toThrow();
   expect(transport).toHaveBeenCalledTimes(1);
   await act(async () => { notify(); });
   expect(tabs[1].project).toEqual(tabs[0].project);
-  expect(tabs[1].project?._managed_takes).toEqual([old]);
+  expect(tabs[1].project?._managed_takes).toEqual([unlinked, old]);
   expect(writes()).toHaveLength(0);
 });
