@@ -4,6 +4,7 @@ import { Check, Copy } from "lucide-react";
 import { api, ApiError } from "../lib/api";
 import { useEscapeLayer } from "../lib/escape";
 import ConfirmDialog from "./ConfirmDialog";
+import FieldDictation from "./FieldDictation";
 import {
   CLAUDE, claudeCommand, clientConfig, clients, customProfiles, parseDraft, profileJson, profileUrl,
   readProfiles, replaceProfiles, type Client, type Profiles,
@@ -160,6 +161,12 @@ export default function McpProfiles() {
     }
   };
 
+  const editDraft = (text: string) => {
+    if (!draft) return;
+    setPending(null);
+    setDraft({ ...draft, text });
+  };
+
   const save = () => {
     if (!data || !draft || !parsed) return;
     if (typeof parsed === "string") {
@@ -260,11 +267,10 @@ export default function McpProfiles() {
           <label className="block">{t("mcpProfiles.draft")}
             <textarea autoFocus ref={editor} className={`${field} mono`} rows={9} spellCheck={false} readOnly={busy}
               aria-invalid={invalid && typeof parsed === "string"} aria-describedby={validationId}
-              value={draft.text} onChange={e => {
-                setPending(null);
-                setDraft({ ...draft, text: e.target.value });
-              }} />
+              value={draft.text} onChange={e => editDraft(e.target.value)} />
           </label>
+          <FieldDictation area={editor} value={draft.text} onChange={editDraft}
+            targetKey={JSON.stringify([data.revision, draft.original])} disabled={busy || !!pending} />
           <div id={validationId} role="alert" className={warning}>
             {invalid && typeof parsed === "string" && t(`mcpProfiles.${parsed}`)}
           </div>

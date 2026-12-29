@@ -7,6 +7,7 @@ import { previewRequest, validPreview, type Kind, type Preview } from "../../lib
 import { appVersion } from "../../lib/appVersion";
 import { useEscapeLayer } from "../../lib/escape";
 import { named } from "../../lib/a11y";
+import FieldDictation from "../FieldDictation";
 
 type Filed = { number: number; url: string };
 type FailureBody = { error?: unknown; retry_after_s?: unknown };
@@ -25,6 +26,9 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   const [what, setWhat] = useState("");
   const [steps, setSteps] = useState("");
   const [expected, setExpected] = useState("");
+  const whatArea = useRef<HTMLTextAreaElement>(null);
+  const stepsArea = useRef<HTMLTextAreaElement>(null);
+  const expectedArea = useRef<HTMLTextAreaElement>(null);
   const [busy, setBusy] = useState(false);
   const [includeLog, setIncludeLog] = useState(false);
   const [prefill, setPrefill] = useState(false);
@@ -128,16 +132,27 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   };
 
   const box = "w-full resize-y bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1.5 text-[13px] text-[var(--color-text)] placeholder:text-[var(--color-muted)] focus:border-[var(--color-accent)] focus:outline-none";
-  const field = (label: string, value: string, setValue: (v: string) => void, rows: number, required: boolean, placeholder: string) => (
-    <label className="block space-y-1 text-[12px]">
-      <span className="text-[var(--color-muted)]">{label}{required && <span className="text-[var(--color-warn)]"> *</span>}</span>
-      <textarea value={value} rows={rows} disabled={busy} placeholder={placeholder} onChange={(e) => {
-        revision.current++;
-        setValue(e.target.value);
-        setPrefill(false);
-      }} className={box} />
-    </label>
-  );
+  const fields = {
+    what: { area: whatArea, value: what, setValue: setWhat },
+    steps: { area: stepsArea, value: steps, setValue: setSteps },
+    expected: { area: expectedArea, value: expected, setValue: setExpected },
+  };
+  const field = (key: keyof typeof fields, label: string, rows: number, placeholder: string) => {
+    const { area, value, setValue } = fields[key];
+    const change = (text: string) => {
+      revision.current++;
+      setValue(text);
+      setPrefill(false);
+    };
+    return <div className="flex items-end gap-1">
+      <label className="min-w-0 flex-1 space-y-1 text-[12px]">
+        <span className="text-[var(--color-muted)]">{label}{key === "what" && <span className="text-[var(--color-warn)]"> *</span>}</span>
+        <textarea ref={area} value={value} rows={rows} disabled={busy} placeholder={placeholder}
+          onChange={e => change(e.target.value)} className={box} />
+      </label>
+      <FieldDictation area={area} value={value} onChange={change} targetKey={kind + ":" + key} disabled={busy} />
+    </div>;
+  };
 
   return (
     <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); onClose(); }}>
@@ -203,13 +218,13 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             ))}
           </div>
           <p className="text-[12px] leading-relaxed text-[var(--color-muted)]">{t("report.intro")}</p>
-          {kind === "bug" && field(t("report.whatLabel"), what, setWhat, 4, true, t("report.whatPlaceholder"))}
-          {kind === "idea" && field(t("report.ideaWhatLabel"), what, setWhat, 4, true, t("report.ideaWhatPlaceholder"))}
-          {kind === "question" && field(t("report.questionLabel"), what, setWhat, 4, true, t("report.questionPlaceholder"))}
-          {kind === "bug" && field(t("report.stepsLabel"), steps, setSteps, 3, false, t("report.stepsPlaceholder"))}
-          {kind === "bug" && field(t("report.expectedLabel"), expected, setExpected, 2, false, t("report.expectedPlaceholder"))}
-          {kind === "idea" && field(t("report.howLabel"), steps, setSteps, 2, false, t("report.howPlaceholder"))}
-          {kind === "idea" && field(t("report.examplesLabel"), expected, setExpected, 2, false, t("report.examplesPlaceholder"))}
+          {kind === "bug" && field("what", t("report.whatLabel"), 4, t("report.whatPlaceholder"))}
+          {kind === "idea" && field("what", t("report.ideaWhatLabel"), 4, t("report.ideaWhatPlaceholder"))}
+          {kind === "question" && field("what", t("report.questionLabel"), 4, t("report.questionPlaceholder"))}
+          {kind === "bug" && field("steps", t("report.stepsLabel"), 3, t("report.stepsPlaceholder"))}
+          {kind === "bug" && field("expected", t("report.expectedLabel"), 2, t("report.expectedPlaceholder"))}
+          {kind === "idea" && field("steps", t("report.howLabel"), 2, t("report.howPlaceholder"))}
+          {kind === "idea" && field("expected", t("report.examplesLabel"), 2, t("report.examplesPlaceholder"))}
           {!submitReady && trimmedWhat.length > 0 && (
             <p className="text-[11px] text-[var(--color-warn)]">{t("report.tooShort", { min: MIN_CHARS })}</p>
           )}

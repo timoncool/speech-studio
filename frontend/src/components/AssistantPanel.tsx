@@ -7,13 +7,14 @@ import {
 } from "../lib/chat";
 import { api, ApiError, slot } from "../lib/api";
 import { openSettings } from "../lib/settingsNav";
-import { openProjectId } from "../lib/openProject";
+import { openProjectId, PROJECT_KEY } from "../lib/openProject";
 import { useEscapeLayer } from "../lib/escape";
 import { currentUiZoom, UI_SCALE_EVENT } from "../lib/uiScale";
 import { askCloud } from "../lib/cloudConsent";
 import { named } from "../lib/a11y";
-import { useStore } from "../store";
+import { useStore, type Mode } from "../store";
 import { Tip } from "./Hint";
+import FieldDictation from "./FieldDictation";
 import { AnswerReading, AnswerReadings } from "./AnswerReading";
 
 const SUGGESTIONS = ["what", "voice", "check", "listen"] as const;
@@ -74,10 +75,55 @@ async function serverSettings() {
   return { address, model: slot(selection, "assistant_server_model") };
 }
 
+function currentProject(mode: Mode) {
+  if (mode === "talk") return null;
+  try {
+    return JSON.stringify([openProjectId(mode), localStorage.getItem(PROJECT_KEY[mode])]);
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === "SecurityError") return undefined;
+    throw cause;
+  }
+}
+
 export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
   useEscapeLayer(onClose, true, false);
   const mode = useStore((s) => s.mode);
+  const fresh = useStore(s => s.fresh);
+  // A deep link masks ordinary setter writes in openProjectId, and editor_open
+  // can switch to the already remembered project without changing storage.
+  const projectId = currentProject(mode);
+  const page = useRef<HTMLElement | null>(null);
+  const opened = useRef(0);
+  const [generation, setGeneration] = useState(0);
+  useLayoutEffect(() => {
+    if (mode === "talk") return;
+    // Back replaces the editor's main with the home page even when a deep
+    // link and an empty storage slot leave both project identifiers unchanged.
+    page.current = document.querySelector("main");
+    let project = currentProject(mode);
+    const invalidate = () => {
+      opened.current++;
+      setGeneration(opened.current);
+    };
+    const observer = new MutationObserver(() => {
+      const nextPage = document.querySelector("main");
+      const nextProject = currentProject(mode);
+      if (page.current === nextPage && project === nextProject) return;
+      page.current = nextPage;
+      project = nextProject;
+      invalidate();
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    const onOpen = (event: Event) => {
+      if (event instanceof CustomEvent && event.detail.key === PROJECT_KEY[mode]) invalidate();
+    };
+    window.addEventListener("speech:open-project", onOpen);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("speech:open-project", onOpen);
+    };
+  }, [mode]);
   const entries = useChatStore((s) => s.entries);
   const model = useChatStore((s) => s.model);
   const cost = useChatStore((s) => s.cost);
@@ -90,6 +136,14 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
   const current = useRef<Catalog | null>(null);
   const retry = useRef<() => void>(() => {});
   const [draft, setDraft] = useState("");
+  const composer = useRef<HTMLTextAreaElement>(null);
+  // Recheck before native insertText even if recognition beats the page redraw.
+  const dictationArea = {
+    get current() {
+      if (mode !== "talk" && page.current !== document.querySelector("main")) return null;
+      return opened.current === generation && currentProject(mode) === projectId ? composer.current : null;
+    },
+  };
   const panel = useRef<HTMLElement>(null);
   const history = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -346,10 +400,13 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
           </AnswerReadings>
         </div>
         <form onSubmit={(e) => { e.preventDefault(); send(draft); }} className="shrink-0 border-t border-[var(--color-border)] p-2">
-          <div className="flex items-end gap-2">
-            <textarea value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
+          <div className="flex flex-wrap items-end gap-2">
+            <textarea ref={composer} value={draft} onChange={(e) => setDraft(e.target.value)} rows={2}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(draft); } }}
               placeholder={t("chat.placeholder")} aria-label={t("chat.placeholder")} className={`${box} min-w-0 max-h-40 min-h-[52px] flex-1 resize-none`} />
+            {projectId === undefined && <span role="alert" className="text-xs text-[var(--color-warn)]">{t("fieldDictation.changed")}</span>}
+            <FieldDictation area={dictationArea} value={draft} onChange={setDraft} disabled={pending || projectId === undefined}
+              targetKey={JSON.stringify([recipientKey(who), model, mode, fresh, projectId, generation])} />
             {busy
               ? <button type="button" onClick={stopChat} {...named(t("chat.stop"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md border border-[var(--color-border)] hover:border-[var(--color-warn)]"><Square size={14} /></button>
               : <button type="submit" disabled={!draft.trim() || !available} {...named(t("chat.send"))} className="h-9 w-9 shrink-0 grid place-items-center rounded-md bg-[var(--color-accent)] text-[var(--color-on-accent)] disabled:opacity-40"><Send size={14} /></button>}
