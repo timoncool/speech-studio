@@ -19,7 +19,7 @@ export function useRecentProjects<T extends { pid: string }>(read: (signal: Abor
     }, 45_000);
     setLoadError(null);
     try {
-      // The list transport does not accept a signal, so cancel the wait independently.
+      // Settle the wait even if a reader ignores cancellation.
       const next = await new Promise<T[]>((resolve, reject) => {
         signal.onabort = () => reject(signal.reason);
         read(signal).then(resolve, reject);

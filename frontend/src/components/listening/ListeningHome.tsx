@@ -49,7 +49,7 @@ function savedSource(): Source {
 }
 
 async function readListeningProjects(signal: AbortSignal) {
-  const { projects } = await speechApi.list();
+  const { projects } = await speechApi.list(signal);
   signal.throwIfAborted();
   return projects.filter((p): p is ListenCard => p.kind === "listening");
 }

@@ -75,7 +75,7 @@ export async function acquireArchive(pid: string, kind: "reader" | "player", opt
 
 /** The spoken conversation: the microphone heard live, and what an agent says aloud through the studio. */
 export const talkApi = {
-  archive: async () => (await getCoded<{ projects: ArchiveCard[] }>("/projects?scope=live")).projects,
+  archive: async (signal?: AbortSignal) => (await getCoded<{ projects: ArchiveCard[] }>("/projects?scope=live", signal)).projects,
   policy: () => getCoded<ArchivePolicy>(`${archive}/policy`),
   savePolicy: (policy: ArchivePolicy) => sendCoded<ArchivePolicy>("PUT", `${archive}/policy`, policy),
   promote: async (pid: string, revision: string) => {

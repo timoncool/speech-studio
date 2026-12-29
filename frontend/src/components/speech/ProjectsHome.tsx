@@ -50,7 +50,7 @@ function savedWay(): Way {
 const field = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-3 py-2 text-[13px] focus:border-[var(--color-accent)] focus:outline-none";
 
 async function readSpeechProjects(signal: AbortSignal) {
-  const { projects } = await speechApi.list();
+  const { projects } = await speechApi.list(signal);
   signal.throwIfAborted();
   return projects.filter((p) => p.kind === "speech");
 }

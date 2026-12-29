@@ -611,7 +611,8 @@ export async function putDictionary<T>(pid: string | null, entries: T[], base?: 
   return sendCoded("PUT", path, { entries }, base === undefined ? undefined : { [header]: String(base) });
 }
 
-export const getCoded = <T>(path: string): Promise<T> => fetch(`${BASE}${path}`).then(coded<T>);
+export const getCoded = <T>(path: string, signal?: AbortSignal): Promise<T> =>
+  fetch(`${BASE}${path}`, { signal }).then(coded<T>);
 // speechApi.queue returns the poll promise directly. Bind cancellation to that particular
 // request rather than to the pid, which can have several independent readers.
 const queueRequests = new WeakMap<Promise<unknown>, AbortController>();
