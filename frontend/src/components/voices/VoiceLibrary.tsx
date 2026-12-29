@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Archive, Check, Cloud, FileAudio, FolderInput, Languages, Loader2, Mic, Package, ScanText, Sparkles, Star, Trash2, Wand2, X } from "lucide-react";
 import VoicePairs from "./VoicePairs";
+import VoiceCopies from "./VoiceCopies";
 import VoicePreview from "./VoicePreview";
 import { stopPreview } from "../../lib/voicePreview";
 import { api, ApiError, slot, type Selection, type VoiceEntry } from "../../lib/api";
@@ -9,7 +10,7 @@ import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { openSettings } from "../../lib/settingsNav";
-import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
+import { SETTINGS_CHANGED, VOICES_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { errorText, langName, prettyVoice, useVoices, voiceLabel } from "../../lib/voices";
 import { applyVoiceFilter, NO_FILTER, type VoiceFacts, type VoiceFilter } from "../../lib/voiceFilter";
 import VoiceFilterBar from "./VoiceFilterBar";
@@ -39,6 +40,19 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const count = (n: number) => n.toLocaleString(i18n.language);
   const { listing, error: loadError, reload, patch } = useVoices();
   const [filter, setFilter] = useState<VoiceFilter>(NO_FILTER);
+  const [copyBase, setCopyBase] = useState({ listing, filter, generation: 0 });
+  const [refreshing, setRefreshing] = useState(false);
+  const [copyWarning, setCopyWarning] = useState<string | null>(null);
+  if (copyBase.listing !== listing || copyBase.filter !== filter) {
+    if (copyBase.listing !== listing) setRefreshing(false);
+    setCopyBase({ listing, filter, generation: copyBase.generation + 1 });
+  }
+  useChanged(VOICES_CHANGED, () => setRefreshing(true));
+  function refreshCopies(warning: string | null = null) {
+    setCopyWarning(warning);
+    setRefreshing(true);
+    reload();
+  }
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [editing, setEditing] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -62,7 +76,11 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const loadSel = () => { api.capabilities().then((c) => setSel(c.selection ?? {}), (e: unknown) => setError(errorText(e))); };
   useEffect(loadSel, []);
   useChanged(SETTINGS_CHANGED, loadSel);
-  useEscapeLayer(onClose, !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
+  const closeCopies = useRef<HTMLButtonElement>(null);
+  useEscapeLayer(() => {
+    if (closeCopies.current) closeCopies.current.click();
+    else onClose();
+  }, !editing && !recording && !catalog && !designing && !transfer && !cleanBlocked);
   const cleanOn = (slot(sel ?? undefined, "voice_clean") ?? "1") !== "0";
   const setCleanOn = (on: boolean) => { api.setSelection("voice_clean", on ? "1" : "0").then(setSel, (e: unknown) => setError(errorText(e))); };
 
@@ -94,6 +112,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const filterKey = String(result.generation);
   const current = new Set(shown.filter(v => selected.has(v.name)).map(v => v.name));
   function changeFilter(next: VoiceFilter) {
+    setCopyWarning(null);
     setSelected(new Set());
     setConfirmingDelete(false);
     setSource("");
@@ -243,6 +262,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
           </div>
         )}
 
+        {copyWarning && <p role="alert" className="px-3 text-xs text-[var(--color-warn)]">{copyWarning}</p>}
+        {loadError ? <button className={tool} onClick={reload}>{t("voicecopies.reload")}</button>
+          : listing && !refreshing && <VoiceCopies key={`${copyBase.generation}:${filterKey}:${previewFailures}`} shown={shown}
+            closeRef={closeCopies} editing={editing} onEdit={setEditing} onStart={() => setCopyWarning(null)} onRefresh={refreshCopies} />}
         <VoicePairs key={previewFailures} shown={shown} source={source} filterKey={filterKey} onClose={() => setSource("")} />
         <div className="flex-1 min-h-52 overflow-y-auto p-3">
           {listing === null && !loadError && <div className="grid place-items-center py-16"><Loader2 size={20} className="animate-spin text-[var(--color-muted)]" /></div>}
@@ -305,8 +328,10 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       </div>
 
       {editingVoice && (
-        <VoiceEditor key={editingVoice.name} voice={editingVoice} all={voices} onClose={() => setEditing(null)} onChanged={patch}
-          onRenamed={(to) => { setEditing(to); reload(); }} onDeleted={() => { setEditing(null); reload(); }} />
+        <div onClick={event => event.stopPropagation()}>
+          <VoiceEditor key={editingVoice.name} voice={editingVoice} all={voices} onClose={() => setEditing(null)} onChanged={patch}
+            onRenamed={(to) => { setEditing(to); refreshCopies(); }} onDeleted={() => { setEditing(null); refreshCopies(); }} />
+        </div>
       )}
       {confirmingDelete && (
         <div onClick={(e) => e.stopPropagation()}>
