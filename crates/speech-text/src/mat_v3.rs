@@ -502,6 +502,16 @@ mod mat3_text {
     use super::*;
 
     #[test]
+    fn ru2a_mat_normalizes_the_acute_before_phonemization() {
+        let acute = "замо\u{301}к";
+        assert!(phonemize_stressed(acute).is_err());
+        let normalized = phonemize_stressed(&normalize_phrase(acute).unwrap()).unwrap();
+        let marked = phonemize_stressed("зам+ок").unwrap();
+        assert_eq!(normalized.phoneme_ids, marked.phoneme_ids);
+        assert_ne!(marked.phoneme_ids, phonemize_stressed("з+амок").unwrap().phoneme_ids);
+    }
+
+    #[test]
     fn numbers_dates_abbreviations_and_manual_accents() {
         let text = normalize_phrase("За 42 дня, т.е. 12.03.2025, з+амок и замо́к.").unwrap();
         assert!(text.contains("сорок два дня, то есть"), "{text}");

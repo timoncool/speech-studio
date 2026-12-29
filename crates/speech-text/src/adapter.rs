@@ -331,6 +331,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ru2a_literal_acute_is_not_a_manual_plus() {
+        let literal = "ёлка и за\u{301}мок";
+        assert!(!crate::markup::has_stress(literal));
+        for adapter in [
+            Adapter::Higgs,
+            Adapter::Drama,
+            Adapter::Plain { acute: false, own: &[] },
+            Adapter::Plain { acute: true, own: &[] },
+        ] {
+            let (text, ignored) = adapter.apply(literal, "ru");
+            assert_eq!(text, literal);
+            assert!(!ignored.stress);
+        }
+    }
+
+    #[test]
     fn drama_classifies_a_multi_sentence_remark_once_and_keeps_authored_text() {
         let text = "Hello.(with anger. Very upset) Get out now. Good night.";
         let parts = crate::markup::sentences(text);

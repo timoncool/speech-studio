@@ -99,6 +99,40 @@ mod tests {
     }
 
     #[test]
+    fn ru2a_catalog_routes_automatic_and_manual_stress() {
+        let compiled = speech_text::pron_dict::compiled(&[]);
+        for engine in catalog::all() {
+            let id = engine.id;
+            let reads = match id {
+                "supertonic" | "qwen3-tts-ru" => true,
+                "higgs" | "drama3" | "qwen3-tts" | "audio8" | "voxcpm2"
+                | "openrouter" | "google" | "fal" | "runware" => false,
+                _ => panic!("Missing RUAccent audit for {id}"),
+            };
+            assert_eq!(engine.reads.stress, reads, "{id}");
+            let expected = if reads { "ёлка и за\u{301}мок" } else { "ёлка и замок" };
+            let automatic = prepare_mapped(
+                "елка и замок",
+                &opts("ru", id, true),
+                &compiled,
+                adapter(id),
+                |input| {
+                    assert_eq!(input, "елка и замок");
+                    stressed("ёлка и з+амок")
+                },
+            )
+            .unwrap();
+            assert_eq!(automatic.prepared.text, "ёлка и з+амок", "{id}");
+            assert_eq!(automatic.ue.output, expected, "{id}");
+            assert!(!automatic.prepared.ignored.stress, "{id}");
+
+            let manual = prepare("ёлка и з+амок", &opts("ru", id, false), stressed).unwrap();
+            assert_eq!(manual.engine_text, expected, "{id}");
+            assert_eq!(manual.ignored.stress, !reads, "{id}");
+        }
+    }
+
+    #[test]
     fn the_stress_adapter_engine_reads_marks_the_rest_drops_them() {
         let p = prepare("Он зашёл в з+амок.", &opts("ru", crate::qwen::ENGINE_STRESS, true), stressed).unwrap();
         assert!(!p.ignored.stress, "{:?}", p.ignored);
