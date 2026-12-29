@@ -71,9 +71,19 @@ pub(crate) unsafe fn open_cpu(
     expected: &str, installed: Option<&str>, verified: bool, asr: &[u8], vad: &[u8],
     load: impl FnOnce() -> Result<Library, String>,
 ) -> Result<Runtime, String> {
+    open_cpu_with(expected, installed, verified, asr, vad, || {
+        let library = load()?;
+        let api = unsafe { Api10::resolve(&library)? };
+        Ok((library, api))
+    })
+}
+
+fn open_cpu_with<L>(
+    expected: &str, installed: Option<&str>, verified: bool, asr: &[u8], vad: &[u8],
+    resolve: impl FnOnce() -> Result<(L, Api10), String>,
+) -> Result<Runtime<L>, String> {
     admit(expected, installed, verified, asr, vad)?;
-    let library = load()?;
-    let api = unsafe { Api10::resolve(&library)? };
+    let (library, api) = resolve()?;
     Runtime::load(library, api, asr, vad)
 }
 
@@ -146,4 +156,4 @@ impl Recognition<'_> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

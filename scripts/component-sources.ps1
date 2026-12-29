@@ -497,6 +497,33 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
              ($layout -ceq 'probe:tools:ffmpeg/_ffprobe.zip:pick' -and $members -ceq 'ffprobe:ffprobe'))
     }
     if ($Build.roles.Count -ne 1) { return $false }
+    if ($Release.protocol -ceq 'tinyasr' -or $Unit.unit_id -clike 'tinyasr-*') {
+        if ($members -or $File.marker -cne $File.path -or $Build.backend -cne 'cpu') { return $false }
+        $library = switch -CaseSensitive ($hostKey) {
+            'windows:x86_64:cpu' { 'tinyasr.dll' }
+            'linux:x86_64:cpu' { 'libtinyasr.so' }
+            'macos:aarch64:cpu' { 'libtinyasr.dylib' }
+            default { return $false }
+        }
+        switch -CaseSensitive ($contract) {
+            'engine:audio:tinyasr:10:cpu' {
+                return $Unit.unit_id -ceq 'tinyasr-engine' -and !$Build.needs.Count -and
+                    $layout -ceq "library:models:tinyasr/$($Release.release_id)/$library`:none"
+            }
+            'data:audio:tinyasr:10:cpu' {
+                return $Unit.unit_id -ceq 'tinyasr-silero' -and !$Build.needs.Count -and
+                    $layout -ceq 'vad:models:tinyasr/silero_vad.onnx.gz:none'
+            }
+            'model:audio:tinyasr:10:cpu' {
+                if ($Unit.unit_id -cnotmatch '^tinyasr-(am|ar|be|bg-sr-hr-bs-sl-mk|bn|el|en-es-it-pt|en-fa|en-km|en-ru-uk|fa|fr-de|gu-bn-pa-si-or-as|he|hi-mr-ur|hu-fi-et|id-ms|ja|ka-hy|kk-ky|ko|ku|lt-lv|mn|my|nl-sv-no-da-is-af|pl-cs-sk|ro-sq|ta-te-kn-ml|tg|th-lo|tk|tr-az|tt-ba|uz|vi|yue|zh)$') { return $false }
+                return $layout -ceq "int4:models:tinyasr/$($Unit.unit_id.Substring(8)).tzf.gz:none" -and
+                    $Build.needs.Count -eq 2 -and 'tinyasr-engine' -cin $Build.needs.unit_id -and
+                    'tinyasr-silero' -cin $Build.needs.unit_id -and
+                    !($Build.needs | Where-Object { $_.optional -or $_.abi -cne '10' })
+            }
+        }
+        return $false
+    }
     switch -CaseSensitive ($contract) {
         'tool:tools:deno:cli:cpu' {
             return $Unit.unit_id -ceq 'deno' -and $layout -ceq 'archive:tools:yt-dlp/_deno.zip:flat' -and
@@ -617,7 +644,8 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                         }
                     }
                 }
-                if ($Extension -or $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
+                if ($Extension -or $Unit.unit_id -clike 'tinyasr-*' -or $release.protocol -ceq 'tinyasr' -or
+                    $pin.extract -cin 'tree','pick' -or $pin.root -ceq 'voice' -or
                     $Provider -cin 'voices.json','tools.json' -or $Unit.family -cin 'voices','tools' -or
                     $Unit.unit_id -cin 'ffmpeg','onnxruntime','official-voices','deno','ytdlp' -or
                     $file.path -match '^models/voices(/|$)') {

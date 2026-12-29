@@ -1,9 +1,28 @@
 use super::*;
+use crate::app::component_sessions::tinyasr as packs;
 
 #[cfg(test)]
 mod tests;
 
 pub(super) fn register(registry: &mut Registry, build: Build) {
+    if build == Build::Cpu {
+        if let Ok(lib) = packs::library(&registry.host.os, &registry.host.arch) {
+            let mut shared = false;
+            for &(unit, model, _) in packs::PACKS {
+                if packs::approvals().iter().any(|a| a.unit == unit && a.os == registry.host.os && a.arch == registry.host.arch) {
+                    registry.register(Some(unit), Kind::Model, "audio", "tinyasr", "10", "cpu",
+                        file("int4", Root::Models, &format!("tinyasr/{model}"), Extract::None, &[]));
+                    shared = true;
+                }
+            }
+            if shared {
+                registry.register(Some(packs::ENGINE), Kind::Engine, "audio", "tinyasr", "10", "cpu",
+                    file("library", Root::Models, &format!("tinyasr/{{release_id}}/{lib}"), Extract::None, &[]));
+                registry.register(Some(packs::SILERO), Kind::Data, "audio", "tinyasr", "10", "cpu",
+                    file("vad", Root::Models, "tinyasr/silero_vad.onnx.gz", Extract::None, &[]));
+            }
+        }
+    }
     if cfg!(target_os = "macos") {
         if !cfg!(target_arch = "aarch64") || build != Build::Metal {
             return;
@@ -74,6 +93,184 @@ fn register_models(registry: &mut Registry) {
             ("tokenizer-config", "tokenizer_config.json"),
             ("vocab", "vocab.json"),
         ]);
+}
+
+#[cfg(test)]
+mod tinyasr {
+    use super::*;
+    use packs::{Pin, unpack};
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+
+    fn pin(bytes: &[u8]) -> Pin {
+        let hash: String = Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        Pin(bytes.len(), hash.leak())
+    }
+
+    fn gzip(name: &str) -> Vec<u8> {
+        encode(name, b"data")
+    }
+
+    fn encode(name: &str, data: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::GzBuilder::new().filename(name)
+            .write(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn reviewed_inventory_is_not_a_release() {
+        let registry = Registry::new(Build::Cpu, &[]);
+        assert!(!registry.host.adapters.iter().any(|a| a.protocol == "tinyasr"));
+        let mut names = std::collections::BTreeSet::new();
+        for &(unit, file, pin) in packs::PACKS {
+            assert!(names.insert(file));
+            assert_eq!(unit, format!("tinyasr-{}", file.strip_suffix(".tzf.gz").unwrap()));
+            assert!(pin.0 > 0 && pin.1.len() == 64 && pin.1.bytes().all(|b| b.is_ascii_hexdigit()));
+        }
+        assert_eq!(names.len(), 38);
+        let initial = packs::PACKS.iter().find(|p| p.0 == "tinyasr-en-ru-uk").unwrap();
+        assert_eq!(initial.2.0 + packs::VAD.0, 35_337_796);
+        assert!(packs::library("linux", "aarch64").is_err());
+    }
+
+    #[test]
+    fn offline_retry_after_cancel_or_rejected_pair() {
+        use crate::app::component_sessions::{Action, Request, Sessions};
+        use crate::components::packages::Snapshot;
+        use serde_json::json;
+        use std::{env::consts::{ARCH, OS}, fs};
+
+        let profile = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path().join("models/tinyasr");
+        fs::create_dir_all(&root).unwrap();
+        let library = packs::library(OS, ARCH).unwrap();
+        let mut files = Vec::new();
+        let mut units = Vec::new();
+        let mut approvals = Vec::new();
+        let label = json!({"en":"Test","ru":"Тест","zh":"测试","es":"Prueba","fr":"Test","pt":"Teste"});
+        let mut release = |version: &str, order: usize, role: &str, name: &str, bytes: &[u8], needs: Vec<serde_json::Value>| {
+            let id = format!("file-{}", files.len());
+            files.push(json!({"file_id":id,"role":role,"root":"models","path":format!("tinyasr/{name}"),
+                "url":"https://example.org/test","bytes":bytes.len(),"sha256":pin(bytes).1,"extract":"none"}));
+            json!({"release_id":version,"version":version,"order":order,"protocol":"tinyasr","abi":"10",
+                "builds":[{"os":OS,"arch":ARCH,"backend":"cpu","variant":"cpu","needs":needs,
+                    "roles":[{"role":role,"file_id":id}]}]})
+        };
+        let versions = ["first", "wrong", "second"];
+        let mut engines = Vec::new();
+        for (i, version) in versions.into_iter().enumerate() {
+            let path = format!("{version}/{library}");
+            fs::create_dir(root.join(version)).unwrap();
+            fs::write(root.join(&path), version).unwrap();
+            engines.push(release(version, i + 1, "library", &path, version.as_bytes(), vec![]));
+        }
+        units.push(json!({"unit_id":packs::ENGINE,"kind":"engine","family":"audio","label":label,"releases":engines}));
+        let vad = encode("silero_vad.onnx", b"vad");
+        fs::write(root.join("silero_vad.onnx.gz"), &vad).unwrap();
+        let silero = release("vad", 1, "vad", "silero_vad.onnx.gz", &vad, vec![]);
+        units.push(json!({"unit_id":packs::SILERO,"kind":"data","family":"audio","label":label,"releases":[silero]}));
+        let primary = "tinyasr-en-ru-uk";
+        for (unit, file) in [(primary, "en-ru-uk.tzf"), ("tinyasr-ja", "ja.tzf")] {
+            let model = encode(file, b"asr");
+            fs::write(root.join(format!("{file}.gz")), &model).unwrap();
+            let mut model_release = release("first", 1, "int4", &format!("{file}.gz"), &model, vec![]);
+            let mut releases = Vec::new();
+            for (i, version) in versions.into_iter().enumerate() {
+                model_release["release_id"] = json!(version);
+                model_release["version"] = json!(version);
+                model_release["order"] = json!(i + 1);
+                model_release["builds"][0]["needs"] = json!([
+                    {"unit_id":packs::ENGINE,"release_id":version,"abi":"10"},
+                    {"unit_id":packs::SILERO,"release_id":"vad","abi":"10"}]);
+                releases.push(model_release.clone());
+                approvals.push(packs::Approval {
+                    unit, os: OS, arch: ARCH, engine_release: version, library: pin(version.as_bytes()),
+                    int4: pin(b"asr"), silero: pin(b"vad"),
+                    fixture: Some((pin(&model), pin(&vad), if version == "wrong" { 9 } else { 10 })),
+                });
+            }
+            units.push(json!({"unit_id":unit,"kind":"model","family":"audio","label":label,"releases":releases}));
+        }
+        packs::TEST_APPROVALS.with(|pins| pins.set(approvals.leak()));
+        let sessions = Sessions::open(profile.path());
+        let mut doc = json!({"format":1,"files":files,"units":units});
+        let snapshot = |value| Snapshot::fixture(serde_json::from_value(value).unwrap());
+        sessions.set_fixture(snapshot(doc.clone()));
+        let plan = |unit: &str, version: &str, action| sessions.prepare(Request {
+            unit_id: unit.into(), release_id: version.into(), variant: "cpu".into(),
+            digest: sessions.catalogue().digest(), action, offline: true,
+        }).unwrap();
+        let first = plan(primary, "first", Action::Update);
+        assert_eq!(first.transfer().unwrap().pins().len(), 3);
+        first.import_from_dir(folder.path()).unwrap();
+        packs::drain_fixture(&sessions).unwrap();
+        let selected = || sessions.pin().unwrap().acquire(primary).unwrap().generation().to_owned();
+        assert_eq!(selected(), first.generation());
+        let failed = plan(primary, "wrong", Action::Update);
+        assert!(failed.import_from_dir(folder.path()).is_err());
+        assert_eq!(failed.local_bytes().unwrap(), vad.len() as u64 + fs::metadata(root.join("en-ru-uk.tzf.gz")).unwrap().len());
+        assert_eq!(selected(), first.generation());
+        let second = plan(primary, "second", Action::Update);
+        let transfer = second.transfer().unwrap();
+        assert_eq!(transfer.pins().len(), 1);
+        let cancelled = speech_setup::fetch_plan(&transfer, &|| true, &|_| (), || Ok((None, ())),
+            || panic!("cancelled before publication"), |_| ()).unwrap_err();
+        assert_eq!(cancelled.code, speech_setup::CANCELLED);
+        assert_eq!(selected(), first.generation());
+        fs::write(root.join("second").join(library), b"oversize").unwrap();
+        assert!(second.import_from_dir(folder.path()).is_err());
+        fs::write(root.join("second").join(library), b"second").unwrap();
+        doc["files"][2]["url"] = json!("https://example.org/changed");
+        sessions.set_fixture(snapshot(doc.clone()));
+        assert!(second.import_from_dir(folder.path()).is_err());
+        assert_eq!(selected(), first.generation());
+        plan(primary, "second", Action::Update).import_from_dir(folder.path()).unwrap();
+        if cfg!(windows) {
+            sessions.set_fixture(snapshot({
+                let mut changed = doc.clone();
+                changed["files"][2]["url"] = json!("https://example.org/moved");
+                changed
+            }));
+            assert_eq!(packs::drain_fixture(&sessions).unwrap_err().to_string(), "digest_changed");
+            assert_eq!(selected(), first.generation());
+            sessions.set_fixture(snapshot(doc));
+        }
+        packs::drain_fixture(&sessions).unwrap();
+        assert_eq!(selected(), second.generation());
+        let downloads = crate::app::Downloads::open(profile.path());
+        plan(primary, "first", Action::Rollback).execute(&downloads).unwrap();
+        packs::drain_fixture(&sessions).unwrap();
+        assert_eq!(selected(), first.generation());
+        plan(primary, "first", Action::Hold).execute(&downloads).unwrap();
+        assert!(plan(primary, "second", Action::Update).execute(&downloads).is_err());
+        assert_eq!(selected(), first.generation());
+        plan(primary, "first", Action::Unhold).execute(&downloads).unwrap();
+        fs::remove_file(root.join("first").join(library)).unwrap();
+        fs::remove_file(root.join("silero_vad.onnx.gz")).unwrap();
+        let other = plan("tinyasr-ja", "first", Action::Install);
+        assert_eq!(other.transfer().unwrap().pins().len(), 1);
+        other.import_from_dir(folder.path()).unwrap();
+        packs::TEST_APPROVALS.with(|pins| pins.set(&[]));
+    }
+
+    #[test]
+    fn exact_single_member_only() {
+        let name = "model.tzf";
+        let bytes = gzip(name);
+        let raw = pin(b"data");
+        assert_eq!(unpack(name, &bytes, pin(&bytes), raw).unwrap(), b"data");
+        for bad in [gzip("../model.tzf"), gzip("vad.onnx"), bytes.repeat(2), bytes[..bytes.len()-1].to_vec()] {
+            assert!(unpack(name, &bad, pin(&bad), raw).is_err());
+        }
+        for bad in [pin(b"Data"), pin(b"dat"), pin(b"data!")] {
+            assert!(unpack(name, &bytes, pin(&bytes), bad).is_err());
+        }
+        let mut changed = bytes.clone();
+        changed[4] ^= 1;
+        assert!(unpack(name, &changed, pin(&bytes), raw).is_err());
+    }
 }
 
 fn bundle(registry: &mut Registry, unit: &'static str, protocol: &str, abi: &str, variant: &str,

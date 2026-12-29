@@ -205,6 +205,63 @@ foreach ($name in 'catalogue','vcruntime','nvidia-driver','os.windows','os.linux
 
 [void][IO.Directory]::CreateDirectory($inputDir)
 try {
+    & {
+        $recipe = Join-Path $PSScriptRoot 'build-tinyasr.ps1'
+        $checkout = Join-Path $sandbox 'tiny'
+        foreach ($dir in 'src','include') { [void][IO.Directory]::CreateDirectory((Join-Path $checkout $dir)) }
+        [IO.File]::WriteAllText((Join-Path $checkout 'LICENSE'), "GNU GENERAL PUBLIC LICENSE`nVersion 3")
+        [IO.File]::WriteAllText((Join-Path $checkout 'README.md'), 'fixture')
+        [IO.File]::WriteAllLines((Join-Path $checkout 'Cargo.toml'), [string[]]@(
+            '[package]','name = "tinyasr"','version = "0.1.0"','edition = "2024"','license = "GPL-3.0-or-later"',
+            'license-file = "LICENSE"','[lib]','crate-type = ["rlib", "staticlib"]','[features]',
+            'default = ["std"]','std = []','c-api = []'))
+        $symbols = 'version','load','free','session_new','session_push','session_finish','session_free'
+        [IO.File]::WriteAllLines((Join-Path $checkout 'include/tinyasr.h'), [string[]]($symbols | ForEach-Object { "tinyasr_$_();" }))
+        $LASTEXITCODE = 0
+        $tampered = $false
+        function git {
+            if ($args[2] -eq 'rev-parse') { '39021c5372df3d311c9968583c60331e03ab097b' }
+            elseif ($args[3] -eq 'ls-tree') {
+                foreach ($file in 'Cargo.toml','include/tinyasr.h','LICENSE','README.md') {
+                    "100644 blob $('a'*40)`t$file"
+                }
+            }
+            elseif ($args[3] -eq 'hash-object') {
+                if ($tampered) { 'b'*40 } else { 'a'*40 }
+            }
+            elseif ($dirty) { 'M Cargo.toml' }
+        }
+        function rustc { 'rustc fixture'; "host: $cpuTarget" }
+        function cargo {
+            if ($args[0] -eq '--version') { return 'cargo fixture' }
+            Assert-Condition (($args -join ' ') -ceq "rustc --lib --release --offline --features c-api --crate-type cdylib --target $cpuTarget --target-dir $outDir") 'TinyASR flags'
+            $folder = Join-Path $outDir "$cpuTarget/release"
+            [void][IO.Directory]::CreateDirectory($folder)
+            [IO.File]::WriteAllText((Join-Path $folder $expectedLibrary), 'test')
+        }
+        $dirty = $false
+        foreach ($cpuTarget in 'x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu','aarch64-apple-darwin') {
+            $outDir = Join-Path $sandbox $cpuTarget
+            $expectedLibrary = switch -Wildcard ($cpuTarget) {
+                '*windows*' { 'tinyasr.dll' }
+                '*linux*' { 'libtinyasr.so' }
+                '*apple*' { 'libtinyasr.dylib' }
+            }
+            $receipt = & $recipe $checkout $outDir | ConvertFrom-Json
+            Assert-Condition ($receipt.library -ceq $expectedLibrary -and $receipt.bytes -eq 4 -and $receipt.sha256.Length -eq 64) 'TinyASR receipt'
+        }
+        Assert-Rejected { & $recipe $checkout $outDir } 'new target'
+        $outDir = Join-Path $sandbox 'blocked'
+        $cpuTarget = 'unsupported'
+        Assert-Rejected { & $recipe $checkout $outDir } 'Unsupported CPU'
+        $dirty = $true
+        Assert-Rejected { & $recipe $checkout $outDir } 'Dirty TinyASR'
+        $dirty = $false
+        $tampered = $true
+        $cpuTarget = 'x86_64-pc-windows-msvc'
+        Assert-Rejected { & $recipe $checkout $outDir } 'TinyASR source mismatch'
+        Write-Output 'TinyASR: 3 mocked builds and 4 refusals OK'
+    }
     [void][IO.Directory]::CreateDirectory($sourceDir)
     [void][IO.Directory]::CreateDirectory($resultDir)
     $unrelated = Join-Path $resultDir 'keep.txt'
@@ -642,6 +699,42 @@ try {
     Assert-Condition ($coverage.confirmed -eq 2 -and $coverage.counts.bindings -eq 2 -and
         $coverage.accounted -eq 15 -and $coverage.extensions.Count -eq 2 -and
         $coverage.artifacts -eq 4 -and $coverage.extensions.status -cnotcontains 'blocked') 'extension accounting'
+    $tiny = Get-Fixture $sourceFile
+    $tiny.extensions = @()
+    foreach ($part in @(
+        @('tinyasr-engine','engine','library','v1/tinyasr.dll','a'),
+        @('tinyasr-silero','data','vad','silero_vad.onnx.gz','b'),
+        @('tinyasr-en-ru-uk','model','int4','en-ru-uk.tzf.gz','c')
+    )) {
+        $id,$kind,$role,$name,$digit = $part
+        $unit = New-FixtureUnit $id $kind 'windows' 'x86_64' 'cpu' $id $role
+        $unit.family = 'audio'
+        $unit.releases[0].protocol = 'tinyasr'
+        $unit.releases[0].abi = '10'
+        $unit.releases[0].builds[0].variant = 'cpu'
+        if ($kind -eq 'model') {
+            $unit.releases[0].builds[0].needs = @(
+                @{unit_id='tinyasr-engine';release_id='v1';abi='10'},
+                @{unit_id='tinyasr-silero';release_id='v1';abi='10'})
+        }
+        $tiny.extensions += $id
+        $tiny.units += $unit
+        $pin = @{file_id=$id;url="https://example.org/$id";bytes=20;sha256=$digit*64;marker="tinyasr/$name"}
+        $tiny.proofs += $pin
+        $tiny.files += $pin + @{role=$role;root='models';path=$pin.marker;extract='none'}
+    }
+    Write-Fixture $sourceFile $tiny
+    Invoke-Importer -CheckStrict
+    Assert-Condition ((Get-Fixture $coverageFile).extensions.Count -eq 5) 'TinyASR extension closure'
+    $tiny.units[2].releases[0].builds[0].needs[1].optional = $true
+    Write-Fixture $sourceFile $tiny
+    Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+    $tiny.units[2].releases[0].builds[0].needs[1].optional = $false
+    $tiny.units[0].releases[0].abi = '9'
+    Write-Fixture $sourceFile $tiny
+    Assert-Rejected { Invoke-Importer -CheckStrict } 'strict_blockers'
+    Write-Fixture $sourceFile @{format=1; files=@(); proofs=@(); units=@(); bindings=@()}
+    Invoke-Importer -CheckStrict
     foreach ($mutation in @(
         @{family='tools';change={ $bad.files[0].contents=$bad.proofs[0].contents=@($bad.files[0].contents[0]) };cause='layout_denied'}
         @{family='tools';change={ $bad.files[0].contents[1].path=$bad.proofs[0].contents[1].path='bin/ffprobe.EXE' };cause='layout_denied'}

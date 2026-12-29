@@ -50,6 +50,9 @@ fn hash(value: impl Serialize) -> Result<String> {
     Ok(blake3::hash(&serde_json::to_vec(&value)?).to_hex().to_string())
 }
 
+#[path = "../components/families/audio/tinyasr.rs"]
+pub(crate) mod tinyasr;
+
 impl Receipt {
     fn resolve(snapshot: &Snapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
         let backend = if variant == "cpu" || variant == "q8_0" {
@@ -88,7 +91,30 @@ impl Receipt {
         }
         restart |= files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll"));
         let key = hash((unit, &units))?;
-        Ok((Self { unit: unit.into(), release: release.into(), variant: variant.into(), key, units, files, restart }, selection))
+        let receipt = Self { unit: unit.into(), release: release.into(), variant: variant.into(), key, units, files, restart };
+        if tinyasr::approval(&receipt)?.is_some() {
+            for (choice, build) in selection.choices().iter().zip(selection.builds()) {
+                ensure!(build.backend == "cpu" && build.roles.len() == 1 &&
+                    if choice.unit_id == unit {
+                        build.needs.len() == 2 && build.needs.iter().all(|need| !need.optional)
+                    } else {
+                        build.needs.is_empty()
+                    }, "invalid TinyASR dependencies");
+            }
+        }
+        Ok((receipt, selection))
+    }
+
+    fn destination(&self, member: &Member) -> String {
+        if tinyasr::is_pack(&self.unit) {
+            format!("tinyasr/{}/{}", member.sha256, member.path)
+        } else {
+            format!("{}/{}", self.key, member.path)
+        }
+    }
+
+    fn member_path(&self, root: &Path, member: &Member) -> Result<PathBuf> {
+        checked(root, &format!("{BASE}/{}", self.destination(member)))
     }
 
     fn validate(&self, snapshot: &Snapshot) -> Result<()> {
@@ -112,6 +138,8 @@ struct Index {
     selected: Map<String, String>,
     previous: Map<String, String>,
     pending: Map<String, String>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    tinyasr_pending: Map<String, [u8; 32]>,
     held: Set<String>,
     revisions: Map<String, u64>,
 }
@@ -271,7 +299,19 @@ impl Sessions {
         let bytes = std::fs::read(checked(&self.root, &format!("{dir}/receipt.json"))?)?;
         ensure!(bytes == serde_json::to_vec(receipt)?, "receipt_mismatch");
         for file in &receipt.files {
-            verify_file(&checked(&self.root, &format!("{dir}/{}", file.path))?, file)?;
+            verify_file(&receipt.member_path(&self.root, file)?, file)?;
+        }
+        Ok(())
+    }
+
+    fn verify_candidate(&self, receipt: &Receipt, digest: Option<[u8; 32]>) -> Result<()> {
+        if let Some(expected) = digest {
+            ensure!(self.catalogue().digest() == expected, "digest_changed");
+        }
+        self.verify(receipt)?;
+        tinyasr::verify(receipt, &self.root)?;
+        if let Some(expected) = digest {
+            ensure!(self.catalogue().digest() == expected, "digest_changed");
         }
         Ok(())
     }
@@ -300,10 +340,19 @@ impl Sessions {
     }
 
     fn publish(&self, live: &mut Live, index: Index) -> Result<()> {
+        self.publish_bound(live, index, None)
+    }
+
+    fn publish_bound(&self, live: &mut Live, index: Index, digest: Option<[u8; 32]>) -> Result<()> {
         let bytes = serde_json::to_vec(&index)?;
         if live.bytes.as_ref() != Some(&bytes) {
             speech_setup::MoveWriter::publish_generation(&self.root, &self.models,
-                live.bytes.as_deref(), &bytes, &[], &[], || Ok(()))?;
+                live.bytes.as_deref(), &bytes, &[], &[], || {
+                    if digest.is_some_and(|expected| self.catalogue().digest() != expected) {
+                        return Err(std::io::Error::other("digest_changed"));
+                    }
+                    Ok(())
+                })?;
             live.bytes = Some(bytes);
             live.index = index;
         }
@@ -317,7 +366,13 @@ impl Sessions {
     fn apply_bound(&self, receipt: &Receipt, intent: Option<&Intent>, startup: bool,
         profile: Option<&crate::engines::profiles::packages::Binding>) -> Result<()> {
         let _permit = self.permit()?;
-        self.verify(receipt)?;
+        let digest = if tinyasr::is_pack(&receipt.unit) {
+            Some(match intent {
+                Some(intent) => intent.request.digest,
+                None => self.access(|live| live.index.tinyasr_pending.get(&receipt.unit).copied().context("digest_changed"))?,
+            })
+        } else { None };
+        self.verify_candidate(receipt, digest)?;
         self.access(|live| {
             let mut index = live.index.clone();
             let id = &receipt.unit;
@@ -358,8 +413,9 @@ impl Sessions {
                     ensure!(index.selected.get(id) == Some(key), "selection_changed");
                     if action == Action::Hold { index.held.insert(id.clone()); } else { index.held.remove(id); }
                     index.pending.remove(id);
+                    index.tinyasr_pending.remove(id);
                     *revision += 1;
-                    return self.publish(live, index);
+                    return self.publish_bound(live, index, digest);
                 }
                 ensure!(action != Action::Update || !index.held.contains(id), "held");
                 if index.pending.get(id) != Some(key) { *revision += 1; }
@@ -377,15 +433,17 @@ impl Sessions {
             }
             if index.selected.get(id) != Some(key) && (busy || (receipt.restart && !startup)) {
                 index.pending.insert(id.clone(), key.clone());
+                if let Some(expected) = digest { index.tinyasr_pending.insert(id.clone(), expected); }
             } else {
                 index.pending.remove(id);
+                index.tinyasr_pending.remove(id);
                 if index.selected.get(id) != Some(key) {
                     if let Some(old) = index.selected.insert(id.clone(), key.clone()) {
                         index.previous.insert(id.clone(), old);
                     }
                 }
             }
-            self.publish(live, index)?;
+            self.publish_bound(live, index, digest)?;
             if let Some(plan) = proposal {
                 let route = &plan.request.route_id;
                 live.devices.proposals.remove(route);
@@ -467,6 +525,17 @@ impl Plan {
     }
 
     fn reusable(&self) -> Result<Map<String, PathBuf>> {
+        if tinyasr::is_pack(&self.receipt.unit) {
+            let mut sources = Map::new();
+            for file in &self.receipt.files {
+                let path = self.receipt.member_path(&self.owner.root, file)?;
+                if path.try_exists()? {
+                    verify_file(&path, file)?;
+                    sources.insert(file.path.clone(), path);
+                }
+            }
+            return Ok(sources);
+        }
         if crate::engines::profiles::packages::base_unit(&self.receipt.unit)
             && self.selection.files().iter().all(|f| f.extract == Extract::None)
         {
@@ -537,7 +606,7 @@ impl Plan {
         if !installed || action == Action::Repair {
             ensure!(matches!(action, Action::Install | Action::Update | Action::Repair), "not_installed");
             let _permit = self.owner.permit()?;
-            if self.receipt.unit == "drama3" || crate::engines::profiles::packages::base_unit(&self.receipt.unit) {
+            if tinyasr::is_pack(&self.receipt.unit) || self.receipt.unit == "drama3" || crate::engines::profiles::packages::base_unit(&self.receipt.unit) {
                 let sources = self.reusable()?;
                 if sources.len() != self.receipt.files.len() {
                     ensure!(!self.intent.request.offline, "offline_missing");
@@ -578,7 +647,7 @@ impl Plan {
     }
 
     fn install(&self, prefix: &str, import_root: Option<&Path>) -> Result<()> {
-        let sources = if import_root.is_none() { self.reusable()? } else { Map::new() };
+        let sources = if import_root.is_none() || tinyasr::is_pack(&self.receipt.unit) { self.reusable()? } else { Map::new() };
         self.install_sources(prefix, import_root, &sources)
     }
 
@@ -593,7 +662,26 @@ impl Plan {
                 && !live.index.selected.values().any(|v| v == key), "busy");
             Ok((live.index.clone(), live.bytes.clone()))
         })?;
-        let copies = receipt.files.iter().map(|file| {
+        let digest = tinyasr::is_pack(&receipt.unit).then_some(self.intent.request.digest);
+        let mut receipts = vec![(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
+        let mut copies = Vec::new();
+        for file in &receipt.files {
+            if let Some(expected) = digest {
+                ensure!(sessions.catalogue().digest() == expected, "digest_changed");
+                if sources.contains_key(&file.path) {
+                    verify_file(&receipt.member_path(&sessions.root, file)?, file)?;
+                    continue;
+                }
+                if let Some(folder) = import_root {
+                    for parent in folder.ancestors() {
+                        ensure!(!model_storage::linked(&parent.symlink_metadata()?), "unsafe_import");
+                    }
+                    let path = checked(folder, &file.path)?;
+                    ensure!(!model_storage::linked(&folder.join("models").symlink_metadata()?), "unsafe_import");
+                    receipts.push((PathBuf::from(receipt.destination(file)), tinyasr::read_member(&path, file)?));
+                    continue;
+                }
+            }
             let source = if import_root.is_some() {
                 PathBuf::from(&file.path)
             } else if let Some(path) = sources.get(&file.path) {
@@ -601,12 +689,11 @@ impl Plan {
             } else {
                 speech_setup::MoveWriter::generation_source(&sessions.root, &sessions.models, &format!("{prefix}{}", file.path))?
             };
-            Ok((source, Path::new(key).join(&file.path), file.sha256.clone()))
-        }).collect::<Result<Vec<_>>>()?;
+            copies.push((source, PathBuf::from(receipt.destination(file)), file.sha256.clone()));
+        }
         index.installed.insert(key.clone(), receipt.clone());
         let bytes = serde_json::to_vec(&index)?;
-        let receipts = [(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
-        let verify = || sessions.verify(receipt).map_err(std::io::Error::other);
+        let verify = || sessions.verify_candidate(receipt, digest).map_err(std::io::Error::other);
         match import_root {
             Some(folder) => speech_setup::MoveWriter::import_generation(&sessions.root, &sessions.models,
                 folder, expected.as_deref(), &bytes, &copies, &receipts, verify)?,
@@ -690,8 +777,8 @@ impl Lease {
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
 
     pub(crate) fn lookup(&self, relative: &str) -> Result<PathBuf> {
-        ensure!(self.receipt.files.iter().any(|file| file.path == relative), "unknown_member");
-        checked(&self.owner.root, &format!("{BASE}/{}/{relative}", self.generation()))
+        let file = self.receipt.files.iter().find(|file| file.path == relative).context("unknown_member")?;
+        self.receipt.member_path(&self.owner.root, file)
     }
 
     pub(crate) fn confirm(&self, generation: &str, unload_guaranteed: bool) -> Result<()> {

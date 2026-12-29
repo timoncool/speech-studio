@@ -96,6 +96,18 @@ fn table() -> Api10 {
     Api10 { version, load, free, session_new, session_push: push, session_finish: finish, session_free }
 }
 
+pub(crate) fn probe(key: &str, asr: &[u8], vad: &[u8], abi: u32) -> Result<(), String> {
+    extern "C" fn old() -> u32 { 9 }
+    open_cpu_with(key, Some(key), true, asr, vad, || {
+        let api = match abi {
+            10 => table(),
+            9 => Api10 { version: old, ..table() },
+            _ => return Err("missing TinyASR exports".into()),
+        };
+        Ok((Module, api))
+    }).map(drop)
+}
+
 #[test]
 fn streams_one_language_and_releases_in_reverse_order() {
     let mut runtime = Runtime::load(Module, table(), b"asr", b"vad").unwrap();
