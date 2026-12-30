@@ -21,7 +21,7 @@ checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 [[package]]
 name = "acpp-server"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "base64 0.23.1",
  "dub-core",
@@ -1149,7 +1149,7 @@ dependencies = [
 [[package]]
 name = "drama"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "libloading 0.9.1",
  "thiserror 2.0.21",
@@ -1173,7 +1173,7 @@ dependencies = [
 [[package]]
 name = "dub-asr"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "acpp-server",
  "audioadapter",
@@ -1194,7 +1194,7 @@ dependencies = [
 [[package]]
 name = "dub-captions"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "ab_glyph",
  "dub-core",
@@ -1206,7 +1206,7 @@ dependencies = [
 [[package]]
 name = "dub-core"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "iced-x86",
  "libc",
@@ -1222,7 +1222,7 @@ dependencies = [
 [[package]]
 name = "dub-faces"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "dub-asr",
  "dub-core",
@@ -1239,7 +1239,7 @@ dependencies = [
 [[package]]
 name = "dub-llm"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -1259,7 +1259,7 @@ dependencies = [
 [[package]]
 name = "dub-sep"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "dub-core",
  "thiserror 2.0.21",
@@ -1270,7 +1270,7 @@ dependencies = [
 [[package]]
 name = "dub-tcpp"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "libloading 0.9.1",
 ]
@@ -1278,7 +1278,7 @@ dependencies = [
 [[package]]
 name = "dub-translate"
 version = "2.0.0"
-source = "git+https://github.com/timoncool/dub-studio?rev=7abecbd2af248395c2e968c978eb64ead89c3b30#7abecbd2af248395c2e968c978eb64ead89c3b30"
+source = "git+https://github.com/timoncool/dub-studio?rev=33074c015befe63ecfbbf1dd48c89e29ff066c19#33074c015befe63ecfbbf1dd48c89e29ff066c19"
 dependencies = [
  "base64 0.23.1",
  "dub-core",
