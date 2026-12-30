@@ -485,6 +485,7 @@ struct Undo {
 
 #[derive(Default)]
 struct History {
+    style_requests: BTreeMap<Uuid, Uuid>,
     transitions: BTreeMap<Uuid, (String, SceneTarget, TransitionPreview)>,
     scene_undo: BTreeMap<String, (String, SceneTarget, AppliedTransition)>,
     scene_requests: BTreeMap<Uuid, Uuid>,
@@ -504,6 +505,7 @@ impl StyleHistory {
     pub(super) fn forget(&self, nonce: Uuid) -> Result<(), Response> {
         let mut history = self.lock().map_err(|_| super::denied())?;
         history.pending.remove(&nonce);
+        history.style_requests.remove(&nonce);
         history.transitions.remove(&nonce);
         history.scene_requests.remove(&nonce);
         history.replies.retain(|(session, _), _| *session != nonce);
@@ -515,11 +517,18 @@ fn fingerprint(value: &impl serde::Serialize) -> Result<String, String> {
     Ok(digest(&serde_json::to_string(value).map_err(|e| e.to_string())?))
 }
 
-fn style_rows(paths: &SpeechPaths, book: &SpeechProject, revision: u64, role: &str)
+fn style_rows(paths: &SpeechPaths, book: &SpeechProject, revision: u64, role: &str, target: &style::Target)
     -> Result<Vec<scenes::Row>, String>
 {
     let speaker = &book.performance.iter().flat_map(|d| d.characters.iter().flatten())
         .find(|r| r.id == role).ok_or("missing_role")?.speaker;
+    if let style::Target::Block { block_id } = target {
+        if !book.blocks().any(|b| b.id == *block_id && b.speaker == *speaker) {
+            return Err("role_mismatch".into());
+        }
+        return trajectory(paths, book, block_id, revision).map(|scene| scene.rows)
+            .map_err(|_| "invalid_trajectory".into());
+    }
     let mut rows = Vec::new();
     for chapter in &book.chapters {
         if let Some(block) = chapter.blocks.iter().find(|b| b.speaker == *speaker) {
@@ -554,22 +563,37 @@ fn review_style(
     let source = style::revision(doc, &proposal.style_rev)?;
     style_inputs(state, headers, &access, doc, source).map_err(|_| "source_unavailable")?;
     let draft = proposal.draft(doc, &id)?;
-    let rows = style_rows(&paths, &book, revision, &role.id)?;
+    let rows = style_rows(&paths, &book, revision, &role.id, &proposal.target)?;
     let (mut scope, delta) = style::scope(&book, &proposal, &draft, &rows)?;
     let mut diagnostics = BTreeMap::new();
     let mut plans = BTreeMap::new();
     let mut proof = Vec::new();
     let mut losses = Vec::new();
-    if let Some(old) = &delta.previous {
+    let previous = match &proposal.target {
+        style::Target::Block { block_id } => scope.sources.get(block_id).and_then(Option::as_ref),
+        _ => delta.previous.as_ref(),
+    };
+    if let Some(old) = previous {
         style_inputs(state, headers, &access, doc, style::revision(doc, old)?)
             .map_err(|_| "previous_source_unavailable")?;
     }
     for bid in &scope.changed {
         let access = bind(bid)?;
+        let block = book.blocks().find(|b| b.id == *bid).ok_or("missing_block")?;
+        let params = book.params_of(block);
+        // Recompiling a diagnostic candidate must not redraw its random seed on apply.
+        let seed = if params.seed_mode == "random"
+            && !params.model_profile.as_ref().is_some_and(|p| p.request.contains_key("seed"))
+        {
+            let serial = Uuid::parse_str(&id).map_err(|_| "stale_plan")?;
+            Some((serial.as_u128() as u64 % crate::engines::tts_host::SEED_RANGE).to_string())
+        } else {
+            None
+        };
         let candidate = Candidate {
             request_id: id.clone(), expected_revision: revision,
             performance: CandidatePerformance {
-                plan_id: id.clone(), route: Route::TtsStyle, variant: "style".into(), seed: None, budget: 1,
+                plan_id: id.clone(), route: Route::TtsStyle, variant: "style".into(), seed, budget: 1,
             },
             match_previous: None, voice: None, rate: None, check: None,
         };
@@ -877,6 +901,11 @@ fn execute_style(
             return Ok(json!({"rev":revision,"styles":styles,"roles":roles,"undo_operation":undo,"scene_transitions":true}));
         }
         StyleAction::Preview(proposal) => {
+            {
+                let mut cache = history.lock()?;
+                cache.pending.remove(&nonce);
+                cache.style_requests.insert(nonce, id);
+            }
             let plan_id = Uuid::new_v4().to_string();
             let review = review_style(state, headers, pid, revision, plan_id.clone(), proposal)?;
             let ready = review.scope.constraints.is_empty() && review.plans.len() == review.scope.changed.len();
@@ -888,7 +917,9 @@ fn execute_style(
                 "diagnostics":review.diagnostics
             });
             let mut cache = history.lock()?;
-            cache.pending.remove(&nonce);
+            if cache.style_requests.get(&nonce) != Some(&id) { return Err("stale_plan".into()); }
+            leases.verify(&owner, nonce).map_err(|_| "acting_forbidden")?;
+            if app::project_revision_at(&dir)? != revision { return Err(app::PROJECT_CHANGED.into()); }
             if ready { cache.pending.insert(nonce, review.pending); }
             return Ok(reply);
         }
@@ -921,7 +952,7 @@ fn execute_style(
         let mut book = storage::load_snapshot(&state.workspace, pid, snapshot)?;
         if fingerprint(&book)? != expected { return Err("stale_plan".into()); }
         let paths = api::paths(state);
-        let rows = style_rows(&paths, &book, revision, &delta.role)?;
+        let rows = style_rows(&paths, &book, revision, &delta.role, &delta.target)?;
         if let Some(review) = &review {
             let (scope, _) = style::scope(&book, &review.pending.proposal, &review.draft, &rows)?;
             if scope != review.scope { return Err("stale_plan".into()); }
@@ -952,7 +983,21 @@ fn execute_style(
             }
         }
         let doc = book.performance.as_mut().ok_or("missing_performance")?;
-        if let Some(old) = &delta.previous { check_recording(&dir, doc, old)?; }
+        // Removing a block override can expose an inherited recording, not just a stored override.
+        let restored = match &delta.target {
+            style::Target::Block { block_id } if delta.previous.is_none() => {
+                let role = doc.characters.iter().flatten().find(|r| r.id == delta.role).ok_or("missing_role")?;
+                let mood = rows.iter().find(|row| row.block == *block_id).and_then(|row| row.mood.as_ref());
+                match mood {
+                    Some(key) => Some(role.moods.get(key).ok_or("missing_mood")?),
+                    None => role.default_style_rev.as_ref(),
+                }
+            }
+            _ => delta.previous.as_ref(),
+        };
+        if let Some(old) = restored {
+            check_recording(&dir, doc, old).map_err(|_| "previous_source_unavailable")?;
+        }
         if let Some(review) = &review {
             check_recording(&dir, doc, &review.pending.proposal.style_rev)?;
             if !matches!(review.pending.proposal.change, style::Change::Bind) {
@@ -982,6 +1027,7 @@ fn execute_style(
             cache.undo.remove(pid);
         }
         cache.pending.remove(&nonce);
+        cache.style_requests.remove(&nonce);
         cache.replies.insert((nonce, id), reply.clone());
         Ok(reply)
     })
@@ -1172,6 +1218,111 @@ mod tests {
     use crate::speech::{self, acting_api::capture, project};
     use serde_json::{json, Value};
     use std::fs;
+
+    #[tokio::test]
+    async fn native_reading_uses_the_draft_revision_and_editor_lease() {
+        if !crate::mcp::isolated_test("speech::acting_api::plans::tests::native_reading_uses_the_draft_revision_and_editor_lease") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let mut book = project::from_text("Book", "Автор", "A");
+        book.settings.auto_stress = false;
+        let bid = &book.chapters[0].blocks[0].id;
+        speech::save(&workspace, "book", &book).unwrap();
+        app::service::record_port(8797);
+        let _router = crate::build_router(AppState::new(root.path()));
+        let (_, nonce) = AppState::author_open_performance("book", "edit", Some(1)).await.unwrap();
+        let example: Value = serde_json::from_str(include_str!("../../../../../contracts/performance-v1/example.json")).unwrap();
+        let mut language = example["plans"][0]["snapshot"]["languagePlan"].clone();
+        language["segments"] = json!([]);
+        let draft = json!({"expected_revision":1,"action":{"select":{
+            "original":{"id":bid,"rev":1,"digest":digest("Автор")},
+            "selected":{"id":"edition","rev":2,"digest":digest("кот кот")},
+            "text":"кот кот","approved":true,"requires_translation":false,
+            "language_plan":language,"language_confirmed":true
+        }}});
+        let view = AppState::author_reading("book", "edit", &nonce, bid, false, draft.clone()).await.unwrap();
+        assert_eq!(view["rev"], 1);
+        let commit = json!({"request_id":Uuid::new_v4().to_string(),"draft":draft,
+            "preview_id":view["preview_id"],"confirmed":true});
+        let denied = AppState::author_reading("book", "other", &nonce, bid, true, commit.clone()).await;
+        assert_eq!(denied.unwrap_err(), "acting_window_only");
+        assert_eq!(app::project_revision_at(&workspace.join("book")).unwrap(), 1);
+        let saved = AppState::author_reading("book", "edit", &nonce, bid, true, commit).await.unwrap();
+        assert_eq!(saved["rev"], 2);
+        assert_eq!(speech::load(&workspace, "book").unwrap().reading_revisions["edition@2"], "кот кот");
+    }
+
+    #[tokio::test]
+    async fn native_style_plan_rejects_superseded_preview_and_uses_new_lease_for_undo() {
+        if !crate::mcp::isolated_test("speech::acting_api::plans::tests::native_style_plan_rejects_superseded_preview_and_uses_new_lease_for_undo") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let mut book = project::from_text("Book", "Hello.\n\nHello.", "A");
+        book.chapters[0].blocks[0].id = "line".into();
+        book.chapters[0].blocks[1].speaker = "B".into();
+        book.cast.insert("A".into(), "shared".into());
+        book.cast.insert("B".into(), "shared".into());
+        book.performance = Some(serde_json::from_value(json!({
+            "schema":1,"characters":[
+                {"id":"first","speaker":"A","traits":[],"moods":{},"locks":[],"overrides":{},"calibrations":[]},
+                {"id":"second","speaker":"B","traits":[],"moods":{},"locks":[],"overrides":{},"calibrations":[]}
+            ],
+            "styles":[{"id":"old","rev":1,"name":"Old","sampleLang":"en","purpose":"style",
+                "analyzerVersion":features::VERSION,"features":{"pace":{"low":1,"high":1,
+                "confidence":0,"origin":"user","observations":[]}}}],
+            "bindings":[{"schema":1,"blockId":"line","mode":"explicit","styleRev":"old@1"}]
+        })).unwrap());
+        speech::save(&workspace, "book", &book).unwrap();
+        let file = speech::project_path(&workspace, "book");
+        let before = fs::read(&file).unwrap();
+        app::service::record_port(8797);
+        let _router = crate::build_router(AppState::new(root.path()));
+        let (_, nonce) = AppState::author_open_performance("book", "edit", Some(1)).await.unwrap();
+        let request = |rev: u64, action: Value| json!({
+            "expected_revision":rev, "request_id":Uuid::new_v4().to_string(), "action":action
+        });
+        let call = |body| AppState::author_style_plan("book", "edit", &nonce, body);
+        let preview = |role: &str| request(1, json!({"preview":{
+            "character_id":role,"target":"default","style_rev":"old@1",
+            "change":{"edit":{"name":"Quiet","axes":{"pace":0.8}}}
+        }}));
+        let apply = |view: &Value| request(1, json!({"apply":{
+            "plan_id":view["plan_id"],"confirmed":true,"changed":view["scope"]["changed"],"losses":view["losses"]
+        }}));
+        let view = call(preview("first")).await.unwrap();
+        assert!(view["plan_id"].is_string());
+        assert_eq!(view["scope"]["skipped"], json!(["line"]));
+        assert_eq!(call(preview("unknown")).await.unwrap_err(), "missing_role");
+        assert_eq!(call(apply(&view)).await.unwrap_err(), "stale_plan");
+        assert_eq!(fs::read(&file).unwrap(), before);
+        let view = call(preview("first")).await.unwrap();
+        let saved = call(apply(&view)).await.unwrap();
+        assert_eq!(saved["rev"], 2);
+        let current = speech::load(&workspace, "book").unwrap();
+        assert_eq!(current.cast, book.cast);
+        let doc = current.performance.as_ref().unwrap();
+        let roles = doc.characters.as_ref().unwrap();
+        assert_eq!(roles[0].default_style_rev.as_deref(), Some("old@2"));
+        assert!(roles[1].default_style_rev.is_none());
+        assert_eq!(doc.bindings, book.performance.as_ref().unwrap().bindings);
+        AppState::author_close_performance("book", "edit", &nonce).await.unwrap();
+        let (_, fresh) = AppState::author_open_performance("book", "new", Some(2)).await.unwrap();
+        let undo = request(2, json!({"undo":{"confirmed":true,"undo_operation":saved["undo_operation"]}}));
+        assert_eq!(call(undo.clone()).await.unwrap_err(), "acting_window_only");
+        let result = AppState::author_style_plan("book", "new", &fresh, undo).await.unwrap();
+        assert_eq!(result["rev"], 3);
+        let restored = speech::load(&workspace, "book").unwrap().performance.unwrap();
+        assert_eq!(restored.characters, book.performance.unwrap().characters);
+        assert_eq!(restored.styles, doc.styles);
+    }
 
     #[tokio::test]
     async fn style_confirmation_replay_writer_conflict_and_reopened_undo() {

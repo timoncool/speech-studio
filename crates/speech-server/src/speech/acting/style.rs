@@ -125,6 +125,11 @@ impl Proposal {
         let (name, axes) = match &self.change {
             Change::Bind => return Ok(draft),
             Change::Copy { name, axes } => {
+                if doc.styles.iter().flatten().any(|s| s.id == id)
+                    || doc.samples.iter().flatten().any(|s| s.id == id)
+                {
+                    return Err("invalid_style".into());
+                }
                 draft.id = id.into();
                 draft.rev = 1;
                 (name, axes)
@@ -247,7 +252,12 @@ pub(in crate::speech) fn scope(
     if delta.previous.as_ref() == Some(&delta.selected) && !matches!(proposal.target, Target::Mood { .. }) {
         scope.constraints.push("unchanged".into());
     }
-    if role.locks.iter().any(|l| matches!(l.as_str(), "style" | "mood")) {
+    let locked_axis = |lock: &String, current: Option<&String>| {
+        matches!(lock.as_str(), "style" | "mood") || selected.features.contains_key(lock)
+            || current.is_some_and(|key| doc.styles.iter().flatten().any(|s|
+                format!("{}@{}", s.id, s.rev) == *key && s.features.contains_key(lock)))
+    };
+    if role.locks.iter().any(|lock| locked_axis(lock, delta.previous.as_ref())) {
         scope.constraints.push("role_locked".into());
     }
     for block in book.blocks().filter(|b| b.speaker == role.speaker) {
@@ -271,7 +281,7 @@ pub(in crate::speech) fn scope(
         };
         let locked = line.into_iter().flat_map(|b| b.locks.iter().flatten())
             .chain(row.into_iter().flat_map(|r| &r.locks)).chain(&role.locks)
-            .any(|l| matches!(l.as_str(), "style" | "mood") || selected.features.contains_key(l));
+            .any(|lock| locked_axis(lock, current));
         let reason = if !applies { "other_mood" }
             else if off { "disabled" }
             else if manual.is_some() && !explicit { "manual" }
@@ -281,6 +291,9 @@ pub(in crate::speech) fn scope(
             else if line.is_none() { "missing_binding" }
             else if block.own_ref.is_some() || block.match_previous.is_some()
                 || line.is_some_and(|b| b.sample.is_some()) { "requires_unlink" }
+            else if line.is_some_and(|b| b.axes.as_ref().is_some_and(|axes| !axes.is_empty())
+                || b.intent.is_some() || b.intensity.is_some()
+                || b.pauses.as_ref().is_some_and(|pauses| !pauses.is_empty())) { "manual_controls" }
             else if row.is_some_and(|r| r.conflict || r.step.is_some()) { "scene_conflict" }
             else if line.is_some_and(|b| b.language_plan.is_none()) { "missing_language" }
             else if !line.is_some_and(|b| b.reading.as_ref().is_some_and(|r| r.approved)) { "missing_reading" }

@@ -317,6 +317,51 @@ impl AppState {
         Ok(request)
     }
 
+    /// Native main editor only. The shell supplies the lease nonce, never the webview.
+    pub async fn author_style_plan(
+        pid: &str, editor: &str, nonce: &str, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let revision = body["expected_revision"].as_u64().ok_or("bad_request")?;
+        let path = format!("/projects/{pid}/performance/style-plan");
+        Self::author_editor_post(pid, editor, nonce, revision, path, body).await
+    }
+
+    /// Native main editor only, with the same lease as the style plan.
+    pub async fn author_reading(
+        pid: &str, editor: &str, nonce: &str, bid: &str, commit: bool, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        if bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':'])
+            || bid.chars().any(char::is_control)
+        {
+            return Err("bad_request".into());
+        }
+        let draft = if commit { &body["draft"] } else { &body };
+        let revision = draft["expected_revision"].as_u64().ok_or("bad_request")?;
+        let block = percent_encoding::utf8_percent_encode(bid, percent_encoding::NON_ALPHANUMERIC);
+        let suffix = if commit { "" } else { "/preview" };
+        let path = format!("/projects/{pid}/blocks/{block}/performance/reading{suffix}");
+        let reply = Self::author_editor_post(pid, editor, nonce, revision, path, body).await?;
+        if reply["block_id"] != bid || reply["saved"] != commit {
+            return Err("acting_response".into());
+        }
+        Ok(reply)
+    }
+
+    async fn author_editor_post(
+        pid: &str, editor: &str, nonce: &str, revision: u64, path: String, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        use axum::http::{header, HeaderValue, Method};
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let mut request = Self::author_performance_request(port, pid, editor, Some(nonce), Some(revision), false)?;
+        *request.uri_mut() = path.parse().map_err(|_| "bad_request")?;
+        *request.method_mut() = Method::POST;
+        request.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+        *request.body_mut() = axum::body::Body::from(body.to_string());
+        let (_, reply) = super::performance_reply(request).await?;
+        if !reply["rev"].is_u64() { return Err("acting_response".into()); }
+        Ok(reply)
+    }
+
     /// Native IPC callers must first verify the main author webview, as for acting settings.
     pub fn author_audition_request(
         port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
