@@ -4,13 +4,14 @@ import { refreshEngines } from "./engines";
 import { openSettings } from "./settingsNav";
 import i18n from "./i18n";
 import { updateCode } from "./componentUpdates";
-import { sameFields, type ModelRoute, type Package } from "./modelRoutes";
+import { sameFields, type ModelRoute, type Package, type Target } from "./modelRoutes";
 
 type Plan = Package & {
   plannedTargetId: string; requestedTargetId: string; planId: string;
   restartRequired: boolean; reason?: string;
 };
-type State = { busy?: boolean; plan?: Plan; error?: string };
+type Preview = Plan & { originalRequest: ModelRoute["requestedTargetId"]; originalPlan: ModelRoute["plannedTargetId"] };
+type State = { busy?: boolean; plan?: Preview; error?: string };
 const idle: State = {};
 const states = new Map<string, State>();
 const listeners = new Set<() => void>();
@@ -25,7 +26,7 @@ export function useDeviceState(key: string) {
     states.set(key, next);
     listeners.forEach(listener => listener());
   }
-  async function run(operation: () => Promise<Plan | void>) {
+  async function run(operation: () => Promise<Preview | void>) {
     if (state.busy || (states.get(key) || idle) !== state) return;
     publish({ busy: true });
     try {
@@ -76,27 +77,68 @@ export function openDeviceTargets(route: string) {
   selectRoute();
 }
 
-export async function chooseDevice(route: ModelRoute, pkg: Package, targetId: string, plan?: Plan) {
+export function targetIssue(route: ModelRoute, item: Target) {
+  const base = route.targets?.find(t => t.targetId === route.plannedTargetId);
+  if (!validTarget(item.targetId)) return "target_missing";
+  if (item.reason) return item.reason;
+  if (item.state !== "ready") return item.state === "missing" ? "device_missing" : "target_unavailable";
+  if (!base || base.kind === "auto" || !item.backend || item.backend !== route.planned_backend ||
+    base.backend !== item.backend || (item.kind !== "auto" && item.kind !== base.kind) ||
+    (item.build !== base.build && (item.kind !== "auto" || item.build != null)) ||
+    (item !== base && item.kind !== "auto" && (!item.build?.trim() || item.kind === "cpu"))) {
+    return "package_incompatible";
+  }
+  if (item.kind === "auto") return null;
+  const { requiredBytes, availableBytes } = item;
+  if (requiredBytes != null) {
+    if (!Number.isSafeInteger(requiredBytes) || requiredBytes < 0 || availableBytes == null ||
+      !Number.isSafeInteger(availableBytes) || availableBytes < 0) return "memory_unknown";
+    if (requiredBytes > availableBytes) return item.kind === "cpu" ? "insufficient_ram" : "insufficient_vram";
+  }
+  return null;
+}
+
+export function canChoose(route: ModelRoute, pkg: Package, targetId?: string | null) {
+  const targets = route.targets;
+  const item = targets?.find(t => t.targetId === targetId);
+  return !!targets && !!item && !!route.revision && pkg.revision === route.revision &&
+    pkg.targetId === route.plannedTargetId && pkg.route_id === route.route_id &&
+    pkg.installed && !pkg.busy && pkg.downloadBytes === 0 &&
+    targets.every(t => validTarget(t.targetId)) && new Set(targets.map(t => t.targetId)).size === targets.length &&
+    !targetIssue(route, item) && (item.kind !== "auto" ||
+      targets.some(t => t.kind !== "auto" && !targetIssue(route, t)));
+}
+
+function matchesPlan(route: ModelRoute, pkg: Package, targetId: string, plan: Plan) {
+  const physical = route.targets?.find(t => t.targetId === plan.plannedTargetId);
+  const policy = route.targets?.find(t => t.targetId === targetId);
+  return physical && physical.kind !== "auto" && !targetIssue(route, physical) &&
+    (policy?.kind === "auto" || physical === policy) && plan.targetId === targetId &&
+    plan.requestedTargetId === targetId && plan.route_id === route.route_id &&
+    plan.release_id === pkg.release_id && plan.unitId === pkg.unitId && plan.variant === pkg.variant &&
+    plan.generation === pkg.generation && plan.revision === route.revision && plan.downloadBytes === 0 &&
+    typeof plan.planId === "string" && !!plan.planId.trim() && !plan.reason &&
+    sameFields(pkg.session ?? {}, plan.session!) && sameFields(pkg.request ?? {}, plan.request!);
+}
+
+export function currentPreview(route: ModelRoute, pkg: Package, plan: Preview) {
+  return plan.originalRequest === route.requestedTargetId && plan.originalPlan === route.plannedTargetId &&
+    !!plan.targetId && canChoose(route, pkg, plan.targetId) && matchesPlan(route, pkg, plan.targetId, plan);
+}
+
+export async function chooseDevice(route: ModelRoute, pkg: Package, targetId: string, plan?: Preview) {
   const session = pkg.session ?? {};
   const request = pkg.request ?? {};
-  if (!validTarget(targetId) || (plan && (plan.revision !== route.revision || plan.targetId !== targetId ||
-    plan.generation !== pkg.generation || plan.release_id !== pkg.release_id ||
-    plan.plannedTargetId !== route.plannedTargetId || !sameFields(session, plan.session!) ||
-    !sameFields(request, plan.request!)))) throw new ApiError("selection_changed", "");
+  if (!canChoose(route, pkg, targetId) || (plan && (plan.targetId !== targetId ||
+    !currentPreview(route, pkg, plan)))) throw new ApiError("selection_changed", "");
   const reply = await postCoded<Plan>("/engine/select", {
     route_id: route.route_id, release_id: pkg.release_id, session, request, targetId,
     ...(plan ? { revision: plan.revision, planId: plan.planId } : { mode: "plan" }),
   });
   if (reply?.reason) throw new ApiError(reply.reason, "");
-  // Planning itself records intent, so the returned revision may differ from the input.
-  if (!reply || reply.route_id !== route.route_id || reply.release_id !== pkg.release_id ||
-    reply.unitId !== pkg.unitId || reply.variant !== pkg.variant || reply.generation !== pkg.generation ||
-    reply.targetId !== targetId || reply.requestedTargetId !== targetId ||
-    reply.plannedTargetId !== route.plannedTargetId || reply.downloadBytes !== 0 ||
-    !sameFields(session, reply.session!) || !sameFields(request, reply.request!) ||
-    typeof reply.planId !== "string" || !reply.planId || typeof reply.revision !== "string" || !reply.revision ||
-    (plan && (reply.planId !== plan.planId || reply.revision !== plan.revision || reply.selected !== true))) {
+  if (!reply || !matchesPlan(route, pkg, targetId, reply) ||
+    (plan && (reply.planId !== plan.planId || reply.plannedTargetId !== plan.plannedTargetId || reply.selected !== true))) {
     throw new ApiError("selection_changed", "");
   }
-  if (!plan) return reply;
+  if (!plan) return { ...reply, originalRequest: route.requestedTargetId, originalPlan: route.plannedTargetId };
 }

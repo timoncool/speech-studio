@@ -1,9 +1,9 @@
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, SELECTION_CHANGED, type GpuReport } from "../../lib/api";
-import { chooseDevice, useDeviceState, validTarget } from "../../lib/deviceTargets";
+import { canChoose, chooseDevice, currentPreview, targetIssue, useDeviceState, validTarget } from "../../lib/deviceTargets";
 import { fmtBytes } from "../../lib/format";
-import type { ModelRoute, Package } from "../../lib/modelRoutes";
+import type { ModelRoute, Package, Target } from "../../lib/modelRoutes";
 
 const button = "rounded-md border border-border px-2 py-1 text-accent-2 focus-visible:outline-2 focus-visible:outline-accent disabled:text-muted";
 const radio = "accent-[var(--color-accent)] focus-visible:outline-2 focus-visible:outline-accent";
@@ -26,10 +26,32 @@ function navigate(event: React.KeyboardEvent<HTMLFieldSetElement>) {
   }
 }
 
+function safeName(value?: string | null) {
+  return typeof value === "string" && /^[\p{L}\d .()+®™-]{1,90}$/u.test(value) &&
+    !/GPU-|UUID|PCI|token|secret|[a-z\d]{16}|[a-f\d]{12}|[a-f\d]{8}-|t1-|\.\./i.test(value) ? value.trim() : "";
+}
+
+function reasonKey(code: string) {
+  switch (code) {
+    case "busy": return "up08.busy";
+    case "selection_changed": case "target_conflict": return "up08.changed";
+    case "target_missing": case "identity_unknown": case "device_unknown": return "deviceTargets.unknown";
+    case "device_missing": return "targetChoice.missing";
+    case "device_selection_unsupported": return "targetChoice.unsupported";
+    case "package_incompatible": case "build_mismatch": case "backend_conflict": case "backend_mismatch": return "targetChoice.build";
+    case "insufficient_ram": case "insufficient_vram": return "targetChoice.memory";
+    case "memory_unknown": return "targetChoice.unknownMemory";
+    case "backend_not_automatic": return "targetChoice.manual";
+    case "offline_missing": return "targetChoice.offline";
+    case "artifact_missing": case "not_installed": return "up08.missing";
+    default: return "up08.blocked";
+  }
+}
+
 function Feedback({ error }: { error?: string }) {
   const { t } = useTranslation();
   if (!error) return null;
-  return <p role="alert" className="text-warn">{t(error === "busy" ? "up08.busy" : "up08.failed")} · {error}{" "}
+  return <p role="alert" className="text-warn">{t("up08.failed")} · {t(reasonKey(error))}{" "}
     <button type="button" className={button} onClick={() => window.dispatchEvent(new Event(SELECTION_CHANGED))}>
       {t("url.retry")}
     </button>
@@ -44,8 +66,7 @@ export function LegacyDevice({ gpu, saved, disabled }: { gpu: GpuReport; saved: 
   const options = [{ id: "auto", label: t("settings.auto") }, ...gpu.cards.map(card => ({
     id: String(card.index),
     label: [card.index.toLocaleString(i18n.language),
-      /^[\p{L}\d .()+-]{1,90}$/u.test(card.name) && !/GPU-|UUID|PCI|[a-f\d]{12}/i.test(card.name)
-        ? card.name : t("queue84.unknown"), fmtBytes(card.memoryMb * 1024 * 1024)].join(" · "),
+      safeName(card.name) || t("queue84.unknown"), fmtBytes(card.memoryMb * 1024 * 1024)].join(" · "),
   }))];
   const selected = options.find(option => option.id === saved);
   const choice = draft?.from === saved && options.some(option => option.id === draft.to) ? draft.to : saved;
@@ -76,32 +97,40 @@ export default function DeviceTargets({ route, pkg, disabled }: {
   const { t, i18n } = useTranslation();
   const name = useId();
   const { state, run } = useDeviceState(route.route_id);
-  const [draft, setDraft] = useState<{ revision: string; id: string }>();
+  const action = useRef<HTMLButtonElement>(null);
+  const [draft, setDraft] = useState<{ revision: string; id: string; snapshot: typeof state }>();
   const targets = route.targets;
   if (!targets?.length) return null;
-  const physical = targets.find(item => item.targetId === route.plannedTargetId);
-  const label = (id?: string | null) => {
-    const item = targets.find(target => target.targetId === id);
-    if (!item) return t(id ? "deviceTargets.unknown" : "queue84.unknown");
+  const bytes = (size?: number | null) => size == null || !Number.isSafeInteger(size) || size < 0
+    ? t("queue84.unknown") : fmtBytes(size);
+  const describe = (item: Target) => {
     if (item.kind === "auto") return t("settings.auto");
-    const safe = [item.backend, item.build, item.capability].filter(value => value && /^[a-z0-9_.]{1,24}$/i.test(value));
-    const suffix = validTarget(item.targetId) && item.targetId.slice(3, 11);
-    return [...safe, suffix].filter(Boolean).join(" · ") || t("deviceTargets.unknown");
+    const backend = /^(cpu|cuda|vulkan|metal|rocm|directml)$/i.test(item.backend) ? item.backend : "";
+    if (item.kind === "cpu") return backend || t("queue84.unknown");
+    const slot = item.slot;
+    const number = slot != null && Number.isSafeInteger(slot) && slot >= 0 &&
+      targets.filter(other => other.slot === slot).length === 1
+      ? t("targetChoice.slot", { n: slot.toLocaleString(i18n.language) })
+      : t("targetChoice.option", { n: (targets.indexOf(item) + 1).toLocaleString(i18n.language) });
+    return [number, safeName(item.displayName), backend, safeName(item.build),
+      item.availableBytes != null && bytes(item.availableBytes)].filter(Boolean).join(" · ");
   };
-  const selected = draft && draft.revision === route.revision ? draft.id : route.requestedTargetId;
+  const label = (id?: string | null) => {
+    const matches = targets.filter(target => target.targetId === id);
+    return id && validTarget(id) && matches.length === 1 ? describe(matches[0])
+      : t(id ? "deviceTargets.unknown" : "queue84.unknown");
+  };
   const plan = state.plan;
-  const ready = !!plan && plan.revision === route.revision && plan.requestedTargetId === route.requestedTargetId &&
-    plan.targetId === selected && plan.release_id === pkg?.release_id && plan.generation === pkg.generation;
-  const locked = disabled || state.busy || !pkg?.installed || pkg.busy || !route.revision || !physical ||
-    !validTarget(physical.targetId) || physical.state !== "ready" || !!physical.reason ||
-    new Set(targets.map(item => item.targetId)).size !== targets.length ||
-    (physical.requiredBytes != null && (physical.availableBytes == null || physical.requiredBytes > physical.availableBytes));
-  const allowed = (id?: string | null) => !locked && targets.some(item => item.targetId === id &&
-    validTarget(item.targetId) && (item === physical || item.kind === "auto") && item.state === "ready" && !item.reason);
-  const switchable = pkg && targets.length > 1 && targets.every(item => validTarget(item.targetId)) &&
-    targets.some(item => item.kind !== "cpu" && item.kind !== "auto" ||
+  const reviewed = plan && pkg && currentPreview(route, pkg, plan) ? plan : undefined;
+  const selected = draft && draft.snapshot === state && draft.revision === route.revision
+    ? draft.id : reviewed?.targetId ?? route.requestedTargetId;
+  const ready = reviewed && reviewed.targetId === selected;
+  const allowed = (id?: string | null) => !disabled && !state.busy && !!pkg && canChoose(route, pkg, id);
+  const conflict = new Set(targets.map(item => item.targetId)).size !== targets.length ||
+    targets.some(item => !validTarget(item.targetId));
+  const switchable = pkg && targets.length > 1 &&
+    targets.some(item => ["cuda", "vulkan", "metal", "rocm", "directml"].includes(item.kind) ||
     item.kind === "auto" && item.state === "ready");
-  const bytes = (size?: number | null) => size == null ? t("queue84.unknown") : fmtBytes(size);
   return <fieldset className={group} aria-busy={!!state.busy} onKeyDown={navigate}>
     <legend>{t("deviceTargets.title")} · {route.model} · {route.mode} · {route.task}</legend>
     <div role="status">
@@ -110,34 +139,40 @@ export default function DeviceTargets({ route, pkg, disabled }: {
       {route.confirmedTargetId && <p>{t("deviceTargets.confirmed")}: {label(route.confirmedTargetId)}</p>}
       <p>{t("up08.running")}: {label(route.runningTargetId)} {route.runningReleaseId}</p>
       {route.pendingTargetId && <p>{t("deviceTargets.pending")}: {label(route.pendingTargetId)}</p>}
-      {(route.restartRequired || (ready && plan.restartRequired)) && <p>{t("up08.restart")}</p>}
+      {ready && <p>{t("targetChoice.preview")}: {label(reviewed.targetId)} → {label(reviewed.plannedTargetId)}</p>}
+      {(route.restartRequired || (ready && reviewed.restartRequired)) && <p>{t("up08.restart")}</p>}
     </div>
-    {targets.map(item => <label className="flex items-center gap-2" key={item.targetId}>
+    {targets.map((item, index) => {
+      const issue = conflict ? "target_conflict" : targetIssue(route, item);
+      return <label className="flex items-center gap-2" key={conflict ? index : item.targetId}>
       {switchable && <input type="radio" className={radio} name={name} checked={item.targetId === selected}
-        disabled={!allowed(item.targetId)} onChange={() => setDraft({ revision: route.revision!, id: item.targetId })} />}
-      <span>{label(item.targetId)} · {item.reason && /^[a-z_]{1,48}$/.test(item.reason) ? item.reason :
-        t(item.state === "ready" ? "deviceTargets.ready" : item.state === "missing" ? "up08.missing" : "up08.blocked")}
+        disabled={!allowed(item.targetId)} onChange={() => setDraft({ revision: route.revision!, id: item.targetId, snapshot: state })} />}
+      <span>{describe(item)} · {t(issue ? reasonKey(issue) : "deviceTargets.ready")}
         {item.kind !== "auto" && <> · {t(item.kind === "cpu" ? "deviceTargets.ram" : "deviceTargets.vram")}{" "}
           {t("modelSettings.memory", { need: bytes(item.requiredBytes), free: bytes(item.availableBytes) })}</>}
-        {item !== physical && item.kind !== "auto" && !item.reason && " · " + t("up08.blocked")}
       </span>
-    </label>)}
+    </label>;
+    })}
     {pkg && <p>{t(pkg.installed ? "up08.installed" : pkg.downloadBytes ? "up08.missing" : "deviceTargets.local")}
       {" · "}{t("up08.size", { size: bytes(pkg.downloadBytes) })} ({pkg.downloadBytes.toLocaleString(i18n.language)})
       {pkg.files.filter(file => file.missing).map(file =>
         <span key={file.fileId}> · {/^[a-z0-9_.-]{1,64}$/i.test(file.fileId) ? file.fileId : t("up08.missing")}: {bytes(file.bytes)}</span>)}
     </p>}
     {switchable && <>
-      <p>{t("deviceTargets.auto")} {t("deviceTargets.intent")}</p>
+      <p>{t("deviceTargets.auto")} {t("targetChoice.intent")}</p>
       {route.previousTargetId && <button type="button" className={button} disabled={!allowed(route.previousTargetId)}
-        onClick={() => setDraft({ revision: route.revision!, id: route.previousTargetId! })}>
+        onClick={() => {
+          if (!allowed(route.previousTargetId)) return;
+          action.current?.focus();
+          void run(() => chooseDevice(route, pkg, route.previousTargetId!));
+        }}>
         {t("up08.rollback")} · {label(route.previousTargetId)}
       </button>}
       {plan && !ready && <p>{t("up08.changed")}</p>}
-      <button type="button" className={button} aria-disabled={!allowed(selected)} onClick={() => {
+      <button ref={action} type="button" className={button} aria-disabled={!allowed(selected)} onClick={() => {
         if (!allowed(selected)) return;
         setDraft(undefined);
-        void run(() => chooseDevice(route, pkg, selected!, ready ? plan : undefined));
+        void run(() => chooseDevice(route, pkg, selected!, ready ? reviewed : undefined));
       }}>{t(ready ? "up08.confirm" : "deviceTargets.plan")}</button>
     </>}
     <Feedback error={state.error} />

@@ -87,6 +87,11 @@ async fn profile_plan_is_invisible_until_confirmed_and_cannot_be_replayed() {
     s.confirm_device_plan(id, &routes, &selection).unwrap();
     assert!(before.device(&route).is_err());
     assert_eq!(s.confirm_device_plan(id, &routes, &selection).err().unwrap().to_string(), "selection_changed");
+    // A slow book must not lose the route when the preview deadline passes.
+    s.access(|live| {
+        live.devices.plans.get_mut(&route).unwrap().candidate.expires = Instant::now() - Duration::from_secs(10);
+        Ok(())
+    }).unwrap();
     let lease = s.pin().unwrap().start_device(&route, probe).unwrap();
     assert_eq!(lease.assignment().plan_id(), id);
     assert_eq!(lease.assignment().profile(), proposal.profile());

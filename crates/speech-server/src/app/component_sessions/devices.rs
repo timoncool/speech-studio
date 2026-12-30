@@ -235,6 +235,9 @@ pub(crate) struct Assignment {
     token: Uuid,
     profile: Option<Arc<ProfileSnapshot>>,
     stage: Option<(&'static str, serde_json::Value)>,
+    // HTTP preview is not a preference: the durable intent remains the previous
+    // one until the package/profile and target are committed together.
+    preview_base: Option<u64>,
 }
 
 pub(crate) struct Status {
@@ -288,10 +291,31 @@ impl Assignment {
 
     fn check(&self, live: &Live) -> Result<()> {
         let route = &self.request.route_id;
-        ensure!(live.index.devices.get(route).is_some_and(|i| i.revision == self.revision && i.request == self.request),
-            "selection_changed");
+        let current = live.index.devices.get(route);
+        if let Some(base) = self.preview_base {
+            ensure!(current.map_or(0, |i| i.revision) == base, "selection_changed");
+        } else {
+            ensure!(current.is_some_and(|i| i.revision == self.revision && i.request == self.request),
+                "selection_changed");
+        }
         ensure!(live.index.selected.get(&self.request.unit) == Some(&self.generation), "generation_changed");
-        ensure!(self.candidate.expires > Instant::now(), "confirmation_expired");
+        // The timeout protects the pending confirmation, not the lifetime of
+        // a saved route. Each launch still rechecks budget, storage and identity.
+        let applied = self.profile.is_some() && self.preview_base.is_none()
+            && live.devices.plans.get(route).is_some_and(|active| active.token == self.token);
+        ensure!(applied || self.candidate.expires > Instant::now(), "confirmation_expired");
+        Ok(())
+    }
+
+    pub(super) fn stage_intent(&mut self, index: &mut super::Index) -> Result<()> {
+        if let Some(base) = self.preview_base.take() {
+            let current = index.devices.entry(self.request.route_id.clone()).or_insert_with(|| Intent {
+                request: self.request.clone(), revision: 0, previous: None, confirmed: None,
+            });
+            ensure!(current.revision == base, "selection_changed");
+            current.request = self.request.clone();
+            current.revision = self.revision;
+        }
         Ok(())
     }
 
@@ -406,11 +430,19 @@ impl Sessions {
     pub(crate) fn prepare_device(&self, route: &str, revision: u64, candidate: Candidate,
         probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
     {
-        self.prepare_assignment(route, revision, candidate, None, probe)
+        self.prepare_assignment(route, revision, candidate, None, None, probe)
     }
 
+    #[cfg(test)]
     pub(crate) fn prepare_device_plan(&self, routes: &[serde_json::Value], selection: &ProfileSelection,
         revision: u64, candidate: Candidate, probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
+    {
+        self.preview_device(routes, selection, revision, candidate, None, probe)
+    }
+
+    pub(crate) fn preview_device(&self, routes: &[serde_json::Value], selection: &ProfileSelection,
+        revision: u64, candidate: Candidate, requested: Option<Request>,
+        probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
     {
         let profile = profiles::resolve(routes, selection, None).map_err(|e| anyhow::anyhow!("{e}"))?;
         let row = routes.iter().find(|r| r["route_id"] == selection.route_id).context("route_missing")?;
@@ -421,22 +453,33 @@ impl Sessions {
         let target = selection.target_id.as_deref().context("target_missing")?;
         let automatic = row["targets"].as_array().context("target_missing")?.iter()
             .any(|t| t["targetId"] == target && t["kind"] == "auto");
-        self.prepare_assignment(&selection.route_id, revision, candidate,
+        self.prepare_assignment(&selection.route_id, revision, candidate, requested,
             Some((selection, profile, stage, binding, automatic)), probe)
     }
 
-    fn prepare_assignment(&self, route: &str, revision: u64, candidate: Candidate,
+    fn prepare_assignment(&self, route: &str, revision: u64, candidate: Candidate, proposed: Option<Request>,
         profile: Option<(&ProfileSelection, ProfileSnapshot, &'static str, serde_json::Value, bool)>,
         probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
     {
         let _permit = self.permit()?;
-        let (request, receipt, epoch) = self.access(|live| {
-            let intent = live.index.devices.get(route).context("not_requested")?;
-            ensure!(intent.revision == revision, "selection_changed");
-            let key = live.index.selected.get(&intent.request.unit).context("not_selected")?;
+        let preview_base = proposed.as_ref().map(|_| revision);
+        let (request, receipt, epoch, changed) = self.access(|live| {
+            let current = live.index.devices.get(route);
+            ensure!(current.map_or(0, |i| i.revision) == revision, "selection_changed");
+            let request = match &proposed {
+                Some(request) => {
+                    ensure!(request.route_id == route && !request.unit.is_empty() && !request.requested_target_id.is_empty(),
+                        "invalid_request");
+                    request
+                }
+                None => &current.context("not_requested")?.request,
+            };
+            let key = live.index.selected.get(&request.unit).context("not_selected")?;
             let receipt = live.index.installed.get(key).context("missing_receipt")?;
-            Ok((intent.request.clone(), receipt.clone(), live.devices.materializations))
+            ensure!(receipt.slot() == &request.unit, "generation_changed");
+            Ok((request.clone(), receipt.clone(), live.devices.materializations, current.is_none_or(|i| i.request != *request)))
         })?;
+        let revision = if changed { revision.checked_add(1).context("revision_overflow")? } else { revision };
         ensure!(request.automatic || request.requested_target_id == candidate.target_id, "device_changed");
         if let Some((selection, _, _, _, automatic)) = &profile {
             ensure!(selection.target_id.as_ref() == Some(&request.requested_target_id), "device_changed");
@@ -445,8 +488,8 @@ impl Sessions {
         self.verify(&receipt)?;
         let catalogue = self.catalogue();
         ensure!(candidate.digest == catalogue.digest(), "digest_changed");
-        let (_, selection) = super::Receipt::resolve(&catalogue, &request.unit, &receipt.release, &receipt.variant)?;
-        let choice = selection.choices().iter().find(|c| c.unit_id == request.unit).context("missing_unit")?;
+        let (_, selection) = super::Receipt::resolve(&catalogue, &receipt.unit, &receipt.release, &receipt.variant)?;
+        let choice = selection.choices().iter().find(|c| c.unit_id == receipt.unit).context("missing_unit")?;
         ensure!(candidate.release_id == choice.release_id && candidate.abi == choice.abi, "incompatible_abi");
         let sample = probe(&candidate.target_id)?;
         ensure!(self.catalogue().digest() == candidate.digest, "digest_changed");
@@ -454,7 +497,7 @@ impl Sessions {
             Some((_, snapshot, key, binding, _)) => (Some(Arc::new(snapshot)), Some((key, binding))),
             None => (None, None),
         };
-        let plan = Assignment { request, revision, candidate, generation: receipt.key, profile, stage,
+        let plan = Assignment { request, revision, preview_base, candidate, generation: receipt.key, profile, stage,
             pool: sample.pool.clone(), token: Uuid::new_v4() };
         self.access(|live| {
             plan.budget(live, &sample, epoch)?;
@@ -468,6 +511,7 @@ impl Sessions {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn confirm_device_plan(&self, plan_id: Uuid, routes: &[serde_json::Value],
         selection: &ProfileSelection) -> Result<Assignment>
     {

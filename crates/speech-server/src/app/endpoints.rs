@@ -366,6 +366,48 @@ fn device_error(error: anyhow::Error) -> &'static str {
     }
 }
 
+/// Point a preview at a different card, never at a different binary. The
+/// caller still verifies the signed package and resolves the hardware again.
+fn resolve_card(row: &Value, target: &str) -> Result<(bool, Value), &'static str> {
+    let targets = row["targets"].as_array().ok_or("target_missing")?;
+    let mut ids = std::collections::BTreeSet::new();
+    for card in targets {
+        let id = card["targetId"].as_str().filter(|id| valid_target(id)).ok_or("target_missing")?;
+        if !ids.insert(id) { return Err("target_conflict"); }
+    }
+    let requested = targets.iter().find(|t| t["targetId"] == target).ok_or("target_missing")?;
+    let automatic = requested["kind"] == "auto";
+    let ready = |card: &Value| match card["state"].as_str() {
+        Some("ready") if card["reason"].is_null() => Ok(()),
+        Some("missing") if card["reason"].is_null() || card["reason"] == "artifact_missing" => Ok(()),
+        _ if card["reason"] == "device_selection_unsupported" => Err("device_selection_unsupported"),
+        _ => Err("target_unavailable"),
+    };
+    ready(requested)?;
+    let current = targets.iter().find(|t| t["targetId"] == row["plannedTargetId"]).ok_or("target_missing")?;
+    if current["kind"] == "auto" || current["backend"] != row["planned_backend"]
+        || requested["backend"] != current["backend"] { return Err("target_conflict"); }
+    let physical = if automatic {
+        // Returning to Auto undoes the explicit pin; do not keep a second GPU
+        // just because it is the old physical target. The older wire schema
+        // exposes a single addressable card without slot metadata.
+        if current["backend"] == "cuda" && current["slot"].is_number() {
+            let mut first = targets.iter().filter(|t| t["kind"] != "auto" && t["backend"] == "cuda" && t["slot"] == 0);
+            let card = first.next().ok_or("target_missing")?;
+            if first.next().is_some() { return Err("target_conflict"); }
+            card
+        } else { current }
+    } else { requested };
+    ready(physical)?;
+    if physical["targetId"] != current["targetId"] &&
+        (physical["backend"] != "cuda" || physical["kind"] != current["kind"]
+        || !matches!(physical["build"].as_str(), Some("cuda12" | "cuda13"))
+        || physical["build"] != current["build"]) {
+        return Err("target_conflict");
+    }
+    Ok((automatic, physical.clone()))
+}
+
 async fn device_selection(st: AppState, selection: profiles::ProfileSelection, release: String,
     confirmation: Option<(uuid::Uuid, String)>) -> Result<Value, &'static str>
 {
@@ -385,22 +427,13 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
         if !row["revision"].is_string() || confirmation.as_ref().is_some_and(|(_, revision)| row["revision"] != *revision) {
             return Err("selection_changed");
         }
-        let targets = row["targets"].as_array().ok_or("target_missing")?;
-        let requested = targets.iter().find(|t| t["targetId"] == target).ok_or("target_missing")?;
-        let automatic = requested["kind"] == "auto";
-        if requested["state"] != "ready" && requested["state"] != "missing" {
-            return Err(if requested["reason"] == "device_selection_unsupported" {
-                "device_selection_unsupported"
-            } else { "target_unavailable" });
-        }
-        let physical = targets.iter().find(|t| t["targetId"] == row["plannedTargetId"]).ok_or("target_missing")?;
+        let (automatic, physical) = resolve_card(&row, &target)?;
         let planned = physical["targetId"].as_str().ok_or("target_missing")?.to_owned();
-        if !automatic && planned != target { return Err("target_conflict"); }
         if ["requiredBytes", "availableBytes"].iter().any(|&key|
             !physical[key].is_null() && physical[key].as_u64().is_none())
         { return Err("invalid_size"); }
         let mut packages = row["packages"].as_array().ok_or("packages_absent")?.iter()
-            .filter(|p| p["release_id"] == release && p["targetId"] == planned);
+            .filter(|p| p["release_id"] == release && p["targetId"] == row["plannedTargetId"]);
         let mut result = packages.next().ok_or("package_incompatible")?.clone();
         if packages.next().is_some() { return Err("ambiguous_release"); }
         let unit = result["unitId"].as_str().ok_or("missing_unit")?.to_owned();
@@ -447,6 +480,8 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
             snapshot.total_ram.checked_sub(snapshot.used_ram)
         } else { None };
         let resources = devices::Resources::read(&inventory, &planned, ram).map_err(device_error)?;
+        row["plannedTargetId"] = json!(planned);
+        row["requestedTargetId"] = json!(target);
         for field in ["release_id", "protocol", "abi", "generation"] {
             if !row[field].is_null() && row[field] != result[field] { return Err("generation_changed"); }
             row[field] = result[field].clone();
@@ -462,7 +497,8 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
         if models::try_load_selection(&st.models_root).map_err(|_| "selection_invalid")? != settings
             || sessions.catalogue().digest() != digest || !std::sync::Arc::ptr_eq(&inventory, &hw::local_inventory())
         { return Err("selection_changed"); }
-        let request = devices::Request { route_id: route.clone(), unit, requested_target_id: target, automatic };
+        let request = devices::Request { route_id: route.clone(), unit: plan.slot().into(), requested_target_id: target, automatic };
+        let applying = confirmation.is_some();
         let token = if let Some((token, _)) = confirmation {
             let binding = profiles::packages::Binding {
                 route_id: route.clone(), profile, plan_id: Some(token), inventory: Some(inventory),
@@ -477,29 +513,17 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
                 expires: Instant::now() + Duration::from_secs(60), requirements,
                 process_slot: row["planned_backend"].as_str().map(str::to_owned), fixed_dll: false,
             };
-            let revision = if sessions.requested_devices().map_err(device_error)?.get(&route) == Some(&request) {
-                sessions.device_status(&route).map_err(device_error)?.requested.revision
-            } else {
-                sessions.request_device(request).map_err(device_error)?
+            let revision = match row.get("deviceRevision") {
+                Some(v) => v.as_str().and_then(|s| s.parse::<u64>().ok()).ok_or("selection_changed")?,
+                None => 0,
             };
-            // The capability revision includes the requested policy, not just the physical card.
-            if row["requestedTargetId"] != result["targetId"] {
-                let refreshed = tokio::runtime::Handle::current().block_on(
-                    crate::components::capabilities::snapshot(&st, settings));
-                let next = refreshed["routes"].as_array().and_then(|routes|
-                    routes.iter().find(|r| r["route_id"] == route)).ok_or("selection_changed")?;
-                if next["requestedTargetId"] != result["targetId"] || next["targets"] != row["targets"]
-                    || next["plannedTargetId"] != row["plannedTargetId"] || !next["revision"].is_string()
-                { return Err("selection_changed"); }
-                row["requestedTargetId"] = next["requestedTargetId"].clone();
-                row["revision"] = next["revision"].clone();
-                result["revision"] = next["revision"].clone();
-            }
-            sessions.prepare_device_plan(&[row], &selection, revision, candidate, |_| Ok(resources))
+            sessions.preview_device(&[row], &selection, revision, candidate, Some(request), |_| Ok(resources))
                 .map_err(device_error)?.plan_id()
         };
         result["planId"] = json!(token.to_string());
-        super::capabilities_api::device_state(&mut result, &sessions.device_status(&route).map_err(device_error)?);
+        if applying {
+            super::capabilities_api::device_state(&mut result, &sessions.device_status(&route).map_err(device_error)?);
+        }
         Ok(result)
     }).await.map_err(|_| "verification_failed")?
 }

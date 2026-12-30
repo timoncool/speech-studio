@@ -13,11 +13,11 @@ function fixture(id: string) {
   const cpu = "t1-" + "a".repeat(64);
   const automatic = "t1-" + "b".repeat(64);
   const route = { route_id: id, model: "audio8", task: "tts", mode: "streaming",
-    revision: "rev", requestedTargetId: cpu, plannedTargetId: cpu,
+    planned_backend: "cpu", revision: "rev", requestedTargetId: cpu, plannedTargetId: cpu,
     targets: [{ targetId: cpu, kind: "cpu", backend: "cpu", state: "ready" },
       { targetId: automatic, kind: "auto", backend: "cpu", state: "ready" }] } as ModelRoute;
   const pkg: Package = { route_id: route.route_id, release_id: "one", unitId: "audio8", variant: "q8",
-    generation: "generation", installed: true, selected: true, busy: false, downloadBytes: 0, files: [], package: null };
+    revision: "rev", targetId: cpu, generation: "generation", installed: true, selected: true, busy: false, downloadBytes: 0, files: [], package: null };
   return { cpu, automatic, route, pkg };
 }
 
@@ -43,7 +43,7 @@ it("plans and confirms one selection while sharing the pending request across wi
     await act(async () => { first.querySelector("button")!.click(); });
     expect(posts).toEqual([{ route_id: route.route_id, release_id: "one", targetId: automatic,
       session: {}, request: {}, mode: "plan" }]);
-    route.requestedTargetId = automatic;
+    expect(route.requestedTargetId).toBe(cpu);
     await view.rerender(<><DeviceTargets route={{ ...route }} pkg={pkg} disabled={false} />
       <DeviceTargets route={{ ...route }} pkg={pkg} disabled={false} /></>);
     await act(async () => { first.querySelector("button")!.click(); second.querySelector("button")!.click(); });
@@ -93,7 +93,7 @@ it("rejects a stale plan after a capabilities revision and requests a new plan",
     await act(async () => { field.querySelectorAll("input")[1].click(); });
     await act(async () => { field.querySelector("button")!.click(); });
     route.requestedTargetId = automatic;
-    route.revision = "new-revision";
+    route.revision = pkg.revision = "new-revision";
     await view.rerender(<DeviceTargets route={{ ...route }} pkg={pkg} disabled={false} />);
     await act(async () => { field.querySelector("button")!.click(); });
     expect(posts).toHaveLength(2);
@@ -122,14 +122,14 @@ it("reports a refused confirmation and asks the owner to reread selection", asyn
     const field = view.container.querySelector("fieldset")!;
     await act(async () => { field.querySelectorAll("input")[1].click(); });
     await act(async () => { field.querySelector("button")!.click(); });
-    route.requestedTargetId = automatic;
+    expect(route.requestedTargetId).toBe(cpu);
     await view.rerender(<DeviceTargets route={{ ...route }} pkg={pkg} disabled={false} />);
     reread.mockClear();
     await act(async () => { field.querySelector("button")!.click(); });
     expect(posts).toHaveLength(2);
     expect(posts[1]).toEqual({ route_id: route.route_id, release_id: "one", targetId: automatic,
       session: {}, request: {}, revision: "rev", planId: "plan" });
-    expect(field.querySelector('[role="alert"]')?.textContent).toContain("busy");
+    expect(field.querySelector('[role="alert"]')?.textContent).toContain(i18n.t("up08.busy"));
     expect(reread).toHaveBeenCalledTimes(1);
   } finally {
     window.removeEventListener(SELECTION_CHANGED, reread);

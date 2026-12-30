@@ -96,10 +96,30 @@ pub(crate) fn target_device(inventory: &LocalInventory, id: &str) -> Check<Devic
 
 struct Card {
     id: String,
+    display_name: Option<String>,
     slot: u32,
     build: Build,
     free: Option<u64>,
     memory_known: bool,
+}
+
+fn display_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 80
+        || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b" ()-".contains(&b))
+    {
+        return None;
+    }
+    let lower = name.to_ascii_lowercase();
+    if ["uuid", "pci", "serial", "gpu-", "mig-", "t1-", "s-n", "sn"].iter().any(|tag| lower.contains(*tag))
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+            word.len() > 16 || word.bytes().filter(u8::is_ascii_digit).count() > 4
+                || word.len() >= 8 && word.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return None;
+    }
+    Some(name.to_owned())
 }
 
 pub(super) struct Devices {
@@ -132,7 +152,13 @@ impl Devices {
         match &inventory.cuda {
             Availability::Available(cuda) if cuda.complete => {
                 for card in &cuda.cards {
-                    devices.add_cuda(card.id.as_ref(), card.ordinal, card.compute, cuda.cuda_driver, card.free_bytes);
+                    let verified = card.id.as_ref().is_some_and(|key| {
+                        matches!(inventory.memory_group(&DeviceKey::Cuda(key.clone())),
+                            Ok(MemoryGroup::Cuda(group)) if &group == key)
+                            && hw::cards::child_mask(key).is_ok()
+                    });
+                    devices.add_cuda(card.id.as_ref(), card.ordinal, card.compute, cuda.cuda_driver,
+                        card.free_bytes, card.name.as_deref(), verified);
                 }
             }
             Availability::Unknown(_) | Availability::Available(_) => devices.cuda_error = "device_unknown",
@@ -156,7 +182,7 @@ impl Devices {
                         Ok(MemoryGroup::Unknown) | Err(_) => (false, None),
                     };
                     devices.cards.push(Card {
-                        id, slot: card.visible_index,
+                        id, slot: card.visible_index, display_name: display_name(&card.name),
                         build: Build::Vulkan, free, memory_known,
                     });
                 }
@@ -169,7 +195,7 @@ impl Devices {
     }
 
     fn add_cuda(&mut self, key: Option<impl Hash>, slot: u32, compute: Option<(u32, u32)>,
-        driver: Option<u32>, free: Option<u64>)
+        driver: Option<u32>, free: Option<u64>, name: Option<&str>, verified: bool)
     {
         let Some((compute, driver)) = compute.zip(driver) else {
             self.cuda_error = "device_unknown";
@@ -186,7 +212,8 @@ impl Devices {
             self.cuda_error = "identity_unknown";
             return;
         };
-        self.cards.push(Card { id: target_id("cuda", key), slot, build, free, memory_known: true });
+        self.cards.push(Card { id: target_id("cuda", key), slot, build, free,
+            display_name: name.and_then(display_name), memory_known: verified });
     }
 
     pub(super) fn build(&self, choice: &str) -> Check<Build> {
@@ -238,6 +265,7 @@ impl Devices {
         let mut planned = None;
         let mut requested = row["requestedTargetId"].as_str().map(str::to_owned);
         let auto = row["requested_backend"] == "auto";
+        let policy = target_id("auto", ());
         if build == Build::Metal {
             reason = reason.or(Some("mixed_execution"));
         } else if build == Build::Cpu && self.host == HostPackage::Cpu {
@@ -250,32 +278,43 @@ impl Devices {
                 planned = Some(id);
             }
         } else {
-            // The current audio.cpp launcher always passes visible slot zero.
-            let mut found = false;
+            let explicit = requested.as_deref().filter(|id| *id != policy);
+            let mut default_reason = Some(if build == Build::Vulkan { self.vulkan_error } else { self.cuda_error });
             for card in self.cards.iter().filter(|card| acpp::backend_key(card.build.backend()) == backend) {
-                let refusal = if card.slot != 0 {
+                if self.cards.iter().filter(|other| other.id == card.id).count() != 1 {
+                    if card.slot == 0 {
+                        default_reason = Some("identity_unknown");
+                    }
+                    if !targets.iter().any(|t| t["targetId"] == card.id) {
+                        targets.push(target(&card.id, backend, backend, "unavailable", Some("identity_unknown"), None));
+                    }
+                    continue;
+                }
+                let refusal = if card.slot != 0 && (row["engine"] != "audio.cpp"
+                    || !matches!(build, Build::Cuda12 | Build::Cuda13))
+                {
                     Some("device_selection_unsupported")
                 } else if card.build != build {
                     Some("backend_conflict")
+                } else if !card.memory_known {
+                    Some("identity_unknown")
                 } else {
-                    found = true;
-                    if !card.memory_known {
-                        reason = reason.or(Some("identity_unknown"));
-                    }
-                    if reason.is_none() {
-                        planned = Some(card.id.clone());
-                    }
                     reason
                 };
+                if card.slot == 0 {
+                    default_reason = refusal;
+                }
+                if refusal.is_none() && explicit.map_or(card.slot == 0, |id| id == card.id) {
+                    planned = Some(card.id.clone());
+                }
                 let mut value = target(&card.id, backend, backend, "fixed", refusal, card.free);
+                value["displayName"] = json!(card.display_name);
+                value["slot"] = card.slot.into();
                 value["build"] = crate::engines::models::build_name(card.build).into();
                 targets.push(value);
             }
-            if !found {
-                reason = Some(if build == Build::Vulkan { self.vulkan_error } else { self.cuda_error });
-            }
+            reason = default_reason;
         }
-        let policy = target_id("auto", ());
         if auto && requested.is_none() {
             requested = Some(policy.clone());
         }
@@ -295,9 +334,13 @@ impl Devices {
                 }
             }
         }
+        let mut topology = targets.clone();
+        for target in &mut topology {
+            target["availableBytes"] = Value::Null;
+        }
         let revision = Sha256::new_with_prefix(digest)
             .chain_update(row["route_id"].to_string())
-            .chain_update(json!([requested, planned, targets]).to_string()).finalize();
+            .chain_update(json!([requested, planned, topology]).to_string()).finalize();
         row["targets"] = targets.into();
         row["requestedTargetId"] = json!(requested);
         row["plannedTargetId"] = json!(planned);
@@ -317,6 +360,7 @@ fn target(id: &str, kind: &str, backend: &str, capability: &str, reason: Option<
     };
     json!({
         "targetId": id, "kind": kind, "backend": backend, "capability": capability,
+        "displayName": null, "slot": null,
         "state": state, "reason": reason, "requiredBytes": null, "availableBytes": free,
     })
 }

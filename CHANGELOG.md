@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Preview a compatible CUDA card without changing settings until confirmation. Show card names, available memory, rollback and translated reasons when a choice is unavailable. Verify the backend reported by every separation window before accepting the stems.
+
 - Install signed, compatible audio servers and Audio8 providers independently of the app. Discovery, setup, synthesis and rollback now use the same selected version. Keep the current server pinned through work, show damaged installations and repair them explicitly.
 - Public project copies omit private reference audio, samples, notes and local voice data. Sharing rendered audio is opt-in and bound to the saved revision. Personal backups remain separate.
 - Stream eligible split audiobook exports through disk-backed audio pages, preserve published chapters on cancellation and limit microphone stop actions to the matching recording.

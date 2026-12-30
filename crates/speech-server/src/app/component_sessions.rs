@@ -455,8 +455,11 @@ impl Sessions {
                         let plan = requested.or_else(|| live.devices.plans.get(&binding.route_id))
                             .context("selection_changed")?;
                         plan.check_profile(live, &self.models, intent.request.digest, plan_id, &binding.profile)?;
-                        ensure!(plan.generation == *key, "generation_changed");
+                        ensure!(plan.generation == *key && plan.request.unit == *id, "generation_changed");
                         proposal = requested.cloned();
+                        if let Some(plan) = &mut proposal {
+                            plan.stage_intent(&mut index)?;
+                        }
                     }
                     if proposal.is_none() && index.selected.get(id) == Some(key)
                         && index.profiles.get(&binding.route_id) == Some(key) {

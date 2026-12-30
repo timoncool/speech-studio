@@ -40,11 +40,14 @@ function fixture(modern = false) {
         server.saved = body.value;
         return Response.json({ gpu_index: server.saved });
       }
-      route.requestedTargetId = body.targetId;
-      route.revision = pkg.revision = "new";
-      route.pendingTargetId = body.targetId;
-      route.restartRequired = true;
-      return Response.json({ ...pkg, ...body, requestedTargetId: body.targetId, plannedTargetId: cpu, planId: "plan" });
+      const receipt = { ...pkg, ...body, requestedTargetId: body.targetId, plannedTargetId: cpu, planId: "plan" };
+      if (body.mode !== "plan") {
+        route.requestedTargetId = body.targetId;
+        route.revision = pkg.revision = "new";
+        route.pendingTargetId = body.targetId;
+        route.restartRequired = true;
+      }
+      return Response.json(receipt);
     },
   };
   const mock = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
@@ -143,11 +146,13 @@ it("shares a zero-byte plan across panels, preserves actual CPU until restart an
   expect(automatic.checked).toBe(true);
   const action = (field: HTMLElement) => [...field.querySelectorAll("button")].at(-1)!;
   await key(action(first), "Enter");
+  expect(route.requestedTargetId).toBe(cpu);
+  expect(first.querySelector('[role="status"]')!.textContent).toContain(i18n.t("modelSettings.requested") + ": cpu");
   expect(action(second).textContent).toBe(i18n.t("up08.confirm"));
   await act(async () => { action(first).click(); action(second).click(); });
   expect(posts).toEqual([
     { route_id: route.route_id, release_id: "one", targetId: auto, mode: "plan", session: {}, request: {} },
-    { route_id: route.route_id, release_id: "one", targetId: auto, planId: "plan", revision: "new", session: {}, request: {} },
+    { route_id: route.route_id, release_id: "one", targetId: auto, planId: "plan", revision: "original", session: {}, request: {} },
   ]);
   expect(second.textContent).toContain(i18n.t("up08.restart"));
   expect(second.textContent).toContain(i18n.t("up08.running") + ": cpu");
@@ -157,7 +162,9 @@ it("shares a zero-byte plan across panels, preserves actual CPU until restart an
   expect(second.textContent).not.toContain(i18n.t("up08.restart"));
   await key(second.querySelector("button")!, "Enter");
   expect(second.querySelector("input")!.checked).toBe(true);
-  expect(posts).toHaveLength(2);
+  expect(posts).toHaveLength(3);
+  expect(posts[2]).toEqual({ route_id: route.route_id, release_id: "one", targetId: cpu, mode: "plan", session: {}, request: {} });
+  expect(action(second).textContent).toBe(i18n.t("up08.confirm"));
 });
 
 it("distinguishes identical names by confirmed physical number and memory", async () => {
@@ -172,14 +179,15 @@ it("distinguishes identical names by confirmed physical number and memory", asyn
   expect(posts).toEqual([]);
 });
 
-it.each(["busy", "offline_missing"])("rereads after %s and keeps CPU rather than claiming Auto", async code => {
+it.each(["busy", "offline_missing"] as const)("rereads after %s and keeps CPU rather than claiming Auto", async code => {
   const { route, server, reads, posts } = fixture(true);
   server.post = async () => Response.json({ code, detail: code }, { status: 409 });
   const field = await open(route.route_id);
   await key(field.querySelector("input")!, "End");
   reads.length = 0;
   await key([...field.querySelectorAll("button")].at(-1)!, "Enter");
-  expect(field.querySelector('[role="alert"]')!.textContent).toContain(code);
+  expect(field.querySelector('[role="alert"]')!.textContent).toContain(i18n.t(code === "busy" ? "up08.busy" : "targetChoice.offline"));
+  expect(field.querySelector('[role="alert"]')!.textContent).not.toContain(code);
   expect(field.querySelector('[role="status"]')!.textContent).toContain(i18n.t("modelSettings.requested") + ": cpu");
   expect(reads).toContain(BASE + "/setup/status");
   expect(posts).toHaveLength(1);

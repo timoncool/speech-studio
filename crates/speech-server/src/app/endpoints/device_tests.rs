@@ -164,11 +164,15 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
                 body["revision"] = plan["revision"].clone();
                 body
             };
+            let index = models.join(".speech-generations/index.json");
+            let pristine = fs::read(&index).unwrap();
             let first = call(&app, "/engine/select", Some(&prepare), StatusCode::OK).await;
             let second = call(&app, "/engine/select", Some(&prepare), StatusCode::OK).await;
+            assert_eq!(pristine, fs::read(&index).unwrap());
+            assert!(sessions.requested_devices().unwrap().is_empty());
+            assert_eq!(first["revision"], row["revision"]);
             assert_ne!(first["planId"], second["planId"]);
             assert_eq!(second["downloadBytes"], 0);
-            let index = models.join(".speech-generations/index.json");
             let before = fs::read(&index).unwrap();
             let busy = state.downloads.begin_mutation(None).unwrap();
             let conflict = call(&app, "/engine/select", Some(&confirm(&second)), StatusCode::CONFLICT).await;
@@ -221,11 +225,27 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
             assert_eq!(running["runningTargetId"], cpu);
             assert_eq!(running["runningReleaseId"], "one");
             assert!(running["pendingTargetId"].is_null());
+            // First observed execution records the last working target.
+            let committed = fs::read(&index).unwrap();
+            let mut alternative = prepare.clone();
+            alternative["targetId"] = json!(if backend == "auto" { cpu.clone() } else { target_id("auto", ()) });
+            let unavailable = call(&app, "/engine/select", Some(&alternative), StatusCode::OK).await;
+            assert_eq!(unavailable["reason"], "busy");
+            assert_eq!(committed, fs::read(&index).unwrap());
             let busy = call(&app, "/engine/select", Some(&prepare), StatusCode::OK).await;
             assert_eq!(busy["reason"], "busy");
             assert!(busy["planId"].is_null());
             drop(lease);
             drop(job);
+            let pending = call(&app, "/engine/select", Some(&alternative), StatusCode::OK).await;
+            assert!(pending["planId"].is_string(), "{pending}");
+            assert_eq!(committed, fs::read(&index).unwrap());
+            assert_eq!(sessions.device_status(route).unwrap().requested.request.requested_target_id, target);
+            let repl = sessions.pin().unwrap();
+            let current = repl.start_device(route, |id| devices::Resources::read(&hw::local_inventory(), id, None)).unwrap();
+            assert_eq!(current.assignment().plan_id().to_string(), receipt["planId"]);
+            drop(current);
+            drop(repl);
             let revision = sessions.request_device(devices::Request {
                 route_id:route.into(), unit:"audio8".into(), requested_target_id:target_id("cuda", 1), automatic:false,
             }).unwrap();
@@ -237,6 +257,26 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
             assert!(state.downloads.snapshot().unwrap().queue.items.is_empty());
         }).await;
     }
+}
+
+#[tokio::test]
+async fn matching_card_requires_the_same_compatible_build_and_unambiguous_target() {
+    let first = target_id("cuda", 1);
+    let second = target_id("cuda", 2);
+    let auto = target_id("auto", ());
+    let mut row = audio_route("gpu", &first, &first);
+    row["targets"] = json!([
+        {"targetId":first,"kind":"cuda","backend":"cuda","build":"cuda13","slot":0,"state":"ready"},
+        {"targetId":second,"kind":"cuda","backend":"cuda","build":"cuda13","slot":1,"state":"ready"},
+        {"targetId":auto,"kind":"auto","backend":"cuda","state":"ready"}
+    ]);
+    assert_eq!(resolve_card(&row, &second).unwrap().1["targetId"], second);
+    row["plannedTargetId"] = json!(second);
+    assert_eq!(resolve_card(&row, &auto).unwrap().1["targetId"], first);
+    row["targets"][1]["build"] = json!("cuda12");
+    assert_eq!(resolve_card(&row, &first).unwrap_err(), "target_conflict");
+    row["targets"][1]["targetId"] = json!(first);
+    assert_eq!(resolve_card(&row, &first).unwrap_err(), "target_conflict");
 }
 
 #[tokio::test]

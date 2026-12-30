@@ -28,12 +28,12 @@ fn base(choice: &str, backend: &str) -> Value {
 
 #[test]
 fn identical_labels_do_not_select_a_build_or_follow_visible_slots() {
-    let cards = [("same", 17, (6, 1)), ("same", 29, (8, 6))];
+    let cards = [("NVIDIA RTX 4000", 17, (6, 1)), ("NVIDIA RTX 4000", 29, (8, 6))];
     let scan = |order: &[usize]| {
         let mut inventory = devices(HostPackage::Cpu);
         for (slot, &index) in order.iter().enumerate() {
-            let (_, key, compute) = cards[index];
-            inventory.add_cuda(Some(key), slot as u32, Some(compute), Some(13000), Some(123456));
+            let (name, key, compute) = cards[index];
+            inventory.add_cuda(Some(key), slot as u32, Some(compute), Some(13000), Some(123456), Some(name), true);
         }
         let mut row = base("auto", "cuda");
         inventory.publish(&mut row, inventory.build("auto"), Ok(true), false, [1; 32]);
@@ -45,7 +45,10 @@ fn identical_labels_do_not_select_a_build_or_follow_visible_slots() {
     let targets = &first["targets"];
     assert_eq!(targets[0]["build"], "cuda12");
     assert_eq!(targets[1]["build"], "cuda13");
-    assert_eq!(targets[1]["reason"], "device_selection_unsupported");
+    assert_eq!(targets[1]["reason"], "backend_conflict");
+    assert_eq!(targets[0]["displayName"], cards[0].0);
+    assert_eq!(targets[1]["displayName"], cards[0].0);
+    assert_eq!(targets[1]["slot"], 1);
     assert_eq!(targets[0]["availableBytes"], 123456);
     assert_ne!(targets[0]["targetId"], targets[1]["targetId"]);
     assert_eq!(targets[1]["targetId"], second["targets"][0]["targetId"]);
@@ -53,7 +56,79 @@ fn identical_labels_do_not_select_a_build_or_follow_visible_slots() {
     assert_ne!(first["revision"], second["revision"]);
     assert_ne!(first["requestedTargetId"], first["plannedTargetId"]);
     assert!(!masked.to_string().contains(targets[0]["targetId"].as_str().unwrap()));
-    assert!(!first.to_string().contains("same"));
+    assert_eq!(first["plannedTargetId"], targets[0]["targetId"]);
+}
+
+#[test]
+fn cuda_child_selection_is_exact_and_revision_ignores_free_bytes() {
+    let mut inventory = devices(HostPackage::Cpu);
+    for slot in 0..2u32 {
+        inventory.add_cuda(Some(10 + slot), slot, Some((8, 6)), Some(13000),
+            Some(100 + u64::from(slot)), Some("NVIDIA RTX 4080"), true);
+    }
+    let second = target_id("cuda", 11u32);
+    let publish = |devices: &Devices, requested: Option<&str>| {
+        let mut row = base("auto", "cuda");
+        row["requestedTargetId"] = json!(requested);
+        devices.publish(&mut row, devices.build("auto"), Ok(true), false, [3; 32]);
+        row
+    };
+    let auto = publish(&inventory, None);
+    assert_eq!(auto["requestedTargetId"], target_id("auto", ()));
+    assert_eq!(auto["plannedTargetId"], inventory.cards[0].id);
+    assert_eq!(auto["targets"][1]["state"], "ready");
+    let selected = publish(&inventory, Some(&second));
+    assert_eq!(selected["plannedTargetId"], second);
+    assert!(selected["runningTargetId"].is_null());
+    assert_eq!(selected["targets"][1]["availableBytes"], 101);
+    for (package, external, expected) in [
+        (Err("incompatible_abi"), false, "incompatible_abi"),
+        (Ok(false), false, "package_unknown"),
+        (Ok(true), true, "external_server"),
+    ] {
+        let mut row = base("gpu", "cuda");
+        row["requestedTargetId"] = json!(second);
+        inventory.publish(&mut row, inventory.build("gpu"), package, external, [3; 32]);
+        assert_eq!(row["targets"][1]["reason"], expected);
+        assert_eq!(row["pendingTargetId"], second);
+        assert!(row["plannedTargetId"].is_null());
+    }
+    inventory.cards[1].free = None;
+    let refreshed = publish(&inventory, Some(&second));
+    assert_eq!(selected["revision"], refreshed["revision"]);
+    assert!(refreshed["targets"][1]["availableBytes"].is_null());
+    inventory.cards[0].memory_known = false;
+    let isolated = publish(&inventory, Some(&second));
+    assert_eq!(isolated["targets"][0]["reason"], "identity_unknown");
+    assert_eq!(isolated["plannedTargetId"], second);
+    assert!(publish(&inventory, None)["plannedTargetId"].is_null());
+    inventory.cards[0].memory_known = true;
+    inventory.cards[1].memory_known = false;
+    let blocked = publish(&inventory, Some(&second));
+    assert_eq!(blocked["reason"], "identity_unknown");
+    assert!(blocked["plannedTargetId"].is_null());
+    inventory.cards.pop();
+    let missing = publish(&inventory, Some(&second));
+    assert_eq!(missing["pendingTargetId"], second);
+    assert_eq!(missing["reason"], "device_missing");
+    assert!(missing["plannedTargetId"].is_null());
+    inventory.add_cuda(Some(10u32), 1, Some((8, 6)), Some(13000), None, None, true);
+    let ambiguous = publish(&inventory, None);
+    assert!(ambiguous["plannedTargetId"].is_null());
+    assert_eq!(ambiguous["targets"][0]["reason"], "identity_unknown");
+}
+
+#[test]
+fn hardware_identifiers_are_not_display_names() {
+    for name in ["GPU-12345678-abcd", "NVIDIA 0000:01:00.0", "SN 1234", "serial ABC",
+        "0123456789abcdef0123456789abcdef", "PCI 01", r"C:\private", "/dev/card", "RTX\nsecret"] {
+        let mut inventory = devices(HostPackage::Cpu);
+        inventory.add_cuda(Some(1), 0, Some((8, 6)), Some(13000), None, Some(name), true);
+        let mut row = base("gpu", "cuda");
+        inventory.publish(&mut row, inventory.build("gpu"), Ok(true), false, [1; 32]);
+        assert!(row["targets"][0]["displayName"].is_null());
+        assert_eq!(row["targets"][0]["slot"], 0);
+    }
 }
 
 #[test]
@@ -97,7 +172,7 @@ fn apple_package_is_not_a_cpu_switch() {
 fn no_free_memory_is_inferred_from_vulkan_and_missing_choice_is_not_replaced() {
     let mut inventory = devices(HostPackage::Cpu);
     inventory.cards.push(Card {
-        id: target_id("vulkan", 42), build: Build::Vulkan, slot: 0, free: None, memory_known: true,
+        id: target_id("vulkan", 42), build: Build::Vulkan, slot: 0, free: None, memory_known: true, display_name: None,
     });
     let mut row = base("vulkan", "vulkan");
     let saved = target_id("vulkan", 41);
@@ -117,6 +192,14 @@ fn no_free_memory_is_inferred_from_vulkan_and_missing_choice_is_not_replaced() {
         assert_eq!(target["reason"], "identity_unknown");
         assert!(target["requiredBytes"].is_null());
     }
+    inventory.cards.push(Card {
+        id: target_id("vulkan", 43), build: Build::Vulkan, slot: 1, free: None, memory_known: true, display_name: None,
+    });
+    let mut row = base("vulkan", "vulkan");
+    row["requestedTargetId"] = inventory.cards[1].id.clone().into();
+    inventory.publish(&mut row, Ok(Build::Vulkan), Ok(true), false, [0; 32]);
+    assert_eq!(row["reason"], "device_selection_unsupported");
+    assert!(row["plannedTargetId"].is_null());
 }
 
 #[test]

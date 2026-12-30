@@ -1,12 +1,17 @@
 use super::{hw, models};
 use crate::app::component_sessions::{JobSnapshot, Sessions};
+use crate::app::component_sessions::devices::DeviceLease;
 use crate::app::Localize;
 use crate::components::capabilities::targets::{target_device, target_id, visible_cards};
 use dub_core::proc::target::{ChildTarget, Visibility};
 use dub_sep::asset::Build;
+use dub_sep::Backend;
 use hw::{Availability, HostPackage, LocalDevice, LocalInventory};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+
+#[cfg(test)]
+mod proof_tests;
 
 pub(crate) struct Bundle {
     pub(crate) cli: PathBuf,
@@ -131,16 +136,31 @@ impl Placement {
     }
 
     pub(crate) fn invoke<T>(&self, input: &Path, cli: &Path, model: &Path,
-        separate: impl FnOnce(&Path, &Path, &Path, &Path, ChildTarget<'_>) -> Result<dub_sep::SepResult, dub_sep::SepError>,
+        target: &str, lease: Option<&DeviceLease>,
+        separate: impl FnOnce(&Path, &Path, &Path, &Path, ChildTarget<'_>) -> Result<dub_sep::Observed, dub_sep::SepError>,
         check: impl Fn() -> Result<(), String>,
         consume: impl FnOnce(dub_sep::SepResult) -> Result<T, String>,
-    ) -> Result<T, String> {
+    ) -> Result<(T, Value), String> {
         let stage = tempfile::tempdir_in(input.parent().ok_or("invalid_input")?).map_err(|e| e.to_string())?;
         let output = (|| {
             check()?;
             let result = separate(input, &stage.path().join("stems"), cli, model, self.address().1);
             check()?;
-            consume(result.map_err(|e| e.localize())?)
+            let observed = result.map_err(|e| e.localize())?;
+            let actual = match (self, observed.backend) {
+                (Self::Cpu | Self::MetalAndCpu, Backend::Cpu) => "cpu",
+                (Self::MetalAndCpu, Backend::Metal) => "metal",
+                (Self::Cuda(Build::Cuda12 | Build::Cuda13, _), Backend::Cuda) => "gpu",
+                (Self::Vulkan(_), Backend::Vulkan) => "vulkan",
+                _ => return Err("backend_mismatch".into()),
+            };
+            if let Some(lease) = lease {
+                lease.confirm(target, &lease.assignment().generation).map_err(|e| e.to_string())?;
+                check()?;
+            }
+            let value = consume(observed.stems)?;
+            Ok((value, json!({"type":"progress", "stage":"separation", "plannedTargetId":target,
+                "runningTargetId":target, "actualBackend":actual})))
         })();
         if let Err(e) = stage.close() {
             return Err(match output {
@@ -257,9 +277,9 @@ impl Separation {
             if let Some(lease) = &lease { lease.check_separation().map_err(|e| e.to_string())?; }
             Ok(())
         };
-        let result = self.placement.invoke(input, &self.bundle.cli, &self.model, dub_sep::separate_on, check, consume)?;
-        progress(json!({"type":"progress", "stage":"separation", "plannedTargetId":self.target,
-            "runningTargetId":null, "actualBackend":null, "reason":"missing_contract"}));
+        let (result, event) = self.placement.invoke(input, &self.bundle.cli, &self.model,
+            &self.target, lease.as_ref(), dub_sep::separate_observed, check, consume)?;
+        progress(event);
         check()?;
         Ok(result)
     }

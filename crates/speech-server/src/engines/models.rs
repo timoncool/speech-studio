@@ -164,11 +164,21 @@ pub(crate) fn migrate_devices(sel: &mut Value, cards: &[VisibleCard]) -> std::io
 }
 
 pub(crate) fn check_target(saved: &Value, cards: &[VisibleCard]) -> Result<(), &'static str> {
+    if check_audio_target(saved, cards)?.is_some_and(|card| card.slot != 0) {
+        return Err("device_selection_unsupported");
+    }
+    Ok(())
+}
+
+/// Only a launcher that isolates the returned CUDA card may use a nonzero slot.
+pub(crate) fn check_audio_target<'a>(saved: &Value, cards: &'a [VisibleCard])
+    -> Result<Option<&'a VisibleCard>, &'static str>
+{
     let backend = saved["backend"].as_str().ok_or("invalid_backend")?;
     let target = saved["target"].as_str().ok_or("device_missing")?;
     if backend == "cpu" && target == target_id("cpu", ())
         || backend == "auto" && target == target_id("auto", ()) {
-        return Ok(());
+        return Ok(None);
     }
     let mut matching = cards.iter().filter(|card| card.id == target);
     let card = matching.next().ok_or("device_missing")?;
@@ -178,10 +188,10 @@ pub(crate) fn check_target(saved: &Value, cards: &[VisibleCard]) -> Result<(), &
     if !card.supported || !(card.backend == backend || backend == "auto" && card.backend == "gpu") {
         return Err("backend_unavailable");
     }
-    if card.slot != 0 {
+    if card.slot != 0 && card.backend != "gpu" {
         return Err("device_selection_unsupported");
     }
-    Ok(())
+    Ok(Some(card))
 }
 
 pub(crate) fn migrate_library(root: &Path, cards: &[VisibleCard]) -> std::io::Result<()> {

@@ -1,0 +1,107 @@
+{
+  "en": {
+    "targetChoice": {
+      "slot": "Visible slot {{n}}",
+      "option": "Option {{n}}",
+      "missing": "Card not detected",
+      "build": "Incompatible engine build",
+      "memory": "Not enough free memory",
+      "unknownMemory": "Free memory could not be verified",
+      "manual": "Automatic selection is unavailable for this backend",
+      "offline": "Required files are unavailable offline",
+      "preview": "Preview",
+      "intent": "Previewing does not change your preference. Confirm to apply it. Files are kept.",
+      "unsupported": "This engine cannot switch to this card."
+    }
+  },
+  "ru": {
+    "targetChoice": {
+      "slot": "Видимый слот {{n}}",
+      "option": "Вариант {{n}}",
+      "missing": "Карта не обнаружена",
+      "build": "Несовместимая сборка движка",
+      "memory": "Недостаточно свободной памяти",
+      "unknownMemory": "Не удалось проверить свободную память",
+      "manual": "Автовыбор недоступен для этого бэкенда",
+      "offline": "Нужные файлы недоступны без сети",
+      "preview": "Предпросмотр",
+      "intent": "Предпросмотр не меняет выбор. Подтвердите, чтобы применить его. Файлы сохранятся.",
+      "unsupported": "Движок не поддерживает переключение на эту карту."
+    }
+  },
+  "zh": {
+    "targetChoice": {
+      "slot": "可见插槽 {{n}}",
+      "option": "选项 {{n}}",
+      "missing": "未检测到显卡",
+      "build": "引擎版本不兼容",
+      "memory": "可用内存不足",
+      "unknownMemory": "无法确认可用内存",
+      "manual": "此后端不支持自动选择",
+      "offline": "离线时无法获取所需文件",
+      "preview": "预览",
+      "intent": "预览不会更改偏好设置。确认后应用，文件将保留。",
+      "unsupported": "此引擎不支持切换到该显卡。"
+    }
+  },
+  "es": {
+    "targetChoice": {
+      "slot": "Ranura visible {{n}}",
+      "option": "Opción {{n}}",
+      "missing": "Tarjeta no detectada",
+      "build": "Compilación del motor incompatible",
+      "memory": "Memoria libre insuficiente",
+      "unknownMemory": "No se pudo verificar la memoria libre",
+      "manual": "Este backend no admite selección automática",
+      "offline": "Los archivos necesarios no están disponibles sin conexión",
+      "preview": "Vista previa",
+      "intent": "La vista previa no cambia tu preferencia. Confirma para aplicarla. Se conservan los archivos.",
+      "unsupported": "El motor no puede cambiar a esta tarjeta."
+    }
+  },
+  "pt": {
+    "targetChoice": {
+      "slot": "Slot visível {{n}}",
+      "option": "Opção {{n}}",
+      "missing": "Placa não detectada",
+      "build": "Compilação incompatível do motor",
+      "memory": "Memória livre insuficiente",
+      "unknownMemory": "Não foi possível verificar a memória livre",
+      "manual": "Este backend não permite seleção automática",
+      "offline": "Os arquivos necessários não estão disponíveis offline",
+      "preview": "Prévia",
+      "intent": "A prévia não altera sua preferência. Confirme para aplicá-la. Os arquivos serão mantidos.",
+      "unsupported": "O motor não pode mudar para esta placa."
+    }
+  },
+  "fr": {
+    "targetChoice": {
+      "slot": "Emplacement visible {{n}}",
+      "option": "Choix {{n}}",
+      "missing": "Carte non détectée",
+      "build": "Version du moteur incompatible",
+      "memory": "Mémoire libre insuffisante",
+      "unknownMemory": "Impossible de vérifier la mémoire libre",
+      "manual": "Ce moteur ne permet pas la sélection automatique",
+      "offline": "Fichiers requis indisponibles hors ligne",
+      "preview": "Aperçu",
+      "intent": "L’aperçu ne modifie pas votre préférence. Confirmez pour l’appliquer. Les fichiers sont conservés.",
+      "unsupported": "Le moteur ne peut pas basculer sur cette carte."
+    }
+  },
+  "tr": {
+    "targetChoice": {
+      "slot": "Görünür yuva {{n}}",
+      "option": "Seçenek {{n}}",
+      "missing": "Kart algılanmadı",
+      "build": "Motor derlemesi uyumsuz",
+      "memory": "Yeterli boş bellek yok",
+      "unknownMemory": "Boş bellek doğrulanamadı",
+      "manual": "Bu arka uç otomatik seçimi desteklemiyor",
+      "offline": "Gerekli dosyalar çevrimdışı kullanılamıyor",
+      "preview": "Önizleme",
+      "intent": "Önizleme tercihinizi değiştirmez. Uygulamak için onaylayın. Dosyalar korunur.",
+      "unsupported": "Motor bu karta geçemiyor."
+    }
+  }
+}

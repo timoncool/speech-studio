@@ -2,6 +2,30 @@ use super::*;
 use serde_json::json;
 
 #[test]
+fn saved_cuda_identity_is_addressable_only_with_child_isolation() {
+    let mut cards = [
+        VisibleCard { id: target_id("cuda", 11), backend: "gpu", slot: 0, legacy: Some(0), supported: true },
+        VisibleCard { id: target_id("cuda", 22), backend: "gpu", slot: 1, legacy: Some(1), supported: true },
+    ];
+    let mut selection = json!({"tts_backend":"auto", "gpu_index":"1"});
+    migrate_devices(&mut selection, &cards).unwrap();
+    let saved = &selection["device_selection"]["tts_backend"];
+    assert_eq!(check_audio_target(saved, &cards).unwrap().unwrap().id, cards[1].id);
+    assert_eq!(check_target(saved, &cards), Err("device_selection_unsupported"));
+    assert_eq!(check_audio_target(saved, &cards[..1]).err(), Some("device_missing"));
+    assert_eq!(check_audio_target(saved, &cards[1..]).unwrap().unwrap().slot, 1);
+    cards[1].supported = false;
+    assert_eq!(check_audio_target(saved, &cards).err(), Some("backend_unavailable"));
+    cards[1].supported = true;
+    cards[0].id = cards[1].id.clone();
+    assert_eq!(check_audio_target(saved, &cards).err(), Some("identity_unknown"));
+    cards[1].backend = "vulkan";
+    cards[1].id = target_id("vulkan", 22);
+    let vulkan = json!({"backend":"vulkan", "target":cards[1].id});
+    assert_eq!(check_audio_target(&vulkan, &cards).err(), Some("device_selection_unsupported"));
+}
+
+#[test]
 fn legacy_modes_are_independent_and_auto_is_not_inheritance() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

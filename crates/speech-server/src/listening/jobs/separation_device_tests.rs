@@ -50,13 +50,13 @@ fn long_recording_keeps_one_child_mask_while_another_window_selects_its_card() {
     let run = |name: &str, build: Build, uuid: &str, windows: usize| {
         let input = root.join(name);
         let sel = models::try_load_selection(root).unwrap();
-        let (_, plan) = Placement::select_with(&sel, &inventory, None, &visible, |_, id| match id {
+        let (id, plan) = Placement::select_with(&sel, &inventory, None, &visible, |_, id| match id {
             "card-0" => Ok(Placement::Cuda(Build::Cuda12, first.into())),
             "card-1" => Ok(Placement::Cuda(Build::Cuda13, second.into())),
             _ => Err("device_missing".into()),
         }).unwrap();
         let cli = dub_sep::engine_cli_of(root, plan.address().0.name());
-        plan.invoke(&input, &cli, &root.join("model"), |wav, out, program, _, target| {
+        let (value, event) = plan.invoke(&input, &cli, &root.join("model"), &id, None, |wav, out, program, _, target| {
             assert_eq!(wav, input);
             assert_eq!(program, dub_sep::engine_cli_of(root, build.name()));
             let mut masks = Vec::new();
@@ -73,8 +73,12 @@ fn long_recording_keeps_one_child_mask_while_another_window_selects_its_card() {
             fs::create_dir(out).unwrap();
             let vocals = out.join("vocals.wav");
             fs::write(&vocals, name).unwrap();
-            Ok(dub_sep::SepResult { vocals, instrumental: out.join("instrumental.wav") })
-        }, || Ok(()), |res| fs::read_to_string(res.vocals).map_err(|e| e.to_string())).unwrap()
+            Ok(dub_sep::Observed { backend: dub_sep::Backend::Cuda,
+                stems: dub_sep::SepResult { vocals, instrumental: out.join("instrumental.wav") } })
+        }, || Ok(()), |res| fs::read_to_string(res.vocals).map_err(|e| e.to_string())).unwrap();
+        assert_eq!(event["runningTargetId"], id);
+        assert_eq!(event["actualBackend"], "gpu");
+        value
     };
     assert_eq!(run("long.wav", Build::Cuda12, first, 23), "long.wav");
     assert_eq!(models::try_load_selection(root).unwrap()["gpu_index"], "1");

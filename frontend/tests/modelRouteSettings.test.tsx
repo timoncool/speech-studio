@@ -114,7 +114,7 @@ it("binds the second target, never the first, and confirms the exact plan", asyn
   const { posts } = fixture();
   const view = await open();
   await change(view.choose(), "gpu-route");
-  await change(view.panel().querySelector("input")!, "6");
+  await change(view.panel().querySelector('input[type="number"]')!, "6");
   await click(view.apply());
   expect(posts[0]).toMatchObject({ mode: "plan", targetId: "opaque-B", request: { seed: 6 } });
   await view.confirm();

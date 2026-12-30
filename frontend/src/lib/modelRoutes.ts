@@ -8,6 +8,7 @@ export type Rule = { type: "boolean" } | { type: "string"; enum: string[]; text?
   | { type: "integer" | "number"; enum?: number[]; minimum?: number; maximum?: number };
 export type Scope = "session" | "request";
 export type Target = {
+  displayName?: string | null; slot?: number | null;
   targetId: string; kind: string; backend: string; capability: string; state: string; reason: string | null;
   requiredBytes: number | null; availableBytes: number | null; build?: string;
 };
