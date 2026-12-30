@@ -6,6 +6,9 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::ops::Range;
 
+#[cfg(test)]
+mod slot_tests;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -30,6 +33,10 @@ pub(in crate::voices) struct Binding {
 
 fn routes(state: &AppState, runtime: &tokio::runtime::Handle) -> Result<Vec<Value>, String> {
     #[cfg(test)]
+    if let Some(row) = slot_tests::probe(&state.voices_dir) {
+        return Ok(vec![row]);
+    }
+    #[cfg(test)]
     if slots::conversion_fixture::ROOT.get() == Some(&state.voices_dir) {
         return Ok(vec![slots::conversion_fixture::row()]);
     }
@@ -38,6 +45,9 @@ fn routes(state: &AppState, runtime: &tokio::runtime::Handle) -> Result<Vec<Valu
     }
     let selection = crate::engines::models::public_selection(&state.models_root);
     let mut caps = runtime.block_on(crate::components::capabilities::snapshot(state, selection));
+    if caps["schema"] != 1 || !caps["reason"].is_null() {
+        return Err("unavailable".into());
+    }
     caps["routes"].as_array_mut().map(std::mem::take).ok_or_else(|| "unavailable".into())
 }
 
@@ -45,7 +55,14 @@ fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
     -> Result<slots::Bound<'static, Vc>, String>
 {
     let row = rows.iter().find(|r| r["route_id"] == input.method).ok_or("unavailable")?;
-    if row["profile_stage"] != "vc" || row["generation"] != input.generation {
+    if row["task"] != "vc" || row["mode"] != "offline" || row["profile_stage"] != "vc"
+        || row["generation"] != input.generation || row["selectable"] == false
+        || !row["selection_reason"].is_null()
+    {
+        return Err("unavailable".into());
+    }
+    let slug = row["profile_slug"].as_str().ok_or("missing_contract")?;
+    if rows.iter().filter(|r| r["profile_stage"] == "vc" && r["profile_slug"] == slug).count() != 1 {
         return Err("unavailable".into());
     }
     let selection = ProfileSelection {
@@ -53,7 +70,7 @@ fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
         resource: None, target_id: row["requestedTargetId"].as_str()
             .or_else(|| row["plannedTargetId"].as_str()).map(str::to_owned),
     };
-    slots::resolve::<Vc>(row["profile_slug"].as_str().ok_or("missing_contract")?, rows, &selection, prior)
+    slots::resolve::<Vc>(slug, rows, &selection, prior)
         .map_err(|_| "unavailable")?.ok_or_else(|| "missing_contract".into())
 }
 
@@ -64,6 +81,9 @@ fn permitted(voice: &VoiceSnapshot) -> bool {
 }
 
 pub(in crate::voices) fn prepare(state: AppState, body: Value) -> Result<Binding, String> {
+    if body.get("span").is_some_and(|span| span.as_object().is_none_or(|fields| fields.len() != 2)) {
+        return Err(t!("voice-ref-invalid"));
+    }
     let input: Request = serde_json::from_value(body).map_err(|_| t!("voice-ref-invalid"))?;
     if input.mode != "conversion" || input.source.eq_ignore_ascii_case(&input.target)
         || lib::check_name(&input.source)? != input.source || lib::check_name(&input.target)? != input.target
@@ -137,12 +157,16 @@ impl Binding {
         let target = recording(&self.target, None)?;
         let original = source.samples.clone();
         let rate = source.rate;
-        let (bound, rows) = self.checked_route()?;
+        let reference = (target.samples.len() == original.len()).then(|| target.samples.clone());
         progress(json!({"stage":"voice_transfer","msg":t!("voice-transfer-generating"),"pct":25}));
+        jobs::check_cancelled()?;
+        let (bound, rows) = self.checked_route()?;
         let output = bound.run(&rows, ConversionInput { source, target }, &jobs::cancelled);
         jobs::check_cancelled()?;
         let output = output?;
-        if output.rate != rate || output.samples.len() != original.len() || output.samples == original {
+        if output.rate != rate || output.samples.len() != original.len()
+            || output.samples == original || reference.as_ref() == Some(&output.samples)
+        {
             return Err(t!("voice-ref-invalid"));
         }
         let recipe = json!({
@@ -165,14 +189,14 @@ mod tests {
     use crate::voices::{VoicePaths, transfer::compare};
     use slots::conversion_fixture as fixture;
 
-    fn isolated(root: &std::path::Path) -> AppState {
+    pub(super) fn isolated(root: &std::path::Path) -> AppState {
         let mut state = AppState::new(root);
         state.voices_dir = root.join("voices");
         state.models_root = root.join("models");
         state
     }
 
-    fn input(state: &AppState) -> Value {
+    pub(super) fn input(state: &AppState) -> Value {
         let dir = &state.voices_dir;
         std::fs::create_dir_all(dir).unwrap();
         for (name, sample) in [("Source", 0.5), ("Target", 0.25)] {
