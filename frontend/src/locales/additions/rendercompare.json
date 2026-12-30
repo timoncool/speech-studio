@@ -94,5 +94,21 @@
       "picked": "Votre choix : {{side}}",
       "back": "Revenir au fichier · {{side}}"
     }
+  },
+  "tr": {
+    "rendercompare": {
+      "title": "Tamamlanmış dosyaları karşılaştır",
+      "need": "Dışa aktarılmış iki farklı dosya seçin.",
+      "hint": "Geçiş aynı zaman noktasında yapılır, ancak sözcükler farklı olabilir. Seçiminiz kaydedilmez.",
+      "a": "A tarafı",
+      "b": "B tarafı",
+      "select": "Dosya seç",
+      "volume": "Önizleme ses düzeyi",
+      "blind": "Kör dinleme turu",
+      "pick": "{{side}} seçeneğini seç ve dosyaları göster",
+      "reveal": "Seçim yapmadan göster",
+      "picked": "Seçiminiz: {{side}}",
+      "back": "Dosyaya dön · {{side}}"
+    }
   }
 }

@@ -40,5 +40,12 @@
       "hint": "比较原始录音和修复后的片段。仅另存为 WAV 副本，无法可靠地还原丢失的字词。",
       "missing": "暂无经过验证的 Overtone 版本。"
     }
+  },
+  "tr": {
+    "overtone": {
+      "format": "Overtone · 48 kHz çift kanallı ses",
+      "hint": "Seçilen aralığın özgün ve onarılmış hâllerini karşılaştırın. Yalnızca ayrı bir WAV kopyası kaydedilir. Eksik sözcükler güvenilir biçimde geri getirilemez.",
+      "missing": "Doğrulanmış bir Overtone sürümü yok."
+    }
   }
 }

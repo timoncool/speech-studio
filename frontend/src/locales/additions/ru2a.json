@@ -40,5 +40,12 @@
       "unsupported": "{{engine}} não permite controlar a acentuação. As marcas de acentuação não são aplicadas.",
       "downloadOnly": "Disponível para download, mas ainda não para uso"
     }
+  },
+  "tr": {
+    "ru2a": {
+      "shared": "Tüm konuşma motorları aynı RUAccent 2 ayarlarını ve indirilen dosyaları kullanır. Vurgu işaretlerini yalnızca bunları destekleyen motorlar uygular.",
+      "unsupported": "{{engine}} vurgu denetimini desteklemiyor. Vurgu işaretleri uygulanmıyor.",
+      "downloadOnly": "Yalnızca indirilebilir — henüz kullanıma hazır değil"
+    }
   }
 }

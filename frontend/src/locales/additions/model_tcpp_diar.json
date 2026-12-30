@@ -34,5 +34,11 @@
       "scope": "英语录音 · 最多 8 位说话人",
       "hint": "Nemotron 3 Diarization 可检测多人同时说话的片段，不会更改语音识别引擎。每次重新分析都会替换之前的说话人时间段。"
     }
+  },
+  "tr": {
+    "tcppDiar": {
+      "scope": "İngilizce kayıtlar · En fazla 8 konuşmacı",
+      "hint": "Nemotron 3 Diarization, konuşma tanıma motorunu değiştirmeden üst üste binen sesleri algılar. Her yeni analiz önceki konuşmacı aralıklarının yerini alır."
+    }
   }
 }

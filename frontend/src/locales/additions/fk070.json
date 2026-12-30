@@ -118,5 +118,25 @@
       "retry": "Tentar novamente a parte {{n}}",
       "invalidPart": "A parte solicitada não foi recebida."
     }
+  },
+  "tr": {
+    "fk070": {
+      "book": "Kitap veya bölüm",
+      "project": "Proje",
+      "blocks": "Bloklar",
+      "range": "Aralık",
+      "filter": "Blokları filtrele",
+      "clear": "Seçimi temizle ({{n}})",
+      "first": "İlk blok",
+      "last": "Son blok (dahil)",
+      "invalid": "Mevcut blokları okuma sırasına göre seçin. Geçerliliğini yitirmiş seçimleri temizleyin.",
+      "folder": "Bu dışa aktarım için alt klasör",
+      "rules": "Windows’ta geçerli adlardan oluşan göreli bir yol kullanın. .. kullanmayın ve adları noktayla bitirmeyin. Varsayılan klasörü kullanmak için boş bırakın.",
+      "stop": "Dışa aktarımı durdur",
+      "stopped": "Dışa aktarım durduruldu",
+      "ready": "Hazır parçalar: {{n}} / {{total}}",
+      "retry": "{{n}} numaralı parçayı yeniden dene",
+      "invalidPart": "İstenen parça döndürülmedi."
+    }
   }
 }

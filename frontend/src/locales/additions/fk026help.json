@@ -40,5 +40,12 @@
       "failed": "Le guide local n’est pas disponible dans cette langue.",
       "retry": "Réessayer d’ouvrir le guide"
     }
+  },
+  "tr": {
+    "transferGuide": {
+      "title": "Ses aktarımı kılavuzu",
+      "failed": "Yerel kılavuz bu dilde mevcut değil.",
+      "retry": "Yeniden açmayı dene"
+    }
   }
 }

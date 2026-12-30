@@ -4,5 +4,16 @@
   "zh": { "idea04": { "details": "查看已删除的注释和链接", "empty": "本章没有删除的内容。", "note": "注释", "link": "链接", "restoreType": "全部恢复：{{kind}}", "removeType": "全部删除：{{kind}}", "edited": "章节文本已编辑。如需更改恢复选项，请撤销编辑直至文本与上次恢复后的版本一致；您的编辑仍保留在文本框中。" } },
   "es": { "idea04": { "details": "Revisar notas y enlaces eliminados", "empty": "No hay elementos eliminados en este capítulo.", "note": "Nota", "link": "Enlace", "restoreType": "Restaurar todos: {{kind}}", "removeType": "Eliminar todos: {{kind}}", "edited": "El texto del capítulo se ha editado. Para cambiar la restauración, deshaz los cambios hasta volver a la última versión restaurada; tus cambios permanecen en el campo." } },
   "pt": { "idea04": { "details": "Revisar notas e links removidos", "empty": "Não há itens removidos neste capítulo.", "note": "Nota", "link": "Ligação", "restoreType": "Restaurar todos: {{kind}}", "removeType": "Remover todos: {{kind}}", "edited": "O texto do capítulo foi editado. Para alterar as escolhas de restauração, desfaça as edições até a última versão restaurada; suas edições permanecem no campo." } },
-  "fr": { "idea04": { "details": "Examiner les notes et liens supprimés", "empty": "Aucun élément supprimé dans ce chapitre.", "note": "Remarque", "link": "Lien", "restoreType": "Tout rétablir : {{kind}}", "removeType": "Tout supprimer : {{kind}}", "edited": "Le texte du chapitre a été modifié. Pour changer les choix de restauration, annulez les modifications jusqu’à la dernière version restaurée ; vos modifications restent dans le champ." } }
+  "fr": { "idea04": { "details": "Examiner les notes et liens supprimés", "empty": "Aucun élément supprimé dans ce chapitre.", "note": "Remarque", "link": "Lien", "restoreType": "Tout rétablir : {{kind}}", "removeType": "Tout supprimer : {{kind}}", "edited": "Le texte du chapitre a été modifié. Pour changer les choix de restauration, annulez les modifications jusqu’à la dernière version restaurée ; vos modifications restent dans le champ." } },
+  "tr": {
+    "idea04": {
+      "details": "Kaldırılan notları ve bağlantıları incele",
+      "empty": "Bu bölümde hiçbir öğe kaldırılmadı.",
+      "note": "Not",
+      "link": "Bağlantı",
+      "restoreType": "Tümünü geri yükle: {{kind}}",
+      "removeType": "Tümünü kaldır: {{kind}}",
+      "edited": "Bölüm metni düzenlendi. Geri yükleme seçimlerini değiştirmek için metin son geri yüklenen sürümle eşleşene kadar düzenlemelerinizi geri alın. Düzenlemeleriniz metin alanında kalır."
+    }
+  }
 }

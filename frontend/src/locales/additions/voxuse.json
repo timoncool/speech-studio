@@ -100,5 +100,22 @@
       "unavailable": "Aucune version compatible pour la synthèse. Les essais A/B ne confirment pas la prise en charge par le chargeur.",
       "scale": "Intensité"
     }
+  },
+  "tr": {
+    "voxuse": {
+      "label": "VoxCPM2 bağdaştırıcısı",
+      "inherit": "Üst ayarı kullan",
+      "off": "Kapalı",
+      "refresh": "Sürümleri yenile",
+      "project": "Projeden",
+      "role": "Rolden",
+      "local": "Seçim",
+      "installed": "{{loader}} için kurulu sürümler: {{versions}}",
+      "loading": "Sürümler kontrol ediliyor…",
+      "failed": "Sürümler kontrol edilemedi.",
+      "denied": "Erişim reddedildi.",
+      "unavailable": "Sentez için uyumlu sürüm yok. A/B sonuçları yükleyici desteğini doğrulamaz.",
+      "scale": "Etki düzeyi"
+    }
   }
 }

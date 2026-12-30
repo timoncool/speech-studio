@@ -172,5 +172,34 @@
       "invalid_audio": "Audio invalide",
       "read_failed": "Échec de lecture"
     }
+  },
+  "tr": {
+    "voicecopies": {
+      "title": "Birebir aynı kayıtlar",
+      "retry": "Yeniden kontrol et",
+      "reload": "Sesleri yeniden yükle",
+      "hint": "Bu görünümdeki yerel kayıtların tamamını karşılaştırır, seslerin benzerliğini veya farklılığını değerlendirmez. Eşleşme, kimliği veya kullanım haklarını kanıtlamaz.",
+      "few": "En az iki yerel kayıt görüntüleyin.",
+      "version": "Ses sürümü eksik. Kitaplığı yenileyin.",
+      "changed": "Kayıtlar değişti. Yenilenen listeyi inceleyip tekrar kontrol edin.",
+      "loading": "Kayıtlar karşılaştırılıyor…",
+      "invalid": "Karşılaştırma raporu tutarsız.",
+      "failed": "Kayıtlar karşılaştırılamadı.",
+      "summary": "Kontrol edilen: {{checked}} · Atlanan: {{skipped}}",
+      "partial": "Kontrol kısmen tamamlandı. Yalnızca doğrulanmış kayıtlar gruplandırıldı.",
+      "none": "Bu görünümde birebir aynı kayıt yok.",
+      "group": "Birebir aynı kayıtlar · {{n}}",
+      "diff": "Farklar: {{fields}}",
+      "same": "Karşılaştırılan kart alanlarında fark yok.",
+      "transcript": "döküm",
+      "source": "kaynak",
+      "consent": "rıza",
+      "license": "lisans",
+      "variant": "varyant ve üst kayıt",
+      "unavailable": "Kullanılamıyor",
+      "unsupported": "Desteklenmeyen biçim",
+      "invalid_audio": "Geçersiz ses",
+      "read_failed": "Okuma başarısız"
+    }
   }
 }

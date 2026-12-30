@@ -76,5 +76,18 @@
       "random": "A semente aleatória só será conhecida após a síntese.",
       "next": "Semente para a tomada {{take}}: {{seed}}"
     }
+  },
+  "tr": {
+    "fk009": {
+      "base": "Temel tohum değeri",
+      "invalid": "0 ile 2147483647 arasında bir tam sayı girin.",
+      "set": "Blok tohumunu ayarla",
+      "reset": "Proje tohumunu kullan ({{seed}})",
+      "project": "Proje tohumu kullanılıyor",
+      "legacy": "Blok parametrelerinde kayıtlı tohum kullanılıyor",
+      "own": "Blok için özel bir tohum kullanılıyor",
+      "random": "Rastgele: Tohum değeri sentez sırasında belli olur.",
+      "next": "{{take}} numaralı kayıt için tohum: {{seed}}"
+    }
   }
 }

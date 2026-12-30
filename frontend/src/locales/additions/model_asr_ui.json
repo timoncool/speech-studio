@@ -142,5 +142,29 @@
       "voice": "已获授权的参考声音",
       "score": "相似度：{{score}}，阈值：{{threshold}}"
     }
+  },
+  "tr": {
+    "modelAsr": {
+      "local": "Bölütleri yazıya dökmek için yerel bir konuşma tanıma motoru seçin.",
+      "vad": "Konuşma bölütleri",
+      "align": "Hizalama",
+      "diar": "Konuşmacı ayrımı",
+      "absent": "Kullanılabilir seçenek yok",
+      "timing": "Kayıtlı zaman damgaları:",
+      "none": "yok",
+      "segment": "bölütler",
+      "word": "sözcükler",
+      "token": "belirteçler",
+      "approx": "yaklaşık",
+      "unknown": "bilinmiyor",
+      "single": "Birden fazla konuşmacı seçin veya konuşmacı ayrımını sıfırlayın.",
+      "missing": "Seçim kullanılamıyor. Başka bir seçenek belirleyin.",
+      "preview": "Konuşma bölütlerini bul",
+      "apply": "Dökümü bu bölütlerle değiştir",
+      "empty": "Konuşma algılanmadı",
+      "pair": "Sesleri karşılaştır",
+      "voice": "Kullanım izni alınmış referans ses",
+      "score": "Benzerlik: {{score}}, eşik: {{threshold}}"
+    }
   }
 }

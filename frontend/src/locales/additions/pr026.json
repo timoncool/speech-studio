@@ -52,5 +52,14 @@
       "importing": "Importation du livre…",
       "cancelFailed": "Impossible d’annuler l’opération"
     }
+  },
+  "tr": {
+    "book": {
+      "processing": "Kitap ayrıştırılıyor…",
+      "loadingChapter": "Bölüm yükleniyor…",
+      "counting": "Değişiklikler sayılıyor…",
+      "importing": "Kitap içe aktarılıyor…",
+      "cancelFailed": "İşlem iptal edilemedi"
+    }
   }
 }

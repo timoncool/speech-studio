@@ -130,5 +130,27 @@
       "accept": "Accepter l’essai",
       "unavailable": "Échec de l’opération ou données de vérification indisponibles. Acceptation bloquée."
     }
+  },
+  "tr": {
+    "fk040": {
+      "title": "Deneme dinlemesi",
+      "dismiss": "Denemeyi kabul etmeden çık",
+      "saved": "Kayıtlı okunuş · {{language}}",
+      "protected": "Bu blok sabitlenmiş veya onaylanmış. Deneme, etkin kaydın yerini almayacak.",
+      "limits": "Kontrol etmeden önce denemenin tamamını dinleyin. Konuşma kontrolleri, seslendirmenin amaçlandığı gibi olduğunu kanıtlamaz.",
+      "late": "İşlemi durdurmak, yayımlanmış sesi kaldırmaz.",
+      "current": "Geçerli kayıt",
+      "candidate": "Deneme kaydı",
+      "plan": "Okunuşu ve dili doğrula, planı gözden geçir",
+      "constraints": "Kısıtlamalar:",
+      "confirm": "Bu planı ve belirtilen kayıpları kabul ediyorum",
+      "start": "Tek bir deneme başlat",
+      "status": "Deneme durumunu geri getir",
+      "cancel": "Denemeyi durdur",
+      "cancelled": "Deneme durduruldu",
+      "check": "Denemeyi yeniden kontrol et",
+      "accept": "Denemeyi kabul et",
+      "unavailable": "İşlem başarısız oldu veya doğrulama verilerine ulaşılamıyor. Deneme kabul edilemez."
+    }
   }
 }

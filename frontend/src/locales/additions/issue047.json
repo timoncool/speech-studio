@@ -112,5 +112,24 @@
       "returnSelection": "Revenir à la sélection précédente",
       "noResults": "Aucun bloc dans ce groupe"
     }
+  },
+  "tr": {
+    "issue047": {
+      "stagesTitle": "Kitap aşamaları",
+      "stagePreparation": "Hazırlık",
+      "stageReview": "Dinle ve onayla",
+      "preparationRaw": "İşlenmemiş: {{n}}",
+      "preparationPrepared": "Hazırlanmış: {{n}}",
+      "preparationUnchecked": "Kontrol edilmemiş: {{n}}",
+      "uncheckedHint": "Her bloğun hazırlığı kontrol edilmedi. İncelemek için bir blok açın.",
+      "missingTake": "Geçerli kaydı eksik: {{n}}",
+      "hiddenCount": "Gizli: {{n}}",
+      "skippedCount": "Atlanan: {{n}}",
+      "previousResult": "Önceki sonuç",
+      "nextResult": "Sonraki sonuç",
+      "blockResults": "Blok sonuçları: {{current}} / {{total}}",
+      "returnSelection": "Önceki seçime dön",
+      "noResults": "Bu grupta blok yok"
+    }
   }
 }

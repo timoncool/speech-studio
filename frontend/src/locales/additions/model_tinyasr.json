@@ -28,5 +28,10 @@
     "modelTinyAsr": {
       "file": "O TinyASR INT4 usa a CPU. Escolha um único idioma para todo o arquivo: inglês, russo ou ucraniano. Não há detecção automática. A etapa final considera todo o contexto."
     }
+  },
+  "tr": {
+    "modelTinyAsr": {
+      "file": "TinyASR INT4 CPU’da çalışır. Dosyanın tamamı için İngilizce, Rusça veya Ukraynaca seçin. Otomatik dil algılama yoktur. Son geçişte bağlamın tamamı kullanılır."
+    }
   }
 }

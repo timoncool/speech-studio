@@ -46,5 +46,13 @@
       "postprocess": "裁剪首尾静音并淡入淡出",
       "postprocessHint": "引擎只对生成完毕的录音处理一次。"
     }
+  },
+  "tr": {
+    "deltaDrama": {
+      "duration": "Hedef süre (saniye)",
+      "durationHint": "Doğal zamanlama için boş bırakın. Motor, 4× üzerindeki sıkıştırmayı reddeder.",
+      "postprocess": "Sessizliği kırp, sesi başta kademeli olarak yükselt ve sonda azalt",
+      "postprocessHint": "Motor bu işlemi tamamlanmış kayda bir kez uygular."
+    }
   }
 }

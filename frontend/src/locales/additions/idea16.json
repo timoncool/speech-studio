@@ -76,5 +76,18 @@
       "unavailable": "Aucun aperçu exact pour le moment.",
       "apply": "Appliquer la sélection"
     }
+  },
+  "tr": {
+    "idea16": {
+      "title": "Önerilen düzenlemeler: {{n}} · Bloklar: {{blocks}}",
+      "effects": "Mevcut kayıtlar değiştirilmeyecek ve güncelliğini yitirebilir. Geri alma işlemi tüm değişiklikleri birlikte geri alır.",
+      "takes": "Kayıtlar: {{n}}",
+      "remove": "Sil",
+      "original": "Özgün metin",
+      "recording": "Geçerli kayıt",
+      "changed": "Önerilen metin",
+      "unavailable": "Henüz birebir önizleme yok.",
+      "apply": "Seçili düzenlemeleri uygula"
+    }
   }
 }

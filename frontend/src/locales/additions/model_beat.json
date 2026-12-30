@@ -64,5 +64,16 @@
       "show": "显示节拍网格",
       "clear": "清除节拍网格"
     }
+  },
+  "tr": {
+    "beat": {
+      "format": "Beat This! · JSON zaman damgaları",
+      "hint": "Kaydı veya dökümü değiştirmeden seçili alandaki vuruşları işaretleyin. Uzun çizgiler ölçü başlarını gösterir.",
+      "run": "Vuruşları işaretle",
+      "beat": "Vuruş",
+      "downbeat": "Ölçü başı",
+      "show": "Vuruş ızgarasını göster",
+      "clear": "Vuruş ızgarasını temizle"
+    }
   }
 }

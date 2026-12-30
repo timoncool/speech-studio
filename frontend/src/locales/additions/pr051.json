@@ -196,5 +196,38 @@
       "saved": "Enregistré",
       "rangeLabel": "Plage : {{start}} → {{end}}"
     }
+  },
+  "tr": {
+    "directorMarksUi": {
+      "heading": "Yönetmen işaretleri",
+      "startBlock": "Aralık başlangıcı",
+      "endBlock": "Aralık sonu",
+      "kind": "İşaret türü",
+      "targetTempo": "Hedef tempo",
+      "pauseMs": "Duraklama (milisaniye)",
+      "note": "Not",
+      "referenceBlock": "Referans blok",
+      "referenceTake": "Referans kayıt",
+      "addMark": "Yeni işaret",
+      "editMark": "İşareti düzenle",
+      "removeMark": "İşareti kaldır",
+      "saveMark": "İşareti kaydet",
+      "decision": "Karar",
+      "keepSignal": "Olduğu gibi bırak",
+      "requestChange": "Düzeltme gerekiyor",
+      "pendingDecision": "Karar verilmedi",
+      "remark": "Yorum",
+      "saveDecision": "Kararı kaydet",
+      "invalidOrder": "Aralığın sonu başlangıcından önce olamaz.",
+      "differentChapters": "Aralık tek bir bölüm içinde kalmalıdır.",
+      "adjacentOnly": "Duraklama işareti yalnızca iki bitişik bloğu kapsayabilir.",
+      "rangeChanged": "Bölüm veya bloklar değişti. Aralığı yeniden seçin.",
+      "revisionConflict": "Proje değişti. Tekrar kaydetmeden önce işaretleri yeniden yükleyin veya hesaplamayı tekrarlayın.",
+      "reloadMarks": "İşaretleri yeniden yükle",
+      "retrySave": "Kaydetmeyi yeniden dene",
+      "saveFailed": "Kaydedilemedi. Girdileriniz korundu.",
+      "saved": "Kaydedildi",
+      "rangeLabel": "Aralık: {{start}} → {{end}}"
+    }
   }
 }
