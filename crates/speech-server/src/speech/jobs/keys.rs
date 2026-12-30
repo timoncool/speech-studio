@@ -396,6 +396,13 @@ impl<'a> KeyBatch<'a> {
                     && source.is_some_and(|(_, t)| t.duration > 0.5 && t.duration <= self.limit + 0.5)));
         let voice_signature = if independent { "base" } else { vox_signature.as_ref().unwrap_or(&tag.current) };
         let indexed = |prep: &str| sp::indexed_key(project, b, voice_signature, engine, self.limit, prep, source);
+        if project.settings.drama_ipa_mode.is_some() {
+            let render = match crate::speech::drama_ipa::Input::for_block(project, b) {
+                Ok(input) => indexed(&format!("drama-ru-fixture/2|{:?}|{}|{}", input.mode, input.id, input.engine_text)),
+                Err(_) => invalid_key(b),
+            };
+            return (KeyIdentity { render, legacy: None }, false);
+        }
         let adapter = adapter_revision(own);
         let caching = cache.is_some();
         let dictionary = self.compiled.content_key();

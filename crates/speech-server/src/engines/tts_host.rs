@@ -1093,13 +1093,110 @@ fn check_drama_job(mode: drama_abi::Mode) -> Result<(), String> {
 
 pub(crate) fn drama_with_mode(models_root: &Path, mode: drama_abi::Mode) -> Result<Tts, String> {
     check_drama_job(mode)?;
+    load_drama(models_root, mode, None)
+}
+
+use crate::speech::drama_ipa::{Mode as FixtureMode, Permit};
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct FixtureBuild {
+    key: drama_abi::Identity,
+    pub digest: String,
+    pub model_generation: String,
+    pub version: String,
+}
+
+#[cfg(any(windows, test))]
+fn fixture_generation(prepared: &drama_abi::Prepared) -> Result<String, String> {
+    use sha2::{Digest, Sha256};
+    let component = speech_setup::manifest().into_iter().find(|c| c.id == models::DRAMA_TTS).ok_or("missing_contract")?;
+    let mut files = Vec::new();
+    for name in component.files.iter().filter_map(|file| file.dest_rel.strip_prefix("models/drama3/")) {
+        let file = std::fs::File::open(prepared.key.root.join(models::DRAMA_TTS).join(name))
+            .map_err(|_| "drama_runtime_unverified")?;
+        files.push((name, speech_setup::opened_identity(&file).map_err(|_| "drama_runtime_unverified")?));
+    }
+    let bytes = serde_json::to_vec(&files).map_err(|e| e.to_string())?;
+    Ok(Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect())
+}
+
+impl std::fmt::Debug for FixtureBuild {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FixtureBuild").field("digest", &self.digest).field("version", &self.version).finish()
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static MOCK_FIXTURE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn mock_fixture(root: &Path) {
+    drama_abi::fixture(root);
+    MOCK_FIXTURE.set(Some(root.to_owned()));
+}
+
+pub(crate) fn fixture_build(root: &Path, mode: FixtureMode) -> Result<FixtureBuild, String> {
+    let mode = drama_abi::Mode {
+        ru_ipa_compat: (mode != FixtureMode::Plain).then_some(mode == FixtureMode::Compat),
+        zh_pinyin: false,
+    };
+    #[cfg(test)]
+    if MOCK_FIXTURE.with_borrow(|path| path.as_deref() == Some(root)) {
+        let prepared = drama_abi::fixture_capture(root, 0, mode)?;
+        let model_generation = fixture_generation(&prepared)?;
+        let bytes = std::fs::read(models::drama_dll(root)).map_err(|e| e.to_string())?;
+        use sha2::Digest;
+        let digest = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+        return Ok(FixtureBuild { key: prepared.key, digest, model_generation, version: "test".into() });
+    }
+    installed_fixture(root, mode)
+}
+
+#[cfg(not(windows))]
+fn installed_fixture(_: &Path, _: drama_abi::Mode) -> Result<FixtureBuild, String> {
+    Err("unsupported_platform".into())
+}
+
+#[cfg(windows)]
+fn installed_fixture(root: &Path, mode: drama_abi::Mode) -> Result<FixtureBuild, String> {
+    let component = speech_setup::manifest().into_iter().find(|c| c.id == models::DRAMA_TTS).ok_or("missing_contract")?;
+    let pin = component.files.iter().find(|file| file.dest_rel == "models/drama-engine/drama_engine.dll")
+        .ok_or("missing_contract")?;
+    let data = super::prepared_host::service_profile(root)?.unwrap_or_else(|| root.to_owned());
+    let runtime = speech_setup::availability_at(&data, root, &component).drama_runtime.ok_or("missing_contract")?;
+    if runtime.state == speech_setup::DramaState::Outdated && runtime.current_version.is_none() {
+        return Err("missing_contract".into());
+    }
+    if runtime.state != speech_setup::DramaState::Confirmed {
+        return Err("drama_runtime_unverified".into());
+    }
+    let version = runtime.current_version.ok_or("missing_contract")?;
+    if mode.ru_ipa_compat.is_some() && !runtime.ru_ipa {
+        return Err("drama_ipa_symbol_missing".into());
+    }
+    let prepared = drama_abi::Prepared::capture(root, models::drama_vram_limit_mb(root), mode)?;
+    let model_generation = fixture_generation(&prepared)?;
+    Ok(FixtureBuild { key: prepared.key, digest: pin.sha256.to_owned(), model_generation, version: version.into() })
+}
+
+pub(crate) fn bind_fixture(root: &Path, permit: &Permit) -> Result<Tts, String> {
+    load_drama(root, permit.build().key.mode, Some(permit.build()))
+}
+
+fn load_drama(models_root: &Path, mode: drama_abi::Mode, fixture: Option<&FixtureBuild>) -> Result<Tts, String> {
     let device = drama_device(models_root)?;
     let engine = acquire_drama(&HOST, &PENDING_UNLOADS, &DRAMA_GATE, device.clone(), || {
         if cfg!(windows) && mode == drama_abi::Mode::default() && !models::drama_installed(models_root) {
             return Err(t!("render-drama-missing"));
         }
         let limit = models::drama_vram_limit_mb(models_root);
-        drama_abi::Prepared::capture(models_root, limit, mode)
+        let prepared = drama_abi::Prepared::capture(models_root, limit, mode)?;
+        if fixture.is_some_and(|build| build.key != prepared.key) {
+            return Err(t!("render-model-changed"));
+        }
+        Ok(prepared)
     }, |prepared| {
         check_drama_resources(models_root, &device, prepared.key.limit)?;
         let limit = prepared.key.limit;
@@ -1696,6 +1793,7 @@ pub struct Request<'a> {
 
 /// One attempt at a phrase, owned by the guarded synthesis thread.
 struct Call {
+    fixture: Option<(FixtureBuild, String)>,
     profile: Option<super::profiles::ProfileSelection>,
     text: String,
     lang: String,
@@ -2060,7 +2158,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
         .and_then(|phrase| phrase.conversion.as_ref()).is_some_and(|vc| vc.stopped());
     guard.run_attempt(attempt, live, cancelled, || engine.cancel(), retire, move |live| {
         remaining(Duration::MAX)?;
-        let Call { profile, text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
+        let Call { fixture, profile, text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
         let t = native_text(t, instruct.as_deref(), drama);
         // an engine that does not stream gives the window the whole take once it is done
         let mut streamed = false;
@@ -2120,7 +2218,11 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                 Some(rt) => {
                     let HostKey::Drama(key, device) = &eng.0.key else { return Err(t!("render-model-changed")) };
                     if drama_device(&key.root)? != *device { return Err("device_changed".into()); }
-                    check_drama_job(key.mode)?;
+                    match &fixture {
+                        Some((build, wire)) if build.key == *key && wire == &t => {}
+                        Some(_) => return Err("drama_fixture_changed".into()),
+                        None => check_drama_job(key.mode)?,
+                    }
                     let limit = models::drama_vram_limit_mb(&key.root);
                     let pinned = drama_abi::Prepared::capture(&key.root, limit, key.mode)?;
                     if pinned.key != *key || e.ipa_mode() != key.mode.ru_ipa_compat || eng.0.retired.get().is_some() {
@@ -2356,7 +2458,7 @@ pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Re
     let probe = matches!(operation, Operation::Transfer(_)) || crate::jobs::current().is_some_and(|job| job.probe);
     let conversion = req.live.as_ref().and_then(|phrase| phrase.conversion.as_ref());
     if probe && conversion.is_some() { return Err("unsupported_mode".into()); }
-    let take = synth_attempts(engine, req, operation, probe).map_err(|error| {
+    let take = synth_attempts(engine, req, operation, probe, None).map_err(|error| {
         if let Some(vc) = conversion {
             vc.cancel();
             if !crate::jobs::cancelled() && !error.starts_with(ENGINE_STUCK) {
@@ -2393,7 +2495,20 @@ fn speech_limit(req: &Request, chars: usize) -> u32 {
     token_cap(chars, pace_lang(req.text, req.lang))
 }
 
-fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool) -> Result<Synth, String> {
+pub(crate) fn synth_fixture(engine: &Tts, req: &Request, operation: Operation, permit: &Permit) -> Result<Synth, String> {
+    if req.live.as_ref().is_some_and(|phrase| phrase.conversion.is_some()) {
+        return Err("unsupported_mode".into());
+    }
+    if !matches!(&engine.0.key, HostKey::Drama(key, _) if key == &permit.build().key)
+        || !matches!(operation, Operation::Block { phrase: 1, joined: false })
+    {
+        return Err(t!("render-model-changed"));
+    }
+    permit.check_request(req)?;
+    synth_attempts(engine, req, operation, true, Some(permit))
+}
+
+fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool, fixture: Option<&Permit>) -> Result<Synth, String> {
     req.params.checked()?;
     let expected = expected_secs(req.text, req.lang);
     let chars = req.text.chars().filter(|c| c.is_alphanumeric()).count();
@@ -2437,6 +2552,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         })
         .to_string();
         let call = Call {
+            fixture: fixture.map(|permit| (permit.build().clone(), req.text.to_owned())),
             profile: profile.cloned(),
             text: req.text.to_string(),
             lang: req.lang.to_string(),

@@ -15,6 +15,9 @@ mod director_annotations;
 mod director_api;
 mod director_baseline;
 mod director_review;
+pub(crate) mod drama_ipa;
+mod drama_ipa_provenance;
+mod drama_ipa_receipt;
 mod review_montage {
     include!("speech/review_montage.rs");
 

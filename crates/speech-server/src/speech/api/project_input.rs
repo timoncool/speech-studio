@@ -57,9 +57,16 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             return refuse(StatusCode::BAD_REQUEST, "bad_project", t!("speech-corpus-unknown", corpus = id));
         }
     };
+    let mode = match crate::speech::drama_ipa::creation(corpus_id.as_deref(), &body) {
+        Ok(mode) => mode,
+        Err(error) => return refuse(StatusCode::BAD_REQUEST, "bad_project", error),
+    };
     let named = body.get("name").and_then(Value::as_str).is_some_and(|n| !n.trim().is_empty());
     if !key.is_empty() {
         if let Some((pid, project)) = keyed_project(&p.workspace, &key) {
+            if project.settings.drama_ipa_mode != mode {
+                return refuse(StatusCode::CONFLICT, "request_conflict", "drama_ipa_mode");
+            }
             return Json(json!({ "project_id": pid, "project": shown(&p, &project), "existing": true })).into_response();
         }
     }
@@ -92,6 +99,7 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             sp::from_text_with_limit(&name, &text, &narrator, limit)
         };
         sp::ensure_first_block(&mut project, &narrator);
+        project.settings.drama_ipa_mode = mode;
         project.settings.voice = voice;
         if let Some(l) = lang {
             project.settings.lang = l;

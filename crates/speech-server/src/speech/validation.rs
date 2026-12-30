@@ -6,6 +6,7 @@ pub(crate) fn validate(project: &SpeechProject) -> Result<(), String> {
 }
 
 pub(super) fn validate_book(project: &SpeechProject) -> Result<(), String> {
+    super::drama_ipa::validate(project)?;
     if let Some(notes) = &project.ipa_annotations {
         notes.check_document(project)?;
     }

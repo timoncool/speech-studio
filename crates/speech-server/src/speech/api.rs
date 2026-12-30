@@ -422,6 +422,7 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
             }
             let mut project: SpeechProject = serde_json::from_str(text).map_err(|e| e.to_string())?;
             super::storage::attach_verified_dictionary(&p.workspace.join(&id), &mut project, snapshot)?;
+            super::drama_ipa_receipt::reopen(&p, &id, &project)?;
             Ok(Some((Value::Null, Some(project))))
         }).map(|snapshot| snapshot.map(|(raw, project)| project.map_or(raw, |project| shown(&p, &project))))
     }))
@@ -493,6 +494,9 @@ pub(super) fn apply_put(p: &SpeechPaths, mut project: SpeechProject, was: &mut S
 
 /// PUT /projects/{pid} — проект Speech целиком (окно, undo, агент). Состояние, снятое до чужого сохранения, — 409.
 pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(body): Json<Value>) -> Response {
+    if body.get("drama_ipa_mode").is_some() || body.pointer("/settings/drama_ipa_mode").is_some_and(Value::is_null) {
+        return refuse(StatusCode::BAD_REQUEST, "bad_project", "drama_ipa_mode");
+    }
     if body.get("ipa_annotations").is_some() {
         return refuse(StatusCode::BAD_REQUEST, "bad_project", "read-only field");
     }
@@ -505,6 +509,16 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
         super::storage::edit_snapshot(&p.workspace, &pid, |was| {
             was.check_submitted_recordings(&body)?;
             let mut parsed = parse_put(body).map_err(|e| e.to_string())?;
+            if parsed.settings.drama_ipa_mode != was.settings.drama_ipa_mode
+                || (was.settings.drama_ipa_mode.is_some() && (
+                    parsed.blocks().map(|b| &b.id).ne(was.blocks().map(|b| &b.id))
+                    || parsed.blocks().flat_map(|b| &b.takes).map(|t| &t.drama_ipa_receipt)
+                        .ne(was.blocks().flat_map(|b| &b.takes).map(|t| &t.drama_ipa_receipt))
+                    || parsed.chapters.first().map(|c| &c.id) != was.chapters.first().map(|c| &c.id)
+                ))
+            {
+                return Err("drama_fixture_changed".into());
+            }
             if (has_performance && (parsed.performance.is_none() || parsed.performance != was.performance))
                 || (has_revisions && parsed.reading_revisions != was.reading_revisions)
             {
@@ -1747,6 +1761,62 @@ mod route_tests {
     }
 
     #[tokio::test]
+    async fn drama_fixture_creation_private_snapshot_and_put_boundary() {
+        if !crate::mcp::isolated_test("speech::api::route_tests::drama_fixture_creation_private_snapshot_and_put_boundary") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let api = crate::build_router(state.clone());
+        for value in [
+            json!({"text":"Book", "drama_ipa_mode":"plain"}),
+            json!({"corpus":"ru_hard", "drama_ipa_mode":"ipa"}),
+            json!({"corpus":"ru_drama_ipa", "drama_ipa_mode":null}),
+            json!({"corpus":"ru_drama_ipa", "drama_ipa_mode":"other"}),
+            json!({"corpus":"ru_drama_ipa", "engine":"higgs"}),
+        ] {
+            assert_eq!(send(&api, request("POST", "/projects", value)).await.0, StatusCode::BAD_REQUEST);
+        }
+        let ordinary = create_and_reopen(&api, json!({"text":"Book", "key":"other"})).await;
+        let other = &ordinary["project"];
+        assert!(other["settings"].get("drama_ipa_mode").is_none());
+        let mut forged = other.clone();
+        forged["settings"]["drama_ipa_mode"] = json!("plain");
+        let uri = format!("/projects/{}", ordinary["project_id"].as_str().unwrap());
+        assert!(!send(&api, request("PUT", &uri, forged)).await.0.is_success());
+        let conflict = json!({"corpus":"ru_drama_ipa", "key":"other"});
+        assert_eq!(send(&api, request("POST", "/projects", conflict)).await.0, StatusCode::CONFLICT);
+        let created = create_and_reopen(&api, json!({"corpus":"ru_drama_ipa"})).await;
+        let pid = created["project_id"].as_str().unwrap();
+        let book = &created["project"];
+        assert_eq!(book["settings"]["drama_ipa_mode"], "plain");
+        assert!(book["settings"]["voice"].is_null());
+        let row = &book["chapters"][0]["blocks"][3];
+        let bid = row["id"].as_str().unwrap();
+        let path = crate::speech::project_path(&state.workspace, pid);
+        let before = std::fs::read(&path).unwrap();
+        let rev = project_revision_at(&state.workspace.join(pid)).unwrap();
+        let preview = |rev| AppState::author_drama_ipa_request(8797, pid, bid, rev);
+        let (status, reply) = send(&api, preview(rev)).await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["source"], row["text"]);
+        assert_eq!(reply["engine_text"], row["text"]);
+        assert_eq!(reply["expected_effective_text"], row["text"]);
+        assert_eq!(reply["available"], false);
+        assert_eq!(send(&api, preview(rev + 1)).await.0, StatusCode::CONFLICT);
+        let mut duplicate = preview(rev);
+        duplicate.headers_mut().append("x-project-rev", rev.into());
+        assert_eq!(send(&api, duplicate).await.0, StatusCode::BAD_REQUEST);
+        let mut arbitrary = preview(rev);
+        *arbitrary.body_mut() = Body::from(json!({"pid":pid,"bid":bid,"text":"Other"}).to_string());
+        assert_eq!(send(&api, arbitrary).await.0, StatusCode::BAD_REQUEST);
+        let mut changed = book.clone();
+        changed["settings"]["drama_ipa_mode"] = json!("compat");
+        assert!(!send(&api, request("PUT", &format!("/projects/{pid}"), changed)).await.0.is_success());
+        assert_eq!(std::fs::read(path).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn corpus_projects_keep_only_the_selected_texts_and_the_studio_narrator() {
         let _language = crate::i18n::test_language("ru");
         let root = tempfile::tempdir().unwrap();
@@ -1817,7 +1887,7 @@ mod route_tests {
     async fn invalid_corpora_are_refused_before_key_lookup_and_never_consume_the_key() {
         async fn reject_invalid(app: &Router) {
             for corpus in [
-                json!("unknown"), json!("ru_drama_ipa"), json!(""), json!(" "), json!("ru_hard "),
+                json!("unknown"), json!("ru_drama_ipa "), json!(""), json!(" "), json!("ru_hard "),
                 json!(" ru_acting"), json!("ZH_ACTING"), json!("../ru_acting"), json!(r"..\zh_acting"),
                 json!("speech-studio-ru-acting.json"), Value::Null, json!(false), json!(42), json!([]), json!({}),
             ] {

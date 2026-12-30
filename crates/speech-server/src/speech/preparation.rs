@@ -100,6 +100,8 @@ pub(crate) struct PrepareText {
 
 #[derive(Serialize)]
 pub(crate) struct TextPreview {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drama_ipa: Option<serde_json::Value>,
     pub prepared: prep::Prepared,
     pub words: Vec<stress::WordNote>,
     pub stress_applied: bool,
@@ -119,6 +121,20 @@ fn prepare_text_with(
         Some(pid) => crate::speech::load(&p.workspace, pid)?,
         None => SpeechProject::default(),
     };
+    if project.settings.drama_ipa_mode.is_some() {
+        super::drama_ipa_receipt::reopen(p, request.pid.as_deref().ok_or("drama_fixture_changed")?, &project)?;
+        let b = project.blocks().find(|b| Some(&b.id) == request.block.as_ref()).ok_or("drama_fixture_changed")?;
+        if request.text != b.text || request.lang.as_ref().is_some_and(|lang| *lang != project.settings.lang)
+            || request.engine.as_ref().is_some_and(|engine| *engine != project.settings.engine)
+        {
+            return Err("drama_fixture_changed".into());
+        }
+        let (input, prepared) = super::drama_ipa::prepared(p, &project, b)?;
+        return Ok(TextPreview {
+            drama_ipa: Some(input.diagnose(p)), prepared, words: Vec::new(),
+            stress_applied: false, stress_missing: false,
+        });
+    }
     if let Some(lang) = &request.lang {
         project.settings.lang = lang.clone();
     }
@@ -151,6 +167,7 @@ fn prepare_text_with(
         Ok(annotated)
     })?;
     Ok(TextPreview {
+        drama_ipa: None,
         prepared,
         words,
         stress_applied: stress,

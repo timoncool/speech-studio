@@ -170,7 +170,7 @@ async fn private_book_cancellation_is_not_an_agent_action() {
     };
     let forged = json!({"id":id.to_string(),"window":window,
         "headers":{"x-speech-window":window,"x-book-import-id":id.to_string(),"Origin":"http://localhost"}});
-    let names = ["book_import_cancel", "cancel_book_import", "setup_ipa_dictionaries_confirm", "confirm_dictionary"];
+    let names = ["book_import_cancel", "cancel_book_import", "setup_ipa_dictionaries_confirm", "confirm_dictionary", "drama_ipa_preview"];
     for name in names {
         assert!(crate::app::agent::chat_call(name, &forged).await.is_err());
         assert!(!crate::app::agent::chat_tools().iter().any(|tool| tool["function"]["name"] == name));
@@ -297,6 +297,25 @@ async fn assembled_router_keeps_guards_protocols_methods_and_body_limits() {
     }
 
     let draft = || AppState::author_ipa_suggestions_request(8797, "book", "line", 0, json!({})).unwrap();
+    let preview = || AppState::author_drama_ipa_request(8797, "book", "line", 0);
+    assert_eq!(preview().uri().path(), "/text/drama-ipa/preview");
+    assert_eq!(api.clone().oneshot(preview()).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let mut spoof = preview();
+    spoof.extensions_mut().clear();
+    let mut other = preview();
+    other.headers_mut().insert("x-speech-window", "other".parse().unwrap());
+    let mut agent = preview();
+    agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
+    let mut duplicate = preview();
+    duplicate.headers_mut().append("x-speech-window", "main".parse().unwrap());
+    for denied in [spoof, other, agent, duplicate] {
+        assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    for method in [Method::GET, Method::PUT, Method::DELETE, Method::PATCH] {
+        let mut wrong = preview();
+        *wrong.method_mut() = method;
+        assert_eq!(api.clone().oneshot(wrong).await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+    }
     assert_eq!(draft().uri().path(), "/projects/book/blocks/line/ipa-annotations/suggestions");
     assert_eq!(api.clone().oneshot(draft()).await.unwrap().status(), StatusCode::BAD_REQUEST);
     let mut spoof = draft();

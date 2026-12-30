@@ -25,6 +25,8 @@ use crate::AppState;
 pub(crate) fn router() -> Router<AppState> {
     Router::new()
         .route("/text/prepare", post(prepare))
+        .route("/text/drama-ipa/preview", post(drama_preview)
+            .route_layer(axum::middleware::from_fn(super::acting_settings::author_only)))
         .route("/text/spell-numerals", post(spell_numerals))
         .route("/dictionary", get(get_global).put(put_global))
         .route("/dictionary/import", post(import))
@@ -477,6 +479,53 @@ async fn prepare(State(st): State<AppState>, Json(body): Json<PrepareBody>) -> R
     }
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DramaTarget {
+    pid: String,
+    bid: String,
+}
+
+impl AppState {
+    pub fn author_drama_ipa_request(port: u16, pid: &str, bid: &str, revision: u64) -> axum::extract::Request {
+        let mut request = super::acting_settings::author_request(port, None);
+        *request.method_mut() = axum::http::Method::POST;
+        *request.uri_mut() = axum::http::Uri::from_static("/text/drama-ipa/preview");
+        request.headers_mut().insert("x-project-rev", revision.into());
+        request.headers_mut().insert("content-type", axum::http::HeaderValue::from_static("application/json"));
+        *request.body_mut() = axum::body::Body::from(json!({"pid":pid,"bid":bid}).to_string());
+        request
+    }
+}
+
+async fn drama_preview(
+    State(st): State<AppState>, headers: HeaderMap, RawQuery(query): RawQuery, body: axum::body::Bytes,
+) -> Response {
+    if headers.contains_key("x-speech-agent") || super::current_actor() != "window:main" {
+        return refuse(StatusCode::FORBIDDEN, "acting_window_only", "window");
+    }
+    let mut revisions = headers.get_all("x-project-rev").iter();
+    let Some(revision) = revisions.next().and_then(|v| revisions::parse_revision(v.as_bytes()))
+        .filter(|_| revisions.next().is_none()) else {
+        return refuse(StatusCode::BAD_REQUEST, "invalid_revision", "revision");
+    };
+    let Ok(target) = serde_json::from_slice::<DramaTarget>(&body) else {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "target");
+    };
+    if query.is_some() {
+        return refuse(StatusCode::BAD_REQUEST, "bad_request", "query");
+    }
+    let p = paths(&st);
+    match joined(tokio::task::spawn_blocking(super::carry(move || {
+        speech::drama_ipa::preview(&p, &target.pid, &target.bid, revision)
+    })).await) {
+        Ok(Ok(value)) => Json(value).into_response(),
+        Ok(Err(e)) if e == super::PROJECT_CHANGED => refuse(StatusCode::CONFLICT, super::PROJECT_CHANGED, e),
+        Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "bad_project", e),
+        Err(response) => response,
+    }
+}
+
 /// GET /projects/{pid}/dictionary-counts — сколько раз каждая запись (проекта и глобальная) встречается в тексте.
 async fn counts(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Response {
     let p = paths(&st);
@@ -552,6 +601,42 @@ mod tests {
         let state = AppState::new(root);
         speech::save(&state.workspace, "dictsnapshot", &speech::from_text("Book", "Hello", "Reader")).unwrap();
         crate::build_router(state)
+    }
+
+    #[tokio::test]
+    async fn drama_prepare_matches_private_preview_but_not_an_ordinary_copy() {
+        if !isolated_router_test("drama_prepare_matches_private_preview_but_not_an_ordinary_copy") { return; }
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let api = crate::build_router(state.clone());
+        let post = |uri: &str, body| {
+            let mut req = request("POST", uri, body);
+            req.headers_mut().insert(header::HOST, "127.0.0.1:8797".parse().unwrap());
+            req
+        };
+        let (status, created) = send(&api, post("/projects", json!({
+            "corpus":"ru_drama_ipa","drama_ipa_mode":"ipa"
+        }))).await;
+        assert_eq!(status, StatusCode::OK, "{created}");
+        let pid = created["project_id"].as_str().unwrap();
+        let rev = super::super::project_revision_at(&state.workspace.join(pid)).unwrap();
+        let block = &created["project"]["chapters"][0]["blocks"][3];
+        let bid = block["id"].as_str().unwrap();
+        let text = block["text"].as_str().unwrap();
+        let (status, preview) = send(&api, AppState::author_drama_ipa_request(8797, pid, bid, rev)).await;
+        assert_eq!(status, StatusCode::OK, "{preview}");
+        let prepare = |text: &str| post("/text/prepare", json!({"pid":pid,"block":bid,"text":text}));
+        let (status, result) = send(&api, prepare(text)).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["prepared"]["text"], text);
+        assert_eq!(result["prepared"]["engine_text"], preview["engine_text"]);
+        assert_eq!(result["prepared"]["engine_text"].as_str().unwrap().matches("ˈvʲet͡ɕɪr").count(), 2);
+        assert_eq!(send(&api, prepare(&format!("{text} "))).await.0, StatusCode::BAD_REQUEST);
+        let plain = post("/text/prepare", json!({"text":text,"engine":"drama3","lang":"ru"}));
+        let (status, result) = send(&api, plain).await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["prepared"]["engine_text"], text);
+        assert!(result.get("drama_ipa").is_none());
     }
 
     fn large_dictionary() -> Vec<Entry> {
@@ -937,7 +1022,7 @@ mod tests {
                     "ignored": { "accent": false, "phonemes": false, "stress": false, "unknown_tags": [] },
                     "ignored_phonemes": [], "broken": []
                 },
-                "stress_applied": false, "stress_missing": false
+                "words": [], "stress_applied": false, "stress_missing": false
             })
         );
         for (method, uri, body, expected_status, code) in [

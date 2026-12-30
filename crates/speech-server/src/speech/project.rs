@@ -227,6 +227,8 @@ impl TakeOrigin {
 #[serde(default)]
 pub struct Take {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) drama_ipa_receipt: Option<super::drama_ipa_receipt::Receipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub alignment_trial: Option<AlignmentTrial>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub matched_audio: Option<String>,
@@ -836,6 +838,8 @@ impl Default for QcSettings {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) drama_ipa_mode: Option<super::drama_ipa::Mode>,
     pub lang: String,
     pub engine: String,
     pub params: Params,
@@ -891,7 +895,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { lang: "auto".into(), engine: "higgs".into(), params: Params::default(), voice: None, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video".into(), qc: QcSettings::default(), auto_stress: true, normalize: true, normalize_off: Vec::new(), timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, autoplay: false, export_name: String::new(), clip_name: String::new(), cloud_model: String::new(), cloud_voice: String::new(), cloud_values: serde_json::Map::new(), lang_voices: BTreeMap::new(), one_voice: false }
+        Settings { drama_ipa_mode: None, lang: "auto".into(), engine: "higgs".into(), params: Params::default(), voice: None, pause_same_ms: 300, pause_switch_ms: 600, loudness: "video".into(), qc: QcSettings::default(), auto_stress: true, normalize: true, normalize_off: Vec::new(), timeline: false, max_stretch: 1.25, lead_into_silence: true, room_tone: false, breaths: false, continuation: false, tidy_pauses: true, level_pieces: true, autoplay: false, export_name: String::new(), clip_name: String::new(), cloud_model: String::new(), cloud_voice: String::new(), cloud_values: serde_json::Map::new(), lang_voices: BTreeMap::new(), one_voice: false }
     }
 }
 
@@ -2508,6 +2512,9 @@ fn hash_key(
 
 // An import compares its before and pending selections again on verification and rollback.
 pub(super) fn freeze_selected_sources(project: &mut SpeechProject) {
+    if let Err(error) = super::drama_ipa_receipt::publish(project) {
+        project.transition_error = Some(error);
+    }
     if let Some(doc) = project.performance.as_ref().filter(|doc| !doc.is_empty()) {
         let referenced = referenced_takes(doc);
         for block in project.chapters.iter_mut().flat_map(|chapter| &mut chapter.blocks) {

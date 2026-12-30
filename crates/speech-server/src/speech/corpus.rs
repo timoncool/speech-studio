@@ -161,10 +161,13 @@ fn catalog(acting: Result<[Corpus; 3], String>) -> Vec<Corpus> {
 static OPTIONAL: LazyLock<Vec<Corpus>> = LazyLock::new(|| catalog(load_acting(REGISTRY, RU_ACTING, ZH_ACTING)));
 
 pub(crate) fn ids() -> Vec<&'static str> {
-    std::iter::once("ru_hard").chain(OPTIONAL.iter().map(|corpus| corpus.id)).collect()
+    std::iter::once("ru_hard").chain(OPTIONAL.iter().map(|corpus| corpus.id)).chain([super::drama_ipa::ID]).collect()
 }
 
 pub(super) fn optional_project(id: &str, name: &str, narrator: &str) -> Option<SpeechProject> {
+    if id == super::drama_ipa::ID {
+        return Some(super::drama_ipa::project(name, narrator));
+    }
     let corpus = OPTIONAL.iter().find(|corpus| corpus.id == id)?;
     Some(corpus.project(name, narrator))
 }
@@ -194,7 +197,7 @@ mod tests {
 
     #[test]
     fn catalog_is_ordered_and_only_exact_optional_ids_are_accepted() {
-        assert_eq!(ids(), ["ru_hard", "ru_acting", "zh_acting", "ru_prosody", "zh_acting_holdout"]);
+        assert_eq!(ids(), ["ru_hard", "ru_acting", "zh_acting", "ru_prosody", "zh_acting_holdout", "ru_drama_ipa"]);
         for id in ["", " ", "ru_hard", "unknown", "ru_acting ", "../ru_acting", r"..\zh_acting", "speech-studio-ru-acting.json"] {
             assert!(optional_project(id, "Corpus", "Narrator").is_none(), "{id:?}");
         }

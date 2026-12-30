@@ -196,7 +196,10 @@ fn synth_captured_bound(
     generation: Option<&crate::voices::VoiceGeneration>,
 ) -> Result<LocalRender, String> {
     let own = project.engine_of(b);
-    let bind = |preset: Option<&str>| {
+    let bind = |preset: Option<&str>, permit: Option<&crate::speech::drama_ipa::Permit>| {
+        if let Some(permit) = permit {
+            return tts_host::bind_fixture(&p.models_root, permit).map(LocalEngine::Host);
+        }
         if let Some(JobSnapshot::Vox { route, .. }) = snapshot {
             return LocalEngine::vox(p, route);
         }
@@ -212,8 +215,12 @@ fn synth_captured_bound(
             Err(t!("render-model-changed"))
         }.map(LocalEngine::Host)
     };
-    synth_using_bound(p, pid, project, b, n, entries, spoken, snapshot, generation, bind, crate::engines::acpp::prepared_reference,
-        LocalEngine::synth,
+    synth_with_permit(p, pid, project, b, n, entries, spoken, snapshot, generation, bind, crate::engines::acpp::prepared_reference,
+        |engine, req, operation, permit| match (engine, permit) {
+            (LocalEngine::Host(host), Some(permit)) => tts_host::synth_fixture(host, req, operation, permit),
+            (_, Some(_)) => Err("drama_fixture_changed".into()),
+            (_, None) => engine.synth(req, operation),
+        },
         |engine, preset| match (snapshot, engine) {
             (Some(selected @ JobSnapshot::Vox { .. }), _) => Ok(selected.tag()),
             (_, LocalEngine::Host(host)) => host.checked_tag(preset),
@@ -252,10 +259,28 @@ fn synth_using_bound<E>(
     prepare_reference: fn(&Path, &Path) -> Result<PathBuf, String>,
     mut generate: impl FnMut(&E, &tts_host::Request, tts_host::Operation) -> Result<tts_host::Synth, String>,
     checked_tag: impl Fn(&E, Option<&str>) -> Result<String, String>,
+    fit: impl FnMut(Vec<f32>) -> Result<Fitted, String>,
+) -> Result<LocalRender, String> {
+    synth_with_permit(p, pid, project, b, n, entries, spoken, snapshot, generation, |preset, _| bind(preset),
+        prepare_reference, |engine, req, op, _| generate(engine, req, op), checked_tag, fit)
+}
+
+fn synth_with_permit<E>(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, n: u32,
+    entries: &[crate::text::pron_dict::Entry], spoken: Option<&str>, snapshot: Option<&JobSnapshot>,
+    generation: Option<&crate::voices::VoiceGeneration>,
+    bind: impl FnOnce(Option<&str>, Option<&crate::speech::drama_ipa::Permit>) -> Result<E, String>,
+    prepare_reference: fn(&Path, &Path) -> Result<PathBuf, String>,
+    mut generate: impl FnMut(&E, &tts_host::Request, tts_host::Operation, Option<&crate::speech::drama_ipa::Permit>) -> Result<tts_host::Synth, String>,
+    checked_tag: impl Fn(&E, Option<&str>) -> Result<String, String>,
     mut fit: impl FnMut(Vec<f32>) -> Result<Fitted, String>,
 ) -> Result<LocalRender, String> {
     let own = project.engine_of(b);
     let drama = own == crate::engines::models::DRAMA_TTS;
+    let permit = crate::speech::drama_ipa::Permit::issue(p, pid, project, b, n, spoken)?;
+    if permit.is_some() && REPEAT_SEED.with(|seed| seed.get().is_some()) {
+        return Err("drama_fixture_changed".into());
+    }
     let mut params = take_params(project.checked_params(b)?, n);
     if own == VOXCPM {
         let native = matches!(snapshot, Some(JobSnapshot::Vox { route: VoxRoute::Native(_), .. }));
@@ -330,7 +355,7 @@ fn synth_using_bound<E>(
         (None, None, Some(v)) => {
             // Prepare from the same immutable bundle as the card, not a name/mtime cache shared with older audio.
             let vp = crate::voices::VoicePaths { repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone() };
-            if own != VOXCPM {
+            if own != VOXCPM && permit.is_none() {
                 crate::voices::RenderVoice::ensure_inputs(&vp, v, project.lang_of(b), limit)?;
             }
             if generation.is_none() {
@@ -385,7 +410,13 @@ fn synth_using_bound<E>(
         own => own,
     };
     let mut origin = take_origin::Attempt::local(&p.models_root, own, &tag, voice_origin, lang, instruct)?;
-    let engine = bind(preset.as_deref())?;
+    if let Some(permit) = &permit {
+        permit.check_saved(p, pid, b)?;
+        if generation.is_none_or(|voice| voice.signature() != permit.voice_revision) {
+            return Err("drama_fixture_changed".into());
+        }
+    }
+    let engine = bind(preset.as_deref(), permit.as_ref())?;
     let bound_tag = snapshot.map(|_| checked_tag(&engine, preset.as_deref())).transpose()?;
     origin.bound(bound_tag.as_deref())?;
     crate::jobs::check_cancelled()?;
@@ -411,6 +442,7 @@ fn synth_using_bound<E>(
     let stress = sp::stress_applies(project, b, &b.text);
     let prepared = match spoken {
         Some(_) => None,
+        None if permit.is_some() => Some(crate::speech::drama_ipa::prepared(p, project, b)?.1),
         None => Some(preparation::prepare(&b.text, &prep_opts(p, project, project.lang_of(b), own, voice.as_deref(), entries, stress)).map_err(|e| t!("stress-failed", detail = e))?),
     };
     let text = spoken.map(str::to_string).or_else(|| prepared.as_ref().map(|p| p.text.clone())).ok_or_else(|| t!("speech-block-silent"))?;
@@ -425,6 +457,7 @@ fn synth_using_bound<E>(
     let live = std::sync::Arc::new(crate::speech::live::Phrase::begin(pid, &b.id));
     let said_in = preset.clone().or_else(|| voice.clone()).unwrap_or_default();
     live.voiced(&p.workspace, &format!("{own}|{said_in}"), voice_norm(project, voice.as_deref()).lufs);
+    let mut receipt = None;
     let mut render = |params: &tts_host::Params, salt: u64, live: Option<&std::sync::Arc<crate::speech::live::Phrase>>| -> Result<(Vec<f32>, u64, f64, RequestWords), String> {
         let mut out: Vec<f32> = Vec::new();
         let mut words = RequestWords::default();
@@ -443,7 +476,15 @@ fn synth_using_bound<E>(
                 Piece::Rate(r) => rate = r * correction,
                 Piece::Say(text) => {
                     let retimed = (rate - 1.0).abs() > 1e-3;
-                    let (cut, ig) = local_phrases(&text, lang, own, max_chars);
+                    let (cut, ig) = if let Some(permit) = &permit {
+                        let input = permit.input();
+                        if text != input.source || rate != 1.0 || k != 0 || input.engine_text.chars().count() > max_chars {
+                            return Err("drama_fixture_changed".into());
+                        }
+                        (vec![(input.engine_text.clone(), 0)], stx::Ignored::default())
+                    } else {
+                        local_phrases(&text, lang, own, max_chars)
+                    };
                     ignored.accent |= ig.accent;
                     ignored.phonemes |= ig.phonemes;
                     ignored.stress |= ig.stress;
@@ -490,7 +531,16 @@ fn synth_using_bound<E>(
                                 return Err(t!("render-model-changed"));
                             }
                         }
-                        let s = generate(&engine, &req, operation)?;
+                        if let Some(permit) = &permit {
+                            permit.check_saved(p, pid, b)?;
+                            permit.check_request(&req)?;
+                            if receipt.is_some() { return Err("drama_fixture_changed".into()); }
+                        }
+                        let s = generate(&engine, &req, operation, permit.as_ref())?;
+                        if let Some(permit) = &permit {
+                            if s.seed != params.seed { return Err("drama_fixture_changed".into()); }
+                            receipt = Some(crate::speech::drama_ipa_receipt::Receipt::sent(p, pid, project, b, permit, &req)?);
+                        }
                         crate::jobs::check_cancelled()?;
                         if let Some(reference) = engine_reference.as_ref().filter(|_| crate::engines::qwen_tts::is_engine(own)) {
                             words.host_reference.observe(reference.witnessed_audio(s.reference_digest.as_deref()));
@@ -531,7 +581,7 @@ fn synth_using_bound<E>(
         return Err(t!("speech-block-silent"));
     }
     let mut fitted = fit(out)?;
-    if fitted.over && !crate::jobs::current().is_some_and(|job| job.probe) {
+    if fitted.over && permit.is_none() && !crate::jobs::current().is_some_and(|job| job.probe) {
         // the fitplan ladder of Dub: once more, faster while the engine's speed has room, else another seed
         let mut again = params.clone();
         if speeds && params.speed < SPEED_MAX {
@@ -572,7 +622,14 @@ fn synth_using_bound<E>(
         }
     }
     origin.delivery(&words.input);
+    if let Some(permit) = &permit {
+        permit.check_saved(p, pid, b)?;
+        if receipt.is_none() || words.input != permit.input().engine_text || fitted.over {
+            return Err("drama_fixture_changed".into());
+        }
+    }
     let take = Take {
+        drama_ipa_receipt: receipt,
         matched_audio,
         n,
         seed,
@@ -586,7 +643,7 @@ fn synth_using_bound<E>(
         tidy_pauses,
         text: b.text.clone(),
         origin: Some(origin.finish(sent_reference, speeds.then_some(params.speed), std::mem::take(&mut words.rates), fitted.stretch)?),
-        spoken_text: Some(words.finish(&text, lang, own)),
+        spoken_text: Some(if permit.is_some() { b.text.clone() } else { words.finish(&text, lang, own) }),
         spoken_lang: Some(spoken_lang),
         direction: b.direction.clone(),
         inserted_silence: Some(stx::written_pause(&b.text).inserted_s),
@@ -614,6 +671,28 @@ fn synth_using_bound<E>(
     time_aloud(&live, &take);
     live.end(true);
     Ok((out, prepared.as_ref().map(|p| serde_json::to_value(&p.ignored).unwrap_or(Value::Null)).unwrap_or_else(|| serde_json::to_value(&ignored).unwrap_or(Value::Null)), take, recording))
+}
+
+#[cfg(test)]
+pub(super) fn mock_fixture_render(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, b: &Block, mut observe: impl FnMut(&str),
+) -> Result<Take, String> {
+    let _references = take_origin::ReferenceJob::default();
+    let (_, _, take, _) = synth_local_using(
+        p, pid, project, b, 1, &[], None, None, |_| Ok(()),
+        |_, _| panic!("Drama uses the library reference"),
+        |_, request, _| {
+            observe(request.text);
+            Ok(tts_host::Synth {
+                samples: vec![0.1; 4800], sr: 24000, seed: request.params.seed,
+                temperature: request.params.temperature, defects: Vec::new(), seconds: 0.1,
+                flawed: None, reference_digest: None,
+            })
+        },
+        |_, _| Ok(crate::engines::models::DRAMA_TTS.into()),
+        |samples| fit_to_cue(project, b, samples),
+    )?;
+    Ok(take)
 }
 
 struct Fitted {
