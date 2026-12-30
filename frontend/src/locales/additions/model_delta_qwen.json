@@ -1,0 +1,32 @@
+{
+  "en": {
+    "modelDeltaQwen": {
+      "missingContract": "This version cannot select how Qwen3 Base receives text when the voice sample has no transcript."
+    }
+  },
+  "ru": {
+    "modelDeltaQwen": {
+      "missingContract": "В этой версии нельзя выбрать способ подачи текста в Qwen3 Base для образца голоса без расшифровки."
+    }
+  },
+  "fr": {
+    "modelDeltaQwen": {
+      "missingContract": "Cette version ne permet pas de choisir comment transmettre le texte à Qwen3 Base lorsque l’échantillon vocal n’a pas de transcription."
+    }
+  },
+  "es": {
+    "modelDeltaQwen": {
+      "missingContract": "Esta versión no permite elegir cómo enviar el texto a Qwen3 Base cuando la muestra de voz no tiene transcripción."
+    }
+  },
+  "pt": {
+    "modelDeltaQwen": {
+      "missingContract": "Nesta versão, não é possível escolher como enviar o texto ao Qwen3 Base quando a amostra de voz não tem transcrição."
+    }
+  },
+  "zh": {
+    "modelDeltaQwen": {
+      "missingContract": "语音样本没有转写文本时，此版本不支持选择向 Qwen3 Base 传入文本的方式。"
+    }
+  }
+}

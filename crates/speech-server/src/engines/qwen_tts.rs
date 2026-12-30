@@ -930,9 +930,15 @@ pub(super) mod tests {
     }
 
     pub(crate) fn transfer_request(stress: bool, say: &Say) -> SpeechRequest {
+        prepared_request(stress, say, |request| request)
+    }
+
+    pub(crate) fn prepared_request(
+        stress: bool, say: &Say, prepare: impl FnOnce(SpeechRequest) -> SpeechRequest,
+    ) -> SpeechRequest {
         let root = base_files();
         let client = ServerSide::new(root.path(), Build::Cpu, "Q4_K_M", stress).unwrap();
-        let req = Engine::server_request(client.id, say).unwrap();
+        let req = prepare(Engine::server_request(client.id, say).unwrap());
         let stop = AtomicBool::new(false);
         client.request(&stop, |_, models, _| Ok(FakeServer::new(models, "Q4_K_M", stress)), |_, stall| {
             let mut sent = None;
