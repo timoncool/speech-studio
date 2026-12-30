@@ -44,6 +44,7 @@ pub(super) fn candidates() -> impl Iterator<Item = Value> {
         row["route_id"] = super::route_id(&row).into();
         row["targets"] = json!([]);
         row["targetReason"] = "missing_release".into();
+        row["restartRequired"] = false.into();
         row["reason"] = "missing_release".into();
         row["languages"] = Value::Null;
         row["voices"] = Value::Null;

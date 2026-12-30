@@ -47,7 +47,14 @@ mod tests {
         let mut rows = vec![legacy];
         profiles::describe(&mut rows);
         profiles::describe(&mut rows);
-        assert_eq!(rows.len(), 4);
+        let listings = rows.iter()
+            .filter(|row| matches!(slots::listening(row), Some(("crisper", Unit::Unavailable))))
+            .count();
+        assert_eq!(listings, 2);
+        let distinct: std::collections::BTreeSet<_> = rows.iter()
+            .map(|row| row["route_id"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(distinct.len(), rows.len(), "describe must not duplicate routes: {:?}",
+            rows.iter().map(|r| r["model"].clone()).collect::<Vec<_>>());
         assert_eq!(rows.iter().filter(|row| profiles::rvc::matches(row)).count(), 1);
         assert_eq!(rows[0], baseline[0]);
         let turbo = rows.iter().find(|row| row["model"] == TURBO).unwrap();
@@ -77,6 +84,7 @@ mod tests {
     fn a_foreign_release_and_target_cannot_authorize_either_stage() {
         let mut rows = Vec::new();
         slots::add_unavailable_listening(&mut rows);
+        rows.retain(|row| matches!(slots::listening(row), Some(("crisper", Unit::Unavailable))));
         assert_eq!(rows.len(), 2);
         for row in &mut rows {
             row["route_id"] = profiles::route_id(row).into();

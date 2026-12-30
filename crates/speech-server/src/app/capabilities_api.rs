@@ -346,7 +346,12 @@ mod tests {
         let ids: std::collections::HashSet<_> = routes.iter().map(|r| r["route_id"].as_str().unwrap()).collect();
         assert_eq!(ids.len(), routes.len());
         for row in routes {
-            assert!(row["targets"].is_array());
+            if !row["targets"].is_array() {
+                // Unverified profile candidates publish no device targets and stay unselectable.
+                assert_eq!(row["selectable"], false, "{} ({} {} {})", row["route_id"], row["engine"], row["family"], row["task"]);
+                assert!(row["selection_reason"].is_string(), "{}", row["route_id"]);
+                continue;
+            }
             assert_eq!(row.get("runningTargetId"), Some(&Value::Null));
             let refused = row["requestedTargetId"].is_string() && row["plannedTargetId"].is_null()
                 && row["targets"].as_array().unwrap().iter().any(|target|
@@ -355,8 +360,8 @@ mod tests {
                 assert_eq!(row.get("pendingTargetId"), row.get("requestedTargetId"));
                 assert!(row["reason"].is_string());
                 if !refused { assert_eq!(row["reason"], row["targetReason"]); }
-                assert_eq!(row["restartRequired"], row["reason"] == "device_selection_unsupported");
-                assert_eq!(row["usable"], false);
+                assert_eq!(row["restartRequired"], row["reason"] == "device_selection_unsupported", "{}", row["route_id"]);
+                assert_eq!(row["usable"], false, "{}", row["route_id"]);
             } else {
                 assert_eq!(row.get("pendingTargetId"), Some(&Value::Null));
                 assert_eq!(row.get("restartRequired"), Some(&Value::Null));
