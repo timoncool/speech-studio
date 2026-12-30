@@ -14,7 +14,8 @@ import { engineOf, managedTakeState, speechApi, type Block, type EngineCaps, typ
 import { ActingContext } from "../../lib/performance/editor";
 import { pairChannel } from "../../lib/performance/transport";
 import { pairedClip, pairOrder, verifiedEvidence, type ActingChannel, type Evidence } from "../../lib/directorReview";
-import TakeEvidence, { useHistoricalTakes } from "../performance/TakeEvidence";
+import TakeEvidence from "../performance/TakeEvidence";
+import { useHistoricalTakes } from "../../lib/performance/useHistoricalTakes";
 
 const control = "rounded border border-[var(--color-border)] px-2 py-1 disabled:opacity-50";
 const sides = ["a", "b"] as const;

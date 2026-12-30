@@ -7,7 +7,7 @@ import { useEngines, voiceName } from "../../lib/engines";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import { Tip } from "../Hint";
-import { useHistoricalTakes } from "../performance/TakeEvidence";
+import { useHistoricalTakes } from "../../lib/performance/useHistoricalTakes";
 
 type Sort = "created" | "duration" | "rtf";
 
