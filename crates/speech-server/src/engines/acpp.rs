@@ -1104,7 +1104,7 @@ fn higgs_input(name: &str) -> bool {
 
 #[cfg(windows)]
 mod changes {
-    use std::cell::UnsafeCell;
+    use crate::platform::win_changes::Reader;
     use std::collections::BTreeMap;
     use std::ffi::OsString;
     use std::fs::{File, OpenOptions};
@@ -1113,23 +1113,10 @@ mod changes {
     use std::os::windows::io::AsRawHandle;
     use std::path::Path;
     use std::sync::mpsc;
-    use windows_sys::Win32::Foundation::{HANDLE, ERROR_IO_INCOMPLETE, ERROR_OPERATION_ABORTED, ERROR_NOT_FOUND};
-
-    #[repr(C)]
-    #[derive(Default, Debug)]
-    struct Overlapped {
-        internal: usize,
-        transferred: usize,
-        offset: [u32; 2],
-        event: usize,
-    }
+    use windows_sys::Win32::Foundation::HANDLE;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
-        fn ReadDirectoryChangesW(dir: HANDLE, buffer: *mut u32, size: u32, subtree: i32, filter: u32,
-            returned: *mut u32, request: *mut Overlapped, callback: *const ()) -> i32;
-        fn GetOverlappedResult(dir: HANDLE, request: *mut Overlapped, bytes: *mut u32, wait: i32) -> i32;
-        fn CancelIoEx(dir: HANDLE, request: *mut Overlapped) -> i32;
         fn GetFileInformationByHandleEx(file: HANDLE, class: i32, data: *mut std::ffi::c_void, size: u32) -> i32;
     }
 
@@ -1202,92 +1189,7 @@ mod changes {
         }
     }
 
-    // The kernel owns both allocations from issue until completion. Drop cancels
-    // and joins the outstanding read before either allocation can be freed.
-    #[derive(Debug)]
-    struct Reader {
-        directory: std::fs::File,
-        request: Box<UnsafeCell<Overlapped>>,
-        buffer: Box<UnsafeCell<[u32; 8192]>>,
-        pending: bool,
-    }
 
-    impl Reader {
-        fn issue(&mut self) -> io::Result<()> {
-            *self.request.get_mut() = Overlapped::default();
-            let size = std::mem::size_of_val(self.buffer.get_mut()) as u32;
-            let ok = unsafe {
-                ReadDirectoryChangesW(self.directory.as_raw_handle(), self.buffer.get().cast(), size,
-                    0, 0x5d, std::ptr::null_mut(), self.request.get(), std::ptr::null())
-            };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            self.pending = true;
-            Ok(())
-        }
-
-        fn no_input_event(&mut self) -> io::Result<bool> {
-            while self.pending {
-                let mut bytes = 0;
-                if unsafe { GetOverlappedResult(self.directory.as_raw_handle(), self.request.get(), &mut bytes, 0) } == 0 {
-                    let error = io::Error::last_os_error();
-                    if error.raw_os_error() == Some(ERROR_IO_INCOMPLETE as i32) {
-                        return Ok(true);
-                    }
-                    return Err(error);
-                }
-                self.pending = false;
-                // Zero bytes means the notification queue overflowed; the snapshot is no longer provable.
-                let words = self.buffer.get_mut();
-                let mut offset = 0;
-                loop {
-                    if offset + 12 > bytes as usize {
-                        return Ok(false);
-                    }
-                    let index = offset / 4;
-                    let next = words[index] as usize;
-                    let length = words[index + 2] as usize;
-                    if length % 2 != 0 || offset + 12 + length > bytes as usize {
-                        return Ok(false);
-                    }
-                    // FILE_NOTIFY_INFORMATION contains a counted, non-terminated UTF-16 filename.
-                    let name = unsafe { std::slice::from_raw_parts(words.as_ptr().add(index + 3).cast::<u16>(), length / 2) };
-                    if super::higgs_input(&String::from_utf16_lossy(name)) {
-                        return Ok(false);
-                    }
-                    if next == 0 {
-                        break;
-                    }
-                    offset += next;
-                }
-                self.issue()?;
-            }
-            Ok(false)
-        }
-    }
-
-    impl Drop for Reader {
-        fn drop(&mut self) {
-            if !self.pending {
-                return;
-            }
-            let dir = self.directory.as_raw_handle();
-            if unsafe { CancelIoEx(dir, self.request.get()) } == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
-                    tracing::error!("Higgs directory cancellation: {error}");
-                }
-            }
-            let mut bytes = 0;
-            if unsafe { GetOverlappedResult(dir, self.request.get(), &mut bytes, 1) } == 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() != Some(ERROR_OPERATION_ABORTED as i32) {
-                    tracing::error!("Higgs directory notification: {error}");
-                }
-            }
-        }
-    }
 
     #[derive(Debug)]
     pub(super) struct Watch {
@@ -1306,17 +1208,16 @@ mod changes {
             // Dropping the sole sender ends the loop and drains I/O via
             // Reader::drop. A TLS destructor must not join under the loader lock.
             std::thread::Builder::new().name("higgs-watch".into()).spawn(move || {
-                let mut reader = Reader {
-                    directory,
-                    request: Box::new(UnsafeCell::new(Overlapped::default())),
-                    buffer: Box::new(UnsafeCell::new([0; 8192])),
-                    pending: false,
+                let mut reader = match Reader::new(directory, 0x5d) {
+                    Ok(reader) => reader,
+                    Err(error) => {
+                        let _ = started.send(Err(error));
+                        return;
+                    }
                 };
-                if started.send(reader.issue()).is_err() || !reader.pending {
-                    return;
-                }
+                if started.send(Ok(())).is_err() { return; }
                 for reply in checks {
-                    let result = reader.no_input_event();
+                    let result = reader.drain(|_, name| Ok(!super::higgs_input(name)));
                     let valid = matches!(result, Ok(true));
                     if reply.send(result).is_err() || !valid {
                         break;

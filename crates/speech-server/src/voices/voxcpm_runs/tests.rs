@@ -95,7 +95,7 @@ pub(crate) fn setup(holdout: bool) -> (tempfile::TempDir, Arc<Runs>, Request) {
     let hash: String = Sha256::digest(weights.as_slice()).iter().map(|b| format!("{b:02x}")).collect();
     let mode = Arc::new(AtomicU8::new(OK));
     let sim = Simulation { model: root.join("model.gguf"), weights, mode: mode.clone(), started: Default::default() };
-    let challenge: Challenge = Arc::new(move |context, nonce| {
+    let challenge = Challenge::Simulated(Arc::new(move |context, nonce| {
         let run = context.clone();
         let sha = hash.clone();
         let bad = mode.load(Ordering::SeqCst) == BAD_TAG;
@@ -111,7 +111,7 @@ pub(crate) fn setup(holdout: bool) -> (tempfile::TempDir, Arc<Runs>, Request) {
             mac.update(&serde_json::to_vec(&record).unwrap());
             Ok(if bad { [0; 32] } else { *mac.finalize().as_bytes() })
         }))
-    });
+    }));
     let pin = profile::Pin { name: "voxcpm_finetune.exe", size: 1,
         sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" };
     let release = profile::Release { archive: pin, revision: adapter::VOXR, version: "fixture", abi: "fixture",
@@ -157,14 +157,14 @@ impl Runs {
     pub(crate) fn replace_owner_during_challenge(state: &mut crate::AppState) {
         let service = Arc::get_mut(state.voxcpm.as_mut().unwrap()).unwrap();
         let history = service.history();
-        let challenge = service.challenge.clone();
-        service.challenge = Arc::new(move |context, nonce| {
+        let Challenge::Simulated(challenge) = service.challenge.clone() else { panic!("fixture requires a simulated producer") };
+        service.challenge = Challenge::Simulated(Arc::new(move |context, nonce| {
             let evidence = challenge(context, nonce)?;
             let run = history.read(&context.run_id)?.run;
             assert_eq!(run.attempt, context.attempt);
             history.update(&run, |saved| saved.job_id = jobs::new_job_id())?;
             Ok(evidence)
-        });
+        }));
     }
 
     fn simulate(&self, mode: u8) {

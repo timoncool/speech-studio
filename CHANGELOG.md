@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- VoxCPM2 training on Windows now observes checkpoint publication while the voxr process is alive. Per-library signing material stays in the Windows user credential store, separate from adapters.
+
 - The editor and timeline now use the same cue limits, dictionary readings, measured audio and verified voice samples. Ambiguous auto-detected languages no longer mix speakers’ pacing statistics.
 - The MCP journal records new voice entries only after a successful save, never when a preview is queued.
 

@@ -245,7 +245,7 @@ impl Runs {
         let mut failure = None;
         let result = self.library.produce(attempt, &training, &current, |session| {
             anyhow::ensure!(session.runner_output() == record.output, "output changed");
-            let evidence = (self.challenge)(session.context(), session.challenge()).map_err(anyhow::Error::msg)?;
+            let mut evidence = self.challenge.begin(session.context(), session.challenge()).map_err(anyhow::Error::msg)?;
             let context = serde_json::to_vec(session.context())?;
             let still_owner = || history.read(&running.run_id).is_ok_and(|owner| {
                 owner.run.job_id == running.job_id && owner.run.attempt == running.attempt
@@ -278,9 +278,9 @@ impl Runs {
             };
             let op = operation(&record.output);
             let result = match &device {
-                Device::Native(runner, _, _) => runner.run(&self.repo, &self.models, Some(&self.release),
+                Device::Native(runner, _, _) => runner.run_observed(&self.repo, &self.models, Some(&self.release),
                     record.output.parent().ok_or_else(|| anyhow::anyhow!("invalid output"))?,
-                    op, || !still_owner(), notify, capture),
+                    op, Some(evidence.producer()?), || !still_owner(), notify, capture),
                 #[cfg(test)]
                 Device::Simulated(sim) => sim.run(op, notify, capture),
             };
@@ -309,9 +309,9 @@ impl Runs {
             }
             if failure.is_some() {
                 anyhow::ensure!(count != 0, "no valid epochs");
-                session.interrupted(count, evidence(Some(count)).map_err(anyhow::Error::msg)?)
+                session.interrupted(count, evidence.finish(Some(count))?)
             } else {
-                session.success(evidence(None).map_err(anyhow::Error::msg)?)
+                session.success(evidence.finish(None)?)
             }
         });
         let (attempt, provenance) = result.map_err(|_| failure.clone().unwrap_or_else(|| "producer_evidence_failed".into()))?;

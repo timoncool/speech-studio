@@ -16,6 +16,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(windows)]
+pub(crate) mod voxr_registry;
+
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 

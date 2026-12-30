@@ -1,4 +1,6 @@
 mod metrics;
+mod producer;
+pub(crate) use producer::Producer;
 
 #[cfg(test)]
 mod tests;
@@ -75,6 +77,19 @@ impl Runner {
         notify: impl FnMut(Event) -> Result<()>,
         validate: impl FnMut(Artifact, &mut File) -> Result<()>,
     ) -> Result<Measurements> {
+        self.run_observed(repo, models, release, attempt, operation, None, cancelled, notify, validate)
+    }
+
+    pub(crate) fn run_observed(
+        &self, repo: &Path, models: &Path, release: Option<&Release>,
+        attempt: &Path, operation: Operation<'_>, producer: Option<&mut Producer>,
+        cancelled: impl Fn() -> bool,
+        notify: impl FnMut(Event) -> Result<()>,
+        validate: impl FnMut(Artifact, &mut File) -> Result<()>,
+    ) -> Result<Measurements> {
+        if matches!(operation, Operation::Train { .. }) != producer.is_some() {
+            return Err(Error::Validation);
+        }
         let check = || {
             let resolved = self.selection.recheck(repo, models, release).map_err(Error::Profile)?;
             if matches!(operation, Operation::Train { warm_start: Some(_), .. })
@@ -94,7 +109,11 @@ impl Runner {
                 .unwrap_or(Err(Unavailable::ProcessCounter));
             (ram, metrics::vram(card))
         };
-        execute(attempt, operation, check, spawn, Instant::now, sample, cancelled, notify, validate)
+        let launch = |command| match producer {
+            Some(observer) => observer.spawn(attempt, command),
+            None => spawn(command),
+        };
+        execute(attempt, operation, check, launch, Instant::now, sample, cancelled, notify, validate)
     }
 }
 

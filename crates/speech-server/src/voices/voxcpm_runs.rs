@@ -97,10 +97,48 @@ struct Record {
     output: PathBuf,
 }
 
-// The independent producer must receive the challenge before spawn. No
-// pathname or post-exit digest is an input to the evidence provider.
-pub(crate) type ProducerTag = Box<dyn FnOnce(Option<u32>) -> Result<[u8; 32]> + Send>;
-pub(crate) type Challenge = Arc<dyn Fn(&adapter::RunContext, [u8; 16]) -> Result<ProducerTag> + Send + Sync>;
+// No public path, adapter digest or copy from the post-exit tree can
+// construct real producer evidence. Tests substitute only the external runner.
+#[cfg(test)]
+type ProducerTag = Box<dyn FnOnce(Option<u32>) -> Result<[u8; 32]> + Send>;
+#[derive(Clone)]
+pub(crate) enum Challenge {
+    Native([u8; 32]),
+    #[cfg(test)]
+    Simulated(Arc<dyn Fn(&adapter::RunContext, [u8; 16]) -> Result<ProducerTag> + Send + Sync>),
+}
+
+enum Evidence {
+    Native(process::Producer),
+    #[cfg(test)]
+    Simulated(ProducerTag),
+}
+impl Challenge {
+    fn begin(&self, run: &adapter::RunContext, nonce: [u8; 16]) -> Result<Evidence> {
+        match self {
+            Self::Native(key) => Ok(Evidence::Native(process::Producer::new(*key, run, nonce))),
+            #[cfg(test)]
+            Self::Simulated(mock) => mock(run, nonce).map(Evidence::Simulated),
+        }
+    }
+}
+impl Evidence {
+    fn producer(&mut self) -> anyhow::Result<&mut process::Producer> {
+        match self {
+            Self::Native(producer) => Ok(producer),
+            #[cfg(test)]
+            Self::Simulated(_) => anyhow::bail!("test evidence cannot authorize real training"),
+        }
+    }
+
+    fn finish(self, count: Option<u32>) -> anyhow::Result<[u8; 32]> {
+        match self {
+            Self::Native(producer) => producer.finish(count).map_err(|_| anyhow::anyhow!("producer_evidence_failed")),
+            #[cfg(test)]
+            Self::Simulated(mock) => mock(count).map_err(anyhow::Error::msg),
+        }
+    }
+}
 
 pub(crate) struct Runs {
     root: PathBuf,
