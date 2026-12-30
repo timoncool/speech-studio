@@ -10,7 +10,42 @@ use crate::setup::{
     manifest, Component, ComponentStatus, Delivery, DlError, ProgressCb, Requirement, GH_LLAMA_BUILD,
 };
 use crate::{jobs, setup};
-use crate::engines::models;
+use crate::engines::{acpp, models};
+use acpp_server::asset::Build;
+
+fn replacement(build: dub_tcpp::Build) -> Build {
+    match build {
+        dub_tcpp::Build::Cpu if cfg!(target_os = "macos") => Build::Metal,
+        dub_tcpp::Build::Cpu => Build::Cpu,
+        dub_tcpp::Build::Cuda => Build::Cuda13,
+        dub_tcpp::Build::Cuda12 => Build::Cuda12,
+        dub_tcpp::Build::Vulkan => Build::Vulkan,
+    }
+}
+
+fn migration_ids(ids: &[String]) -> Vec<String> {
+    let mut selected = Vec::new();
+    for id in ids {
+        if let Some(old) = dub_tcpp::Build::ALL.into_iter().find(|b| b.dir() == id) {
+            let build = replacement(old);
+            for part in std::iter::once(acpp::component(build)).chain(acpp::runtime_component(build)) {
+                if !selected.iter().any(|s| s == part) {
+                    selected.push(part.to_owned());
+                }
+            }
+        } else if !selected.contains(id) {
+            selected.push(id.clone());
+        }
+    }
+    selected
+}
+
+fn previous_servers(models: &Path) -> Vec<&'static str> {
+    dub_tcpp::Build::ALL.into_iter().filter(|build| {
+        let dir = models.join(build.dir());
+        dir.join(dub_tcpp::LIBRARY).is_file() || (cfg!(windows) && dir.join("transcribe_engine.dll").is_file())
+    }).map(|build| acpp::component(replacement(build))).collect()
+}
 
 pub(super) mod requirements;
 pub(super) mod repair;
@@ -181,7 +216,7 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         let is_gemma = c.id.starts_with("gemma") || c.id == "llama";
         let is_higgs = c.id.starts_with("higgs");
         let is_asr =
-            c.id.starts_with("parakeet") || c.id.starts_with("crisperwhisper") || c.id.starts_with("transcribe-engine") || c.id == "langid";
+            c.id.starts_with("parakeet") || c.id.starts_with("crisperwhisper") || c.id == "langid";
         if (cloud_llm && is_gemma) || (cloud_tts && is_higgs) || (cloud_asr && is_asr) {
             c.requirement = Requirement::Optional;
         }
@@ -191,11 +226,11 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
     // первом запуске), а CUDA-движок + CUDA-рантайм — необязательными (не тянем лишние гигабайты).
     // В GPU-режиме наоборот: CPU-движок не нужен.
     let backend = crate::engines::models::local_backend(&mroot);
-    let asr_build = crate::engines::models::tcpp_build(&mroot);
+    let asr_build = (!cloud_asr).then(|| acpp::build_for(models::server_choice(mroot, "asr_backend")));
+    if let Some(Err(error)) = &asr_build {
+        tracing::warn!("ASR: {error}");
+    }
     for c in comps.iter_mut() {
-        if !cloud_asr && dub_asr::tcpp::Build::ALL.iter().any(|b| b.dir() == c.id) {
-            c.requirement = if c.id == asr_build.dir() { Requirement::Required } else { Requirement::Optional };
-        }
         if backend == "cpu" {
             if c.id == "bsroformer-engine-cpu" {
                 c.requirement = Requirement::Recommended;
@@ -208,6 +243,11 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
             // the process keeps the first ONNX Runtime it loads: on a GPU the CUDA build must be here before any session
             c.requirement = Requirement::Required;
         }
+        if let Some(Ok(build)) = asr_build {
+            if c.id == acpp::component(build) || Some(c.id.as_str()) == acpp::runtime_component(build) {
+                c.requirement = Requirement::Required;
+            }
+        }
     }
     if backend == "gpu" {
         fit_to_vram(&mut comps, crate::engines::hw::total_vram());
@@ -215,7 +255,7 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
     installed_variant_covers_group(&mut comps);
     // ready = всё СКАЧИВАЕМОЕ/бандл-обязательное на месте. External (драйвер NVIDIA) НЕ гейтит: без NVIDIA
     // приложение работает на CPU/в облаке, а старый драйвер — предупреждение на экране, а не запертый вход.
-    let ready = comps
+    let ready = !matches!(asr_build, Some(Err(_))) && comps
         .iter()
         .filter(|c| c.requirement == Requirement::Required && c.delivery != Delivery::External)
         .all(|c| c.installed);
@@ -225,10 +265,12 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         .map(|c| c.size.saturating_sub(c.bytes_on_disk))
         .sum();
     let gpu = crate::engines::hw::gpu_report();
+    let previous = previous_servers(mroot);
     let updates = comps
         .iter()
         .filter(|c| c.requirement == Requirement::Required && c.delivery == Delivery::Download && !c.installed)
-        .filter(|c| manifest.iter().find(|m| m.id == c.id).is_some_and(|m| setup::has_earlier_version_at(repo_root, mroot, m)))
+        .filter(|c| previous.contains(&c.id.as_str()) ||
+            manifest.iter().find(|m| m.id == c.id).is_some_and(|m| setup::has_earlier_version_at(repo_root, mroot, m)))
         .map(|c| ComponentUpdate { id: c.id.clone(), name: c.name.clone(), reason: setup::update_reason(&c.id) })
         .collect();
     SetupStatus {
@@ -276,7 +318,7 @@ fn dependencies(root: &Path, ids: &[String], cancel: &dyn Fn() -> bool, progress
 /// cancel — пауза: скачанное остаётся в .part с манифестом чанков и докачивается следующим запуском.
 pub fn download_components(repo_root: &Path, ids: &[String], cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<Value, DlError> {
     let _permit = crate::model_storage::writer(repo_root)?;
-    repair::Prepared::full(repo_root, &crate::app::models_root(repo_root), ids, true)?.run(cancel, progress)
+    repair::Prepared::full(repo_root, &crate::app::models_root(repo_root), &migration_ids(ids), true)?.run(cancel, progress)
 }
 
 /// Перед задачей догружаются компоненты, нужные именно ей, если их нет на диске (прогресс — в тот же SSE):
@@ -290,13 +332,20 @@ type Download<'a> = dyn Fn(&Path, &[String], &dyn Fn() -> bool, &ProgressCb) -> 
 
 fn ensure_components_with(repo_root: &Path, ids: &[&str], progress: &ProgressCb, download: &Download<'_>) -> Result<(), String> {
     let manifest = setup::manifest();
+    let models = crate::app::models_root(repo_root);
+    let ids = migration_ids(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>());
+    for id in &ids {
+        if id.starts_with("audiocpp-") && !manifest.iter().any(|c| c.id == id) {
+            return Err(format!("unsupported audio.cpp build: {id}"));
+        }
+    }
     let need: Vec<String> = ids
         .iter()
         .filter(|id| {
             manifest
                 .iter()
                 .find(|c| c.id == **id)
-                .is_some_and(|c| !setup::component_status(repo_root, c).installed)
+                .is_some_and(|c| !setup::status_at(repo_root, &models, c).installed)
         })
         .map(|id| id.to_string())
         .collect();
@@ -424,3 +473,124 @@ fn ensure_job_components_with(
 pub(super) mod repair_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod eng_setup {
+    use super::*;
+    use setup::{Extract, FileSpec, Marker, TransferPlan};
+    use sha2::{Digest, Sha256};
+    use std::fs;
+
+    #[test]
+    fn clean_catalogue_and_legacy_inventory() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        assert!(previous_servers(&models).is_empty());
+        let all = manifest();
+        for old in dub_tcpp::Build::ALL {
+            assert!(!all.iter().any(|c| c.id == old.dir()));
+            let dir = models.join(old.dir());
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(dub_tcpp::LIBRARY), b"old").unwrap();
+            let mapped = migration_ids(&[old.dir().into(), old.dir().into(), "parakeet".into()]);
+            assert!(previous_servers(&models).contains(&mapped[0].as_str()));
+            assert_eq!(mapped.last().unwrap(), "parakeet");
+            assert_eq!(mapped.iter().filter(|id| **id == mapped[0]).count(), 1);
+            assert!(!mapped.iter().any(|id| id == old.dir()));
+        }
+        let cpu = migration_ids(&["transcribe-engine-cpu".into()]);
+        let server = all.iter().find(|c| c.id == cpu[0]).unwrap();
+        assert!(server.files[0].url.contains("/audio.cpp/"));
+        assert!(!setup::status_at(root.path(), &models, server).installed);
+        assert!(!super::manifest().iter().flat_map(|c| c.files).any(|f| f.url.contains("/transcribe.cpp/")));
+    }
+
+    fn fixture(id: &'static str, path: &'static str, bytes: &[u8], extract: Extract) -> Component {
+        let size = bytes.len() as u64;
+        let file = FileSpec {
+            url: "https://example.invalid/offline", dest_rel: path, size, extract,
+            sha256: Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>().leak(),
+        };
+        Component {
+            id, name: id.into(), purpose: String::new(), requirement: Requirement::Required,
+            delivery: Delivery::Download, size, files: vec![file].leak(), markers: &[], external_url: None,
+        }
+    }
+
+    #[test]
+    fn offline_update_is_atomic_and_restart_reuses_verified_weights() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let models = root.join("models");
+        let legacy = models.join("transcribe-engine-cpu");
+        fs::create_dir_all(&legacy).unwrap();
+        let old = legacy.join(dub_tcpp::LIBRARY);
+        fs::write(&old, b"old").unwrap();
+        let selection = models.join("active.json");
+        fs::write(&selection, br#"{"asr_backend":"cpu"}"#).unwrap();
+        let model = fixture("parakeet", "models/parakeet/test.gguf", b"GGUF", Extract::None);
+        let weights = root.join(model.files[0].dest_rel);
+        fs::create_dir_all(weights.parent().unwrap()).unwrap();
+        fs::write(&weights, b"gguf").unwrap();
+        assert!(!setup::status_at(root, &models, &model).installed);
+        fs::write(&weights, b"GGUF").unwrap();
+        let identity = setup::file_identity(root, &models, model.files[0].dest_rel).unwrap();
+        let ids = migration_ids(&["transcribe-engine-cpu".into(), model.id.into()]);
+        // Stored ZIP with one member, audiocpp_server.exe containing "new".
+        let bytes = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00!\x00ED\xe3k\x03\x00\x00\x00\x03\x00\x00\x00\x13\x00\x00\x00audiocpp_server.exenew\
+            PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00!\x00ED\xe3k\x03\x00\x00\x00\x03\x00\x00\x00\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00audiocpp_server.exe\
+            PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00A\x00\x00\x004\x00\x00\x00\x00\x00";
+        let mut server = fixture(acpp::component(replacement(dub_tcpp::Build::Cpu)),
+            "tools/audiocpp-cpu/_server.zip", bytes, Extract::Flat);
+        let program = "tools/audiocpp-cpu/audiocpp_server.exe";
+        server.markers = vec![Marker { rel: program, expect: 3 }].leak();
+        let clean = tempfile::tempdir().unwrap();
+        let data = clean.path();
+        let library = data.join("models");
+        let clean_ids = [server.id.to_owned(), model.id.to_owned()];
+        let clean_plan = || TransferPlan::full(data, &library, vec![server.clone(), model.clone()], &clean_ids).unwrap();
+        let cache = |data: &Path, pin: &FileSpec, content: &[u8]| {
+            let path = setup::part_path(data, pin);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, content).unwrap();
+            let mut done = path.into_os_string();
+            done.push(".done");
+            fs::write(done, 0u64.to_le_bytes()).unwrap();
+        };
+        cache(data, &server.files[0], bytes);
+        cache(data, &model.files[0], b"GGUF");
+        setup::fetch_plan(&clean_plan(), &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap();
+        assert!(clean_plan().intact(&|| false).unwrap());
+        assert_eq!(fs::read(data.join(program)).unwrap(), b"new");
+        assert_eq!(fs::read(data.join(model.files[0].dest_rel)).unwrap(), b"GGUF");
+        assert!(previous_servers(&library).is_empty());
+
+        let prepare = |server: &Component| TransferPlan::full(root, &models, vec![server.clone(), model.clone()], &ids).unwrap();
+        let mut large = server.clone();
+        let mut file = server.files[0].clone();
+        file.size = u64::MAX / 2;
+        large.size = file.size;
+        large.files = vec![file].leak();
+        assert_eq!(prepare(&large).check_space().unwrap_err().code, "disk_space");
+        let part = setup::part_path(root, &server.files[0]);
+        let plan = prepare(&server);
+        let run = |cancel, reject| setup::fetch_plan(&plan, &|| cancel, &|_| {}, || Ok((None, ())),
+            || if reject { Err(DlError::new("rejected", "server rejected")) } else { Ok(()) }, |_| ());
+        for (cancel, reject, error) in [(true, false, setup::CANCELLED), (false, false, "hash_mismatch"), (false, true, "rejected")] {
+            let mut cached = bytes.to_vec();
+            if error == "hash_mismatch" { cached[0] ^= 1; }
+            cache(root, &server.files[0], &cached);
+            assert_eq!(run(cancel, reject).unwrap_err().code, error);
+            assert!(!root.join(program).exists());
+            assert_eq!(fs::read(&old).unwrap(), b"old");
+            assert_eq!(fs::read(&selection).unwrap(), br#"{"asr_backend":"cpu"}"#);
+        }
+        cache(root, &server.files[0], bytes);
+        run(false, false).unwrap();
+        assert_eq!(fs::read(root.join(program)).unwrap(), b"new");
+        assert!(!part.exists());
+        assert!(prepare(&server).intact(&|| false).unwrap());
+        assert_eq!(setup::file_identity(root, &models, model.files[0].dest_rel).unwrap(), identity);
+        assert_eq!(fs::read(old).unwrap(), b"old");
+    }
+}

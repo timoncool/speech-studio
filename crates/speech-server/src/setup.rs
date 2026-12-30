@@ -52,12 +52,14 @@ mod tests {
             .filter(|b| *b != dub_asr::tcpp::Build::Cuda12 && !(cfg!(target_os = "macos") && *b != dub_asr::tcpp::Build::Cpu));
         for b in shipped {
             let d = b.download();
-            let [f] = comp(b.dir()).files else { panic!("{b:?}: one file") };
+            assert!(!manifest().iter().any(|c| c.id == b.dir()));
+            let legacy = legacy_asr_parts(b).unwrap();
+            let [f] = legacy.files else { panic!("{b:?}: one file") };
             assert_eq!((f.url, f.size, f.sha256), (d.url, d.size, d.sha256), "{b:?}");
             let file = dub_asr::tcpp::ARCHIVE.unwrap_or(dub_asr::tcpp::LIBRARY);
             assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(b.dir()).join(file), "{b:?}");
             let library = std::path::Path::new("models").join(b.dir()).join(dub_asr::tcpp::LIBRARY);
-            assert!(comp(b.dir()).markers.iter().any(|m| std::path::Path::new(m.rel) == library && m.expect == b.library_size()), "{b:?}");
+            assert!(legacy.markers.iter().any(|m| std::path::Path::new(m.rel) == library && m.expect == b.library_size()), "{b:?}");
         }
     }
 

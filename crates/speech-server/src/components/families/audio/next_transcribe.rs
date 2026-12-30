@@ -26,15 +26,7 @@ mod tests {
     const REVIEW: &str = "studio-engine-274d105e";
     const IDENTITY: &str = "739b7c9c9c8d18ab208f29a9bc7bb637b612b77a";
 
-    fn source() -> Value {
-        let mut doc: Value = serde_json::from_str(include_str!(
-            "../../../../../../distribution/components-src/audio.json"
-        )).unwrap();
-        let fields = doc.as_object_mut().unwrap();
-        fields.remove("bindings").unwrap();
-        fields.remove("proofs").unwrap();
-        doc
-    }
+    use super::super::release_transcribe::historical_source as source;
 
     #[test]
     fn a_higher_order_candidate_cannot_reuse_the_metal_adapter() {
@@ -47,6 +39,7 @@ mod tests {
             owners: Vec::new(),
         };
         super::super::register(&mut registry, Build::Metal);
+        super::super::release_transcribe::register(&mut registry, Build::Metal);
         let ids = [Transcribe::Cpu.dir().to_owned()];
         let pins = [(ids[0].clone(), REVIEW.to_owned())].into_iter().collect();
         let previous = [(ids[0].clone(), "engine-0.1.4".to_owned())].into_iter().collect();

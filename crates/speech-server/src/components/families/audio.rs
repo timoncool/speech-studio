@@ -5,6 +5,7 @@ use crate::app::component_sessions::tinyasr as packs;
 mod next_acpp;
 mod next_transcribe;
 mod release_acpp;
+#[cfg(test)]
 mod release_transcribe;
 mod voice_extras;
 
@@ -30,7 +31,6 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             }
         }
     }
-    release_transcribe::register(registry, build);
     let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
     if matches!(build, Build::Cuda12 | Build::Cuda13) {
         use crate::components::amphion;

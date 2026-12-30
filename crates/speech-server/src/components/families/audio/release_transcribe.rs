@@ -11,6 +11,72 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
     }
 }
 
+pub(super) fn historical_source() -> serde_json::Value {
+    let mut doc = super::tests::catalogue();
+    let mut engine = serde_json::json!({
+        "unit_id": "transcribe-engine-cpu",
+        "kind": "engine",
+        "family": "audio",
+        "label": {
+            "en": "Recognition engine: transcribe.cpp (Metal)",
+            "ru": "Движок распознавания: transcribe.cpp (Metal)",
+            "zh": "识别引擎：transcribe.cpp (Metal)",
+            "es": "Motor de reconocimiento: transcribe.cpp (Metal)",
+            "fr": "Moteur de reconnaissance : transcribe.cpp (Metal)",
+            "pt": "Motor de reconhecimento: transcribe.cpp (Metal)"
+        },
+        "releases": [
+            {
+                "release_id": "engine-0.1.4",
+                "version": "0.1.4",
+                "order": 1,
+                "protocol": "transcribe",
+                "abi": "0.1.4",
+                "builds": [
+                    {
+                        "variant": "metal",
+                        "os": "macos",
+                        "arch": "aarch64",
+                        "backend": "metal",
+                        "roles": [
+                            {
+                                "role": "library",
+                                "file_id": "transcribe-macos-arm64"
+                            }
+                        ],
+                        "needs": []
+                    }
+                ]
+            },
+            {
+                "release_id": "studio-engine-274d105e",
+                "version": "0.4.2-pre",
+                "order": 0,
+                "protocol": "transcribe",
+                "abi": "missing_release",
+                "withdrawn": true,
+                "builds": []
+            }
+        ]
+    });
+    engine["releases"][1]["reason"] = serde_json::Value::String(r#"{"code":"missing_release","descriptor":null,"source_sha":null,"abi":null,"capabilities":null,"members":null,"mel_padding":null,"exports":null,"header_version":null,"struct_sizes":null,"field_offsets":null,"device_matrix":null,"local_measurement":{"source_sha":"739b7c9c9c8d18ab208f29a9bc7bb637b612b77a","commit":"739b7c9c9c8d","studio_base":"490110a7","packaging_delta":"274d105e","linux_cpu":{"library":"libtranscribe.so","soname":"libtranscribe.so.0.6","private":["libtranscribe-ggml.so.1","libtranscribe-ggml-base.so.1"]},"inventory":{"previous":77,"total":85,"asr":79,"diar":2,"turn":2,"vad":1,"langid":1},"added":{"asr":["cohere-transcribe-2.0","cohere-transcribe-2.0-nano","gigaam-multilingual-v2-e2e-rnnt","gigaam-v4-e2e-rnnt","nemotron-labs-unified-asr-0.6b"],"diar":["Nemotron-3-Diarization"],"turn":["sava","smart-turn-v3.2"]},"limits":{"gigaam":{"offline_only":true,"word_timing":null},"cohere_2_and_nano":{"ru":false,"live":false},"parakeet_vocabulary":{"modes":["offline","batch"],"decoders":["tdt","rnnt"]},"smart-turn-v3.2":{"max_audio_ms":8000},"sava":{"frame_ms":40,"speech_turn_offset_frames":3},"nemotron-labs-unified-asr-0.6b":{"context":"70-13-13","latency_ms":null}}},"review":[{"file":"libtranscribe_engine-macos-arm64.dylib","bytes":9012760,"sha256":"7c3da6f37ae5be17300dfc52e34876a72df2dabd010d10b2aa48b7b562085f0a"},{"file":"transcribe-linux-cpu-x64.tar.gz","bytes":8356817,"sha256":"2a493452171a04d2419c7580b5244380a97c0bb9a21d8dbb86302d042efe368b"},{"file":"transcribe-linux-cuda12-x64.tar.gz","bytes":164159458,"sha256":"d1484e50a0e21e2abbb950dc16377a2c4b04365467aa9af8b0961b7ba3def85c","excluded":true},{"file":"transcribe-linux-cuda13-x64.tar.gz","bytes":136303535,"sha256":"c4d128f0f73cd5e196220e06f62ba5332b71e9859f3bc156a11216d3e3e2de1f"},{"file":"transcribe-linux-vulkan-x64.tar.gz","bytes":22793568,"sha256":"97592306ab4abe462c40db367e80f54a7d380f22e9caeb24b718f7752a429db8"},{"file":"transcribe-windows-cpu-x64.zip","bytes":4765011,"sha256":"58c69cf9635d95738777bc4b7425bc8f2f4b66c0ba0792573e2b5835eb19b40b"},{"file":"transcribe-windows-cuda12-x64.zip","bytes":159219909,"sha256":"a9e03c16ede9e20c95c15a5b081d4c9bd9aff8af5dbc90686ee4a1608f5cbc64","excluded":true},{"file":"transcribe-windows-cuda13-x64.zip","bytes":131228794,"sha256":"5d6d588b3e7fdbfeef5a3ef1d21e5753b39a1b340d0dedd6b4d3a90276e02b66"},{"file":"transcribe-windows-vulkan-x64.zip","bytes":18899630,"sha256":"4607227b5665a4ec70f0927c467439dcb12164946551e929dec9942d3ceb71d8"}]}"#.into());
+    doc["units"].as_array_mut().unwrap().push(engine);
+    doc["files"].as_array_mut().unwrap().push(serde_json::json!({
+        "file_id": "transcribe-macos-arm64",
+        "url": "https://github.com/timoncool/transcribe.cpp/releases/download/engine-0.1.4/libtranscribe_engine-macos-arm64.dylib",
+        "bytes": 9012648,
+        "sha256": "2a5204cd63156a58ac476610acdb0333bddf929dc9b941da422e8ba703a2e17c",
+        "marker": "transcribe-engine-cpu/libtranscribe_engine.dylib",
+        "contents": [],
+        "role": "library",
+        "root": "models",
+        "path": "transcribe-engine-cpu/libtranscribe_engine.dylib",
+        "mirrors": [],
+        "extract": "none"
+    }));
+    doc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -24,15 +90,7 @@ mod tests {
     const REVIEW: &str = "studio-engine-274d105e";
     const LEGACY: &str = "engine-0.1.4";
 
-    fn source() -> Value {
-        let mut doc: Value = serde_json::from_str(include_str!(
-            "../../../../../../distribution/components-src/audio.json"
-        )).unwrap();
-        let fields = doc.as_object_mut().unwrap();
-        fields.remove("bindings").unwrap();
-        fields.remove("proofs").unwrap();
-        doc
-    }
+    use super::super::release_transcribe::historical_source as source;
 
     fn host(os: &str, arch: &str, backend: &str, build: Build) -> Host {
         let mut registry = Registry {
@@ -44,6 +102,7 @@ mod tests {
             owners: Vec::new(),
         };
         super::super::register(&mut registry, build);
+        super::super::release_transcribe::register(&mut registry, build);
         registry.host
     }
 
@@ -120,7 +179,8 @@ mod tests {
     fn shipped_markers_require_the_unpacked_engine_and_private_ggml() {
         let manifest = crate::setup::manifest();
         for build in Transcribe::ALL {
-            let component = manifest.iter().find(|component| component.id == build.dir());
+            assert!(!manifest.iter().any(|component| component.id == build.dir()));
+            let component = speech_setup::legacy_asr_parts(build);
             if build == Transcribe::Cuda12 || (cfg!(target_os = "macos") && build != Transcribe::Cpu) {
                 assert!(component.is_none(), "{build:?}");
                 continue;
@@ -258,7 +318,12 @@ mod tests {
                 assert_eq!(fs::read(engine.join(foreign)).unwrap(), b"user");
             } else {
                 assert!(cfg!(target_os = "macos"));
-                let component = crate::setup::manifest().into_iter().find(|c| c.id == build.dir()).unwrap();
+                let parts = speech_setup::legacy_asr_parts(build).unwrap();
+                let component = speech_setup::Component {
+                    id: build.dir(), name: build.dir().into(), purpose: String::new(),
+                    requirement: speech_setup::Requirement::Optional, delivery: speech_setup::Delivery::Download,
+                    size: parts.size, files: parts.files, markers: parts.markers, external_url: None,
+                };
                 assert!(!crate::setup::component_status(root.path(), &component).installed);
             }
             assert!(tcpp_asr::installed(&models, build, model));

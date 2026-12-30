@@ -5,7 +5,7 @@ use crate::app::component_sessions::Sessions;
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::Arc};
 
-fn catalogue() -> Value {
+pub(super) fn catalogue() -> Value {
     let mut source: Value = serde_json::from_str(include_str!(
         "../../../../../../distribution/components-src/audio.json"
     )).unwrap();
@@ -32,6 +32,23 @@ fn resolve(doc: Value, ids: &[&str]) -> anyhow::Result<Selection> {
 }
 
 #[test]
+fn eng_setup_source_has_only_shared_weights_for_legacy_asr() {
+    let doc = catalogue();
+    for old in dub_tcpp::Build::ALL {
+        assert!(!doc["units"].as_array().unwrap().iter().any(|unit| unit["unit_id"] == old.dir()));
+    }
+    assert!(!doc["files"].as_array().unwrap().iter().any(|file|
+        file["url"].as_str().unwrap().contains("/transcribe.cpp/")));
+    for model in crate::engines::tcpp_asr::MODELS {
+        let selection = resolve(doc.clone(), &[model.component]).unwrap();
+        assert_eq!(selection.files().len(), 1, "{}", model.id);
+        let file = &selection.files()[0];
+        assert_eq!(file.sha256, model.download.sha256);
+        assert_eq!(file.path, format!("{}/{}", model.dir, model.file));
+    }
+}
+
+#[test]
 fn published_models_have_one_owner_and_all_required_roles() {
     let selection = resolve(catalogue(), &[
         "higgs", "higgs-q6_k", "higgs-q4_k_m", "audio8", "parakeet", "parakeet-ultra",
@@ -41,8 +58,9 @@ fn published_models_have_one_owner_and_all_required_roles() {
     assert_eq!(selection.choices().len(), 11);
     assert_eq!(selection.files().len(), 38);
     assert!(selection.files().iter().all(|f| f.extract == Extract::None));
-    assert_eq!(resolve(catalogue(), &["transcribe-engine-cpu"]).is_ok(),
-        cfg!(all(target_os = "macos", target_arch = "aarch64")));
+    for build in dub_tcpp::Build::ALL {
+        assert!(resolve(catalogue(), &[build.dir()]).is_err());
+    }
 }
 
 #[test]

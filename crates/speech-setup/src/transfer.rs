@@ -54,12 +54,16 @@ fn synthesis_component(c: &Component) -> bool {
         || matches!(c.id, "supertonic3" | "higgs-engine" | "cuda-runtime" | "cuda12-runtime")
 }
 
+fn recognition_weights(c: &Component) -> bool {
+    matches!(c.id, "parakeet" | "parakeet-ultra" | "langid" | "silero-vad") || c.id.starts_with("asr-gguf-")
+}
+
 pub fn status_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
-    inspect_status(data, models, c, synthesis_component(c), true)
+    inspect_status(data, models, c, synthesis_component(c) || recognition_weights(c), true)
 }
 
 pub fn summary_at(data: &Path, models: &Path, c: &Component) -> ComponentStatus {
-    inspect_status(data, models, c, false, true)
+    inspect_status(data, models, c, recognition_weights(c) || c.id == "higgs-engine" || c.id.starts_with("audiocpp-"), true)
 }
 
 // Live callers already verify the addressed subset via intact() or compare

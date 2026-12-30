@@ -299,49 +299,13 @@ pub fn manifest() -> Vec<Component> {
         // и словарь совпадают с ним по размеру при других байтах.
         Component {
             id: "parakeet-ultra",
-            name: "Parakeet Ultra 0.6B (GGUF Q8_0, transcribe.cpp)".into(),
+            name: "Parakeet Ultra 0.6B (GGUF Q8_0)".into(),
             purpose: t!("setup-comp-parakeet-ultra-purpose"),
             requirement: Requirement::Optional,
             delivery: Delivery::Download,
             size: 740_363_168,
             files: &[FileSpec { url: "https://huggingface.co/handy-computer/parakeet-ultra-gguf/resolve/a1539be1b849ea7463b88343e5277b373d0c4ea9/parakeet-ultra-Q8_0.gguf", dest_rel: "models/asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf", size: 740_363_168, sha256: "007a59761e9258779f189df396b50d12b83bb5b79e66df4b955c230d2f2a0a59", extract: Extract::None }],
             markers: &[Marker { rel: "models/asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf", expect: 740_363_168 }],
-            external_url: None,
-        },
-        // Recognition by transcribe.cpp (ggml): the engine, the CUDA build on the card and the CPU build without one
-        // (asr_backend), then each model it runs (dub_tcpp::MODELS) as its GGUF from its authors' repository at a
-        // pinned revision.
-        Component {
-            id: "transcribe-engine",
-            name: "transcribe.cpp (CUDA)".into(),
-            purpose: t!("setup-comp-transcribe-engine-purpose"),
-            requirement: Requirement::Required,
-            delivery: Delivery::Download,
-            size: platform::TRANSCRIBE_ENGINE.size,
-            files: platform::TRANSCRIBE_ENGINE.files,
-            markers: platform::TRANSCRIBE_ENGINE.markers,
-            external_url: None,
-        },
-        Component {
-            id: "transcribe-engine-cpu",
-            name: "transcribe.cpp (CPU)".into(),
-            purpose: t!("setup-comp-transcribe-engine-cpu-purpose"),
-            requirement: Requirement::Optional,
-            delivery: Delivery::Download,
-            size: platform::TRANSCRIBE_ENGINE_CPU.size,
-            files: platform::TRANSCRIBE_ENGINE_CPU.files,
-            markers: platform::TRANSCRIBE_ENGINE_CPU.markers,
-            external_url: None,
-        },
-        Component {
-            id: "transcribe-engine-vulkan",
-            name: "transcribe.cpp (Vulkan)".into(),
-            purpose: t!("setup-comp-transcribe-engine-vulkan-purpose"),
-            requirement: Requirement::Optional,
-            delivery: Delivery::Download,
-            size: platform::TRANSCRIBE_ENGINE_VULKAN.size,
-            files: platform::TRANSCRIBE_ENGINE_VULKAN.files,
-            markers: platform::TRANSCRIBE_ENGINE_VULKAN.markers,
             external_url: None,
         },
         Component {
@@ -733,10 +697,9 @@ pub fn manifest() -> Vec<Component> {
             markers: &[Marker { rel: "models/silero-vad/silero-vad-v6.2-F32.gguf", expect: 1_241_056 }],
             external_url: None,
         },
-        // The language of a recording whose language is Auto, so it goes to the model that knows it (transcribe.cpp).
         Component {
             id: "langid",
-            name: "VoxLingua107 ECAPA Q8_0 (transcribe.cpp)".into(),
+            name: "VoxLingua107 ECAPA Q8_0".into(),
             purpose: t!("setup-comp-langid-purpose"),
             requirement: Requirement::Required,
             delivery: Delivery::Download,
@@ -994,16 +957,6 @@ pub fn manifest() -> Vec<Component> {
             external_url: None,
         });
     }
-    // a platform without a transcribe.cpp build has nothing to run its models on
-    if platform::TRANSCRIBE_ENGINE.files.is_empty() {
-        all.retain(|c| c.id != "transcribe-engine");
-    }
-    if platform::TRANSCRIBE_ENGINE_VULKAN.files.is_empty() {
-        all.retain(|c| c.id != "transcribe-engine-vulkan");
-    }
-    if platform::TRANSCRIBE_ENGINE_CPU.files.is_empty() {
-        all.retain(|c| !c.id.starts_with("transcribe-engine") && !c.id.starts_with("asr-gguf-"));
-    }
     all.extend(audio_extras::components());
     // a platform without a build of audiocpp_server has nothing to run Higgs, Supertonic and CrisperWhisper on
     if platform::server_parts(build::build()).files.is_empty() {
@@ -1017,6 +970,7 @@ pub fn manifest() -> Vec<Component> {
         Some(f) => f(all),
         None => all,
     };
+    components.retain(|c| !dub_tcpp::Build::ALL.iter().any(|b| b.dir() == c.id));
     // This container is bound to the native profile, not a replaceable audio.cpp quant.
     if voxcpm_runner::SUPPORTED {
         components.push(voxcpm_runner::model());

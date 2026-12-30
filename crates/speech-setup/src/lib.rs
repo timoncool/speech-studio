@@ -115,6 +115,17 @@ pub struct Parts {
     pub markers: &'static [Marker],
 }
 
+/// Historical file layout for inventory only; not part of the download manifest.
+pub fn legacy_asr_parts(build: dub_tcpp::Build) -> Option<&'static Parts> {
+    let parts = match build {
+        dub_tcpp::Build::Cpu => &platform::TRANSCRIBE_ENGINE_CPU,
+        dub_tcpp::Build::Cuda => &platform::TRANSCRIBE_ENGINE,
+        dub_tcpp::Build::Vulkan => &platform::TRANSCRIBE_ENGINE_VULKAN,
+        dub_tcpp::Build::Cuda12 => return None,
+    };
+    (!parts.files.is_empty()).then_some(parts)
+}
+
 // Сборка llama.cpp одна на обе платформы (билд b13132).
 pub const GH_LLAMA_BUILD: &str = "b13132";
 
