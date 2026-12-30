@@ -39,10 +39,13 @@ impl<'a> QuietMasks<'a> {
     }
 
     pub(crate) fn core(&self, left: [u32; 2], right: [u32; 2]) -> Result<[u32; 2], Missing> {
-        let mut common = [left[1], right[0]];
-        if common[0] >= common[1] {
+        let end = self.offset + self.pcm.len() as u32;
+        if left[0] < self.offset || left[0] >= left[1] || left[1] >= right[0]
+            || right[0] >= right[1] || right[1] > end
+        {
             return Err(Missing::Boundary);
         }
+        let mut common = [left[1], right[0]];
         // Bracket the QC speech threshold (-35 dB) on the same native 10 ms grid.
         for db in [-30.0, -35.0, -40.0] {
             let threshold = self.peak * 10f64.powf(db / 20.0);
@@ -124,5 +127,23 @@ mod tests {
         pcm.pop();
         pcm[100] = -1.0;
         assert!(matches!(QuietMasks::new(&cut, &pcm), Err(Missing::Clipped)));
+    }
+
+    #[test]
+    fn rejects_word_bounds_outside_the_native_slice() {
+        let mut pcm = vec![0.4; 1600];
+        pcm[320..1280].fill(0.0);
+        let cut = audio(pcm.len());
+        let masks = QuietMasks::new(&cut, &pcm).unwrap();
+        for (left, right) in [
+            ([36, 357], [1317, 1637]),
+            ([37, 357], [1317, 1638]),
+            ([37, 37], [1317, 1637]),
+            ([37, 357], [1317, 1317]),
+            ([37, 1317], [1317, 1637]),
+        ] {
+            assert_eq!(masks.core(left, right), Err(Missing::Boundary));
+        }
+        assert_eq!(masks.core([37, 357], [1317, 1637]), Ok([357, 1317]));
     }
 }
