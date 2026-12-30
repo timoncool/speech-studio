@@ -122,6 +122,23 @@ export type ProfileBinding = Readonly<{
   rules: ModelRoute["profile_params"];
 }>;
 
+export function isVoxtream(route: ModelRoute) {
+  return route.profile_slug === "voxtream" || route.family === "voxtream3" || route.model === "voxtream3";
+}
+
+function voxtreamNotice(route: ModelRoute, registry = profileRegistry) {
+  if (route.profile_slug !== "voxtream" || route.profile_stage !== "tts" || route.task !== "tts"
+    || route.mode !== "streaming" || route.engine !== "audio.cpp" || route.family !== "voxtream3"
+    || route.model !== "voxtream3" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+    || route.selection_reason !== "missing_release" || route.selectable !== false
+    || route.running || route.usable || route.release_id !== null || route.generation !== null
+    || route.packages.length || route.requestedTargetId || route.plannedTargetId || route.runningTargetId
+    || route.runningReleaseId || route.targets?.length) return null;
+  const mod = registry("voxtream");
+  if (!mod?.identity.stages.includes("tts") || mod.identity.slug !== "voxtream") return null;
+  return { Renderer: mod.Renderer, stage: route.profile_stage, model: route.model };
+}
+
 function thinker(route: ModelRoute, pkg: Package) {
   return route.profile_slug === "fish_thinker" || route.family === "fish_realtime"
     || route.model === "fish_realtime_q8_0" || pkg.unitId === "fish_realtime_q8_0";
@@ -148,6 +165,7 @@ function fluid(route: ModelRoute) {
 
 export function unavailableProfile(route: ModelRoute, registry = profileRegistry):
   { Renderer: ProfileModule["Renderer"]; stage: ProfileStage; model: string } | null {
+  if (isVoxtream(route)) return voxtreamNotice(route, registry);
   const stage = route.profile_stage;
   if (isGradium(route)) {
     if (stage !== "tts" || !gradiumCandidate(route)) return null;
@@ -170,6 +188,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   registry = profileRegistry): ProfileBinding | null {
   if (fluid(route) || isGradium(route)) return null;
   const { profile_slug: slug, task, mode } = route;
+  if (isVoxtream(route)) return null;
   if (slug === "delta_drama" && (task !== "tts" || mode !== "offline" || route.engine !== "audio.cpp"
     || route.family !== "fish_drama3" || route.model !== "fish_drama3" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
     || pkg.unitId !== "fish_drama3_q4_experts_q8_backbone" || pkg.variant !== "q4_k"
@@ -302,7 +321,7 @@ export function targetProblem(r: ModelRoute) {
 }
 
 export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
-  if (fluid(r) || isGradium(r)) return null;
+  if (fluid(r) || isGradium(r) || isVoxtream(r)) return null;
   const row = releases?.find(x => x.releaseId === p.release_id && x.variant === p.variant && x.unitId === p.unitId);
   if (!row || p.route_id !== r.route_id || !id(p.generation) || (row.backend !== "any" && row.backend !== r.planned_backend)
     || (p.targetId ?? null) !== (r.plannedTargetId ?? null) || (p.revision ?? null) !== (r.revision ?? null)
@@ -364,6 +383,23 @@ export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSe
       }
     });
     if (invalidSession || invalidRequest) throw new ApiError("invalid_parameter", "");
+    throw new ApiError("missing_release", "");
+  }
+  if (isVoxtream(r)) {
+    if (values.route_id !== r.route_id || Object.keys(values.session).length
+      || Object.entries(values.request).some(([key, value]) => {
+        if (key === "normalize_reference") return typeof value !== "boolean";
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) return true;
+        switch (key) {
+          case "guidance_scale": case "acoustic_guidance_scale": case "mog_guidance_scale":
+          case "speaking_rate": case "temperature": return false;
+          case "duration_sec": return value > 300;
+          case "top_p": return value > 1;
+          case "top_k": return !size(value) || value < 1;
+          case "seed": return !size(value) || value > 4294967295;
+          default: return true;
+        }
+      })) throw new ApiError("invalid_parameter", "");
     throw new ApiError("missing_release", "");
   }
   if (thinker(r, p)) {

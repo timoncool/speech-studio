@@ -244,7 +244,8 @@ fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> 
             Parameter::Decimal(_) => matches!(key.as_str(), "duration_sec" | "speaking_rate_bps" | "headroom_db"
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
                 | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"
-                | "temperature" | "top_p"),
+                | "temperature" | "top_p" | "guidance_scale" | "acoustic_guidance_scale"
+                | "mog_guidance_scale" | "speaking_rate"),
             Parameter::Signed(_) => matches!(key.as_str(), "semitone_shift" | "frames_after_eos"),
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
@@ -438,6 +439,11 @@ impl ProfileSelection {
                 let row = zonos_mini::address(super::acpp::backend_key(backend));
                 routes.insert(route_id(&row), row);
             }
+            #[cfg(speech_profile = "voxtream")]
+            {
+                let row = voxtream::candidate();
+                routes.insert(route_id(&row), row);
+            }
             #[cfg(speech_profile = "pocket")]
             {
                 let row = pocket::candidate();
@@ -474,6 +480,8 @@ impl ProfileSelection {
             return Ok(row);
         }
         self.check_fields(&row["profile_params"])?;
+        #[cfg(speech_profile = "voxtream")]
+        if slots::speech_slug(row) == Ok("voxtream") { return Err("missing_release"); }
         #[cfg(speech_profile = "zonos_mini")]
         if row["model"] == zonos_mini::MODEL { zonos_mini::combination(self)?; }
         Ok(row)
@@ -689,6 +697,12 @@ impl RouteInventory for Vec<Value> {
             && !self.iter().any(|row| slots::speech_slug(row) == Ok("delta_drama"))
         {
             self.push(delta_drama::candidate());
+        }
+        #[cfg(speech_profile = "voxtream")]
+        if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")
+            && !self.iter().any(|row| slots::speech_slug(row) == Ok("voxtream"))
+        {
+            self.push(voxtream::candidate());
         }
         #[cfg(speech_profile = "pocket")]
         if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")

@@ -1,0 +1,44 @@
+{
+  "en": {
+    "voxtream": {
+      "blocked": "VoXtream3 is unavailable. No release has been verified for noncommercial use and word-by-word input with PCM output.",
+      "reference": "A 1–30 second WAV sample is required. Use a voice only with permission.",
+      "language": "The model accepts text in 12 languages. Russian requires a verified IPA converter."
+    }
+  },
+  "ru": {
+    "voxtream": {
+      "blocked": "VoXtream3 недоступна. Нет подтверждённой поставки для некоммерческого использования с вводом по словам и выдачей фрагментов PCM.",
+      "reference": "Нужен образец WAV длительностью 1–30 с. Используйте голос только с разрешения.",
+      "language": "Модель принимает текст на 12 языках. Для русского нужен проверенный преобразователь в IPA."
+    }
+  },
+  "fr": {
+    "voxtream": {
+      "blocked": "VoXtream3 est indisponible. Aucune version n’est validée pour un usage non commercial avec saisie mot à mot et sortie PCM.",
+      "reference": "Un échantillon WAV de 1 à 30 secondes est requis. N’utilisez une voix qu’avec autorisation.",
+      "language": "Le modèle accepte du texte en 12 langues. Le russe nécessite un convertisseur vérifié vers l’alphabet phonétique international."
+    }
+  },
+  "es": {
+    "voxtream": {
+      "blocked": "VoXtream3 no está disponible. No se ha verificado ninguna versión para uso no comercial con entrada palabra por palabra y salida PCM.",
+      "reference": "Se requiere una muestra WAV de 1 a 30 segundos. Usa la voz solo con permiso.",
+      "language": "El modelo admite texto en 12 idiomas. El ruso requiere un conversor verificado al alfabeto fonético internacional."
+    }
+  },
+  "pt": {
+    "voxtream": {
+      "blocked": "VoXtream3 está indisponível. Nenhuma versão foi validada para uso não comercial com entrada palavra por palavra e saída PCM.",
+      "reference": "É necessária uma amostra WAV de 1 a 30 segundos. Use a voz somente com autorização.",
+      "language": "O modelo aceita texto em 12 idiomas. O russo exige um conversor verificado para o alfabeto fonético internacional."
+    }
+  },
+  "zh": {
+    "voxtream": {
+      "blocked": "VoXtream3 暂不可用。尚无通过验证、允许非商业使用且支持逐词输入和分段输出 PCM 的版本。",
+      "reference": "需要 1 至 30 秒的 WAV 样本。请仅在获得授权后使用他人的声音。",
+      "language": "模型支持 12 种语言的文本输入。俄语需要经过验证的国际音标（IPA）转换器。"
+    }
+  }
+}

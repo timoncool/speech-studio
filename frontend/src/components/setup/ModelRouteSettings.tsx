@@ -5,7 +5,7 @@ import { checks, packagesFor, submitPackage, updateCode, validCandidate, type Re
 import { refreshEngines } from "../../lib/engines";
 import { fmtBytes } from "../../lib/format";
 import { matchRelease, modelRoutes, parameters, resolveProfile, selectProfile, targetProblem, validRule, validValue,
-  unavailableProfile, type profileRegistry, type ProfileBinding,
+  isVoxtream, unavailableProfile, type profileRegistry, type ProfileBinding,
   type Fields, type ModelRoute, type Package, type ProfileSelection } from "../../lib/modelRoutes";
 import { queueItems } from "../../lib/setupQueue";
 import type { useSetupStatus } from "../../lib/useSetupStatus";
@@ -51,13 +51,15 @@ export default function ModelRouteSettings(props: Props) {
     && (!filter.backend || r.planned_backend === filter.backend));
   const route = visible.find(r => r.route_id === pick);
   const custom = route && (route.profile_slug !== undefined || route.profile_stage !== undefined || route.task === "duplex");
+  const notice = route && unavailableProfile(route, props.registry);
   const filters = {
     task: routes.map(r => r.task),
     language: routes.flatMap(r => r.languages ? r.languages : []),
     backend: routes.flatMap(r => r.planned_backend ? [r.planned_backend] : []),
   };
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
-  const problem = route && (targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
+  const problem = route && (isVoxtream(route) ? route.selection_reason
+    : targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
   const loaded = route?.runningReleaseId ?? (route?.running && !route.identity_reason ? route.release_id : null);
   return <section aria-label={t("modelSettings.title")} className="mb-3 space-y-2 rounded-lg border border-border bg-surface-2 p-3 text-xs wrap-anywhere">
     <h3 className="font-semibold">{t("modelSettings.title")} <Hint text={t("modelSettings.hint")} /></h3>
@@ -108,15 +110,15 @@ export default function ModelRouteSettings(props: Props) {
         loaded || route.runningReason || route.identity_reason].filter(x => x != null).join(" · ") || t("queue84.unknown")}</p>
       </>}
       {route.targets && !route.packages.length && <DeviceTargets route={route} disabled />}
-      {problem && problem !== "not_running" && <p className="text-warn">{t("up08.blocked")} · {problem}</p>}
+      {(!notice || !isVoxtream(route)) && problem && problem !== "not_running" && <p className="text-warn">{t("up08.blocked")} · {problem}</p>}
       {(problem || !groups || setup.error) && <button type="button" className={button} onClick={() => {
         void setup.loadCatalogue();
         window.dispatchEvent(new Event(SELECTION_CHANGED));
       }}>{t("url.retry")}</button>}
-      {custom && !route.packages.length && <ProfileSlot binding={null} allowed={false}
-        unavailable={unavailableProfile(route, props.registry)}
+      {(isVoxtream(route) || (custom && !route.packages.length)) && <ProfileSlot binding={null} allowed={false}
+        unavailable={notice}
         values={{ route_id: route.route_id, session: {}, request: {} }} onChange={null} />}
-      {route.packages.map(p => {
+      {!isVoxtream(route) && route.packages.map(p => {
         const key = JSON.stringify([route.route_id, p.unitId, p.release_id, p.variant]);
         const row = matchRelease(route, p, groups?.get(p.unitId));
         if (!row) return <div key={key}><DeviceTargets route={route} disabled />

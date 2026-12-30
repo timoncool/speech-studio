@@ -333,6 +333,9 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 Unit::Unavailable if slug == "gradium" && stage == "tts" && route.task == "tts"
                     && route.engine == "audio.cpp" && route.family == "gradium_phonon"
                     && route.mode == Mode::Streaming => {}
+                Unit::Unavailable if slug == "voxtream" && stage == "tts" && route.task == "tts"
+                    && route.engine == "audio.cpp" && route.family == "voxtream3"
+                    && route.model == "voxtream3" && route.mode == Mode::Streaming => {}
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
@@ -495,7 +498,7 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
             return Err("missing_release");
         }
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
-        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid") {
+        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid" | "voxtream") {
             let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
             let row = matching.next().ok_or("route_missing")?;
             if !matches(r, row) || super::route_id(row) != selection.route_id {
@@ -506,6 +509,7 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
                 if matching.next().is_some() { return Err("ambiguous_route"); }
                 super::fluid::validate(selection, row)?;
             }
+            if slot.slug == "voxtream" && matching.next().is_some() { return Err("ambiguous_route"); }
             #[cfg(speech_profile = "reuse")]
             if slot.slug == "reuse" {
                 if matching.next().is_some() { return Err("ambiguous_route"); }
@@ -567,11 +571,11 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                         routes[index]["profile_slug"] = Value::Null;
                         routes[index]["profile_stage"] = Value::Null;
                     }
-                    if matches!(slot.slug, "fluid" | "gradium") {
+                    if matches!(slot.slug, "fluid" | "gradium") || (slot.slug == "voxtream" && reason == "missing_release") {
                         routes[index]["profile_slug"] = slot.slug.into();
                         routes[index]["profile_stage"] = window.into();
                     }
-                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium") {
+                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium" | "voxtream") {
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }

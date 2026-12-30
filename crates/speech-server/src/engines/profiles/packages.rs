@@ -309,6 +309,14 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
             row["packageReason"] = "missing_release".into();
             continue;
         }
+        #[cfg(speech_profile = "voxtream")]
+        if super::slots::speech_slug(row) == Ok("voxtream") {
+            row["packages"] = json!([]);
+            row["packageReason"] = row["selection_reason"].clone();
+            row["runningReleaseId"] = Value::Null;
+            row["runningReason"] = row["selection_reason"].clone();
+            continue;
+        }
         let result = if snapshot.units().is_none() { Err("packages_absent") } else {
             settings.as_ref().map_err(|e| *e).and_then(|s| describe(row, &sessions, &snapshot, models_root, s))
         };
@@ -505,6 +513,10 @@ pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> 
             target_id: request.target, resource: None,
         };
         super::gradium::validate(&selection)?;
+        return Err("missing_release");
+    }
+    #[cfg(speech_profile = "voxtream")]
+    if request.route_id == super::route_id(&super::voxtream::candidate()) {
         return Err("missing_release");
     }
     let sessions = crate::model_storage::sessions(&st.repo_root);

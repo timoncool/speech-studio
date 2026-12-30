@@ -6,6 +6,67 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
+// Output-only SSE cannot implement this input contract. The transport owns the
+// request until finish drains the last PCM or cancel retires the attempt.
+#[cfg(speech_profile = "voxtream")]
+pub(super) trait WordChannel {
+    fn submit(&mut self, word: &str, pcm: &mut dyn FnMut(&[f32]) -> slots::Check<()>) -> slots::Check<()>;
+    fn finish(&mut self, pcm: &mut dyn FnMut(&[f32]) -> slots::Check<()>) -> slots::Check<()>;
+    fn cancel(&mut self);
+}
+
+#[cfg(speech_profile = "voxtream")]
+pub(super) fn stream_words<C: WordChannel>(
+    session: &mut dyn slots::Session<slots::Tts>, request: SpeechRequest, fields: super::Fields,
+    permitted: bool, cancelled: slots::Cancel<'_>,
+    open: impl FnOnce(&SpeechRequest) -> slots::Check<C>,
+    mut emit: impl FnMut(&[f32]),
+) -> slots::Check<usize> {
+    if !permitted { return Err("permission_required"); }
+    let request = session.process((request, fields), cancelled)?;
+    if cancelled() { return Err("cancelled"); }
+    let mut channel = open(&request)?;
+    let mut samples = 0;
+    let failure = std::cell::Cell::new(None);
+    let mut pcm = |chunk: &[f32]| {
+        if let Some(reason) = failure.get() { return Err(reason); }
+        if cancelled() { failure.set(Some("cancelled")); }
+        else if chunk.is_empty() || chunk.iter().any(|s| !s.is_finite()) {
+            failure.set(Some("invalid_frame"));
+        } else {
+            emit(chunk);
+            samples += chunk.len();
+            if cancelled() { failure.set(Some("cancelled")); }
+        }
+        failure.get().map_or(Ok(()), Err)
+    };
+    let result = (|| {
+        let mut submit = |word: &str| {
+            if cancelled() { return Err("cancelled"); }
+            channel.submit(word, &mut pcm)?;
+            failure.get().map_or(Ok(()), Err)
+        };
+        if request.language.as_deref() == Some("ru") {
+            let phones = request.options.get("phonemes").and_then(Value::as_array).ok_or("missing_contract")?;
+            if phones.len() != request.input.split_whitespace().count() { return Err("invalid_phonemes"); }
+            for word in phones { submit(word.as_str().ok_or("invalid_phonemes")?)?; }
+        } else {
+            for word in request.input.split_whitespace() { submit(word)?; }
+        }
+        if cancelled() { return Err("cancelled"); }
+        channel.finish(&mut pcm)
+    })();
+    let result = if cancelled() { Err("cancelled") }
+        else if let Some(reason) = failure.get() { Err(reason) }
+        else { result };
+    if let Err(reason) = result {
+        channel.cancel();
+        return Err(reason);
+    }
+    if samples == 0 { return Err("empty_audio"); }
+    Ok(samples)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Session {
     pub build: Build,
