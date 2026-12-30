@@ -1,5 +1,6 @@
 use super::*;
 use crate::performance::types::Candidate;
+use crate::speech::jobs::acting::{self, pair, Product};
 use axum::extract::MatchedPath;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -18,12 +19,22 @@ struct Plan {
 #[serde(deny_unknown_fields)]
 struct Command {
     request_id: String,
+    accepted_budget: Option<u32>,
+    side: Option<String>,
+    reveal: Option<Reveal>,
     #[serde(default)]
     accepted_losses: Option<Vec<String>>,
     #[serde(default)]
     cut: Option<[usize; 2]>,
     #[serde(default)]
     confirmation: Option<String>,
+}
+
+#[derive(serde::Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Reveal {
+    preference: Option<String>,
+    both_clear: bool,
 }
 
 struct Intent {
@@ -34,6 +45,10 @@ struct Intent {
     role: String,
     job: Option<String>,
     result: Arc<std::sync::OnceLock<render::Published>>,
+    paired: bool,
+    pair: Arc<std::sync::OnceLock<(plans::Recipe, pair::Record)>>,
+    played: HashSet<String>,
+    revealed: Option<Reveal>,
     confirmation: Option<Uuid>,
     accepted: Option<Uuid>,
 }
@@ -93,9 +108,8 @@ pub(crate) async fn handle(
     let mut response = if operation == "plan" {
         let plan: Plan = serde_json::from_slice(&body).map_err(|_| bad())?;
         let id = uuid(&plan.candidate.request_id)?;
-        if plan.candidate.expected_revision != revision || plan.candidate.performance.budget != 1
-            || plan.candidate.check == Some(false)
-        {
+        let paired = pair::mode(&plan.candidate).map_err(|_| bad())?;
+        if plan.candidate.expected_revision != revision {
             return Err(bad());
         }
         let payload = serde_json::to_vec(&plan).map_err(|_| bad())?;
@@ -120,8 +134,13 @@ pub(crate) async fn handle(
             } else {
                 let (constraints, losses) = preview.diagnostics().ok_or_else(unavailable)?;
                 let keys = preview.keys().ok_or_else(unavailable)?;
-                let reply = json!({"ready":true,"request_id":id.to_string(),"losses":losses,
-                    "constraints":constraints,"render_key":keys.render_key,"target_key":keys.target_key});
+                let reply = if paired {
+                    json!({"ready":true,"request_id":id.to_string(),"losses":losses,
+                        "constraints":constraints,"budget":2})
+                } else {
+                    json!({"ready":true,"request_id":id.to_string(),"losses":losses,
+                        "constraints":constraints,"render_key":keys.render_key,"target_key":keys.target_key})
+                };
                 let mut entries = leases.auditions.entries.lock().await;
                 if entries.contains_key(&id) { return Err(conflict()); }
                 let mut lifetime = lease::Ticket::begin(&state, owner.clone(), nonce, revision,
@@ -129,6 +148,7 @@ pub(crate) async fn handle(
                 let intent = Intent {
                     payload: digest, revision, reply: reply.clone(), preview: Some(preview), role, job: None,
                     result: Arc::default(), confirmation: None, accepted: None,
+                    paired, pair: Arc::default(), played: HashSet::new(), revealed: None,
                 };
                 entries.insert(id, (nonce, Arc::new(Mutex::new(intent))));
                 let history = leases.auditions.clone();
@@ -143,7 +163,7 @@ pub(crate) async fn handle(
         let command: Command = serde_json::from_slice(&body).map_err(|_| bad())?;
         let id = uuid(&command.request_id)?;
         if command.accepted_losses.is_some() != (operation == "request")
-            || command.cut.is_some() != (operation == "audio")
+            || (command.cut.is_some() || command.side.is_some()) != (operation == "audio")
             || command.confirmation.is_some() != (operation == "accept")
         {
             return Err(bad());
@@ -152,6 +172,14 @@ pub(crate) async fn handle(
         if lease != nonce { return Err(denied()); }
         let mut intent = entry.lock_owned().await;
         leases.verify(&owner, nonce)?;
+        if command.accepted_budget != (intent.paired && operation == "request").then_some(2)
+            || command.side.is_some() != (intent.paired && operation == "audio")
+            || command.cut.is_some() != (!intent.paired && operation == "audio")
+            || command.reveal.is_some() != (intent.paired && operation == "recheck")
+            || intent.paired && operation == "accept"
+        {
+            return Err(bad());
+        }
         if operation == "request" {
             let losses = command.accepted_losses.ok_or_else(bad)?;
             if revision != intent.revision || intent.reply["losses"] != json!(losses) {
@@ -165,19 +193,34 @@ pub(crate) async fn handle(
                 })).await)?.map_err(|_| unavailable())?;
                 let mut lifetime = lease::Ticket::begin(&state, owner.clone(), nonce, revision,
                     "audition_request", id, intent.payload.as_bytes()).map_err(|_| denied())?.ok_or_else(conflict)?;
-                let (meta, work) = ticket.spend().map_err(|_| conflict())?;
                 let result = intent.result.clone();
+                let pair_result = intent.pair.clone();
                 let paths = crate::speech::api::paths(&state);
+                let (meta, work): (_, crate::jobs::JobFn) = if intent.paired {
+                    let (meta, work) = ticket.spend_private().map_err(|_| conflict())?;
+                    (meta, Box::new(move |progress| {
+                        let Product::Pair(pair) = work(progress).map_err(|_| "audition_failed")? else {
+                            return Err("pair_required".into());
+                        };
+                        let excluded = matches!(&pair, pair::Record::Excluded { .. });
+                        pair_result.set((recipe, pair)).map_err(|_| "duplicate_audition")?;
+                        if excluded { return Err("audition_failed".into()); }
+                        Ok(Value::Null)
+                    }))
+                } else {
+                    let (meta, work) = ticket.spend().map_err(|_| conflict())?;
+                    (meta, Box::new(move |progress| {
+                        let answer = work(progress).map_err(|_| "audition_failed")?;
+                        let published = render::Published::capture(&paths, recipe, &answer)
+                            .map_err(|_| "audition_unavailable")?;
+                        result.set(published).map_err(|_| "duplicate_audition")?;
+                        Ok(Value::Null)
+                    }))
+                };
                 // The generic cancellation route must never see an unclassified queued probe.
                 let private_jobs = leases.auditions.private_jobs.clone();
                 let mut private = private_jobs.lock().await;
-                let job = state.jobs.enqueue(meta, Box::new(move |progress| {
-                    let answer = work(progress).map_err(|_| "audition_failed".to_string())?;
-                    let published = render::Published::capture(&paths, recipe, &answer)
-                        .map_err(|_| "audition_unavailable".to_string())?;
-                    result.set(published).map_err(|_| "duplicate_audition")?;
-                    Ok(Value::Null)
-                })).await.map_err(|_| conflict())?;
+                let job = state.jobs.enqueue(meta, work).await.map_err(|_| conflict())?;
                 private.insert(job.clone());
                 drop(private);
                 intent.job = Some(job.clone());
@@ -195,7 +238,7 @@ pub(crate) async fn handle(
             let job = intent.job.as_ref().ok_or_else(conflict)?;
             let status = state.jobs.snapshot(job).await.ok_or_else(unavailable)?;
             let done = status["status"] == "done";
-            let published_revision = intent.revision.checked_add(1).ok_or_else(conflict)?;
+            let published_revision = intent.revision.checked_add(u64::from(!intent.paired)).ok_or_else(conflict)?;
             match operation {
                 "status" | "cancel" => {
                     if revision != intent.revision && !(done && revision == published_revision) {
@@ -206,8 +249,60 @@ pub(crate) async fn handle(
                     let report = if operation == "cancel" {
                         state.jobs.cancel(job).await.map_err(|_| conflict())?
                     } else { status };
-                    Json(json!({"status":report["status"],"rev":current,
-                        "take":intent.result.get().filter(|_| done).map(|p| p.number)})).into_response()
+                    if intent.paired {
+                        let mut reply = json!({"status":report["status"],"rev":current});
+                        if done {
+                            let Some((_, pair::Record::Ready(pair))) = intent.pair.get() else {
+                                return Err(unavailable());
+                            };
+                            reply["sides"] = json!(pair.ids());
+                        } else if matches!(report["status"].as_str(), Some("error" | "cancelled")) {
+                            reply["outcome"] = json!("excluded");
+                            if let Some((_, pair::Record::Excluded { checked, reason })) = intent.pair.get() {
+                                reply["reason"] = json!(reason);
+                                reply["checked"] = json!(checked.len());
+                            }
+                        }
+                        Json(reply).into_response()
+                    } else {
+                        Json(json!({"status":report["status"],"rev":current,
+                            "take":intent.result.get().filter(|_| done).map(|p| p.number)})).into_response()
+                    }
+                }
+                "audio" | "recheck" if intent.paired && done && revision == published_revision => {
+                    app::joined(tokio::task::spawn_blocking(app::carry(move || {
+                        let result = intent.pair.clone();
+                        let Some((recipe, pair::Record::Ready(pair))) = result.get() else {
+                            return Err(unavailable());
+                        };
+                        let snap = &recipe.plan.snapshot;
+                        let access = capture::Access::bind(&state, &headers, pid.clone(), revision,
+                            snap.block_id.clone(), Some(intent.role.clone())).map_err(|_| denied())?;
+                        let paths = crate::speech::api::paths(&state);
+                        let book = acting::read_book(&paths, &pid, revision).map_err(|_| changed())?;
+                        pair.verify(&book).map_err(|_| changed())?;
+                        recipe.current(&state, &headers, &access, &book, revision).map_err(|_| changed())?;
+                        let reply = if let Some(id) = command.side {
+                            let wav = pair.audio(&id).map_err(|_| bad())?;
+                            intent.played.insert(id);
+                            ([(header::CONTENT_TYPE,"audio/wav")], wav).into_response()
+                        } else {
+                            let reveal = command.reveal.ok_or_else(bad)?;
+                            if intent.played.len() != 2 || reveal.preference.as_ref().is_some_and(|id| !intent.played.contains(id))
+                                || intent.revealed.as_ref().is_some_and(|prior| prior != &reveal)
+                            {
+                                return Err(conflict());
+                            }
+                            let key = crate::speech::acting::language::key(&snap.reading.selected);
+                            let text = book.reading_revisions.get(&key).ok_or_else(changed)?;
+                            let mut report = pair.reveal(&recipe.plan, text, reveal.both_clear).map_err(|_| unavailable())?;
+                            report["preference"] = json!(reveal.preference);
+                            intent.revealed = Some(reveal);
+                            Json(report).into_response()
+                        };
+                        access.check_block(&state, &headers, None).map_err(|_| changed())?;
+                        Ok::<_, Response>(reply)
+                    })).await)??
                 }
                 "audio" | "recheck" | "accept" if done && revision == published_revision => {
                     let owner = owner.clone();
@@ -331,6 +426,15 @@ mod tests {
         let reply: Value = serde_json::from_slice(&to_bytes(review.into_body(), 4096).await.unwrap()).unwrap();
         assert_eq!(reply["required"]["reading"], true);
         assert_eq!(reply["ready"], false);
+        let mut pair = plan.clone();
+        pair["candidate"]["performance"]["variant"] = json!("pair");
+        pair["candidate"]["rate"] = json!(1.1);
+        assert_eq!(send(post("plan", pair.clone())).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        pair["candidate"]["performance"]["budget"] = json!(2);
+        let paired = send(post("plan", pair)).await.unwrap();
+        assert_eq!(paired.status(), StatusCode::OK);
+        let paired: Value = serde_json::from_slice(&to_bytes(paired.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(paired, reply);
         let native = AppState::author_audition("book", "one", nonce, 1, "plan", plan).await.unwrap();
         assert_eq!(native, reply);
         let style = json!({"request_id":Uuid::new_v4().to_string(),"expected_revision":1,"action":"list"});

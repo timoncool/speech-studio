@@ -7,10 +7,10 @@ use crate::speech::preparation::reading_map::MappedReading;
 use crate::speech::acting_api::capture::Access;
 use crate::performance::compile;
 use axum::http::HeaderMap;
-use crate::jobs::{JobFn, JobMeta};
+use crate::jobs::{JobMeta, ProgressFn};
 
 mod replay_dictionary;
-mod render;
+pub(in crate::speech) mod pair;
 mod attestation;
 #[cfg(test)]
 mod tests;
@@ -20,17 +20,32 @@ mod source_tests;
 #[cfg(test)]
 mod plan_tests;
 
+pub(in crate::speech) enum Product {
+    Single(Value),
+    Pair(pair::Record),
+}
+
+type Work = Box<dyn FnOnce(ProgressFn) -> Result<Product, String> + Send>;
+
 pub(in crate::speech) struct Ticket {
     actor: String,
-    job: Option<(JobMeta, JobFn)>,
+    job: Option<(JobMeta, Work)>,
 }
 
 impl Ticket {
-    pub(in crate::speech) fn spend(&mut self) -> Result<(JobMeta, JobFn), String> {
+    pub(in crate::speech) fn spend_private(&mut self) -> Result<(JobMeta, Work), String> {
         if self.actor != crate::app::current_actor() {
             return Err("acting_forbidden".into());
         }
         self.job.take().ok_or_else(|| "candidate already spent".into())
+    }
+
+    pub(in crate::speech) fn spend(&mut self) -> Result<(JobMeta, crate::jobs::JobFn), String> {
+        let (meta, work) = self.spend_private()?;
+        Ok((meta, Box::new(move |progress| match work(progress)? {
+            Product::Single(value) => Ok(value),
+            Product::Pair(_) => Err("private result required".into()),
+        })))
     }
 }
 
@@ -52,8 +67,9 @@ impl Inputs {
     ) -> Result<Ticket, String> {
         let paths = crate::speech::api::paths(&state);
         let snapshot = &self.snapshot;
+        let paired = pair::mode(&self.candidate)?;
         if access.target() != (snapshot.project_id.as_str(), snapshot.block_id.as_str())
-            || plan.losses != accepted_losses || self.candidate.performance.budget != 1
+            || plan.losses != accepted_losses
             || plan.route != pt::Route::TtsStyle || !plan.commands.is_empty() || plan.conversion.is_some()
         {
             return Err("unconfirmed or unsupported candidate".into());
@@ -73,7 +89,10 @@ impl Inputs {
         attempt.current()?;
         Ok(Ticket {
             actor: crate::app::current_actor(),
-            job: Some((meta, Box::new(move |_| attempt.run()))),
+            job: Some((meta, Box::new(move |_| {
+                if paired { Ok(Product::Pair(attempt.run_pair())) }
+                else { attempt.run().map(Product::Single) }
+            }))),
         })
     }
 }
@@ -344,7 +363,15 @@ impl Inputs {
         let voice_kind = if preset.is_some() { pt::VoiceKind::Preset } else { pt::VoiceKind::Clone };
         let params = book.checked_params(block)?;
         let turn = last_attempt(block, 1)?;
-        let seed = seed(block, &params, turn, candidate.performance.seed.as_deref())?;
+        // Reassembling a preview must not draw another seed for this intent.
+        let draw = (candidate.performance.variant == "pair" && params.seed_mode == "random"
+            && params.model_profile.as_ref().is_none_or(|profile| !profile.request.contains_key("seed")))
+            .then(|| {
+                let digest = blake3::hash(candidate.request_id.as_bytes());
+                let bytes = digest.as_bytes()[..8].try_into().expect("eight seed bytes");
+                (u64::from_le_bytes(bytes) % tts_host::SEED_RANGE).to_string()
+            });
+        let seed = seed(block, &params, turn, candidate.performance.seed.as_deref().or(draw.as_deref()))?;
         let blocks = [(0, block)];
         let selection = QueuedSelection::capture_scope(paths, &book, &blocks, &[])?;
         if let Some((_, error)) = engines_not_ready(paths, &book, &blocks, Some(&selection)) {
