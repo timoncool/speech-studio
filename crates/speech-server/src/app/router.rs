@@ -317,12 +317,22 @@ impl AppState {
         Ok(request)
     }
 
+    pub fn with_line_private_audition(mut request: axum::extract::Request, enabled: bool) -> axum::extract::Request {
+        if enabled {
+            request.extensions_mut().insert(acting_api::line::PrivateEnabled);
+        } else {
+            request.extensions_mut().remove::<acting_api::line::PrivateEnabled>();
+        }
+        request
+    }
+
     /// Only native IPC can opt the author window into the line editor.
     pub fn author_line_request(
         port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, bid: &str,
         line_enabled: bool, operation: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
-        if !matches!(operation, "analyze" | "listen" | "recheck" | "preview")
+        if !matches!(operation, "analyze" | "listen" | "recheck" | "preview"
+            | "audition/plan" | "audition/start" | "audition/listen")
             || bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':'])
             || bid.chars().any(char::is_control)
         {
@@ -500,6 +510,7 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
     if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| {
         route.as_str() == "/projects/{pid}/performance/audition/request"
             || route.as_str().starts_with("/projects/{pid}/performance/batch/")
+            || route.as_str().starts_with("/projects/{pid}/blocks/{bid}/performance/line/audition/")
     }) {
         // Disconnecting between spending the ticket and recording the queue ID
         // must not leave a replay with neither a ticket nor a receipt.
@@ -980,6 +991,27 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/blocks/{bid}/performance/line/preview",
             post(acting_api::line::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/audition/plan",
+            post(acting_api::line::audition)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/audition/start",
+            post(acting_api::line::audition)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/audition/listen",
+            post(acting_api::line::audition)
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),

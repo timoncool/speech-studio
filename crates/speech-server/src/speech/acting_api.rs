@@ -11,6 +11,15 @@ pub(crate) mod capture {
     include!("acting_api/capture.rs");
 
     impl Captures {
+        pub(super) fn live_line(&self, id: Uuid, nonce: Uuid) -> bool {
+            self.entry(id).is_ok_and(|entry| entry.lock().is_ok_and(|recording| {
+                recording.access.nonce == nonce && !recording.cancelled && !recording.consumed
+                    && recording.signal.is_some() && recording.confirmed.as_ref().is_some_and(|sample| {
+                        sample.storage == Storage::Session && sample.purpose == Purpose::Line && sample.consent
+                    })
+            }))
+        }
+
         pub(super) fn with_line<T>(
             &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid,
             operation: impl FnOnce(&PerformanceSample, &[f32]) -> Result<T, String>,
@@ -104,7 +113,7 @@ pub(crate) mod capture {
         }
 
         // Deletion takes the recording lock before the project writer.
-        pub(super) fn with_confirmed<T>(
+        pub(in crate::speech) fn with_confirmed<T>(
             &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid,
             operation: impl FnOnce(&PerformanceSample) -> Result<T, String>,
         ) -> Result<T, String> {
@@ -285,7 +294,7 @@ fn snapshot(state: &AppState, pid: &str, expected: Option<u64>) -> Result<(u64, 
 
 pub(crate) async fn discover(
     State(state): State<AppState>, Path(pid): Path<String>, Extension(Expected(expected)): Extension<Expected>,
-    batch: Option<Extension<BatchEnabled>>, headers: HeaderMap,
+    batch: Option<Extension<BatchEnabled>>, private: Option<Extension<line::PrivateEnabled>>, headers: HeaderMap,
 ) -> Result<Response, Response> {
     let (owner, nonce) = credentials(&headers, pid)?;
     let leases = state.acting_leases.clone();
@@ -293,9 +302,10 @@ pub(crate) async fn discover(
         leases.verify(&owner, id)?;
     }
     let book = owner.pid.clone();
-    let enabled = batch.is_some() && !state.acting.current().m2;
+    let available = !state.acting.current().m2;
     let (rev, mut body) = app::joined(tokio::task::spawn_blocking(app::carry(move || snapshot(&state, &book, expected))).await)??;
-    body["batchEnabled"] = json!(enabled);
+    body["batchEnabled"] = json!(batch.is_some() && available);
+    body["linePrivateAuditionEnabled"] = json!(private.is_some() && available);
     let id = leases.open(owner, nonce)?;
     let mut response = Json(body).into_response();
     let mut token = HeaderValue::from_str(&id.to_string()).expect("UUID header");

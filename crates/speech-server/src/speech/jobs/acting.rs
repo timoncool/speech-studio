@@ -10,7 +10,10 @@ use axum::http::HeaderMap;
 use crate::jobs::{JobMeta, ProgressFn};
 
 mod replay_dictionary;
-pub(in crate::speech) mod pair;
+pub(in crate::speech) mod pair {
+    include!("acting/pair.rs");
+    include!("acting/private.rs");
+}
 pub(in crate::speech) mod line;
 mod attestation;
 #[cfg(test)]
@@ -51,6 +54,7 @@ impl Ticket {
 }
 
 struct Attempt {
+    session_line: Option<pt::PerformanceSample>,
     inputs: Inputs,
     plan: pt::PerformancePlan,
     keys: compile::Keys,
@@ -86,7 +90,7 @@ impl Inputs {
         let recognition = crate::app::recognition::CheckModel::selected(&paths.repo_root, &paths.models_root)?;
         recognition.supports(&snapshot.language_plan.speech_lang.effective, true)?;
         let meta = JobMeta::probe(Some(&snapshot.project_id));
-        let attempt = Attempt { inputs: self, state, headers, access, plan, rows, keys, recognition };
+        let attempt = Attempt { session_line: None, inputs: self, state, headers, access, plan, rows, keys, recognition };
         attempt.current()?;
         Ok(Ticket {
             actor: crate::app::current_actor(),
@@ -134,6 +138,19 @@ impl Attempt {
         }
         let context = context(&book, block, &self.rows)?;
         self.plan.check_current_binding(context.binding).map_err(|e| format!("{e:?}"))?;
+        if let Some(sample) = &self.session_line {
+            let id = uuid::Uuid::parse_str(&sample.id).map_err(|_| "line_mismatch")?;
+            self.state.acting_leases.captures.with_confirmed(&self.state, &self.headers, &self.access, id, |live| {
+                if live != sample || live.storage != pt::Storage::Session || !live.consent
+                    || live.purpose != pt::Purpose::Line || self.plan.route != pt::Route::TtsLine
+                {
+                    return Err("line_mismatch".into());
+                }
+                self.plan.check(Some(live)).map_err(|_| "line_mismatch".to_owned())
+            })?;
+            self.guard()?;
+            return Ok(book);
+        }
         let sample = self.plan.sample.as_ref().map(|reference| {
             doc.samples.iter().flatten().find(|s| s.id == reference.id && s.purpose == reference.purpose
                 && s.consent && context.style == Some(&format!("{}@{}", s.id, s.rev)))

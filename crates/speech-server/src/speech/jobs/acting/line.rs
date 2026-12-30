@@ -123,7 +123,7 @@ impl Target {
         self, paths: &SpeechPaths, book: &SpeechProject, candidate: &Candidate, fingerprint: &str,
         sample: &PerformanceSample, current: &LineReviewContext, evidence: &LineReviewEvidence,
         focus: Option<&Focus>,
-    ) -> Result<PerformancePlan, String> {
+    ) -> Result<(PerformancePlan, Inputs, Vec<Row>), String> {
         let pid = &current.project_id;
         let bid = &current.block_id;
         let block = book.blocks().find(|b| &b.id == bid && !b.hidden).ok_or("request_conflict")?;
@@ -169,7 +169,7 @@ impl Target {
         }).map_err(|_| "line_mismatch")?;
         plan.check_current_binding(binding)?;
         inputs.check_plan(paths, &plan, &self.rows).map_err(|_| "request_conflict")?;
-        Ok(plan)
+        Ok((plan, inputs, self.rows))
     }
 }
 

@@ -91,6 +91,28 @@ Both actions require an `application/json` object of at most 1024 bytes, with no
 
 `POST /setup/catalogue/rollback` (no body required) swaps the active metadata with the verified `components.previous.snapshot`, so the swap itself can be reversed. It does not lower `highest_revision`. Missing previous metadata returns 409 `no_rollback`; other failures return 500 `rollback_failed`. These routes only affect catalogue metadata (the setup manifest's download URL, size and SHA-256 pins). They do not install or roll back binaries or models, or change the selected model.
 
+# Private session line auditions
+
+The native author must opt in separately with `AppState::with_line_private_audition`
+on discovery and each line request. GET `/projects/{pid}/performance` reports
+`linePrivateAuditionEnabled` (default false). Line editor access alone is insufficient.
+POST JSON (64 KiB maximum, no query) under
+`/projects/{pid}/blocks/{bid}/performance/line/audition/` with the same window,
+editor, nonce and X-Project-Rev as the reviewed session recording. Include a fresh
+canonical UUID `request_id` and the current `review_id` in each body.
+
+- `plan`: add `confirmed:{language:true,reading:true,protected:boolean}`
+  (protected must be true for protected lines). Returns `{plan_id,variant:"line",budget:1,losses}`.
+- `start`: add the four fields returned by plan unchanged. Spends the plan once,
+  waits for the private local job and returns only `{result_id}`. Replay the exact
+  plan or start body to recover a lost reply while that stage is still current.
+- `listen`: add `result_id`. Consumes the result and returns no-store audio/wav.
+  Never put an ID or confirmation in the URL.
+
+The plan and its audio share a 120-second lifetime capped by the lease.
+Replacement, recheck, revocation, close, project changes and restart invalidate
+access. No project recording, saved take, library voice, archive or agent tool.
+
 # Private performance batches
 
 Use only when the native author GET `/projects/{pid}/performance` reports
