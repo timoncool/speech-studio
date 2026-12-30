@@ -32,11 +32,16 @@ fn hint(chars: &[char], i: usize) -> Option<&'static str> {
     }
 }
 
+fn whole_occurrence(source: &str, start: usize) -> bool {
+    is_grapheme_boundary(source, start) && is_grapheme_boundary(source, start + 1)
+        && source.chars().take(start).last() != Some('\u{200d}')
+}
+
 pub(super) fn wire(source: &str, prepared: &str, s: &Selection) -> Result<String, &'static str> {
     if prepared != source.trim() { return Err("unmapped_text"); }
-    if s.start.checked_add(1) != Some(s.end) || s.literal.chars().count() != 1
+    if source.len() > 64 * 1024 || s.start.checked_add(1) != Some(s.end) || s.literal.chars().count() != 1
         || !source.chars().nth(s.start).is_some_and(|c| han(c) && s.literal.starts_with(c))
-        || !is_grapheme_boundary(source, s.start) || !is_grapheme_boundary(source, s.end)
+        || !whole_occurrence(source, s.start)
         || source.contains(['<','>','|','[',']','{','}'])
     {
         return Err("invalid_occurrence");
@@ -45,15 +50,17 @@ pub(super) fn wire(source: &str, prepared: &str, s: &Selection) -> Result<String
     if !(b'1'..=b'5').contains(tone) || syllable.is_empty() || !syllable.iter().all(u8::is_ascii_lowercase) {
         return Err("invalid_pinyin");
     }
-    // CORE validates offsets against the untrimmed document and requires identical inputs.
-    let tagged = drama3::mandarin_wire(source, source, s.start, s.end, &s.literal, &s.pinyin)
+    // The public offsets belong to the original document; CORE takes two identical strings.
+    let leading = source[..source.len() - source.trim_start().len()].chars().count();
+    let start = s.start.checked_sub(leading).ok_or("invalid_occurrence")?;
+    let tagged = drama3::mandarin_wire(source.trim(), prepared, start, start + 1, &s.literal, &s.pinyin)
         .ok_or("invalid_pinyin")?;
-    let before: String = source.chars().take(s.start).collect();
-    let after: String = source.chars().skip(s.end).collect();
-    if tagged.trim() != format!("{before}<|phoneme_start|>{}<|phoneme_end|>{after}", s.pinyin).trim() {
+    let before: String = prepared.chars().take(start).collect();
+    let after: String = prepared.chars().skip(start + 1).collect();
+    if tagged != format!("{before}<|phoneme_start|>{}<|phoneme_end|>{after}", s.pinyin) {
         return Err("invalid_pinyin");
     }
-    Ok(tagged.trim().into())
+    Ok(tagged)
 }
 
 pub(super) fn reference(paths: &jobs::SpeechPaths, take: &project::Take) -> Result<Value, &'static str> {
@@ -135,7 +142,7 @@ pub(super) fn reply(
         let mut words = Vec::new();
         for (i, &c) in chars.iter().enumerate() {
             if !han(c) { continue; }
-            let invalid = !is_grapheme_boundary(&block.text, i) || !is_grapheme_boundary(&block.text, i+1);
+            let invalid = !whole_occurrence(&block.text, i);
             words.push(json!({"start":i,"end":i+1,"literal":c,"lexical_hint":hint(&chars,i),
                 "reason":if invalid { Some("invalid_grapheme") } else { reason }}));
         }
@@ -155,7 +162,9 @@ fn occurrences_and_tones() {
     let mut s = Selection { start:6, end:7, literal:"行".into(), pinyin:"xing2".into() };
     assert_eq!(wire(text, text, &s).unwrap(), "我到银行看他<|phoneme_start|>xing2<|phoneme_end|>走。");
     let quoted = "  “𠀀银”行走 ";
-    assert!(wire(quoted, quoted.trim(), &s).is_ok());
+    assert_eq!(wire(quoted, quoted.trim(), &s).unwrap(), "“𠀀银”<|phoneme_start|>xing2<|phoneme_end|>走");
+    let joined = "我到银行看\u{200d}行走。";
+    assert_eq!(wire(joined, joined, &s), Err("invalid_occurrence"));
     assert!(wire(quoted, quoted, &s).is_err());
     for tail in ["\u{fe00}", "\u{301}", "\u{200d}", "\u{e0100}"] {
         let split = format!("我到银行看他行{tail}走。");

@@ -330,13 +330,9 @@ fn real_preparation_preserves_seed_and_rejects_dictionary_and_fixture_substituti
     assert_eq!(source(&paths, "book", &book, block, 3, &words::scan(&block.text)).unwrap_err(), "unmapped_text");
 }
 
-#[tokio::test]
-async fn mandarin_native_route_and_private_reopen() {
-    if !crate::mcp::isolated_test("speech::stress_audition::tests::mandarin_native_route_and_private_reopen") { return; }
-    let root = tempfile::tempdir().unwrap();
-    let state = AppState::new(root.path());
+fn mandarin_router(state: AppState, text: &str, mode: &'static str) -> (axum::Router, Arc<Boundary>) {
     let paths = api::paths(&state);
-    let mut book = fixture(&paths, "我到银行看他行走。");
+    let mut book = fixture(&paths, text);
     let engine = crate::engines::models::DRAMA_TTS;
     book.settings.engine = engine.into();
     book.settings.lang = "zh".into();
@@ -358,23 +354,83 @@ async fn mandarin_native_route_and_private_reopen() {
             source_revision:None, restrictions:project::Restrictions::Unknown,
         },
         language:Some("zh".into()), direction_digest:None, engine_speed:Some(1.0),
-        rates:vec![1.0], rate_chars:vec![9], fit_stretch:1.0,
+        rates:vec![1.0], rate_chars:vec![text.chars().count()], fit_stretch:1.0,
     });
     drop(input);
     storage::save(&paths.workspace, "book", &book).unwrap();
-    let host = |mode: &'static str| Arc::new(Boundary {
+    let boundary = Arc::new(Boundary {
         mode, calls:AtomicUsize::new(0), entered:Default::default(),
         release:Mutex::new(std::sync::mpsc::channel().1),
     });
-    let saved = storage::load(&paths.workspace, "book").unwrap();
-    let block = &saved.chapters[0].blocks[0];
-    let source = source(&paths, "book", &saved, block, 3, &[]).unwrap();
-    let denied = mandarin::reply(None, Ok(source), json!({}), Plans(Default::default(), host("ru-only")),
-        "window:main".into(), &paths, &saved, block, 1).unwrap();
-    assert_eq!(denied["reason"], "missing_contract");
-    let boundary = host("zh");
     ROUTER_HOST.set(Some(boundary.clone()));
-    let api = crate::build_router(state);
+    (crate::build_router(state), boundary)
+}
+
+#[tokio::test]
+async fn mandarin_scalar_offsets_and_graphemes() {
+    if !crate::mcp::isolated_test("speech::stress_audition::tests::mandarin_scalar_offsets_and_graphemes") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let text = "“𠀀银”行走行\u{fe00}。";
+    let (api, boundary) = mandarin_router(AppState::new(root.path()), text, "zh");
+    let preview = |start: usize| {
+        let body = json!({"take":3,"selection":{"start":start,"end":start+1,"literal":"行","pinyin":"xing2"}});
+        let request = AppState::author_stress_audition_request(8797, "book", "line", 1, "preview", body).unwrap();
+        api.clone().oneshot(request)
+    };
+    let reply = response_json(preview(4).await.unwrap()).await;
+    assert_eq!(reply["source"], text);
+    assert_eq!(reply["engine_text"], "“𠀀银”<|phoneme_start|>xing2<|phoneme_end|>走行\u{fe00}。");
+    for start in [5, 6] {
+        let response = preview(start).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let error: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(error["error"], "invalid_occurrence");
+        assert!(error.get("preview_token").is_none());
+    }
+    assert_eq!(boundary.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mandarin_rejects_adapter_deletions() {
+    if !crate::mcp::isolated_test("speech::stress_audition::tests::mandarin_rejects_adapter_deletions") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let (api, boundary) = mandarin_router(AppState::new(root.path()), ",我到银行看他行走。", "zh");
+    let body = json!({"take":3,"selection":{"start":7,"end":8,"literal":"行","pinyin":"xing2"}});
+    let request = AppState::author_stress_audition_request(8797, "book", "line", 1, "preview", body).unwrap();
+    let response = api.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let error: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+    assert_eq!(error["error"], "unmapped_text");
+    assert_eq!(boundary.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mandarin_requires_its_own_transport() {
+    if !crate::mcp::isolated_test("speech::stress_audition::tests::mandarin_requires_its_own_transport") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let (api, boundary) = mandarin_router(AppState::new(root.path()), "我到银行看他行走。", "ru-only");
+    for (operation, body, status) in [
+        ("words", json!({"take":3}), StatusCode::OK),
+        ("preview", json!({"take":3,"selection":{"start":6,"end":7,"literal":"行","pinyin":"xing2"}}),
+            StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let request = AppState::author_stress_audition_request(8797, "book", "line", 1, operation, body).unwrap();
+        let response = api.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), status);
+        let reply: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+        assert_eq!(reply["reason"], "missing_contract");
+        assert!(reply["preview_token"].is_null());
+    }
+    assert_eq!(boundary.calls.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mandarin_native_route_and_private_reopen() {
+    if !crate::mcp::isolated_test("speech::stress_audition::tests::mandarin_native_route_and_private_reopen") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let paths = api::paths(&state);
+    let (api, boundary) = mandarin_router(state, "我到银行看他行走。", "zh");
     let post = |revision, operation: &str, body| {
         let request = AppState::author_stress_audition_request(8797, "book", "line", revision, operation, body).unwrap();
         api.clone().oneshot(request)
@@ -383,6 +439,12 @@ async fn mandarin_native_route_and_private_reopen() {
     assert_eq!(words["words"][3]["lexical_hint"], "hang2");
     assert_eq!(words["words"][6]["lexical_hint"], "xing2");
     let selection = json!({"take":3,"selection":{"start":6,"end":7,"literal":"行","pinyin":"xing2"}});
+    for bad in ["xing0", "xíng", "XING2", "xing2zou3", "zz2"] {
+        let mut invalid = selection.clone();
+        invalid["selection"]["pinyin"] = json!(bad);
+        assert_eq!(post(1, "preview", invalid).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    assert_eq!(boundary.calls.load(Ordering::SeqCst), 0);
     for field in ["vowel", "ipa", "unknown"] {
         let mut invalid = selection.clone();
         invalid["selection"][field] = json!(0);
@@ -412,6 +474,22 @@ async fn mandarin_native_route_and_private_reopen() {
     assert_eq!(post(2, "pinyin-assess", hearing).await.unwrap().status(), StatusCode::CONFLICT);
     let reopened = response_json(read(3).await.unwrap()).await;
     assert_eq!(reopened["pinyin_receipt"]["assessment"]["pinyin"], "hang2");
+    for (operation, body) in [
+        ("pinyin-receipt", json!({"take":4})),
+        ("pinyin-assess", json!({"take":4,"assessment":"clear"})),
+    ] {
+        for (header, value) in [("x-speech-window", "other"), ("x-speech-agent", "1")] {
+            let mut request = AppState::author_stress_audition_request(
+                8797, "book", "line", 3, operation, body.clone(),
+            ).unwrap();
+            request.headers_mut().insert(header, value.parse().unwrap());
+            let denied = api.clone().oneshot(request).await.unwrap();
+            assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+            let error = String::from_utf8(to_bytes(denied.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+            for key in ["pinyin_receipt", "xing2", "hang2"] { assert!(!error.contains(key)); }
+        }
+    }
+    assert_eq!(response_json(read(3).await.unwrap()).await, reopened);
     let stored = storage::load(&paths.workspace, "book").unwrap();
     let public = serde_json::to_string(&stored).unwrap();
     for key in ["pinyin_receipt", "xing2", "hang2"] { assert!(!public.contains(key)); }
@@ -435,12 +513,25 @@ async fn mandarin_native_route_and_private_reopen() {
     assert_eq!(unsure["pinyin_receipt"]["assessment"]["kind"], "uncertain");
     let reply = response_json(post(5, "pinyin-assess", json!({"take":4,"assessment":"clear"})).await.unwrap()).await;
     assert!(reply["pinyin_receipt"]["assessment"].is_null());
+    let source = jobs::takes_dir(&paths, "book").join("line-3.wav");
+    let original = std::fs::read(&source).unwrap();
+    let mut changed = original.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    std::fs::write(&source, changed).unwrap();
+    assert_eq!(read(6).await.unwrap().status(), StatusCode::CONFLICT);
+    let assess = json!({"take":4,"assessment":"uncertain"});
+    assert_eq!(post(6, "pinyin-assess", assess).await.unwrap().status(), StatusCode::CONFLICT);
+    std::fs::write(source, original).unwrap();
+    assert_eq!(response_json(read(6).await.unwrap()).await, reply);
     let audio = jobs::takes_dir(&paths, "book").join("line-4.flac");
     let mut bytes = std::fs::read(&audio).unwrap();
     bytes[5] ^= 1;
     std::fs::write(audio, bytes).unwrap();
     assert_eq!(read(6).await.unwrap().status(), StatusCode::CONFLICT);
     let mut replaced = stored.clone();
+    replaced.chapters[0].blocks[0].takes.remove(0);
+    assert!(!stored.pinyin_receipts[0].matches("book", &replaced));
+    replaced = stored.clone();
     replaced.chapters[0].blocks[0].takes.last_mut().unwrap().created += 1;
     assert!(!stored.pinyin_receipts[0].matches("book", &replaced));
     replaced = stored.clone();

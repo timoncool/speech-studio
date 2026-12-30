@@ -321,7 +321,21 @@ fn source(
     {
         return Err("unmapped_text");
     }
-    let wire = if zh { prepared.text.clone() } else { single_phrase(&prepared.text)? };
+    let wire = if zh {
+        // The original Drama take uses the adapter's quote folding. Native pinyin
+        // keeps the author's punctuation and scalar positions in prepared.text.
+        let (adapted, _) = text::for_engine(&prepared.text, "zh", engine);
+        if adapted.chars().count() != prepared.text.chars().count()
+            || !prepared.text.chars().zip(adapted.chars()).all(|(original, output)| {
+                original == output || matches!(output, '"' | '\'')
+            })
+        {
+            return Err("unmapped_text");
+        }
+        adapted
+    } else {
+        single_phrase(&prepared.text)?
+    };
     if wire != prepared.engine_text || jobs::block_identity(paths, book, block)
         .map_err(|_| "preparation_failed")?.render != take.key
     {

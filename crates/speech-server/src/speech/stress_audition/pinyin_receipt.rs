@@ -54,7 +54,7 @@ impl Receipt {
         })
     }
 
-    fn target<'a>(&self, pid: &str, book: &'a project::SpeechProject) -> Option<&'a project::Take> {
+    fn targets<'a>(&self, pid: &str, book: &'a project::SpeechProject) -> Option<(&'a project::Take, &'a project::Take)> {
         if pid != self.pid { return None; }
         let mut blocks = book.blocks().filter(|b| b.id == self.bid);
         let block = blocks.next()?;
@@ -63,25 +63,37 @@ impl Receipt {
         }
         let mut takes = block.takes.iter().filter(|t| t.n == self.take);
         let take = takes.next()?;
-        (takes.next().is_none() && binding(take) == self.binding).then_some(take)
+        let mut sources = block.takes.iter().filter(|t| t.n == self.source_take);
+        let source = sources.next()?;
+        if takes.next().is_some() || sources.next().is_some() || binding(take) != self.binding
+            || !matches!(source.source.as_str(), "synth" | "multitake")
+            || source.text != block.text || source.key != take.key || source.seed != take.seed
+            || source.voice != take.voice || source.engine != take.engine
+        {
+            return None;
+        }
+        Some((take, source))
     }
 
     pub(in crate::speech) fn matches(&self, pid: &str, book: &project::SpeechProject) -> bool {
-        self.target(pid, book).is_some()
+        self.targets(pid, book).is_some()
     }
 
     pub(in crate::speech) fn verify(&self, workspace: &std::path::Path, pid: &str, book: &project::SpeechProject) -> Result<(), String> {
-        let take = self.target(pid, book).ok_or("stale_receipt")?;
+        let (candidate, source) = self.targets(pid, book).ok_or("stale_receipt")?;
         let dir = workspace.join(pid).join("takes");
-        let path = dir.join(&take.file);
-        if !api::safe_file(&take.file) || take.file.contains(':') || !dir.symlink_metadata().is_ok_and(|m| m.is_dir())
-            || !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == take.bytes)
-        {
-            return Err("stale_receipt".into());
+        if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) { return Err("stale_receipt".into()); }
+        for (take, expected) in [(candidate, &self.audio), (source, &self.source_audio)] {
+            let path = dir.join(&take.file);
+            if !api::safe_file(&take.file) || take.file.contains(':')
+                || !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == take.bytes)
+            {
+                return Err("stale_receipt".into());
+            }
+            let file = std::fs::File::open(path).map_err(|_| "stale_receipt")?;
+            let digest = blake3::Hasher::new().update_reader(file).map_err(|_| "stale_receipt")?.finalize();
+            if digest.to_hex().as_str() != expected.as_str() { return Err("stale_receipt".into()); }
         }
-        let file = std::fs::File::open(path).map_err(|_| "stale_receipt")?;
-        let digest = blake3::Hasher::new().update_reader(file).map_err(|_| "stale_receipt")?.finalize();
-        if digest.to_hex().as_str() != self.audio { return Err("stale_receipt".into()); }
         Ok(())
     }
 }
