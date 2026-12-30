@@ -37,7 +37,7 @@ fn check_pe(mut file: &File, path: &Path) -> Result<(), DlError> {
         return Err(failure("drama_arch"));
     }
     let imports = pe::imported_libraries(path).map_err(|_| invalid())?;
-    if imports.is_empty() || imports.iter().any(|name| {
+    if !imports.iter().any(|name| name.eq_ignore_ascii_case("cublas64_13.dll")) || imports.iter().any(|name| {
         !name.to_ascii_lowercase().ends_with(".dll") || name.contains(['/', '\\', ':'])
     }) {
         return Err(failure("drama_imports"));
@@ -94,7 +94,9 @@ pub(crate) fn verify(f: &FileSpec, path: &Path, cancel: &dyn Fn() -> bool, hashe
         return Err(cancelled());
     }
     let pin = platform::DRAMA_ENGINE;
-    if f.extract != Extract::None || f.size != pin.size || f.sha256 != pin.sha256 {
+    if f.extract != Extract::None || f.dest_rel != pin.dest_rel || f.url != pin.url
+        || f.size != pin.size || f.sha256 != pin.sha256
+    {
         return Err(failure("drama_pin_mismatch"));
     }
     let meta = std::fs::symlink_metadata(path).map_err(io_error)?;

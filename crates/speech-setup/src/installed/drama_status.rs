@@ -13,6 +13,8 @@ pub enum DramaState {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DramaRuntime {
+    #[serde(skip)]
+    verified: Option<FileSpec>,
     pub state: DramaState,
     pub current_version: Option<&'static str>,
     pub expected_version: Option<&'static str>,
@@ -24,8 +26,33 @@ pub struct DramaRuntime {
 }
 
 impl DramaRuntime {
+    pub fn verified_pin(&self) -> Option<&FileSpec> {
+        self.verified.as_ref()
+    }
+
     pub(crate) fn is_pin(&self) -> bool {
-        matches!(self.state, DramaState::Confirmed | DramaState::Outdated)
+        self.verified.is_some()
+    }
+
+    fn from_verification(result: Result<(), DlError>) -> Self {
+        let (state, reason) = match result {
+            Ok(()) => (DramaState::Outdated, "drama_runtime_unverified"),
+            Err(e) if e.code == "busy" => (DramaState::Busy, e.code),
+            Err(e) if e.code == "missing" => (DramaState::Missing, e.code),
+            Err(e) => (DramaState::Incompatible, e.code),
+        };
+        let verified = (state == DramaState::Outdated).then_some(platform::DRAMA_ENGINE);
+        Self {
+            state,
+            current_version: verified.as_ref().map(|_| "0.1.3"),
+            verified,
+            expected_version: None,
+            reason: Some(reason),
+            can_repair: None,
+            repair_id: None,
+            ru_ipa: false,
+            zh_pinyin: false,
+        }
     }
 }
 
@@ -46,23 +73,28 @@ pub(super) fn inspect(roots: &Roots, f: &FileSpec) -> DramaRuntime {
         roots.checked(f.dest_rel)?;
         Ok(())
     };
-    let state = match verify() {
-        Ok(()) => DramaState::Outdated,
-        Err(e) if e.code == "busy" => DramaState::Busy,
-        Err(e) if e.code == "missing" => DramaState::Missing,
-        Err(_) => DramaState::Incompatible,
-    };
-    DramaRuntime {
-        state, current_version: None, expected_version: None,
-        reason: Some("drama_runtime_unverified"), can_repair: None, repair_id: None,
-        ru_ipa: false, zh_pinyin: false,
-    }
+    DramaRuntime::from_verification(verify())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn verified_image_identifies_plain_runtime_only() {
+        let runtime = DramaRuntime::from_verification(Ok(()));
+        let pin = runtime.verified_pin().unwrap();
+        assert_eq!(pin.dest_rel, "models/drama-engine/drama_engine.dll");
+        assert_eq!(pin.size, 32_075_264);
+        assert_eq!(pin.sha256, "677133f63605d72e3eceb148eb1fd3eee72f0aae02b65750da59bf60d041793f");
+        assert_eq!(pin.url, "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/drama_engine.dll");
+        assert_eq!(runtime.current_version, Some("0.1.3"));
+        assert_eq!(runtime.state, DramaState::Outdated);
+        assert_eq!((runtime.expected_version, runtime.can_repair, runtime.repair_id), (None, None, None));
+        assert!(!runtime.ru_ipa && !runtime.zh_pinyin);
+        assert!(!serde_json::to_string(&runtime).unwrap().contains("drama_engine.dll"));
+    }
 
     #[test]
     fn staged_substitution_rolls_back_the_library_and_receipt() {
@@ -123,5 +155,10 @@ mod tests {
         File::create(&dll).unwrap().set_len(pin.size).unwrap();
         write_record(tmp.path(), &pin, &[dll]).unwrap();
         assert!(!file_installed_in(&roots, &pin));
+        let runtime = inspect(&roots, &pin);
+        assert_eq!(runtime.state, DramaState::Incompatible);
+        assert_eq!(runtime.reason, Some("hash_mismatch"));
+        assert!(runtime.verified_pin().is_none());
+        assert_eq!(runtime.current_version, None);
     }
 }

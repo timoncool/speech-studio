@@ -207,6 +207,21 @@ async fn legacy_profile_plan_confirm_reread_and_rollback() {
             assert!(receipt["runningTargetId"].is_null());
             assert!(package.profile_selected(route).unwrap());
             let committed = fs::read(&index).unwrap();
+            // Reopen before any inference. The selected profile is actionable,
+            // but an old process or a UI preview must not come back to life.
+            let reopened = component_sessions::Sessions::open(root.path());
+            reopened.set_fixture(catalogue.clone());
+            let after_restart = reopened.pin().unwrap();
+            let saved_plan = after_restart.audio_assignment(route).unwrap().unwrap();
+            assert_eq!(saved_plan.candidate.target_id, cpu);
+            assert_ne!(saved_plan.plan_id().to_string(), receipt["planId"]);
+            assert!(reopened.device_status(route).unwrap().running.is_empty());
+            let after_restart_lease = after_restart.start_device(route, |id|
+                devices::Resources::read(&hw::local_inventory(), id, None)).unwrap();
+            drop(after_restart_lease);
+            drop(after_restart);
+            drop(reopened);
+            assert_eq!(committed, fs::read(&index).unwrap());
             for path in ["/setup/status?summary=1", "/engine/capabilities"] {
                 let read = call(&app, path, None, StatusCode::OK).await;
                 let actual = &read["engine_capabilities"]["routes"][0];

@@ -9,6 +9,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod restore;
+
 #[cfg(test)]
 pub(crate) mod tests {
     include!("devices/tests.rs");
@@ -109,6 +111,8 @@ pub(crate) struct Intent {
     pub revision: u64,
     pub previous: Option<Request>,
     pub confirmed: Option<Request>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved: Option<restore::Saved>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -301,7 +305,7 @@ impl Assignment {
         ensure!(live.index.selected.get(&self.request.unit) == Some(&self.generation), "generation_changed");
         // The timeout protects the pending confirmation, not the lifetime of
         // a saved route. Each launch still rechecks budget, storage and identity.
-        let applied = self.profile.is_some() && self.preview_base.is_none()
+        let applied = self.stage.is_some() && self.preview_base.is_none()
             && live.devices.plans.get(route).is_some_and(|active| active.token == self.token);
         ensure!(applied || self.candidate.expires > Instant::now(), "confirmation_expired");
         Ok(())
@@ -310,9 +314,10 @@ impl Assignment {
     pub(super) fn stage_intent(&mut self, index: &mut super::Index) -> Result<()> {
         if let Some(base) = self.preview_base.take() {
             let current = index.devices.entry(self.request.route_id.clone()).or_insert_with(|| Intent {
-                request: self.request.clone(), revision: 0, previous: None, confirmed: None,
+                request: self.request.clone(), revision: 0, previous: None, confirmed: None, saved: None,
             });
             ensure!(current.revision == base, "selection_changed");
+            current.saved = Some(restore::Saved::new(self)?);
             current.request = self.request.clone();
             current.revision = self.revision;
         }
@@ -380,8 +385,9 @@ impl Sessions {
             let mut index = live.index.clone();
             let route = request.route_id.clone();
             let intent = index.devices.entry(route.clone()).or_insert_with(|| Intent {
-                request: request.clone(), revision: 0, previous: None, confirmed: None,
+                request: request.clone(), revision: 0, previous: None, confirmed: None, saved: None,
             });
+            intent.saved = None;
             intent.request = request;
             intent.revision = intent.revision.checked_add(1).context("revision_overflow")?;
             let revision = intent.revision;
@@ -404,6 +410,7 @@ impl Sessions {
                 &intent.confirmed
             };
             intent.request = target.clone().context("rollback_unavailable")?;
+            intent.saved = None;
             let next = revision.checked_add(1).context("revision_overflow")?;
             intent.revision = next;
             self.publish(live, index)?;
@@ -414,6 +421,7 @@ impl Sessions {
     }
 
     pub(crate) fn device_status(&self, route: &str) -> Result<Status> {
+        self.restore_device_plans()?;
         self.access(|live| {
             let requested = live.index.devices.get(route).context("not_requested")?.clone();
             let planned = live.devices.plans.get(route).filter(|p| p.check(live).is_ok()).cloned();

@@ -190,18 +190,8 @@ pub(super) fn status_for(repo_root: &Path, mroot: &Path, manifest: &[Component],
         }
     }).collect();
     #[cfg(windows)]
-    if let Some(runtime) = comps.iter_mut().find_map(|c| c.drama_runtime.as_mut()) {
-        match crate::components::packages::Snapshot::current().drama_windows_version() {
-            Ok(version) => {
-                runtime.expected_version = Some(version);
-                runtime.reason = None;
-                if runtime.state == setup::DramaState::Outdated {
-                    runtime.state = setup::DramaState::Confirmed;
-                    runtime.current_version = Some(version);
-                }
-            }
-            Err(error) => tracing::debug!(%error, "Drama runtime unavailable in applied catalogue"),
-        }
+    for runtime in comps.iter_mut().filter_map(|c| c.drama_runtime.as_mut()) {
+        crate::components::packages::Snapshot::current().qualify_drama(runtime);
     }
     // Облачный пресет (OpenRouter) снимает ОБЯЗАТЕЛЬНОСТЬ тяжёлых локальных движков: если стадия перевода/
     // TTS идёт через облако (флаг + ключ), её локальную модель качать НЕ обязательно — не гейтит ready и не

@@ -15,14 +15,50 @@ const CUDA_RUNTIME: Option<&str> = None;
 
 #[cfg(windows)]
 impl Snapshot {
-    pub(crate) fn drama_windows_version(&self) -> Result<&'static str> {
+    fn drama_windows_selection(&self) -> Result<Selection> {
         let selection = self.resolve(Build::Cuda13, &["drama-engine".into()],
             &Default::default(), Default::default())?;
-        let [choice] = selection.choices() else { anyhow::bail!("drama_dependency") };
-        let [file] = selection.files() else { anyhow::bail!("drama_layout") };
-        ensure!(choice.release_id == ENGINE && file.role == "library"
-            && file.path == "drama-engine/drama_engine.dll", "drama_release");
-        Ok("0.1.3")
+        let pin = speech_setup::manifest().into_iter().find(|c| c.id == "drama3")
+            .and_then(|c| c.files.iter().find(|f| f.dest_rel == "models/drama-engine/drama_engine.dll"))
+            .ok_or_else(|| anyhow::anyhow!("missing_pin"))?;
+        selection.check_windows_image(pin)?;
+        Ok(selection)
+    }
+
+    pub(crate) fn qualify_drama(&self, runtime: &mut speech_setup::DramaRuntime) {
+        let selection = match self.drama_windows_selection() {
+            Ok(selection) => selection,
+            Err(error) => {
+                tracing::debug!(%error, "Drama runtime unavailable in applied catalogue");
+                return;
+            }
+        };
+        runtime.expected_version = Some("0.1.3");
+        let Some(pin) = runtime.verified_pin() else { return };
+        if selection.check_windows_image(pin).is_err() || runtime.current_version != runtime.expected_version {
+            runtime.reason = Some("drama_pin_mismatch");
+            return;
+        }
+        runtime.state = speech_setup::DramaState::Confirmed;
+        runtime.reason = None;
+    }
+}
+
+#[cfg(windows)]
+impl Selection {
+    fn check_windows_image(&self, pin: &speech_setup::FileSpec) -> Result<()> {
+        let [choice] = self.choices() else { anyhow::bail!("drama_dependency") };
+        let [build] = self.builds() else { anyhow::bail!("drama_platform") };
+        let [file] = self.files() else { anyhow::bail!("drama_layout") };
+        ensure!(choice.unit_id == "drama-engine" && choice.kind == Kind::Engine
+            && choice.family == "tts" && choice.protocol == "drama-rs" && choice.abi == ABI
+            && choice.release_id == ENGINE && choice.version == "0.1.3", "drama_release");
+        ensure!(build.os == "windows" && build.arch == "x86_64" && build.backend == "cuda13"
+            && build.variant == "cuda133" && build.needs.is_empty(), "drama_platform");
+        ensure!(file.role == "library" && file.path == "drama-engine/drama_engine.dll"
+            && file.root.destination(&file.path) == pin.dest_rel && file.bytes == pin.size
+            && file.sha256 == pin.sha256 && file.url == pin.url, "drama_pin_mismatch");
+        Ok(())
     }
 }
 
@@ -153,7 +189,7 @@ mod tests {
         };
         assert_eq!(error.to_string(), reason);
         #[cfg(windows)]
-        assert_eq!(snapshot.drama_windows_version().unwrap_err().to_string(), reason);
+        assert_eq!(snapshot.drama_windows_selection().err().unwrap().to_string(), reason);
     }
 
     fn host(os: &str, backend: &str) -> Registry {
@@ -167,6 +203,28 @@ mod tests {
         };
         register(&mut registry);
         registry
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn same_version_and_length_do_not_authorize_another_image() {
+        let component = speech_setup::manifest().into_iter().find(|c| c.id == "drama3").unwrap();
+        let pin = component.files.iter().find(|f| f.dest_rel == "models/drama-engine/drama_engine.dll").unwrap();
+        let resolve = |source: Value| {
+            let doc = pkg::parse(&serde_json::to_vec(&source).unwrap()).unwrap();
+            let plan = doc.resolve(&host("windows", "cuda13").host, &["drama-engine".into()]).unwrap();
+            Selection::from_plan(plan, [0; 32])
+        };
+        let selection = resolve(source());
+        selection.check_windows_image(pin).unwrap();
+        let mut changed = source();
+        let file = changed["files"].as_array_mut().unwrap().iter_mut()
+            .find(|f| f["file_id"] == "drama-engine-windows").unwrap();
+        file["sha256"] = json!("f".repeat(64));
+        assert_eq!(resolve(changed).check_windows_image(pin).unwrap_err().to_string(), "drama_pin_mismatch");
+        let mut other = pin.clone();
+        other.dest_rel = "models/drama3/drama_engine.dll";
+        assert_eq!(selection.check_windows_image(&other).unwrap_err().to_string(), "drama_pin_mismatch");
     }
 
     #[test]

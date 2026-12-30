@@ -1195,24 +1195,10 @@ fn installed_fixture(_: &Path, _: drama_abi::Mode) -> Result<FixtureBuild, Strin
 
 #[cfg(windows)]
 fn installed_fixture(root: &Path, mode: drama_abi::Mode) -> Result<FixtureBuild, String> {
-    let component = speech_setup::manifest().into_iter().find(|c| c.id == models::DRAMA_TTS).ok_or("missing_contract")?;
-    let pin = component.files.iter().find(|file| file.dest_rel == "models/drama-engine/drama_engine.dll")
-        .ok_or("missing_contract")?;
-    let data = super::prepared_host::service_profile(root)?.unwrap_or_else(|| root.to_owned());
-    let runtime = speech_setup::availability_at(&data, root, &component).drama_runtime.ok_or("missing_contract")?;
-    if runtime.state == speech_setup::DramaState::Outdated && runtime.current_version.is_none() {
-        return Err("missing_contract".into());
-    }
-    if runtime.state != speech_setup::DramaState::Confirmed {
-        return Err("drama_runtime_unverified".into());
-    }
-    let version = runtime.current_version.ok_or("missing_contract")?;
-    if mode.ru_ipa_compat.is_some() && !runtime.ru_ipa {
-        return Err("drama_ipa_symbol_missing".into());
-    }
     let prepared = drama_abi::Prepared::capture(root, models::drama_vram_limit_mb(root), mode)?;
+    let (version, digest) = prepared.probe_identity()?;
     let model_generation = fixture_generation(&prepared)?;
-    Ok(FixtureBuild { key: prepared.key, digest: pin.sha256.to_owned(), model_generation, version: version.into() })
+    Ok(FixtureBuild { key: prepared.key, digest, model_generation, version: version.into() })
 }
 
 pub(crate) fn bind_fixture(root: &Path, permit: &Permit) -> Result<Tts, String> {

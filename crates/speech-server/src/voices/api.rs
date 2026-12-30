@@ -422,7 +422,7 @@ impl References {
                 return Err(t!("voice-ref-invalid"));
             }
             let mut modes = Vec::new();
-            for engine in review.modes(&p.models_root, &lang)? {
+            for engine in review.modes(p, &lang)? {
                 for (mode, enabled) in [("timbre", engine.timbre), ("ref_text", engine.ref_text)] {
                     if enabled {
                         modes.push(json!({"engine":engine.engine, "mode":mode, "max_samples":engine.max_samples}));

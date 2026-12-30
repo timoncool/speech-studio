@@ -1,5 +1,5 @@
 mod acting_settings;
-mod audio_tools;
+pub(crate) mod audio_tools;
 mod chat;
 mod chat_api;
 mod cloud;

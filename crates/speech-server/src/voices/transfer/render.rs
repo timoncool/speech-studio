@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use super::modes::{Mode, Trial};
+use super::modes::{Mode, Trial, FISH};
 use crate::engines::{acpp, audio8, models, qwen_tts, tts_host};
 use crate::voices::{library, snapshot, VoicePaths};
 
@@ -66,25 +66,8 @@ pub(in crate::voices) fn generate(
     let reference = work.path().join("reference.wav");
     let request = request(&reference, &trial.samples, trial.rate, transcript, &trial.engine_text, &cap.lang, &trial.params)?;
     progress(json!({"stage":"voice_transfer", "msg":t!("voice-transfer-generating"), "pct":25}));
-    let engine = match cap.engine {
-        qwen_tts::ENGINE | qwen_tts::ENGINE_STRESS | acpp::HIGGS | models::DRAMA_TTS | audio8::ENGINE => {
-            cap.host.as_ref().ok_or_else(|| t!("render-model-changed"))?
-                .bind(&paths.repo_root, cap.engine, None)?
-        }
-        acpp::VOXCPM2 => tts_host::voxcpm(&paths.repo_root, &paths.models_root, &cap.version)?,
-        id => return Err(format!("{id}: unsupported transfer engine")),
-    };
-    cap.verify(paths)?;
-    if matches!(cap.engine, models::DRAMA_TTS | audio8::ENGINE) && engine.checked_tag(None)? != cap.version {
-        return Err(t!("render-model-changed"));
-    }
-    verify_reference()?;
-    let audio = tts_host::synth_for(&engine, &request, super::TRANSFER)?;
-    if audio.seed != trial.params.seed {
-        return Err(format!("{}: transfer seed changed", cap.engine));
-    }
     let mut recipe = json!({
-        "seed": audio.seed, "temperature": audio.temperature,
+        "seed": trial.params.seed,
         "engine": cap.engine, "version": cap.version, "mode": mode, "lang": cap.lang,
         "automatic_stress": cap.automatic_stress, "engine_text": trial.engine_text,
         "params": trial.params, "reference_id": trial.reference_id, "ref_text": transcript,
@@ -92,14 +75,42 @@ pub(in crate::voices) fn generate(
         "voice": trial.voice, "source": trial.source, "revision": trial.revision,
         "span": trial.span, "rate": trial.rate,
     });
-    if matches!(cap.engine, models::DRAMA_TTS | audio8::ENGINE) {
-        recipe["max_tokens"] = json!(tts_host::transfer_limit(cap.engine, &request));
-    }
-    super::finish(&paths.voices_dir, voice.card.clone(), &cap.lang, &trial.text, audio, progress, Some(recipe), || {
+    let verify = || {
         cap.verify(paths)?;
         verify_reference()?;
         lock_snapshot(paths, &voice)
-    })
+    };
+    if cap.engine == FISH {
+        let plan = cap.fish.as_ref().ok_or_else(|| t!("render-model-changed"))?;
+        let audio = plan.generate(&request, work.path(), &mut recipe, || {
+            cap.verify(paths)?;
+            verify_reference()
+        })?;
+        return super::finish_bound(&paths.voices_dir, voice.card.clone(), &cap.lang, &trial.text,
+            audio, progress, Some(recipe), None, None, verify);
+    }
+    let engine = match cap.engine {
+        qwen_tts::ENGINE | qwen_tts::ENGINE_STRESS | acpp::HIGGS | models::DRAMA_TTS | audio8::ENGINE | acpp::mat3::MAT => {
+            cap.host.as_ref().ok_or_else(|| t!("render-model-changed"))?
+                .bind(&paths.repo_root, cap.engine, None)?
+        }
+        acpp::VOXCPM2 => tts_host::voxcpm(&paths.repo_root, &paths.models_root, &cap.version)?,
+        id => return Err(format!("{id}: unsupported transfer engine")),
+    };
+    cap.verify(paths)?;
+    if matches!(cap.engine, models::DRAMA_TTS | audio8::ENGINE | acpp::mat3::MAT) && engine.checked_tag(None)? != cap.version {
+        return Err(t!("render-model-changed"));
+    }
+    verify_reference()?;
+    let audio = tts_host::synth_for(&engine, &request, super::TRANSFER)?;
+    if audio.seed != trial.params.seed {
+        return Err(format!("{}: transfer seed changed", cap.engine));
+    }
+    recipe["temperature"] = json!(audio.temperature);
+    if matches!(cap.engine, models::DRAMA_TTS | audio8::ENGINE) {
+        recipe["max_tokens"] = json!(tts_host::transfer_limit(cap.engine, &request));
+    }
+    super::finish(&paths.voices_dir, voice.card.clone(), &cap.lang, &trial.text, audio, progress, Some(recipe), verify)
 }
 
 fn lock_snapshot(paths: &VoicePaths, voice: &snapshot::VoiceSnapshot) -> Result<Vec<std::fs::File>, String> {

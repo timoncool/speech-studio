@@ -11,6 +11,8 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc};
 use std::time::Duration;
 use tokio::sync::oneshot;
 
+pub(crate) mod trial;
+
 const ID: &str = "fish-audio";
 const LIMIT: usize = 32 * 1024 * 1024;
 
@@ -163,14 +165,23 @@ async fn acquire<T: Send + 'static>(
     Ok((lease, port.await.map_err(|_| incomplete())??))
 }
 
+fn server_port(server: &Server) -> Result<u16, String> {
+    let bytes = std::fs::read(server.config().config_path()).map_err(|_| incomplete())?;
+    let cfg: Value = serde_json::from_slice(&bytes).map_err(|_| incomplete())?;
+    cfg["port"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n != 0).ok_or_else(incomplete)
+}
+
 async fn stream((config, pin): BatchConfig, body: Value, tx: &tokio::sync::mpsc::Sender<String>) -> Result<(), String> {
     let (_lease, port) = acquire(acpp::backend_key(config.backend), move || {
         let server = Server::start(&config, Duration::from_secs(60), &|_| {}).map_err(|_| cuda())?;
-        let bytes = std::fs::read(server.config().config_path()).map_err(|_| incomplete())?;
-        let cfg: Value = serde_json::from_slice(&bytes).map_err(|_| incomplete())?;
-        let port = cfg["port"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n != 0).ok_or_else(incomplete)?;
+        let port = server_port(&server)?;
         Ok(((server, pin), port))
     }).await?;
+    let response = post(port, &body).await?;
+    forward(response.bytes_stream(), body["requests"].as_array().expect("validated batch").len(), tx).await
+}
+
+async fn post(port: u16, body: &Value) -> Result<reqwest::Response, String> {
     // request_local buffers the complete response; a batch must be consumed one event at a time.
     let client = reqwest::Client::builder().no_proxy()
         .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
@@ -180,7 +191,7 @@ async fn stream((config, pin): BatchConfig, body: Value, tx: &tokio::sync::mpsc:
     if !response.status().is_success() {
         return Err(incomplete());
     }
-    forward(response.bytes_stream(), body["requests"].as_array().expect("validated batch").len(), tx).await
+    Ok(response)
 }
 
 async fn forward<E>(
@@ -194,8 +205,14 @@ async fn forward<E>(
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|_| incomplete())?;
         for part in chunk.split_inclusive(|b| *b == b'\n') {
-            if let Some(data) = parser.push(part)? {
-                let finished = data == "[DONE]";
+            if let Some(event) = parser.push(part)? {
+                let finished = matches!(event, BatchEvent::End);
+                let data = match event {
+                    BatchEvent::Result(index, audio) => json!({
+                        "type":"task.batch.result","index":index,"result":{"audio":STANDARD.encode(audio)}
+                    }).to_string(),
+                    BatchEvent::End => "[DONE]".to_owned(),
+                };
                 if finished {
                     tx.send("data: {\"type\":\"task.batch.done\"}\n\n".into()).await.map_err(|_| incomplete())?;
                 }
@@ -244,6 +261,11 @@ pub(super) async fn batch(
     ([("content-type", "text/event-stream"), ("cache-control", "no-store")], body).into_response()
 }
 
+enum BatchEvent {
+    Result(usize, Vec<u8>),
+    End,
+}
+
 struct Events {
     raw: Vec<u8>,
     line: usize,
@@ -256,7 +278,7 @@ impl Events {
         Self { raw: Vec::new(), line: 0, seen: vec![false; count], done: false }
     }
 
-    fn push(&mut self, part: &[u8]) -> Result<Option<String>, String> {
+    fn push(&mut self, part: &[u8]) -> Result<Option<BatchEvent>, String> {
         if part.len() > LIMIT - self.raw.len() {
             return Err(t!("audio-tools-event-too-large"));
         }
@@ -288,22 +310,28 @@ impl Events {
             return Ok(None);
         }
         if self.done {
-            return (data == "[DONE]").then_some(Some(data)).ok_or_else(incomplete);
+            return (data == "[DONE]").then_some(Some(BatchEvent::End)).ok_or_else(incomplete);
         }
         let event: Value = serde_json::from_str(&data).map_err(|_| incomplete())?;
         if event.get("error").is_some() || event["result"].get("error").is_some() {
             return Err(incomplete());
+        }
+        for status in [&event, &event["result"]] {
+            if status["truncated"] == true || matches!(status["finish_reason"].as_str(), Some("length" | "max_tokens" | "error" | "cancelled")) {
+                return Err(incomplete());
+            }
         }
         match event["type"].as_str() {
             Some("task.batch.result") => {
                 let index = event["index"].as_u64().and_then(|n| usize::try_from(n).ok()).ok_or_else(incomplete)?;
                 let seen = self.seen.get_mut(index).ok_or_else(incomplete)?;
                 let audio = event["result"]["audio"].as_str().ok_or_else(incomplete)?;
-                if *seen || !valid_wav(&STANDARD.decode(audio).map_err(|_| incomplete())?) {
+                let audio = STANDARD.decode(audio).map_err(|_| incomplete())?;
+                if *seen || !valid_wav(&audio) {
                     return Err(incomplete());
                 }
                 *seen = true;
-                Ok(Some(json!({"type":"task.batch.result","index":index,"result":{"audio":audio}}).to_string()))
+                Ok(Some(BatchEvent::Result(index, audio)))
             }
             Some("task.batch.done") if self.seen.iter().all(|seen| *seen) => {
                 // Do not publish completion until the upstream terminator arrives.
@@ -352,7 +380,7 @@ fn valid_wav(bytes: &[u8]) -> bool {
                 }
             }
             b"data" => {
-                if frame == 0 || size == 0 || size % frame as usize != 0 {
+                if frames || frame == 0 || size == 0 || size % frame as usize != 0 {
                     return false;
                 }
                 frames = true;

@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Voice trials can use the selected slice and its transcript with Fish S2 Pro without enabling a reference cache. Mat-TTS uses Russian timbre only. Reject incomplete, repeated or truncated batch audio.
+- Show the actual verified Drama runtime version separately from catalogue availability and phoneme support. Recheck the accepted device profile on reopen without requiring a new preview.
+
 - Preview a compatible CUDA card without changing settings until confirmation. Show card names, available memory, rollback and translated reasons when a choice is unavailable. Verify the backend reported by every separation window before accepting the stems.
 
 - Install signed, compatible audio servers and Audio8 providers independently of the app. Discovery, setup, synthesis and rollback now use the same selected version. Keep the current server pinned through work, show damaged installations and repair them explicitly.

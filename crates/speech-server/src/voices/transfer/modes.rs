@@ -13,6 +13,10 @@ use crate::voices::VoicePaths;
 
 pub(in crate::voices) const FISH: &str = "fish-audio";
 
+#[cfg(test)]
+#[path = "fish_tests.rs"]
+mod fish_tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::voices) enum Mode {
     Timbre,
@@ -38,6 +42,7 @@ pub(in crate::voices) struct Capability {
     plan: Option<SynthesisPlan>,
     files: Vec<FileIdentity>,
     build: Option<Build>,
+    pub(super) fish: Option<crate::app::audio_tools::trial::Plan>,
     settings: Vec<Option<String>>,
 }
 
@@ -60,10 +65,16 @@ pub(in crate::voices) fn reference<'a>(
 ) -> Result<(&'static str, Option<&'a str>), String> {
     let (id, required, seconds) = if choice.engine == FISH {
         // S2 Pro is a batch tool, not a catalogue TTS speaker.
+        if !qwen_tts::LANGS.contains(&choice.lang) {
+            return Err(t!("voice-transfer-language"));
+        }
+        if review.samples.iter().all(|sample| *sample == 0.0) {
+            return Err(t!("voice-ref-invalid"));
+        }
         (FISH, true, limit)
     } else {
         let engine = engines::get(choice.engine)
-            .filter(|e| e.clone == "ref_text")
+            .filter(|e| e.clone == "ref_text" || (e.id == acpp::mat3::MAT && choice.mode == Mode::Timbre))
             .ok_or_else(|| format!("{}: unsupported transfer engine", choice.engine))?;
         if !engines::supports(&engine, choice.lang) {
             return Err(format!("{}: unsupported language {}", engine.id, choice.lang));
@@ -71,7 +82,7 @@ pub(in crate::voices) fn reference<'a>(
         (engine.id, engine.ref_text_required, engine.ref_max_secs.map_or(limit, |s| s.min(limit)))
     };
     if choice.lang.trim().is_empty() || choice.lang.contains('\0')
-        || (id == qwen_tts::ENGINE_STRESS && choice.lang != "ru")
+        || (matches!(id, qwen_tts::ENGINE_STRESS | acpp::mat3::MAT) && choice.lang != "ru")
     {
         return Err(format!("{id}: invalid language {}", choice.lang));
     }
@@ -103,12 +114,12 @@ fn identity(path: &Path, size: Option<u64>) -> Result<FileIdentity, String> {
 }
 
 impl Capability {
-    fn capture(
+    pub(super) fn capture(
         p: &VoicePaths, id: &'static str, choice: Choice<'_>, selection: &Value, ref_text: Option<String>,
     ) -> Result<Self, String> {
         let root = &p.models_root;
         let keys: &[&str] = match id {
-            FISH => &["fish_audio_backend", "fish_audio_codec_window", "fish_audio_cache"],
+            FISH => &["fish_audio_backend", "fish_audio_codec_window", "fish_audio_cache", "higgs_ref_secs"],
             models::DRAMA_TTS => &["drama_vram_gb"],
             acpp::HIGGS => &["tts_backend", "tts", "higgs_model"],
             qwen_tts::ENGINE | qwen_tts::ENGINE_STRESS => &["tts_backend", "qwen_tts_quant"],
@@ -118,6 +129,7 @@ impl Capability {
         for &key in keys {
             let value = selection.get(key).map(|v| v.as_str()
                 .filter(|s| match key {
+                    "higgs_ref_secs" => s.parse::<f64>().is_ok_and(|seconds| seconds.is_finite() && seconds > 0.0),
                     "tts_backend" => matches!(*s, "auto" | "cpu" | "gpu" | "cuda" | "vulkan"),
                     _ => models::is_selection_value(key, s),
                 })
@@ -132,7 +144,11 @@ impl Capability {
                 .ok_or_else(|| format!("{component_id}: unavailable on this platform"))?;
             for file in component.files {
                 let rel = file.dest_rel.strip_prefix("models/").ok_or_else(|| t!("render-model-changed"))?;
-                let path = root.join(rel);
+                let path = if component_id == audio8::ENGINE {
+                    audio8::resolved(&p.repo_root, root)?
+                } else {
+                    root.join(rel)
+                };
                 if id == FISH && !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
                     return Err(t!("audio-tools-missing", model = component.name.clone()));
                 }
@@ -140,6 +156,7 @@ impl Capability {
             }
         }
         let mut plan = None;
+        let mut fish = None;
         let build = if qwen_tts::is_engine(id) {
             let role = if id == qwen_tts::ENGINE_STRESS { "base-ru" } else { "base" };
             let quant = match selection.get("qwen_tts_quant") {
@@ -151,6 +168,13 @@ impl Capability {
             let build = prepared.build;
             plan = Some(prepared);
             build
+        } else if id == acpp::mat3::MAT {
+            let job = acpp::audio_snapshot(&p.repo_root)?;
+            if !job.belongs_to(&p.repo_root, root) {
+                return Err(t!("render-model-changed"));
+            }
+            job.acquire("mat-tts-v3-campplus").map_err(|e| format!("Mat-TTS CAM++: {e:#}"))?;
+            None
         } else if id == models::DRAMA_TTS {
             if let Some(error) = models::drama_unavailable(root) {
                 return Err(error);
@@ -163,6 +187,13 @@ impl Capability {
                 return Err(t!("audio-tools-fish-cuda"));
             }
             let program = acpp::program(&p.repo_root, build)?;
+            if id == FISH {
+                let prepared = crate::app::audio_tools::trial::Plan::capture(&p.repo_root, root, build, selection)?;
+                if prepared.exe() != program.path {
+                    return Err(t!("render-model-changed"));
+                }
+                fish = Some(prepared);
+            }
             files.push(identity(&program.path, None)?);
             if !program.external {
                 let missing = acpp::missing_beside(&p.repo_root, build, &program.path);
@@ -187,7 +218,7 @@ impl Capability {
         };
         Ok(Self {
             engine: id, mode: choice.mode, lang: choice.lang.into(),
-            automatic_stress: choice.automatic_stress, version, ref_text, host, plan, files, build, settings,
+            automatic_stress: choice.automatic_stress, version, ref_text, host, plan, files, build, settings, fish,
         })
     }
 
@@ -202,6 +233,7 @@ impl Capability {
             _ => false,
         };
         if !same_plan || self.files != current.files || self.version != current.version
+            || self.fish.as_ref().map(|plan| plan.exe()) != current.fish.as_ref().map(|plan| plan.exe())
             || self.build != current.build || self.settings != current.settings
         {
             return Err(t!("render-model-changed"));

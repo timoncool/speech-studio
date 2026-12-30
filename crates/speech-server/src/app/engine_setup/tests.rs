@@ -596,9 +596,38 @@ fn drama_runtime_is_not_a_full_install_on_a_small_card() {
     assert_eq!(component.bytes_on_disk, 0);
     assert_eq!(serde_json::to_value(component).unwrap()["dramaRuntime"], json!({
         "state":"missing", "currentVersion":null, "expectedVersion":null,
-        "reason":"drama_runtime_unverified", "canRepair":null, "repairId":null,
+        "reason":"missing", "canRepair":null, "repairId":null,
         "ruIpa":false, "zhPinyin":false
     }));
+}
+
+#[test]
+#[cfg(windows)]
+fn drama_status_and_probes_reject_same_size_substitution_and_busy_image() {
+    use crate::engines::drama_abi;
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let models = root.join("models");
+    let drama = manifest().into_iter().find(|c| c.id == "drama3").unwrap();
+    let pin = drama.files.iter().find(|f| f.dest_rel == "models/drama-engine/drama_engine.dll").unwrap();
+    let dll = root.join(pin.dest_rel);
+    sized(&dll, pin.size);
+    let inspect = |state, reason| {
+        let status = status_for(root, &models, std::slice::from_ref(&drama), false);
+        let component = &status.components[0];
+        let runtime = component.drama_runtime.as_ref().unwrap();
+        assert_eq!(runtime.state, state);
+        assert_eq!(runtime.reason, Some(reason));
+        assert_eq!((runtime.current_version, runtime.expected_version), (None, None));
+        assert_eq!((runtime.can_repair, runtime.repair_id), (None, None));
+        assert!(!component.installed && !runtime.ru_ipa && !runtime.zh_pinyin);
+        assert_eq!(drama_abi::mandarin_version(root, &models).unwrap_err(), "drama_runtime_unverified");
+    };
+    let guard = std::fs::File::options().read(true).share_mode(1).open(&dll).unwrap();
+    inspect(setup::DramaState::Busy, "busy");
+    drop(guard);
+    inspect(setup::DramaState::Incompatible, "hash_mismatch");
 }
 
 #[test]

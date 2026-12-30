@@ -29,29 +29,51 @@ struct Capabilities {
 }
 
 #[cfg(windows)]
+fn runtime_at(data: &Path, physical: &Path) -> Result<speech_setup::DramaRuntime, String> {
+    let component = speech_setup::manifest().into_iter().find(|c| c.id == models::DRAMA_TTS).ok_or(UNVERIFIED)?;
+    let mut runtime = speech_setup::availability_at(data, physical, &component).drama_runtime.ok_or(UNVERIFIED)?;
+    crate::components::packages::Snapshot::current().qualify_drama(&mut runtime);
+    if runtime.verified_pin().is_none() || runtime.current_version.is_none() {
+        return Err(UNVERIFIED.into());
+    }
+    Ok(runtime)
+}
+
+#[cfg(windows)]
+impl Capabilities {
+    fn from_runtime(runtime: &speech_setup::DramaRuntime) -> Self {
+        let confirmed = runtime.state == speech_setup::DramaState::Confirmed
+            && runtime.verified_pin().is_some() && runtime.current_version.is_some()
+            && runtime.current_version == runtime.expected_version;
+        Self { confirmed, ru_ipa: confirmed && runtime.ru_ipa, zh_pinyin: confirmed && runtime.zh_pinyin }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn mandarin_version(data: &Path, root: &Path) -> Result<&'static str, String> {
+    let runtime = runtime_at(data, root)?;
+    admit(Mode { zh_pinyin: true, ..Mode::default() }, &Capabilities::from_runtime(&runtime))?;
+    runtime.current_version.ok_or_else(|| UNVERIFIED.into())
+}
+
+#[cfg(windows)]
 fn inspect(root: &Path, dll: &Path) -> Result<(Capabilities, Option<&'static str>, String, File), String> {
-    use speech_setup::{opened_identity, DramaState};
+    use speech_setup::opened_identity;
     use std::os::windows::fs::OpenOptionsExt;
 
-    let component = speech_setup::manifest().into_iter().find(|c| c.id == "drama3").ok_or(UNVERIFIED)?;
     let data = super::prepared_host::service_profile(root)?.unwrap_or_else(|| root.to_owned());
     // FK-062 probes DELETE access. Deny writes throughout, then deny replacement
     // as well and bind the inspection to the generation passed to Dub.
     let before = File::options().read(true).share_mode(5).open(dll).map_err(|_| UNVERIFIED)?;
     let identity = opened_identity(&before).map_err(|_| UNVERIFIED)?;
     let physical = dll.parent().and_then(Path::parent).ok_or(UNVERIFIED)?;
-    let runtime = speech_setup::availability_at(&data, physical, &component).drama_runtime.ok_or(UNVERIFIED)?;
-    let confirmed = match runtime.state {
-        DramaState::Confirmed if runtime.current_version.is_some() => true,
-        DramaState::Outdated => false,
-        _ => return Err(UNVERIFIED.into()),
-    };
+    let runtime = runtime_at(&data, physical)?;
     let guard = File::options().read(true).share_mode(1).open(dll).map_err(|_| UNVERIFIED)?;
     if opened_identity(&guard).map_err(|_| UNVERIFIED)? != identity {
         return Err(UNVERIFIED.into());
     }
-    let caps = Capabilities { confirmed, ru_ipa: runtime.ru_ipa, zh_pinyin: runtime.zh_pinyin };
-    let pin = component.files.iter().find(|file| file.dest_rel == "models/drama-engine/drama_engine.dll").ok_or(UNVERIFIED)?;
+    let caps = Capabilities::from_runtime(&runtime);
+    let pin = runtime.verified_pin().ok_or(UNVERIFIED)?;
     Ok((caps, runtime.current_version, pin.sha256.to_owned(), guard))
 }
 
@@ -98,6 +120,15 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
+    #[cfg(windows)]
+    pub(super) fn probe_identity(&self) -> Result<(&'static str, String), String> {
+        if !self.key.capabilities.confirmed {
+            return Err("missing_contract".into());
+        }
+        let installation = self.key.installation.as_ref().ok_or(UNVERIFIED)?;
+        Ok((installation.version.ok_or(UNVERIFIED)?, installation.digest.clone()))
+    }
+
     pub(super) fn capture(root: &Path, limit: u32, mode: Mode) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
         #[cfg(windows)]

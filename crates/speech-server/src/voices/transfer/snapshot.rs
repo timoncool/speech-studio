@@ -37,21 +37,38 @@ pub(in crate::voices) struct Modes {
 }
 
 impl Review<'_> {
-    pub fn modes(&self, models: &Path, lang: &str) -> Result<Vec<Modes>, String> {
+    pub fn modes(&self, paths: &VoicePaths, lang: &str) -> Result<Vec<Modes>, String> {
+        use super::modes::{reference, Capability, Choice, Mode, FISH};
+        let models = &paths.models_root;
         let config = engines::models::try_load_selection(models).map_err(|e| e.to_string())?;
         let limit = match config.get("higgs_ref_secs") {
             None => 12.0,
             Some(value) => value.as_str().and_then(|v| v.parse::<f64>().ok())
                 .filter(|v| v.is_finite() && *v > 0.0).ok_or_else(|| t!("voice-ref-invalid"))?,
         };
-        Ok(engines::for_window(models).iter()
+        let mut modes: Vec<_> = engines::for_window_at(&paths.repo_root, models).iter()
             .filter_map(|engine| self.allowed(models, lang, engine, limit))
-            .collect())
+            .collect();
+        let available = |engine, mode| {
+            let choice = Choice { engine, mode, lang, automatic_stress: false };
+            reference(self, choice, limit).and_then(|(id, text)| {
+                Capability::capture(paths, id, choice, &config, text.map(str::to_owned))
+            }).is_ok()
+        };
+        modes.retain(|m| m.engine != engines::acpp::mat3::MAT || available(m.engine, Mode::Timbre));
+        if available(FISH, Mode::RefText) {
+            modes.push(Modes {
+                engine: FISH, max_samples: (limit * f64::from(self.rate)).floor() as usize,
+                timbre: false, ref_text: true,
+            });
+        }
+        Ok(modes)
     }
 
     fn allowed(&self, models: &Path, lang: &str, engine: &engines::Engine, limit: f64) -> Option<Modes> {
         if engine.unavailable.is_some() || !engines::supports(engine, lang)
-            || !matches!(engine.clone, "ref_text" | "timbre")
+            || !(engine.clone == "ref_text" || engine.id == engines::acpp::mat3::MAT)
+            || (matches!(engine.id, qwen_tts::ENGINE_STRESS | engines::acpp::mat3::MAT) && lang != "ru")
         {
             return None;
         }

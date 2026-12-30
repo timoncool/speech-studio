@@ -546,6 +546,7 @@ impl Sessions {
     }
 
     fn pin_with(self: &Arc<Self>, permit: OwnedRwLockReadGuard<()>) -> Result<JobSnapshot> {
+        self.restore_device_plans()?;
         let (selected, devices) = self.access(|live| {
             ensure!(live.removing.is_empty() && live.repairing.is_empty(), "busy");
             let selected = live.index.selected.iter().map(|(unit, key)| {

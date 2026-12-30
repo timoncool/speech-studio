@@ -92,13 +92,8 @@ pub(super) fn build(_: &jobs::SpeechPaths) -> Result<Value, String> {
 
 #[cfg(windows)]
 pub(super) fn build(paths: &jobs::SpeechPaths) -> Result<Value, String> {
-    let component = speech_setup::manifest().into_iter().find(|c| c.id == DRAMA_TTS).ok_or("missing_contract")?;
-    let runtime = speech_setup::availability_at(&paths.repo_root, &paths.models_root, &component)
-        .drama_runtime.ok_or("missing_contract")?;
-    if runtime.state != speech_setup::DramaState::Confirmed || !runtime.zh_pinyin {
-        return Err("missing_contract".into());
-    }
-    let version = runtime.current_version.filter(|v| !v.is_empty()).ok_or("missing_contract")?;
+    let version = crate::engines::drama_abi::mandarin_version(&paths.repo_root, &paths.models_root)
+        .map_err(|_| "missing_contract")?;
     Ok(json!({"transport":METHOD,"version":version}))
 }
 

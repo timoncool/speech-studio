@@ -122,6 +122,24 @@ fn unsupported_platform_and_independent_capabilities_stop_before_probe() {
 }
 
 #[test]
+fn plain_pin_does_not_confer_either_phoneme_permission() {
+    let plain = Mode::default();
+    let ru = Mode { ru_ipa_compat: Some(false), ..plain };
+    let zh = Mode { zh_pinyin: true, ..plain };
+    let caps = Capabilities { confirmed: true, ..Capabilities::default() };
+    for capabilities in [Capabilities::default(), caps] {
+        admit(plain, &capabilities).unwrap();
+        for mode in [ru, zh] {
+            let reason = if capabilities.confirmed { UNSUPPORTED } else { UNVERIFIED };
+            assert_eq!(admit(mode, &capabilities).unwrap_err(), reason);
+        }
+    }
+    let mandarin = Capabilities { zh_pinyin: true, ..caps };
+    admit(zh, &mandarin).unwrap();
+    assert_eq!(admit(ru, &mandarin).unwrap_err(), UNSUPPORTED);
+}
+
+#[test]
 fn wrong_mode_is_dropped_before_publication() {
     let log = Log::default();
     let mode = Mode { ru_ipa_compat: Some(false), zh_pinyin: false };
