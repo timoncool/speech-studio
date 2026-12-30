@@ -1,0 +1,128 @@
+{
+  "en": {
+    "transferReview": {
+      "reference": "Voice transfer trial",
+      "suggest": "Send text to the assistant",
+      "keep": "Save a voice",
+      "hide": "Collapse",
+      "review": "Review",
+      "current": "Current recording",
+      "original": "Original recording",
+      "range": "{{start}}–{{end}} s",
+      "external": "The text above will be sent to an external recipient.",
+      "listen": "Play the trial before saving.",
+      "audio": "Load audio",
+      "failed": "Could not verify the request or audio. No confirmation received.",
+      "save": "Save to voice library",
+      "allow": "Allow this trial"
+    }
+  },
+  "ru": {
+    "transferReview": {
+      "reference": "Проба переноса голоса",
+      "suggest": "Отправка текста помощнику",
+      "keep": "Сохранение голоса",
+      "hide": "Свернуть",
+      "review": "Рассмотреть",
+      "current": "Текущая запись",
+      "original": "Исходная запись",
+      "range": "{{start}}–{{end}} с",
+      "external": "Текст выше будет отправлен внешнему получателю.",
+      "listen": "Перед сохранением прослушайте пробу.",
+      "audio": "Загрузить звук",
+      "failed": "Не удалось проверить запрос или звук. Подтверждение не получено.",
+      "save": "Сохранить в библиотеку голосов",
+      "allow": "Разрешить эту пробу"
+    }
+  },
+  "zh": {
+    "transferReview": {
+      "reference": "声音迁移试听",
+      "suggest": "向助手发送文本",
+      "keep": "保存声音",
+      "hide": "收起",
+      "review": "查看",
+      "current": "当前录音",
+      "original": "原始录音",
+      "range": "{{start}} 至 {{end}} 秒",
+      "external": "以上文本将发送给外部接收方。",
+      "listen": "保存前请先播放试听音频。",
+      "audio": "加载音频",
+      "failed": "无法验证请求或音频。未收到确认。",
+      "save": "保存到声音库",
+      "allow": "允许本次试听"
+    }
+  },
+  "es": {
+    "transferReview": {
+      "reference": "Prueba de transferencia de voz",
+      "suggest": "Enviar texto al asistente",
+      "keep": "Guardar voz",
+      "hide": "Contraer",
+      "review": "Revisar",
+      "current": "Grabación actual",
+      "original": "Grabación original",
+      "range": "De {{start}} a {{end}} s",
+      "external": "El texto anterior se enviará a un destinatario externo.",
+      "listen": "Escucha la prueba antes de guardarla.",
+      "audio": "Cargar audio",
+      "failed": "No se pudo verificar la solicitud o el audio. No se recibió confirmación.",
+      "save": "Guardar en la biblioteca de voces",
+      "allow": "Permitir esta prueba"
+    }
+  },
+  "pt": {
+    "transferReview": {
+      "reference": "Teste de transferência de voz",
+      "suggest": "Enviar texto ao assistente",
+      "keep": "Salvar voz",
+      "hide": "Recolher",
+      "review": "Revisar",
+      "current": "Gravação atual",
+      "original": "Gravação original",
+      "range": "De {{start}} a {{end}} s",
+      "external": "O texto acima será enviado a um destinatário externo.",
+      "listen": "Ouça o teste antes de salvar.",
+      "audio": "Carregar áudio",
+      "failed": "Não foi possível verificar o pedido ou o áudio. Nenhuma confirmação recebida.",
+      "save": "Salvar na biblioteca de vozes",
+      "allow": "Permitir este teste"
+    }
+  },
+  "fr": {
+    "transferReview": {
+      "reference": "Essai de transfert de voix",
+      "suggest": "Envoyer le texte à l’assistant",
+      "keep": "Enregistrer la voix",
+      "hide": "Réduire",
+      "review": "Examiner",
+      "current": "Enregistrement actuel",
+      "original": "Enregistrement d’origine",
+      "range": "De {{start}} à {{end}} s",
+      "external": "Le texte ci-dessus sera envoyé à un destinataire externe.",
+      "listen": "Écoutez l’essai avant de l’enregistrer.",
+      "audio": "Charger l’audio",
+      "failed": "Impossible de vérifier la demande ou l’audio. Aucune confirmation reçue.",
+      "save": "Enregistrer dans la bibliothèque de voix",
+      "allow": "Autoriser cet essai"
+    }
+  },
+  "tr": {
+    "transferReview": {
+      "reference": "Ses aktarımı denemesi",
+      "suggest": "Asistana metin gönderme",
+      "keep": "Sesi kaydetme",
+      "hide": "Daralt",
+      "review": "İncele",
+      "current": "Geçerli kayıt",
+      "original": "Orijinal kayıt",
+      "range": "{{start}}–{{end}} sn",
+      "external": "Yukarıdaki metin harici bir alıcıya gönderilecek.",
+      "listen": "Kaydetmeden önce denemeyi dinleyin.",
+      "audio": "Sesi yükle",
+      "failed": "İstek veya ses doğrulanamadı. Onay alınmadı.",
+      "save": "Ses kitaplığına kaydet",
+      "allow": "Bu denemeye izin ver"
+    }
+  }
+}

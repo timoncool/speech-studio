@@ -12,7 +12,10 @@ vi.mock("../src/lib/api", () => ({ api: {}, BASE: "http://localhost:1234", WINDO
 vi.mock("../src/lib/speech", () => ({ speechApi: {} }));
 vi.mock("../src/lib/openProject", () => ({ requestOpen: vi.fn() }));
 vi.mock("../src/lib/sfx", () => ({ playSfx: vi.fn() }));
-vi.mock("../src/store", () => ({ MODES: ["speech", "listening"], useStore: { getState: () => ({ mode: "speech" }) } }));
+vi.mock("../src/store", () => ({ MODES: ["speech", "listening"], useStore: Object.assign(
+  (select: (state: { mode: string; stage: string }) => unknown) => select({ mode: "speech", stage: "ready" }),
+  { getState: () => ({ mode: "speech", stage: "ready" }) },
+) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const SERVER = join(import.meta.dirname, "..", "..", "crates", "speech-server", "src");

@@ -498,6 +498,7 @@ pub fn run() {
             acting_settings::author_ipa,
             acting_settings::acting_restart,
             acting_settings::author_dictionary,
+            acting_settings::author_transfer,
             acting_settings::duplex::live_duplex,
             acting_settings::duplex::live_depart,
         ])

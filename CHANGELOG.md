@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Let assistants request an exact voice cut, a text suggestion or a named library save. The desktop editor shows the destination and text before sending and plays the selected trial before saving. Private keys never authorize access to the original cut.
+- Suggest Mandarin readings for repeated characters from their immediate context in both scripts. Conflicting or incomplete contexts do not override the author's choice.
+
 - Route file and Live language detection and speech activity through the selected audio.cpp server. Stream long recordings in bounded windows without restarting Silero at each boundary, and keep the original language probability mass when restricting choices.
 - Preserve manual and dictionary stress in Mat-TTS preparation and include the new audio.cpp model families in the capability inventory.
 

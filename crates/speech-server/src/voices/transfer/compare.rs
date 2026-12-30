@@ -72,12 +72,15 @@ pub(super) fn register(
 }
 
 #[cfg(test)]
+pub(in crate::voices) use tests::trial as test_trial;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::voices::ref_selection::tests::fixture;
     use std::fs;
 
-    fn trial(p: &VoicePaths, reference: &str, mode: &str, seed: u64) -> String {
+    pub(in crate::voices) fn trial(p: &VoicePaths, reference: &str, mode: &str, seed: u64) -> String {
         let audio = crate::engines::tts_host::Synth {
             samples: vec![0.25; 16000], sr: 16000, seed, temperature: 0.7,
             seconds: 1.0, defects: vec![], flawed: None, reference_digest: None,
@@ -295,6 +298,22 @@ fn checked<T>(
     })
 }
 
+/// Kept private: neither an arbitrary sample ID nor a second window's vote
+/// confers permission to commit this trial to the library.
+pub(in crate::voices) fn review_audio(
+    p: &VoicePaths, owner: &str, id: &str, reference: &str, generation: &str,
+) -> Result<Vec<u8>, String> {
+    checked(p, owner, id, |ticket, _, preview, bytes| {
+        let binding = preview.recipe.as_ref().ok_or_else(gone)?;
+        if binding["reference_id"] != reference || binding["generation"] != generation
+            || *ticket.saved.lock().map_err(|_| gone())?
+        {
+            return Err(gone());
+        }
+        Ok(bytes)
+    })
+}
+
 pub(in crate::voices) fn sampled(p: &VoicePaths, owner: &str, id: &str) -> Result<(), String> {
     if super::valid_id(id) {
         let tickets = TICKETS.lock().map_err(|e| e.to_string())?;
@@ -310,6 +329,9 @@ pub(in crate::voices) fn sampled(p: &VoicePaths, owner: &str, id: &str) -> Resul
 pub(in crate::voices) fn sample(p: &VoicePaths, owner: &str, id: &str, path: &Path) -> Result<(), String> {
     if super::valid_id(id) {
         checked(p, owner, id, |_, _, _, bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()))
+    } else if owner.starts_with("transfer:") {
+        // Only the author reviews the original cut; the tool can get a generated trial.
+        Err(gone())
     } else {
         REFERENCES.reviewed(p, owner, id, |review, _| {
             crate::audio::wavio::write_mono_f32(path, review.samples, review.rate)

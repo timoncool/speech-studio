@@ -14,6 +14,10 @@ use tower::ServiceExt;
 
 mod acting_tools;
 mod activity;
+
+pub(super) fn record_transfer(voice: Value) {
+    activity::journal_call("voice_transfer_keep", "", Some(&json!({ "voice": voice })));
+}
 pub(crate) mod assistant;
 mod atomic;
 mod catalog;
@@ -40,6 +44,7 @@ use summaries::*;
 pub(crate) use assistant::{agent_llm, ask_agent, follow_agent_steps};
 pub(crate) use window::REV_HEADER;
 pub(crate) use voice_transfer::track;
+pub(crate) use voice_transfer::proposal_owner;
 pub use window::{window_events, window_focus, window_result};
 
 /// The studio's API router, set once the service has built it.

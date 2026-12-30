@@ -10,7 +10,7 @@ vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 const allowedExports = [
   "canRestartActing", "connectActing", "connectDuplex", "duplexReady",
   "onDuplexDeparture", "onSpeechDeparture", "readActing",
-  "restartActing", "saveActing", "speechReady",
+  "restartActing", "saveActing", "speechReady", "transferReviewReady",
 ];
 const current = { m1: false, m2: false };
 const snapshot = {

@@ -115,19 +115,39 @@ connected and the address to paste.
   and generation from that route. Optional span is {start,end} in native source frames,
   end exclusive. Duration and source sample rate are preserved. No text, paths,
   private window references or uploads. With missing_contract or unavailable, stop;
-  never substitute a reading. Use the same preview flow below; for conversion also pass
-  the result recipe's reference_id and generation to `voice_transfer_keep`.
+  never substitute a reading. Use the bound preview flow below with the conversion
+  result recipe's reference_id and generation.
   For an authorized local library voice, `voice_transfer` takes source (exact name), lang and
   text (up to 240 characters). Keep its private preview_key for this job only. Never share it.
   Use `job_get`, `studio_wait` or `job_cancel` with its
   job_id, not a reference or preview ID. `studio_wait` with `until: "voice_transfer"` waits
   for that kind of work. Completion does not add a voice to the library.
   Pass the successful result's id and the same preview_key to `voice_transfer_sample`.
-  Only after the person listens and asks to save, call `voice_transfer_keep` once with both
-  values and a fresh name. Never auto-save or retry a cancelled, expired or foreign preview.
-  Private cuts (`voice_transfer_reference`) and suggestions (`voice_transfer_suggest`) require
-  the author window and return transfer_window_only to agents. Never submit private text
-  for external processing. Neither a profile nor `studio_batch` grants consent.
+  Only after the person listens, chooses the exact preview and requests a fresh name,
+  call `voice_transfer_keep` once. For an unbound reading only, send id, preview_key and
+  name to save directly. For a bound trial, include reference_id and generation and
+  `{"action":"prepare","request_author":true}` to request desktop review, not to save.
+  Never auto-select, auto-save or retry a cancelled, expired, missing or foreign preview.
+  For a changed source, stop and request a fresh review.
+  - `voice_transfer_reference`: ask the author to review a cut, for example
+    `{"action":"prepare","request_author":true,"name":"Reader","source":"current","span":{"start":0,"end":16000},"lang":"en"}`.
+    Source is current or original; span uses native mono frames, end exclusive. Optional
+    draft is supplied text, not a request to read the transcript. No reference audio access.
+  - `voice_transfer_suggest`: ask for a suggestion, for example
+    `{"action":"prepare","request_author":true,"input":{"provider":"local","text":"Hello","operation":"punctuate"}}`.
+    Provider is local, server or openrouter. Translation operation example:
+    `{"translate":{"lang":"ru","duration_s":2.5}}`. Only the author can confirm the
+    recipient and sending in the native editor. Never supply a URL, token or credentials.
+  - For all three requests, keep the returned request_id and preview_key private.
+    Pending is not approval. Within five minutes call the same tool with exactly
+    action (status or cancel), request_id and preview_key. Wait on pending or running;
+    use only an explicitly returned result on done. Stop on rejected, cancelled, failed,
+    expiry or no desktop reviewer. Never confirm or reject for the author, including
+    through UI automation. Neither a profile nor `studio_batch` grants consent.
+  - For an approved local trial call `voice_transfer` with mode timbre or ref_text,
+    the reference request's preview_key, reference_id, generation, source (library name),
+    engine, lang and text. Optional seed is a nonnegative integer and automatic_stress
+    a boolean. Follow the job and sample as above, keeping the same private key.
   A voice from a description: `voice_design` (description best in English or Chinese, a sample text,
   1-6 candidates; a job), `voice_design_sample` (a candidate as a file), then `voice_design_keep` (one candidate into the
   library). `voice_sample` gives a voice's reference as a file (`original` - before cleaning), `voice_photo_get` its photo.

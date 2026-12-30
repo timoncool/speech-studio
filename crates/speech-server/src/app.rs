@@ -31,6 +31,11 @@ mod studio_settings;
 mod text_api;
 mod timings;
 mod tools;
+
+/// Only after a successful private save, never from an agent's status polls.
+pub(crate) fn record_transfer(voice: serde_json::Value) {
+    tools::record_transfer(voice);
+}
 mod url_api;
 mod url_import;
 mod voice_rename;

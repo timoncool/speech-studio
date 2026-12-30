@@ -23,12 +23,37 @@ fn han(c: char) -> bool {
     HAN.is_match(c.encode_utf8(&mut [0; 4]))
 }
 
-fn hint(chars: &[char], i: usize) -> Option<&'static str> {
-    if chars[i] != '行' { return None; }
-    match (i > 0 && chars[i-1] == '银', chars.get(i+1) == Some(&'走')) {
-        (true, false) => Some("hang2"),
-        (false, true) => Some("xing2"),
+fn hint(source: &str, chars: &[char], i: usize) -> Option<&'static str> {
+    let target = *chars.get(i)?;
+    let left = match (chars[..i].last().copied(), target) {
+        (Some('银' | '銀'), '行') => Some("hang2"),
+        (Some('音'), '乐' | '樂') => Some("yue4"),
+        (Some('快'), '乐' | '樂') => Some("le4"),
+        (Some('睡'), '觉' | '覺') => Some("jiao4"),
+        (Some('为' | '為' | '爲'), '了') => Some("le5"),
         _ => None,
+    };
+    let right = match (target, chars.get(i + 1).copied()) {
+        ('行', Some('走')) => Some("xing2"),
+        ('重', Some('庆' | '慶')) => Some("chong2"),
+        ('重', Some('要')) => Some("zhong4"),
+        ('长' | '長', Some('大')) => Some("zhang3"),
+        ('长' | '長', Some('度')) => Some("chang2"),
+        ('还', Some('书')) | ('還', Some('書')) => Some("huan2"),
+        ('还' | '還', Some('是')) => Some("hai2"),
+        ('觉' | '覺', Some('得')) => Some("jue2"),
+        ('了', Some('解')) => Some("liao3"),
+        _ => None,
+    };
+    let (reading, neighbor) = match (left, right) {
+        (Some(reading), None) => (reading, i - 1),
+        (None, Some(reading)) => (reading, i + 1),
+        _ => return None,
+    };
+    if whole_occurrence(source, i) && whole_occurrence(source, neighbor) {
+        Some(reading)
+    } else {
+        None
     }
 }
 
@@ -100,7 +125,7 @@ pub(super) fn build(paths: &jobs::SpeechPaths) -> Result<Value, String> {
 pub(super) fn plan(mut snapshot: Value, prepared: &str, s: Selection, rev: u64, build: Value) -> Result<Value, &'static str> {
     let source = snapshot["source"].as_str().ok_or("missing_source")?;
     let tagged = wire(source, prepared, &s)?;
-    let lexical = hint(&source.chars().collect::<Vec<_>>(), s.start);
+    let lexical = hint(source, &source.chars().collect::<Vec<_>>(), s.start);
     snapshot["rev"] = json!(rev);
     snapshot["selection"] = json!(s);
     snapshot["lexical_hint"] = json!(lexical);
@@ -138,7 +163,7 @@ pub(super) fn reply(
         for (i, &c) in chars.iter().enumerate() {
             if !han(c) { continue; }
             let invalid = !whole_occurrence(&block.text, i);
-            words.push(json!({"start":i,"end":i+1,"literal":c,"lexical_hint":hint(&chars,i),
+            words.push(json!({"start":i,"end":i+1,"literal":c,"lexical_hint":hint(&block.text,&chars,i),
                 "reason":if invalid { Some("invalid_grapheme") } else { reason }}));
         }
         reply["reason"] = json!(reason);
@@ -148,12 +173,69 @@ pub(super) fn reply(
 }
 
 #[test]
+fn contextual_readings_pass_native_wire_per_occurrence() {
+    for (source, first, second) in [
+        ("𠀀银行，行走", (2, "hang2"), (4, "xing2")),
+        ("𠀀銀行，行走", (2, "hang2"), (4, "xing2")),
+        ("𠀀重庆，重要", (1, "chong2"), (4, "zhong4")),
+        ("𠀀重慶，重要", (1, "chong2"), (4, "zhong4")),
+        ("𠀀音乐，快乐", (2, "yue4"), (5, "le4")),
+        ("𠀀音樂，快樂", (2, "yue4"), (5, "le4")),
+        ("𠀀长大，长度", (1, "zhang3"), (4, "chang2")),
+        ("𠀀長大，長度", (1, "zhang3"), (4, "chang2")),
+        ("𠀀还书，还是", (1, "huan2"), (4, "hai2")),
+        ("𠀀還書，還是", (1, "huan2"), (4, "hai2")),
+        ("𠀀睡觉，觉得", (2, "jiao4"), (4, "jue2")),
+        ("𠀀睡覺，覺得", (2, "jiao4"), (4, "jue2")),
+        ("𠀀了解，为了", (1, "liao3"), (5, "le5")),
+        ("𠀀了解，為了", (1, "liao3"), (5, "le5")),
+        ("𠀀了解，爲了", (1, "liao3"), (5, "le5")),
+    ] {
+        let chars: Vec<_> = source.chars().collect();
+        for (start, reading) in [first, second] {
+            assert_eq!(hint(source, &chars, start), Some(reading), "{source} at {start}");
+            let selection = Selection {
+                start, end: start + 1, literal: chars[start].to_string(), pinyin: reading.into(),
+            };
+            let tagged = wire(source, source, &selection).unwrap();
+            let preview = plan(json!({"source":source}), source, selection, 1, Value::Null).unwrap();
+            assert_eq!(preview["lexical_hint"], reading);
+            assert_eq!(preview["engine_text"], tagged);
+        }
+    }
+}
+
+#[test]
+fn context_requires_unambiguous_whole_neighbors() {
+    for (source, start) in [
+        ("行", 0), ("行走", usize::MAX), ("银行", 2), ("銀，行", 2), ("重 要", 0),
+        ("銀行走", 1), ("睡觉得", 1), ("為了解", 1),
+        ("银行\u{fe00}", 1), ("\u{200d}行走", 1), ("\u{200d}音乐", 2),
+        ("重要\u{301}", 0), ("長度\u{e0100}", 0), ("睡\u{301}觉", 2),
+    ] {
+        assert_eq!(hint(source, &source.chars().collect::<Vec<_>>(), start), None, "{source}");
+    }
+}
+
+#[test]
+fn preview_keeps_requested_reading_over_hint() {
+    let source = " 𠀀行走，銀行 ";
+    let mut selection = Selection { start: 6, end: 7, literal: "行".into(), pinyin: "xing6".into() };
+    assert_eq!(wire(source, source.trim(), &selection), Err("invalid_pinyin"));
+    selection.pinyin = "xing2".into();
+    let preview = plan(json!({"source":source}), source.trim(), selection, 1, Value::Null).unwrap();
+    assert_eq!(preview["lexical_hint"], "hang2");
+    assert_eq!(preview["selection"], json!({"start":6,"end":7,"literal":"行","pinyin":"xing2"}));
+    assert_eq!(preview["engine_text"], "𠀀行走，銀<|phoneme_start|>xing2<|phoneme_end|>");
+}
+
+#[test]
 fn occurrences_and_tones() {
     let text = "我到银行看他行走。";
     let chars: Vec<_> = text.chars().collect();
-    assert_eq!(hint(&chars, 3), Some("hang2"));
-    assert_eq!(hint(&chars, 6), Some("xing2"));
-    assert_eq!(hint(&['银','行','走'], 1), None);
+    assert_eq!(hint(text, &chars, 3), Some("hang2"));
+    assert_eq!(hint(text, &chars, 6), Some("xing2"));
+    assert_eq!(hint("银行走", &['银','行','走'], 1), None);
     let mut s = Selection { start:6, end:7, literal:"行".into(), pinyin:"xing2".into() };
     assert_eq!(wire(text, text, &s).unwrap(), "我到银行看他<|phoneme_start|>xing2<|phoneme_end|>走。");
     let quoted = "  “𠀀银”行走 ";

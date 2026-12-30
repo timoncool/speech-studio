@@ -11,6 +11,7 @@ async fn verify29_tools() {
     let mut state = crate::AppState::new(root.path());
     state.models_root = root.path().join("models");
     state.voices_dir = root.path().join("voices");
+    state.llama_bin = root.path().join("local-server");
     std::fs::create_dir_all(&state.voices_dir).unwrap();
     crate::audio::wavio::write_mono_f32(&state.voices_dir.join("A.wav"), &[0.1; 32000], 16000).unwrap();
     let api = crate::build_router(state.clone());
@@ -78,6 +79,105 @@ async fn verify29_tools() {
         assert!(!error.contains("PRIVATE"));
     }
     assert!(!state.voices_dir.join("New.wav").exists());
+
+    // The matching in-process owner can propose, but cannot read the
+    // cut or perform the native decision. A copy of HTTP headers is insufficient.
+    let proposed = rpc("full", "tools/call", json!({"name":"voice_transfer_reference","arguments":{
+        "action":"prepare","request_author":true, "name":"A","source":"current",
+        "lang":"en","draft":"Only seen in the editor","span":{"start":0,"end":16000}
+    }})).await;
+    let receipt = &proposed["result"]["structuredContent"];
+    let request_id = receipt["request_id"].as_str().expect("reference request");
+    let secret = receipt["preview_key"].as_str().unwrap();
+    assert_eq!(receipt.as_object().unwrap().len(), 3);
+    assert_eq!(receipt["status"],"pending");
+    assert!(!proposed.to_string().contains("Only seen"));
+    let author = |operation: &str, body: Value| {
+        let mut request = crate::app::acting_settings::author_request(8797, Some(json!({"operation":operation, "body":body})));
+        *request.method_mut() = Method::POST;
+        *request.uri_mut() = "/voices/transfer/review".parse().unwrap();
+        request
+    };
+    let decision = json!({"id":request_id});
+    for mut request in [author("pending",json!({})),author("approve",decision.clone()),author("audio",decision.clone())] {
+        request.extensions_mut().clear();
+        assert_eq!(api.clone().oneshot(request).await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+    let native = |operation: &str, data: Value| {
+        let call = api.clone().oneshot(author(operation,data));
+        async move {
+            let response = call.await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            serde_json::from_slice::<Value>(&reply_of(response).await.unwrap().bytes).unwrap()
+        }
+    };
+    let pending = native("pending",json!({})).await;
+    assert_eq!(pending["requests"][0]["id"],request_id);
+    assert_eq!(pending["requests"][0]["draft"],"Only seen in the editor");
+    assert!(!pending.to_string().contains(secret));
+    let sample = native("audio",decision.clone()).await;
+    assert!(sample["wav"].as_str().unwrap().starts_with("UklG"));
+    let status = json!({"action":"status","request_id":request_id,"preview_key":secret});
+    let wrong = rpc("full","tools/call",json!({"name":"voice_transfer_suggest","arguments":status})).await;
+    assert_eq!(wrong["result"]["isError"], true);
+    let poll = json!({"name":"voice_transfer_reference","arguments":status});
+    let waiting = rpc("full","tools/call",poll.clone()).await;
+    assert!(waiting["result"]["structuredContent"]["reference_id"].is_null());
+    assert_eq!(native("approve",decision.clone()).await, json!({"ok":true}));
+    assert_eq!(native("pending",json!({})).await,json!({"requests":[]}));
+    let late = api.clone().oneshot(author("approve",decision)).await.unwrap();
+    assert_eq!(late.status(),StatusCode::GONE);
+    let done = rpc("full","tools/call",poll).await;
+    let value = &done["result"]["structuredContent"];
+    assert_eq!(value["status"],"done","{value}");
+    assert!(value["generation"].is_string() && value["reference_id"].is_string());
+    assert!(value["modes"].is_array());
+    for private in [secret,"Only seen","/voices/", "draft","wav"] {
+        assert!(!done.to_string().contains(private));
+    }
+    let leak = rpc("full","tools/call",json!({"name":"voice_transfer_sample","arguments":{
+        "preview_key":secret,"id":value["reference_id"]
+    }})).await;
+    assert_eq!(leak["result"]["isError"],true);
+
+    // The local selection must actually exist to propose a recipient.
+    // No inference starts on prepare or cancel.
+    let weights = crate::engines::models::resolve_mt(&state.models_root, &json!({})).0;
+    assert!(weights.starts_with(root.path()));
+    std::fs::create_dir_all(weights.parent().unwrap()).unwrap();
+    std::fs::write(weights, b"test weights").unwrap();
+    std::fs::write(&state.llama_bin, b"not executable").unwrap();
+    let proposal = rpc("full","tools/call",json!({"name":"voice_transfer_suggest","arguments":{
+        "action":"prepare","request_author":true,
+        "input":{"provider":"local","text":"Private proposal","operation":"punctuate"}
+    }})).await;
+    let pending = &proposal["result"]["structuredContent"];
+    assert_eq!(pending["status"], "pending");
+    assert!(!proposal.to_string().contains("Private proposal"));
+    let request_id = pending["request_id"].as_str().unwrap();
+    let preview_key = pending["preview_key"].as_str().unwrap();
+    assert_ne!(key, preview_key);
+    for name in ["voice_transfer_reference","voice_transfer_suggest","voice_transfer_keep"] {
+        for action in ["status","cancel"] {
+            let call = json!({"name":name,"arguments":{"action":action,"request_id":request_id,"preview_key":key}});
+            let direct = rpc("full","tools/call",call.clone()).await;
+            assert_eq!(direct["result"]["isError"], true, "{direct}");
+            let batch = rpc("full","tools/call",json!({"name":"studio_batch","arguments":{"calls":[call]}})).await;
+            assert!(batch["result"]["structuredContent"]["calls"][0]["error"].is_string(), "{batch}");
+            assert!(!direct.to_string().contains(&key) && !batch.to_string().contains(&key));
+        }
+    }
+
+    let follow = |action: &str| json!({"name":"voice_transfer_suggest","arguments":{
+        "action":action,"request_id":request_id,"preview_key":preview_key
+    }});
+    let status = rpc("full","tools/call",follow("status")).await;
+    assert_eq!(status["result"]["structuredContent"]["status"], "pending");
+    assert!(!status.to_string().contains(preview_key));
+    let cancel = rpc("full","tools/call",json!({"name":"studio_batch","arguments":{"calls":[follow("cancel")]}})).await;
+    assert_eq!(cancel["result"]["structuredContent"]["calls"][0]["result"]["status"], "cancelled");
+    assert!(!cancel.to_string().contains(preview_key));
 
     use crate::jobs::{JobKind, JobMeta};
     let (release, blocked) = std::sync::mpsc::channel::<()>();
@@ -776,6 +876,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("DELETE", "/projects/{pid}/performance", "only the owning editor may revoke its lease and cancel its pending work"),
     ("GET", "/voices/transfer/reference", "only the selecting window can listen to the temporary reference"),
     ("POST", "/voices/transfer/reveal", "only the window that listened to both trials may reveal the blind comparison"),
+    ("POST", "/voices/transfer/review", "native author only: review the private cut, recipient and save decision"),
     ("GET", "/voices/voxcpm/status", "the local author reviews private corpus inventory and device availability"),
     ("POST", "/voices/voxcpm/datasets", "the author supplies recordings, transcripts and explicit training consent"),
     ("GET", "/voices/voxcpm/datasets/{id}", "only the window may inspect private transcripts and consent history"),
@@ -868,14 +969,38 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
+    let key = "d20b0e4a-23f8-4672-93f1-f559d890d4f1";
+    let follow = |action: &str| json!({"action":action,"request_id":"cd36fde5-278f-41e4-8659-560af5e38abb","preview_key":key});
     match tool.name {
         "dictionary_set" => return vec![json!({"entries":[],"rev":"a".repeat(64)})],
         "project_dictionary_set" => return vec![json!({"pid":"book","entries":[],"rev":1})],
         "voice_listen_playback" => return vec![json!({
             "session_id":"session1","epoch":7,"reply_id":"reply1","played_frames":480
         })],
+        "voice_transfer_reference" => return vec![
+            json!({"action":"prepare","request_author":true,"name":"A","source":"current",
+                "span":{"start":0,"end":16000},"lang":"en","draft":"Sample"}),
+            follow("status"), follow("cancel"),
+        ],
+        "voice_transfer_suggest" => return vec![
+            json!({"action":"prepare","request_author":true,"input":{"provider":"local","text":"Sample","operation":"punctuate"}}),
+            json!({"action":"prepare","request_author":true,"input":{"provider":"server","text":"Sample",
+                "operation":{"translate":{"lang":"ru","duration_s":1.5}}}}),
+            follow("status"), follow("cancel"),
+        ],
+        "voice_transfer_sample" => return vec![json!({"id":"trial","preview_key":key})],
+        "voice_transfer_keep" => return vec![
+            json!({"id":"trial","preview_key":key,"name":"Copy"}),
+            json!({"action":"prepare","request_author":true,"id":"trial","preview_key":key,"name":"Copy",
+                "reference_id":"ref","generation":"g1"}),
+            follow("status"), follow("cancel"),
+        ],
         "voice_transfer" => return vec![
             json!({"source":"A","lang":"en","text":"Sample"}),
+            json!({"mode":"timbre","source":"A","lang":"en","text":"Sample","reference_id":"ref",
+                "generation":"g1","engine":"qwen3-tts","preview_key":key}),
+            json!({"mode":"ref_text","source":"A","lang":"en","text":"Sample","reference_id":"ref",
+                "generation":"g1","engine":"qwen3-tts","preview_key":key,"seed":3,"automatic_stress":true}),
             json!({"mode":"conversion","source":"A","source_revision":"a","target":"B",
                 "target_revision":"b","method":format!("r1-{}", "a".repeat(64)),"generation":"g1"}),
         ],
@@ -1366,6 +1491,72 @@ async fn ipa_drafts_are_not_direct_or_batch_tools() {
         assert!(chat_call(name, &args).await.is_err());
         let nested = batch(&json!({"calls":[{"name":name,"arguments":args}]}), Caller::Agent).await.unwrap();
         assert!(nested["calls"][0]["error"].as_str().unwrap().starts_with("Unknown tool:"));
+    }
+}
+
+#[test]
+fn transfer_calls_are_closed_and_bound_to_their_routes() {
+    let routes = router_routes();
+    for (name, method, path) in [
+        ("voice_transfer_reference","POST","/voices/transfer/reference"),
+        ("voice_transfer_suggest","POST","/voices/transfer/suggest"),
+        ("voice_transfer","POST","/voices/transfer"),
+        ("voice_transfer_sample","GET","/voices/transfer/sample"),
+        ("voice_transfer_keep","POST","/voices/transfer/keep"),
+    ] {
+        assert!(routes.iter().any(|(m,p)| m == method && p == path));
+        assert!(!NOT_TOOLS.iter().any(|(m,p,_)| *m == method && *p == path));
+        let tool = tools().iter().find(|tool| tool.name == name).unwrap();
+        let schema = (tool.schema)();
+        assert_eq!(schema["additionalProperties"], false);
+        let cases = samples(tool, Path::new("unused"));
+        assert!(!cases.is_empty());
+        for args in cases {
+            for field in args.as_object().unwrap().keys() {
+                assert!(schema["properties"].get(field).is_some(), "{name}: {field}");
+            }
+            let call = (tool.call)(&args).unwrap();
+            assert_eq!(call.method.as_str(), method);
+            assert!(route_of(path, &call.path));
+            let Payload::Transfer { owner, body } = call.payload else { panic!("{name}") };
+            assert!(!call.path.contains(&owner.to_string()));
+            if method == "GET" {
+                assert_eq!(call.path, "/voices/transfer/sample?id=trial");
+                assert!(body.is_none());
+            } else {
+                assert_eq!(call.path, path);
+                let mut expected = args.clone();
+                expected.as_object_mut().unwrap().remove("preview_key");
+                assert_eq!(body, Some(expected));
+            }
+            if let Some(key) = args.get("preview_key") {
+                assert_eq!(key, &json!(owner.to_string()));
+            } else {
+                let Payload::Transfer { owner: other, .. } = (tool.call)(&args).unwrap().payload else { panic!("{name}") };
+                assert_ne!(owner, other);
+            }
+            for field in ["mime","path","token","unknown"] {
+                let mut extra = args.clone();
+                extra[field] = "PRIVATE".into();
+                assert!((tool.call)(&extra).is_err());
+            }
+            for field in args.as_object().unwrap().keys() {
+                if matches!(field.as_str(), "draft" | "seed" | "automatic_stress") { continue; }
+                let mut partial = args.clone();
+                partial.as_object_mut().unwrap().remove(field);
+                assert!((tool.call)(&partial).is_err(), "{name} accepted missing {field}");
+            }
+            if args.get("action").is_some() {
+                let mut invalid = args.clone();
+                invalid["action"] = "confirm".into();
+                assert!((tool.call)(&invalid).is_err());
+            }
+            if args.get("input").is_some() {
+                let mut invalid = args.clone();
+                invalid["input"]["mime"] = "audio/wav".into();
+                assert!((tool.call)(&invalid).is_err());
+            }
+        }
     }
 }
 

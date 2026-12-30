@@ -18,6 +18,7 @@ const UNLINK: &str = "acting_unlink";
 const RESTART: &str = "acting_restart";
 const IPA: &str = "author_ipa";
 const DICTIONARY: &str = "author_dictionary";
+const TRANSFER: &str = "author_transfer";
 const STYLE: &str = "acting_style";
 const AUDITION: &str = "acting_audition";
 const AUDIO: &str = "acting_audition_audio";
@@ -26,9 +27,9 @@ const LINE_AUDIO: &str = "acting_line_audio";
 pub(super) mod duplex;
 const LIVE: &str = "live_duplex";
 const LIVE_CLOSE: &str = "live_depart";
-const COMMANDS: [&str; 14] = [
+const COMMANDS: [&str; 15] = [
     LIVE, LIVE_CLOSE,
-    COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY, STYLE, AUDITION, AUDIO, PROJECT, LINE_AUDIO,
+    COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY, TRANSFER, STYLE, AUDITION, AUDIO, PROJECT, LINE_AUDIO,
 ];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
@@ -516,6 +517,16 @@ pub(super) async fn author_ipa(
 }
 
 #[tauri::command]
+pub(super) async fn author_transfer(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String, operation: String, body: Value,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    speech_only(TRANSFER, editor_claim(&window, &shell, TRANSFER, &call_id), |_| {
+        AppState::author_transfer(&operation, body)
+    }).await
+}
+
+#[tauri::command]
 pub(super) async fn author_dictionary(
     window: WebviewWindow, shell: State<'_, Shell>, call_id: String, action: Option<Value>,
 ) -> Result<Value, String> {
@@ -719,6 +730,13 @@ pub(super) fn main_bridge_script(port: u16) -> String {
         module.connectActing({ read, save, open, close, unlink, restart, stylePlan, audition,
           personal, batch, capture, line, previewReading, commitReading });
         speechReady = module.speechReady;
+        module.transferReviewReady(async (operation, body) => {
+          const started = session;
+          if (!speechReady() && operation === "pending") return { requests: [] };
+          const result = await invoke("author_transfer", { operation, body });
+          if (started !== session || !speechReady()) throw new Error("acting_window_only");
+          return result;
+        });
         module.onSpeechDeparture(() => {
           const departing = session;
           session = newId();
@@ -1365,7 +1383,7 @@ mod tests {
             "acting_settings::acting_style", "acting_settings::acting_audition",
             "acting_settings::acting_audition_audio",
             "acting_settings::author_ipa", "acting_settings::acting_restart",
-            "acting_settings::author_dictionary",
+            "acting_settings::author_dictionary", "acting_settings::author_transfer",
             "acting_settings::duplex::live_duplex", "acting_settings::duplex::live_depart",
         ]);
 

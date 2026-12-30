@@ -168,8 +168,28 @@ async fn project_access(
     }
 }
 
+async fn transfer_proposal(
+    axum::extract::State((app, inbox)): axum::extract::State<(AppState, voice_api::approvals::Inbox)>,
+    request: axum::extract::Request, next: axum::middleware::Next,
+) -> axum::response::Response {
+    let Some(owner) = tools::proposal_owner(&request) else { return next.run(request).await };
+    let (parts, body) = request.into_parts();
+    let Ok(bytes) = axum::body::to_bytes(body, 8192).await else {
+        return super::refuse(axum::http::StatusCode::PAYLOAD_TOO_LARGE, "request_limit", "transfer");
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return super::refuse(axum::http::StatusCode::BAD_REQUEST, "invalid_proposal", "transfer");
+    };
+    if parts.uri.path() == "/voices/transfer/keep" && value.get("action").is_none() {
+        return next.run(axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))).await;
+    }
+    inbox.propose(&app, owner, parts.uri.path(), value).await
+}
+
 async fn track_request(request: axum::extract::Request, next: axum::middleware::Next) -> axum::response::Response {
-    if matches!(request.uri().path(), "/voices/transfer/suggest" | "/voices/transfer/reference" | "/voices/transfer/reveal") {
+    if matches!(request.uri().path(), "/voices/transfer/suggest" | "/voices/transfer/reference" | "/voices/transfer/reveal")
+        && tools::proposal_owner(&request).is_none()
+    {
         let headers = request.headers();
         let local = match single_header(headers, "origin").and_then(|value| value.split_once("://")) {
             Some(("tauri", "localhost")) => true,
@@ -616,6 +636,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/voices/voxcpm/comparisons/{id}/audio/{side}", get(vox::comparison_audio))
         .layer(axum::extract::DefaultBodyLimit::max(vox::JSON_LIMIT))
         .route_layer(axum::middleware::from_fn(vox_window));
+    let transfers = voice_api::approvals::Inbox::default();
+    let transfer_gate = axum::middleware::from_fn_with_state((state.clone(), transfers.clone()), transfer_proposal);
     let api = Router::new()
         .merge(training)
         .route("/health", get(service::health))
@@ -726,18 +748,27 @@ pub fn build_router(state: AppState) -> Router {
             "/voices/transfer/reference",
             post(voice_api::transfer_reference).get(voice_api::reference_audio)
                 .layer::<axum::extract::DefaultBodyLimit, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(8192))
-                .layer(axum::Extension(voice_api::References::default())),
+                .layer(axum::Extension(voice_api::References::default()))
+                .route_layer(transfer_gate.clone()),
         )
         .route(
             "/voices/transfer/suggest",
             post(voice_api::suggest)
                 .layer::<axum::extract::DefaultBodyLimit, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(8192))
-                .layer(axum::Extension(voice_api::Suggestions::default())),
+                .layer(axum::Extension(voice_api::Suggestions::default()))
+                .route_layer(transfer_gate.clone()),
         )
         .route("/voices/transfer/sample", get(voice_api::transfer_sample))
         .route("/voices/transfer/reveal", post(voice_api::References::reveal)
             .layer(axum::extract::DefaultBodyLimit::max(8192)))
-        .route("/voices/transfer/keep", post(voice_api::transfer_keep))
+        .route("/voices/transfer/keep", post(voice_api::transfer_keep).route_layer(transfer_gate))
+        .route(
+            "/voices/transfer/review",
+            post(voice_api::approvals::author)
+                .layer::<axum::extract::DefaultBodyLimit, std::convert::Infallible>(axum::extract::DefaultBodyLimit::max(512))
+                .layer(axum::Extension(transfers))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
         .route("/voices/restore", post(voice_api::restore))
         .route("/voices/import", post(voice_api::import))
         .route("/voices/import-zip", post(voice_api::import_zip_route))

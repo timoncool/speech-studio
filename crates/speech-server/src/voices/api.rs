@@ -364,8 +364,10 @@ pub(crate) struct ReferenceQuery {
 }
 
 mod reveal;
+pub(crate) mod approvals;
 
 struct Reference {
+    approved: bool,
     reviews: voice_transfer::snapshot::Reviews,
     expiry: tokio::task::JoinHandle<()>,
     deadline: std::time::Instant,
@@ -404,7 +406,11 @@ impl References {
         {
             return Err(t!("voice-ref-invalid"));
         }
-        let deadline = std::time::Instant::now() + voice_transfer::PREVIEW_LIFETIME;
+        let deadline = std::time::Instant::now() + if owner.starts_with("transfer:") {
+            approvals::TTL
+        } else {
+            voice_transfer::PREVIEW_LIFETIME
+        };
         let mut reviews = voice_transfer::snapshot::Reviews::default();
         let id = reviews.register(p, owner, &name, &source, span)?;
         if draft.is_some() {
@@ -456,7 +462,9 @@ impl References {
                 }
             }
         });
-        entries.insert(id, Reference { reviews, deadline, generation, lang, expiry });
+        entries.insert(id, Reference {
+            approved: !owner.starts_with("transfer:"), reviews, deadline, generation, lang, expiry,
+        });
         Ok(result)
     }
 
@@ -673,7 +681,7 @@ fn prepare_trial(p: &VoicePaths, owner: &str, input: &TrialRequest) -> Result<vo
     use voice_transfer::modes::{Choice, Mode};
     let id = &input.reference_id;
     REFERENCES.access(id, |entry| {
-        if entry.generation != input.generation {
+        if !entry.approved || entry.generation != input.generation {
             return Err(t!("voice-transfer-gone"));
         }
         entry.reviews.with_review(p, owner, id, |review| {
@@ -733,7 +741,7 @@ pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Re
     }
     if ["reference_id", "generation", "engine", "mode", "automatic_stress", "seed"].iter().any(|key| body.get(*key).is_some()) {
         let owner = crate::app::current_actor();
-        if !owner.starts_with("window:") {
+        if !owner.starts_with("window:") && !owner.starts_with("transfer:") {
             return refuse(StatusCode::FORBIDDEN, "transfer_window_only", "window");
         }
         let Ok(input) = serde_json::from_value::<TrialRequest>(body) else { return bad(t!("voice-ref-invalid")) };
@@ -751,6 +759,14 @@ pub async fn transfer(State(st): State<AppState>, Json(body): Json<Value>) -> Re
         };
         let job: jobs::JobFn = Box::new(move |progress| {
             voice_transfer::render::generate(&p, &trial, &owner, &generation, &|event| progress(event))
+                .map(|mut result| {
+                    // A job receipt is visible to studio_wait. The local recipe
+                    // may include the voice's private inherited transcript.
+                    if owner.starts_with("transfer:") {
+                        if let Some(object) = result.as_object_mut() { object.remove("recipe"); }
+                    }
+                    result
+                })
         });
         return match st.jobs.enqueue(jobs::JobMeta::new(jobs::JobKind::VoiceTransfer, Some("voice:transfer")), job).await {
             Ok(job_id) => Json(json!({ "job_id": job_id })).into_response(),

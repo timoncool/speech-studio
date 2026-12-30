@@ -12,6 +12,18 @@ fn port() -> Result<u16, &'static str> {
 }
 
 impl AppState {
+    pub async fn author_transfer(operation: &str, body: Value) -> Result<Value, String> {
+        let payload = serde_json::json!({"operation":operation, "body":body});
+        let mut request = super::acting_settings::author_request(port()?, Some(payload));
+        *request.uri_mut() = "/voices/transfer/review".parse().expect("static route");
+        *request.method_mut() = Method::POST;
+        let api = PERFORMANCE_API.get().ok_or("acting_unavailable")?;
+        let response = api.clone().oneshot(request).await.expect("infallible router");
+        if !response.status().is_success() { return Err(response.status().as_u16().to_string()); }
+        let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024 * 1024).await.map_err(|_| "acting_response")?;
+        serde_json::from_slice(&bytes).map_err(|_| "acting_response".into())
+    }
+
     /// The caller is the native main editor with a lease, not a web client.
     pub async fn author_personal(
         pid: &str, editor: &str, nonce: &str, revision: u64, body: Value,

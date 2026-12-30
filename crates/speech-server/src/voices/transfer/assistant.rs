@@ -125,11 +125,16 @@ impl Drop for Flight<'_> {
     }
 }
 
-type Failure = (StatusCode, &'static str);
+pub(in crate::voices) type Failure = (StatusCode, &'static str);
 const STALE: Failure = (StatusCode::CONFLICT, "suggestion_expired");
 
 impl Suggestions {
-    async fn run(&self, state: &AppState, owner: &str, request: Request) -> Result<Value, Failure> {
+    pub(in crate::voices) fn revoke(&self, owner: &str, token: &str) {
+        // Dropping the matching flight also signals an in-progress send.
+        drop(Flight { sessions: self, owner, token });
+    }
+
+    pub(in crate::voices) async fn run(&self, state: &AppState, owner: &str, request: Request) -> Result<Value, Failure> {
         match request {
             Request::Prepare { input } => {
                 let mut entries = self.entries.lock().expect("suggestions");
