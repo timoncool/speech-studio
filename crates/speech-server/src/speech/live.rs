@@ -321,7 +321,16 @@ pub(crate) enum NativeOutput {
     ToolCall { call_id: String, name: String, arguments: String },
 }
 
-// Private player queue: the public SSE stream has no epoch-aware receipt yet.
+impl super::duplex::Native {
+    pub(crate) fn check_guard(models: &Path) -> Result<(), String> {
+        super::floor::allow_native(models)
+    }
+
+    pub(crate) fn window_subscription() -> broadcast::Receiver<Value> {
+        channel().subscribe()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct NativeQueue(std::collections::VecDeque<(NativeBlock, NativeOutput)>);
 

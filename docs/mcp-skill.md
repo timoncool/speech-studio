@@ -211,7 +211,19 @@ connected and the address to paste.
   with Live's button in the window - no tool and no `ui_*` click or key does, and the window shows while it is on
   (`mic_state`, with the recogniser that hears now). With no window of the studio open for a few seconds it turns off by itself. `voice_listen_start` joins
   the conversation the person started (mic_off: ask them to press Live; its `engine` changes the recogniser of the
-  running conversation at once). Alternatively send `live_profile` (also POST /speech/listen):
+  running conversation at once). For native Live send only `profile: "amphionlive_9b_fp8"`.
+  Never mix it with engine, generation or live_profile. An agent can only join a session started
+  by the native player on an existing recording (mic_off without input, player_required without
+  a player). Check session_id, epoch, starting (awaiting the first output), live,
+  input_rate (16000), output_rate (48000), muted and reason_code. Missing releases require setup.
+  Only that player can stream GET /speech/live?profile=amphionlive_9b_fp8&session_id=...&epoch=...
+  (seq, time_ms, reply_id; reply_start, text, pcm, yield, reply_end, error, session_end).
+  `voice_listen_playback` maps to POST /speech/listen/playback with string session_id and reply_id,
+  integer epoch and cumulative played_frames (actually rendered 48 kHz samples, not queued samples).
+  Equal counts are idempotent; decreasing, excessive and stale counts fail. Agent calls cannot
+  acknowledge playback or unmute. Supply session_id and epoch in the mute body or DELETE query
+  to mute or stop native Live. Playback confirms the window queue; a backend failure is an SSE error.
+  Alternatively send `live_profile` (also POST /speech/listen):
   `input` is `default` or `half_duplex` (additional echo suppression, never disables the owner gate);
   `asr` is a streaming audio.cpp GigaAM route_id instead of engine, not an offline model or a display name;
   `turn` is `default`, `timer` or the audio.cpp Smart Turn route_id. Omitted stages remain unchanged on join.

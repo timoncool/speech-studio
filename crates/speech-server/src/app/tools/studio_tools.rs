@@ -482,6 +482,7 @@ pub(super) fn tools() -> Vec<Tool> {
             name: "voice_listen_start",
             description: "Join the spoken conversation the person started with Live's microphone button: each phrase they end with a pause is recognised for voice_listen, and their speaking over the studio is a voice_floor event (by the setting live_interrupt: you decide, the studio stops at once, or never). Only the person turns the microphone on, with their own button in the window; no tool and no ui_* click does. When it is off this answers mic_off: ask the person to press Live, then call this again. engine changes the recogniser of the running conversation at once, the microphone recording on (the setting asr_engine is only the default for new recordings); the answer names the recogniser that hears now (asr), as mic_state does, and echo_guard: how the studio keeps from hearing itself (mode of the setting live_echo_guard, owner_gate whether the owner's voice gate takes part, problem when it cannot). Pair it with say_start: listen, answer with say_text as you write, listen again.",
             schema: || object(json!({ "lang": { "type": "string" }, "device": { "type": "string", "description": "a microphone of voice_record_devices; none: the default one" }, "engine": { "type": "string", "enum": ["parakeet", "nemotron", "gigaam", "whisper"], "description": "the recogniser; none: the one in the settings" },
+                "profile":{"type":"string","enum":["amphionlive_9b_fp8"],"description":"Join native Live only; omit engine, generation and live_profile."},
                 "generation": {"type":"integer","minimum":1},
                 "live_profile": {"type":"object","additionalProperties":false,"properties":{
                     "input":{"enum":["default","half_duplex"]},
@@ -489,7 +490,24 @@ pub(super) fn tools() -> Vec<Tool> {
                     "turn":{"type":"string","description":"timer, default or Smart Turn route_id"}
                 }}
             }), &[]),
-            call: |args| post("/speech/listen".into(), args.clone()),
+            call: |args| {
+                crate::app::duplex_api::native_profile(args)?;
+                post("/speech/listen".into(), args.clone())
+            },
+        },
+        Tool {
+            name: "voice_listen_playback",
+            description: "Cumulative 48 kHz frames actually played. Only the native output owner can confirm; agents are denied. Never grants microphone access.",
+            schema: || json!({"type":"object","additionalProperties":false,"properties":{
+                "session_id":{"type":"string","minLength":1,"maxLength":128},
+                "epoch":{"type":"integer","minimum":0},
+                "reply_id":{"type":"string","minLength":1,"maxLength":128},
+                "played_frames":{"type":"integer","minimum":0}
+            }, "required":["session_id","epoch","reply_id","played_frames"]}),
+            call: |args| {
+                crate::app::duplex_api::Receipt::parse(args)?;
+                post("/speech/listen/playback".into(), args.clone())
+            },
         },
         Tool {
             name: "voice_listen",
@@ -536,8 +554,9 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "voice_listen_mute",
             description: "Mute the conversation's microphone, as the person's mute button in Live does. Only the person turns it back on: muted false answers mic_only_person. While muted it hears silence, and the conversation, what was heard and voice_listen go on.",
-            schema: || object(json!({ "muted": { "type": "boolean" }, "toggle": { "type": "boolean" } }), &[]),
-            call: |args| post("/speech/listen/mute".into(), match args.get("muted").and_then(Value::as_bool) { Some(m) => json!({ "muted": m }), None => json!({ "toggle": args.get("toggle").and_then(Value::as_bool).unwrap_or(false) }) }),
+            schema: || object(json!({ "muted": { "type": "boolean" }, "toggle": { "type": "boolean" },
+                "session_id":{"type":"string"}, "epoch":{"type":"integer","minimum":0} }), &[]),
+            call: |args| post("/speech/listen/mute".into(), args.clone()),
         },
         Tool {
             name: "mic_state",
@@ -584,8 +603,14 @@ pub(super) fn tools() -> Vec<Tool> {
         Tool {
             name: "voice_listen_stop",
             description: "Turn the conversation's microphone off, as Live's end button does: what was heard stays a Listening recording (its id and how many phrases). Only the person turns it on again. To end only your part of the conversation, close your say_start session with say_stop.",
-            schema: nothing,
-            call: |_| send(Method::DELETE, "/speech/listen".into(), json!({})),
+            schema: || object(json!({"session_id":{"type":"string"}, "epoch":{"type":"integer","minimum":0}}), &[]),
+            call: |args| {
+                let suffix = if args.get("session_id").is_some() || args.get("epoch").is_some() {
+                    query(&[("session_id", Some(text(args,"session_id")?.to_string())),
+                        ("epoch", Some(args["epoch"].as_u64().ok_or("epoch")?.to_string()))])
+                } else { String::new() };
+                send(Method::DELETE, format!("/speech/listen{suffix}"), json!({}))
+            },
         },
         Tool {
             name: "say_state",

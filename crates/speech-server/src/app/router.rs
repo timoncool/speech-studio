@@ -4,6 +4,7 @@ use crate::app::{
     chat_api,
     cloud_api,
     diagnostics,
+    duplex_api,
     endpoints,
     guard,
     hub,
@@ -20,7 +21,7 @@ use crate::app::{
 use crate::engines::tts_host;
 use crate::listening::http as listen_api;
 use crate::{mcp, AppState};
-use crate::speech::{http as speech_api, stream as live, talk as say_api};
+use crate::speech::{http as speech_api, talk as say_api};
 use crate::speech::book_operations::{full_uuid, BookWindow, IMPORT_HEADER};
 use crate::speech::http::director as director_api;
 use crate::speech::acting_api;
@@ -784,7 +785,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/projects/{pid}/google", get(speech_api::google_report))
         .route("/projects/{pid}/queue/{n}", axum::routing::delete(speech_api::queue_remove))
         .route("/history", get(speech_api::history))
-        .route("/speech/live", get(live::events))
+        .route("/speech/live", get(duplex_api::events))
         .route(
             "/speech/live/archive/policy",
             get(say_api::archive_policy_get).put(say_api::archive_policy_put),
@@ -796,7 +797,9 @@ pub fn build_router(state: AppState) -> Router {
             "/speech/say/{session}",
             get(say_api::state).post(say_api::text).delete(say_api::stop),
         )
-        .route("/speech/listen", post(say_api::listen_start).delete(say_api::listen_stop))
+        .route("/speech/listen", post(duplex_api::start).delete(duplex_api::stop))
+        .route("/speech/listen/playback", post(duplex_api::playback)
+            .layer(axum::extract::DefaultBodyLimit::max(2048)))
         .route("/speech/listen/next", get(say_api::listen_next))
         .route("/speech/listen/metrics", get(live_metrics))
         .route("/speech/listen/lines", get(say_api::listen_lines))
@@ -805,7 +808,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/speech/roles", get(say_api::roles))
         .route("/speech/role", post(say_api::role_set))
         .route("/speech/role/review", post(say_api::role_review))
-        .route("/speech/listen/mute", post(say_api::listen_mute))
+        .route("/speech/listen/mute", post(duplex_api::mute))
         .route("/mic/state", get(say_api::mic_state_route))
         .route("/timings", get(timings::route))
         .route("/speech/say/voice", get(say_api::voice_get).post(say_api::voice_set))
@@ -882,6 +885,7 @@ pub fn build_router(state: AppState) -> Router {
             .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::audition::public_job)))
         .fallback(spa_fallback)
         .layer(axum::extract::DefaultBodyLimit::disable())
+        .layer(axum::Extension(duplex_api::Sessions::default()))
         .layer(axum::middleware::from_fn(track_request))
         .route(
             "/projects/{pid}/blocks/{bid}/stress-audition/words",

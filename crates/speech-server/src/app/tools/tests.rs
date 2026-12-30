@@ -781,6 +781,9 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
     match tool.name {
+        "voice_listen_playback" => return vec![json!({
+            "session_id":"session1","epoch":7,"reply_id":"reply1","played_frames":480
+        })],
         "voice_transfer" => return vec![
             json!({"source":"A","lang":"en","text":"Sample"}),
             json!({"mode":"conversion","source":"A","source_revision":"a","target":"B",
@@ -865,7 +868,40 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
         }
     }
     director::extend_samples(tool, &mut all);
+    if tool.name == "voice_listen_start" {
+        for args in &mut all {
+            args.as_object_mut().unwrap().remove("profile");
+        }
+        all.push(json!({"engine":"parakeet"}));
+        all.push(json!({"profile":"amphionlive_9b_fp8"}));
+    }
     all
+}
+
+impl Tool {
+    pub(crate) fn playback_body(args: &Value) -> Value {
+        let tool = tools().iter().find(|tool| tool.name == "voice_listen_playback").unwrap();
+        let call = (tool.call)(args).unwrap();
+        assert_eq!(call.method, Method::POST);
+        assert_eq!(call.path, "/speech/listen/playback");
+        let Payload::Json(body) = call.payload else { panic!("expected JSON") };
+        assert_eq!(&body, args);
+        body
+    }
+}
+
+#[test]
+fn native_live_tool_payloads() {
+    let tool = tools().iter().find(|tool| tool.name == "voice_listen_playback").unwrap();
+    let file = std::path::Path::new("unused");
+    assert_eq!(reached_by(tool, file), vec![("POST".to_string(), "/speech/listen/playback".to_string())]);
+    Tool::playback_body(&samples(tool, file)[0]);
+    let start = tools().iter().find(|tool| tool.name == "voice_listen_start").unwrap();
+    for args in [json!({"engine":"parakeet"}), json!({"profile":"amphionlive_9b_fp8"})] {
+        let call = (start.call)(&args).unwrap();
+        assert!(matches!(call.payload, Payload::Json(body) if body == args));
+    }
+    assert!((start.call)(&json!({"engine":"parakeet","profile":"amphionlive_9b_fp8"})).is_err());
 }
 
 fn inspect_call(tool: &Tool, args: &Value) -> Result<Call, String> {
