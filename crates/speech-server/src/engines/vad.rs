@@ -12,12 +12,13 @@ pub fn installed(models_root: &Path) -> bool {
 
 /// Компоненты разметки речи, которых нет на диске: модель Silero VAD и сборка transcribe.cpp устройства распознавания.
 pub fn missing(models_root: &Path) -> Vec<String> {
-    dub_asr::vad::missing(models_root, crate::engines::models::tcpp_build(models_root))
+    dub_asr::vad::missing(models_root, super::models::helper_build(models_root, "vad"))
 }
 
 /// Вероятность речи на каждый кадр в 32 мс (16 кГц моно).
 pub fn probabilities(models_root: &Path, samples: &[f32]) -> Result<Vec<f32>, String> {
-    dub_asr::vad::probabilities(models_root, crate::engines::models::tcpp_build(models_root), samples)
+    let plan = super::asr::HelperPlan::new(models_root, "vad", &dub_asr::tcpp::VAD)?;
+    plan.probabilities(samples)
 }
 
 #[cfg(test)]

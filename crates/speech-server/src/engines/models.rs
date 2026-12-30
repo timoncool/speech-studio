@@ -23,8 +23,9 @@ use std::io::{Error, ErrorKind};
 #[cfg(test)]
 mod device_tests;
 
-pub(crate) const BACKENDS: [&str; 5] = [
+pub(crate) const BACKENDS: [&str; 8] = [
     "local_backend", "tts_backend", "asr_backend", "sep_backend", "diar_backend",
+    "langid_backend", "vad_backend", "align_backend",
 ];
 
 pub(crate) struct Launch {
@@ -44,6 +45,9 @@ impl Launch {
 }
 
 pub(crate) fn backend(sel: &Value, key: &str) -> &'static str {
+    if matches!(key, "langid_backend" | "vad_backend") && sel.get(key).is_none() {
+        return backend(sel, "asr_backend");
+    }
     match pick(sel, key).or_else(|| pick(sel, "local_backend")) {
         Some("gpu" | "cuda") => "gpu",
         Some("vulkan") => "vulkan",
@@ -59,6 +63,9 @@ fn invalid_device(reason: &'static str) -> Error {
 pub(crate) fn audio_stage(task: &str) -> &'static str {
     match task {
         "asr" => "asr_backend",
+        "langid" => "langid_backend",
+        "vad" => "vad_backend",
+        "align" => "align_backend",
         "diar" => "diar_backend",
         _ => "tts_backend",
     }
@@ -66,7 +73,19 @@ pub(crate) fn audio_stage(task: &str) -> &'static str {
 
 pub(crate) fn stage_binding(root: &Path, key: &str) -> std::io::Result<Value> {
     let selection = try_load_selection(root)?;
-    Ok(serde_json::json!([backend(&selection, key), selection["device_selection"][key]]))
+    if matches!(key, "langid_backend" | "vad_backend") && selection.get(key).is_some() {
+        let mode = pick(&selection, key).ok_or_else(|| invalid_device("invalid_backend"))?;
+        if !matches!(mode, "auto" | "cpu") {
+            return Err(invalid_device("unverified_route"));
+        }
+    }
+    let mode = backend(&selection, key);
+    let saved = &selection["device_selection"][key];
+    if matches!(key, "asr_backend" | "diar_backend") && matches!(mode, "gpu" | "auto")
+        && saved.is_null() && selection.get("gpu_index").is_some_and(|index| index != "auto") {
+        return Err(invalid_device("identity_unknown"));
+    }
+    Ok(serde_json::json!([mode, saved]))
 }
 
 pub(crate) fn migrate_devices(sel: &mut Value, cards: &[VisibleCard]) -> std::io::Result<()> {
@@ -113,6 +132,9 @@ pub(crate) fn migrate_devices(sel: &mut Value, cards: &[VisibleCard]) -> std::io
     }
     for key in BACKENDS {
         let choice = backend(sel, key);
+        if matches!(key, "langid_backend" | "vad_backend" | "align_backend") && sel.get(key).is_none() {
+            continue;
+        }
         let inherited = key != "local_backend" && sel.get(key).is_none();
         let target = match choice {
             _ if inherited => saved["local_backend"]["target"].clone(),
@@ -373,6 +395,7 @@ pub fn is_selection_key(key: &str) -> bool {
             // gpu = CUDA, cpu = без NVIDIA. sep=сепарация(BSRoformer CUDA/CPU-сборка), diar=диаризация
             // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (transcribe.cpp / CrisperWhisper в audiocpp_server).
             | "local_backend" | "sep_backend" | "diar_backend" | "asr_backend"
+            | "langid_backend" | "vad_backend" | "align_backend"
             | "tts_backend"     // voicing engines in audiocpp_server (Higgs): auto|gpu|vulkan|cpu
             | "gpu_index"       // карта NVIDIA по порядку PCI (как nvidia-smi); "auto" — как решит драйвер; со следующего запуска
             // Лимиты RAM (видимые контролы в настройках, НЕ авто-магия): против OOM на слабой памяти.
@@ -435,6 +458,7 @@ pub fn is_selection_key(key: &str) -> bool {
 /// Допустимое значение слота, у которого значения — перечень. Для прочих слотов — любое непустое.
 pub fn is_selection_value(key: &str, value: &str) -> bool {
     match key {
+        "langid_backend" | "vad_backend" => matches!(value, "cpu" | "auto"),
         key if BACKENDS.contains(&key) => matches!(value, "auto" | "cpu" | "gpu" | "cuda" | "vulkan"),
         "higgs_model" => value == "none" || custom_higgs::local(value),
         "tts" => matches!(value, "q8_0" | "q6_k" | "q4_k_m"),
@@ -474,12 +498,19 @@ pub fn stage_backend(mroot: &Path, key: &str) -> &'static str {
 /// CUDA 13, Vulkan на любой другой карте (AMD, Intel, NVIDIA старше Turing или со старым драйвером), процессор без
 /// карты. На Mac одна сборка — процессорная.
 pub fn tcpp_build(mroot: &Path) -> crate::engines::tcpp_asr::Build {
+    tcpp_stage(&load_selection(mroot), "asr_backend")
+}
+
+pub(crate) fn helper_build(root: &Path, task: &str) -> crate::engines::tcpp_asr::Build {
+    tcpp_stage(&load_selection(root), audio_stage(task))
+}
+
+pub(crate) fn tcpp_stage(sel: &Value, key: &str) -> crate::engines::tcpp_asr::Build {
     use crate::engines::tcpp_asr::Build;
     if cfg!(target_os = "macos") {
         return Build::Cpu;
     }
-    let sel = load_selection(mroot);
-    match pick(&sel, "asr_backend").or_else(|| pick(&sel, "local_backend")) {
+    match pick(sel, key).or_else(|| pick(sel, "asr_backend")).or_else(|| pick(sel, "local_backend")) {
         Some("cpu") => Build::Cpu,
         Some("vulkan") => Build::Vulkan,
         Some("gpu") | Some("cuda") => Build::Cuda,
@@ -841,8 +872,8 @@ pub fn resolve_asr_choice(repo_root: &Path, mroot: &Path, sel: &Value) -> AsrCho
         return AsrChoice::CrisperWhisper {
             repo_root: repo_root.to_path_buf(),
             models_root: mroot.to_path_buf(),
-            choice: server_choice(mroot, "asr_backend"),
-            build: tcpp_build(mroot),
+            choice: backend(sel, "asr_backend"),
+            build: tcpp_stage(sel, "langid_backend"),
         };
     }
     let model = crate::engines::tcpp_asr::chosen(pick(sel, "asr_engine").unwrap_or(""), pick(sel, "asr"))
@@ -852,12 +883,12 @@ pub fn resolve_asr_choice(repo_root: &Path, mroot: &Path, sel: &Value) -> AsrCho
         return AsrChoice::Server {
             repo_root: repo_root.to_path_buf(),
             models_root: mroot.to_path_buf(),
-            choice: server_choice(mroot, "asr_backend"),
-            build: tcpp_build(mroot),
+            choice: backend(sel, "asr_backend"),
+            build: tcpp_stage(sel, "langid_backend"),
             model,
         };
     }
-    AsrChoice::Ggml { models_root: mroot.to_path_buf(), build: tcpp_build(mroot), model }
+    AsrChoice::Ggml { models_root: mroot.to_path_buf(), build: tcpp_stage(sel, "asr_backend"), model }
 }
 
 /// Построить ASR-движок из выбора (boxed trait-object): analyze не знает деталей резолва. `prompt` — подсказка

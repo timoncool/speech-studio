@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 
 use crate::app::localize::Localize;
 use crate::engines::models::{self, AsrChoice};
+use crate::engines::asr::{planned_engine, ServerPlan};
 use crate::voices::ref_pick::Word;
 
 pub struct Heard {
@@ -169,7 +170,8 @@ fn confident_language(ranked: &[(String, f32)]) -> Result<String, String> {
 }
 
 fn detect_reference(repo: &Path, root: &Path, audio: &Path) -> Result<Vec<(String, f32)>, String> {
-    let build = models::tcpp_build(root);
+    let plan = crate::engines::asr::HelperPlan::new(root, "langid", &dub_asr::tcpp::LANGID)?;
+    let build = plan.build;
     let model = dub_asr::tcpp::helper_path(root, &dub_asr::tcpp::LANGID);
     if !model.is_file() || !tcpp_ready(repo, build, "langid") {
         return Err(t!("voice-reference-language-needed"));
@@ -179,8 +181,7 @@ fn detect_reference(repo: &Path, root: &Path, audio: &Path) -> Result<Vec<(Strin
     crate::audio::media::to_16k_mono(audio, &wav)?;
     let pcm = language_samples(&wav)?.ok_or_else(|| t!("voice-reference-language-needed"))?;
     crate::jobs::check_cancelled()?;
-    let engine = dub_asr::tcpp::engine_dir(root, build);
-    Ok(dub_asr::tcpp::detect_language(&engine, &model, &pcm, &[])?.ranked)
+    Ok(plan.detect(&pcm, &[])?.ranked)
 }
 
 pub(crate) fn transcribe_reference(
@@ -189,7 +190,7 @@ pub(crate) fn transcribe_reference(
     crate::jobs::check_cancelled()?;
     crate::engines::tts_host::make_room(root);
     reference_with(&ReferenceCatalog::local(repo, root), lang, name, requested,
-        || detect_reference(repo, root, audio), |c, language| run(c, root, audio, language))
+        || detect_reference(repo, root, audio), |c, language| run(c, audio, language))
 }
 
 fn reference_with(
@@ -216,25 +217,26 @@ fn reference_with(
     Ok((heard, json!({"id":reference_id(&spec),"label":(catalog.label)(&spec),"language":lang})))
 }
 
-pub(crate) struct CheckModel(AsrChoice);
+pub(crate) struct CheckModel(AsrChoice, Value);
 
 impl CheckModel {
     pub(crate) fn selected(repo: &Path, root: &Path) -> Result<Self, String> {
         let selection = models::try_load_selection(root).map_err(|e| format!("active.json: {e}"))?;
         let slot = |key: &str| selection.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let engine = slot("asr_engine").unwrap_or("");
+        let devices = json!([selection["device_selection"]["asr_backend"], selection["device_selection"]["langid_backend"]]);
         // resolve_asr_choice substitutes Parakeet for an uninstalled Whisper.
         if engine == "whisper" {
             return Ok(Self(AsrChoice::CrisperWhisper {
                 repo_root: repo.into(), models_root: root.into(),
-                choice: models::server_choice(root, "asr_backend"), build: models::tcpp_build(root),
-            }));
+                choice: models::server_choice(root, "asr_backend"), build: models::helper_build(root, "langid"),
+            }, devices));
         }
         let model = crate::engines::tcpp_asr::chosen(engine, slot("asr"))
             .ok_or_else(|| t!("listen-gguf-missing", engine = engine.to_string()))?;
         let choice = models::resolve_asr_choice(repo, root, &selection);
         match &choice {
-            AsrChoice::Server { model: actual, .. } | AsrChoice::Ggml { model: actual, .. } if actual.id == model.id => Ok(Self(choice)),
+            AsrChoice::Server { model: actual, .. } | AsrChoice::Ggml { model: actual, .. } if actual.id == model.id => Ok(Self(choice, devices)),
             _ => Err(t!("listen-gguf-missing", engine = model.name)),
         }
     }
@@ -260,7 +262,7 @@ impl CheckModel {
                 choice == c && build == b,
             _ => false,
         };
-        if !same {
+        if !same || self.1 != current.1 {
             return Err(format!("ASR changed: {} -> {}", self.0.label(), current.0.label()));
         }
         if installed {
@@ -270,9 +272,9 @@ impl CheckModel {
     }
 
     pub(crate) fn transcribe(
-        &self, root: &Path, files: &[(PathBuf, String, String)], guard: &dyn Fn() -> Result<(), String>,
+        &self, _root: &Path, files: &[(PathBuf, String, String)], guard: &dyn Fn() -> Result<(), String>,
     ) -> Result<Vec<Result<Heard, String>>, String> {
-        ordered(root, files, |lang, _| {
+        ordered(files, |lang, _| {
             self.supports(lang, true)?;
             Ok(self.0.clone())
         }, guard)
@@ -291,7 +293,7 @@ pub fn transcribe_many(
             return Err(format!("{}: duplicate recognition request", file.display()));
         }
     }
-    let answers = ordered(models_root, files, |lang, what| choice(repo_root, models_root, lang, what), &crate::jobs::check_cancelled)?;
+    let answers = ordered(files, |lang, what| choice(repo_root, models_root, lang, what), &crate::jobs::check_cancelled)?;
     Ok(files.iter().map(|f| f.0.clone()).zip(answers).collect())
 }
 
@@ -299,7 +301,7 @@ pub(crate) const BATCH_FILES: usize = 16;
 pub(crate) const BATCH_SECONDS: u64 = 120;
 
 fn ordered(
-    models_root: &Path, files: &[(PathBuf, String, String)],
+    files: &[(PathBuf, String, String)],
     select: impl Fn(&str, &str) -> Result<AsrChoice, String>, guard: &dyn Fn() -> Result<(), String>,
 ) -> Result<Vec<Result<Heard, String>>, String> {
     let mut by_lang: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
@@ -318,14 +320,14 @@ fn ordered(
                 continue;
             }
         };
+        let plan = ServerPlan::for_choice(&choice);
         let mut engine = None;
         let limit = if matches!(choice, AsrChoice::Ggml { .. }) { BATCH_FILES } else { 1 };
         run_group(&group, &mut out, limit, guard,
             |index, wav| crate::audio::media::to_16k_mono(&files[index].0, wav),
             |wavs| {
                 let engine = engine.get_or_insert_with(|| {
-                    std::env::set_var("DUB_ASR_BACKEND", models::stage_backend(models_root, "asr_backend"));
-                    crate::engines::asr::build_engine(&choice, None)
+                    planned_engine(&choice, None, plan.clone()?, lang)
                 }).as_mut().map_err(|e| e.clone())?;
                 guard()?;
                 if !matches!(choice, AsrChoice::Ggml { .. }) {
@@ -405,7 +407,7 @@ fn run_group(
 
 pub fn transcribe(repo_root: &Path, models_root: &Path, audio: &Path, lang: &str, what: &str) -> Result<Heard, String> {
     let choice = choice(repo_root, models_root, lang, what)?;
-    run(&choice, models_root, audio, if lang == "auto" { "" } else { lang })
+    run(&choice, audio, if lang == "auto" { "" } else { lang })
 }
 
 /// The recogniser for `lang`: the one chosen in the settings, Whisper for a language it does not know.
@@ -522,7 +524,7 @@ fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut
         if !crate::engines::acpp::crisperwhisper_installed(models_root) {
             ids.push("crisperwhisper-turbo".to_string());
         }
-        ids.extend(["langid".to_string(), crate::engines::models::tcpp_build(models_root).dir().to_string()]);
+        ids.extend(["langid".to_string(), models::tcpp_stage(&sel, "langid_backend").dir().to_string()]);
         if let Ok(build) = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "asr_backend")) {
             ids.push(crate::engines::acpp::component(build).to_string());
             ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
@@ -582,7 +584,7 @@ pub fn second_opinion(repo_root: &Path, models_root: &Path, audio: &Path, lang: 
     if matches!(second, crate::engines::models::AsrChoice::CrisperWhisper { .. }) == first_whisper || !second.knows(lang) {
         return Ok(None);
     }
-    run(&second, models_root, audio, lang).map(Some)
+    run(&second, audio, lang).map(Some)
 }
 
 /// Below this share of the probability in a model's own languages the recording is taken to be in another language.
@@ -600,20 +602,19 @@ const OWN_LANGUAGES_MIN: f32 = 0.1;
 pub(crate) fn spoken_language(models_root: &Path, wav: &Path, known: &[&str], hint: &str) -> Result<Option<String>, String> {
     let Some(pcm) = language_samples(wav)? else { return Ok(None) };
     let pcm = pcm.as_slice();
-    let engine = dub_asr::tcpp::engine_dir(models_root, crate::engines::models::tcpp_build(models_root));
-    let model = dub_asr::tcpp::helper_path(models_root, &dub_asr::tcpp::LANGID);
+    let plan = crate::engines::asr::HelperPlan::new(models_root, "langid", &dub_asr::tcpp::LANGID)?;
     let hinted = !hint.is_empty() && hint != "auto";
-    let all = if hinted { Some(dub_asr::tcpp::detect_language(&engine, &model, pcm, &[])?) } else { None };
+    let all = if hinted { Some(plan.detect(pcm, &[])?) } else { None };
     if let Some(lang) = all.as_ref().and_then(|all| hinted_language(&all.ranked, hint)) {
         return Ok(Some(lang));
     }
-    let own = dub_asr::tcpp::detect_language(&engine, &model, pcm, known)?;
+    let own = plan.detect(pcm, known)?;
     if own.allowed_mass >= OWN_LANGUAGES_MIN {
         return Ok(own.ranked.into_iter().next().map(|(code, _)| code));
     }
     let all = match all {
         Some(all) => all,
-        None => dub_asr::tcpp::detect_language(&engine, &model, pcm, &[])?,
+        None => plan.detect(pcm, &[])?,
     };
     Ok(routed_language(&all.ranked, known))
 }
@@ -669,12 +670,12 @@ fn recognisable_language(ranked: &[(String, f32)]) -> Option<String> {
         .map(|(code, _)| code.clone())
 }
 
-fn run(choice: &crate::engines::models::AsrChoice, models_root: &Path, audio: &Path, lang: &str) -> Result<Heard, String> {
+fn run(choice: &crate::engines::models::AsrChoice, audio: &Path, lang: &str) -> Result<Heard, String> {
+    let plan = ServerPlan::for_choice(choice)?;
     let work = tempfile::Builder::new().prefix("asr-").tempdir().map_err(|e| e.to_string())?;
     let wav = work.path().join("in-16k.wav");
     crate::audio::media::to_16k_mono(audio, &wav)?;
-    std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(models_root, "asr_backend"));
-    let mut asr = crate::engines::asr::build_engine(choice, None)?;
+    let mut asr = planned_engine(choice, None, plan, lang)?;
     let segments = asr.transcribe(&wav, if lang.is_empty() { "auto" } else { lang }).map_err(|e| e.localize())?;
     Ok(heard_segments(segments))
 }

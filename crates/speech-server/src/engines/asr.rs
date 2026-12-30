@@ -10,6 +10,95 @@ use crate::engines::acpp;
 use crate::app::component_sessions::JobSnapshot;
 use crate::engines::tcpp_asr;
 
+#[cfg(test)]
+mod device_tests;
+
+#[derive(Debug, serde::Serialize)]
+pub(crate) struct TcppRoute {
+    route_id: String,
+    #[serde(rename = "plannedTargetId")]
+    target: Option<String>,
+    reason_code: &'static str,
+}
+
+impl TcppRoute {
+    fn new(task: &str, model: &str, build: tcpp_asr::Build) -> Self {
+        let row = serde_json::json!({"engine":"transcribe.cpp","family":model,"model":model,
+            "task":task,"mode":acpp_server::Mode::Offline,"planned_backend":build.dir()});
+        Self { route_id: super::profiles::route_id(&row), target: None, reason_code: "unverified_route" }
+    }
+
+    fn check(&self, snapshot: &JobSnapshot, task: &str, build: tcpp_asr::Build) -> Result<(), String> {
+        tracing::debug!(route = %serde_json::json!(self), "transcribe.cpp placement");
+        let binding = snapshot.audio_stage_binding(super::models::audio_stage(task)).map_err(|e| e.to_string())?;
+        let saved = &binding[1];
+        if !saved.is_null() && saved["backend"] != binding[0] {
+            return Err("selection_changed".into());
+        }
+        let explicit = saved["indexed"] == true || matches!(saved["backend"].as_str(), Some("gpu" | "vulkan"));
+        if snapshot.audio_assignment(&self.route_id).map_err(|e| e.to_string())?.is_some()
+            || explicit || (binding[0] == "cpu" && build != tcpp_asr::Build::Cpu)
+        {
+            return Err(format!("{task}: {}", self.reason_code));
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct HelperPlan {
+    pub(crate) build: tcpp_asr::Build,
+    root: PathBuf,
+    _snapshot: JobSnapshot,
+}
+
+impl HelperPlan {
+    pub(crate) fn missing_vad(&self) -> Vec<String> {
+        dub_asr::vad::missing(&self.root, self.build)
+    }
+
+    pub(crate) fn new(root: &Path, task: &str, helper: &dub_asr::tcpp::Helper) -> Result<Self, String> {
+        let snapshot = acpp::audio_snapshot(root.parent().ok_or("transcribe: missing studio root")?)?;
+        let build = super::models::helper_build(root, task);
+        TcppRoute::new(task, helper.id, build).check(&snapshot, task, build)?;
+        let root = if helper.id == dub_tcpp::LANGID.id {
+            tcpp_asr::common_root(&snapshot, root, build, None)?
+        } else {
+            let engine = match acpp::selected(&snapshot, build.dir())? {
+                Some(lease) => {
+                    let path = lease.lookup(&format!("models/{}/{}", build.dir(), dub_tcpp::LIBRARY))
+                        .map_err(|e| e.to_string())?;
+                    if let Some(ggml) = dub_tcpp::OWN_GGML {
+                        lease.lookup(&format!("models/{}/{ggml}", build.dir())).map_err(|e| e.to_string())?;
+                    }
+                    lease.confirm(lease.generation(), false).map_err(|e| e.to_string())?;
+                    path.parent().and_then(Path::parent).ok_or("invalid_layout")?.to_owned()
+                }
+                None => root.to_owned(),
+            };
+            let weights = match acpp::selected(&snapshot, helper.id)? {
+                Some(lease) => lease.lookup(&format!("models/{}/{}", helper.dir, helper.file)).map_err(|e| e.to_string())?,
+                None => dub_tcpp::helper_path(root, helper),
+            };
+            if weights != dub_tcpp::helper_path(&engine, helper) {
+                return Err("transcribe: separate VAD and engine generations".into());
+            }
+            engine
+        };
+        Ok(Self { root, build, _snapshot: snapshot })
+    }
+
+    pub(crate) fn probabilities(&self, samples: &[f32]) -> Result<Vec<f32>, String> {
+        crate::jobs::check_cancelled()?;
+        dub_asr::vad::probabilities(&self.root, self.build, samples)
+    }
+
+    pub(crate) fn detect(&self, pcm: &[f32], allowed: &[&str]) -> Result<dub_tcpp::LangGuess, String> {
+        crate::jobs::check_cancelled()?;
+        dub_tcpp::detect_language(&dub_tcpp::engine_dir(&self.root, self.build),
+            &dub_tcpp::helper_path(&self.root, &dub_tcpp::LANGID), pcm, allowed)
+    }
+}
+
 /// Выбор ASR-движка для одной джобы: модель transcribe.cpp (Parakeet, Nemotron) либо Whisper (бинарь + модель + квант + девайс).
 #[derive(Debug, Clone)]
 pub enum AsrChoice {
@@ -44,7 +133,7 @@ impl AsrChoice {
         }
         let id = row["model"].as_str().ok_or("model_missing")?;
         let choice = super::models::server_choice(root, "asr_backend");
-        let build = super::models::tcpp_build(root);
+        let build = super::models::tcpp_stage(&super::models::load_selection(root), "langid_backend");
         let spec = if id == acpp::CRISPERWHISPER {
             Self::CrisperWhisper { repo_root:repo.into(), models_root:root.into(), choice, build }
         } else {
@@ -139,13 +228,89 @@ struct WhisperInputs {
     prompt: Option<String>,
 }
 
-/// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
-struct ServerUnloading {
+#[derive(Clone)]
+pub(crate) struct ServerPlan {
     repo_root: PathBuf,
     models_root: PathBuf,
-    build: acpp_server::asset::Build,
-    id: &'static str,
+    pub(crate) build: acpp_server::asset::Build,
+    pub(crate) id: &'static str,
     snapshot: JobSnapshot,
+    target: Option<String>,
+    binding: serde_json::Value,
+}
+
+impl ServerPlan {
+    pub(crate) fn for_choice(choice: &AsrChoice) -> Result<Option<Self>, String> {
+        let (repo, root, backend, id) = match choice {
+            AsrChoice::Server { repo_root, models_root, choice, model, .. } =>
+                (repo_root, models_root, choice, model.id),
+            AsrChoice::CrisperWhisper { repo_root, models_root, choice, .. } =>
+                (repo_root, models_root, choice, acpp::CRISPERWHISPER),
+            AsrChoice::Ggml { .. } => return Ok(None),
+        };
+        Self::new(repo, root, acpp::build_for(backend)?, id, acpp::audio_snapshot(repo)?).map(Some)
+    }
+
+    pub(crate) fn new(repo: &Path, root: &Path, build: acpp_server::asset::Build, id: &'static str,
+        snapshot: JobSnapshot) -> Result<Self, String>
+    {
+        let stage = if id == acpp::DIAR { "diar_backend" } else { "asr_backend" };
+        let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
+        let target = acpp::DeviceSession::recognition_target(repo, build, id, &snapshot)?;
+        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding })
+    }
+
+    pub(crate) fn key(&self) -> &str {
+        self.target.as_deref().unwrap_or(acpp::backend_key(self.build.backend()))
+    }
+
+    pub(crate) fn wait(&self) -> Result<(), String> {
+        if let Some(target) = &self.target {
+            acpp::DeviceSession::wait_recognition(target, crate::jobs::check_cancelled)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_profile(&self, profile: &super::profiles::ProfileSelection) -> Result<(), String> {
+        if let Some(target) = &profile.target_id {
+            let assignment = self.snapshot.audio_assignment(&profile.route_id).map_err(|e| e.to_string())?;
+            if let Some(assignment) = assignment {
+                if assignment.request.requested_target_id != *target ||
+                    self.target.as_ref() != Some(&assignment.candidate.target_id) {
+                    return Err("device_changed".into());
+                }
+            } else if self.target.as_ref() != Some(target) &&
+                !(self.build == acpp_server::asset::Build::Cpu &&
+                    *target == crate::components::capabilities::targets::target_id("cpu", ())) {
+                return Err("not_planned".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn dispatch<T>(&self, receive: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
+        crate::jobs::check_cancelled()?;
+        let stage = if self.id == acpp::DIAR { "diar_backend" } else { "asr_backend" };
+        if self.snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())? != self.binding ||
+            acpp::DeviceSession::recognition_target(&self.repo_root, self.build, self.id, &self.snapshot)? != self.target {
+            return Err("selection_changed".into());
+        }
+        receive(self)
+    }
+
+    pub(crate) fn open(&self, held: &MutexGuard<'_, ()>, stop: Option<&LiveStop>)
+        -> Result<Arc<acpp_server::Server>, String>
+    {
+        let running = AtomicBool::new(false);
+        let cancel = stop.filter(|s| !s.finishing.load(Ordering::Acquire)).map_or(&running, |s| &s.stopped);
+        self.dispatch(|plan| acpp::DeviceSession::recognition(&plan.repo_root, &plan.models_root, plan.build, plan.id,
+            &plan.snapshot, &plan.target, cancel, held))
+    }
+}
+
+/// A recogniser in the server of a job: its weights leave the card when the job lets it go, the server stays.
+struct ServerUnloading {
+    plan: ServerPlan,
     whisper: Option<WhisperInputs>,
     last: Option<Arc<acpp_server::Server>>,
     /// The stop flag of the Live conversation this recogniser hears, when it hears one.
@@ -155,16 +320,16 @@ struct ServerUnloading {
 impl Drop for ServerUnloading {
     fn drop(&mut self) {
         let Some(server) = self.last.take() else { return };
-        if self.stop.is_some() {
+        if self.stop.is_some() || self.plan.target.is_some() {
             // Stop and switch join the listener. Even before stop, an error drops this Live file recogniser
             // before the phrase stream that may still own the same gate.
-            acpp::defer_unload_one(server, self.id);
+            acpp::defer_unload_one(server, self.plan.id);
             return;
         }
         let backend = server.config().backend;
         unload_batch(acpp::backend_key(backend), &server, || acpp_server::SERVERS.running(backend), |server| {
-            if let Err(e) = server.unload(&[self.id]) {
-                tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", server.pid(), self.id);
+            if let Err(e) = server.unload(&[self.plan.id]) {
+                tracing::error!("[ERROR] audiocpp_server {} did not unload {}: {e}", server.pid(), self.plan.id);
             }
         });
     }
@@ -241,10 +406,10 @@ fn server_recognition<S, T>(
     let mut retried = false;
     loop {
         let server = resolve(&held).map_err(dub_asr::AsrError::Parakeet)?;
+        *last = Some(server.clone());
         if cancelled() {
             return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.to_string()));
         }
-        *last = Some(server.clone());
         match request(server) {
             Err(e) if !retried && dropped(&e) && !cancelled() => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
@@ -281,15 +446,21 @@ impl ServerUnloading {
         &mut self, mut request: impl FnMut(&mut dub_asr::acpp::AcppAsr) -> Result<T, dub_asr::AsrError>,
     ) -> Result<T, dub_asr::AsrError> {
         server_recognition(
-            acpp::backend_key(self.build.backend()), self.stop.as_deref(), &mut self.last,
-            |held| acpp::open_pinned(&self.repo_root, &self.models_root, self.build, self.id, held, &self.snapshot),
+            self.plan.key(), self.stop.as_deref(), &mut self.last,
+            |held| self.plan.open(held, self.stop.as_deref()),
             |server| {
-                let (language, prompt) = recognition_options(self.id, self.whisper.as_ref())?;
-                let mut engine = dub_asr::acpp::AcppAsr::new(server, self.id, language).with_prompt(prompt);
+                let (language, prompt) = recognition_options(self.plan.id, self.whisper.as_ref())?;
+                let mut engine = dub_asr::acpp::AcppAsr::new(server, self.plan.id, language).with_prompt(prompt);
                 request(&mut engine)
             },
         )
     }
+}
+
+fn serial_batch<T>(files: &[PathBuf], lang: &str,
+    mut recognize: impl FnMut(&Path, &str) -> Result<T, dub_asr::AsrError>,
+) -> Vec<Result<T, dub_asr::AsrError>> {
+    files.iter().map(|file| recognize(file, lang)).collect()
 }
 
 impl dub_asr::AsrEngine for ServerUnloading {
@@ -302,10 +473,12 @@ impl dub_asr::AsrEngine for ServerUnloading {
     /// The server takes one request at a time: the batch is asked file by file instead of all beside itself, whose
     /// parallel requests made the server drop every one but the first.
     fn transcribe_many(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<String, dub_asr::AsrError>> {
-        files.iter().map(|f| self.transcribe(f, lang).map(|segs| dub_asr::join_text(segs.iter().map(|s| s.text.as_str())))).collect()
+        serial_batch(files, lang, |file, language| self.transcribe(file, language)
+            .map(|segs| dub_asr::join_text(segs.iter().map(|s| s.text.as_str()))))
     }
     fn transcribe_many_words(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<Vec<dub_asr::Word>, dub_asr::AsrError>> {
-        files.iter().map(|f| self.transcribe(f, lang).map(|segs| segs.into_iter().flat_map(|s| s.words).collect())).collect()
+        serial_batch(files, lang, |file, language| self.transcribe(file, language)
+            .map(|segs| segs.into_iter().flat_map(|s| s.words).collect()))
     }
 }
 
@@ -316,52 +489,69 @@ fn dropped(e: &dub_asr::AsrError) -> bool {
 }
 
 pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
-    build(choice, prompt, None)
+    build(choice, prompt, None, ServerPlan::for_choice(choice)?, true)
+}
+
+pub(crate) fn planned_engine(choice: &AsrChoice, prompt: Option<String>, plan: Option<ServerPlan>, lang: &str)
+    -> Result<Box<dyn dub_asr::AsrEngine>, String>
+{
+    build(choice, prompt, None, plan, matches!(lang.trim(), "" | "auto"))
 }
 
 /// The Live conversation's recogniser: `stop` is the conversation's stop flag, so a recogniser let go on Stop recording
 /// or on a change of the recogniser does not wait for the gate another stage may hold (see `ServerUnloading::drop`).
 pub fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
-    build(choice, None, Some(stop))
+    build(choice, None, Some(stop), ServerPlan::for_choice(choice)?, true)
 }
 
-fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>, plan: Option<ServerPlan>,
+    auto: bool) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
     let repo = match choice {
         AsrChoice::Ggml { models_root, .. } => models_root.parent().ok_or("transcribe: missing studio root")?,
         AsrChoice::CrisperWhisper { repo_root, .. } | AsrChoice::Server { repo_root, .. } => repo_root.as_path(),
     };
-    let snapshot = acpp::audio_snapshot(repo)?;
+    let snapshot = match &plan {
+        Some(plan) => plan.snapshot.clone(),
+        None => acpp::audio_snapshot(repo)?,
+    };
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
         AsrChoice::Ggml { models_root, build, model } => {
+            TcppRoute::new("asr", model.id, *build).check(&snapshot, "asr", *build)?;
             let root = tcpp_asr::common_root(&snapshot, models_root, *build, Some(model))?;
             Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(&root, *build, model), snapshot.clone()))
         }
-        AsrChoice::CrisperWhisper { repo_root, models_root, choice: device, build: language_build }
-        | AsrChoice::Server { repo_root, models_root, choice: device, build: language_build, .. } => {
+        AsrChoice::CrisperWhisper { models_root, build: language_build, .. }
+        | AsrChoice::Server { models_root, build: language_build, .. } => {
             let id = if let AsrChoice::Server { model, .. } = choice {
                 model.id
             } else {
                 acpp::CRISPERWHISPER
             };
-            let build = acpp::build_for(device)?;
+            let plan = plan.ok_or("missing_contract")?;
+            if plan.id != id || plan.models_root != *models_root || plan.repo_root != repo {
+                return Err("selection_changed".into());
+            }
             let whisper = if id == acpp::CRISPERWHISPER {
-                let (engine_dir, langid) = tcpp_asr::inputs(&snapshot, models_root, *language_build, None)?;
+                let (engine_dir, langid) = if auto {
+                    TcppRoute::new("langid", "langid", *language_build).check(&snapshot, "langid", *language_build)?;
+                    tcpp_asr::inputs(&snapshot, models_root, *language_build, None)?
+                } else {
+                    (dub_tcpp::engine_dir(models_root, *language_build), dub_tcpp::helper_path(models_root, &dub_tcpp::LANGID))
+                };
                 Some(WhisperInputs { engine_dir, langid, prompt })
             } else {
                 None
             };
-            let held = recognition_gate(acpp::backend_key(build.backend()), stop.as_deref())?;
-            // Validate at construction, but only a server that actually receives a request needs unloading.
-            acpp::open_pinned(repo_root, models_root, build, id, &held, &snapshot)?;
+            if stop.is_none() {
+                plan.wait()?;
+            }
+            let held = recognition_gate(plan.key(), stop.as_deref())?;
+            let server = plan.open(&held, stop.as_deref())?;
             Box::new(ServerUnloading {
-                repo_root: repo_root.clone(),
-                models_root: models_root.clone(),
-                build,
-                id,
-                snapshot: snapshot.clone(),
+                plan,
                 whisper,
-                last: None,
+                last: Some(server),
                 stop,
             })
         }
@@ -370,11 +560,11 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
     // needs them; LoadRetry re-attempts a recognition whose only failure was that transient load (#21).
     match choice {
         AsrChoice::Ggml { models_root, build, model } | AsrChoice::Server { models_root, build, model, .. } => {
-            let root = if dub_asr::tcpp::told_the_language(model) {
-                tcpp_asr::common_root(&snapshot, models_root, *build, None)?
-            } else {
-                models_root.clone()
-            };
+            if !auto || !dub_asr::tcpp::told_the_language(model) {
+                return Ok(Box::new(LoadRetry(engine)));
+            }
+            TcppRoute::new("langid", "langid", *build).check(&snapshot, "langid", *build)?;
+            let root = tcpp_asr::common_root(&snapshot, models_root, *build, None)?;
             Ok(Box::new(LoadRetry(dub_asr::tcpp::with_heard_language(engine, &root, *build, model))))
         }
         _ => Ok(Box::new(LoadRetry(engine))),
@@ -631,7 +821,7 @@ mod tests {
             Ok(Arc::new(1))
         }, |_| panic!("transcribed after switch"));
         assert!(matches!(cancelled, Err(dub_asr::AsrError::Parakeet(e)) if e == crate::jobs::CANCELLED));
-        assert!(last.is_none());
+        assert_eq!(last.as_deref(), Some(&1));
         let stop = LiveStop::default();
         let mut attempts = 0;
         let dropped: Result<(), _> = server_recognition(KEY, Some(&stop), &mut last, |_| {
@@ -680,7 +870,6 @@ mod tests {
         let root = PathBuf::from(std::env::var("SPEECH_STUDIO_ROOT").expect("SPEECH_STUDIO_ROOT"));
         let models = root.join("models");
         crate::set_ort_dylib_env(&root);
-        std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&models, "asr_backend"));
         let choice = crate::app::recognition::choice(&root, &models, "auto", "test").unwrap();
         let mut asr = build_engine(&choice, None).unwrap();
         let heard = asr.transcribe(Path::new(&std::env::var("ASR_WAV").expect("ASR_WAV")), "auto").unwrap();

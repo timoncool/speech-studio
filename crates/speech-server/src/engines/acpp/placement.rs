@@ -13,6 +13,31 @@ pub(crate) struct DeviceSession {
     _gate: MutexGuard<'static, ()>,
 }
 
+impl DeviceSession {
+    pub(crate) fn wait_recognition(target: &str, check: impl Fn() -> Result<(), String>) -> Result<(), String> {
+        if let Some(slot) = addresses().into_iter().find(|s| s.target == target) {
+            slot.pending.wait(check)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn recognition_target(repo: &Path, build: Build, model: &str, snapshot: &JobSnapshot)
+        -> Result<Option<String>, String>
+    {
+        let (_, target) = destination(&config(repo, Vec::new(), build), model, snapshot)?;
+        check_external(std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some(), target.is_some())?;
+        Ok(target)
+    }
+
+    pub(crate) fn recognition(repo: &Path, library: &Path, build: Build, model: &str,
+        snapshot: &JobSnapshot, target: &Option<String>, stop: &AtomicBool,
+        _held: &MutexGuard<'_, ()>) -> Result<Arc<Server>, String>
+    {
+        let call = Call { target: target.clone(), stop, addressed: true };
+        launch_bound(repo, config(repo, models(library), build), build, model, snapshot, None, Some(&call))
+    }
+}
+
 pub(super) struct Call<'a> {
     target: Option<String>,
     stop: &'a AtomicBool,
