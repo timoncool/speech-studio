@@ -307,6 +307,32 @@ fn smart_turn_under_gate(
     Ok((p > threshold, p))
 }
 
+pub(super) fn recognition_target(repo: &Path, build: Build, model: &str, snapshot: &JobSnapshot)
+    -> Result<Option<String>, String>
+{
+    // Placement plans before the catalogue is loaded. Use the same route identity
+    // that destination() will derive from the configured entry at launch.
+    let (family, mode) = if model == ULTRA {
+        ("parakeet_ultra", acpp_server::Mode::Offline)
+    } else if live_id(ULTRA) == Some(model) {
+        ("parakeet_ultra", acpp_server::Mode::Streaming)
+    } else if live_id(NEMOTRON) == Some(model) {
+        ("nemotron_asr", acpp_server::Mode::Streaming)
+    } else {
+        return DeviceSession::recognition_target(repo, build, model, snapshot);
+    };
+    let route = super::profiles::route_id(&serde_json::json!({
+        "engine":"audio.cpp", "family":family, "task":"asr", "mode":mode,
+        "model":model, "planned_backend":backend_key(build.backend())
+    }));
+    let target = match snapshot.audio_assignment(&route).map_err(|e| e.to_string())? {
+        Some(plan) => Some(plan.candidate.target_id.clone()),
+        None => placement::stage_target(&snapshot.audio_stage_binding("asr_backend").map_err(|e| e.to_string())?)?,
+    };
+    placement::check_external(std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some(), target.is_some())?;
+    Ok(target)
+}
+
 /// Only a Higgs operation resolves external weights. Other clients never have
 /// to read them, even when starting a replacement process.
 fn models(models_root: &Path) -> Vec<ModelEntry> {

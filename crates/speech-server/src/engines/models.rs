@@ -865,9 +865,7 @@ pub(crate) fn selection_number(v: &Value, key: &str) -> Option<f64> {
     }
 }
 
-/// The active recogniser: Whisper chosen and CrisperWhisper downloaded — CrisperWhisper in audiocpp_server; Parakeet
-/// TDT v3 and Nemotron 3.5 — in audiocpp_server, reading transcribe.cpp's GGUF; Parakeet Ultra on transcribe.cpp. Both servers
-/// run the build of the recognition device. Whether the model is downloaded is `asr_util::choice_of`'s to say.
+/// The ASR server and the language helper have independent device selections.
 pub fn resolve_asr_choice(repo_root: &Path, mroot: &Path, sel: &Value) -> AsrChoice {
     if pick(sel, "asr_engine") == Some("whisper") && crate::engines::acpp::crisperwhisper_installed(mroot) {
         return AsrChoice::CrisperWhisper {

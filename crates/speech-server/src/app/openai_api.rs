@@ -59,7 +59,8 @@ pub(super) fn local_model(routes: &[Value], id: &str, task: &str) -> Result<Loca
             acpp::AUDIO8
         }
         acpp::CRISPERWHISPER => "crisperwhisper-turbo",
-        other => dub_tcpp::model(other).ok_or("unsupported_model")?.component,
+        other if acpp::SERVER_ASR.contains(&other) => crate::engines::tcpp_asr::recognition_member(other)?.0,
+        _ => return Err("unsupported_model".into()),
     };
     if package["unitId"] != unit {
         return Err("package_incompatible".into());

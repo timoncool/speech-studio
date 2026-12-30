@@ -129,7 +129,6 @@ impl HelperPlan {
     }
 }
 
-/// Выбор ASR-движка для одной джобы: модель transcribe.cpp (Parakeet, Nemotron) либо Whisper (бинарь + модель + квант + девайс).
 #[derive(Debug, Clone)]
 pub enum AsrChoice {
     /// A GGUF model run by transcribe.cpp on the GPU.
@@ -137,8 +136,7 @@ pub enum AsrChoice {
     /// CrisperWhisper 2.0 turbo in the studio's audiocpp_server on the build of the recognition device (`choice`, see
     /// `acpp::build_for`); the language of «auto» is heard by VoxLingua107 on the transcribe.cpp build of that device.
     CrisperWhisper { repo_root: PathBuf, models_root: PathBuf, choice: &'static str, build: crate::engines::tcpp_asr::Build },
-    /// A model of transcribe.cpp's catalogue (Parakeet TDT v3, Nemotron 3.5) run by the studio's audiocpp_server on the build of the
-    /// recognition device, reading the same GGUF; Live streams it through transcribe.cpp's `build`.
+    /// Server ASR uses the original GGUF. Only language detection uses `build`.
     Server { repo_root: PathBuf, models_root: PathBuf, choice: &'static str, build: crate::engines::tcpp_asr::Build, model: &'static crate::engines::tcpp_asr::Model },
 }
 
@@ -157,28 +155,17 @@ impl AsrChoice {
     pub(crate) fn live_choice(&self, selection: &serde_json::Value, snapshot: &JobSnapshot,
         auto: bool) -> Result<Self, String> {
         let mut next = self.clone();
-        let asr = super::models::tcpp_stage(selection, "asr_backend");
         let language = super::models::tcpp_stage(selection, "langid_backend");
-        if let Self::Server { model, models_root, .. } = self {
-            if model.id == acpp::NEMOTRON {
-                next = Self::Ggml { model, models_root: models_root.clone(), build: asr };
-            }
-        }
         match &mut next {
-            Self::Ggml { build, model, models_root } => {
-                *build = asr;
-                TcppRoute::new("asr", model.id, asr).check(snapshot, "asr", asr)?;
-                *models_root = tcpp_asr::common_root(snapshot, models_root, asr, Some(model))?;
-                if auto && dub_asr::tcpp::told_the_language(model) && language != asr {
-                    return Err("unverified_route".into());
-                }
-            }
+            Self::Ggml { .. } => return Err("unsupported_model".into()),
+            Self::Server { model, .. } if !acpp::SERVER_ASR.contains(&model.id) =>
+                return Err("unsupported_model".into()),
             Self::CrisperWhisper { choice, build, .. } | Self::Server { choice, build, .. } => {
                 *choice = super::models::backend(selection, "asr_backend");
                 *build = language;
             }
         }
-        if auto && !matches!(&next, Self::Server { model, .. } | Self::Ggml { model, .. }
+        if auto && !matches!(&next, Self::Server { model, .. }
             if !dub_asr::tcpp::told_the_language(model)) {
             TcppRoute::new("langid", "langid", language).check(snapshot, "langid", language)?;
         }
@@ -198,7 +185,7 @@ impl AsrChoice {
         let spec = if id == acpp::CRISPERWHISPER {
             Self::CrisperWhisper { repo_root:repo.into(), models_root:root.into(), choice, build }
         } else {
-            let model = tcpp_asr::model(id).ok_or("unsupported_model")?;
+            let model = tcpp_asr::model(id).filter(|m| acpp::SERVER_ASR.contains(&m.id)).ok_or("unsupported_model")?;
             Self::Server { repo_root:repo.into(), models_root:root.into(), choice, build, model }
         };
         if !spec.knows(lang) {
@@ -268,31 +255,6 @@ pub(crate) fn giga_language(id: &str, language: &str) -> Result<(), &'static str
     Err("unsupported_language")
 }
 
-/// A transcribe.cpp recogniser that unloads the process's model when its holder lets it go: a Listening job or a take
-/// check at its end, Live when it is switched off (it holds one recogniser for the whole conversation).
-struct Unloading(dub_asr::tcpp::TcppEngine, JobSnapshot);
-
-impl Drop for Unloading {
-    fn drop(&mut self) {
-        dub_asr::tcpp::unload();
-    }
-}
-
-impl dub_asr::AsrEngine for Unloading {
-    fn transcribe(&mut self, wav: &Path, lang: &str) -> Result<Vec<dub_asr::Segment>, dub_asr::AsrError> {
-        self.0.transcribe(wav, lang)
-    }
-    fn transcribe_turns(&mut self, wav: &Path, turns: &[dub_asr::Turn], lang: &str) -> Result<Vec<dub_asr::SpeakerSegment>, dub_asr::AsrError> {
-        self.0.transcribe_turns(wav, turns, lang)
-    }
-    fn transcribe_many(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<String, dub_asr::AsrError>> {
-        self.0.transcribe_many(files, lang)
-    }
-    fn transcribe_many_words(&mut self, files: &[PathBuf], lang: &str) -> Vec<Result<Vec<dub_asr::Word>, dub_asr::AsrError>> {
-        self.0.transcribe_many_words(files, lang)
-    }
-}
-
 struct WhisperInputs {
     engine_dir: PathBuf,
     langid: PathBuf,
@@ -330,7 +292,7 @@ impl ServerPlan {
                 (repo_root, models_root, choice, model.id),
             AsrChoice::CrisperWhisper { repo_root, models_root, choice, .. } =>
                 (repo_root, models_root, choice, acpp::CRISPERWHISPER),
-            AsrChoice::Ggml { .. } => return Ok(None),
+            AsrChoice::Ggml { .. } => return Err("unsupported_model".into()),
         };
         Self::new(repo, root, acpp::build_for(backend)?, id, acpp::audio_snapshot(repo)?).map(Some)
     }
@@ -344,7 +306,7 @@ impl ServerPlan {
             _ => "asr_backend",
         };
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
-        let target = acpp::DeviceSession::recognition_target(repo, build, id, &snapshot)?;
+        let target = acpp::recognition_target(repo, build, id, &snapshot)?;
         Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding,
             live: None, giga: None })
     }
@@ -428,7 +390,7 @@ impl ServerPlan {
             _ => "asr_backend",
         };
         if self.snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())? != self.binding ||
-            acpp::DeviceSession::recognition_target(&self.repo_root, self.build, self.id, &self.snapshot)? != self.target {
+            acpp::recognition_target(&self.repo_root, self.build, self.id, &self.snapshot)? != self.target {
             return Err("selection_changed".into());
         }
         receive(self)
@@ -582,7 +544,8 @@ fn recognition_options(
             Ok((Language::Whisper { engine_dir: engine_dir.clone(), langid: langid.clone() }, prompt.clone()))
         }
         acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => Ok((Language::Told, None)),
-        _ => Ok((Language::Own, None)),
+        acpp::PARAKEET | acpp::ULTRA | acpp::GIGAAM => Ok((Language::Own, None)),
+        _ => Err(dub_asr::AsrError::Parakeet("unsupported_model".into())),
     }
 }
 
@@ -667,7 +630,7 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
     auto: bool, pinned: Option<JobSnapshot>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
     let repo = match choice {
-        AsrChoice::Ggml { models_root, .. } => models_root.parent().ok_or("transcribe: missing studio root")?,
+        AsrChoice::Ggml { .. } => return Err("unsupported_model".into()),
         AsrChoice::CrisperWhisper { repo_root, .. } | AsrChoice::Server { repo_root, .. } => repo_root.as_path(),
     };
     let snapshot = match &plan {
@@ -678,11 +641,7 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
         },
     };
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
-        AsrChoice::Ggml { models_root, build, model } => {
-            TcppRoute::new("asr", model.id, *build).check(&snapshot, "asr", *build)?;
-            let root = tcpp_asr::common_root(&snapshot, models_root, *build, Some(model))?;
-            Box::new(Unloading(dub_asr::tcpp::TcppEngine::new(&root, *build, model), snapshot.clone()))
-        }
+        AsrChoice::Ggml { .. } => return Err("unsupported_model".into()),
         AsrChoice::CrisperWhisper { models_root, build: language_build, .. }
         | AsrChoice::Server { models_root, build: language_build, .. } => {
             let id = if let AsrChoice::Server { model, .. } = choice {
@@ -731,10 +690,8 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
             })
         }
     };
-    // The heard-language helper and the Parakeet/Nemotron engine both load transcribe.dll the first time recognition
-    // needs them; LoadRetry re-attempts a recognition whose only failure was that transient load (#21).
     match choice {
-        AsrChoice::Ggml { models_root, build, model } | AsrChoice::Server { models_root, build, model, .. } => {
+        AsrChoice::Server { models_root, build, model, .. } => {
             if !auto || !dub_asr::tcpp::told_the_language(model) {
                 return Ok(Box::new(LoadRetry(engine)));
             }

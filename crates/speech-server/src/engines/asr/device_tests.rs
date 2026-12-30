@@ -2,6 +2,66 @@ use super::*;
 use acpp_server::asset::Build;
 use serde_json::json;
 
+#[test]
+fn eng_stream_file_and_microphone_share_weights_but_not_sessions() {
+    let studio = tempfile::tempdir().unwrap();
+    let root = studio.path().join("models");
+    for id in [acpp::NEMOTRON, acpp::ULTRA, acpp::GIGAAM, acpp::GIGAAM_MULTILINGUAL] {
+        let model = tcpp_asr::model(id).unwrap();
+        let path = dub_tcpp::model_path(&root, model);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(&path).unwrap();
+        let entries = acpp::server_models(&root, None, None);
+        let file = entries.iter().find(|entry| entry.id == id).unwrap();
+        let live_id = acpp::live_id(id).unwrap();
+        let live = entries.iter().find(|entry| entry.id == live_id).unwrap();
+        assert_eq!(file.mode, acpp_server::Mode::Offline);
+        assert_eq!(live.mode, acpp_server::Mode::Streaming);
+        assert_eq!(file.path, path);
+        assert_eq!(live.path, path);
+        assert_eq!(live.family, file.family);
+        assert_eq!(live.task, "asr");
+        assert_eq!(file.task, "asr");
+        assert!(acpp::live_id(live_id).is_none());
+        assert!(recognition_options(live_id, None).is_err());
+        let (language, _) = recognition_options(id, None).unwrap();
+        assert_eq!(matches!(language, Language::Told), matches!(id, acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL));
+    }
+    assert!(acpp::live_id("unknown").is_none());
+    assert!(recognition_options("unknown", None).is_err());
+}
+
+#[test]
+fn eng_stream_saved_selection_keeps_server_and_card_on_reopen() {
+    let studio = tempfile::tempdir().unwrap();
+    let repo = studio.path();
+    let root = repo.join("models");
+    std::fs::create_dir(&root).unwrap();
+    save(&root, "stream-card", "cpu");
+    for (engine, id) in [("parakeet", acpp::ULTRA), ("nemotron", acpp::NEMOTRON)] {
+        let mut selection = crate::engines::models::load_selection(&root);
+        selection["asr_engine"] = json!(engine);
+        selection["asr"] = json!("ultra-int8");
+        let file = crate::engines::models::resolve_asr_choice(repo, &root, &selection);
+        assert!(matches!(&file, AsrChoice::Server { model, .. } if model.id == id));
+        for _ in 0..2 {
+            let snapshot = acpp::audio_snapshot(repo).unwrap();
+            let live = file.live_choice(&selection, &snapshot, false).unwrap();
+            let AsrChoice::Server { model, build, .. } = live else { panic!("not a server route") };
+            assert_eq!(model.id, id);
+            assert_eq!(build, tcpp_asr::Build::Cpu);
+            for entry in [id, acpp::live_id(id).unwrap()] {
+                let plan = ServerPlan::new(repo, &root, Build::Cuda13, entry, snapshot.clone()).unwrap();
+                assert_eq!(plan.key(), "stream-card");
+                plan.dispatch(|stage| {
+                    assert_eq!(stage.id, entry);
+                    Ok(())
+                }).unwrap();
+            }
+        }
+    }
+}
+
 fn save(root: &Path, target: &str, diar: &str) {
     let settings = json!({
         "asr_backend":"gpu", "langid_backend":"cpu", "vad_backend":"cpu", "diar_backend":diar,

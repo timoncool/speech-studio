@@ -343,6 +343,18 @@ impl ModelEntry {
         ModelEntry::new(id, "nemotron_asr", gguf, "asr", Mode::Offline)
     }
 
+    pub fn nemotron_asr_live(id: &str, gguf: &Path) -> ModelEntry {
+        ModelEntry::new(id, "nemotron_asr", gguf, "asr", Mode::Streaming)
+    }
+
+    pub fn parakeet_ultra(id: &str, gguf: &Path, mode: Mode) -> ModelEntry {
+        let mut entry = ModelEntry::new(id, "parakeet_ultra", gguf, "asr", mode);
+        if mode == Mode::Offline {
+            entry.default_request_options = options(json!({ "return_timestamps": true }));
+        }
+        entry
+    }
+
     /// GigaAM v4 or Multilingual v2 recognition of a whole file through the e2e head (punctuation and capitals), with
     /// word times (the model gives words only when asked); the Multilingual model takes the language per request
     /// (`language`: a code or `auto`). `gguf` is a transcribe.cpp GGUF.

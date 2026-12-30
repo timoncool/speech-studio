@@ -16,21 +16,21 @@ pub const DIAR: &str = "nemotron-diar";
 pub const HIGGS: &str = "higgs";
 pub const NEMOTRON: &str = "nemotron";
 pub const PARAKEET: &str = "parakeet-v3";
+pub const ULTRA: &str = "parakeet-ultra";
 pub const GIGAAM: &str = "gigaam-v4";
 pub const GIGAAM_MULTILINGUAL: &str = "gigaam-multilingual";
 pub const SUPERTONIC: &str = "supertonic";
 pub const AUDIO8: &str = "audio8";
 pub const VOXCPM2: &str = crate::voxcpm::ENGINE;
 
-/// The models of transcribe.cpp's catalogue the server runs, reading their GGUF in place: Parakeet TDT v3, Nemotron
-/// 3.5 and GigaAM v4 and Multilingual v2. Parakeet Ultra stays on transcribe.cpp: audio.cpp does not read its built-in
-/// VAD head.
-pub const SERVER_ASR: [&str; 4] = [PARAKEET, NEMOTRON, GIGAAM, GIGAAM_MULTILINGUAL];
+/// Saved selections and server entries share the original GGUF catalogue.
+pub const SERVER_ASR: [&str; 5] = [PARAKEET, ULTRA, NEMOTRON, GIGAAM, GIGAAM_MULTILINGUAL];
 
-/// The live entry of a model that recognises speech as it is spoken on the server (`Server::live_asr`): GigaAM v4 and
-/// Multilingual, by the id of their whole-file entry. The same GGUF, its Zapformer encoder run chunk by chunk.
+/// The streaming entry uses the same weights as its offline partner.
 pub fn live_id(id: &str) -> Option<&'static str> {
     match id {
+        NEMOTRON => Some("nemotron-live"),
+        ULTRA => Some("parakeet-ultra-live"),
         GIGAAM => Some("gigaam-v4-live"),
         GIGAAM_MULTILINGUAL => Some("gigaam-multilingual-live"),
         _ => None,
@@ -127,11 +127,18 @@ pub fn server_models(models_root: &Path, higgs: Option<&Path>, diar: Option<&Pat
         if gguf.is_file() {
             out.push(match id {
                 NEMOTRON => ModelEntry::nemotron_asr(id, &gguf),
+                ULTRA => ModelEntry::parakeet_ultra(id, &gguf, acpp_server::Mode::Offline),
                 GIGAAM | GIGAAM_MULTILINGUAL => ModelEntry::gigaam_asr(id, &gguf),
-                _ => ModelEntry::parakeet_tdt(id, &gguf),
+                PARAKEET => ModelEntry::parakeet_tdt(id, &gguf),
+                _ => unreachable!("unknown server ASR model"),
             });
             if let Some(live) = live_id(id) {
-                out.push(ModelEntry::gigaam_asr_live(live, &gguf, None, LIVE_FUTURE_MS));
+                out.push(match id {
+                    NEMOTRON => ModelEntry::nemotron_asr_live(live, &gguf),
+                    ULTRA => ModelEntry::parakeet_ultra(live, &gguf, acpp_server::Mode::Streaming),
+                    GIGAAM | GIGAAM_MULTILINGUAL => ModelEntry::gigaam_asr_live(live, &gguf, None, LIVE_FUTURE_MS),
+                    _ => unreachable!("unknown live ASR model"),
+                });
             }
         }
     }

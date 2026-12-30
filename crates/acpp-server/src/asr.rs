@@ -84,6 +84,10 @@ pub(crate) fn parse_transcript(v: &Value) -> Result<Transcript, AcppError> {
 
 impl Server {
     pub fn transcribe_details(&self, req: &TranscribeRequest) -> Result<Transcript, AcppError> {
+        let entry = self.config().model(&req.model).ok_or_else(|| AcppError::Protocol("unsupported_model".into()))?;
+        if entry.task != "asr" || entry.mode != crate::Mode::Offline {
+            return Err(AcppError::Protocol("unsupported_mode".into()));
+        }
         check_16k_mono(&req.wav)?;
         let mut body = json!({ "model": req.model, "audio": req.wav.to_string_lossy() });
         if let Some(l) = &req.language {

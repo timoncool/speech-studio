@@ -139,9 +139,8 @@ impl Binding {
     fn recognize(&mut self, choice: &AsrChoice, backend: &str) {
         self.choice = Some(choice.clone());
         let (engine, model) = match choice {
-            AsrChoice::Server { model, .. } if model.id != acpp::NEMOTRON =>
-                ("audio.cpp", acpp::live_id(model.id).unwrap_or(model.id)),
-            AsrChoice::Ggml { model, .. } | AsrChoice::Server { model, .. } => ("transcribe.cpp", model.id),
+            AsrChoice::Server { model, .. } => ("audio.cpp", acpp::live_id(model.id).unwrap_or(model.id)),
+            AsrChoice::Ggml { model, .. } => ("transcribe.cpp", model.id),
             AsrChoice::CrisperWhisper { .. } => ("audio.cpp", acpp::CRISPERWHISPER),
         };
         self.label = choice.label();
@@ -1252,14 +1251,11 @@ pub fn finish() -> Result<Vec<Heard>, String> {
     }
 }
 
-/// The recogniser of a streaming model: Nemotron's stream in transcribe.cpp, or GigaAM recognising live on the
-/// audio.cpp server (`/v1/audio/transcriptions/live/details`), one request a phrase, opened at its first sound and
-/// ended with it.
+/// One server request per phrase, from the first sample through the final flush.
 enum PhraseStream {
     Profile(Arc<StageSession>, String, Arc<LiveStop>),
     TinyAsr(Arc<StageSession>, String, Arc<LiveStop>),
-    Tcpp(dub_asr::tcpp::TcppStream),
-    Server(ServerStream<GigaAm>),
+    Server(ServerStream<ServerRequests>),
 }
 
 fn open_live_request<T>(
@@ -1283,13 +1279,13 @@ trait LiveRequests {
     fn defer_unload(&self, server: Arc<Self::Server>);
 }
 
-struct GigaAm {
+struct ServerRequests {
     plan: ServerPlan,
     model: &'static str,
     lang: String,
 }
 
-impl LiveRequests for GigaAm {
+impl LiveRequests for ServerRequests {
     type Server = acpp_server::Server;
     type Request = acpp_server::LiveAsr;
 
@@ -1395,7 +1391,7 @@ impl PhraseStream {
     }
 
     /// Gives the phrase's next samples (16 kHz); answers what it says so far and the speech segments closed so far
-    /// (seconds from the start of the phrase, empty for Nemotron in transcribe.cpp).
+    /// (seconds from the start of the phrase).
     fn feed(&mut self, pcm: &[f32], stop: &LiveStop) -> Result<StreamText, String> {
         let drain = matches!(self, PhraseStream::TinyAsr(..));
         match self {
@@ -1411,7 +1407,6 @@ impl PhraseStream {
                 }
                 Ok(text)
             }
-            PhraseStream::Tcpp(s) => s.feed(pcm).map(|text| (text, Vec::new())),
             PhraseStream::Server(stream) => stream.feed(pcm, stop),
         }
     }
@@ -1423,7 +1418,6 @@ impl PhraseStream {
                 LiveResult::Text(text, _) => Ok(text),
                 _ => Err("invalid_frame".into()),
             },
-            PhraseStream::Tcpp(s) => s.finish(),
             PhraseStream::Server(stream) => stream.finish(),
         }
     }
@@ -1440,30 +1434,24 @@ fn listen(
         None => with(|l| l.engine.clone()).ok_or("unavailable")?,
     };
     let lang = if lang == "auto" { "" } else { lang };
-    // Nemotron 3.5 (transcribe.cpp) and GigaAM v4 and Multilingual (live on the audio.cpp server) are streaming
-    // models: a phrase is recognised as it is spoken instead of again from its start
     let streaming = match choice {
-        Some(AsrChoice::Ggml { models_root, build, model } | AsrChoice::Server { models_root, build, model, .. })
-            if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some() =>
-        {
-            Some((models_root.clone(), *build, *model))
-        }
+        Some(AsrChoice::Server { models_root, build, model, .. }) =>
+            acpp::live_id(model.id).map(|id| (models_root, *build, *model, id)),
         _ => None,
     };
     let open_stream = |told: &str| -> Result<PhraseStream, String> {
-        let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
-        match (choice.ok_or("missing_contract")?, crate::engines::acpp::live_id(model.id)) {
-            (crate::engines::models::AsrChoice::Server { .. }, Some(id)) => {
-                let requests = GigaAm {
-                    plan: devices.stream.clone().ok_or("missing_contract")?,
-                    model: id,
-                    // GigaAM v4 hears Russian only and is told nothing, as for a file
-                    lang: if model.id == acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() },
-                };
-                ServerStream::new(requests, lang.is_empty(), stop).map(PhraseStream::Server)
-            }
-            _ => dub_asr::tcpp::TcppStream::new(&dub_asr::tcpp::engine_dir(root, *build), &dub_asr::tcpp::model_path(root, model), told).map(PhraseStream::Tcpp),
-        }
+        let (_, _, model, id) = streaming.ok_or("unsupported_model")?;
+        let plan = devices.stream.clone().ok_or("missing_contract")?;
+        if plan.id != id { return Err("selection_changed".into()); }
+        let requests = ServerRequests {
+            plan,
+            model: id,
+            lang: match model.id {
+                acpp::NEMOTRON | acpp::GIGAAM_MULTILINGUAL => told.to_string(),
+                _ => String::new(),
+            },
+        };
+        ServerStream::new(requests, lang.is_empty(), stop).map(PhraseStream::Server)
     };
     // under Auto the stream opens once the language of the first speech is heard (Nemotron told none loses its first
     // word); until then nothing is shown of the phrase
@@ -1704,7 +1692,7 @@ fn listen(
         };
         let a = (first - EDGE_SECS).max(0.0);
         let from_a = (a * 16_000.0) as usize;
-        if let (Some((root, build, model)), true) = (&streaming, stream.is_none()) {
+        if let (Some((root, build, model, _)), true) = (&streaming, stream.is_none()) {
             let speech = &audio[from_a.min(audio.len())..];
             if speech.len() >= HEAR_LANGUAGE_SAMPLES || cut.is_some() {
                 match dub_asr::tcpp::heard_language(root, *build, model, speech)? {
@@ -1861,7 +1849,7 @@ mod tests {
         let (x, sr) = crate::audio::wavio::read_mono_f32(Path::new(&std::env::var("LIVE_WAV").expect("LIVE_WAV"))).unwrap();
         let lang = std::env::var("LIVE_LANG").unwrap_or_else(|_| "ru".into());
         let choice = crate::app::recognition::choice(&root, &models, &lang, "test").unwrap();
-        let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some());
+        let streams = matches!(&choice, AsrChoice::Server { model, .. } if acpp::live_id(model.id).is_some());
         *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(LiveStop::default()), worker: None });
         let (to, from) = channel::<Vec<f32>>();
         // LIVE_SPEED: how many times faster than it was recorded the recording is fed (1 when not set)
@@ -2246,6 +2234,28 @@ mod tests {
         assert!(acpp::try_one_at_a_time(KEY).is_some());
         drop(stream);
         assert!(Arc::ptr_eq(&unloaded.try_recv().unwrap(), &previous));
+    }
+
+    #[test]
+    fn eng_stream_microphone_eof_disconnect_and_reopen_do_not_repeat_a_phrase() {
+        let stop = LiveStop::default();
+        let (requests, unloaded) = test_requests("eng-stream-microphone");
+        let mut stream = ServerStream::new(requests, true, &stop).unwrap();
+        let frame = [0.25; 320];
+        assert_eq!(stream.feed(&frame, &stop).unwrap().0, "1.");
+        assert_eq!(stream.feed(&frame, &stop).unwrap().0, "1..");
+        assert_eq!(stream.finish().unwrap(), "1..");
+        assert_eq!(stream.finish().unwrap(), "");
+        stream.requests.fail = Some("feed");
+        assert_eq!(stream.feed(&frame, &stop).unwrap_err(), "connection closed");
+        assert_eq!(stream.finish().unwrap(), "");
+        stream.requests.fail = None;
+        stream.requests.running = Arc::new(2);
+        assert_eq!(stream.feed(&frame, &stop).unwrap().0, "2.");
+        assert_eq!(stream.finish().unwrap(), "2.");
+        assert_eq!(stream.requests.opens.get(), 3);
+        drop(stream);
+        assert_eq!(*unloaded.try_recv().unwrap(), 2);
     }
 
     #[test]

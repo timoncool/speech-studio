@@ -121,17 +121,9 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str, progress: Op
             Ok(Engine::Local(choice, "whisper", plan))
         }
         _ if picked == "whisper" => Err(if for_lang { t!("listen-whisper-for-lang", lang = lang.to_string()) } else { t!("listen-whisper-missing") }),
-        crate::engines::models::AsrChoice::Ggml { build, model, .. } => {
-            if !crate::engines::tcpp_asr::installed(&p.models_root, *build, model) {
-                return Err(t!("listen-gguf-missing", engine = model.name));
-            }
-            if !crate::engines::tcpp_asr::knows(model, lang) {
-                return Err(t!("listen-gguf-lang", engine = model.name, lang = lang.to_string()));
-            }
-            Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else if model.id.starts_with("gigaam") { "gigaam" } else { "parakeet" }, None))
-        }
+        crate::engines::models::AsrChoice::Ggml { .. } => Err("unsupported_model".into()),
         crate::engines::models::AsrChoice::Server { model, .. } => {
-            if !dub_asr::tcpp::model_path(&p.models_root, model).is_file() {
+            if !dub_tcpp::model_path(&p.models_root, model).is_file() {
                 return Err(t!("listen-gguf-missing", engine = model.name));
             }
             if !crate::engines::tcpp_asr::knows(model, lang) {
@@ -487,7 +479,11 @@ pub(super) fn recognise_interval(p: &ListenPaths, project: &ListenProject, sampl
 /// Распознать по кускам, на которые запись режут паузы (Silero VAD): тишина не идёт в распознаватель, а длинная
 /// запись не грузится в него целиком.
 #[allow(clippy::too_many_arguments)]
-fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoice, wav: &Path, work: &Path, lang: &str, vad: &crate::engines::vad::VadConfig, pass: LocalPass<'_>, progress: &dyn Fn(Value)) -> Result<Vec<dub_asr::Segment>, String> {
+fn recognise_by_pauses(
+    p: &ListenPaths, choice: &crate::engines::models::AsrChoice, plan: Option<ServerPlan>,
+    wav: &Path, work: &Path, lang: &str, vad: &crate::engines::vad::VadConfig,
+    pass: LocalPass<'_>, progress: &dyn Fn(Value),
+) -> Result<Vec<dub_asr::Segment>, String> {
     let detector = crate::engines::asr::HelperPlan::new(&p.models_root, "vad", &dub_tcpp::VAD)?;
     let lacking = detector.missing_vad();
     match pass {
@@ -509,7 +505,7 @@ fn recognise_by_pauses(p: &ListenPaths, choice: &crate::engines::models::AsrChoi
         }
         return Err(t!("listen-no-speech", threshold = format!("{:.2}", vad.threshold)));
     }
-    let mut asr = crate::engines::asr::build_engine(choice, None)?;
+    let mut asr = planned_engine(choice, None, plan, lang)?;
     let mut all = Vec::new();
     for (k, &(a, b)) in windows.iter().enumerate() {
         crate::jobs::check_cancelled()?;
@@ -548,15 +544,13 @@ fn recognise_planned(
     s: &lp::Settings, pass: LocalPass<'_>, prompt: Option<String>, progress: &dyn Fn(Value),
 ) -> Result<Vec<Line>, String> {
     let lang = if s.lang.is_empty() { "auto" } else { s.lang.as_str() };
-    // The server windows a long recording itself; transcribe.cpp gets pieces cut at pauses.
     let segments = match choice {
-        _ if matches!(pass, LocalPass::Interval) => {
-            planned_engine(choice, prompt, plan, lang)?.transcribe(wav, lang).map_err(|e| e.localize())?
+        crate::engines::models::AsrChoice::Server { model, .. }
+            if model.id == acpp::ULTRA && !matches!(pass, LocalPass::Interval) =>
+        {
+            recognise_by_pauses(p, choice, plan, wav, work, lang, &s.vad, pass, progress)?
         }
-        crate::engines::models::AsrChoice::CrisperWhisper { .. } | crate::engines::models::AsrChoice::Server { .. } => {
-            planned_engine(choice, prompt, plan, lang)?.transcribe(wav, lang).map_err(|e| e.localize())?
-        }
-        crate::engines::models::AsrChoice::Ggml { .. } => recognise_by_pauses(p, choice, wav, work, lang, &s.vad, pass, progress)?,
+        _ => planned_engine(choice, prompt, plan, lang)?.transcribe(wav, lang).map_err(|e| e.localize())?,
     };
     let turns = match pass {
         LocalPass::Full(turns) => turns,
@@ -667,7 +661,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         .then(|| diar_plan(p, &pinned.as_ref().unwrap_or(p).models_root, diar_profile)).transpose()?;
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, s.speakers > 1 && !custom_diar, diar && diar_profile.is_none(), &|ev| progress(ev))?;
     let mut extra = Vec::new();
-    if let Engine::Local(crate::engines::models::AsrChoice::Ggml { .. }, _, _) = &engine {
+    if matches!(&engine, Engine::Local(crate::engines::models::AsrChoice::Server { model, .. }, _, _) if model.id == acpp::ULTRA) {
         extra.extend([crate::engines::models::helper_build(&p.models_root, "vad").dir(), "silero-vad"]);
     }
     if s.denoise {
@@ -694,7 +688,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     let mix = audio_work.join("audio16.wav");
     crate::audio::media::to_16k_mono(&src, &mix)?;
     let studio_model = match &engine {
-        Engine::Local(crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. }, _, _)
+        Engine::Local(crate::engines::models::AsrChoice::Server { model, .. }, _, _)
             if matches!(s.lang.as_str(), "" | "auto") =>
         {
             Some(*model)

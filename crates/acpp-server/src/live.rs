@@ -68,6 +68,10 @@ impl Server {
     /// Opens a live request to `model` (a `Mode::Streaming` ASR entry). `language` empty lets the model choose;
     /// `silence_ms` closes a segment after that much silence when the model has a streaming VAD.
     pub fn live_asr(&self, model: &str, language: &str, silence_ms: Option<u32>) -> Result<LiveAsr, AcppError> {
+        let entry = self.config().model(model).ok_or_else(|| AcppError::Protocol("unsupported_model".into()))?;
+        if entry.task != "asr" || entry.mode != crate::Mode::Streaming {
+            return Err(AcppError::Protocol("unsupported_mode".into()));
+        }
         let mut url = reqwest::Url::parse(&format!("{}/v1/audio/transcriptions/live/details", self.base))
             .map_err(|e| AcppError::Io(e.to_string()))?;
         {
@@ -101,7 +105,10 @@ impl Server {
             };
             let status = resp.status();
             if !status.is_success() {
-                let text = rt.block_on(resp.text()).unwrap_or_default();
+                let text = match rt.block_on(resp.text()) {
+                    Ok(text) => text,
+                    Err(e) => return fail(format!("audiocpp_server live recognition: {status}: {e}")),
+                };
                 return fail(crate::speech::server_error(status.as_u16(), &text).to_string());
             }
             let mut reader = std::io::BufReader::new(Chunks { rt: &rt, resp, piece: Vec::new(), at: 0 });
@@ -109,7 +116,8 @@ impl Server {
             loop {
                 let ev = match next_event(&mut reader) {
                     Ok(Some(Event::Data(d))) => d,
-                    Ok(Some(Event::Done)) | Ok(None) => break,
+                    Ok(Some(Event::Done)) | Ok(None) =>
+                        return fail("the live request ended without transcript.text.done".into()),
                     Err(e) => return fail(format!("audiocpp_server live recognition: {e}")),
                 };
                 let v: Value = match serde_json::from_str(&ev) {
@@ -127,7 +135,11 @@ impl Server {
                         g.heard.segments.push((sec("start"), sec("end")));
                     }
                     "transcript.text.done" => {
-                        g.done = Some(v.get("text").and_then(Value::as_str).unwrap_or("").trim().to_string());
+                        match v.get("text").and_then(Value::as_str) {
+                            Some(text) => g.done = Some(text.trim().to_string()),
+                            None => g.error = Some("transcript.text.done without text".into()),
+                        }
+                        return;
                     }
                     "error" => {
                         let e = v.get("error").unwrap_or(&v);
@@ -162,7 +174,7 @@ impl LiveAsr {
     pub fn finish(mut self) -> Result<String, AcppError> {
         self.to = None;
         if let Some(w) = self.worker.take() {
-            let _ = w.join();
+            w.join().map_err(|_| AcppError::Protocol("live recognition worker panicked".into()))?;
         }
         let g = self.shared.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(e) = &g.error {
