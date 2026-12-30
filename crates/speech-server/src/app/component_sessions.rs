@@ -95,11 +95,13 @@ impl Receipt {
         restart |= files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll"));
         let key = hash((unit, &units))?;
         let receipt = Self { unit: unit.into(), release: release.into(), variant: variant.into(), key, units, files, restart };
-        if tinyasr::approval(&receipt)?.is_some() {
+        if let Some(approved) = tinyasr::approval(&receipt)? {
             for (choice, build) in selection.choices().iter().zip(selection.builds()) {
-                ensure!(build.backend == "cpu" && build.roles.len() == 1 &&
+                ensure!(build.os == approved.os && build.arch == approved.arch &&
+                    build.backend == "cpu" && build.variant == "cpu" && build.roles.len() == 1 &&
+                    (choice.unit_id != tinyasr::ENGINE || choice.release_id == approved.engine_release) &&
                     if choice.unit_id == unit {
-                        build.needs.len() == 2 && build.needs.iter().all(|need| !need.optional)
+                        build.needs.len() == 2 && build.needs.iter().all(|need| !need.optional && need.abi == "10")
                     } else {
                         build.needs.is_empty()
                     }, "invalid TinyASR dependencies");

@@ -156,12 +156,17 @@ pub(super) fn approval(receipt: &super::Receipt) -> Result<Option<&'static Appro
     Ok(Some(selected))
 }
 
-pub(super) fn read_member(path: &std::path::Path, member: &super::Member) -> Result<Vec<u8>> {
+fn read_sized(path: &std::path::Path, member: &super::Member) -> Result<Vec<u8>> {
     let meta = path.symlink_metadata()?;
     ensure!(meta.is_file() && meta.len() == member.bytes, "TinyASR size mismatch");
     let mut data = Vec::new();
     std::fs::File::open(path)?.take(member.bytes + 1).read_to_end(&mut data)?;
     ensure!(data.len() as u64 == member.bytes, "TinyASR size mismatch");
+    Ok(data)
+}
+
+pub(super) fn read_member(path: &std::path::Path, member: &super::Member) -> Result<Vec<u8>> {
+    let data = read_sized(path, member)?;
     ensure!(digest(&data) == member.sha256, "TinyASR hash mismatch");
     Ok(data)
 }
@@ -170,14 +175,20 @@ pub(super) fn verify(receipt: &super::Receipt, root: &std::path::Path) -> Result
     let Some(approved) = approval(receipt)? else { return Ok(()) };
     let &(_, file, packed) = PACKS.iter().find(|p| p.0 == receipt.unit).context("invalid pack")?;
     let (packed, vad_pin) = approved.compressed(packed);
-    let path = |name: &str| {
+    let member_path = |name: &str| {
         let member = receipt.files.iter().find(|f| f.path == format!("models/tinyasr/{name}")).context("unapproved TinyASR file")?;
-        receipt.member_path(root, member)
+        Ok::<_, anyhow::Error>((receipt.member_path(root, member)?, member))
     };
+    let decode = |name: &str, compressed, raw| {
+        let (path, member) = member_path(name)?;
+        let bytes = read_sized(&path, member)?;
+        unpack(name.strip_suffix(".gz").context("invalid TinyASR extension")?, &bytes, compressed, raw)
+    };
+    let asr = decode(file, packed, approved.int4)?;
+    let vad = decode("silero_vad.onnx.gz", vad_pin, approved.silero)?;
     let lib = library(approved.os, approved.arch)?;
-    let library_path = path(&format!("{}/{lib}", approved.engine_release))?;
-    let asr = unpack(file.strip_suffix(".gz").unwrap(), &std::fs::read(path(file)?)?, packed, approved.int4)?;
-    let vad = unpack("silero_vad.onnx", &std::fs::read(path("silero_vad.onnx.gz")?)?, vad_pin, approved.silero)?;
+    let (library_path, library_member) = member_path(&format!("{}/{lib}", approved.engine_release))?;
+    super::verify_file(&library_path, library_member)?;
     #[cfg(test)]
     if let Some((_, _, abi)) = approved.fixture {
         return crate::engines::tinyasr::tests::probe(&receipt.key, &asr, &vad, abi).map_err(anyhow::Error::msg);

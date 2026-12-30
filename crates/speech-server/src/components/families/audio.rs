@@ -148,7 +148,7 @@ mod tinyasr {
                 "builds":[{"os":OS,"arch":ARCH,"backend":"cpu","variant":"cpu","needs":needs,
                     "roles":[{"role":role,"file_id":id}]}]})
         };
-        let versions = ["first", "wrong", "second"];
+        let versions = ["first", "wrong", "second", "missing", "bad-int4", "bad-vad"];
         let mut engines = Vec::new();
         for (i, version) in versions.into_iter().enumerate() {
             let path = format!("{version}/{library}");
@@ -177,8 +177,13 @@ mod tinyasr {
                 releases.push(model_release.clone());
                 approvals.push(packs::Approval {
                     unit, os: OS, arch: ARCH, engine_release: version, library: pin(version.as_bytes()),
-                    int4: pin(b"asr"), silero: pin(b"vad"),
-                    fixture: Some((pin(&model), pin(&vad), if version == "wrong" { 9 } else { 10 })),
+                    int4: if version == "bad-int4" { pin(b"ASR") } else { pin(b"asr") },
+                    silero: if version == "bad-vad" { pin(b"VAD") } else { pin(b"vad") },
+                    fixture: Some((pin(&model), pin(&vad), match version {
+                        "wrong" => 9,
+                        "missing" => 0,
+                        _ => 10,
+                    })),
                 });
             }
             units.push(json!({"unit_id":unit,"kind":"model","family":"audio","label":label,"releases":releases}));
@@ -198,10 +203,23 @@ mod tinyasr {
         packs::drain_fixture(&sessions).unwrap();
         let selected = || sessions.pin().unwrap().acquire(primary).unwrap().generation().to_owned();
         assert_eq!(selected(), first.generation());
-        let failed = plan(primary, "wrong", Action::Update);
-        assert!(failed.import_from_dir(folder.path()).is_err());
-        assert_eq!(failed.local_bytes().unwrap(), vad.len() as u64 + fs::metadata(root.join("en-ru-uk.tzf.gz")).unwrap().len());
-        assert_eq!(selected(), first.generation());
+        for index in [2, versions.len(), versions.len() + 1] {
+            let mut changed = doc.clone();
+            changed["files"][index]["sha256"] = json!(pin(b"foreign").1);
+            sessions.set_fixture(snapshot(changed));
+            assert!(sessions.prepare(Request {
+                unit_id: primary.into(), release_id: "second".into(), variant: "cpu".into(),
+                digest: sessions.catalogue().digest(), action: Action::Update, offline: true,
+            }).is_err());
+            sessions.set_fixture(snapshot(doc.clone()));
+            assert_eq!(selected(), first.generation());
+        }
+        for version in ["wrong", "missing", "bad-int4", "bad-vad"] {
+            let failed = plan(primary, version, Action::Update);
+            assert!(failed.import_from_dir(folder.path()).is_err(), "{version}");
+            assert_eq!(failed.local_bytes().unwrap(), vad.len() as u64 + fs::metadata(root.join("en-ru-uk.tzf.gz")).unwrap().len());
+            assert_eq!(selected(), first.generation());
+        }
         let second = plan(primary, "second", Action::Update);
         let transfer = second.transfer().unwrap();
         assert_eq!(transfer.pins().len(), 1);
@@ -211,6 +229,9 @@ mod tinyasr {
         assert_eq!(selected(), first.generation());
         fs::write(root.join("second").join(library), b"oversize").unwrap();
         assert!(second.import_from_dir(folder.path()).is_err());
+        fs::write(root.join("second").join(library), b"seconD").unwrap();
+        assert!(second.import_from_dir(folder.path()).is_err());
+        assert_eq!(selected(), first.generation());
         fs::write(root.join("second").join(library), b"second").unwrap();
         doc["files"][2]["url"] = json!("https://example.org/changed");
         sessions.set_fixture(snapshot(doc.clone()));
@@ -243,6 +264,17 @@ mod tinyasr {
         assert_eq!(other.transfer().unwrap().pins().len(), 1);
         other.import_from_dir(folder.path()).unwrap();
         packs::TEST_APPROVALS.with(|pins| pins.set(&[]));
+    }
+
+    #[test]
+    fn rejects_wrong_gzip_crc_and_expansion_beyond_approval() {
+        let name = "silero_vad.onnx";
+        let mut bytes = gzip(name);
+        let crc = bytes.len() - 8;
+        bytes[crc] ^= 1;
+        assert!(unpack(name, &bytes, pin(&bytes), pin(b"data")).is_err());
+        let large = encode(name, &[0; 65536]);
+        assert!(unpack(name, &large, pin(&large), pin(&[0; 16])).is_err());
     }
 
     #[test]

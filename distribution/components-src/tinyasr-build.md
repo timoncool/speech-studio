@@ -15,7 +15,11 @@ Cargo can generate its lockfile. Archive stdout JSON (rustc -vV, Cargo version,
 arguments, length and SHA-256), linker/SDK versions and source copy together.
 Repeat with those same tools, host and paths. The recipe is
 `cargo rustc --lib --release --offline --features c-api --crate-type cdylib --target <host> --target-dir <new>`
-(default std; upstream rlib/staticlib alone are insufficient). No native tuning.
+(default std; upstream rlib/staticlib alone are insufficient). The recipe sets
+`CARGO_ENCODED_RUSTFLAGS` to the single argument `-Ctarget-cpu=x86-64` on
+x86_64 or `-Ctarget-cpu=generic` on arm64. The receipt records this flag,
+the native triple and SHA-256 of the pinned header and GPL text. Compare
+these with the archived checkout, not just the library's filename.
 Only windows x86_64 MSVC tinyasr.dll, linux x86_64 GNU libtinyasr.so and
 macOS arm64 libtinyasr.dylib are candidates, each separately. Inspect dependencies,
 minimum OS/libc and baseline CPU instructions; reject any unreviewed dependency.

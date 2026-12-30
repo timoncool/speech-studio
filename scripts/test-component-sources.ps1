@@ -220,17 +220,23 @@ try {
         foreach ($dir in 'src','include') { [void][IO.Directory]::CreateDirectory((Join-Path $checkout $dir)) }
         [IO.File]::WriteAllText((Join-Path $checkout 'LICENSE'), "GNU GENERAL PUBLIC LICENSE`nVersion 3")
         [IO.File]::WriteAllText((Join-Path $checkout 'README.md'), 'fixture')
+        [IO.File]::WriteAllText((Join-Path $checkout 'src/lib.rs'), 'fixture')
         [IO.File]::WriteAllLines((Join-Path $checkout 'Cargo.toml'), [string[]]@(
             '[package]','name = "tinyasr"','version = "0.1.0"','edition = "2024"','license = "GPL-3.0-or-later"',
             'license-file = "LICENSE"','[lib]','crate-type = ["rlib", "staticlib"]','[features]',
-            'default = ["std"]','std = []','c-api = []'))
+            'default = ["std"]','std = []','c-api = []','[profile.release]',
+            'opt-level = 3','lto = "thin"','codegen-units = 1','panic = "abort"'))
         $symbols = 'version','load','free','session_new','session_push','session_finish','session_free'
         [IO.File]::WriteAllLines((Join-Path $checkout 'include/tinyasr.h'), [string[]]($symbols | ForEach-Object { "tinyasr_$_();" }))
         $LASTEXITCODE = 0
         $tampered = $false
+        $revisionFixture = '39021c5372df3d311c9968583c60331e03ab097b'
+        $skipSource = $false
+        $emptyLibrary = $false
         function git {
-            if ($args[2] -eq 'rev-parse') { '39021c5372df3d311c9968583c60331e03ab097b' }
+            if ($args[2] -eq 'rev-parse') { $revisionFixture }
             elseif ($args[3] -eq 'ls-tree') {
+                if (!$skipSource) { "100644 blob $('a'*40)`tsrc/lib.rs" }
                 foreach ($file in 'Cargo.toml','include/tinyasr.h','LICENSE','README.md') {
                     "100644 blob $('a'*40)`t$file"
                 }
@@ -243,10 +249,13 @@ try {
         function rustc { 'rustc fixture'; "host: $cpuTarget" }
         function cargo {
             if ($args[0] -eq '--version') { return 'cargo fixture' }
+            $cpu = if ($cpuTarget -like 'aarch64-*') { 'generic' } else { 'x86-64' }
+            Assert-Condition ($env:CARGO_ENCODED_RUSTFLAGS -ceq "-Ctarget-cpu=$cpu") 'TinyASR baseline CPU'
             Assert-Condition (($args -join ' ') -ceq "rustc --lib --release --offline --features c-api --crate-type cdylib --target $cpuTarget --target-dir $outDir") 'TinyASR flags'
             $folder = Join-Path $outDir "$cpuTarget/release"
             [void][IO.Directory]::CreateDirectory($folder)
-            [IO.File]::WriteAllText((Join-Path $folder $expectedLibrary), 'test')
+            $content = if ($emptyLibrary) { '' } else { 'test' }
+            [IO.File]::WriteAllText((Join-Path $folder $expectedLibrary), $content)
         }
         $dirty = $false
         foreach ($cpuTarget in 'x86_64-pc-windows-msvc','x86_64-unknown-linux-gnu','aarch64-apple-darwin') {
@@ -258,6 +267,9 @@ try {
             }
             $receipt = & $recipe $checkout $outDir | ConvertFrom-Json
             Assert-Condition ($receipt.library -ceq $expectedLibrary -and $receipt.bytes -eq 4 -and $receipt.sha256.Length -eq 64) 'TinyASR receipt'
+            Assert-Condition (!$env:CARGO_ENCODED_RUSTFLAGS -and $receipt.target -ceq $cpuTarget -and
+                $receipt.license_sha256 -ceq (Get-FixtureDigest (Join-Path $checkout 'LICENSE')) -and
+                $receipt.header_sha256 -ceq (Get-FixtureDigest (Join-Path $checkout 'include/tinyasr.h'))) 'TinyASR provenance'
         }
         Assert-Rejected { & $recipe $checkout $outDir } 'new target'
         $outDir = Join-Path $sandbox 'blocked'
@@ -269,7 +281,34 @@ try {
         $tampered = $true
         $cpuTarget = 'x86_64-pc-windows-msvc'
         Assert-Rejected { & $recipe $checkout $outDir } 'TinyASR source mismatch'
-        Write-Output 'TinyASR: 3 mocked builds and 4 refusals OK'
+        $tampered = $false
+        $outDir = Join-Path $sandbox 'wrong-revision'
+        $revisionFixture = $revisionFixture.Substring(0,8)
+        Assert-Rejected { & $recipe $checkout $outDir } 'Wrong TinyASR revision'
+        $revisionFixture = '39021c5372df3d311c9968583c60331e03ab097b'
+        $skipSource = $true
+        Assert-Rejected { & $recipe $checkout $outDir } 'Incomplete TinyASR source'
+        $skipSource = $false
+        $expectedLibrary = 'tinyasr.dll'
+        $emptyLibrary = $true
+        $outDir = Join-Path $sandbox 'empty'
+        Assert-Rejected { & $recipe $checkout $outDir } 'Invalid TinyASR cdylib'
+        foreach ($case in @(
+            @('LICENSE','Version 3','Version 2','Expected GPLv3'),
+            @('include/tinyasr.h','tinyasr_load','other','Missing header declaration'),
+            @('Cargo.toml','GPL-3.0-or-later','MIT','Unexpected Cargo.toml'),
+            @('Cargo.toml','staticlib','cdylib','Unexpected Cargo.toml'),
+            @('Cargo.toml','c-api','other','Unexpected Cargo.toml'),
+            @('Cargo.toml','thin','fat','Unexpected Cargo.toml')
+        )) {
+            $outDir = Join-Path $sandbox ([IO.Path]::GetRandomFileName())
+            $path = Join-Path $checkout $case[0]
+            $original = [IO.File]::ReadAllText($path)
+            [IO.File]::WriteAllText($path,$original.Replace($case[1],$case[2]))
+            Assert-Rejected { & $recipe $checkout $outDir } $case[3]
+            [IO.File]::WriteAllText($path,$original)
+        }
+        Write-Output 'TinyASR: 3 mocked builds and 13 refusals OK'
     }
     [void][IO.Directory]::CreateDirectory($sourceDir)
     [void][IO.Directory]::CreateDirectory($resultDir)
