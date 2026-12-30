@@ -114,8 +114,6 @@ pub(crate) fn file_reason() -> &'static str {
         && a.arch == std::env::consts::ARCH)
     {
         "missing_release"
-    } else if !crate::engines::tinyasr::file_contract_verified() {
-        "missing_contract"
     } else {
         "unverified_route"
     }
@@ -199,7 +197,6 @@ pub(crate) fn file_approval(lease: &super::Lease, release: &str, generation: &st
 
 pub(crate) fn open_file_model(lease: &super::Lease, release: &str) -> Result<crate::engines::tinyasr::Runtime> {
     let approved = file_approval(lease, release, lease.generation())?;
-    ensure!(crate::engines::tinyasr::file_contract_verified(), "missing_contract");
     load(&lease.receipt, &lease.owner.root, approved)?.context("missing_contract")
 }
 

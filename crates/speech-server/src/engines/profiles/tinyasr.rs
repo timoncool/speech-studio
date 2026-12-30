@@ -20,7 +20,7 @@ pub(super) fn register() -> Vec<slots::Registration> {
             task: "asr",
             mode: acpp_server::Mode::Offline,
         },
-        unit: slots::Unit::Unpackaged,
+        unit: slots::Unit::TinyAsrPack,
         protocol: "tinyasr",
         abi: "10",
         verify,
@@ -33,7 +33,7 @@ pub(super) fn register() -> Vec<slots::Registration> {
             task: "asr",
             mode: acpp_server::Mode::Streaming,
         },
-        unit: slots::Unit::Unpackaged,
+        unit: slots::Unit::TinyAsrPack,
         protocol: "tinyasr",
         abi: "10",
         verify: verify_live,
@@ -42,15 +42,18 @@ pub(super) fn register() -> Vec<slots::Registration> {
 }
 
 fn verify_live(row: &Value) -> Check<()> {
-    tinyasr::live_decoder()?;
     verify(row)
 }
 
 #[derive(Default)]
 struct Hypothesis {
-    committed: Vec<String>,
+    committed: Vec<dub_asr::Word>,
     sealed: usize,
     partial: String,
+}
+
+fn same_word(a: &dub_asr::Word, b: &dub_asr::Word) -> bool {
+    a.start == b.start && a.end == b.end && a.word == b.word
 }
 
 impl Hypothesis {
@@ -60,22 +63,27 @@ impl Hypothesis {
                 LiveEvent::Partial { open, tail } => {
                     self.partial = [open, tail].join(" ").trim().to_owned();
                 }
-                LiveEvent::Commit { first, words } => {
-                    let prior = self.committed.get(first..).ok_or("invalid_commit")?;
-                    let overlap = prior.len().min(words.len());
-                    if prior[..overlap] != words[..overlap] || words.iter().any(|w| w.trim().is_empty()) {
-                        return Err("invalid_commit");
-                    }
-                    if overlap < words.len() {
-                        self.committed.extend(words.into_iter().skip(overlap));
+                LiveEvent::Commit(words) => {
+                    // API 10 appends words, not indices. Only a matching timestamp
+                    // and spelling can identify a replay (e.g. “да да” is valid).
+                    for word in words {
+                        if word.word.trim().is_empty() || word.end <= word.start { return Err("invalid_commit"); }
+                        let turn = &self.committed[self.sealed..];
+                        if turn.last().is_some_and(|last| last.end > word.start) {
+                            let at = turn.partition_point(|w| w.start < word.start);
+                            if turn.get(at).is_some_and(|w| same_word(w, &word)) { continue; }
+                            return Err("invalid_commit");
+                        }
+                        self.committed.push(word);
                         self.partial.clear();
                     }
                 }
                 LiveEvent::Replace(words) => {
                     if !markup { return Err("unsupported_markup"); }
                     // A correction must never move words across a voice-gate decision.
-                    if !words.starts_with(&self.committed[..self.sealed])
-                        || words.iter().any(|w| w.trim().is_empty()) {
+                    if words.len() < self.sealed || self.committed[..self.sealed].iter()
+                        .zip(&words).any(|(a, b)| !same_word(a, b))
+                        || words.iter().any(|w| w.word.trim().is_empty()) {
                         return Err("invalid_replacement");
                     }
                     self.committed = words;
@@ -87,8 +95,19 @@ impl Hypothesis {
         Ok(())
     }
 
+    fn result(&mut self, seal: bool) -> LiveResult {
+        let first = self.sealed;
+        let text = self.text(seal);
+        let current = &self.committed[first..];
+        if seal {
+            LiveResult::TimedText(text, current.to_vec())
+        } else {
+            LiveResult::Text(text, current.iter().map(|w| (w.start, w.end)).collect())
+        }
+    }
+
     fn text(&mut self, seal: bool) -> String {
-        let mut text = self.committed[self.sealed..].join(" ");
+        let mut text = dub_asr::join_text(self.committed[self.sealed..].iter().map(|w| w.word.as_str()));
         if seal {
             self.sealed = self.committed.len();
             self.partial.clear();
@@ -103,6 +122,7 @@ impl Hypothesis {
 trait Stream {
     fn push(&mut self, pcm: &[f32]) -> Result<Vec<Value>, String>;
     fn finish(self) -> Result<Vec<Value>, String>;
+    fn recheck(&self, _language: &str, _pcm: &[f32]) -> Check<Option<LiveResult>> { Ok(None) }
 }
 
 impl Stream for tinyasr::Recognition<'_> {
@@ -112,9 +132,15 @@ impl Stream for tinyasr::Recognition<'_> {
     fn finish(self) -> Result<Vec<Value>, String> {
         self.finish()
     }
+    fn recheck(&self, language: &str, pcm: &[f32]) -> Check<Option<LiveResult>> {
+        let segments = self.full_context(language, pcm)?;
+        let text = dub_asr::join_text(segments.iter().map(|s| s.text.as_str()));
+        let words = segments.into_iter().flat_map(|s| s.words).collect();
+        Ok(Some(LiveResult::TimedText(text, words)))
+    }
 }
 
-type Message = (LiveFrame, mpsc::Sender<Check<String>>);
+type Message = (LiveFrame, mpsc::Sender<Check<LiveResult>>);
 
 // The native session borrows its runtime. Both stay on the same thread, including on reset.
 struct Streaming {
@@ -124,7 +150,7 @@ struct Streaming {
 
 fn plan_live(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Box<dyn slots::Session<slots::Live>>> {
     if cancelled() { return Err("cancelled"); }
-    let decoder = tinyasr::live_decoder()?;
+    let decoder = tinyasr::live_decoder();
     let release = profile.binding[0].as_str().ok_or("missing_release")?.to_owned();
     let generation = profile.binding[3].as_str().ok_or("identity_unknown")?;
     let lease = approved_lease(&release, generation)?;
@@ -158,6 +184,7 @@ fn serve<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
     open: impl FnOnce(&str) -> Check<S>) {
     let mut hypothesis = Hypothesis::default();
     let mut turn = 0u64..0u64;
+    let mut audio = Vec::new();
     let mut open = Some(open);
     let mut active: Option<(String, S)> = None;
     for (frame, reply) in receiver {
@@ -171,8 +198,16 @@ fn serve<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
                     }
                     // An empty frame seals a Live turn without flushing the native stream.
                     if pcm16k.is_empty() {
+                        let result = if let Some((_, stream)) = active.as_ref().filter(|_| !audio.is_empty()) {
+                            stream.recheck(&lang, &audio)?
+                        } else { None };
+                        audio.clear();
                         turn.start = turn.end;
-                        return Ok(hypothesis.text(true));
+                        if let Some(result) = result {
+                            hypothesis = Hypothesis::default();
+                            return Ok(result);
+                        }
+                        return Ok(hypothesis.result(true));
                     }
                     if pcm16k.len() > 16_000 || !pcm16k.iter().all(|x| (-1.0..=1.0).contains(x)) {
                         return Err("invalid_frame");
@@ -183,16 +218,17 @@ fn serve<S: Stream>(receiver: mpsc::Receiver<Message>, decoder: LiveDecoder,
                     }
                     let (_, stream) = active.as_mut().ok_or("session_closed")?;
                     let raw = stream.push(&pcm16k).map_err(native_failure)?;
+                    audio.extend_from_slice(&pcm16k);
                     turn.end += pcm16k.len() as u64;
                     hypothesis.apply((decoder.decode)(raw, turn.clone())?, decoder.markup)?;
-                    Ok(hypothesis.text(false))
+                    Ok(hypothesis.result(false))
                 }
                 LiveFrame::Flush => {
                     if let Some((_, stream)) = active.take() {
                         let raw = stream.finish().map_err(native_failure)?;
                         hypothesis.apply((decoder.decode)(raw, turn.clone())?, decoder.markup)?;
                     }
-                    Ok(hypothesis.text(true))
+                    Ok(hypothesis.result(true))
                 }
                 _ => Err("invalid_frame"),
             }
@@ -240,7 +276,7 @@ impl slots::Session<slots::Live> for Streaming {
         let interrupted = cancelled();
         if interrupted || terminal || result.is_err() { self.close()?; }
         if interrupted { return Err("cancelled"); }
-        result.map(|text| LiveResult::Text(text, Vec::new()))
+        result
     }
 }
 
@@ -272,8 +308,7 @@ fn verify(row: &Value) -> Check<()> {
 }
 
 fn approved_lease(release: &str, generation: &str) -> Check<Arc<Lease>> {
-    if !crate::engines::tinyasr::file_contract_verified() { return Err(pack::file_reason()); }
-    let snapshot = crate::jobs::current_components().ok_or("missing_contract")?;
+    let snapshot = tinyasr::components().ok_or("missing_contract")?;
     let lease = snapshot.acquire(pack::FILE_MODEL).map_err(|_| "missing_release")?;
     pack::file_approval(&lease, release, generation).map_err(|_| "generation_changed")?;
     Ok(lease)
@@ -342,13 +377,13 @@ mod tests {
         profiles::describe(&mut routes);
         let row = &routes[0];
         assert_eq!(slots::listening(row).unwrap().0, "tinyasr");
-        assert_eq!(row["selection_reason"], "missing_release");
+        assert_eq!(row["selection_reason"], pack::file_reason());
         assert_eq!(row["selectable"], false);
         assert!(row["backend"].is_null() && row["release_id"].is_null());
         let selection: ProfileSelection = serde_json::from_value(json!({"route_id":row["route_id"]})).unwrap();
         assert!(selection.checked(None).is_ok());
-        assert!(matches!(slots::resolve::<Asr>("tinyasr", &routes, &selection, None), Err("missing_release")));
-        assert!(matches!(slots::resolve::<slots::Live>("tinyasr", &routes, &selection, None), Err("missing_release")));
+        assert!(matches!(slots::resolve::<Asr>("tinyasr", &routes, &selection, None), Err(reason) if reason == pack::file_reason()));
+        assert!(matches!(slots::resolve::<slots::Live>("tinyasr", &routes, &selection, None), Err(reason) if reason == pack::file_reason()));
 
         let row = &mut routes[0];
         for key in ["installed", "available", "running", "usable"] { row[key] = true.into(); }
@@ -358,6 +393,10 @@ mod tests {
         row["abi"] = "10".into();
         row["release_id"] = "foreign".into();
         assert!(matches!(slots::resolve::<Asr>("tinyasr", &routes, &selection, None), Err("packages_absent")));
+        routes[0]["files"] = json!(["fake-library", "fake-model", "fake-vad"]);
+        routes[0]["variant"] = json!("cpu");
+        routes[0]["generation"] = json!("fabricated");
+        assert!(matches!(slots::resolve::<Asr>("tinyasr", &routes, &selection, None), Err("missing_contract")));
         let mut other = selection.clone();
         other.target_id = Some("foreign".into());
         assert!(matches!(slots::resolve::<Asr>("tinyasr", &routes, &other, None), Err("target_missing")));
@@ -380,7 +419,7 @@ mod tests {
         project.validate().unwrap();
         assert_eq!(json!(project)["settings"]["profiles"]["asr"], selected);
         let asr = project.settings.profiles.unwrap().asr.unwrap();
-        assert!(matches!(profiles::resolve(&rows, &asr, None), Err("missing_release")));
+        assert!(matches!(profiles::resolve(&rows, &asr, None), Err(reason) if reason == pack::file_reason()));
         for invalid in [
             json!({"vad":selected}),
             json!({"asr":{"route_id":asr.route_id,"request":{"return_timestamps":true}}}),
@@ -399,7 +438,7 @@ mod tests {
         row["variant"] = json!("cpu");
         row["release_id"] = json!("foreign");
         row["generation"] = json!("other");
-        assert_eq!(verify(&row), Err("missing_release"));
+        assert_eq!(verify(&row), Err("missing_contract"));
         row["requested_backend"] = json!("gpu");
         assert_eq!(verify(&row), Err("backend_conflict"));
         row["requested_backend"] = json!("cpu");
@@ -415,7 +454,7 @@ mod tests {
         row["targets"][1]["availableBytes"] = json!(15);
         assert_eq!(verify(&row), Err("insufficient_ram"));
         row["targets"][1]["availableBytes"] = json!(16);
-        assert_eq!(verify(&row), Err("missing_release"));
+        assert_eq!(verify(&row), Err("missing_contract"));
     }
 
     #[test]

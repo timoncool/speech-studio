@@ -149,6 +149,7 @@ pub(crate) enum LiveResult {
     Opened(Result<acpp_server::LiveAsr, String>),
     Clean(Vec<f32>),
     Text(String, Vec<(f64, f64)>),
+    TimedText(String, Vec<dub_asr::Word>),
     Turn(Result<bool, String>),
     Done,
 }
@@ -223,6 +224,8 @@ pub(crate) enum Unit {
         variant: &'static str,
         files: &'static [(&'static str, &'static str)],
     },
+    // Three independently pinned members in one generation, not a single Model adapter.
+    TinyAsrPack,
     Unpackaged,
     Unavailable,
 }
@@ -373,6 +376,10 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && route.model == "neutts_mini_q8_0" => {}
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
+                Unit::TinyAsrPack if family == "-" && slug == "tinyasr" && route.engine == slug
+                    && route.family == slug && route.task == "asr"
+                    && route.model == crate::app::component_sessions::tinyasr::FILE_MODEL
+                    && registration.protocol == slug && registration.abi == "10" => {}
                 Unit::Unpackaged if family == "-" => {}
                 Unit::Unavailable if slug == "reuse" && stage == "live" && route.task == "live"
                     && route.engine == "audio.cpp" && route.mode == Mode::Streaming => {}
@@ -601,6 +608,9 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     if row["running"] != true || row["usable"] != true { return Err("probe_required"); }
     if row["protocol"] != r.protocol { return Err("unsupported_protocol"); }
     if row["abi"] != r.abi { return Err("unsupported_abi"); }
+    if r.unit == Unit::TinyAsrPack && row["files"].as_array().is_none_or(|files| files.len() != 3) {
+        return Err("packages_absent");
+    }
     if r.handler.window() == "asr" {
         if r.unit == Unit::Unpackaged { return Err("packages_absent"); }
         if let Unit::Model { variant, .. } = r.unit {

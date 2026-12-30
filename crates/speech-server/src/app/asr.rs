@@ -544,6 +544,11 @@ fn missing_server(repo: &Path, manifest: &[crate::setup::Component], device: &st
 /// not have yet: its model and its engine, with their CUDA libraries when recognition runs on the card.
 pub fn missing_parts(repo_root: &Path, models_root: &Path, engine: &str) -> Vec<String> {
     let selection = models::try_load_selection(models_root).map_err(|e| format!("active.json: {e}"));
+    // Missing packages are choices for the person, not permission for
+    // ensure() to download every group containing the same language.
+    if selection.as_ref().is_ok_and(|sel| tinyasr_requested(sel, engine)) {
+        return tinyasr_options("auto").1;
+    }
     match selection.and_then(|sel| missing_for_selection(repo_root, models_root, engine, sel)) {
         Ok(ids) => ids,
         Err(error) => {

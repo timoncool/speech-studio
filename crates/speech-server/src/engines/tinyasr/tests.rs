@@ -1,18 +1,18 @@
 use super::*;
 
 #[test]
-fn installer_attestation_cannot_substitute_for_the_pinned_header() {
+fn verified_pack_requires_an_actual_runtime_and_preserves_loader_error() {
     let attempts = std::cell::Cell::new(0);
     for _ in 0..2 {
         let result = unsafe {
             open_cpu("cpu-a", Some("cpu-a"), true, b"asr", b"vad", || {
                 attempts.set(attempts.get() + 1);
-                Err("unexpected access to unverified/tinyasr.dll".into())
+                Err("missing pinned runtime".into())
             })
         };
-        assert_eq!(result.err().as_deref(), Some("tinyasr_header_unverified"));
+        assert_eq!(result.err().as_deref(), Some("missing pinned runtime"));
     }
-    assert_eq!(attempts.get(), 0);
+    assert_eq!(attempts.get(), 2);
 }
 
 #[test]
@@ -77,7 +77,7 @@ unsafe extern "C" fn session_new(
     beam: u32, low_cpu: c_int, error: *mut c_char, len: usize,
 ) -> *mut Session {
     record("new");
-    if !models.is_null() && unsafe { CStr::from_ptr(language) } == c"uz-Cyrl"
+    if !models.is_null() && [c"uz-Cyrl", c"ru"].contains(&unsafe { CStr::from_ptr(language) })
         && clock.is_none() && beam == 0 && low_cpu == 0 {
         return Box::into_raw(Box::new(0u8)).cast();
     }
@@ -109,8 +109,70 @@ unsafe extern "C" fn session_free(session: *mut Session) {
     unsafe { drop(Box::from_raw(session.cast::<u8>())) };
 }
 
+extern "C" fn lang_count(_: *const Models) -> u32 { 5 }
+
+extern "C" fn lang(_: *const Models, i: u32) -> *const c_char {
+    [c"en", c"ru", c"uk", c"uz-Cyrl", c"xx"].get(i as usize)
+        .map_or(std::ptr::null(), |language| language.as_ptr())
+}
+
+extern "C" fn set_threads(_: *mut Models, _: u32) {}
+
+#[derive(Default)]
+struct FakeFile {
+    samples: usize,
+    final_piece: u8,
+}
+
+unsafe extern "C" fn file_new(
+    models: *const Models, language: *const c_char, beam: u32, _: *mut c_char, _: usize,
+) -> *mut File {
+    record("file_new");
+    if models.is_null() || unsafe { CStr::from_ptr(language) } != c"ru" || beam != 0 {
+        return std::ptr::null_mut();
+    }
+    Box::into_raw(Box::<FakeFile>::default()).cast()
+}
+
+unsafe extern "C" fn file_push(file: *mut File, _: *const f32, n: usize) {
+    record("file_push");
+    unsafe { (*file.cast::<FakeFile>()).samples += n };
+}
+
+unsafe extern "C" fn file_finish(file: *mut File) {
+    record("file_finish");
+    unsafe { (*file.cast::<FakeFile>()).final_piece = 1 };
+}
+
+unsafe extern "C" fn file_position(file: *const File) -> f32 {
+    unsafe { (*file.cast::<FakeFile>()).samples as f32 / 16_000.0 }
+}
+
+unsafe extern "C" fn file_next(file: *mut File) -> *const c_char {
+    record("file_next");
+    let state = unsafe { &mut *file.cast::<FakeFile>() };
+    match state.final_piece {
+        1 => {
+            state.final_piece += 1;
+            cr#"[{"text":"Hello","start":0.125,"end":0.25},{"text":",","join":true,"start":0.25,"end":0.25}]"#.as_ptr()
+        }
+        2 => {
+            state.final_piece += 1;
+            cr#"[{"text":"world!","start":0.5,"end":0.75}]"#.as_ptr()
+        }
+        _ => std::ptr::null(),
+    }
+}
+
+unsafe extern "C" fn file_free(file: *mut File) {
+    record("file_free");
+    unsafe { drop(Box::from_raw(file.cast::<FakeFile>())) };
+}
+
 fn table() -> Api10 {
-    Api10 { version, load, free, session_new, session_push: push, session_finish: finish, session_free }
+    Api10 { version, load, free, lang_count, lang, set_threads,
+        file_new, file_push, file_next, file_finish, file_position, file_free,
+        session_new, session_push: push, session_finish: finish, session_free }
 }
 
 pub(crate) fn probe(key: &str, asr: &[u8], vad: &[u8], abi: u32) -> Result<(), String> {
@@ -163,4 +225,70 @@ fn native_session_and_event_errors_preserve_cleanup() {
     drop(runtime);
     assert_eq!(TRACE.take(), ["load", "new", "new", "push", "session_free", "new", "finish",
         "session_free", "free", "unload"]);
+}
+
+#[test]
+fn file_drains_native_pieces_and_releases_before_the_model() {
+    let mut runtime = Runtime::load(Module, table(), b"asr", b"vad").unwrap();
+    assert_eq!(runtime.file("auto").err(), Some("invalid_language"));
+    assert_eq!(runtime.file("en").err(), Some("recognition_failed"));
+    let mut file = runtime.file("ru").unwrap();
+    assert_eq!(file.file_push(&[f32::NAN]), Err("invalid_audio"));
+    file.file_push(&[0.0; 16_000]).unwrap();
+    assert!(matches!(file.file_next(), Ok(Some(FileEvent::Progress(16_000)))));
+    assert!(file.file_next().unwrap().is_none());
+    file.file_finish().unwrap();
+    assert_eq!(file.file_push(&[0.0]), Err("session_closed"));
+    assert_eq!(file.file_finish(), Err("session_closed"));
+    for (text, start, end) in [("Hello,", 0.125, 0.25), ("world!", 0.5, 0.75)] {
+        let Some(FileEvent::FullContext(segment)) = file.file_next().unwrap() else { panic!() };
+        assert_eq!((segment.text.as_str(), segment.start, segment.end), (text, start, end));
+        assert_eq!(segment.words.len(), 1);
+        let word = &segment.words[0];
+        assert_eq!((word.word.as_str(), word.start, word.end), (text, start, end));
+    }
+    assert!(file.file_next().unwrap().is_none());
+    drop(file);
+    drop(runtime);
+    assert_eq!(TRACE.take(), ["load", "file_new", "file_new", "file_push", "file_next", "file_finish",
+        "file_next", "file_next", "file_next", "file_free", "free", "unload"]);
+}
+
+#[test]
+fn full_context_uses_the_same_model_without_closing_the_stream() {
+    let mut runtime = Runtime::load(Module, table(), b"asr", b"vad").unwrap();
+    let mut session = runtime.session("ru").unwrap();
+    session.push_mono_16khz(&[-1.0, 0.5, 1.0]).unwrap();
+    let segments = session.full_context("ru", &[0.0; 16_001]).unwrap();
+    assert_eq!(segments.len(), 2);
+    assert_eq!(segments[1].words[0].start, 0.5);
+    assert_eq!(session.finish().unwrap()[0]["type"], "commit");
+    drop(runtime);
+    assert_eq!(TRACE.take(), [
+        "load", "new", "push", "file_new", "file_push", "file_next", "file_push", "file_next",
+        "file_finish", "file_next", "file_next", "file_next", "file_free", "finish", "session_free", "free", "unload",
+    ]);
+}
+
+#[test]
+fn rejects_invalid_native_data_and_frees_a_failed_file() {
+    let mut runtime = Runtime::load(Module, table(), b"asr", b"vad").unwrap();
+    let mut file = runtime.file("ru").unwrap();
+    file.file_push(&[0.0]).unwrap();
+    file.file_finish().unwrap();
+    assert!(matches!(file.file_next(), Ok(Some(FileEvent::Progress(1)))));
+    assert!(matches!(file.file_next(), Err("invalid_segment")));
+    drop(file);
+    drop(runtime);
+    assert!(TRACE.take().ends_with(&["file_free", "free", "unload"]));
+    let decode = live_decoder().decode;
+    for raw in [
+        r#"{"type":"partial","tail":[]}"#,
+        r#"{"type":"commit","words":[{"text":"bad","start":0.6,"end":0.2}]}"#,
+        r#"{"type":"commit","words":[{"text":"bad","start":0,"end":99}]}"#,
+        r#"{"type":"eou","at":0.2,"p":3}"#,
+        r#"{"type":"language","lang":"en"}"#,
+    ] {
+        assert!(decode(vec![serde_json::from_str(raw).unwrap()], 0..16_000).is_err());
+    }
 }

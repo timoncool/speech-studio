@@ -1,16 +1,48 @@
-//! TinyASR target: dkaraush/tinyasr@39021c5372df3d311c9968583c60331e03ab097b.
+//! Telegram TinyASR, dkaraush/tinyasr API 10 (c2e03f26442ab2e4b9e14c3919a85eede2f86d84).
 
 use libloading::Library;
 use std::ffi::{c_char, c_int, CStr, CString};
 use std::ptr::NonNull;
 use serde_json::Value;
+use crate::app::component_sessions::JobSnapshot;
+
+thread_local! {
+    static COMPONENTS: std::cell::RefCell<Option<JobSnapshot>> = const { std::cell::RefCell::new(None) };
+}
+
+// Inventory and microphone requests have a pinned generation, but no job controller.
+pub(crate) fn with_components<T>(snapshot: &JobSnapshot, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<JobSnapshot>);
+    impl Drop for Restore {
+        fn drop(&mut self) { COMPONENTS.replace(self.0.take()); }
+    }
+    let _restore = Restore(COMPONENTS.replace(Some(snapshot.clone())));
+    run()
+}
+
+pub(crate) fn components() -> Option<JobSnapshot> {
+    crate::jobs::current_components().or_else(|| COMPONENTS.with_borrow(Clone::clone))
+}
 
 enum Models {}
 enum Session {}
+enum File {}
+
+mod native;
+use native::NativeFile;
 
 struct Api10 {
     version: unsafe extern "C" fn() -> u32,
     load: unsafe extern "C" fn(*const u8, usize, *const u8, usize, *mut c_char, usize) -> *mut Models,
+    lang_count: unsafe extern "C" fn(*const Models) -> u32,
+    lang: unsafe extern "C" fn(*const Models, u32) -> *const c_char,
+    set_threads: unsafe extern "C" fn(*mut Models, u32),
+    file_new: unsafe extern "C" fn(*const Models, *const c_char, u32, *mut c_char, usize) -> *mut File,
+    file_push: unsafe extern "C" fn(*mut File, *const f32, usize),
+    file_next: unsafe extern "C" fn(*mut File) -> *const c_char,
+    file_position: unsafe extern "C" fn(*const File) -> f32,
+    file_finish: unsafe extern "C" fn(*mut File),
+    file_free: unsafe extern "C" fn(*mut File),
     free: unsafe extern "C" fn(*mut Models),
     session_new: unsafe extern "C" fn(*const Models, *const c_char, Option<unsafe extern "C" fn() -> f64>,
         u32, c_int, *mut c_char, usize) -> *mut Session,
@@ -19,18 +51,10 @@ struct Api10 {
     session_free: unsafe extern "C" fn(*mut Session),
 }
 
-// The streaming fixture is not evidence of the full pinned header's ABI.
-const VERIFIED_RESOLVER: Option<unsafe fn(&Library) -> Result<(Api10, OpenFile), String>> = None;
-
-pub(crate) fn file_contract_verified() -> bool {
-    VERIFIED_RESOLVER.is_some()
-}
-
-// Normalized by the pinned event decoder, not a declaration of the native JSON layout.
 pub(crate) enum LiveEvent {
     Partial { open: String, tail: String },
-    Commit { first: usize, words: Vec<String> },
-    Replace(Vec<String>),
+    Commit(Vec<dub_asr::Word>),
+    Replace(Vec<dub_asr::Word>),
     Eou,
 }
 
@@ -41,10 +65,9 @@ pub(crate) struct LiveDecoder {
     pub markup: bool,
 }
 
-const VERIFIED_EVENTS: Option<LiveDecoder> = None;
-
-pub(crate) fn live_decoder() -> Result<LiveDecoder, &'static str> {
-    VERIFIED_RESOLVER.and(VERIFIED_EVENTS).ok_or("live_resolver_unverified")
+pub(crate) fn live_decoder() -> LiveDecoder {
+    // This pack has no tinypar model.
+    LiveDecoder { decode: native::decode, markup: false }
 }
 
 pub(crate) fn live_candidate() -> Value {
@@ -52,7 +75,7 @@ pub(crate) fn live_candidate() -> Value {
         crate::app::component_sessions::tinyasr::FILE_MODEL, "asr", acpp_server::Mode::Streaming, false);
     row["languages"] = serde_json::json!(FILE_LANGUAGES);
     row["planned_backend"] = "cpu".into();
-    let reason = live_decoder().err().unwrap_or("probe_required");
+    let reason = crate::app::component_sessions::tinyasr::file_reason();
     row["reason"] = reason.into();
     row["live_reason"] = reason.into();
     row["live_stage"] = Value::Null;
@@ -65,9 +88,6 @@ pub(crate) fn live_language(language: &str) -> Result<(), &'static str> {
         _ => Err("unsupported_language"),
     }
 }
-
-// Rust side of the resolver: no assumptions about C event layout or pointer ownership.
-type OpenFile = for<'a> fn(&'a mut Runtime, &str) -> Result<Box<dyn File10 + 'a>, &'static str>;
 
 pub(crate) enum FileEvent {
     Progress(usize),
@@ -150,20 +170,18 @@ impl dyn File10 + '_ {
 
 pub(crate) const FILE_LANGUAGES: [&str; 3] = ["en", "ru", "uk"];
 
-impl Runtime {
+impl<L> Runtime<L> {
     pub(crate) fn file(&mut self, language: &str) -> Result<Box<dyn File10 + '_>, &'static str> {
-        if !FILE_LANGUAGES.contains(&language) {
+        if !FILE_LANGUAGES.contains(&language) || !self.has_language(language) {
             return Err("invalid_language");
         }
-        let open = self.open_file.ok_or("missing_contract")?;
-        open(self, language)
+        Ok(Box::new(NativeFile::open(&self.api, self.models, language)?))
     }
 }
 
 pub(crate) struct Runtime<L = Library> {
     models: NonNull<Models>,
     api: Api10,
-    open_file: Option<OpenFile>,
     _library: L,
 }
 
@@ -193,16 +211,11 @@ pub(crate) unsafe fn open_cpu(
     expected: &str, installed: Option<&str>, verified: bool, asr: &[u8], vad: &[u8],
     load: impl FnOnce() -> Result<Library, String>,
 ) -> Result<Runtime, String> {
-    let mut opener = None;
-    let mut runtime = open_cpu_with(expected, installed, verified, asr, vad, || {
-        let resolve = VERIFIED_RESOLVER.ok_or("tinyasr_header_unverified")?;
+    open_cpu_with(expected, installed, verified, asr, vad, || {
         let library = load()?;
-        let (api, file) = unsafe { resolve(&library)? };
-        opener = Some(file);
+        let api = unsafe { Api10::resolve(&library)? };
         Ok((library, api))
-    })?;
-    runtime.open_file = opener;
-    Ok(runtime)
+    })
 }
 
 fn open_cpu_with<L>(
@@ -230,13 +243,27 @@ impl<L> Runtime<L> {
             (api.load)(asr.as_ptr(), asr.len(), vad.as_ptr(), vad.len(), error.as_mut_ptr().cast(), error.len())
         };
         let models = NonNull::new(models).ok_or_else(|| native_error("tinyasr_load", &error))?;
-        Ok(Self { models, api, open_file: None, _library: library })
+        let runtime = Self { models, api, _library: library };
+        let threads = std::thread::available_parallelism().map_err(|e| e.to_string())?.get();
+        unsafe { (runtime.api.set_threads)(models.as_ptr(), threads as u32) };
+        Ok(runtime)
+    }
+
+    fn has_language(&self, language: &str) -> bool {
+        let count = unsafe { (self.api.lang_count)(self.models.as_ptr()) };
+        (0..count).any(|index| {
+            let code = unsafe { (self.api.lang)(self.models.as_ptr(), index) };
+            !code.is_null() && unsafe { CStr::from_ptr(code) }.to_bytes().eq_ignore_ascii_case(language.as_bytes())
+        })
     }
 
     pub(crate) fn session(&mut self, language: &str) -> Result<Recognition<'_>, String> {
         if language.is_empty() || language.contains(',') || language.contains(char::is_whitespace)
             || language.eq_ignore_ascii_case("auto") {
             return Err("expected one TinyASR language code".into());
+        }
+        if !self.has_language(language) {
+            return Err(format!("unsupported TinyASR language: {language}"));
         }
         let language = CString::new(language).map_err(|e| e.to_string())?;
         let mut error = [0u8; 512];
@@ -245,12 +272,13 @@ impl<L> Runtime<L> {
                 error.as_mut_ptr().cast(), error.len())
         };
         let session = NonNull::new(session).ok_or_else(|| native_error("tinyasr_session_new", &error))?;
-        Ok(Recognition { session, api: &self.api })
+        Ok(Recognition { session, api: &self.api, models: self.models })
     }
 }
 
 pub(crate) struct Recognition<'a> {
     session: NonNull<Session>,
+    models: NonNull<Models>,
     api: &'a Api10,
 }
 

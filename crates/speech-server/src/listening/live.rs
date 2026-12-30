@@ -499,9 +499,18 @@ pub(crate) fn validate_profile(root: &Path, models: &Path, lang: &str, profile: 
     let Some(id) = profile.asr.as_deref() else { return Ok(None) };
     if crate::engines::profiles::route_id(&crate::engines::tinyasr::live_candidate()) == id {
         crate::engines::tinyasr::live_language(lang)?;
-        crate::engines::tinyasr::live_decoder()?;
     }
-    let (row, snapshot, _) = profile.handler(routes, id, "asr")?;
+    let (row, snapshot, _) = if routes.iter().any(|r| r["route_id"] == id && r["engine"] == "tinyasr"
+        && r["available"] == true) {
+        let pinned = match with(|l| l.worker.as_ref().map(|w| w.snapshot.clone())).flatten() {
+            Some(job) => job,
+            None => Sessions::pin_live(root, models).map_err(|e| e.to_string())?,
+        };
+        if !pinned.belongs_to(root, models) { return Err("generation_changed".into()); }
+        crate::engines::tinyasr::with_components(&pinned, || profile.handler(routes, id, "asr"))?
+    } else {
+        profile.handler(routes, id, "asr")?
+    };
     if row["engine"] != "audio.cpp" || row["family"] != "gigaam_asr"
         || (row["profile_stage"] == "live" && row["profile_slug"] != "delta_giga_asr") {
         if lang != "auto" && row["languages"].as_array().is_some_and(|langs| !langs.iter().any(|l| l == lang)) {
@@ -551,13 +560,15 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
     let previous_unified = binding.unified_settings.clone();
     let choice = validate_profile(root, models, &lang, &profile, routes)?;
     let open = |id: &str, task: &str| -> Result<_, String> {
-        let (row, snapshot, plan) = profile.handler(routes, id, task)?;
-        let cancelled = || previous.stopped.load(Ordering::Acquire)
-            || !with(|l| l.worker.as_ref().is_some_and(|w| w.generation == generation)).unwrap_or(false);
-        if cancelled() { return Err("generation_changed".into()); }
-        let session = plan(&snapshot, &cancelled)?;
-        let stage_session = StageSession { cancelled: Arc::new(AtomicBool::new(false)), session: Mutex::new(session) };
-        Ok((stage(row), Some(Arc::new(stage_session)), snapshot))
+        crate::engines::tinyasr::with_components(&_barrier, || {
+            let (row, snapshot, plan) = profile.handler(routes, id, task)?;
+            let cancelled = || previous.stopped.load(Ordering::Acquire)
+                || !with(|l| l.worker.as_ref().is_some_and(|w| w.generation == generation)).unwrap_or(false);
+            if cancelled() { return Err("generation_changed".into()); }
+            let session = plan(&snapshot, &cancelled)?;
+            let stage_session = StageSession { cancelled: Arc::new(AtomicBool::new(false)), session: Mutex::new(session) };
+            Ok((stage(row), Some(Arc::new(stage_session)), snapshot))
+        })
     };
     for (task, changed) in [("live", profile.cleanup.is_some()), ("turn", profile.turn.is_some()),
         ("asr", profile.asr.is_some() || engine.is_some())] {
@@ -1396,6 +1407,12 @@ impl<R: LiveRequests> Drop for ServerStream<R> {
 fn server_phrase(result: acpp_server::Transcript, offset: f64, start: usize, cut: usize, sent: usize)
     -> Result<(Heard, Vec<HeardWord>), String>
 {
+    timed_phrase(result.text, result.words.into_iter().map(|w| (w.text, w.start, w.end)), offset, start, cut, sent)
+}
+
+fn timed_phrase(text: String, timed: impl IntoIterator<Item = HeardWord>, offset: f64, start: usize, cut: usize, sent: usize)
+    -> Result<(Heard, Vec<HeardWord>), String>
+{
     if !offset.is_finite() || offset < 0.0 || start >= cut || cut > sent {
         return Err("invalid_timestamps".into());
     }
@@ -1405,15 +1422,15 @@ fn server_phrase(result: acpp_server::Transcript, offset: f64, start: usize, cut
     let mut words = Vec::new();
     let mut previous_start = 0.0;
     let mut cut_words = false;
-    for word in result.words {
-        if !word.start.is_finite() || !word.end.is_finite() || word.start < previous_start ||
-            word.end <= word.start || word.end > request || word.text.trim().is_empty() {
+    for (word, a, z) in timed {
+        if !a.is_finite() || !z.is_finite() || a < previous_start ||
+            z <= a || z > request || word.trim().is_empty() {
             return Err("invalid_timestamps".into());
         }
-        previous_start = word.start;
+        previous_start = a;
         // A late VAD cut can return already streamed samples to the next phrase.
-        if word.end <= duration {
-            words.push((word.text, at + word.start, at + word.end));
+        if z <= duration {
+            words.push((word, at + a, at + z));
         } else {
             cut_words = true;
         }
@@ -1421,7 +1438,7 @@ fn server_phrase(result: acpp_server::Transcript, offset: f64, start: usize, cut
     let text = if cut_words {
         dub_asr::join_text(words.iter().map(|word| word.0.as_str()))
     } else {
-        result.text
+        text
     };
     Ok(((at, at + duration, text), words))
 }
@@ -1482,6 +1499,7 @@ impl PhraseStream {
         match self {
             PhraseStream::Profile(session, _, stop) | PhraseStream::TinyAsr(session, _, stop) => match session.process(LiveFrame::Flush, stop)? {
                 LiveResult::Text(text, _) => Ok(acpp_server::Transcript { text, ..Default::default() }),
+                LiveResult::TimedText(text, _) => Ok(acpp_server::Transcript { text, ..Default::default() }),
                 _ => Err("invalid_frame".into()),
             },
             PhraseStream::Server(stream) => stream.finish(),
@@ -1790,8 +1808,8 @@ fn listen(
             }
         }
         // VAD can revise the onset, but request sample zero is fixed by the first feed.
-        if matches!(stream, Some(PhraseStream::Server(_))) {
-            from_a = *server_start.get_or_insert(from_a);
+        if tiny || matches!(stream, Some(PhraseStream::Server(_))) {
+            from_a = *server_start.get_or_insert(from_a.max(streamed));
             a = from_a as f64 / 16_000.0;
         }
         let Some(z) = cut else {
@@ -1820,6 +1838,7 @@ fn listen(
         };
         let to_z = ((z * 16_000.0) as usize).min(audio.len());
         let recognising = std::time::Instant::now();
+        let mut full_context_ms = None;
         let rounded_line = |text| (((offset + a) * 100.0).round() / 100.0, ((offset + z) * 100.0).round() / 100.0, text);
         let (line, words) = match stream.as_mut() {
             Some(s) => {
@@ -1827,14 +1846,26 @@ fn listen(
                 let sent = streamed.max(to_z);
                 // TinyASR keeps the samples past a retroactive cut in its native context.
                 streamed = if tiny { streamed.saturating_sub(to_z) } else { 0 };
-                if let Some(start) = server_start.take() {
-                    server_phrase(s.finish_details()?, offset, start, to_z, sent)?
-                } else if tiny && !ended {
+                if tiny {
                     let PhraseStream::TinyAsr(session, lang, _) = s else { return Err("missing_contract".into()) };
-                    match session.process_frame(LiveFrame::Recognize { pcm16k: Vec::new(), lang: lang.clone() }, stop, true)? {
-                        LiveResult::Text(text, _) => (rounded_line(text), Vec::new()),
+                    let start = server_start.take().ok_or("missing_contract")?;
+                    let frame = if ended {
+                        finished = true;
+                        LiveFrame::Flush
+                    } else {
+                        LiveFrame::Recognize { pcm16k: Vec::new(), lang: lang.clone() }
+                    };
+                    let check_started = std::time::Instant::now();
+                    let answer = session.process_frame(frame, stop, true)?;
+                    if !ended { full_context_ms = Some(check_started.elapsed().as_millis() as u64); }
+                    match answer {
+                        LiveResult::TimedText(text, words) => timed_phrase(text,
+                            words.into_iter().map(|w| (w.word, w.start, w.end)), offset, start, to_z, sent)?,
+                        LiveResult::Text(text, _) if text.is_empty() => (rounded_line(text), Vec::new()),
                         _ => return Err("invalid_frame".into()),
                     }
+                } else if let Some(start) = server_start.take() {
+                    server_phrase(s.finish_details()?, offset, start, to_z, sent)?
                 } else {
                     finished = ended;
                     (rounded_line(s.finish()?), Vec::new())
@@ -1868,8 +1899,8 @@ fn listen(
                 first_words_ms = heard_at(offset + first).map(|at| at.elapsed().as_millis() as u64);
             }
             metrics["first_words_ms"] = json!(first_words_ms.take());
-            metrics["full_context_ms"] = Value::Null;
-            metrics["full_context_reason"] = "streaming_only".into();
+            metrics["full_context_ms"] = json!(full_context_ms);
+            if full_context_ms.is_none() { metrics["full_context_reason"] = "streaming_only".into(); }
         }
         crate::app::note("asr", metrics);
         if !text.is_empty() {

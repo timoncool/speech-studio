@@ -6,16 +6,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[test]
 fn unavailable_live_does_not_claim_the_file_route() {
     let mut rows = [crate::components::capabilities::tinyasr_candidate(), tinyasr::live_candidate()];
+    let unavailable = pack::file_reason();
     profiles::describe(&mut rows);
     assert_ne!(rows[0]["route_id"], rows[1]["route_id"]);
     assert_eq!(slots::listening(&rows[0]).unwrap().0, "tinyasr");
     assert!(slots::listening(&rows[1]).is_none());
     assert!(rows[1]["live_stage"].is_null());
-    assert_eq!(rows[1]["reason"], "live_resolver_unverified");
-    assert_eq!(verify_live(&rows[1]), Err("live_resolver_unverified"));
+    assert_eq!(rows[1]["reason"], unavailable);
+    assert_eq!(verify_live(&rows[1]), Err("backend_conflict"));
     let profile = LiveProfile::default();
     assert!(matches!(profile.handler(&rows, rows[1]["route_id"].as_str().unwrap(), "asr"),
-        Err(reason) if reason == "live_resolver_unverified"));
+        Err(reason) if reason == unavailable));
     assert!(matches!(profile.handler(&rows, rows[0]["route_id"].as_str().unwrap(), "asr"),
         Err(reason) if reason == "unsupported_mode"));
     let selected = LiveProfile {
@@ -24,22 +25,29 @@ fn unavailable_live_does_not_claim_the_file_route() {
     };
     let root = std::path::Path::new(".");
     for (language, reason) in [("auto", "unsupported_language"), ("de", "unsupported_language"),
-        ("uk", "live_resolver_unverified")] {
+        ("uk", unavailable)] {
         let result = crate::listening::process::validate_profile(root, root, language, &selected, &rows);
         assert_eq!(result.err().as_deref(), Some(reason));
     }
 }
 
+fn timed(first: usize, words: &[&str]) -> Vec<dub_asr::Word> {
+    words.iter().enumerate().map(|(i, text)| dub_asr::Word {
+        word: text.to_string(), start: (i + first) as f64, end: (i + first + 1) as f64,
+    }).collect()
+}
+
 #[test]
 fn overlapping_commits_do_not_duplicate_words_or_erase_genuine_repetitions() {
     let mut buffer = Hypothesis::default();
-    let commit = |first, words: &[&str]| LiveEvent::Commit {
-        first, words: words.iter().map(|s| s.to_string()).collect(),
-    };
+    let commit = |first, words: &[&str]| LiveEvent::Commit(timed(first, words));
     buffer.apply(vec![commit(0, &["да", "да"]), commit(1, &["да", "нет"])], false).unwrap();
-    assert_eq!(buffer.text(true), "да да нет");
+    assert_eq!(buffer.text(false), "да да нет");
     assert_eq!(buffer.apply(vec![commit(1, &["нет"])], false), Err("invalid_commit"));
-    assert_eq!(buffer.apply(vec![commit(4, &["нет"])], false), Err("invalid_commit"));
+    let mut invalid = timed(4, &["нет"]);
+    invalid[0].end = 3.0;
+    assert_eq!(buffer.apply(vec![LiveEvent::Commit(invalid)], false), Err("invalid_commit"));
+    assert_eq!(buffer.text(true), "да да нет");
 }
 
 #[derive(Default)]
@@ -78,9 +86,9 @@ fn fixture(calls: Arc<Calls>, markup: bool) -> Streaming {
             Ok(match values[0].as_u64().unwrap() {
                 1 => vec![Partial { open: "one".into(), tail: "to".into() }],
                 2 => vec![Partial { open: "one".into(), tail: "two".into() }],
-                3 => vec![Commit { first: 0, words: vec!["one".into(), "to".into()] }],
-                4 => vec![Replace(vec!["one".into(), "two".into()])],
-                0 => vec![Commit { first: 2, words: vec!["three".into()] }],
+                3 => vec![Commit(timed(0, &["one", "to"]))],
+                4 => vec![Replace(timed(0, &["one", "two"]))],
+                0 => vec![Commit(timed(0, &["three"]))],
                 _ => vec![Eou],
             })
         },
@@ -97,7 +105,8 @@ fn audio(lang: &str, n: usize) -> LiveFrame {
 
 fn text(session: &mut Streaming, frame: LiveFrame) -> Check<String> {
     match session.process(frame, &|| false)? {
-        LiveResult::Text(text, spans) if spans.is_empty() => Ok(text),
+        LiveResult::Text(text, spans) if spans.iter().all(|(a,z)| a < z) => Ok(text),
+        LiveResult::TimedText(text, words) if words.iter().all(|w| w.start < w.end) => Ok(text),
         _ => panic!("unexpected result"),
     }
 }
@@ -167,4 +176,30 @@ fn cancellation_after_push_discards_the_reply_and_frees_without_finish() {
     assert_eq!(text(&mut session, LiveFrame::Flush), Err("session_closed"));
     assert_eq!(calls.finished.load(Ordering::SeqCst), 0);
     assert_eq!(calls.freed.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn native_api10_commits_append_by_time_and_late_words_cannot_cross_the_gate() {
+    use serde_json::json;
+    let decoder = tinyasr::live_decoder();
+    let mut hypothesis = Hypothesis::default();
+    let old = json!({"text":"old","start":0.2,"end":0.4});
+    let first = json!({"text":"да","start":1.25,"end":1.5});
+    let second = json!({"text":"да","start":1.5,"end":1.75});
+    let event = |e| (decoder.decode)(vec![e], 16_000..32_000).unwrap();
+    hypothesis.apply(event(json!({"type":"partial","open":[old,first],"tail":[second]})), decoder.markup).unwrap();
+    assert_eq!(hypothesis.text(false), "да да");
+    hypothesis.apply(event(json!({"type":"partial","open":[first],"tail":[]})), decoder.markup).unwrap();
+    assert_eq!(hypothesis.text(false), "да");
+    hypothesis.apply(event(json!({"type":"commit","words":[old,first]})), decoder.markup).unwrap();
+    hypothesis.apply(event(json!({"type":"commit","words":[first,second]})), decoder.markup).unwrap();
+    hypothesis.apply(event(json!({"type":"eou","at":1.9,"p":0.99})), decoder.markup).unwrap();
+    assert!(matches!(hypothesis.result(false), LiveResult::Text(text, spans)
+        if text == "да да" && spans == [(0.25, 0.5), (0.5, 0.75)]));
+    assert_eq!(hypothesis.apply(event(json!({"type":"replace","words":[first]})), decoder.markup),
+        Err("unsupported_markup"));
+    let LiveResult::TimedText(text, words) = hypothesis.result(true) else { panic!() };
+    assert_eq!(text, "да да");
+    assert_eq!(words.len(), 2);
+    assert_eq!((words[1].word.as_str(), words[1].start, words[1].end), ("да", 0.5, 0.75));
 }

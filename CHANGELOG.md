@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Connect Speech’s existing TinyASR file and Live profiles to API 10. Decode timed words, separate delayed commits at voice gates, and finish the stream only once. For missing dictation packages return matching language choices without silently starting downloads. These routes still require a verified CPU package.
+
 - Use the selected BS-Roformer CLI and matching CUDA runtime for the whole separation job, including every window of a long recording. Keep the legacy installation when no package is selected.
 - Resolve CustomVoice and VoiceDesign against a verified Qwen ABI 7 library and its device module. Isolate CUDA 12 and 13 in separate generations, verify archive layouts and the shared codec, and keep library lookup local instead of modifying the process PATH.
 
