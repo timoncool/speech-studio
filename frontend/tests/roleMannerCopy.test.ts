@@ -2,11 +2,12 @@ import { act, createElement } from "react";
 import { expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
 import RoleMannerCopy from "../src/components/performance/RoleMannerCopy";
+import type { Role } from "../src/lib/performance/roleStyles";
 
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 it("copies a used mood by role ID, isolating its axes from both roles sharing a voice", async () => {
-  const roles = [
+  const roles: Role[] = [
     { character_id: "a", default: "fast@1", moods: { calm: "slow@1" } },
     { character_id: "b", default: "fast@1", moods: {} },
   ];
