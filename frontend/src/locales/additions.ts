@@ -13,8 +13,6 @@ export const baseBundles = { en, ru, zh, es, pt, fr };
 declare const baseLocale: unique symbol;
 export interface LocaleAdditions {
   [baseLocale]: typeof en;
-  ru2: typeof import("./additions/ru2.json")["en"];
-  ru2a: typeof import("./additions/ru2a.json")["en"];
 }
 
 type Branch = Record<string, unknown>;
