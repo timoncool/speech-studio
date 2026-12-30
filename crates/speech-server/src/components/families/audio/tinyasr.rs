@@ -110,12 +110,14 @@ pub(crate) const SILERO: &str = "tinyasr-silero";
 pub(crate) const FILE_MODEL: &str = "tinyasr-en-ru-uk";
 
 pub(crate) fn file_reason() -> &'static str {
-    if approvals().iter().any(|a| a.unit == FILE_MODEL && a.os == std::env::consts::OS
+    if !approvals().iter().any(|a| a.unit == FILE_MODEL && a.os == std::env::consts::OS
         && a.arch == std::env::consts::ARCH)
     {
+        "missing_release"
+    } else if !crate::engines::tinyasr::file_contract_verified() {
         "missing_contract"
     } else {
-        "missing_release"
+        "unverified_route"
     }
 }
 
@@ -154,6 +156,7 @@ pub(super) fn approval(receipt: &super::Receipt) -> Result<Option<&'static Appro
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
     let lib = library(os, arch)?;
     ensure!(receipt.files.len() == 3 && receipt.variant == "cpu" && receipt.units.len() == 3
+        && receipt.units.contains_key(unit) && !receipt.release.trim().is_empty()
         && receipt.units.contains_key(ENGINE) && receipt.units.contains_key(SILERO), "invalid TinyASR layout");
     let mut candidates = approvals().iter().filter(|a| {
         let (packed, vad) = a.compressed(packed);
@@ -196,6 +199,7 @@ pub(crate) fn file_approval(lease: &super::Lease, release: &str, generation: &st
 
 pub(crate) fn open_file_model(lease: &super::Lease, release: &str) -> Result<crate::engines::tinyasr::Runtime> {
     let approved = file_approval(lease, release, lease.generation())?;
+    ensure!(crate::engines::tinyasr::file_contract_verified(), "missing_contract");
     load(&lease.receipt, &lease.owner.root, approved)?.context("missing_contract")
 }
 

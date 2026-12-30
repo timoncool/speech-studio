@@ -5,7 +5,7 @@ import QuickListen from "../../src/components/listening/QuickListen";
 import { api, type Capabilities } from "../../src/lib/api";
 import * as jobs from "../../src/lib/followJob";
 import i18n from "../../src/lib/i18n";
-import { listenApi, type ListenProject } from "../../src/lib/listen";
+import { listenApi, type ListenProject, type Start } from "../../src/lib/listen";
 import { resolveProfile, type ModelRoute, type Package } from "../../src/lib/modelRoutes";
 import { mount } from "../support/mounted";
 
@@ -30,10 +30,14 @@ function probe(): ModelRoute {
   };
 }
 
-function capabilities(row: ModelRoute) {
-  vi.spyOn(api, "capabilities").mockResolvedValue({
+function inventory(row: ModelRoute) {
+  return {
     asr_engines: ["parakeet"], engine_capabilities: { schema: 1, routes: [row] },
-  } as unknown as Capabilities);
+  } as unknown as Capabilities;
+}
+
+function capabilities(row: ModelRoute) {
+  return vi.spyOn(api, "capabilities").mockResolvedValue(inventory(row));
 }
 
 async function choose(select: HTMLSelectElement, value: string) {
@@ -84,6 +88,16 @@ test("Quick mounts the offline slot and retains the language and route across ca
   expect(container.textContent).not.toContain(i18n.t("modelTinyAsr.file"));
 });
 
+test("reopening Quick does not present another recognizer's request rules as TinyASR settings", async () => {
+  const row = probe();
+  row.profile_params.request.return_timestamps = { type: "boolean" };
+  capabilities(row);
+  const start: Start = { engine: "", lang: "en", profiles: { asr: { route_id: row.route_id } } };
+  const { container } = await mount(<QuickListen start={start} onOpen={vi.fn()} onClose={vi.fn()} />);
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe(i18n.t("speech.engineUnavailable"));
+  expect(container.textContent).not.toContain(i18n.t("modelTinyAsr.file"));
+});
+
 test("missing release stays disabled without mounting a profile", async () => {
   const row = probe();
   delete row.profile_slug;
@@ -96,6 +110,40 @@ test("missing release stays disabled without mounting a profile", async () => {
   expect(option.disabled).toBe(true);
   expect(option.textContent).toContain("missing_release");
   expect(container.textContent).not.toContain(i18n.t("modelTinyAsr.file"));
+});
+
+test("Quick refuses a changed CPU target and retries the saved selection only when it returns", async () => {
+  const row = probe();
+  const first = "t1-" + "1".repeat(64);
+  const second = "t1-" + "2".repeat(64);
+  row.targets = [first, second].map(targetId => ({
+    targetId, kind: "cpu", backend: "cpu", capability: "cpu", state: "ready",
+    reason: null, requiredBytes: 1, availableBytes: 2,
+  }));
+  row.requestedTargetId = row.plannedTargetId = row.packages[0].targetId = first;
+  row.revision = row.packages[0].revision = "v1";
+  const changed = structuredClone(row);
+  changed.requestedTargetId = changed.plannedTargetId = changed.packages[0].targetId = second;
+  changed.revision = changed.packages[0].revision = "v2";
+  const read = capabilities(row).mockResolvedValueOnce(inventory(changed));
+  const saved: Start = { engine: "", lang: "ru", profiles: {
+    asr: { route_id: row.route_id, targetId: first, session: {}, request: {} },
+  } };
+  const upload = vi.spyOn(listenApi, "upload").mockRejectedValue(new Error("cancelled"));
+  const { container } = await mount(<QuickListen start={saved} onOpen={vi.fn()} onClose={vi.fn()} />);
+  const input = container.querySelector<HTMLInputElement>('input[type="file"]')!;
+  Object.defineProperty(input, "files", { value: [new File(["pcm"], "one.wav")] });
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(upload).not.toHaveBeenCalled();
+  const retry = container.querySelector<HTMLButtonElement>('[role="alert"] button')!;
+  await act(async () => { retry.click(); });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('[role="alert"]')).toBeNull();
+  expect(container.textContent).toContain(i18n.t("modelTinyAsr.file"));
+  await act(async () => { input.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('[role="alert"]')?.textContent).toContain("cancelled");
+  expect(saved.profiles?.asr?.targetId).toBe(first);
 });
 
 test("binding rejects wrong stage, release, missing target and stale device plan", () => {

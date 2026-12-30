@@ -22,6 +22,10 @@ struct Api10 {
 // The streaming fixture is not evidence of the full pinned header's ABI.
 const VERIFIED_RESOLVER: Option<unsafe fn(&Library) -> Result<(Api10, OpenFile), String>> = None;
 
+pub(crate) fn file_contract_verified() -> bool {
+    VERIFIED_RESOLVER.is_some()
+}
+
 // Rust side of the resolver: no assumptions about C event layout or pointer ownership.
 type OpenFile = for<'a> fn(&'a mut Runtime, &str) -> Result<Box<dyn File10 + 'a>, &'static str>;
 
@@ -52,7 +56,7 @@ impl dyn File10 + '_ {
                 (hound::SampleFormat::Float, 32) => Box::new(wav.samples::<f32>()),
                 _ => return Err("invalid_audio"),
             };
-        let mut segments = Vec::new();
+        let mut segments: Vec<dub_asr::Segment> = Vec::new();
         let mut progress = 0;
         let mut position = 0;
         let mut chunk = Vec::with_capacity(16_000);
@@ -75,7 +79,9 @@ impl dyn File10 + '_ {
             }
             loop {
                 if cancelled() { return Err("cancelled"); }
-                match self.file_next()? {
+                let event = self.file_next()?;
+                if cancelled() { return Err("cancelled"); }
+                match event {
                     None => break,
                     Some(FileEvent::Progress(sample)) => {
                         if sample < progress || sample > position { return Err("invalid_progress"); }
@@ -85,6 +91,9 @@ impl dyn File10 + '_ {
                         if !segment.start.is_finite() || !segment.end.is_finite()
                             || segment.start < 0.0 || segment.end <= segment.start
                             || segment.end > position as f64 / 16_000.0 || segment.text.trim().is_empty()
+                            || segments.last().is_some_and(|last| segment.start < last.start)
+                            || segment.words.iter().any(|word| !word.start.is_finite() || !word.end.is_finite()
+                                || word.start < segment.start || word.end < word.start || word.end > segment.end)
                         {
                             return Err("invalid_segment");
                         }
@@ -93,7 +102,6 @@ impl dyn File10 + '_ {
                 }
             }
             if finishing {
-                if cancelled() { return Err("cancelled"); }
                 return Ok(segments);
             }
         }
