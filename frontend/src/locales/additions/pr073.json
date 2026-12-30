@@ -52,5 +52,14 @@
       "higgsModelApply": "Appliquer",
       "higgsModelClear": "Désélectionner le dossier"
     }
+  },
+  "tr": {
+    "settings": {
+      "higgsModel": "Harici Higgs Audio v3 model klasörü",
+      "higgsModelHint": "Klasörün mutlak yolunu girin. Sunucu, klasörde tam olarak bir .gguf dosyasının yanı sıra config.json ve tokenizer.json dosyalarının bulunduğunu denetler.",
+      "higgsModelSaved": "Kayıtlı klasör:",
+      "higgsModelApply": "Uygula",
+      "higgsModelClear": "Seçimi temizle"
+    }
   }
 }

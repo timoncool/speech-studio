@@ -214,5 +214,41 @@
         "declared_other_terms": "Autres conditions déclarées"
       }
     }
+  },
+  "tr": {
+    "idea06": {
+      "preview": "Ses kaynaklarına ön bakış",
+      "changed": "Kaynak bilgileri değişti. Dışa aktarmayı yeniden başlatmadan önce bilgileri gözden geçirin.",
+      "notice": "Kaynak bilgilerinin eksiksiz olması bile yayın izni verildiği anlamına gelmez.",
+      "unsupported": "Bu sunucu kaynak önizlemesi sunmuyor.",
+      "malformed": "Sunucudan geçersiz kaynak verileri alındı.",
+      "empty": "Önizlemede kayıt yok.",
+      "known": "Kaynak biliniyor",
+      "partial": "Bilgiler eksik",
+      "unknown": "Kaynak bilinmiyor",
+      "count": "Kayıt sayısı: {{n}}",
+      "kept": "Daha önce onaylanan kayıt korundu",
+      "engine": "Motor",
+      "model": "Kullanılan model",
+      "weights_version": "Ağırlıkların sürümü",
+      "weights_digest": "Ağırlıkların sağlama toplamı",
+      "app_version": "Uygulama sürümü",
+      "voice_kind": "Ses türü",
+      "reference_id": "Referans kimliği",
+      "restriction": "Kısıtlamalar",
+      "retry": "Yalnızca {{n}} numaralı kısmın kaynak raporu",
+      "save": "Kaynak raporunu kaydet",
+      "absent": "Bu dışa aktarma işlemi için kaynak raporu alınamadı.",
+      "invalid": "Kaynak raporunun dosya adı geçersiz.",
+      "terms": {
+        "unknown": "Bilinmiyor",
+        "attribution": "Atıf zorunlu",
+        "non_commercial": "Yalnızca ticari olmayan kullanım",
+        "other_terms": "Diğer koşullar",
+        "declared_attribution": "Beyan edilen koşul: atıf zorunlu",
+        "declared_non_commercial": "Beyan edilen koşul: yalnızca ticari olmayan kullanım",
+        "declared_other_terms": "Beyan edilen diğer koşullar"
+      }
+    }
   }
 }

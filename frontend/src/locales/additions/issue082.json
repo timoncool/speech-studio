@@ -70,5 +70,17 @@
       "blockWholeBlank": "Le texte entre deux lignes vides reste entier. La longueur cible ne s’applique pas.",
       "emptyImportFile": "Aucun texte à importer dans {{name}}."
     }
+  },
+  "tr": {
+    "speech": {
+      "blockTargetCustom": "Özel blok uzunluğu belirle",
+      "blockTargetChars": "Karakter cinsinden hedef uzunluk",
+      "blockTargetHint": "Paragraflar: Blok başına {{n}} karakter hedeflenir. Uzun sözcükler bölünmez ve bu hedefi aşabilir.",
+      "blockTargetInvalid": "1 ile {{max}} arasında bir tam sayı girin.",
+      "blockTargetStorage": "Bu cihazda blok uzunluğu okunamadı veya kaydedilemedi.",
+      "blockWholeLines": "Satırlar bölünmez. Hedef uzunluk uygulanmaz.",
+      "blockWholeBlank": "Boş satırlar arasındaki metin bölünmez. Hedef uzunluk uygulanmaz.",
+      "emptyImportFile": "{{name}} dosyasında içe aktarılacak metin yok."
+    }
   }
 }

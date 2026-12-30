@@ -40,5 +40,12 @@
       "hint": "IndexTTS2 会在生成波形前抑制高频噪声。请分别开启和关闭此选项，试听末尾的发音。",
       "unavailable": "当前没有经验证且支持此选项的 IndexTTS2 版本。"
     }
+  },
+  "tr": {
+    "modelIndexTail": {
+      "trim": "Bölüt sonlarındaki gürültüyü azalt",
+      "hint": "IndexTTS2, dalga biçimini oluşturmadan önce yüksek frekanslı gürültüyü azaltır. Bu seçeneği açıp kapatarak sondaki sesleri dinleyin.",
+      "unavailable": "Burada bu seçeneği destekleyen doğrulanmış bir IndexTTS2 sürümü yok."
+    }
   }
 }

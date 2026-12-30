@@ -40,5 +40,12 @@
       "recheck": "Aceitar as perdas indicadas e verificar novamente",
       "required": "Verifique a tomada novamente antes de aceitá-la."
     }
+  },
+  "tr": {
+    "fk042": {
+      "listenOnly": "Yalnızca dinlenebilir. Bu kayıt mevcut kaydın yerine kullanılamaz.",
+      "recheck": "Listelenen kayıpları kabul et ve yeniden kontrol et",
+      "required": "Bu kaydı kabul etmeden önce yeniden kontrol edin."
+    }
   }
 }

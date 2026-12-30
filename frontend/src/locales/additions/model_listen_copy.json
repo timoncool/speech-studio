@@ -52,5 +52,14 @@
       "save": "Salvar WAV como…",
       "open": "Abrir o novo projeto"
     }
+  },
+  "tr": {
+    "listenCopy": {
+      "create": "Dinleme projesi oluştur",
+      "hint": "Yalnızca işlenen ses kesiti kopyalanır. Yeni proje metin dökümü olmadan başlar.",
+      "created": "Proje oluşturuldu",
+      "save": "WAV dosyasını farklı kaydet…",
+      "open": "Yeni projeyi aç"
+    }
   }
 }

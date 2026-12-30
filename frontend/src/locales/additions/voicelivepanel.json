@@ -40,5 +40,12 @@
       "testBusy": "O teste do microfone ainda está em andamento. Tente de novo em instantes.",
       "testFailed": "Não foi possível iniciar o teste do microfone."
     }
+  },
+  "tr": {
+    "talk": {
+      "startMicTest": "Mikrofon denemesi kaydet",
+      "testBusy": "Mikrofon denemesi hâlâ sürüyor. Biraz sonra tekrar deneyin.",
+      "testFailed": "Mikrofon denemesi başlamadı."
+    }
   }
 }

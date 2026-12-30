@@ -34,5 +34,11 @@
       "exportOutputs": "Fichiers audio exportés",
       "acxUnavailable": "Aucun rapport ACX disponible pour ce fichier."
     }
+  },
+  "tr": {
+    "speech": {
+      "exportOutputs": "Dışa aktarılan ses dosyaları",
+      "acxUnavailable": "Bu dosya için ACX raporu yok."
+    }
   }
 }

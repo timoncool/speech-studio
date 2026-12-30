@@ -136,5 +136,28 @@
       "saved": "Choix enregistré",
       "error": "Échec de la vérification : {{reason}}"
     }
+  },
+  "tr": {
+    "readingMode": {
+      "sourceLang": "Kaynak dil",
+      "textLang": "Okuma metninin dili",
+      "speechLang": "Konuşma dili",
+      "open": "Okuma",
+      "original": "Özgün metin",
+      "selected": "Yazarın okuması",
+      "gaps": "İşaretlenmemiş metnin dili {{language}} olur. Metni düzenlemek için işaretli aralıkları kaldırın.",
+      "language": "Dilleri onayla",
+      "add": "Seçimi işaretle",
+      "inherit": "Üst ayarı kullan",
+      "approve": "Okumayı onayla",
+      "annotation": "Yalnızca işaretleme yapılabilir. Bu oturumda ses sentezi kullanılamaz.",
+      "preview": "Okumayı kontrol et",
+      "clear": "Özgün metne dönüşü önizle",
+      "undo": "Önceki okumayı önizle",
+      "engine": "Motor girdisi · S → N → U → E ({{version}}). Ara metinlere erişilemiyor.",
+      "save": "Seçimi kaydet",
+      "saved": "Seçim kaydedildi",
+      "error": "Okuma kontrolü başarısız oldu: {{reason}}"
+    }
   }
 }

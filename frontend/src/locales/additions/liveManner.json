@@ -106,5 +106,23 @@
       "stale_source": "Le rôle ou la version a changé. Actualisez les choix.",
       "limit": "Seul le choix est enregistré. La synthèse en direct ne l’applique pas encore."
     }
+  },
+  "tr": {
+    "liveManner": {
+      "title": "Rolün seslendirme tarzı",
+      "saved": "Kayıtlı seslendirme tarzı",
+      "mood": "Ruh hâli",
+      "base": "Varsayılan",
+      "samples": "İfade örnekleri",
+      "source": "Proje kaydı",
+      "save": "Seslendirme tarzını kaydet",
+      "clear": "Seslendirme tarzını kaldır",
+      "refresh": "Seçenekleri yenile",
+      "missing_contract": "Seslendirme tarzı seçmek için bu rolü bir projeye ve karakter profiline bağlayın.",
+      "unavailable": "Seslendirme tarzı veya örnek kullanılamıyor. Seçenekleri yenileyin.",
+      "missing_consent": "Bu kaydı kullanmak için izin alınmamış.",
+      "stale_source": "Rol veya sürüm değişti. Seçenekleri yenileyin.",
+      "limit": "Yalnızca seçiminiz kaydedilir. Canlı sentez henüz bu tarzı uygulamıyor."
+    }
   }
 }

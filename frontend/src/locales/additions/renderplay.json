@@ -124,5 +124,26 @@
       "blocked": "Le navigateur a bloqué la lecture.",
       "invalid": "Impossible de vérifier l’enregistrement."
     }
+  },
+  "tr": {
+    "renderplay": {
+      "pause": "Duraklat",
+      "resume": "Devam et",
+      "restart": "Baştan",
+      "seek": "Oynatma konumu",
+      "speed": "Oynatma hızı",
+      "unknown": "Süre bilinmiyor",
+      "remember": "Kaldığım yeri hatırla",
+      "checking": "Dosya kontrol ediliyor…",
+      "storage": "Kaldığınız yer okunamadı veya kaydedilemedi.",
+      "missing": "Dosya bulunamadı.",
+      "changed": "Dosya değiştirildi. Yeniden seçin.",
+      "busy": "İçe aktarma sürüyor. Daha sonra tekrar deneyin.",
+      "temporary": "Oynatma geçici olarak kullanılamıyor. Tekrar deneyin.",
+      "denied": "Erişim reddedildi.",
+      "codec": "Bu sesin kodu çözülemiyor.",
+      "blocked": "Tarayıcı oynatmayı engelledi.",
+      "invalid": "Bu kayıt doğrulanamadı."
+    }
   }
 }

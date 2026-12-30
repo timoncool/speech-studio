@@ -22,5 +22,15 @@
   "pt": { "dict": {
     "pages": "Páginas do dicionário", "firstPage": "Primeira", "previousPage": "Anterior",
     "nextPage": "Próxima", "lastPage": "Última", "pageStatus": "Página {{page}} de {{pages}} · Regras: {{total}}"
-  }}
+  }},
+  "tr": {
+    "dict": {
+      "pages": "Sözlük sayfaları",
+      "firstPage": "İlk",
+      "previousPage": "Önceki",
+      "nextPage": "Sonraki",
+      "lastPage": "Son",
+      "pageStatus": "Sayfa {{page}} / {{pages}} · Kural sayısı: {{total}}"
+    }
+  }
 }

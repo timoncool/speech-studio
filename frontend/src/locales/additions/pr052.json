@@ -172,5 +172,34 @@
       "compareFailed": "Impossible de charger les données de comparaison.",
       "saveFailed": "Impossible d’enregistrer l’instantané."
     }
+  },
+  "tr": {
+    "directorBaselineUi": {
+      "heading": "Bölümün anlık görüntüleri",
+      "snapshotName": "Anlık görüntü adı",
+      "createSnapshot": "Anlık görüntü oluştur",
+      "replaceSnapshot": "Anlık görüntünün üzerine yaz",
+      "confirmReplace": "“{{chapter}}” bölümündeki “{{name}}” adlı anlık görüntünün üzerine yazılsın mı?",
+      "compareSnapshot": "Anlık görüntüyle karşılaştır",
+      "currentSnapshot": "Güncel",
+      "outdatedSnapshot": "Güncelliğini yitirmiş anlık görüntü",
+      "sourceRange": "Özgün bloklar {{start}}–{{end}}",
+      "currentRange": "Güncel bloklar {{start}}–{{end}}",
+      "added": "Eklendi",
+      "removed": "Kaldırıldı",
+      "moved": "Taşındı",
+      "changed": "Değişti",
+      "unchanged": "Değişmedi",
+      "tempoDelta": "Tempo değişimi: {{percent}}",
+      "missingAudio": "Ses eksik",
+      "changedAudio": "Ses dosyası değişti",
+      "metricUnavailable": "Tempo bilgisi yok",
+      "jumpToRange": "Aralığa git",
+      "savingSnapshot": "Anlık görüntü kaydediliyor…",
+      "conflict": "Proje veya anlık görüntü değişti. Anlık görüntüleri yeniden yükleyin.",
+      "reloadSnapshots": "Anlık görüntüleri yeniden yükle",
+      "compareFailed": "Karşılaştırma verileri yüklenemedi.",
+      "saveFailed": "Anlık görüntü kaydedilemedi."
+    }
   }
 }

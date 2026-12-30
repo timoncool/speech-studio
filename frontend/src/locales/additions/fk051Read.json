@@ -82,5 +82,19 @@
       "cancel": "Abandonner le brouillon",
       "select": "Sélectionnez un mot dans le texte."
     }
+  },
+  "tr": {
+    "ipaRead": {
+      "title": "Elle IPA girişi",
+      "error": "Not doğrulanamadı. Seçimi kontrol edip kitabı yeniden yükleyin.",
+      "loading": "Notlar yükleniyor…",
+      "saved": "Not kaydedildi",
+      "locked": "Salt okunur",
+      "move": "Seçime bağla",
+      "apply": "Değişikliği onayla",
+      "preview": "Notu kontrol et",
+      "cancel": "Taslağı sil",
+      "select": "Metinden bir sözcük seçin."
+    }
   }
 }

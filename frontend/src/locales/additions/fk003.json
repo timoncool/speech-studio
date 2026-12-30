@@ -70,5 +70,17 @@
       "recognitionAdvisoryNoExamples": "Le contrôle a signalé des substitutions, mais aucun exemple n’est disponible.",
       "recognitionAdvisoryLimit": "Prises masquées avec des substitutions : {{n}}."
     }
+  },
+  "tr": {
+    "quality": {
+      "recognitionAdvisory": "Tanınan metni gözden geçirin",
+      "recognitionAdvisoryHint": "Kayıt kontrolden geçse bile konuşma tanıma sistemi farklı bir sözcük algılayabilir. Burada yalnızca kaydedilmiş sonuçlar gösterilir. Ne söylendiğini ve nasıl söylendiğini değerlendirmek için kaydı dinleyin. Konuşma tanıma sistemi hata yapabilir ve vurguları, tonları veya duraklamaları doğrulayamaz.",
+      "recognitionAdvisoryUnavailable": "Düzenleyicideki son değişiklikler kaydedilene kadar inceleme yapılamaz.",
+      "recognitionAdvisoryNone": "Sözcük kontrolünden geçen mevcut kayıtlar için kaydedilmiş sözcük değişimi yok.",
+      "recognitionAdvisoryJump": "{{block}} numaralı bloğa git (kayıt {{take}})",
+      "recognitionAdvisoryPartial": "Bu kayıttaki sözcük değişimlerinin yalnızca bir kısmı gösteriliyor.",
+      "recognitionAdvisoryNoExamples": "Kontrolde sözcük değişimleri saptandı ancak gösterilecek örnek yok.",
+      "recognitionAdvisoryLimit": "Sözcük değişimi içeren gizli kayıt sayısı: {{n}}."
+    }
   }
 }

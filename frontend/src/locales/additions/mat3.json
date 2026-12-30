@@ -226,5 +226,43 @@
       "speaker_only": "Timbre uniquement",
       "always_ref": "Toujours utiliser la référence"
     }
+  },
+  "tr": {
+    "mat3": {
+      "title": "Mat-TTS v3 · Rusça",
+      "blocked": "Mat-TTS için Rusça dil seçimi ve doğrulanmış bir sunucu derlemesi gerekir.",
+      "license": "Mat-TTS OpenRAIL lisansını kabul ediyorum",
+      "wav": "Kişisel WAV dosyası, 3–10 sn · Üretilen sesler için CAM++ isteğe bağlıdır.",
+      "noCam": "Kayıt kullanmak için CAM++ seçin.",
+      "generated": "Tohum değerine ve cinsiyete göre ses üret",
+      "wait": "Kitabın kaydedilmesini bekleyip tekrar deneyin.",
+      "gender": "Cinsiyet",
+      "emotion": "Duygu",
+      "style": "Tarz",
+      "ref_mode": "Referans modu",
+      "previous": "Önceki metin",
+      "any": "Fark etmez",
+      "male": "Erkek",
+      "female": "Kadın",
+      "neutral": "Nötr",
+      "happy": "Mutlu",
+      "angry": "Kızgın",
+      "sad": "Üzgün",
+      "surprised": "Şaşkın",
+      "fear": "Korkmuş",
+      "ironic": "İronik",
+      "disgust": "Tiksinmiş",
+      "normal": "Olağan",
+      "whisper": "Fısıltı",
+      "shout": "Bağırma",
+      "cheerful": "Neşeli",
+      "calm": "Sakin",
+      "tense": "Gergin",
+      "sarcastic": "Alaycı",
+      "tender": "Şefkatli",
+      "auto": "Otomatik",
+      "speaker_only": "Yalnızca konuşmacının ses rengi",
+      "always_ref": "Her zaman referansı kullan"
+    }
   }
 }

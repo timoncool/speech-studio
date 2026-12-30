@@ -94,5 +94,21 @@
       "piecesChanged": "L’enregistrement a changé. Relancez la recherche d’extraits.",
       "piecesTimings": "La recherche nécessite les repères temporels des mots de l’enregistrement choisi. {{reason}}"
     }
+  },
+  "tr": {
+    "voices": {
+      "pieceSource": "Ses kaynağı",
+      "pieceCurrent": "Mevcut kayıt",
+      "pieceOriginal": "Özgün kayıt",
+      "pieceAuto": "Otomatik",
+      "originalAvailable": "Özgün kayıt mevcut.",
+      "originalUnavailable": "Özgün kayıt kaydedilmemiş.",
+      "pieceResult": "{{source}} · {{duration}} sn · Klip başına en fazla {{limit}} sn",
+      "pieceName": "Ayrı kopya için yeni ses adı",
+      "pieceSaved": "{{name}} adıyla kaydedildi.",
+      "pieceKeep": "Ayrı kaydet",
+      "piecesChanged": "Kayıt değişti. Klipleri yeniden arayın.",
+      "piecesTimings": "Klipler için seçilen kayıttaki sözcüklerin zaman bilgileri gerekir. {{reason}}"
+    }
   }
 }

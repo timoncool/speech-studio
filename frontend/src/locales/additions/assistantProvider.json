@@ -148,5 +148,30 @@
       "agentFailed": "Não foi possível consultar o estado do agente. Verifique a conexão e tente novamente.",
       "unknownFailed": "Não foi possível carregar a lista de modelos do Assistente ou o estado do agente. Verifique a conexão e tente novamente."
     }
+  },
+  "tr": {
+    "assistantProvider": {
+      "server": "Model sunucum",
+      "shared": "Asistan ve yönetmen aynı sunucu adresini kullanır. Asistan modelini sohbetten ayrıca seçin.",
+      "destination": "Sohbet hedefi: {{address}}",
+      "serverNote": "Mesajlar bu sunucuya gönderilir. Sunucu uzakta olabilir. OpenRouter kullanılmaz.",
+      "agentNote": "Ajandan assistant_requests_wait ile istekleri beklemesini ve assistant_request_answer ile yanıt vermesini isteyin.",
+      "connected": "Yakın zamanda MCP bağlantısı kuruldu.",
+      "disconnected": "Yakın zamanda MCP bağlantısı kurulmadı.",
+      "polling": "Ajan şu anda istek bekliyor.",
+      "idle": "Ajan şu anda istek beklemiyor. Yine de istek gönderebilirsiniz.",
+      "choose": "Göndermeden önce kullanılabilir bir model seçin.",
+      "localHistory": "Alıcısı bilinmeyen eski mesajlar yalnızca burada gösterilir ve gönderilmez.",
+      "retry": "Yeniden yüklemeyi dene",
+      "settings": "Ayarları aç",
+      "changed": "Alıcı değişti. Hedefi kontrol edin ve mesajı elle yeniden gönderin.",
+      "saveFailed": "Ayar kaydedilemedi. Bağlantıyı kontrol edip tekrar deneyin.",
+      "sendFailed": "Yanıt alınamadı. Bağlantıyı kontrol edip tekrar deneyin.",
+      "keyFailed": "Bu sunucu için kayıtlı bir anahtar olup olmadığı kontrol edilemedi. Bağlantıyı kontrol edin.",
+      "openrouterFailed": "OpenRouter model listesi yüklenemedi. Bağlantıyı veya ayarları kontrol edip tekrar deneyin.",
+      "serverFailed": "Sunucunuzdan modeller yüklenemedi. Sunucu adresini ve bağlantıyı kontrol edip tekrar deneyin.",
+      "agentFailed": "Ajanın durumu kontrol edilemedi. Bağlantıyı kontrol edip tekrar deneyin.",
+      "unknownFailed": "Asistanın model listesi veya ajanın durumu yüklenemedi. Bağlantıyı kontrol edip tekrar deneyin."
+    }
   }
 }

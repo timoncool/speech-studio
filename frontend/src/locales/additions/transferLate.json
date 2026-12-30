@@ -4,5 +4,10 @@
   "zh": { "voices": { "transferJournal": "无法写入日志：{{error}}" } },
   "es": { "voices": { "transferJournal": "No se pudo escribir en el registro: {{error}}" } },
   "fr": { "voices": { "transferJournal": "Impossible d’écrire dans le journal : {{error}}" } },
-  "pt": { "voices": { "transferJournal": "Não foi possível gravar no registro: {{error}}" } }
+  "pt": { "voices": { "transferJournal": "Não foi possível gravar no registro: {{error}}" } },
+  "tr": {
+    "voices": {
+      "transferJournal": "Günlüğe yazılamadı: {{error}}"
+    }
+  }
 }

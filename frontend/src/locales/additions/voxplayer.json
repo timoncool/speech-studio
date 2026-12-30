@@ -118,5 +118,25 @@
       "loadError": "Impossible de charger l’enregistrement.",
       "playError": "Impossible de lire l’enregistrement. Appuyez sur « Lire » pour réessayer."
     }
+  },
+  "tr": {
+    "voxPlayer": {
+      "title": "VoxCPM2 seslerini karşılaştır",
+      "invalid": "Karşılaştırma için aynı repliğin cihazda kayıtlı iki farklı ses kaydı gerekir.",
+      "base": "A · {{name}} (LoRA olmadan)",
+      "adapted": "B · Ses sürümü: {{name}}",
+      "play": "Oynat",
+      "position": "Replik içindeki konum",
+      "volume": "Karşılaştırma ses düzeyi",
+      "time": "{{time}} / {{duration}}",
+      "paused": "Duraklatıldı",
+      "waiting": "Oynatma başlatılıyor…",
+      "playing": "Oynatılıyor",
+      "ended": "Oynatma bitti",
+      "failed": "Oynatma başarısız oldu",
+      "badDuration": "Kaydın süresi geçersiz.",
+      "loadError": "Kayıt yüklenemedi.",
+      "playError": "Kayıt oynatılamadı. Tekrar denemek için Oynat düğmesine basın."
+    }
   }
 }
