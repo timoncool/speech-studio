@@ -11,18 +11,73 @@ pub(crate) mod capture {
     include!("acting_api/capture.rs");
 
     impl Captures {
+        pub(super) fn with_line<T>(
+            &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid,
+            operation: impl FnOnce(&PerformanceSample, &[f32]) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let entry = self.entry(id)?;
+            let recording = entry.lock().map_err(|_| "acting_unavailable")?;
+            recording.verify(state, headers, &access.owner)?;
+            let sample = recording.confirmed.as_ref().ok_or("request_conflict")?;
+            let project = sample.storage == Storage::Project;
+            if recording.access.block != access.block || recording.access.role != access.role
+                || recording.access.revision.checked_add(u64::from(project)) != Some(access.revision)
+                || recording.consumed || sample.purpose != Purpose::Line || !sample.consent
+                || sample.id != id.to_string()
+            {
+                return Err("request_conflict".into());
+            }
+            access.check_target(state, headers, Purpose::Line, sample.reading.as_ref())?;
+            let pid = &access.owner.pid;
+            storage::with_writer(&state.workspace, pid, access.revision, |book| {
+                let selected;
+                let pcm = if project {
+                    let doc = book.performance.as_ref().ok_or("request_conflict")?;
+                    if !doc.samples.iter().flatten().any(|s| s == sample)
+                        || !doc.bindings.iter().flatten().any(|b| b.block_id == access.block
+                            && b.sample.as_ref().is_some_and(|s| s.id == sample.id && s.purpose == Purpose::Line))
+                    {
+                        return Err("request_conflict".into());
+                    }
+                    let dir = state.workspace.join(pid);
+                    let op = storage::operation_id(&dir, sample)?;
+                    let file = std::fs::File::open(dir.join(format!("performance-{op}.wav")))
+                        .map_err(|_| "acting_unavailable")?;
+                    selected = storage::verify_sample_pcm(sample, std::io::BufReader::new(file),
+                        || access.verify(state, headers), true)?.into_iter()
+                        .map(|v| v as f32 / 32767.0).collect::<Vec<_>>();
+                    selected.as_slice()
+                } else {
+                    recording.signal.as_deref().ok_or("request_conflict")?
+                };
+                if sample.audio.from >= sample.audio.to || pcm.len() != (sample.audio.to - sample.audio.from) as usize {
+                    return Err("request_conflict".into());
+                }
+                operation(sample, pcm)
+            })
+        }
+
         #[cfg(test)]
         pub(super) fn style_signal(
             &self, state: &AppState, headers: &HeaderMap, access: Access, storage: Storage,
         ) -> Uuid {
-            let mut draft = Draft::new(access.clone(), Purpose::Style, None, storage);
+            self.test_signal(state, headers, access, storage, None)
+        }
+
+        #[cfg(test)]
+        pub(super) fn test_signal(
+            &self, state: &AppState, headers: &HeaderMap, access: Access, storage: Storage,
+            reading: Option<TextRevision>,
+        ) -> Uuid {
+            let purpose = if reading.is_some() { Purpose::Line } else { Purpose::Style };
+            let mut draft = Draft::new(access.clone(), purpose, reading.clone(), storage);
             let id = draft.id();
             let signal = (0..16000).map(|i| 0.3 * (i as f32 * std::f32::consts::TAU / 80.0).sin()).collect();
-            draft.start(state, headers, id, Purpose::Style, Input::Synthetic(signal, vec![0.0], false)).unwrap();
-            let source = draft.stop(state, headers, id, Purpose::Style).unwrap();
+            draft.start(state, headers, id, purpose, Input::Synthetic(signal, vec![0.0], false)).unwrap();
+            let source = draft.stop(state, headers, id, purpose).unwrap();
             let start = Start {
-                request_id: Uuid::new_v4().to_string(), block_id: access.block.clone(), role_id: None,
-                purpose: Purpose::Style, reading: None, storage, sample_lang: "ru".into(),
+                request_id: Uuid::new_v4().to_string(), block_id: access.block.clone(), role_id: access.role.clone(),
+                purpose, reading, storage, sample_lang: "ru".into(),
             };
             let mut recording = Recording {
                 access, start, draft: Some(draft), source: Some(source), confirmed: None,
@@ -30,7 +85,7 @@ pub(crate) mod capture {
             };
             let action = Confirm {
                 request_id: Uuid::new_v4().to_string(), ticket: id.to_string(), from: 200, to: 16000,
-                consent: true, purpose: Purpose::Style, storage,
+                consent: true, purpose, storage,
             };
             let (mut draft, sample, selected) = recording.prepare(&action).unwrap();
             draft.confirm(state, headers, id, &sample, |pcm, rate, _| {
@@ -72,7 +127,26 @@ pub(crate) mod capture {
 mod lease;
 pub(crate) mod audition;
 mod render;
-mod plans;
+mod plans {
+    include!("acting_api/plans.rs");
+
+    pub(super) fn line_inputs(
+        paths: &SpeechPaths, book: &SpeechProject, bid: &str, revision: u64,
+    ) -> Result<(language::Preview, Vec<scenes::Row>, BTreeSet<u32>), Status> {
+        let block = book.blocks().find(|b| b.id == bid && !b.hidden).ok_or(Stale)?;
+        let rows = trajectory(paths, book, bid, revision)?.rows;
+        let context = acting::context(book, block, &rows).map_err(|_| Stale)?;
+        let mut choice = selection(book, context.binding)?;
+        choice.focus = None;
+        if book.settings.auto_stress && crate::engines::stress::installed(&paths.repo_root) {
+            return Err(Inapplicable);
+        }
+        let preview = choice.prepare(paths, book, block)?;
+        if Some(&preview.reading) != context.binding.reading.as_ref() { return Err(Stale); }
+        let allowed = permitted(paths, book, block, &choice)?;
+        Ok((preview, rows, allowed))
+    }
+}
 pub(crate) use plans::style_plan;
 pub(crate) mod prosody_cancel;
 pub(super) use lease::PackageTicket;
@@ -85,6 +159,7 @@ pub(crate) struct Leases {
     gaps: prosody_cancel::Gaps,
     readings: reading::History,
     styles: plans::StyleHistory,
+    lines: line::History,
     auditions: audition::History,
     pub(crate) captures: capture::Captures,
 }
@@ -223,6 +298,7 @@ pub(crate) async fn close(
     state.acting_leases.gaps.forget(nonce)?;
     state.acting_leases.readings.forget(nonce)?;
     state.acting_leases.styles.forget(nonce)?;
+    state.acting_leases.lines.forget(nonce)?;
     state.acting_leases.auditions.forget(nonce).await;
     Ok(StatusCode::NO_CONTENT)
 }

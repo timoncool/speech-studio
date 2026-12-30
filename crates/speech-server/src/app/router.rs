@@ -317,6 +317,28 @@ impl AppState {
         Ok(request)
     }
 
+    /// Only native IPC can opt the author window into the line editor.
+    pub fn author_line_request(
+        port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, bid: &str,
+        line_enabled: bool, operation: &str, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !matches!(operation, "analyze" | "listen" | "recheck" | "preview")
+            || bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':'])
+            || bid.chars().any(char::is_control)
+        {
+            return Err("bad_request");
+        }
+        let mut request = Self::author_performance_request(port, pid, editor, Some(nonce), Some(revision), false)?;
+        let block = percent_encoding::utf8_percent_encode(bid, percent_encoding::NON_ALPHANUMERIC);
+        *request.uri_mut() = format!("/projects/{pid}/blocks/{block}/performance/line/{operation}")
+            .parse().map_err(|_| "bad_request")?;
+        *request.method_mut() = axum::http::Method::POST;
+        request.headers_mut().insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/json"));
+        if line_enabled { request.extensions_mut().insert(acting_api::line::LineEnabled); }
+        *request.body_mut() = axum::body::Body::from(body.to_string());
+        Ok(request)
+    }
+
     /// Native main editor only. The shell supplies the lease nonce, never the webview.
     pub async fn author_style_plan(
         pid: &str, editor: &str, nonce: &str, revision: u64, body: serde_json::Value,
@@ -877,6 +899,34 @@ pub fn build_router(state: AppState) -> Router {
             "/projects/{pid}/performance/style-plan",
             post(acting_api::style_plan)
                 .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/analyze",
+            post(acting_api::line::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/listen",
+            post(acting_api::line::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/recheck",
+            post(acting_api::line::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/preview",
+            post(acting_api::line::handle)
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),

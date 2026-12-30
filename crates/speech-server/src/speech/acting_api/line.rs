@@ -4,6 +4,388 @@ use serde::Deserialize;
 
 mod style_measure;
 
+use crate::performance::types::{
+    digest, line_language_plan_digest, Availability, Candidate, Focus, LineAnchor, LineLexicalUnit,
+    LineReviewContext, PerformancePlan, PerformanceSample, Transcript,
+};
+use crate::speech::{api, jobs::acting::{self, line as engine}};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone)]
+pub(crate) struct LineEnabled;
+
+#[derive(Clone, Default)]
+pub(super) struct History(Arc<Mutex<HashMap<(Uuid, String), Review>>>);
+
+impl History {
+    pub(super) fn forget(&self, nonce: Uuid) -> Result<(), Response> {
+        self.0.lock().map_err(|_| denied())?.retain(|(id, _), _| *id != nonce);
+        Ok(())
+    }
+}
+
+#[derive(Clone)]
+struct Review {
+    id: Uuid,
+    sample: Uuid,
+    context: LineReviewContext,
+    voice: String,
+    transcript: Transcript,
+    words: Vec<engine::Word>,
+    units: Vec<LineLexicalUnit>,
+    anchors: Vec<LineAnchor>,
+    focus: Option<Click>,
+    plan: Option<PerformancePlan>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Click {
+    focus: Focus,
+    frame: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Analyze {
+    request_id: String,
+    sample_id: String,
+    rev: u32,
+    reading: crate::performance::types::TextRevision,
+    language: String,
+    asr: Option<String>,
+    pronunciation_confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Listen {
+    request_id: String,
+    review_id: String,
+    frames: [u32; 2],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Recheck {
+    request_id: String,
+    review_id: String,
+    units: Vec<LineLexicalUnit>,
+    transcript: Option<String>,
+    anchors: Vec<LineAnchor>,
+    focus: Option<Click>,
+    pronunciation_confirmed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Preview {
+    review_id: String,
+    candidate: Candidate,
+    confirmed: plans::Confirmations,
+}
+
+enum Action {
+    Analyze(Analyze),
+    Listen(Listen),
+    Recheck(Recheck),
+    Preview(Preview),
+}
+
+fn uuid(value: &str) -> Result<Uuid, String> {
+    Uuid::parse_str(value).ok().filter(|id| !id.is_nil() && id.to_string() == value)
+        .ok_or_else(|| "bad_request".into())
+}
+
+fn line_error(error: &str) -> Response {
+    let status = match error {
+        "acting_forbidden" => return denied(),
+        "request_conflict" => StatusCode::CONFLICT,
+        "bad_request" | "invalid_frames" => StatusCode::BAD_REQUEST,
+        "line_mismatch" | "source_pause_unverified" | "line_asr_missing" | "line_asr_failed"
+            | "missing_voice" | "confirmation_required" => StatusCode::UNPROCESSABLE_ENTITY,
+        e if e.starts_with(app::PROJECT_CHANGED) => return changed(),
+        _ => return app::refuse(StatusCode::SERVICE_UNAVAILABLE, "acting_unavailable", "line"),
+    };
+    app::refuse(status, error, "line")
+}
+
+pub(crate) async fn handle(
+    State(state): State<AppState>, Path((pid, block)): Path<(String, String)>,
+    Extension(Expected(expected)): Extension<Expected>, route: axum::extract::MatchedPath, request: Request,
+) -> Result<Response, Response> {
+    let (parts, body) = request.into_parts();
+    if parts.extensions.get::<LineEnabled>().is_none() { return Err(StatusCode::NOT_FOUND.into_response()); }
+    let headers = parts.headers;
+    let (owner, nonce) = credentials(&headers, pid.clone())?;
+    let nonce = nonce.ok_or_else(denied)?;
+    state.acting_leases.verify(&owner, nonce)?;
+    let bad = || line_error("bad_request");
+    let revision = expected.ok_or_else(bad)?;
+    if !headers.get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok())
+        .and_then(|s| s.split(';').next()).is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json"))
+    {
+        return Err(bad());
+    }
+    let bytes = axum::body::to_bytes(body, 65536).await.map_err(|_| bad())?;
+    if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') { return Err(bad()); }
+    let action = match route.as_str().rsplit('/').next() {
+        Some("analyze") => Action::Analyze(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        Some("listen") => Action::Listen(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        Some("recheck") => Action::Recheck(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        Some("preview") => Action::Preview(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        _ => return Err(bad()),
+    };
+    let request_id = match &action {
+        Action::Analyze(a) => &a.request_id,
+        Action::Listen(a) => &a.request_id,
+        Action::Recheck(a) => &a.request_id,
+        Action::Preview(a) => &a.candidate.request_id,
+    };
+    let ticket = Ticket::begin(&state, owner.clone(), nonce, revision, "performance/line",
+        uuid(request_id).map_err(|_| bad())?, &bytes)
+        .map_err(line_error)?.ok_or_else(|| line_error("request_conflict"))?;
+    let work = state.clone();
+    // The public queue and SSE only see null. The private channel never carries a lease.
+    let (send, receive) = tokio::sync::oneshot::channel();
+    let analyze = matches!(&action, Action::Analyze(_));
+    let job = ticket.enqueue(&state, crate::jobs::JobKind::Analyze, move |mut ticket, _| {
+        let result = execute(&work, &headers, &pid, &block, nonce, revision, &ticket, action,
+            || send.is_closed(), engine::recognize);
+        if analyze && result.is_ok() {
+            let history = work.acting_leases.lines.clone();
+            tokio::spawn(async move {
+                ticket.revoked().await;
+                if history.forget(nonce).is_err() { tracing::error!("line history unavailable"); }
+            });
+        }
+        send.send(result).map_err(|_| crate::jobs::CANCELLED.to_string())?;
+        Ok(Value::Null)
+    }).await.map_err(|_| line_error("request_conflict"))?;
+    let result = receive.await.map_err(|_| line_error("acting_unavailable"))?;
+    let _ = state.jobs.wait(&job, 1).await;
+    state.acting_leases.verify(&owner, nonce)?;
+    if app::project_revision_at(&state.workspace.join(&owner.pid))
+        .map_err(|_| line_error("acting_unavailable"))? != revision
+    {
+        return Err(changed());
+    }
+    result.map_err(|e| line_error(&e))
+}
+
+// An expansion shares a source span; Han scalars can share one timed word.
+fn groups(units: &[LineLexicalUnit]) -> Vec<LineLexicalUnit> {
+    let mut groups: Vec<LineLexicalUnit> = Vec::new();
+    for (i, unit) in units.iter().enumerate() {
+        if let Some(group) = groups.last_mut().filter(|_| {
+            units[i - 1].source == unit.source || units[i - 1].frames == unit.frames
+        }) {
+            group.source[1] = unit.source[1];
+            group.transcript[1] = unit.transcript[1];
+            group.frames[1] = unit.frames[1];
+        } else {
+            groups.push(unit.clone());
+        }
+    }
+    groups
+}
+
+fn clip(units: &[LineLexicalUnit], audio: &crate::performance::types::AudioSlice,
+    pcm: &[f32], frames: [u32; 2]) -> Result<Response, String> {
+    let [from, to] = frames;
+    if from < audio.from || to > audio.to || from >= to
+        || !groups(units).iter().any(|u| u.frames == frames)
+    {
+        return Err("invalid_frames".into());
+    }
+    let samples = pcm.get((from - audio.from) as usize..(to - audio.from) as usize).ok_or("invalid_frames")?;
+    let wav = crate::audio::wavio::encode_wav(samples, audio.sample_rate as i32, 1);
+    Ok(([(header::CONTENT_TYPE, "audio/wav")], wav).into_response())
+}
+
+impl Review {
+    fn update(&mut self, action: Recheck, editable: bool) -> Result<(), String> {
+        if action.units != self.units || !action.pronunciation_confirmed {
+            return Err("line_mismatch".into());
+        }
+        if action.anchors.windows(2).any(|pair| pair[0].after >= pair[1].after)
+            || action.anchors.iter().any(|anchor| !self.units.windows(2).any(|pair| {
+                pair[0].source[1] == anchor.after && pair[0].source != pair[1].source
+                    && (pair[0].frames[1]..pair[1].frames[0]).contains(&anchor.frame)
+            }))
+        {
+            return Err("invalid_frames".into());
+        }
+        if let Some(text) = action.transcript {
+            if !editable || text.trim().is_empty() || !action.anchors.is_empty() || action.focus.is_some() {
+                return Err("line_mismatch".into());
+            }
+            self.transcript.text = text;
+            self.transcript.rev = self.transcript.rev.checked_add(1).ok_or("request_conflict")?;
+            self.context.transcript_rev = self.transcript.rev;
+            self.context.transcript_digest = digest(&self.transcript.text);
+        }
+        self.anchors = action.anchors;
+        self.focus = action.focus;
+        self.plan = None;
+        self.id = Uuid::new_v4();
+        Ok(())
+    }
+}
+
+fn execute(
+    state: &AppState, headers: &HeaderMap, pid: &str, block: &str, nonce: Uuid, revision: u64,
+    ticket: &Ticket, action: Action, disconnected: impl Fn() -> bool,
+    recognize: impl FnOnce(&crate::speech::SpeechPaths, &PerformanceSample, &[f32], Option<&str>)
+        -> Result<(Transcript, Vec<engine::Word>), String>,
+) -> Result<Response, String> {
+    crate::jobs::check_cancelled()?;
+    if disconnected() { return Err(crate::jobs::CANCELLED.into()); }
+    let paths = api::paths(state);
+    let book = acting::read_book(&paths, pid, revision).map_err(|_| app::PROJECT_CHANGED)?;
+    let line = book.blocks().find(|b| b.id == block && !b.hidden).ok_or("request_conflict")?;
+    let role = book.performance.iter().flat_map(|d| d.characters.iter().flatten())
+        .find(|r| r.speaker == line.speaker).ok_or("line_mismatch")?;
+    let access = Access::bind(state, headers, pid.into(), revision, block.into(), Some(role.id.clone()))?;
+    let history = &state.acting_leases.lines;
+    let key = (nonce, block.to_string());
+    let previous = match &action {
+        Action::Analyze(_) => None,
+        Action::Listen(a) => Some(&a.review_id),
+        Action::Recheck(a) => Some(&a.review_id),
+        Action::Preview(a) => Some(&a.review_id),
+    };
+    let old = previous.map(|id| {
+        let id = uuid(id)?;
+        history.0.lock().map_err(|_| "acting_unavailable")?.get(&key)
+            .filter(|r| r.id == id && r.context.language_plan_rev == revision)
+            .cloned().ok_or_else(|| String::from("request_conflict"))
+    }).transpose()?;
+    let id = match &action {
+        Action::Analyze(a) => uuid(&a.sample_id)?,
+        _ => old.as_ref().ok_or("request_conflict")?.sample,
+    };
+    let captures = &state.acting_leases.captures;
+    let (sample, pcm) = captures.with_line(state, headers, &access, id, |sample, signal| {
+        Ok((sample.clone(), signal.to_vec()))
+    })?;
+    let (preview, rows, permitted) = plans::line_inputs(&paths, &book, block, revision).map_err(|_| "line_mismatch")?;
+    let language = acting::context(&book, line, &rows)?.binding.language_plan.clone().ok_or("line_mismatch")?;
+    let target = engine::Target { original: line.text.clone(), language, preview, rows, permitted };
+    target.language(&sample)?;
+    let voice = engine::fingerprint(&paths, &book, block)?;
+    let editable = sample.storage != Storage::Project && sample.transcript.is_none();
+    let reading = &target.preview.reading;
+    let context = |transcript: &Transcript| -> Result<LineReviewContext, String> {
+        Ok(LineReviewContext {
+            project_id: pid.into(), block_id: block.into(), sample_id: sample.id.clone(),
+            sample_rev: sample.rev, audio: sample.audio.clone(), transcript_rev: transcript.rev,
+            transcript_digest: digest(&transcript.text), original: reading.original.clone(),
+            selected: reading.selected.clone(), prepared_digest: reading.prepared_digest.clone(),
+            language_plan_digest: line_language_plan_digest(&target.language).map_err(|_| "line_mismatch")?,
+            language_plan_rev: revision,
+        })
+    };
+    let prior = old.as_ref().map(|r| r.id);
+    let mut review = match (old, &action) {
+        (Some(review), _) => {
+            if review.context != context(&review.transcript)? || review.voice != voice {
+                return Err("request_conflict".into());
+            }
+            review
+        }
+        (None, Action::Analyze(a)) => {
+            if !a.pronunciation_confirmed || a.rev != sample.rev || a.reading != reading.selected
+                || a.language != sample.sample_lang
+            {
+                return Err("line_mismatch".into());
+            }
+            let model = a.asr.as_ref().map(|s| json!(s));
+            let requested = app::recognition::parse_reference_asr(model.as_ref()).map_err(|_| "bad_request")?;
+            let (transcript, words) = recognize(&paths, &sample, &pcm, requested.as_deref())?;
+            Review {
+                id: Uuid::new_v4(), sample: id, context: context(&transcript)?, voice,
+                transcript, words, units: Vec::new(), anchors: Vec::new(), focus: None, plan: None,
+            }
+        }
+        _ => return Err("request_conflict".into()),
+    };
+    let mut listen = None;
+    let mut candidate = None;
+    match action {
+        Action::Analyze(_) => (),
+        Action::Listen(a) => listen = Some(a.frames),
+        Action::Recheck(a) => review.update(a, editable)?,
+        Action::Preview(a) => {
+            if !a.confirmed.language || !a.confirmed.reading
+                || !a.confirmed.protected && (line.approved_take.is_some() || line.pinned.is_some() || line.review == "approved")
+            {
+                return Err("confirmation_required".into());
+            }
+            candidate = Some(a.candidate);
+        }
+    }
+    let checked = target.review(&review.context, &review.transcript, &review.words, &pcm, &review.anchors,
+        review.focus.as_ref().map(|c| (&c.focus, c.frame)));
+    let mut pause_failed = false;
+    let response = match checked {
+        Err(error) if error == "source_pause_unverified" => {
+            pause_failed = true;
+            line_error(&error)
+        }
+        Err(error) => return Err(error),
+        Ok(evidence) => {
+            let receipt = evidence.revalidate(&review.context).map_err(|_| "request_conflict")?;
+            if prior.is_some() && !review.units.iter().map(|u| (u.source, u.frames))
+                .eq(receipt.units.iter().map(|u| (u.source, u.frames)))
+            {
+                return Err("line_mismatch".into());
+            }
+            review.units.clone_from(&receipt.units);
+            if let Some(frames) = listen {
+                clip(&review.units, &sample.audio, &pcm, frames)?
+            } else if let Some(candidate) = candidate {
+                // Session audio is available only under the live capture lock, never persisted.
+                let mut available = sample.clone();
+                available.availability = Availability::Available;
+                available.asset_id = Some(sample.id.clone());
+                available.transcript = Some(review.transcript.clone());
+                let plan = target.plan(&paths, &book, &candidate, &review.voice, &available, &review.context,
+                    &evidence, review.focus.as_ref().map(|c| &c.focus))?;
+                let reply = json!({"review_id":review.id.to_string(),"plan_id":plan.id,"route":plan.route,
+                    "constraints":plan.constraints,"losses":plan.losses,"saved":false});
+                review.plan = Some(plan);
+                Json(reply).into_response()
+            } else {
+                Json(json!({"review_id":review.id.to_string(),"context":review.context,"units":review.units,
+                    "groups":groups(&review.units),
+                    "transcript":review.transcript.text,"canEditTranscript":editable,"anchors":review.anchors})).into_response()
+            }
+        }
+    };
+    captures.with_line(state, headers, &access, id, |current, signal| {
+        if current != &sample || signal != pcm.as_slice() || engine::fingerprint(&paths, &book, block)? != review.voice {
+            return Err("request_conflict".into());
+        }
+        ticket.commit_locked(state, || {
+            if disconnected() { return Err(crate::jobs::CANCELLED.into()); }
+            let mut entries = history.0.lock().map_err(|_| "acting_unavailable")?;
+            if let Some(expected) = prior {
+                let active = entries.get_mut(&key).filter(|r| r.id == expected).ok_or("request_conflict")?;
+                if pause_failed {
+                    active.plan = None;
+                    return Ok(());
+                }
+            }
+            if listen.is_none() { entries.insert(key, review); }
+            Ok(())
+        })
+    })?;
+    Ok(response)
+}
+
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Measure {
@@ -179,6 +561,161 @@ mod tests {
                 }
             }
         }).await;
+    }
+
+    #[tokio::test]
+    async fn private_line_review() {
+        if !crate::mcp::isolated_test("speech::acting_api::line::tests::private_line_review") { return; }
+        let _serial = crate::voices::record::CAPTURE_TEST.lock().await;
+        let root = tempfile::tempdir().unwrap();
+        let workspace = root.path().join("workspace");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::write(workspace.join("acting.json"), br#"{"m1":true,"m2":false}"#).unwrap();
+        let state = AppState::new(root.path());
+        let mut book = speech::from_text("Book", "Мама дома", "A");
+        book.settings.engine = crate::engines::supertonic::ENGINE.into();
+        book.settings.lang = "ru".into();
+        book.settings.auto_stress = false;
+        let block = book.chapters[0].blocks[0].clone();
+        book.performance = Some(serde_json::from_value(json!({
+            "schema":1,"characters":[{"id":"reader","speaker":block.speaker,"traits":[],
+            "moods":{},"locks":[],"overrides":{},"calibrations":[]}]
+        })).unwrap());
+        let example: Value = serde_json::from_str(include_str!("../../../../../contracts/performance-v1/example.json")).unwrap();
+        let mut plan = example["plans"][0]["snapshot"]["languagePlan"].clone();
+        plan["segments"] = json!([]);
+        let selected = crate::performance::types::TextRevision {
+            id: block.id.clone(), rev: 1, digest: digest(&block.text),
+        };
+        let choice = speech::acting::language::Selection {
+            original: selected.clone(), selected: selected.clone(), approved: true, requires_translation: false,
+            text: block.text.clone(), language_plan: serde_json::from_value(plan).unwrap(),
+            language_confirmed: true, focus: None,
+        };
+        let reading = choice.prepare(&api::paths(&state), &book, &block).unwrap().reading;
+        book.replace_reading(&block, Some((&reading, &choice.language_plan, &choice.text))).unwrap();
+        speech::save(&workspace, "book", &book).unwrap();
+        let router = crate::build_router(state.clone());
+        let prepare = |storage: Storage, revision: u64| {
+            let mut headers = HeaderMap::new();
+            headers.insert("x-speech-window", "main".parse().unwrap());
+            headers.insert("x-acting-editor", "one".parse().unwrap());
+            capture::open_test(&state, &mut headers);
+            let (owner, nonce) = credentials(&headers, "book".into()).unwrap();
+            let nonce = nonce.unwrap();
+            let access = Access::bind(&state, &headers, "book".into(), 1, block.id.clone(), Some("reader".into())).unwrap();
+            let sample = state.acting_leases.captures.test_signal(&state, &headers, access, storage, Some(selected.clone()));
+            let request = Uuid::new_v4();
+            let ticket = Ticket::begin(&state, owner, nonce, revision, "performance/line", request, b"fixture").unwrap().unwrap();
+            let action = Action::Analyze(Analyze {
+                request_id: request.to_string(), sample_id: sample.to_string(), rev: 1, reading: selected.clone(),
+                language: "ru".into(), asr: None, pronunciation_confirmed: true,
+            });
+            let response = execute(&state, &headers, "book", &block.id, nonce, revision, &ticket, action, || false,
+                |_, sample, _, _| {
+                    let rate = f64::from(sample.audio.sample_rate);
+                    let words = [("Мама", 500.0, 2000.0), ("дома", 4000.0, 7200.0)].into_iter()
+                        .map(|(text, a, b)| crate::voices::ref_pick::Word {
+                            word: text.into(), start: a / rate, end: b / rate,
+                        }).collect();
+                    engine::observations(app::recognition::Heard { text: block.text.clone(), words }, &sample.audio)
+                }).unwrap();
+            (nonce.to_string(), response)
+        };
+        let (nonce, response) = app::RequestContext::new("window:main".into(), None)
+            .run(async { prepare(Storage::Session, 1) }).await;
+        let review: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        let rate = review["context"]["audio"]["sampleRate"].as_u64().unwrap();
+        assert_eq!(review["canEditTranscript"], true);
+        let request = |operation: &str, body: Value| {
+            AppState::author_line_request(8797, "book", "one", &nonce, 1, &block.id, true, operation, body).unwrap()
+        };
+        let listen = |frames: [u32; 2]| request("listen", json!({
+            "request_id":Uuid::new_v4().to_string(),"review_id":review["review_id"],"frames":frames
+        }));
+        let frames = [700, 2200];
+        for header in [NONCE, "x-speech-agent", "x-speech-window", "x-acting-editor"] {
+            let mut req = listen(frames);
+            if header == NONCE {
+                req.headers_mut().remove(NONCE);
+            } else {
+                req.headers_mut().insert(header, "agent".parse().unwrap());
+            }
+            assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        let mut disabled = listen(frames);
+        disabled.extensions_mut().remove::<LineEnabled>();
+        assert_eq!(router.clone().oneshot(disabled).await.unwrap().status(), StatusCode::NOT_FOUND);
+        for wrong in [[0, 2200], [700, 2201], [700, 700], [701, 2200]] {
+            assert_eq!(router.clone().oneshot(listen(wrong)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        let response = router.clone().oneshot(listen(frames)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+        let wav = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+        assert_eq!(u64::from(wav.spec().sample_rate), rate);
+        let actual: Vec<_> = wav.into_samples::<i16>().map(Result::unwrap).collect();
+        let expected: Vec<_> = (700..2200).map(|i| {
+            (0.3 * (i as f32 * std::f32::consts::TAU / 80.0).sin() * 32767.0) as i16
+        }).collect();
+        assert_eq!(actual, expected);
+        let edit = |text: &str| json!({
+            "request_id":Uuid::new_v4().to_string(),"review_id":review["review_id"],"units":review["units"],
+            "transcript":text,"anchors":[],"pronunciation_confirmed":true
+        });
+        let mut forged = edit("мама дома");
+        forged["units"][0]["frames"] = json!([701,2200]);
+        for bad in [forged, edit("Мама ушла"), edit("Мама мама дома")] {
+            assert_eq!(router.clone().oneshot(request("recheck", bad)).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let change = edit("мама дома");
+        let mut pause = edit("мама дома");
+        pause.as_object_mut().unwrap().remove("transcript");
+        pause["anchors"] = json!([{"after":4,"frame":3000}]);
+        let response = router.clone().oneshot(request("recheck", pause)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let error: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(error["error"], "source_pause_unverified");
+        let response = router.clone().oneshot(request("recheck", change.clone())).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let updated: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_ne!(updated["review_id"], review["review_id"]);
+        assert_eq!(updated["units"], review["units"]);
+        assert_eq!(updated["anchors"], json!([]));
+        assert_eq!(router.clone().oneshot(request("recheck", change)).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(router.clone().oneshot(listen(frames)).await.unwrap().status(), StatusCode::CONFLICT);
+        for (language, reading) in [(true, false), (false, true)] {
+            let preview = json!({
+                "review_id":updated["review_id"],
+                "candidate":{"request_id":Uuid::new_v4().to_string(),"expected_revision":1,
+                    "performance":{"plan_id":"test","route":"tts_line","variant":"test","budget":1}},
+                "confirmed":{"language":language,"reading":reading,"protected":false}
+            });
+            let response = router.clone().oneshot(request("preview", preview)).await.unwrap();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let error: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
+            assert_eq!(error["error"], "confirmation_required");
+        }
+        assert_eq!(app::project_revision_at(&workspace.join("book")).unwrap(), 1);
+        let (new_nonce, response) = app::RequestContext::new("window:main".into(), None)
+            .run(async { prepare(Storage::Project, 2) }).await;
+        let saved: Value = serde_json::from_slice(&to_bytes(response.into_body(), 65536).await.unwrap()).unwrap();
+        assert_eq!(saved["canEditTranscript"], false);
+        let mut correction = edit("мама дома");
+        correction["review_id"] = saved["review_id"].clone();
+        let req = AppState::author_line_request(8797, "book", "one", &new_nonce, 2,
+            &block.id, true, "recheck", correction).unwrap();
+        assert_eq!(router.clone().oneshot(req).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let mismatch = AppState::author_line_request(8797, "book", "one", &new_nonce, 2,
+            &block.id, true, "analyze", json!({"request_id":Uuid::new_v4().to_string(),
+                "sample_id":saved["context"]["sampleId"],"rev":1,"reading":selected,
+                "language":"zh","pronunciation_confirmed":true})).unwrap();
+        assert_eq!(router.clone().oneshot(mismatch).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+        let stale = AppState::author_line_request(8797, "book", "one", &new_nonce, 1,
+            &block.id, true, "listen", json!({"request_id":Uuid::new_v4().to_string(),
+                "review_id":updated["review_id"],"frames":frames})).unwrap();
+        assert_eq!(router.oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]

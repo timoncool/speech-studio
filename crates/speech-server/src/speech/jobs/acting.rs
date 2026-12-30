@@ -11,6 +11,7 @@ use crate::jobs::{JobMeta, ProgressFn};
 
 mod replay_dictionary;
 pub(in crate::speech) mod pair;
+pub(in crate::speech) mod line;
 mod attestation;
 #[cfg(test)]
 mod tests;
