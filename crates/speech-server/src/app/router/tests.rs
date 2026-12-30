@@ -405,9 +405,14 @@ async fn assembled_router_keeps_guards_protocols_methods_and_body_limits() {
     other.headers_mut().insert("x-speech-window", "other".parse().unwrap());
     let mut agent = draft();
     agent.headers_mut().insert("x-speech-agent", "1".parse().unwrap());
-    for denied in [spoof, other, agent] {
+    let mut duplicate = draft();
+    duplicate.headers_mut().append("x-speech-window", "main".parse().unwrap());
+    for denied in [spoof, other, agent, duplicate] {
         assert_eq!(api.clone().oneshot(denied).await.unwrap().status(), StatusCode::FORBIDDEN);
     }
+    let mut oversized = draft();
+    *oversized.body_mut() = Body::from(vec![b' '; 256 * 1024 + 1]);
+    assert_eq!(api.clone().oneshot(oversized).await.unwrap().status(), StatusCode::PAYLOAD_TOO_LARGE);
     for method in [Method::GET, Method::PUT, Method::DELETE, Method::PATCH] {
         let mut wrong = draft();
         *wrong.method_mut() = method;

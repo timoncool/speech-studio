@@ -201,11 +201,22 @@ pub(in crate::speech) fn propose(
             Outcome::ReadManually => { reason = Some("unlisted_or_unsupported"); "manual" }
         };
         let mut vowels = Vec::new();
-        if !matches!(piece.outcome, Outcome::Gap | Outcome::ProtectedAuthorReading)
-            && !piece.exact.contains(['+', '\u{301}'])
-            && piece.exact.chars().all(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё' | '\u{306}' | '\u{308}'))
-        {
-            for (index, c) in piece.exact.chars().enumerate() {
+        if !matches!(piece.outcome, Outcome::Gap | Outcome::ProtectedAuthorReading) {
+            // The core counts NFC letters, but positions refer to the original scalars.
+            let mut letters = piece.exact.chars().enumerate().peekable();
+            while let Some((index, c)) = letters.next() {
+                match (c, letters.peek().map(|&(_, next)| next)) {
+                    ('и' | 'И', Some('\u{306}')) => {
+                        letters.next();
+                        continue;
+                    }
+                    ('е' | 'Е', Some('\u{308}')) => { letters.next(); }
+                    ('А'..='я' | 'Ё' | 'ё', _) => {}
+                    _ => {
+                        vowels.clear();
+                        break;
+                    }
+                }
                 if "аеёиоуыэюяАЕЁИОУЫЭЮЯ".contains(c) {
                     vowels.push(json!({"vowel":vowels.len(),"start":piece.scalars.start + index}));
                 }

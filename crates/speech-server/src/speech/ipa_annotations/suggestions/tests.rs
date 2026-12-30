@@ -35,6 +35,20 @@ fn absolute_scalars_and_verbatim_gaps() {
 }
 
 #[test]
+fn decomposed_short_i_does_not_shift_stress_choices() {
+    let source = "и\u{306}од";
+    let project = book(source);
+    let result = query(&project, 0, source, json!([])).unwrap();
+    assert_eq!(result["pieces"][0]["source"], source);
+    assert_eq!(result["pieces"][0]["vowels"], json!([{"vowel":0,"start":2}]));
+    let choose = |vowel: usize| query(&project, 0, source, json!([
+        {"start":0,"end":4,"source":source,"vowel":vowel}
+    ]));
+    assert_eq!(choose(0).unwrap()["pieces"][0]["options"][0]["origin"], "author");
+    assert_eq!(choose(1).unwrap_err(), "invalid_stress");
+}
+
+#[test]
 fn author_marks_and_unknowns() {
     let text = "м+ука му\u{301}ка молоко фывар";
     let pieces = &query(&book(text), 0, text, json!([{"start":12,"end":18,"source":"молоко","vowel":0}])).unwrap()["pieces"];

@@ -173,7 +173,7 @@ mod suggestion_tests {
         let block = &mut project.chapters[0].blocks[0];
         block.id = "line".into();
         block.lang = "ru".into();
-        block.text = "мука\u{1f600}\r\nмука".into();
+        block.text = "мука\u{1f600}\r\nмука и\u{306}од".into();
         storage::save(&state.workspace, "book", &project).unwrap();
         let file = crate::speech::project_path(&state.workspace, "book");
         let before = std::fs::read(&file).unwrap();
@@ -196,6 +196,17 @@ mod suggestion_tests {
         assert_eq!(result["rev"], 1);
         assert_eq!(result["pieces"][0]["start"], 7);
         assert_eq!(result["pieces"][0]["options"].as_array().unwrap().len(), 2);
+        let source = "и\u{306}од";
+        let select = |vowel: usize| AppState::author_ipa_suggestions_request(8797, "book", "line", 1,
+            json!({"selection":{"start":12,"end":16,"source":source},
+                "choices":[{"start":12,"end":16,"source":source,"vowel":vowel}]})).unwrap();
+        let response = api.clone().oneshot(select(0)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(response.into_body(), 8192).await.unwrap();
+        let chosen: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(chosen["selection"]["source"], source);
+        assert_eq!(chosen["pieces"][0]["vowels"], json!([{"vowel":0,"start":14}]));
+        assert_eq!(api.clone().oneshot(select(1)).await.unwrap().status(), StatusCode::BAD_REQUEST);
         for body in [
             json!({"selection":{"start":6,"end":11,"source":"мука"}}),
             json!({"selection":{"start":7,"end":11,"source":"мука"},"choices":[
