@@ -1,0 +1,32 @@
+{
+  "en": {
+    "fishThinker": {
+      "unavailable": "Fish Realtime Thinker answers spoken questions in text. It is unavailable until a compatible release and distribution rights are confirmed."
+    }
+  },
+  "ru": {
+    "fishThinker": {
+      "unavailable": "Fish Realtime Thinker отвечает текстом на устные вопросы. Модель недоступна: совместимый выпуск и права на распространение не подтверждены."
+    }
+  },
+  "fr": {
+    "fishThinker": {
+      "unavailable": "Fish Realtime Thinker répond par écrit aux questions orales. Le modèle reste indisponible tant que la compatibilité de la version et les droits de distribution ne sont pas confirmés."
+    }
+  },
+  "es": {
+    "fishThinker": {
+      "unavailable": "Fish Realtime Thinker responde por escrito a preguntas orales. El modelo no está disponible hasta que se confirmen una versión compatible y los derechos de distribución."
+    }
+  },
+  "pt": {
+    "fishThinker": {
+      "unavailable": "O Fish Realtime Thinker responde por escrito a perguntas faladas. O modelo está indisponível até a confirmação de uma versão compatível e dos direitos de distribuição."
+    }
+  },
+  "zh": {
+    "fishThinker": {
+      "unavailable": "Fish Realtime Thinker 用文字回答口头提问。兼容版本和分发权尚未确认，暂时无法使用。"
+    }
+  }
+}

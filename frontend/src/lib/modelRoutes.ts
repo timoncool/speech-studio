@@ -115,6 +115,25 @@ export type ProfileBinding = Readonly<{
   rules: ModelRoute["profile_params"];
 }>;
 
+function thinker(route: ModelRoute, pkg: Package) {
+  return route.profile_slug === "fish_thinker" || route.family === "fish_realtime"
+    || route.model === "fish_realtime_q8_0" || pkg.unitId === "fish_realtime_q8_0";
+}
+
+function validThinkerField(key: string, value: Fields[string]) {
+  switch (key) {
+    case "system_prompt":
+    case "instruct": return typeof value === "string" && !value.includes("\0");
+    case "enable_thinking": return typeof value === "boolean";
+    case "temperature":
+    case "top_p": return typeof value === "number" && value >= 0 && value <= (key === "temperature" ? 2 : 1);
+    case "max_tokens": return typeof value === "number" && size(value) && value >= 1 && value <= 2048;
+    case "top_k": return typeof value === "number" && size(value);
+    case "seed": return typeof value === "number" && size(value) && value <= 4294967295;
+    default: return false;
+  }
+}
+
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
   const { profile_slug: slug, task, mode } = route;
@@ -127,6 +146,8 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || (route.runningTargetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null)
     || route.profile_params?.request?.postprocess_output?.type !== "boolean")) return null;
+  // A self-consistent probe is not proof of a licensed Thinker release.
+  if (thinker(route, pkg)) return null;
   const beat = slug === "beat";
   const giga = slug === "delta_giga_asr";
   if (giga) {
@@ -261,6 +282,11 @@ export function sameFields(a: Fields, b: Fields) {
 type Receipt = ProfileSelection & Pick<Package, "release_id" | "variant" | "generation" | "unitId" | "selected" | "targetId" | "revision">
   & { planId?: string; plannedTargetId?: string; reason?: string; restartRequired?: boolean };
 export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSelection, plan?: Receipt) {
+  if (thinker(r, p)) {
+    if (Object.keys(values.session).length || Object.entries(values.request).some(([key, value]) =>
+      !validThinkerField(key, value))) throw new ApiError("invalid_parameter", "");
+    throw new ApiError("missing_release", "");
+  }
   const planning = !!r.targets && !plan;
   const reply = await postCoded<Receipt>("/engine/select", {
     ...values, release_id: p.release_id,

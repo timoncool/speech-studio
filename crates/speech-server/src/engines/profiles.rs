@@ -195,6 +195,17 @@ pub(crate) enum Parameter {
     Signed(i64),
     Decimal(f64),
     Choice(Choice),
+    #[serde(skip_deserializing)]
+    Text(PromptText),
+}
+
+#[derive(Clone, Serialize, PartialEq)]
+pub(crate) struct PromptText(String);
+
+impl std::fmt::Debug for PromptText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -203,8 +214,26 @@ pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos
 
 type Fields = BTreeMap<String, Parameter>;
 
-fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
-    let mut fields = Fields::deserialize(d)?;
+fn request_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+    // Prompt text belongs to a listening request, never to a package or session.
+    let mut fields = Fields::new();
+    for (key, raw) in BTreeMap::<String, Value>::deserialize(d)? {
+        let value = match raw {
+            Value::String(text) if matches!(key.as_str(), "system_prompt" | "instruct") && !text.contains('\0') =>
+                Parameter::Text(PromptText(text)),
+            other => serde_json::from_value(other)
+                .map_err(|_| <D::Error as serde::de::Error>::custom("invalid_parameter"))?,
+        };
+        fields.insert(key, value);
+    }
+    profile_fields::<D::Error>(fields)
+}
+
+fn session_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+    profile_fields::<D::Error>(Fields::deserialize(d)?)
+}
+
+fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> {
     for (key, value) in &mut fields {
         if key != "semitone_shift" {
             if let Parameter::Signed(number) = value {
@@ -214,7 +243,8 @@ fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::E
         let valid = match value {
             Parameter::Decimal(_) => matches!(key.as_str(), "duration_sec" | "speaking_rate_bps" | "headroom_db"
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
-                | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"),
+                | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"
+                | "temperature" | "top_p"),
             Parameter::Signed(_) => key == "semitone_shift",
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
@@ -232,9 +262,9 @@ fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::E
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProfileSelection {
     pub route_id: String,
-    #[serde(default, deserialize_with = "profile_fields")]
+    #[serde(default, deserialize_with = "session_fields")]
     pub session: Fields,
-    #[serde(default, deserialize_with = "profile_fields")]
+    #[serde(default, deserialize_with = "request_fields")]
     pub request: Fields,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
@@ -273,6 +303,8 @@ fn registered(row: &Value) -> bool {
 
 fn schema(row: &Value) -> Value {
     let mut supported = registered(row) || rvc::matches(row);
+    #[cfg(speech_profile = "fish_thinker")]
+    { supported |= fish_thinker::matches(row); }
     #[cfg(speech_profile = "meanvc2")]
     { supported |= meanvc2::matches(row); }
     #[cfg(speech_profile = "delta_drama")]
@@ -291,6 +323,10 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "fish_thinker")]
+    if fish_thinker::matches(row) {
+        return fish_thinker::rules(has);
+    }
     #[cfg(speech_profile = "meanvc2")]
     if meanvc2::matches(row) && has("request_params", "seed") {
         return json!({"session":{}, "request":{"seed":{"type":"integer","minimum":0,"maximum":meanvc2::MAX_SEED}}});
@@ -457,6 +493,8 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
     for (key, value) in fields {
         let rule = rules.get(key).ok_or(unknown)?;
         let valid = match value {
+            Parameter::Text(PromptText(text)) => matches!(key.as_str(), "system_prompt" | "instruct")
+                && rule["type"] == "string" && rule.get("enum").is_none() && !text.contains('\0'),
             Parameter::Choice(_) => rule["enum"].as_array().is_some_and(|items| items.contains(&json!(value))),
             Parameter::Decimal(_) | Parameter::Integer(_) if rule["type"] == "number" => {
                 json!(value).as_f64().is_some_and(|n| n.is_finite()
@@ -474,7 +512,8 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
             Parameter::Integer(n) => rule["type"] == "integer" && match rule["enum"].as_array() {
                 Some(values) => values.iter().any(|v| v.as_u64() == Some(*n)),
                 None => rule["minimum"].as_u64().is_some_and(|min| *n >= min)
-                    && rule["maximum"].as_u64().is_some_and(|max| *n <= max),
+                    && (key == "top_k" && rule.get("maximum").is_none()
+                        || rule["maximum"].as_u64().is_some_and(|max| *n <= max)),
             },
         };
         if !valid {
