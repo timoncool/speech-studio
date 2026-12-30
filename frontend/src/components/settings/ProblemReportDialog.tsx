@@ -43,7 +43,14 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   const onClose = () => {
     if (!submitting.current) requestClose();
   };
-  useEscapeLayer(onClose, open);
+  const layer = useRef<HTMLDivElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEscapeLayer(onClose, open, true, layer);
+  useLayoutEffect(() => {
+    if (!open) return;
+    if (busy) layer.current?.focus();
+    else closeButton.current?.focus();
+  }, [open, busy, preview, filed]);
   useLayoutEffect(() => () => {
     session.current++;
   }, [open]);
@@ -158,9 +165,9 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
   };
 
   return (
-    <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade" onClick={(e) => { e.stopPropagation(); onClose(); }}>
+    <div ref={layer} tabIndex={-1} className="fixed inset-0 z-[70] flex items-center justify-center glass-scrim anim-fade wrap-anywhere" onClick={(e) => { e.stopPropagation(); onClose(); }}>
       {filed ? (
-        <div role="dialog" aria-modal="true" aria-label={t("report.successTitle")} className="w-[min(94vw,460px)] rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
+        <div role="dialog" aria-modal="true" aria-label={t("report.successTitle")} className="w-[94%] max-w-[460px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-5 space-y-4" onClick={(e) => e.stopPropagation()}>
           <div className="flex items-start gap-3">
             <CheckCircle2 size={20} className="shrink-0 mt-0.5" style={{ color: "var(--color-good)" }} />
             <div className="min-w-0 flex-1">
@@ -170,25 +177,25 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
                 <a href={filed.url} target="_blank" rel="noreferrer" className="text-[var(--color-accent)] hover:underline break-all">#{filed.number}</a>
               </p>
             </div>
-            <button type="button" onClick={onClose} className="shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
+            <button ref={closeButton} type="button" onClick={onClose} className="shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)]" {...named(t("a11y.close"))}><X size={16} /></button>
           </div>
           <div className="flex justify-end">
             <button type="button" onClick={onClose} className="px-3.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] text-[var(--color-text)] hover:border-[var(--color-accent)] transition-colors">{t("common.done")}</button>
           </div>
         </div>
       ) : (
-        <form role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[min(94vw,560px)] max-h-[94vh] overflow-y-auto rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}
+        <form role="dialog" aria-modal="true" aria-label={t("report.title")} className="w-[94%] max-w-[560px] max-h-[94%] overflow-y-auto overscroll-contain rounded-xl glass-panel anim-pop p-5 space-y-3" onClick={(e) => e.stopPropagation()}
           onSubmit={(e) => { e.preventDefault(); if (!preview) void submit(); }}>
           <div className="flex items-center gap-2">
             <h2 className="font-semibold">{t("report.title")}</h2>
             <span className="mono text-[11px] text-[var(--color-muted)]">v{version}</span>
-            <button type="button" onClick={onClose} disabled={busy} className="ml-auto p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
+            <button ref={closeButton} type="button" onClick={onClose} disabled={busy} className="ml-auto shrink-0 p-1.5 rounded-md text-[var(--color-muted)] hover:text-[var(--color-text)] disabled:opacity-40" {...named(t("a11y.close"))}><X size={16} /></button>
           </div>
           {preview ? (
             <div className="space-y-3 text-[13px]">
               <h3 className="font-semibold">{t("report.publicContent")}</h3>
               <p className="text-[12px] text-[var(--color-muted)]">{t("report.formatNotice")}</p>
-              <div className="rounded-lg bg-[var(--color-surface-2)] p-3 space-y-2 break-words">
+              <div className="rounded-lg bg-[var(--color-surface-2)] p-3 space-y-2">
                 <strong>{t(`report.kind.${preview.public.kind}`)}</strong>
                 <p className="whitespace-pre-wrap">{preview.public.what}</p>
                 {preview.public.steps && <div>
@@ -212,7 +219,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             </div>
           ) : (
           <>
-          <div className="flex gap-1.5" role="radiogroup" aria-label={t("report.kindLabel")}>
+          <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label={t("report.kindLabel")}>
             {KINDS.map(({ id, icon: Icon }) => (
               <button key={id} type="button" role="radio" aria-checked={kind === id} disabled={busy} onClick={() => switchKind(id)}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[12px] transition-colors disabled:opacity-40 ${kind === id ? "border-[var(--color-accent)] bg-[var(--color-accent)]/15 text-[var(--color-text)]" : "border-[var(--color-border)] bg-[var(--color-surface-2)] text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}>
@@ -260,7 +267,7 @@ export default function ProblemReportDialog({ open, onClose: requestClose, gpu }
             <a href={busy ? undefined : github.url} aria-disabled={busy} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-[11px] text-[var(--color-muted)] hover:text-[var(--color-accent)] transition-colors">
               <ExternalLink size={11} />{t("report.githubFallback")}
             </a>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button type="button" onClick={onClose} disabled={busy} className="px-3.5 py-1.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface-2)] text-[13px] text-[var(--color-text)] hover:border-[var(--color-accent)] disabled:opacity-40 transition-colors">{t("common.cancel")}</button>
               <button key={preview ? "confirm" : "preview"} type={preview ? "button" : "submit"} disabled={busy || !submitReady}
                 onClick={preview ? (event) => { if (event.detail <= 1) void submit(); } : undefined}

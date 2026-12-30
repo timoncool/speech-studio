@@ -3,6 +3,7 @@ import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { coveringLayerOpen, useEscapeLayer } from "../src/lib/escape";
+import { applyUiScale } from "../src/lib/uiScale";
 import { bundles, type Lang } from "../src/locales/additions";
 import type { Kind } from "../src/lib/reportPreview";
 
@@ -109,6 +110,59 @@ function boxes() {
   return container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
 }
 
+it.each([[375, 812, 150], [1440, 900, 100], [1440, 900, 150]])("contains review focus and restores the launcher at %i×%i@%i", async (width, height, scale) => {
+  vi.stubGlobal("innerWidth", width);
+  vi.stubGlobal("innerHeight", height);
+  const zoom = document.documentElement.style.zoom;
+  const launcher = document.createElement("button");
+  document.body.appendChild(launcher);
+  try {
+    applyUiScale(scale);
+    launcher.focus();
+    await render(true);
+    const close = container.querySelector("button")!;
+    expect(document.activeElement).toBe(close);
+    expect(container.querySelector('[role="radiogroup"]')?.classList.contains("flex-wrap")).toBe(true);
+    fill("Playback stops", "", "");
+    const log = "x".repeat(4096);
+    apiFetch.mockResolvedValueOnce(preview("bug", "review", log));
+    boxes()[0].focus();
+    act(() => boxes()[0].click());
+    expect(document.activeElement).toBe(boxes()[0]);
+    button("report.review").focus();
+    await act(async () => button("report.review").click());
+    expect(document.activeElement).toBe(close);
+    const excerpt = Array.from(container.querySelectorAll("pre")).find(node => node.textContent === log);
+    expect(Array.from(container.querySelector("form")!.classList)).toEqual(expect.arrayContaining([
+      "w-[94%]", "max-h-[94%]", "overflow-y-auto", "overscroll-contain",
+    ]));
+    expect(excerpt?.closest(".wrap-anywhere")).toBeTruthy();
+    expect(excerpt?.classList.contains("whitespace-pre-wrap")).toBe(true);
+    close.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", shiftKey: true, bubbles: true, cancelable: true }));
+    const confirm = button("report.submit");
+    expect(document.activeElement).toBe(confirm);
+    expect(confirm.parentElement?.classList.contains("flex-wrap")).toBe(true);
+    confirm.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+    expect(requests().map(request => request.action)).toEqual(["preview"]);
+    confirm.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    expect(document.activeElement).toBe(close);
+    escape();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(parentClose).not.toHaveBeenCalled();
+    await render(false);
+    expect(document.activeElement).toBe(launcher);
+    await render(true);
+    expect(document.activeElement).toBe(container.querySelector("button"));
+    expect(button("report.submit")).toBeUndefined();
+    expect(boxes()[0].checked).toBe(false);
+    await render(false);
+    expect(document.activeElement).toBe(launcher);
+  } finally {
+    document.documentElement.style.zoom = zoom;
+    launcher.remove();
+  }
+});
+
 it("leaves Escape to the parent only while hidden", async () => {
   expect(coveringLayerOpen()).toBe(false);
   escape();
@@ -190,6 +244,7 @@ it.each(["done", "background", "Escape"])("blocks actions while pending, then cl
     submit();
   });
   const background = container.firstElementChild as HTMLElement;
+  expect(document.activeElement).toBe(background);
   act(() => {
     submit();
     container.querySelectorAll("button").forEach(button => button.click());
@@ -222,6 +277,7 @@ it.each(["done", "background", "Escape"])("blocks actions while pending, then cl
   expect(parentClose).not.toHaveBeenCalled();
   await act(async () => { resolve(Response.json({ number: 42, url: "https://example.invalid/42" })); });
   expect(container.querySelector("a")?.textContent).toBe("#42");
+  expect(document.activeElement).toBe(container.querySelector('button[aria-label="a11y.close"]'));
   act(() => {
     if (action === "Escape") escape();
     else if (action === "background") background.click();
