@@ -29,7 +29,12 @@ pub(super) fn register() -> Vec<slots::Registration> {
     }]
 }
 
-fn vocabulary(request: &Value) -> Check<Vec<String>> {
+pub(super) fn matches(row: &Value) -> bool {
+    row["engine"] == "transcribe.cpp" && row["family"] == MODEL && row["model"] == MODEL
+        && row["task"] == "asr" && row["mode"] == "offline"
+}
+
+pub(super) fn vocabulary(request: &Value) -> Check<Vec<String>> {
     let fields = request.as_object().ok_or("invalid_request")?;
     let Some(value) = fields.get("vocabulary") else { return Ok(Vec::new()) };
     let terms = value.as_array().ok_or("invalid_vocabulary")?;
@@ -216,6 +221,26 @@ mod tests {
             streaming: false, max_audio_ms: None, max_timestamp: Some(Timing::Token),
             vocabulary: true, buffered_stream: false, nemotron3_diar: false,
         }
+    }
+
+    #[test]
+    fn eng_routes_vocabulary_is_private_and_scoped_to_one_book() {
+        let id = route_id(&json!({"engine":"transcribe.cpp","family":MODEL,"model":MODEL,
+            "task":"asr","mode":"offline","planned_backend":"cpu"}));
+        for request in [json!({"vocabulary":["Ёж","New Town","Ёж"]}), json!({})] {
+            let saved: ProfileSelection = serde_json::from_value(json!({"route_id":id,"request":request})).unwrap();
+            assert!(!format!("{saved:?}").contains("New Town"));
+            let restored = json!(saved);
+            assert_eq!(restored["request"], request);
+            let terms = vocabulary(&restored["request"]).unwrap();
+            recognize(&probe(), "ru", &terms, &|| false, |options| {
+                assert_eq!(options.vocabulary, vocabulary(&request).unwrap());
+                Ok(())
+            }).unwrap();
+        }
+        assert!(serde_json::from_value::<ProfileSelection>(json!({
+            "route_id":id,"request":{"vocabulary":[" "]}
+        })).is_err());
     }
 
     #[test]

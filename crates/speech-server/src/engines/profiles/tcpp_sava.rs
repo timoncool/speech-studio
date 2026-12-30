@@ -231,6 +231,24 @@ mod tests {
     }
 
     #[test]
+    fn eng_routes_sava_reloads_only_the_streaming_detector() {
+        let mut rows = [route()];
+        describe(&mut rows);
+        let id = rows[0]["route_id"].as_str().unwrap().to_owned();
+        let saved: LiveProfile = serde_json::from_value(json!({"turn":id,"settings":{
+            "turn":{"route_id":id}
+        }})).unwrap();
+        let (_, snapshot, plan) = saved.handler(&rows, &id, "turn").unwrap();
+        let mut session = plan(&snapshot, &|| false).unwrap();
+        assert!(matches!(session.process(LiveFrame::Flush, &|| false), Ok(LiveResult::Done)));
+        rows[0]["source_sha"] = json!("old");
+        assert!(saved.handler(&rows, &id, "turn").is_err());
+        rows[0]["family"] = json!("smart_turn");
+        rows[0]["route_id"] = super::super::route_id(&rows[0]).into();
+        assert!(saved.handler(&rows, &id, "turn").is_err());
+    }
+
+    #[test]
     fn delayed_speech_keeps_its_index_across_partial_feeds_and_flush() {
         let pcm = vec![0.1; FRAME * 4 + 17];
         let chunks = [&pcm[..13], &pcm[13..FRAME * 3], &pcm[FRAME * 3..]];

@@ -48,6 +48,11 @@ fn registration(mode: Mode, handler: Handler) -> Registration {
     }
 }
 
+pub(super) fn streaming(row: &Value) -> bool {
+    row["engine"] == "transcribe.cpp" && row["family"] == "parakeet" && row["model"] == MODEL
+        && row["task"] == "asr" && row["mode"] == "streaming"
+}
+
 pub(super) fn rules() -> Value {
     json!({"session":{(LOOKAHEAD):{"type":"integer","enum":PRESETS.map(|(c,r)| c+r)}}, "request":{}})
 }
@@ -511,6 +516,36 @@ mod tests {
 
     fn frame(n: usize, lang: &str) -> LiveFrame {
         LiveFrame::Recognize { pcm16k: vec![0.1; n], lang: lang.into() }
+    }
+
+    #[test]
+    fn eng_routes_unified_reloads_all_six_delays_before_open() {
+        let (row, _) = route(Mode::Streaming);
+        let mut registrations = register();
+        registrations[1].verify = |_| Ok(());
+        registrations[1].handler = Handler::Live(|snapshot, _| {
+            let preset = context(snapshot)?;
+            Ok(Box::new(Buffered::new(preset, |options: &AsrOptions| {
+                let context = options.buffered.as_ref().ok_or("missing_context")?;
+                assert_eq!(options.language.as_deref(), Some("ru"));
+                Ok(Counter((context.chunk_ms + context.right_ms) as usize))
+            })))
+        });
+        let registry = TestRegistry::new("tcpp_unified", registrations).unwrap();
+        let routes = std::slice::from_ref(&row);
+        for (chunk, right) in PRESETS {
+            let saved: ProfileSelection = serde_json::from_value(json!({
+                "route_id":row["route_id"], "session":{(LOOKAHEAD):chunk+right}
+            })).unwrap();
+            let restored = serde_json::from_value(json!(saved)).unwrap();
+            let bound = registry.bind::<Live>(routes, &restored).unwrap().unwrap();
+            let preset = context(bound.snapshot()).unwrap();
+            assert_eq!((preset.chunk_ms, preset.right_ms), (chunk, right));
+            assert!(options("xx", Some(preset)).is_err());
+            let mut session = bound.open_checked(routes, &|| false).unwrap();
+            assert!(matches!(session.process(frame(1, "ru"), &|| false),
+                Ok(LiveResult::Text(text, _)) if text == (chunk + right + 1).to_string()));
+        }
     }
 
     #[test]

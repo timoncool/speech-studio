@@ -500,7 +500,9 @@ pub(crate) fn commit_profile(models_root: &Path, row: &Value, plan: &Plan, bindi
     downloads: &crate::app::Downloads, selection: &ProfileSelection) -> Check<()> {
     let path = parameters_path(models_root, &selection.route_id, plan.generation());
     let old = read_parameters(&path, row)?;
-    let params = Parameters { session: selection.session.clone(), request: selection.request.clone() };
+    let mut params = Parameters { session: selection.session.clone(), request: selection.request.clone() };
+    // A package generation is shared by books; vocabulary belongs only to the requesting book.
+    params.request.remove("vocabulary");
     let changed = old.as_ref().map_or(!params.session.is_empty() || !params.request.is_empty(), |p| p != &params);
     // A new generation becomes visible at index publication; for an already
     // selected generation the atomic file replacement is the commit point.

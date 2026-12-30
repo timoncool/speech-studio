@@ -187,6 +187,11 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
     {
         return Err("unsupported_mode");
     }
+    if entry.family == "smart_turn" && (model["family"] != entry.family || model["task"] != "turn"
+        || model["mode"] != "offline" || health["status"] != "ok")
+    {
+        return Err("unsupported_mode");
+    }
     if model.get("mode").is_some_and(|mode| mode != &json!(entry.mode))
         || model.get("task").is_some_and(|task| task != entry.task.as_str())
         || model.get("family").is_some_and(|family| family != entry.family.as_str())
@@ -202,6 +207,7 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
                 | "qwen3_tts.voice_prompt_cache_slots")
             | ("gigaam_asr", "gigaam_asr.future_context_ms" | "gigaam_asr.vad_model_path")
             | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
+            ("smart_turn", "threshold") => &mut request,
             ("gigaam_asr", "endpoint_silence_ms") if entry.mode == Mode::Streaming => &mut request,
             ("gigaam_asr", "audio_chunk_mode" | "audio_chunk_duration_sec") if entry.mode == Mode::Offline => &mut request,
             ("mat_tts_v3", "seed" | "gender" | "emotion" | "style" | "prev_text" | "ref_mode")

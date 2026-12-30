@@ -203,6 +203,9 @@ pub(crate) enum Parameter {
     Choice(Choice),
     #[serde(skip_deserializing)]
     Text(PromptText),
+    #[cfg(speech_profile = "tcpp_vocab")]
+    #[serde(skip_deserializing)]
+    Vocabulary(Vec<PromptText>),
 }
 
 #[derive(Clone, Serialize, PartialEq)]
@@ -229,6 +232,12 @@ fn parse_request<'de, D: serde::Deserializer<'de>>(d: D, allow_prompt: bool) -> 
     let mut fields = Fields::new();
     for (key, raw) in BTreeMap::<String, Value>::deserialize(d)? {
         let value = match raw {
+            #[cfg(speech_profile = "tcpp_vocab")]
+            Value::Array(terms) if allow_prompt && key == "vocabulary" => {
+                let terms = tcpp_vocab::vocabulary(&json!({"vocabulary":terms}))
+                    .map_err(<D::Error as serde::de::Error>::custom)?;
+                Parameter::Vocabulary(terms.into_iter().map(PromptText).collect())
+            }
             #[cfg(speech_profile = "neutts")]
             Value::String(text) if neutts::choice(&key, &text) => Parameter::Text(PromptText(text)),
             Value::String(text) if allow_prompt && matches!(key.as_str(), "system_prompt" | "instruct" | "instruction"
@@ -273,7 +282,7 @@ fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> 
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, remote = "Self")]
 pub(crate) struct ProfileSelection {
     pub route_id: String,
     #[serde(default, deserialize_with = "session_fields")]
@@ -284,6 +293,26 @@ pub(crate) struct ProfileSelection {
     pub resource: Option<String>,
     #[serde(rename = "targetId", skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
+}
+
+impl<'de> Deserialize<'de> for ProfileSelection {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let selection = Self::deserialize(d)?;
+        #[cfg(speech_profile = "tcpp_vocab")]
+        if selection.request.contains_key("vocabulary") {
+            let row = selection.checked(None).map_err(<D::Error as serde::de::Error>::custom)?;
+            if !tcpp_vocab::matches(row) {
+                return Err(serde::de::Error::custom("unsupported_model"));
+            }
+        }
+        Ok(selection)
+    }
+}
+
+impl Serialize for ProfileSelection {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        Self::serialize(self, s)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -317,6 +346,10 @@ fn registered(row: &Value) -> bool {
 
 fn schema(row: &Value) -> Value {
     let mut supported = registered(row) || rvc::matches(row);
+    #[cfg(speech_profile = "tcpp_unified")]
+    { supported |= tcpp_unified::streaming(row); }
+    #[cfg(speech_profile = "tcpp_vocab")]
+    { supported |= tcpp_vocab::matches(row); }
     #[cfg(speech_profile = "deformer")]
     { supported |= deformer::matches(row); }
     #[cfg(speech_profile = "zonos_small")]
@@ -345,6 +378,12 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "tcpp_unified")]
+    if tcpp_unified::streaming(row) { return tcpp_unified::rules(); }
+    #[cfg(speech_profile = "tcpp_vocab")]
+    if tcpp_vocab::matches(row) && has("request_params", "vocabulary") {
+        return json!({"session":{}, "request":{"vocabulary":{"type":"array","items":{"type":"string"}}}});
+    }
     #[cfg(speech_profile = "confucius")]
     if confucius::matches(row) {
         return confucius::rules(row, has);
@@ -472,6 +511,14 @@ impl ProfileSelection {
                     routes.insert(route_id(&row), row);
                 }
             }
+            #[cfg(speech_profile = "tcpp_cohere")]
+            {
+                let route = tcpp_cohere::nano_route();
+                let mut row = capabilities::route(route.engine, route.family, route.model, route.task, route.mode, false);
+                row["planned_backend"] = json!("cpu");
+                row["profile_params"] = parameter_rules(&row, |_, _| true);
+                routes.insert(route_id(&row), row);
+            }
             for route in slots::listening_routes() {
                 let row = capabilities::route(route.engine, route.family, route.model, route.task,
                     acpp_server::Mode::Offline, false);
@@ -571,6 +618,8 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
     for (key, value) in fields {
         let rule = rules.get(key).ok_or(unknown)?;
         let valid = match value {
+            #[cfg(speech_profile = "tcpp_vocab")]
+            Parameter::Vocabulary(_) => key == "vocabulary" && rule["type"] == "array",
             #[cfg(speech_profile = "neutts")]
             Parameter::Text(PromptText(text)) if rule.get("enum").is_some() && neutts::choice(key, text) =>
                 rule["enum"].as_array().is_some_and(|items| items.contains(&json!(text))),

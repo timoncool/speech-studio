@@ -1,6 +1,8 @@
 use super::slots::{Cancel, Check, Handler, Live, LiveFrame, LiveResult, Registration, Route, Session, Unit};
 use super::ProfileSnapshot;
 use crate::app::component_sessions::Sessions;
+use crate::engines::acpp;
+use base64::Engine;
 use dub_tcpp::{metadata, turn::TurnSession, Build};
 use serde_json::Value;
 use std::sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc};
@@ -77,7 +79,7 @@ fn open(snapshot: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Box<dyn Sess
         source: snapshot.binding[4][1]["source_sha"].as_str().ok_or("identity_unknown")?.to_owned(),
     };
     Ok(Box::new(PauseWorker::start(move |job| {
-        detector.run(&job.root, &job.models, &job.pcm, THRESHOLD, &|| job.stopped())
+        detector.run(job)
     })?))
 }
 
@@ -103,11 +105,29 @@ fn evaluate(pcm: &[f32], rate: u32, limit_ms: Option<u32>, threshold: f64, cance
     ended.ok_or_else(|| "missing_ended".into())
 }
 
-impl Detector {
-    fn run(&self, root: &std::path::Path, models: &std::path::Path, pcm: &[f32],
-        threshold: f64, cancelled: Cancel<'_>) -> Result<bool, String>
+fn server_model<'a>(entries: &'a [acpp_server::ModelEntry], path: &std::path::Path)
+    -> Check<Option<&'a acpp_server::ModelEntry>>
+{
+    let mut models = entries.iter().filter(|entry| entry.id == acpp::SMART_TURN);
+    let Some(model) = models.next() else { return Ok(None) };
+    if models.next().is_some() { return Err("ambiguous_route"); }
+    // The built-in F32 model is not the saved Q8_0 release.
+    if model.path != path { return Ok(None); }
+    if model.family != "smart_turn" || model.task != "turn" || model.mode != acpp_server::Mode::Offline
+        || !model.load_options.is_empty() || !model.session_options.is_empty()
+        || !model.default_request_options.is_empty()
     {
-        let snapshot = Sessions::pin_live(root, models).map_err(|e| e.to_string())?;
+        return Err("unsupported_mode");
+    }
+    Ok(Some(model))
+}
+
+impl Detector {
+    fn run(&self, job: &Pause) -> Result<bool, String> {
+        let cancelled = &|| job.stopped();
+        let threshold = THRESHOLD;
+        let pcm = &job.pcm;
+        let snapshot = Sessions::pin_live(&job.root, &job.models).map_err(|e| e.to_string())?;
         let lease = snapshot.acquire(MODEL).map_err(|e| e.to_string())?;
         if lease.generation() != self.generation { return Err("generation_changed".into()); }
         let path = lease.lookup(&format!("models/{WEIGHTS}")).map_err(|e| e.to_string())?;
@@ -127,6 +147,39 @@ impl Detector {
         }
         let digest = hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>();
         if bytes != WEIGHT_BYTES || digest != SHA { return Err("artifact_mismatch".into()); }
+        let backend = acpp_server::Backend::Cpu;
+        if let Some(server) = acpp_server::SERVERS.running(backend) {
+            let config = server.config();
+            if let Some(entry) = server_model(&config.models, &path)? {
+                if job.held == Some(backend) { return Err("busy".into()); }
+                let _guard = acpp::try_one_at_a_time(acpp::backend_key(backend)).ok_or("busy")?;
+                let build = acpp_server::asset::Build::Cpu;
+                if !server.alive() || config.exe != acpp::exe(&job.root, build) || config.device != 0
+                    || !acpp_server::SERVERS.running(backend).is_some_and(|s| Arc::ptr_eq(&s, &server))
+                {
+                    return Err("generation_changed".into());
+                }
+                let mut row = serde_json::json!({});
+                crate::components::capabilities::check_speech(config, entry, &mut row, build, &job.stop)?;
+                if !row["request_params"].as_array().is_some_and(|params| params.iter().any(|p| p == "threshold")) {
+                    return Err("missing_contract".into());
+                }
+                lease.confirm(&self.generation, true).map_err(|e| e.to_string())?;
+                return evaluate(pcm, RATE as u32, Some(8000), threshold, cancelled, |samples, _| {
+                    let audio = crate::audio::wavio::encode_wav(samples, RATE as i32, 1);
+                    let encoded = base64::engine::general_purpose::STANDARD.encode(audio);
+                    let answer = server.run_task(&entry.id, serde_json::json!({
+                        "audio_base64":encoded, "options":{"threshold":threshold.to_string()}
+                    }), &job.stop).map_err(|e| acpp::localize(&e))?;
+                    let data = answer.get("custom_schema_output")
+                        .or_else(|| answer.get("result")?.get("custom_schema_output"))
+                        .ok_or("invalid_score")?;
+                    let score = data["data"]["probability"].as_f64()
+                        .filter(|p| (0.0..=1.0).contains(p)).ok_or("invalid_score")?;
+                    Ok((Some(score as f32), Some(score > threshold)))
+                });
+            }
+        }
         let build = Build::Cpu;
         let library = lease.lookup(&format!("models/{}/{}", build.dir(), dub_tcpp::LIBRARY))
             .map_err(|e| e.to_string())?;
@@ -175,6 +228,7 @@ impl Detector {
 }
 
 struct Pause {
+    held: Option<acpp_server::Backend>,
     root: std::path::PathBuf,
     models: std::path::PathBuf,
     pcm: Vec<f32>,
@@ -216,14 +270,14 @@ impl Session<Live> for PauseWorker {
     fn process(&mut self, input: LiveFrame, cancelled: Cancel<'_>) -> Check<LiveResult> {
         match input {
             LiveFrame::Flush | LiveFrame::Reset => Ok(LiveResult::Done),
-            LiveFrame::Turn { root, models, pcm16k, threshold, stop, .. } => {
+            LiveFrame::Turn { root, models, pcm16k, threshold, stop, held } => {
                 let stopped = || cancelled() || stop.load(Ordering::Acquire);
                 if stopped() { return Err("cancelled"); }
                 if threshold != THRESHOLD { return Err("unsupported_mode"); }
                 if self.busy.swap(true, Ordering::AcqRel) { return Err("busy"); }
                 let (reply, answer) = mpsc::channel();
                 let abandoned = Arc::new(AtomicBool::new(false));
-                let job = Pause { root, models, pcm: pcm16k, stop: stop.clone(), abandoned: abandoned.clone(), reply };
+                let job = Pause { root, models, held, pcm: pcm16k, stop: stop.clone(), abandoned: abandoned.clone(), reply };
                 if self.sender.try_send(job).is_err() {
                     self.busy.store(false, Ordering::Release);
                     return Err("worker_unavailable");
@@ -264,6 +318,28 @@ mod tests {
         });
         row["route_id"] = route_id(&row).into();
         row
+    }
+
+    #[test]
+    fn eng_routes_smart_turn_requires_the_saved_weights_and_offline_contract() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join(WEIGHTS);
+        let mut entries = [acpp_server::ModelEntry {
+            id: acpp::SMART_TURN.into(), family: "smart_turn".into(), task: "turn".into(),
+            mode: acpp_server::Mode::Offline, path: acpp::smart_turn_gguf(root.path()),
+            load_options: Default::default(), session_options: Default::default(),
+            default_request_options: Default::default(), busy_timeout_ms: None, output_rate: None,
+        }];
+        assert!(server_model(&entries, &path).unwrap().is_none());
+        entries[0].path = path.clone();
+        assert!(server_model(&entries, &path).unwrap().is_some());
+        entries[0].mode = acpp_server::Mode::Streaming;
+        assert_eq!(server_model(&entries, &path).err(), Some("unsupported_mode"));
+        let row = route();
+        let saved = route_id(&row);
+        let profile: LiveProfile = serde_json::from_value(json!({"turn":saved})).unwrap();
+        let (_, snapshot, plan) = profile.handler(&[row], &saved, "turn").unwrap();
+        assert!(matches!(plan(&snapshot, &|| true), Err("cancelled")));
     }
 
     #[test]

@@ -58,6 +58,10 @@ pub(super) fn register() -> Vec<slots::Registration> {
     vec![registration(&MODELS[0])]
 }
 
+pub(super) fn nano_route() -> slots::Route {
+    registration(&MODELS[1]).route
+}
+
 fn verify(row: &Value) -> Check<()> {
     let model = MODELS.iter().find(|m| row["model"] == m.id).ok_or("unsupported_model")?;
     if row["release_id"] != model.revision || row["variant"] != "q8_0" {
@@ -238,6 +242,20 @@ mod tests {
         row["route_id"] = route_id(&row).into();
         let selection = serde_json::from_value(json!({"route_id":row["route_id"]})).unwrap();
         (row, selection)
+    }
+
+    #[test]
+    fn eng_routes_cohere_and_nano_keep_distinct_saved_addresses() {
+        for model in &MODELS {
+            let (mut row, selection) = route(model);
+            let mut saved: ProfileSelection = serde_json::from_value(json!(selection)).unwrap();
+            assert_eq!(saved.checked(Some(model.id)).unwrap()["family"], "cohere_v2");
+            saved.request.insert("unknown".into(), super::super::Parameter::Integer(1));
+            assert_eq!(saved.checked(None), Err("unknown_request_parameter"));
+            row["release_id"] = json!("old");
+            assert_eq!(verify(&row), Err("missing_release"));
+            assert!(matches!(options("ru"), Err("unsupported_language")));
+        }
     }
 
     #[test]
