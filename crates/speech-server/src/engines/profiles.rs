@@ -340,6 +340,11 @@ impl ProfileSelection {
                 let row = zonos_mini::address(super::acpp::backend_key(backend));
                 routes.insert(route_id(&row), row);
             }
+            #[cfg(speech_profile = "pocket")]
+            {
+                let row = pocket::candidate();
+                routes.insert(route_id(&row), row);
+            }
             routes
         });
         let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;
@@ -431,6 +436,10 @@ fn resolve_with<'a>(
     if route_id(row) != selection.route_id {
         return Err("route_changed");
     }
+    #[cfg(speech_profile = "pocket")]
+    if pocket::matches(row) {
+        return Err(pocket::reason(row));
+    }
     if row["installed"] != true || row["available"] != true {
         return Err(row["reason"].as_str().unwrap_or("unavailable"));
     }
@@ -513,7 +522,27 @@ fn resolve_with<'a>(
     Ok(ProfileSnapshot { selection: selection.clone(), binding, actual_device: row["actual_device"].clone() })
 }
 
-pub(crate) fn describe(routes: &mut [Value]) {
+// Only a full inventory can add candidates. Fixed slices describe existing probes in place.
+pub(crate) trait RouteInventory: AsMut<[Value]> {
+    fn add_candidates(&mut self) {}
+}
+
+impl RouteInventory for [Value] {}
+impl<const N: usize> RouteInventory for [Value; N] {}
+impl RouteInventory for Vec<Value> {
+    fn add_candidates(&mut self) {
+        #[cfg(speech_profile = "pocket")]
+        if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts")
+            && !self.iter().any(pocket::matches)
+        {
+            self.push(pocket::candidate());
+        }
+    }
+}
+
+pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
+    routes.add_candidates();
+    let routes = routes.as_mut();
     for row in routes.iter_mut() {
         if row["planned_backend"].is_null() && !row["backend"].is_null() {
             row["planned_backend"] = row["backend"].clone();

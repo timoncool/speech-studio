@@ -1,0 +1,32 @@
+{
+  "en": {
+    "modelPocket": {
+      "unavailable": "PocketTTS RU is unavailable. No release has been verified with the Russian text processor, tokenizer and built-in voice. Other language packs cannot replace it."
+    }
+  },
+  "ru": {
+    "modelPocket": {
+      "unavailable": "PocketTTS RU недоступен. Нет проверенной версии с обработчиком русского текста, токенизатором и штатным голосом. Пакеты для других языков не подходят."
+    }
+  },
+  "fr": {
+    "modelPocket": {
+      "unavailable": "PocketTTS RU est indisponible. Aucune version n’a été validée avec le traitement du texte russe, le découpage en jetons et la voix intégrée. Les autres langues ne peuvent pas remplacer le russe."
+    }
+  },
+  "es": {
+    "modelPocket": {
+      "unavailable": "PocketTTS RU no está disponible. No se ha verificado ninguna versión con el procesador de texto ruso, el tokenizador y la voz integrada. Los paquetes de otros idiomas no sirven como sustitutos."
+    }
+  },
+  "pt": {
+    "modelPocket": {
+      "unavailable": "O PocketTTS RU está indisponível. Nenhuma versão foi validada com o processador de texto em russo, o tokenizador e a voz integrada. Os pacotes de outros idiomas não podem substituí-la."
+    }
+  },
+  "zh": {
+    "modelPocket": {
+      "unavailable": "PocketTTS RU 暂不可用。尚无通过俄语文本处理器、分词器和内置语音联合验证的版本。其他语言包无法替代俄语包。"
+    }
+  }
+}
