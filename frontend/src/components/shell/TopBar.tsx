@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { AudioLines, Bot, ChevronDown, Ear, HelpCircle, Loader2, MoreHorizontal, Plus, Radio, ScrollText, Settings, Users, type LucideIcon } from "lucide-react";
-import { LANGS, setLang, type Lang } from "../../lib/i18n";
+import { interfaceLanguageName, LANGS, setLang, type Lang } from "../../lib/i18n";
 import { appVersion } from "../../lib/appVersion";
 import { OPEN_HELP_EVENT, OPEN_SETTINGS_EVENT, SETTINGS_SECTIONS } from "../../lib/settingsNav";
 import { JOURNAL_CHANGED, bridgeError, takeArgs, textArg, useBridgeCommand, useChanged } from "../../lib/mcpBridge";
@@ -31,7 +31,7 @@ function LanguageSwitcher() {
   return (
     <select value={i18n.language as Lang} onChange={(e) => setLang(e.target.value as Lang)} aria-label={t("prefs.uiLanguage")}
       className="shrink-0 group-data-[fit=compact]:min-h-10 bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-2 py-1 text-sm">
-      {LANGS.map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
+      {LANGS.map((l) => <option key={l} value={l} lang={l} aria-label={interfaceLanguageName(l)} title={interfaceLanguageName(l)}>{l.toUpperCase()}</option>)}
     </select>
   );
 }

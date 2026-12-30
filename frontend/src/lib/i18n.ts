@@ -1,4 +1,3 @@
-// i18n — 6 languages, auto-detected from the browser/OS locale (navigator.language), EN fallback, manual switch.
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 import { bundles, LANGS, type Lang } from "../locales/additions";
@@ -65,6 +64,12 @@ export const DUB_LANGS: { code: string; name: string }[] = [
   { code: "yue", name: "粵語" },         { code: "br", name: "Brezhoneg" },
 ];
 
+export function interfaceLanguageName(code: Lang): string {
+  const language = DUB_LANGS.find((entry) => entry.code === code);
+  if (!language) throw new Error(`missing_interface_language:${code}`);
+  return language.name;
+}
+
 const isLang = (v: string): v is Lang => (LANGS as readonly string[]).includes(v);
 const detect = (): Lang => {
   try {                                                     // ?lang=xx — глубокая ссылка на язык (и для скринов)
@@ -77,7 +82,6 @@ const detect = (): Lang => {
   return isLang(nav) ? nav : "en";
 };
 
-// Обёртку namespace { t: ... } применяем один раз ко всем бандлам (а не 6 раз вручную).
 const resources = Object.fromEntries(Object.entries(bundles).map(([k, v]) => [k, { t: v }]));
 
 i18n.use(initReactI18next).init({
@@ -90,9 +94,14 @@ i18n.use(initReactI18next).init({
 
 // Keep <html lang> in sync with the ACTIVE language. The static index.html ships lang="en", which made
 // Chrome treat the page as English (offering to "translate from English") even when the UI is Russian.
-const _applyHtmlLang = (l: string) => { try { document.documentElement.lang = l; } catch { /* SSR/no-DOM */ } };
-_applyHtmlLang(i18n.language);
-i18n.on("languageChanged", _applyHtmlLang);
+function updateDocument(lang: string) {
+  if (typeof document === "undefined") return;
+  document.documentElement.lang = lang;
+  const t = i18n.getFixedT(lang);
+  document.title = `${t("app.name")} - ${t("app.tagline")}`;
+}
+updateDocument(i18n.language);
+i18n.on("languageChanged", updateDocument);
 
 // The server speaks the window's language: it is told at start and on every change.
 const _tellServer = (l: string, byItself = false) => { void fetch("/settings/ui-lang", { method: "PUT", headers: { "Content-Type": "application/json", ...(byItself ? { "x-hub-skip": "1" } : {}) }, body: JSON.stringify({ lang: l.split("-")[0] }) }).catch((error: unknown) => console.error("[ERROR] telling the server the interface language:", error)); };

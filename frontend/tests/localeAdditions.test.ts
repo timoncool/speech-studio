@@ -76,10 +76,13 @@ describe("locale additions", () => {
       .toThrow("second:en: conflict at voices.catalogChanged");
   });
 
-  it("requires exactly the six languages", () => {
+  it.each(LANGS)("requires a branch for %s", (lang) => {
     const incomplete = pack({});
-    delete incomplete.fr;
-    expect(() => buildBundles(baseBundles, { bad: incomplete })).toThrow("bad:fr: missing language at <root>");
+    delete incomplete[lang];
+    expect(() => buildBundles(baseBundles, { bad: incomplete })).toThrow(`bad:${lang}: missing language at <root>`);
+  });
+
+  it("rejects unexpected languages", () => {
     expect(() => buildBundles(baseBundles, { bad: { ...pr065, de: {} } })).toThrow("bad:de: unexpected language at <root>");
   });
 

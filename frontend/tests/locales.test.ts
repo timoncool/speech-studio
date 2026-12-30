@@ -54,6 +54,7 @@ describe("changing the interface language", () => {
     clean.searchParams.delete("mode");
     history.replaceState(null, "", clean.href);
     const htmlLang = document.documentElement.getAttribute("lang");
+    const title = document.title;
     const saved = Array.from({ length: localStorage.length }, (_, index) => {
       const key = localStorage.key(index)!;
       return [key, localStorage.getItem(key)!] as const;
@@ -67,6 +68,7 @@ describe("changing the interface language", () => {
       for (const [key, value] of saved) localStorage.setItem(key, value);
       if (htmlLang === null) document.documentElement.removeAttribute("lang");
       else document.documentElement.lang = htmlLang;
+      document.title = title;
       history.replaceState(state, "", url);
     };
   });
@@ -85,7 +87,7 @@ describe("changing the interface language", () => {
 
   async function openWindow(lang: Lang) {
     closeWindow();
-    const { default: i18n, setLang } = await import("../src/lib/i18n");
+    const { default: i18n, setLang, interfaceLanguageName, DUB_LANGS } = await import("../src/lib/i18n");
     active = i18n;
 
     async function checkLanguage(expected: Lang, startup: boolean) {
@@ -99,6 +101,10 @@ describe("changing the interface language", () => {
       }]]);
       request.mockClear();
       const resources = flatten(bundles[expected]);
+      expect(document.title).toBe(`${resources["app.name"]} - ${resources["app.tagline"]}`);
+      expect(DUB_LANGS.filter(({ code }) => code === expected)).toEqual([
+        { code: expected, name: interfaceLanguageName(expected) },
+      ]);
       for (const key of ["common.cancel", "assistantProvider.sendFailed"] as const) {
         expect(resources[key]).toBeTruthy();
         expect(i18n.getResource(expected, "t", key)).toBe(resources[key]);
@@ -120,6 +126,8 @@ describe("changing the interface language", () => {
     localStorage.setItem("lang", "fr");
     const change = await openWindow("fr");
     for (const lang of supportedLanguages) await change(lang);
+    const restore = await openWindow(supportedLanguages.at(-1)!);
+    await restore("fr");
     await openWindow("fr");
   });
 

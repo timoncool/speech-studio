@@ -4,7 +4,7 @@ import { AudioLines, Footprints, Languages, Music, Rocket, Scaling, SunMoon, Vol
 import { livePlaybackEnabled, setLivePlaybackEnabled } from "../../lib/livePlayback";
 import { voiceGateApi } from "../../lib/voiceGate";
 import { setSimpleMode, useSimpleMode } from "../../lib/simpleMode";
-import { DUB_LANGS, LANGS, setLang, type Lang } from "../../lib/i18n";
+import { interfaceLanguageName, LANGS, setLang, type Lang } from "../../lib/i18n";
 import { playSfx, setSfxEnabled, sfxEnabled } from "../../lib/sfx";
 import SettingSwitch from "./SettingSwitch";
 import ActingModeSetting from "./ActingModeSetting";
@@ -13,7 +13,6 @@ import { THEMES, savedTheme, setTheme, type Theme } from "../../lib/theme";
 import { masterVolume, setMasterVolume, MASTER_VOLUME_EVENT } from "../../lib/masterVolume";
 import { setUiScale, storedUiScale, UI_SCALE_EVENT, UI_SCALE_MAX, UI_SCALE_MIN, UI_SCALE_STEP } from "../../lib/uiScale";
 
-const langName = (code: Lang) => DUB_LANGS.find((l) => l.code === code)?.name ?? code;
 const settingRow = "grid grid-cols-[auto_minmax(0,1fr)] @[420px]:grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-2 px-3 py-2.5";
 const selectField = "col-span-full @[420px]:col-span-1 min-w-0 max-w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px] focus:border-[var(--color-accent)] focus:outline-none";
 const rangeField = "col-span-full @[420px]:col-span-1 min-w-0 @[420px]:w-44 flex items-center gap-3";
@@ -89,7 +88,7 @@ export default function InterfaceSection() {
           <span className="block text-[11px] leading-snug text-[var(--color-muted)]">{t("prefs.uiLanguageHint")}</span>
         </label>
         <select id={selectId} value={i18n.language as Lang} onChange={(e) => setLang(e.target.value as Lang)} className={selectField}>
-          {LANGS.map((l) => <option key={l} value={l}>{langName(l)}</option>)}
+          {LANGS.map((l) => <option key={l} value={l} lang={l}>{interfaceLanguageName(l)}</option>)}
         </select>
       </div>
       <div className={settingRow}>
