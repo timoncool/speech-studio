@@ -1,0 +1,56 @@
+{
+  "en": {
+    "unified": {
+      "language": "Session language is a hint, not a detected language.",
+      "lookahead": "Audio lookahead",
+      "preset": "Profile {{name}} · {{time}}",
+      "delay": "This is not the final transcript delay.",
+      "context": "The buffer combines a chunk with the following audio. A longer window gives the model more context."
+    }
+  },
+  "ru": {
+    "unified": {
+      "language": "Язык сеанса — подсказка, а не результат распознавания языка.",
+      "lookahead": "Опережение звука",
+      "preset": "Профиль {{name}} — {{time}}",
+      "delay": "Это не время ожидания итогового текста.",
+      "context": "В буфер попадают текущий фрагмент и следующий за ним звук. Чем длиннее окно, тем больше контекста у модели."
+    }
+  },
+  "fr": {
+    "unified": {
+      "language": "La langue de la session est une indication, pas une langue détectée.",
+      "lookahead": "Anticipation audio",
+      "preset": "Profil {{name}} : {{time}}",
+      "delay": "Ce délai ne correspond pas à l’attente de la transcription finale.",
+      "context": "Le tampon contient le fragment et le son qui suit. Une fenêtre plus longue donne davantage de contexte au modèle."
+    }
+  },
+  "pt": {
+    "unified": {
+      "language": "O idioma da sessão é uma indicação, não um idioma detectado.",
+      "lookahead": "Antecipação de áudio",
+      "preset": "Perfil {{name}}: {{time}}",
+      "delay": "Este não é o tempo de espera pela transcrição final.",
+      "context": "O buffer inclui o trecho atual e o áudio seguinte. Uma janela maior dá mais contexto ao modelo."
+    }
+  },
+  "es": {
+    "unified": {
+      "language": "El idioma de la sesión es una pista, no un idioma detectado.",
+      "lookahead": "Anticipación de audio",
+      "preset": "Perfil {{name}} ({{time}})",
+      "delay": "Este no es el tiempo de espera de la transcripción final.",
+      "context": "El búfer incluye el fragmento actual y el audio siguiente. Una ventana más larga da más contexto al modelo."
+    }
+  },
+  "zh": {
+    "unified": {
+      "language": "会话语言是提示，并非自动检测的结果。",
+      "lookahead": "音频前瞻时长",
+      "preset": "预设 {{name}}（{{time}}）",
+      "delay": "这不是最终转写结果的等待时间。",
+      "context": "缓冲区包含当前片段及后续音频。窗口越长，模型获得的上下文就越多。"
+    }
+  }
+}
