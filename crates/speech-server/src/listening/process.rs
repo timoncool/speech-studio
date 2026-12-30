@@ -12,6 +12,8 @@ use axum::Json;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
+mod copy;
+pub(crate) use copy::process_copy;
 pub(crate) mod preview;
 #[cfg(speech_profile = "beat")]
 pub(crate) mod beat;

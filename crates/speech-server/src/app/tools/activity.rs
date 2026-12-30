@@ -39,6 +39,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("listen_update", "update", "listening"),
     ("listen_transcribe", "transcribe", "listening"),
     ("listen_cut", "cut", "listening"),
+    ("listen_process_copy", "create", "listening"),
     ("listen_export", "export", "listening"),
     ("listen_check", "verify", "listening"),
     ("listen_voices", "create", "voices"),
@@ -195,6 +196,14 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
 pub(super) fn journal_call(name: &str, target: &str, answer: Option<&Value>) {
     let Some((_, verb, kind)) = JOURNAL.iter().find(|(tool, _, _)| *tool == name) else {
         return;
+    };
+    let target = if name == "listen_process_copy" {
+        let Some(pid) = answer.and_then(|reply| reply["project_id"].as_str()) else {
+            return;
+        };
+        pid
+    } else {
+        target
     };
     let Some(target) = completed_target(name, kind, target, answer) else {
         return;

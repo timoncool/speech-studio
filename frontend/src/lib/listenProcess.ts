@@ -4,6 +4,28 @@ import type { ProfileSelection } from "./modelRoutes";
 import { validateRegions, type Region, type RegionResult } from "./regionEffect";
 
 export type Interval = { start: number; end: number };
+export type ProcessCopy = { project_id: string; export_file: string };
+const processedFile = /^processed-[a-f0-9]{64}\.wav$/;
+
+export async function copyProcess(pid: string, previewId: string, rev: number, signal?: AbortSignal): Promise<ProcessCopy> {
+  if (!/^[a-zA-Z0-9]{1,40}$/.test(pid) || !/^[a-f0-9]{32}$/.test(previewId)
+      || !Number.isSafeInteger(rev) || rev < 0) throw new Error("invalid_preview");
+  const response = await apiFetch(`${BASE}/listen/${pid}/process/${previewId}/copy`, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ rev }), signal,
+  });
+  const copy = await coded<ProcessCopy>(response);
+  if (typeof copy?.project_id !== "string" || copy.project_id === pid || !/^[a-zA-Z0-9]{1,40}$/.test(copy.project_id)
+      || typeof copy.export_file !== "string" || !processedFile.test(copy.export_file)) throw new Error("invalid_preview");
+  return copy;
+}
+
+export function publishedWav(pid: string, project: ListenProject) {
+  if (project.source !== "source.wav" || !project.origin?.startsWith("listen-copy:v1:")) return;
+  const [, , owner, source, rev, start, end, file, ...extra] = project.origin.split(":");
+  if (owner === pid && source !== pid && /^[a-zA-Z0-9]{1,40}$/.test(source)
+      && /^\d+$/.test(rev) && Number.isSafeInteger(Number(rev)) && start && Number(start) >= 0
+      && Number.isFinite(Number(end)) && Number(end) > Number(start) && processedFile.test(file) && !extra.length) return file;
+}
 export const operationSlots = ["sidon", "overtone", "deformer", "beat"] as const;
 export const instrumentIds = ["drums", "bass", "vocals", "piano", "acoustic_guitar", "electric_guitar",
   "wind", "pitched_percussion", "keys", "sitar", "sound_effects", "strings"] as const;

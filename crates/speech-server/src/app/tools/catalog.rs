@@ -740,6 +740,7 @@ pub(super) fn tools() -> &'static [Tool] {
         all.extend(speech_tools::tools());
         all.extend(voice_transfer::tools());
         all.extend(listen_process::tools());
+        all.push(listen_process::COPY);
         all.extend(director::tools());
         all.extend(atomic::tools());
         all.extend(acting_tools::tools());
@@ -878,7 +879,8 @@ pub(crate) fn annotations(name: &str) -> Value {
         "project_text_replace",
         "window_command_drop",
     ];
-    let changes = name == "listen_voices" || CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
+    let changes = matches!(name, "listen_voices" | "listen_process_copy")
+        || CHANGES.iter().any(|verb| name.split('_').any(|word| word == *verb));
     let read_only =
         READ_NAMES.contains(&name) || !changes && READS.iter().any(|part| name.ends_with(part) || name.contains(&format!("{part}_")));
     let destructive = name.ends_with("_delete")

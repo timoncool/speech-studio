@@ -162,6 +162,31 @@ pub(crate) struct PreviewLease {
     _entry: Arc<Entry>,
 }
 
+impl PreviewLease {
+    pub(super) fn write_single(&self, output: &fs::File) -> Result<blake3::Hash, String> {
+        let [(track, stamp)] = self._entry.tracks.as_slice() else {
+            return Err("single track required".into());
+        };
+        if Stamp::copy(track, output)? != *stamp {
+            return Err(MISSING.into());
+        }
+        Ok(stamp.digest)
+    }
+
+    pub(super) fn check_live(&self, id: &str) -> Result<(), String> {
+        let entry = lookup(&self._entry.source.root, &self.info.project_id, id)?;
+        if !Arc::ptr_eq(&entry, &self._entry) {
+            return Err(EXPIRED.into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+pub(super) fn revoke(id: &str) {
+    PREVIEWS.lock().unwrap().remove(id);
+}
+
 fn now_ms() -> Result<u64, String> {
     Ok(SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| e.to_string())?.as_millis() as u64)
 }

@@ -20,6 +20,37 @@ struct Audio {
     index: u32,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CopyPreview {
+    pid: String,
+    preview_id: String,
+    rev: u64,
+}
+
+pub(super) const COPY: Tool = Tool {
+    name: "listen_process_copy",
+    description: "On explicit request, create a new untranscribed Listening project and WAV export from a single preview track. Returns project_id and export_file.",
+    schema: || json!({
+        "type":"object","additionalProperties":false,"required":["pid","preview_id","rev"],
+        "properties":{
+            "pid":{"type":"string"},
+            "preview_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},
+            "rev":{"type":"integer","minimum":0,"maximum":process::MAX_REV}
+        }
+    }),
+    call: |args| {
+        if !args.is_object() {
+            return Err("expected copy arguments".into());
+        }
+        let CopyPreview { pid, preview_id, rev } = serde_json::from_value(args.clone()).map_err(|e| e.to_string())?;
+        if !crate::platform::workspace::is_pid(&pid) || !process::preview::valid_id(&preview_id) || rev > process::MAX_REV {
+            return Err("invalid preview identity or revision".into());
+        }
+        post(format!("/listen/{pid}/process/{preview_id}/copy"), json!({"rev":rev}))
+    },
+};
+
 pub(super) fn tools() -> [Tool; 2] {
     [
         Tool {

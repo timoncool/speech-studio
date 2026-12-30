@@ -1,0 +1,56 @@
+{
+  "en": {
+    "listenCopy": {
+      "create": "Create Listening project",
+      "hint": "Only the processed excerpt will be copied. The new project starts without a transcript.",
+      "created": "Project created",
+      "save": "Save WAV as…",
+      "open": "Open new project"
+    }
+  },
+  "ru": {
+    "listenCopy": {
+      "create": "Создать проект Listening",
+      "hint": "Сохранится только обработанный фрагмент. В новом проекте пока не будет расшифровки.",
+      "created": "Проект создан",
+      "save": "Сохранить WAV как…",
+      "open": "Открыть новый проект"
+    }
+  },
+  "zh": {
+    "listenCopy": {
+      "create": "创建听录项目",
+      "hint": "仅复制处理后的片段。新项目不包含转写文本。",
+      "created": "项目已创建",
+      "save": "将 WAV 另存为…",
+      "open": "打开新项目"
+    }
+  },
+  "fr": {
+    "listenCopy": {
+      "create": "Créer un projet d’écoute",
+      "hint": "Seul l’extrait traité sera copié. Le nouveau projet sera créé sans transcription.",
+      "created": "Projet créé",
+      "save": "Enregistrer le WAV sous…",
+      "open": "Ouvrir le nouveau projet"
+    }
+  },
+  "es": {
+    "listenCopy": {
+      "create": "Crear proyecto de escucha",
+      "hint": "Solo se copiará el fragmento procesado. El nuevo proyecto no tendrá transcripción.",
+      "created": "Proyecto creado",
+      "save": "Guardar WAV como…",
+      "open": "Abrir el nuevo proyecto"
+    }
+  },
+  "pt": {
+    "listenCopy": {
+      "create": "Criar projeto de escuta",
+      "hint": "Somente o trecho processado será copiado. O novo projeto não terá transcrição.",
+      "created": "Projeto criado",
+      "save": "Salvar WAV como…",
+      "open": "Abrir o novo projeto"
+    }
+  }
+}

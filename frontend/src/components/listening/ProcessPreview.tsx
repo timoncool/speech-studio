@@ -7,11 +7,14 @@ import { modelRoutes, resolveProfile, targetProblem, type ProfileBinding } from 
 import ProfileSlot from "../ProfileSlot";
 import { useEscapeLayer } from "../../lib/escape";
 import { listenApi, type DialogueSpeakers, type ListenProject } from "../../lib/listen";
-import { currentBase, keepDialogue, keepRegion, previewAudio, processSelection, operationSlots, type DialogueOrder, type OperationSlot, type Interval, type Preview } from "../../lib/listenProcess";
+import { copyProcess, currentBase, keepDialogue, keepRegion, previewAudio, processSelection, operationSlots, publishedWav,
+  type DialogueOrder, type OperationSlot, type Interval, type Preview, type ProcessCopy } from "../../lib/listenProcess";
 import RegionEffect from "./RegionEffect";
 import type { Region } from "../../lib/regionEffect";
 import { errorText } from "../../lib/voices";
 import Hint from "../Hint";
+import FileActions from "../speech/FileActions";
+import { speechApi } from "../../lib/speech";
 
 type Props = {
   pid: string; project: ListenProject; rev?: number; initial: Interval | null;
@@ -29,6 +32,13 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
   const { t, i18n } = useTranslation();
   const dialog = useRef<HTMLDialogElement>(null);
   const [base] = useState({ pid, project, rev });
+  const [copy, setCopy] = useState<ProcessCopy & { previewId: string }>();
+  const saved = useRef<HTMLParagraphElement>(null);
+  useLayoutEffect(() => { if (copy) saved.current?.focus(); }, [copy]);
+  const [pending, setPending] = useState(false);
+  const copying = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => copying.current?.abort(), [pid, project, rev]);
+  const published = publishedWav(pid, project);
   const [start, setStart] = useState(initial ? String(Math.max(0, initial.start)) : "");
   const [end, setEnd] = useState(initial ? String(Math.min(initial.end, limit)) : "");
   const [cursor, setCursor] = useState(time);
@@ -132,6 +142,14 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
       <button className="ml-auto p-1" aria-label={t("a11y.close")} onClick={onClose}><X size={16} /></button>
     </header>
     {stale ? <p role="alert">{t("speech.changedElsewhere")}</p> : <>
+      {!region && !copy && published && <PublishedExport key={pid + published} pid={pid} file={published} />}
+      {copy && <section className="space-y-2 break-words">
+        <p role="status" tabIndex={-1} ref={saved} className="focus-visible:outline-accent">{t("listenCopy.created")}</p>
+        <FileActions pid={copy.project_id} file={copy.export_file} label={t("listenCopy.save")} />
+        {onCopy && <button className={button} onClick={() => {
+          if (currentBase(project, rev)) onCopy(copy.project_id);
+        }}>{t("listenCopy.open")}</button>}
+      </section>}
       {region ? <RegionEffect pid={pid} project={project} bounds={bounds} limit={limit}
         range={valid ? range : null} setCursor={setCursor} cursor={cursor}>
         {({ context, regions }) => <Comparison key={JSON.stringify([range, context, regions])} pid={pid} project={project}
@@ -164,13 +182,46 @@ export default function ProcessPreview({ pid, project, rev, initial, limit, time
           if (typeof value === "number") update({ model, overlaps: { ...overlaps, [key]: value } });
         }} />}
       {valid && (!model || slot) && <Comparison key={JSON.stringify([range, model, slot?.profile])} pid={pid} project={project} rev={rev} range={range}
-        slot={slot} onCopy={slot?.operation === "separate_dialogue" ? onCopy : undefined} />}
+        slot={slot} onCopy={slot?.operation === "separate_dialogue" ? onCopy : undefined}
+        pending={pending} copiedId={copy?.previewId} copyTrack={async preview => {
+          if (copying.current) return;
+          if (!currentBase(project, rev)) throw new Error("project_changed");
+          if (Date.now() >= preview.expires_at_ms) throw new Error("expired");
+          const controller = new AbortController();
+          copying.current = controller;
+          setPending(true);
+          try {
+            const result = await copyProcess(pid, preview.preview_id, rev, controller.signal);
+            if (!controller.signal.aborted) setCopy({ ...result, previewId: preview.preview_id });
+          } finally {
+            copying.current = null;
+            setPending(false);
+          }
+        }} />}
       </>}
     </>}
   </dialog>;
 }
 
-function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
+function PublishedExport({ pid, file }: { pid: string; file: string }) {
+  const { t } = useTranslation();
+  const [available, setAvailable] = useState(false);
+  const [failure, setFailure] = useState<string>();
+  useEffect(() => {
+    let active = true;
+    void speechApi.exports(pid).then(({ files }) => {
+      if (active) setAvailable(files.some(item => item.file === file && item.bytes > 0));
+    }).catch(error => { if (active) setFailure(errorText(error)); });
+    return () => { active = false; };
+  }, [pid, file]);
+  if (failure) return <p role="alert" className="text-warn break-words">{failure}</p>;
+  return available && <FileActions pid={pid} file={file} label={t("listenCopy.save")} />;
+}
+
+function Comparison({ pid, project, rev, range, regions, onCopy, slot, copyTrack, copiedId, pending }: {
+  copiedId?: string;
+  copyTrack?: (preview: Preview) => Promise<void>;
+  pending?: boolean;
   slot?: OperationSlot;
   pid: string; project: ListenProject; rev: number; range: Interval; regions?: Region[]; onCopy?: (pid: string) => void;
 }) {
@@ -396,7 +447,7 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
       setWorking(false);
       setFailure(t("listenProcess.cancelled"));
     }}>{t("listenProcess.cancel")}</button> :
-      <button disabled={regions?.length === 0} className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold disabled:opacity-40" onClick={() => void run()}>{regions || slot ? t("idea10.preview") : t("listenProcess.run")}</button>}
+      <button disabled={pending || regions?.length === 0} className="rounded-lg px-3 py-2 bg-accent text-on-accent font-semibold disabled:opacity-40" onClick={() => void run()}>{regions || slot ? t("idea10.preview") : t("listenProcess.run")}</button>}
     <input className="block w-full accent-accent" aria-label={t("listenProcess.position")} type="range" min={0} max={length}
       step="any" value={position} onChange={e => { stop(); offset.current = e.target.valueAsNumber; setPosition(offset.current); }} />
     {row(-1, dialogue ? t("idea11.mix") : t("listenProcess.original"))}
@@ -447,6 +498,15 @@ function Comparison({ pid, project, rev, range, regions, onCopy, slot }: {
             <strong className="block text-warn" key={w.code}>{t(`idea10.${w.code}`)}</strong>)}</p>;
       })}
     </>}
+    {copyTrack && preview && preview.preview_id !== copiedId && !regions && !dialogue && preview.tracks.length === 1 &&
+      <div className="space-y-1">
+        <p className="text-muted break-words">{t("listenCopy.hint")}</p>
+        <button className={button} disabled={pending || working || unavailable.includes(0)}
+          onClick={() => {
+            setFailure(undefined);
+            void copyTrack(preview).catch(fail);
+          }}>{pending ? t("speech.saving") : t("listenCopy.create")}</button>
+      </div>}
     {onCopy && <button className={button} disabled={!preview || (!dialogue && !heard) || working || unavailable.length > 0}
       onClick={() => void save()}>{dialogue ? t("idea11.keep") : t("idea10.keep")}</button>}
     {failure && <p role="alert" className="text-warn break-words">{failure}</p>}

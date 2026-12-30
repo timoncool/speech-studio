@@ -753,6 +753,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/listen/{pid}", get(listen_api::get).put(listen_api::put))
         .route("/listen/{pid}/audio", get(listen_api::audio))
         .route("/listen/{pid}/process", post(listen_api::process))
+        .route("/listen/{pid}/process/{preview_id}/copy", post(listen_api::process_copy))
         .route("/listen/{pid}/process/{preview_id}/{index}", get(listen_api::process_audio))
         .route("/listen/{pid}/transcribe", post(listen_api::transcribe))
         .route("/listen/{pid}/cut", post(listen_api::cut))

@@ -817,6 +817,9 @@ fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
         "listen_process" => return vec![json!({
             "pid":"recording1","operation":"isolate_speech","model":"roformer","rev":0,"start":0.0,"end":1.5
         })],
+        "listen_process_copy" => return vec![json!({
+            "pid":"recording1","preview_id":"1e897d021304455bbf88d469da903fd7","rev":1
+        })],
         "listen_process_audio" => return vec![json!({
             "pid":"recording1","preview_id":"1e897d021304455bbf88d469da903fd7","index":0
         })],

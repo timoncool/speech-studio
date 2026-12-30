@@ -24,6 +24,18 @@ pub(super) struct Workspace(pub PathBuf);
 tokio::task_local! { static IMPORT_WRITER: (PathBuf, bool); }
 
 impl super::AppState {
+    pub(crate) fn publish_at_revision<T>(
+        dir: &Path, expected: u64, publish: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        let files = Files::open(dir)?;
+        let _available = files.available()?;
+        let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
+        if saves.observe(&files)? != expected || !dir.join("project.json").is_file() {
+            return Err(PROJECT_CHANGED.into());
+        }
+        publish()
+    }
+
     pub(crate) const IMPORT_PENDING: &'static str = "import_pending";
 
     pub(crate) fn check_import(workspace: &Path, pid: &str) -> Result<(), String> {

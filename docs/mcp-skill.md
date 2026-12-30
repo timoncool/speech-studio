@@ -431,6 +431,9 @@ connected and the address to paste.
   or GET `/listen/{pid}/process/{preview_id}/{index}` for WAV bytes. Preview IDs are private to this studio session
   and project, valid for 24 hours from publication (Unix milliseconds). A changed source or revision invalidates
   the preview (409 `project_changed`); on 410 `expired` request a new preview. Never pass a source path.
+  Only on explicit request, call `listen_process_copy` with `pid`, `preview_id` and numeric `rev` for a single
+  processed track. It returns `project_id` and `export_file` in the new Listening project. Only the preview interval
+  is copied; no transcript, recognition, external save, region mix or dialogue lanes.
 - **Projects**: `listen_create_from_file` (`listen_upload` uploads a copy),
   `listen_watch_start` / `listen_watch_status` / `listen_watch_stop` (a folder of recordings recognised in the background into files, once or watching it for new ones, going on after a restart), `listen_record_live` (what is heard, phrase by phrase, while the person records from the microphone in the window; the phrases become the recording's first transcript), `listen_record_stop` (ends that recording), `listen_audio` (its sound as a file), `listen_get`, `listen_update` (rename speakers, edit or hide lines, mark
   words `cut`, recognition settings, corrections). Optional `settings.profiles` (also `profiles` in `listen_watch_start`)

@@ -1,3 +1,11 @@
+# Listening preview copy
+
+POST `/listen/{pid}/process/{preview_id}/copy` with only `{"rev":number}` (MCP `listen_process_copy`):
+explicitly publish one processed track as a new untranscribed Listening project, returning
+`{project_id,export_file}`. The project owns independent WAV source and export bytes. The origin binds
+the source project, revision and interval in seconds. No external save. Invalid track count or region: 400;
+foreign preview: 404; stale source: 409; expired: 410.
+
 # Private prosody review
 
 Director review may include a block's `prosody` observation. The private native
