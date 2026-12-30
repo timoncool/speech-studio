@@ -37,7 +37,8 @@ import { RATES } from "./rates";
 import { useStore } from "../../store";
 import { usePublishEditor } from "../../lib/editorBridge";
 import { useEditProposal } from "../../lib/editProposal";
-import { CLOUD_ENGINE_NAMES, askCloud, askDirector } from "../../lib/cloudConsent";
+import { CLOUD_ENGINE_NAMES, askCloud, askCloneTerms, askDirector } from "../../lib/cloudConsent";
+import { useRecordingImports } from "../../lib/recordingImports";
 import { JOBS_CHANGED, PROJECT_CHANGED, bridgeError, isMine, useChanged } from "../../lib/mcpBridge";
 import { KeyboardSensor, PointerSensor, useSensor, useSensors, type Announcements, type DragEndEvent, type DragOverEvent, type DragPendingEvent, type DragStartEvent, type UniqueIdentifier } from "@dnd-kit/core";
 import { sortableKeyboardCoordinates } from "@dnd-kit/sortable";
@@ -546,6 +547,13 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const [recast, setRecast] = useState<{ speaker: string; to: string | null } | null>(null);
   const [anchor, setAnchor] = useState<string | null>(null);
   const [fragment, setFragment] = useState<string | null>(null);
+  const { imports, rows: recordingRows } = useRecordingImports(session, {
+    block: id => blocks[blockIndex.get(id) ?? -1],
+    fragment,
+    waiting: () => diagnosticActivity.isReading?.() || (!error && !conflict && diagnosticActivity.isBusy()),
+    failed: !!error || !!conflict,
+    changed: () => setJobError(t("speech.changedElsewhere")),
+  });
   const [textDialog, setTextDialog] = useState(false);
   const spellRequest = useRef<symbol | null>(null);
   const [spelling, setSpelling] = useState(false);
@@ -1066,6 +1074,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   // Reconcile the transport before publishing it; the layout cleanup owns the actual audio element.
   if (playbackPid !== pid) {
     setPlaybackPid(pid);
+    setFragment(null);
     setStageView(null);
     setReturnSelection([]);
     setDiscoveryError(null);
@@ -2965,12 +2974,32 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       retention.cancel(b.id);
       releaseRow(b.id);
     },
-    ownRef: async (file, whole, keep) => {
-      await flushStrict();
-      if (keep && (!session.active || latestProject.current !== project || locked(b))) throw new Error(t("fk019.blocked"));
-      await speechApi.setOwnRef(pid, b.id, file, whole, keep).catch((e: unknown) => { throw new Error(errorText(e)); });
-      reload();
-    },
+    recording: recordingRows.get(b.id)?.phase,
+    rereadRecording: () => imports.retry(b.id, reload),
+    ownRef: (file, whole, keep) => editingAction(async () => {
+      if (fragment === b.id || conflict || (keep && locked(b))) return;
+      const lease = imports.reserve(b.id, "uploading");
+      if (!lease) return;
+      let sent = false;
+      try {
+        if (!await askCloneTerms() || !lease.current()) return;
+        await flushStrict();
+        if (!lease.current()) return;
+        if (latestProject.current !== project || diagnosticActivity.isBusy() ||
+            isObsoleteSnapshot(project) || (keep && locked(b))) throw new Error(t("speech.changedElsewhere"));
+        sent = true;
+        const answer = await speechApi.setOwnRef(pid, b.id, file, whole, keep);
+        lease.refresh(answer, reload);
+      } catch (e) {
+        if (!lease.current()) return;
+        // A lost reply is not proof of a failed write. Reread without repeating the POST.
+        if (sent) lease.refresh(undefined, reload);
+        setJobError(errorText(e));
+        throw new Error(errorText(e), { cause: e });
+      } finally {
+        lease.cancel();
+      }
+    }),
     setText: (text) => edit((p) => { const at = locate(p, b.id); if (at) p.chapters[at[0]].blocks[at[1]].text = text; return p; }),
     setExpression: (text) => edit((p) => {
       const at = locate(p, b.id);
@@ -2980,7 +3009,20 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
       }
       return p;
     }, true),
-    fragment: () => { if (!locked(b)) void afterSave("fragment", () => setFragment(b.id)); },
+    fragment: () => {
+      if (locked(b) || conflict || fragment) return;
+      const lease = imports.reserve(b.id, "opening");
+      if (!lease) return;
+      let opened = false;
+      void afterSave("fragment", () => {
+        if (!lease.current()) return;
+        if (latestProject.current !== project || diagnosticActivity.isBusy() || isObsoleteSnapshot(project)) {
+          throw new Error(t("speech.changedElsewhere"));
+        }
+        opened = true;
+        setFragment(b.id);
+      }).finally(() => { if (!opened) lease.cancel(); });
+    },
     patch: (change) => {
       if (!session.active) return;
       if (["active", "pinned", "review", "approved_take", "takes", "ab"].some(key => Object.hasOwn(change, key))) {

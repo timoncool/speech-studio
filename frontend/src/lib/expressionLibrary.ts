@@ -24,11 +24,11 @@ export function expressions(caps: Pick<EngineCaps, "id" | "tag_format" | "tags" 
 }
 
 export function filterExpressions(tags: Expression[], category: string, query: string, favorites: ReadonlySet<string> | null,
-  label: (key: string) => string) {
+  label: (key: string) => string, description?: (tag: Expression) => string) {
   const search = query.trim().toLowerCase();
   return tags.filter(tag => (!category || category === tag.category) && (!favorites || favorites.has(tag.key))
-    && [tag.category, tag.value, tag.open, tag.close, label(tag.category), label(tag.value)]
-      .some(field => field.toLowerCase().includes(search)));
+    && (!search || [tag.category, tag.value, tag.open, tag.close, label(tag.category), label(tag.value)]
+      .some(field => field.toLowerCase().includes(search)) || description?.(tag).toLowerCase().includes(search)));
 }
 
 export function leadingEmotion(tags: Expression[], text: string, value: string) {

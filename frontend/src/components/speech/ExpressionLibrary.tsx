@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Star } from "lucide-react";
 import { changeOccurrence, expressions, filterExpressions, insertExpression, occurrences } from "../../lib/expressionLibrary";
 import type { EngineCaps } from "../../lib/speech";
+import { expressionMeaning } from "../../lib/expressionMeaning";
 import en from "../../locales/en.json";
 
 const storageKey = "speech.expressionFavorites";
@@ -51,13 +52,19 @@ function toggleFavorite(key: string) {
   for (const listener of listeners) listener();
 }
 
-export default function ExpressionLibrary({ caps, area, value, commit, locked }: {
+type Props = {
   caps: EngineCaps;
   area: RefObject<HTMLTextAreaElement | null>;
   value: string;
   commit: (text: string) => void;
   locked: boolean;
-}) {
+};
+
+export default function ExpressionLibrary(props: Props) {
+  return <EngineLibrary key={props.caps.id} {...props} />;
+}
+
+function EngineLibrary({ caps, area, value, commit, locked }: Props) {
   const { t } = useTranslation();
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
@@ -69,9 +76,13 @@ export default function ExpressionLibrary({ caps, area, value, commit, locked }:
   const tags = useMemo(() => expressions(caps), [caps]);
   const existing = useMemo(() => occurrences(value, tags), [value, tags]);
   const label = (key: string) => Object.hasOwn(en.tags, key) ? t(`tags.${key as keyof typeof en.tags}`) : key;
-  const results = filterExpressions(tags, category, query, onlyStars ? favorites : null, label);
+  const results = filterExpressions(tags, category, query, onlyStars ? favorites : null, label, tag => {
+    const meaning = expressionMeaning(tag);
+    return meaning ? t(`expressionMeaning.${meaning[0]}`) : "";
+  });
   const current = results.find(tag => tag.key === chosen) ?? results[0];
-  const sample = t(current?.place === "glued" ? "expression.sound" : "expression.sample");
+  const meaning = current && expressionMeaning(current);
+  const sample = meaning ? t(`expressionSample.${meaning[1]}`) : t("expression.sample");
   useLayoutEffect(() => {
     const edit = pending.current;
     pending.current = null;
@@ -126,9 +137,13 @@ export default function ExpressionLibrary({ caps, area, value, commit, locked }:
               <button type="button" className={control} aria-label={t("expression.favorite")} aria-pressed={favorites.has(current.key)}
                 onClick={() => toggleFavorite(current.key)}><Star size={14} fill={favorites.has(current.key) ? "currentColor" : "none"} /></button>
             </div>
-            <p className="text-[var(--color-muted)]">{t(`expression.${current.place}`)}</p>
+            <p aria-live="polite">
+              {meaning && <strong className="mr-2">{t(`expressionMeaning.${meaning[0]}`)}</strong>}
+              <span className="text-[var(--color-muted)]">{t(`expression.${current.place}`)}</span>
+            </p>
             <code className="block wrap-anywhere">{current.open}{current.close && "…"}{current.close}</code>
-            <p className="wrap-anywhere">{t("expression.example", { text: insertExpression(sample, 0, sample.length, current, true)?.text })}</p>
+            {(meaning || current.place !== "glued") &&
+              <p className="wrap-anywhere">{t("expression.example", { text: insertExpression(sample, 0, sample.length, current, true)?.text })}</p>}
             <div className="flex flex-wrap gap-1">
               <button type="button" className={control} disabled={locked}
                 onClick={() => insert(false)}>{t(current.close ? "expression.wrap" : current.place === "sentence" ? "expression.sentenceStart" : "expression.cursor")}</button>

@@ -497,6 +497,12 @@ export type ConversionRequest = {
 export type TransferChoice = TransferBinding & {
   engine: string; mode: "timbre" | "ref_text"; automatic_stress: boolean; seed?: number;
 };
+export type TransferReveal = {
+  ids: [string, string];
+  modes: [TransferChoice["mode"], TransferChoice["mode"]];
+  comparable: boolean;
+  wespeaker?: { id: string; score: number }[];
+};
 export type TransferReference = TransferBinding & Omit<TransferReferenceRequest, "draft"> & {
   rate: number; draft: string | null; max_samples: number; expires_in_s: number;
   modes: { engine: string; mode: "timbre" | "ref_text"; max_samples: number }[];
@@ -1291,6 +1297,24 @@ export const api = {
   },
   voiceTransferSampleUrl: (id: string) => `${BASE}/voices/transfer/sample?id=${encodeURIComponent(id)}`,
   voiceTransferReference: (body: TransferReferenceRequest) => postCoded<TransferReference>("/voices/transfer/reference", body),
+  voiceTransferReveal: async (ids: TransferReveal["ids"], signal: AbortSignal): Promise<TransferReveal> => {
+    const [first, second] = ids;
+    if (!first.trim() || !second.trim() || first === second) throw new ApiError("invalid_request", "ids");
+    const result = await fetch(`${BASE}/voices/transfer/reveal`, {
+      method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ ids }), signal, cache: "no-store",
+    }).then(coded<TransferReveal>);
+    const scores = result?.wespeaker;
+    if (!Array.isArray(result?.ids) || result.ids.length !== 2 || result.ids[0] !== first || result.ids[1] !== second ||
+        !Array.isArray(result.modes) || result.modes.length !== 2 ||
+        !result.modes.every(mode => mode === "timbre" || mode === "ref_text") ||
+        typeof result.comparable !== "boolean" ||
+        (scores !== undefined && (!Array.isArray(scores) || scores.length > 2 ||
+          !scores.every(item => ids.includes(item?.id) && Number.isFinite(item.score)) ||
+          new Set(scores.map(item => item.id)).size !== scores.length))) {
+      throw new ApiError("invalid_response", "reveal");
+    }
+    return result;
+  },
   voiceTransferAudio: async (id: string, kind: "reference" | "sample", signal: AbortSignal): Promise<Blob> => {
     const url = kind === "reference"
       ? `${BASE}/voices/transfer/reference?reference_id=${encodeURIComponent(id)}`

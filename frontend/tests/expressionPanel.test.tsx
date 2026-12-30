@@ -1,13 +1,16 @@
 // @vitest-environment happy-dom
 import { act, useRef, useState } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import ExpressionLibrary from "../src/components/speech/ExpressionLibrary";
 import { expressions } from "../src/lib/expressionLibrary";
 import type { EngineCaps } from "../src/lib/speech";
 import { mount } from "./support/mounted";
+import { createInstance } from "i18next";
+import { I18nextProvider } from "react-i18next";
+import { bundles, LANGS } from "../src/locales/additions";
 
 vi.mock("../src/lib/api", () => ({}));
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+const i18n = createInstance();
 
 const storageKey = "speech.expressionFavorites";
 const drama: EngineCaps = {
@@ -25,7 +28,15 @@ const higgs: EngineCaps = {
 const [fear, whisper] = expressions(drama);
 const other = expressions(higgs)[0].key;
 
-beforeEach(() => {
+beforeAll(async () => {
+  await i18n.init({
+    lng: "cimode", fallbackLng: false, interpolation: { escapeValue: false },
+    resources: Object.fromEntries(LANGS.map(lang => [lang, { translation: bundles[lang] }])),
+  });
+});
+
+beforeEach(async () => {
+  await i18n.changeLanguage("cimode");
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("localStorage", window.localStorage);
   localStorage.removeItem(storageKey);
@@ -41,7 +52,9 @@ function Row({ caps = drama, locked = false }: { caps?: EngineCaps; locked?: boo
   const [value, setValue] = useState("Say hello");
   return <section>
     <textarea ref={area} value={value} readOnly />
-    <ExpressionLibrary caps={caps} area={area} value={value} commit={setValue} locked={locked} />
+    <I18nextProvider i18n={i18n}>
+      <ExpressionLibrary caps={caps} area={area} value={value} commit={setValue} locked={locked} />
+    </I18nextProvider>
   </section>;
 }
 
@@ -67,6 +80,49 @@ async function search(input: HTMLInputElement, query: string) {
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+it.each(LANGS)("explains and finds sentence emotions in %s", async lang => {
+  await i18n.changeLanguage(lang);
+  const caps: EngineCaps = { ...higgs, tags: [["emotion", ["fear", "anger"]]] };
+  const { container } = await mount(<Row caps={caps} />);
+  const row = panel(container);
+  const description = () => container.querySelector("strong")?.textContent;
+  expect(description()).toBe(i18n.t("expressionMeaning.fear"));
+  expect(container.textContent).toContain("<|emotion:fear|>" + i18n.t("expressionSample.fear"));
+  await click(row.star());
+  const anger = i18n.t("expressionMeaning.anger");
+  expect(anger).not.toBe(description());
+  await search(row.search, anger);
+  expect(description()).toBe(anger);
+  await search(row.search, i18n.t("tags.anger"));
+  expect(description()).toBe(anger);
+  await search(row.search, "");
+  await click(row.filter);
+  expect(description()).toBe(i18n.t("expressionMeaning.fear"));
+  const insert = Array.from(container.querySelectorAll("button")).find(button =>
+    button.textContent === i18n.t("expression.sentenceStart"));
+  await click(insert!);
+  expect(row.input.value).toBe("<|emotion:fear|>Say hello");
+  expect(row.input.dataset.expressionUndo).toBe("true");
+  expect(document.activeElement).toBe(row.input);
+});
+
+it("resets filters across engines without inventing effects for extensions or tagless voices", async () => {
+  await i18n.changeLanguage("ru");
+  const { container, rerender } = await mount(<Row caps={higgs} />);
+  await search(panel(container).search, "дрожью");
+  expect(container.textContent).toContain("Напряжённый голос");
+  await rerender(<Row caps={{ ...drama, tags: [["scope", ["whisper"]]] }} />);
+  expect(panel(container).search.value).toBe("");
+  expect(container.textContent).toContain("<whisper>Кто там?</whisper>");
+  expect(container.textContent).not.toContain("<|emotion:");
+  await rerender(<Row caps={{ ...drama, tags: [["event", ["unknown"]]] }} />);
+  expect(container.querySelector("strong")).toBeNull();
+  expect(container.textContent).toContain("[unknown]");
+  await rerender(<Row caps={{ ...drama, tags: [] }} />);
+  expect(container.querySelector("select")).toBeNull();
+  expect(container.textContent).toContain(i18n.t("tags.none", { engine: drama.name }));
+});
 
 it("shares changes across rows and preserves other engines on reopening", async () => {
   localStorage.setItem(storageKey, JSON.stringify([other]));

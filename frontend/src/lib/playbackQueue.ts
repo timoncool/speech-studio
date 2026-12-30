@@ -1,3 +1,4 @@
+import { isCloudEngine } from "./engines";
 import type { Block, BlockState } from "./speech";
 
 /** What the queue does with the block at its head when nothing is sounding. */
@@ -73,13 +74,20 @@ export type SynthRun = { ids?: readonly string[] | null; suffix?: readonly strin
 /** Whether `block` is part of the run: the scope the run asked for, narrowed to the blocks still to voice unless it is
  * forced. A forced run still leaves an approved block alone — the backend protects the approved take — so its row must not
  * offer to cancel a job that does not voice it. */
-export function runCovers(run: SynthRun, block: Pick<Block, "id" | "review">, state: BlockState): boolean {
-  const unvoiced = state === "pending" || state === "stale" || state === "failed";
-  // The backend protects an approved take only while its block is ready: an approval given before voicing does not stop
-  // a forced run from voicing the pending block. A skipped block is not voiced by any run.
-  const approved = block.review === "approved" && state === "ready";
+export function runCovers(
+  run: SynthRun,
+  block: Pick<Block, "id" | "review"> & Partial<Pick<Block, "active" | "takes" | "approved_take" | "approved_take_inferred" | "engine">>,
+  state: BlockState,
+  engine = block.engine,
+): boolean {
   if (state === "skipped") return false;
-  if (run.ids != null) return run.ids.includes(block.id);
-  if (run.suffix != null) return run.suffix.includes(block.id) && (run.forced ? !approved : unvoiced);
-  return run.forced ? !approved : unvoiced;
+  if (run.ids != null && !run.ids.includes(block.id)) return false;
+  if (run.suffix != null && !run.suffix.includes(block.id)) return false;
+  if (block.review === "approved") {
+    const approved = block.active === undefined ? state === "ready" :
+      block.active !== null && (block.approved_take ?? (block.approved_take_inferred ? null : block.active)) === block.active &&
+      block.takes?.filter(take => take.n === block.active).length === 1;
+    if (approved && (!run.forced || run.ids == null || (engine && isCloudEngine(engine)))) return false;
+  }
+  return run.ids != null || !!run.forced || state !== "ready";
 }

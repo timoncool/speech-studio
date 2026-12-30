@@ -11,7 +11,7 @@ export type ClipDraft = {
   reference?: TransferReference;
 };
 
-export type Trial = { id: string; sampleFirst: boolean; revealed: boolean };
+export type Trial = { id: string; sampleFirst: boolean; revealed: boolean; recipe?: TransferChoice };
 
 export type TransferDraft = {
   lang: keyof typeof samples;

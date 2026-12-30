@@ -219,7 +219,9 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
   const [requested, setPage] = useState(1);
   const scroller = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>("project");
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [countResult, setCountResult] = useState<{
+    request: symbol; counts: Record<string, number> | null; error: string | null;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [locked, setLocked] = useState(false);
   const importing = useRef<Promise<boolean> | null>(null);
@@ -240,17 +242,35 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
   const selected = tab === "project" ? local : studio;
   const conflict = local.conflict ? local : studio.conflict ? studio : null;
   const saving = local.saving || studio.saving || local.importing || studio.importing;
+  // The server counts both saved dictionaries against the entire project, independent of the view.
+  const canCount = !saving && !conflict && !local.loading && !studio.loading;
+  const countRequest = useMemo(() =>
+    canCount && projectEntries === local.base?.entries && global === studio.base?.entries
+      ? Symbol(String(countsEpoch)) : null,
+    [canCount, projectEntries, global, local.base, studio.base, countsEpoch]);
+  const counts = countResult?.request === countRequest ? countResult.counts : null;
+  const countError = countResult?.request === countRequest ? countResult.error : null;
   useChanged(PROJECT_CHANGED, (notice) => {
     if (isMine(notice)) return;
     if (notice.changed === "everything" || notice.pid === pid) void local.read();
     if (notice.changed === "everything" || notice.changed === "dictionary") void studio.read();
   });
   useEffect(() => {
-    const timer = window.setTimeout(() => {
-      speechApi.dictionaryCounts(pid).then((r) => setCounts(r.counts), () => undefined);
+    if (!countRequest) return;
+    let active = true;
+    const timer = window.setTimeout(async () => {
+      try {
+        const { counts } = await speechApi.dictionaryCounts(pid);
+        if (active) setCountResult({ request: countRequest, counts, error: null });
+      } catch (problem) {
+        if (active) setCountResult({ request: countRequest, counts: null, error: errorText(problem) });
+      }
     }, 400);
-    return () => window.clearTimeout(timer);
-  }, [pid, projectEntries, global, countsEpoch]);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+    };
+  }, [pid, countRequest]);
   const close = async () => {
     if (closing.current || conflict) return;
     closing.current = true;
@@ -367,10 +387,11 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
             <button className={field} disabled={page === pages} onClick={() => setPage(pages)}>{t("dict.lastPage")}</button>
           </nav>
         )}
-        {(error || importError || local.error || studio.error) && (
+        {(error || importError || local.error || studio.error || countError) && (
           <div role="alert" className="mx-5 mb-2 px-3 py-2 rounded-lg border border-[var(--color-warn)]/40 text-[12px] text-[var(--color-warn)] break-words">
             {error && <p>{error}</p>}
             {importError && <p>{importError}</p>}
+            {countError && <p>{t("dict.count")}: {countError} <button onClick={refresh}>{t("speech.conflictRetry")}</button></p>}
             {local.error && <p>{t("dict.project")}: {local.error}</p>}
             {studio.error && <p>{t("dict.global")}: {studio.error}</p>}
             {!entries && selected.error && <button onClick={() => void selected.read()}>{t("speech.conflictRetry")}</button>}
@@ -383,7 +404,7 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
             {ready && !shown.length && <p className="py-10 text-center text-[13px] text-[var(--color-muted)]">{filtered ? t("dict.nothingFound") : t("dict.empty")}</p>}
             <ol start={offset + 1} className="space-y-1">
               {rows.map((e, i) => {
-                const n = counts[e.id] ?? 0;
+                const n = counts ? counts[e.id] ?? 0 : null;
                 const expanded = open === e.id;
                 return (
                   <li key={e.id} className={`rounded-lg border ${e.enabled ? "border-[var(--color-border)]" : "border-dashed border-[var(--color-border)] opacity-60"}`}>
@@ -395,7 +416,7 @@ function DictionaryEditor({ pid, project, onSaved, onClose }: DictionaryProps) {
                       <input value={e.find} onChange={(ev) => patch(e.id, { find: ev.target.value })} placeholder={t("dict.find")} aria-label={t("dict.find")} className={`${field} flex-1 min-w-0 mono`} />
                       <span className="text-[var(--color-muted)]">→</span>
                       <input value={e.say} onChange={(ev) => patch(e.id, { say: ev.target.value })} placeholder={t(e.kind === "phonemes" ? "dict.sayPhonemes" : "dict.say")} aria-label={t("dict.say")} className={`${field} flex-1 min-w-0 mono`} />
-                      <span title={t("dict.count")} className={`w-9 text-right tabnum text-[11px] ${n ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>{n}</span>
+                      <span title={t("dict.count")} className={`w-9 text-right tabnum text-[11px] ${n ? "text-[var(--color-accent)]" : "text-[var(--color-muted)]"}`}>{n?.toLocaleString(i18n?.language)}</span>
                       <button onClick={() => patch(e.id, { review: e.review === "approved" ? "fix" : e.review === "fix" ? "" : "approved" })}
                         className={`p-1 rounded ${e.review === "approved" ? "text-[var(--color-accent)]" : e.review === "fix" ? "text-[var(--color-warn)]" : "text-[var(--color-muted)] hover:text-[var(--color-text)]"}`}
                         {...named(t(`dict.review_${e.review || "none"}`))}>{e.review === "approved" ? <CheckCircle2 size={13} /> : e.review === "fix" ? <AlertTriangle size={13} /> : <Circle size={13} />}</button>

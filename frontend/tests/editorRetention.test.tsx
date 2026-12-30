@@ -101,6 +101,116 @@ const field = (id: string) => row(id).querySelector("textarea")!;
 const side = () => document.querySelector<HTMLElement>('aside[aria-label="speech.blockPanel"]')!;
 const toggle = (id: string) => row(id).querySelector<HTMLButtonElement>('[aria-label="speech.blockPanel"]')!;
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+const repairButton = (id = "b") => row(id).querySelector<HTMLButtonElement>('[aria-label="speech.fragmentRevoice"]')!;
+const importFile = () => side().querySelector<HTMLInputElement>('input[accept="audio/*,video/*"]')!;
+const acceptCloning = () => vi.spyOn(api, "capabilities").mockResolvedValue({
+  device: "cpu", tts_quant: "Q8", asr_model: "whisper", asr_label: "Whisper", ffmpeg: true,
+  languages: ["en"], voice_modes: ["clone"], selection: { clone_terms_ok: "1" },
+});
+
+function recordedBook(name: string, pinned = false) {
+  const result = book();
+  const line = result.chapters[0].blocks[1];
+  line.own_ref = { file: name, text: line.text, whole: false };
+  const fresh = { ...take(4), text: line.text, source: "own", file: name + ".wav", cut: [0, 0.9] as [number, number] };
+  line.takes.push(fresh);
+  if (pinned) line.pinned = line.active;
+  else line.active = fresh.n;
+  return result;
+}
+
+function beginImport(keep: boolean) {
+  const file = new File(["recording"], "speech.wav");
+  const input = importFile();
+  const box = Array.from(side().querySelectorAll("label")).find(x => x.textContent?.includes("speech.ownRefKeep"))!
+    .querySelector<HTMLInputElement>("input")!;
+  if (box.checked !== keep) act(() => box.click());
+  Object.defineProperty(input, "files", { configurable: true, value: [file] });
+  return () => input.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+it.each([true, false])("guards the real row through multipart and committed refresh (keep=%s)", async keep => {
+  await editor();
+  acceptCloning();
+  let reply!: (response: Response) => void;
+  const multipart = vi.fn<typeof fetch>(() => new Promise(resolve => { reply = resolve; }));
+  vi.stubGlobal("fetch", multipart);
+  act(() => toggle("b").click());
+  const upload = beginImport(keep);
+  const old = repairButton();
+  await act(async () => { upload(); upload(); old.click(); });
+  expect(multipart).toHaveBeenCalledTimes(1);
+  const [path, options] = multipart.mock.calls[0];
+  expect(path).toMatch(/\/projects\/book\/blocks\/b\/ref$/);
+  const form = options!.body as FormData;
+  expect(form.get("keep")).toBe(keep ? "1" : null);
+  expect((form.get("file") as File).name).toBe("speech.wav");
+  expect(repairButton().disabled).toBe(true);
+  expect(repairButton("c").disabled).toBe(false);
+  const accepted = recordedBook("confirmed", !keep);
+  if (!keep) accepted.chapters[0].blocks[1].takes.pop();
+  let install!: (value: typeof accepted) => void;
+  vi.mocked(speechApi.get).mockImplementationOnce(() => new Promise(resolve => { install = resolve; }));
+  await act(async () => { reply(Response.json(accepted)); });
+  expect(repairButton().disabled).toBe(true);
+  act(() => { repairButton().click(); toggle("c").click(); });
+  act(() => toggle("b").click());
+  expect(repairButton().disabled).toBe(true);
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await act(async () => { install(structuredClone(accepted)); });
+  expect(repairButton().disabled).toBe(false);
+  if (keep) expect(side().textContent).toContain("recordedEdit.active");
+  await act(async () => repairButton().click());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  expect(multipart).toHaveBeenCalledTimes(1);
+});
+
+it.each(["conflicting", "failed"])("recovers the %s recording read without repeating the upload", async problem => {
+  await editor();
+  acceptCloning();
+  const post = vi.spyOn(speechApi, "setOwnRef").mockResolvedValue(recordedBook("original"));
+  const get = vi.mocked(speechApi.get);
+  if (problem === "failed") get.mockRejectedValueOnce(new Error("offline"));
+  else get.mockResolvedValueOnce(recordedBook("other"));
+  act(() => toggle("b").click());
+  const upload = beginImport(true);
+  await act(async () => { upload(); });
+  expect(post).toHaveBeenCalledOnce();
+  expect(repairButton().disabled).toBe(true);
+  get.mockResolvedValueOnce(recordedBook("pinned", true));
+  const retry = Array.from(side().querySelectorAll("button")).find(x => x.textContent === "recordedEdit.retry")!;
+  await act(async () => { retry.click(); });
+  expect(post).toHaveBeenCalledOnce();
+  expect(repairButton().disabled).toBe(false);
+  expect(side().textContent).not.toContain("recordedEdit.active");
+});
+
+it("an old upload cannot reload or unlock a new session for the same pid", async () => {
+  const { ui, rerender } = await editor();
+  acceptCloning();
+  const releases: Array<(value: ReturnType<typeof book>) => void> = [];
+  vi.spyOn(speechApi, "setOwnRef").mockImplementation(() => new Promise(resolve => releases.push(resolve)));
+  const start = async () => {
+    act(() => toggle("b").click());
+    const upload = beginImport(true);
+    await act(async () => { upload(); });
+    expect(repairButton().disabled).toBe(true);
+  };
+  await start();
+  await rerender(ui("other"));
+  await rerender(ui("book"));
+  await start();
+  const get = vi.mocked(speechApi.get);
+  const reads = get.mock.calls.length;
+  await act(async () => releases[0](recordedBook("old")));
+  expect(get.mock.calls).toHaveLength(reads);
+  expect(repairButton().disabled).toBe(true);
+  get.mockResolvedValueOnce(recordedBook("new"));
+  await act(async () => releases[1](recordedBook("new")));
+  expect(get.mock.calls).toHaveLength(reads + 1);
+  expect(repairButton().disabled).toBe(false);
+});
+
 function pointer(target: EventTarget, type: string, pointerId = 1) {
   act(() => { target.dispatchEvent(new PointerEvent(type, { pointerId, bubbles: true, cancelable: true })); });
 }

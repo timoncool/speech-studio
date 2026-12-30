@@ -48,11 +48,13 @@ impl Dictionary {
                 .map_err(|e| DlError::new("invalid_installation", e.to_string()))?;
         }
         let stress = self == Self::IpaStressRu;
-        let owner = if stress { "ipa-stress-ru" } else { "ruaccent" };
-        if !all.iter().any(|c| c.id == owner) {
+        let plan = if stress {
+            setup::ipa_stress_ru_plan(data, models, all)?
+        } else if all.iter().any(|c| c.id == "ruaccent") {
+            TransferPlan::addressed(data, models, all, &[("ruaccent", rel)])?
+        } else {
             return Err(DlError::new("blocked_external_asset", rel));
-        }
-        let plan = TransferPlan::addressed(data, models, all, &[(owner, rel)])?;
+        };
         let expected = if stress {
             "https://raw.githubusercontent.com/alexeydott/uccharan/115092916e32e6c039ed80592dc710311d0654f0/data/packs/stress-ru.ucd".to_owned()
         } else {
@@ -93,7 +95,7 @@ pub(crate) fn status(data: &Path, models: &Path, catalog: fn() -> Vec<Component>
             Ok(ready) => (Some(ready), None),
             Err(e) => (None, Some(e.code)),
         };
-        json!({"id":id,"source":source,"version":version,"size":size,"sha256":sha,
+        let mut row = json!({"id":id,"source":source,"version":version,"size":size,"sha256":sha,
             "sharedComponent":(!stress).then_some("ruaccent"),
             "license":if stress {"CC-BY-SA-4.0"} else {"MIT"},
             "terms":if stress {
@@ -101,7 +103,11 @@ pub(crate) fn status(data: &Path, models: &Path, catalog: fn() -> Vec<Component>
             } else {
                 "https://github.com/alexeydott/uccharan/blob/ef1bd1f75824c6073b7e65e200464e51a1fb8e65/data/ruaccent-dictionaries/LICENSE.ruaccent"
             },
-            "installed":installed,"reason":reason})
+            "installed":installed,"reason":reason});
+        if stress {
+            row["attribution"] = json!("Wiktionary contributors via kaikki.org");
+        }
+        row
     })).expect("dictionary status values")
 }
 

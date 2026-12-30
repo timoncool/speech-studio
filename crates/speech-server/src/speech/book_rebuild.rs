@@ -43,30 +43,55 @@ fn key(text: &str) -> String {
     crate::speech::text::visible(text).chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).map(|c| if c == 'ё' { 'е' } else { c }).collect()
 }
 
-/// The first run of unused old blocks, in their order, whose letters make `want`.
-fn run_for(want: &str, keys: &[String], used: &[bool], chapter: Range<usize>) -> Option<Range<usize>> {
+enum Search<'a> {
+    Own(&'a Range<usize>),
+    Moved(&'a [Range<usize>]),
+}
+
+fn run_for(
+    want: &str,
+    keys: &[String],
+    used: &[bool],
+    search: Search<'_>,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<Option<Range<usize>>, String> {
     if want.is_empty() {
-        return None;
+        return Ok(None);
     }
-    for start in chapter.start..chapter.end {
-        if used[start] || keys[start].is_empty() || !want.starts_with(keys[start].as_str()) {
-            continue;
-        }
-        let mut have = 0;
-        for end in start..chapter.end {
-            if used[end] {
-                break;
+    let chapters = match search {
+        Search::Own(range) => std::slice::from_ref(range),
+        Search::Moved(ranges) => ranges,
+    };
+    let mut candidate = None;
+    for chapter in chapters {
+        for start in chapter.clone() {
+            if start % 1024 == 1023 {
+                check()?;
             }
-            if !want[have..].starts_with(keys[end].as_str()) {
-                break;
+            if used[start] || keys[start].is_empty() || !want.starts_with(keys[start].as_str()) {
+                continue;
             }
-            have += keys[end].len();
-            if have == want.len() {
-                return Some(start..end + 1);
+            let mut have = 0;
+            for end in start..chapter.end {
+                if used[end] || !want[have..].starts_with(keys[end].as_str()) {
+                    break;
+                }
+                have += keys[end].len();
+                if have == want.len() {
+                    if matches!(search, Search::Own(_)) {
+                        return Ok(Some(start..end + 1));
+                    }
+                    // Even overlapping starts in the same chapter are distinct possible recordings.
+                    if candidate.is_some() {
+                        return Ok(None);
+                    }
+                    candidate = Some(start..end + 1);
+                    break;
+                }
             }
         }
     }
-    None
+    Ok(candidate)
 }
 
 /// The project with its chapters made anew from `chapters`, the blocks of unchanged paragraphs kept. A chapter keeps
@@ -126,7 +151,10 @@ pub(super) fn rebuild_with_cancel_limit(
         for para in chapter.text.split("\n\n").map(str::trim).filter(|p| !p.is_empty()) {
             check()?;
             let want = key(para);
-            let reserved = source.and_then(|(i, _)| run_for(&want, &keys, &used, ranges[i].clone()));
+            let reserved = match source {
+                Some((i, _)) => run_for(&want, &keys, &used, Search::Own(&ranges[i]), check)?,
+                None => None,
+            };
             if let Some(run) = &reserved {
                 used[run.clone()].fill(true);
             }
@@ -148,17 +176,12 @@ pub(super) fn rebuild_with_cancel_limit(
                 }
                 continue;
             }
-            let matched = reserved.or_else(|| {
-                // Without an owning chapter, two possible source chapters make the take ambiguous.
-                let mut candidates = ranges.iter().filter_map(|range| run_for(&want, &keys, &used, range.clone()));
-                let run = candidates.next()?;
-                if candidates.next().is_some() {
-                    return None;
-                }
-                used[run.clone()].fill(true);
-                Some(run)
-            });
+            let matched = match reserved {
+                Some(run) => Some(run),
+                None => run_for(&want, &keys, &used, Search::Moved(&ranges), check)?,
+            };
             if let Some(run) = matched {
+                used[run.clone()].fill(true);
                 stats.kept += run.len();
                 made.extend(run.map(|i| std::mem::take(&mut blocks[i])));
             } else {
@@ -293,6 +316,62 @@ mod tests {
         assert_eq!(made[2].pause_ms, None);
         assert!(made[2].takes.is_empty());
         assert!(new.chapters[1].blocks[0].takes.is_empty());
+    }
+
+    #[test]
+    fn only_the_owning_chapter_can_take_repeated_approved_lines_in_order() {
+        let mut old = SpeechProject::default();
+        let mut lines = Vec::new();
+        for (speaker, file, start) in [("Анна", "anna.wav", 1.0), ("Борис", "boris.wav", 7.0)] {
+            let mut line = block(speaker, "Всё т+ихо.", 1);
+            line.takes[0].file = file.into();
+            line.active = Some(1);
+            line.pinned = Some(1);
+            line.review = "approved".into();
+            line.start = Some(start);
+            line.end = Some(start + 1.0);
+            lines.push(line);
+        }
+        old.chapters.push(Chapter { id: "a".into(), title: "А".into(), blocks: lines });
+        let before = old.clone();
+        let chapters = [
+            NewChapter { title: "Б".into(), text: "Все тихо!".into() },
+            NewChapter { title: "А".into(), text: "Все тихо!\n\nВсё тихо.".into() },
+        ];
+        for count in [1, 2] {
+            let selected = &chapters[..count];
+            let kept = if count == 1 { 0 } else { 2 };
+            let expected = Stats { kept, added: 1, dropped: 2 - kept, dropped_voiced: 2 - kept };
+            for (new, stats) in [
+                rebuild(&old, selected, "Р", None),
+                rebuild_with_cancel(&old, selected, "Р", None, &|| Ok(())).unwrap(),
+            ] {
+                assert_eq!(stats, expected);
+                let fresh = &new.chapters[0].blocks[0];
+                assert!(old.blocks().all(|line| line.id != fresh.id));
+                assert_eq!(fresh.speaker, "Р");
+                assert_ne!(fresh.review, "approved");
+                assert!(fresh.takes.is_empty());
+                assert_eq!((fresh.active, fresh.pinned, fresh.start, fresh.end), (None, None, None, None));
+                if count == 2 {
+                    assert_eq!(new.chapters[1], before.chapters[0]);
+                }
+                assert_eq!(old, before);
+            }
+        }
+    }
+
+    #[test]
+    fn overlapping_split_runs_are_not_a_unique_move() {
+        let mut old = SpeechProject::default();
+        old.chapters.push(Chapter {
+            id: "a".into(), title: "А".into(),
+            blocks: ["Анна", "Борис", "Вера"].map(|speaker| block(speaker, "Да", 1)).to_vec(),
+        });
+        let chapters = [NewChapter { title: "Б".into(), text: "Да, да.".into() }];
+        let (new, stats) = rebuild(&old, &chapters, "Р", None);
+        assert_eq!(stats, Stats { kept: 0, added: 1, dropped: 3, dropped_voiced: 3 });
+        assert!(new.chapters[0].blocks[0].takes.is_empty());
     }
 
     #[test]

@@ -451,7 +451,7 @@ export const speechApi = {
     form.append("file", file, file.name);
     if (whole) form.append("whole", "1");
     if (keep) form.append("keep", "1");
-    return fetch(`${BASE}/projects/${pid}/blocks/${block}/ref`, { method: "POST", body: form }).then(coded<SpeechProject>);
+    return apiFetch(`${BASE}/projects/${pid}/blocks/${block}/ref`, { method: "POST", body: form }).then(coded<SpeechProject>);
   },
   bookPreview: (file: File, request = newBookRequest(), uploaded?: () => void) => {
     const form = new FormData();

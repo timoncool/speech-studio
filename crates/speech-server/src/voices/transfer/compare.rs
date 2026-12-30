@@ -88,7 +88,11 @@ mod tests {
             "revision":lib::voice_revision(&p.voices_dir, "A").unwrap(),
             "span":0..16000, "rate":16000, "mode":mode,
             "ref_text":(mode == "ref_text").then_some("Source"),
-            "seed":seed, "params":{"seed":seed}, "engine":"qwen", "version":"1"
+            "seed":seed, "params":crate::engines::tts_host::Params {
+                seed, seed_mode: "fixed".into(), ..Default::default()
+            },
+            "engine":crate::engines::qwen_tts::ENGINE, "version":"1", "lang":"en",
+            "automatic_stress":false, "engine_text":"Trial", "temperature":0.7
         });
         super::super::finish(&p.voices_dir, lib::VoiceCard::default(), "en", "Trial", audio,
             &|_| {}, Some(recipe), || Ok(())).unwrap()["id"].as_str().unwrap().into()
@@ -113,12 +117,16 @@ mod tests {
             assert_eq!(response.status(), 206);
             assert_eq!(axum::body::to_bytes(response.into_body(), 4).await.unwrap(), &fs::read(&path).unwrap()[2..6]);
         }
+        assert!(reveal(&p, &owner, [&first, &second]).is_err());
+        sampled(&p, &owner, &first).unwrap();
+        sampled(&p, &owner, &second).unwrap();
         let result = reveal(&p, &owner, [&first, &second]).unwrap();
         assert_eq!(result["comparable"], true);
         assert!(keep_selected(&p, &owner, &second, "New", None, Some((&reference, "stale"))).is_err());
         assert!(!tmp.path().join("New.wav").exists());
         assert!(result.get("wespeaker").is_none() && result.get("winner").is_none());
         for other in [trial(&p, &reference, "timbre", 0), trial(&p, &reference, "ref_text", 1)] {
+            sampled(&p, &owner, &other).unwrap();
             assert_eq!(reveal(&p, &owner, [&first, &other]).unwrap()["comparable"], false);
         }
         fs::write(preview_root(&p.voices_dir).join(&first).join(AUDIO_FILE), b"changed").unwrap();
@@ -127,6 +135,81 @@ mod tests {
         fs::write(tmp.path().join("A.txt"), "changed").unwrap();
         assert!(keep_selected(&p, &owner, &second, "New", None, Some((&reference, &generation))).is_err());
         assert!(!tmp.path().join("New.wav").exists());
+    }
+
+    #[tokio::test]
+    async fn reveal_over_http_requires_two_live_samples_from_the_author_window() {
+        use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
+        use tower::ServiceExt;
+
+        let (tmp, p) = fixture();
+        let mut state = crate::AppState::new(tmp.path());
+        state.voices_dir = p.voices_dir.clone();
+        state.models_root = p.models_root.clone();
+        let router = crate::build_router(state);
+        let send = |window: &str, agent: bool, body: Value| {
+            let mut request = Request::post("/voices/transfer/reveal")
+                .header("host", "localhost").header("origin", "http://localhost")
+                .header("content-type", "application/json").header("x-speech-window", window);
+            if agent {
+                request = request.header("x-speech-agent", "1");
+            }
+            router.clone().oneshot(request.body(Body::from(body.to_string())).unwrap())
+        };
+        let owner = "window:main";
+        let reference = REFERENCES.prepare(&p, owner, serde_json::from_value(json!({
+            "name":"A","source":"current","span":{"start":0,"end":16000},"lang":"en","draft":"Source"
+        })).unwrap()).unwrap()["reference_id"].as_str().unwrap().to_owned();
+        let expiring = REFERENCES.prepare(&p, owner, serde_json::from_value(json!({
+            "name":"A","source":"current","span":{"start":0,"end":16000},"lang":"en","draft":"Source"
+        })).unwrap()).unwrap()["reference_id"].as_str().unwrap().to_owned();
+        let [first, second, same, different, stale] = crate::app::RequestContext::new(owner.into(), None)
+            .run(async {
+                [trial(&p, &reference, "timbre", 0), trial(&p, &reference, "ref_text", 0),
+                 trial(&p, &reference, "timbre", 0), trial(&p, &reference, "ref_text", 1),
+                 trial(&p, &expiring, "ref_text", 0)]
+            }).await;
+        let pair = json!({"ids":[second, first]});
+        assert_eq!(send("main", true, pair.clone()).await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert_eq!(send("main", false, json!({"ids":[first,first]})).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        assert_eq!(send("other", false, json!({"ids":[first,second],"owner":owner})).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        for id in [&first, &second, &same, &different, &stale] {
+            let request = Request::get(format!("/voices/transfer/sample?id={id}"))
+                .header("host", "localhost").header("origin", "http://localhost")
+                .header("x-speech-window", "main").body(Body::empty()).unwrap();
+            let response = router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert!(!to_bytes(response.into_body(), 100_000).await.unwrap().is_empty());
+            if id == &first {
+                assert_eq!(send("main", false, pair.clone()).await.unwrap().status(), StatusCode::GONE);
+            }
+        }
+        let denied = send("other", false, pair.clone()).await.unwrap();
+        assert_eq!(denied.status(), StatusCode::GONE);
+        let error: Value = serde_json::from_slice(&to_bytes(denied.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(error["error"], "transfer_gone");
+        for (left, mode, comparable) in [
+            (&second, "ref_text", true), (&same, "timbre", false),
+            (&different, "ref_text", false), (&stale, "ref_text", false),
+        ] {
+            let response = send("main", false, json!({"ids":[left,first]})).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()["cache-control"], "no-store");
+            let value: Value = serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+            assert_eq!(value, json!({"ids":[left,first],"modes":[mode,"timbre"],"comparable":comparable}));
+        }
+        REFERENCES.expire(&expiring);
+        assert_eq!(send("main", false, json!({"ids":[first,stale]})).await.unwrap().status(), StatusCode::GONE);
+        let root = preview_root(&p.voices_dir);
+        {
+            let mut tickets = TICKETS.lock().unwrap();
+            Arc::get_mut(tickets.get_mut(&root.join(&same)).unwrap()).unwrap().expires = Instant::now();
+        }
+        assert_eq!(send("main", false, json!({"ids":[first,same]})).await.unwrap().status(), StatusCode::GONE);
+        fs::write(root.join(&different).join(AUDIO_FILE), b"changed").unwrap();
+        assert_eq!(send("main", false, json!({"ids":[first,different]})).await.unwrap().status(), StatusCode::GONE);
+        fs::write(tmp.path().join("A.txt"), "changed").unwrap();
+        assert_eq!(send("main", false, pair).await.unwrap().status(), StatusCode::GONE);
     }
 
     fn legacy(p: &VoicePaths, expired: bool) -> String {
@@ -216,7 +299,7 @@ pub(in crate::voices) fn sampled(p: &VoicePaths, owner: &str, id: &str) -> Resul
     if super::valid_id(id) {
         let tickets = TICKETS.lock().map_err(|e| e.to_string())?;
         if let Some(ticket) = tickets.get(&preview_root(&p.voices_dir).join(id)) {
-            if ticket.owner == owner && ticket.conversion.is_some() {
+            if ticket.owner == owner && ticket.legacy.is_none() {
                 ticket.sampled.store(true, std::sync::atomic::Ordering::Release);
             }
         }
@@ -246,8 +329,8 @@ pub(in crate::voices) fn keep_selected(
     binding: Option<(&str, &str)>,
 ) -> Result<Value, String> {
     checked(p, owner, id, |ticket, source, mut preview, audio| {
-        if ticket.conversion.is_some() && (variant.is_some()
-            || !ticket.sampled.load(std::sync::atomic::Ordering::Acquire))
+        if (ticket.conversion.is_some() && variant.is_some())
+            || (preview.recipe.is_some() && !ticket.sampled.load(std::sync::atomic::Ordering::Acquire))
         {
             return Err(gone());
         }
@@ -290,11 +373,35 @@ pub(in crate::voices) fn keep_selected(
 }
 
 pub(in crate::voices) fn reveal(p: &VoicePaths, owner: &str, ids: [&str; 2]) -> Result<Value, String> {
-    let load = |id: &str| checked(p, owner, id, |_, _, preview, _| {
-        Ok((preview.text, preview.recipe.ok_or_else(gone)?))
+    if ids[0] == ids[1] {
+        return Err(gone());
+    }
+    let load = |id: &str| checked(p, owner, id, |ticket, _, preview, _| {
+        if ticket.conversion.is_some() || ticket.legacy.is_some()
+            || !ticket.sampled.load(std::sync::atomic::Ordering::Acquire)
+            || *ticket.saved.lock().map_err(|e| e.to_string())?
+        {
+            return Err(gone());
+        }
+        let recipe = preview.recipe.ok_or_else(gone)?;
+        let engine = recipe["engine"].as_str().and_then(crate::engines::get).ok_or_else(gone)?;
+        let params: crate::engines::tts_host::Params =
+            serde_json::from_value(recipe["params"].clone()).map_err(|_| gone())?;
+        if engine.clone != "ref_text" || !crate::engines::supports(&engine, &preview.card.lang)
+            || (engine.ref_text_required && recipe["mode"] != "ref_text")
+            || params.checked().is_err() || params.seed_mode != "fixed" || recipe["seed"].as_u64() != Some(params.seed)
+            || recipe["params"] != json!(params) || recipe["lang"] != preview.card.lang
+            || !recipe["temperature"].is_number() || !recipe["automatic_stress"].is_boolean()
+            || ["version", "engine_text", "lang"].iter().any(|key| {
+                recipe[*key].as_str().is_none_or(|value| value.trim().is_empty())
+            })
+        {
+            return Err(gone());
+        }
+        Ok((preview.text, recipe, ticket.expires))
     });
-    let (left_text, mut left) = load(ids[0])?;
-    let (right_text, mut right) = load(ids[1])?;
+    let (left_text, mut left, left_expiry) = load(ids[0])?;
+    let (right_text, mut right, right_expiry) = load(ids[1])?;
     let mut measurements = Vec::new();
     let mut modes = Vec::new();
     for (id, recipe) in ids.into_iter().zip([&mut left, &mut right]) {
@@ -311,8 +418,10 @@ pub(in crate::voices) fn reveal(p: &VoicePaths, owner: &str, ids: [&str; 2]) -> 
         }
         modes.push(mode);
     }
-    let comparable = modes[0] != modes[1] && left_text == right_text && left == right
-        && left["seed"].is_u64() && left["seed"] == left["params"]["seed"];
+    if Instant::now() >= left_expiry.min(right_expiry) {
+        return Err(gone());
+    }
+    let comparable = modes[0] != modes[1] && left_text == right_text && left == right;
     let mut result = json!({"ids":ids, "modes":modes, "comparable":comparable});
     if !measurements.is_empty() {
         result["wespeaker"] = json!(measurements);

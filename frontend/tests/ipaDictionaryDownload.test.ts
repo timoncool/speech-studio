@@ -10,6 +10,7 @@ const sources = ["uccharan_stress_ru", "ruaccent_homographs", "ruaccent_yo_homog
 const rows = () => ids.map((id, index) => ({
   id, source: sources[index], version: "1.2.2", sha256: "a".repeat(64), size: 100,
   license: index ? "MIT" : "CC-BY-SA-4.0", installed: false, reason: null,
+  attribution: index ? undefined : "Wiktionary contributors via kaikki.org",
   terms: index
     ? "https://github.com/alexeydott/uccharan/blob/ef1bd1f75824c6073b7e65e200464e51a1fb8e65/data/ruaccent-dictionaries/LICENSE.ruaccent"
     : "https://github.com/alexeydott/uccharan/blob/115092916e32e6c039ed80592dc710311d0654f0/DATA_LICENSES.md",
@@ -38,6 +39,8 @@ it("shows exactly three licenses before consent and cancels without a write", as
   const { container } = await open();
   const cards = Array.from(container.querySelectorAll<HTMLElement>("[data-dictionary]"));
   expect(cards.map(card => card.dataset.dictionary)).toEqual(ids);
+  expect(cards[0].textContent).toContain("Wiktionary contributors via kaikki.org");
+  expect(cards[1].textContent).not.toContain("Wiktionary");
   cards.forEach((card, index) => expect(card.querySelector("a")?.href).toBe(rows()[index].terms));
   const button = cards[1].querySelector("button")!;
   await act(async () => button.click());

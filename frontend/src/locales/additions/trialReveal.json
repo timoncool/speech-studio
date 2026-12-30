@@ -1,0 +1,114 @@
+{
+  "en": {
+    "trialReveal": {
+      "loading": "Checking trials…",
+      "gone": "A trial expired or is no longer accessible.",
+      "failed": "Could not verify this pair.",
+      "retry": "Retry",
+      "comparable": "Comparable trials",
+      "different": "Conditions differ. These trials are not directly comparable.",
+      "seed": "Seed: {{value}}",
+      "auto": "Automatic stress on",
+      "manual": "Automatic stress off",
+      "score": "WeSpeaker: {{value}}",
+      "unavailable": "Similarity unavailable",
+      "limits": "WeSpeaker estimates voice similarity, not accent or naturalness. Background noise can affect the score."
+    }
+  },
+  "ru": {
+    "trialReveal": {
+      "loading": "Проверяем пробы…",
+      "gone": "Срок действия пробы истёк или доступ к ней закрыт.",
+      "failed": "Не удалось проверить эту пару.",
+      "retry": "Повторить",
+      "comparable": "Пробы сопоставимы",
+      "different": "Условия различаются. Пробы нельзя сравнивать напрямую.",
+      "seed": "Начальное значение (seed): {{value}}",
+      "auto": "Автоударения включены",
+      "manual": "Автоударения выключены",
+      "score": "Оценка WeSpeaker: {{value}}",
+      "unavailable": "Оценка сходства недоступна",
+      "limits": "WeSpeaker оценивает сходство голосов, но не акцент и не естественность речи. Фоновый шум может исказить оценку."
+    }
+  },
+  "zh": {
+    "trialReveal": {
+      "loading": "正在核对样本…",
+      "gone": "样本已过期或无法访问。",
+      "failed": "无法核对此组样本。",
+      "retry": "重试",
+      "comparable": "样本可比",
+      "different": "条件不同，无法直接比较这些样本。",
+      "seed": "随机种子：{{value}}",
+      "auto": "已开启自动重音",
+      "manual": "已关闭自动重音",
+      "score": "WeSpeaker 评分：{{value}}",
+      "unavailable": "无法获取相似度",
+      "limits": "WeSpeaker 估算声音相似度，不评价口音或自然度。背景噪声可能影响评分。"
+    }
+  },
+  "es": {
+    "trialReveal": {
+      "loading": "Verificando las pruebas…",
+      "gone": "Una prueba ha caducado o ya no está disponible.",
+      "failed": "No se pudo verificar este par.",
+      "retry": "Reintentar",
+      "comparable": "Pruebas comparables",
+      "different": "Las condiciones son distintas. No se pueden comparar directamente estas pruebas.",
+      "seed": "Semilla: {{value}}",
+      "auto": "Acentuación automática activada",
+      "manual": "Acentuación automática desactivada",
+      "score": "Puntuación de WeSpeaker: {{value}}",
+      "unavailable": "Similitud no disponible",
+      "limits": "WeSpeaker estima la similitud de las voces, no el acento ni la naturalidad. El ruido de fondo puede alterar la puntuación."
+    }
+  },
+  "pt": {
+    "trialReveal": {
+      "loading": "Verificando os testes…",
+      "gone": "Um teste expirou ou não está mais acessível.",
+      "failed": "Não foi possível verificar este par.",
+      "retry": "Tentar novamente",
+      "comparable": "Testes comparáveis",
+      "different": "As condições são diferentes. Não é possível comparar estes testes diretamente.",
+      "seed": "Semente: {{value}}",
+      "auto": "Acentuação automática ativada",
+      "manual": "Acentuação automática desativada",
+      "score": "Pontuação do WeSpeaker: {{value}}",
+      "unavailable": "Sem medida de semelhança",
+      "limits": "O WeSpeaker estima a semelhança entre vozes, não o sotaque nem a naturalidade. O ruído de fundo pode afetar a pontuação."
+    }
+  },
+  "fr": {
+    "trialReveal": {
+      "loading": "Vérification des essais…",
+      "gone": "Un essai a expiré ou n’est plus accessible.",
+      "failed": "Impossible de vérifier cette paire.",
+      "retry": "Réessayer",
+      "comparable": "Essais comparables",
+      "different": "Les conditions diffèrent. Ces essais ne sont pas directement comparables.",
+      "seed": "Graine : {{value}}",
+      "auto": "Accentuation automatique activée",
+      "manual": "Accentuation automatique désactivée",
+      "score": "Score WeSpeaker : {{value}}",
+      "unavailable": "Mesure de similarité indisponible",
+      "limits": "WeSpeaker estime la similarité des voix, sans évaluer l’accent ni le naturel. Le bruit de fond peut fausser le score."
+    }
+  },
+  "tr": {
+    "trialReveal": {
+      "loading": "Denemeler doğrulanıyor…",
+      "gone": "Bir denemenin süresi doldu veya denemeye artık erişilemiyor.",
+      "failed": "Bu çift doğrulanamadı.",
+      "retry": "Yeniden dene",
+      "comparable": "Denemeler karşılaştırılabilir",
+      "different": "Koşullar farklı. Bu denemeler doğrudan karşılaştırılamaz.",
+      "seed": "Tohum değeri: {{value}}",
+      "auto": "Otomatik vurgu açık",
+      "manual": "Otomatik vurgu kapalı",
+      "score": "WeSpeaker puanı: {{value}}",
+      "unavailable": "Benzerlik ölçümü yok",
+      "limits": "WeSpeaker ses benzerliğini tahmin eder, aksanı veya doğallığı değerlendirmez. Arka plan gürültüsü puanı etkileyebilir."
+    }
+  }
+}

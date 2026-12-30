@@ -95,6 +95,20 @@ describe("the playback session's own model", () => {
 const at = (id: string, review: Block["review"] = ""): Pick<Block, "id" | "review"> => ({ id, review });
 
 describe("which blocks a voicing run covers", () => {
+  it("requires both the explicit selection and the suffix", () => {
+    const run = { ids: ["a", "b"], suffix: ["b", "c"], forced: true };
+    expect(runCovers(run, at("a"), pending)).toBe(false);
+    expect(runCovers(run, at("b"), pending)).toBe(true);
+    expect(runCovers(run, at("c"), pending)).toBe(false);
+  });
+
+  it("only overrides active approval for an explicitly forced local take", () => {
+    const approved = at("a", "approved");
+    expect(runCovers({ ids: ["a"] }, approved, ready, "higgs")).toBe(false);
+    expect(runCovers({ ids: ["a"], forced: true }, approved, ready, "google")).toBe(false);
+    expect(runCovers({ ids: ["a"], forced: true }, approved, ready, "higgs")).toBe(true);
+  });
+
   it("covers every ready block a forced whole-project run re-voices", () => {
     // "Voice all again" re-voices ready blocks: the ready block being voiced must show the stop action, so it is part of
     // the run.

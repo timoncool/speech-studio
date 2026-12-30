@@ -363,8 +363,11 @@ pub(crate) struct ReferenceQuery {
     reference_id: String,
 }
 
+mod reveal;
+
 struct Reference {
     reviews: voice_transfer::snapshot::Reviews,
+    expiry: tokio::task::JoinHandle<()>,
     deadline: std::time::Instant,
     generation: String,
     lang: String,
@@ -435,30 +438,31 @@ impl References {
         reviews.with_review(p, owner, &id, |_| Ok(()))?;
         let mut entries = self.0.lock().map_err(|_| "reference cache poisoned")?;
         let now = std::time::Instant::now();
-        entries.retain(|_, entry| entry.deadline > now);
+        entries.retain(|_, entry| entry.deadline > now && !entry.expiry.is_finished());
         if entries.len() >= 128 {
             return Err("reference cache full".into());
         }
         result["expires_in_s"] = json!(deadline.checked_duration_since(now).ok_or_else(|| t!("voice-transfer-gone"))?.as_secs());
         let generation = uuid::Uuid::new_v4().to_string();
         result["generation"] = json!(generation);
-        entries.insert(id.clone(), Reference { reviews, deadline, generation, lang });
         let cache = std::sync::Arc::downgrade(&self.0);
-        tokio::spawn(async move {
+        let expiring = id.clone();
+        let expiry = tokio::spawn(async move {
             tokio::time::sleep_until(deadline.into()).await;
             if let Some(cache) = cache.upgrade() {
                 match cache.lock() {
-                    Ok(mut entries) => { entries.remove(&id); }
+                    Ok(mut entries) => { entries.remove(&expiring); }
                     Err(error) => tracing::error!("reference expiry: {error}"),
                 }
             }
         });
+        entries.insert(id, Reference { reviews, deadline, generation, lang, expiry });
         Ok(result)
     }
 
     fn access<T>(&self, id: &str, action: impl FnOnce(&mut Reference) -> Result<T, String>) -> Result<T, String> {
         let mut entries = self.0.lock().map_err(|_| "reference cache poisoned")?;
-        entries.retain(|_, entry| entry.deadline > std::time::Instant::now());
+        entries.retain(|_, entry| entry.deadline > std::time::Instant::now() && !entry.expiry.is_finished());
         let entry = entries.get_mut(id).ok_or_else(|| t!("voice-transfer-gone"))?;
         let result = action(entry);
         if matches!(&result, Err(error) if error == lib::CHANGED) {

@@ -136,6 +136,7 @@ export default function IpaDictionaryDownload({ focus }: { focus: string }) {
         <strong>{name}</strong>
         <p>{row.source} · {row.version} · {fmtBytes(row.size)} ·{" "}
           <a className="underline" href={row.terms} target="_blank" rel="noopener noreferrer">{row.license}</a>
+          {row.attribution && <> · {row.attribution}</>}
         </p>
         <p className="mono text-[10px]">{t("ipaInstall.hash", { hash: row.sha256 })}</p>
         {job && <div role="status">

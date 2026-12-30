@@ -129,7 +129,10 @@ pub(crate) fn request_body(
     }
     if let Some(transcript) = reference_text.map(str::trim).filter(|text| !text.is_empty()) {
         body["reference_text"] = json!(transcript);
-        body["ultimate_clone"] = json!(true);
+        // audio.cpp forwards the options object, not arbitrary top-level fields.
+        body["options"]["ultimate_clone"] = json!(true);
+    } else if let Some(options) = body["options"].as_object_mut() {
+        options.remove("ultimate_clone");
     }
     body
 }
@@ -425,14 +428,17 @@ pub(super) mod tests {
         assert_eq!(with_text["voice_ref"], json!({ "type": "path", "path": prepared.to_string_lossy() }));
         assert_eq!(with_text["language"], json!("ru"));
         assert_eq!(with_text["reference_text"], json!("Образец голоса."));
-        assert_eq!(with_text["ultimate_clone"], json!(true));
-        assert_eq!(with_text["options"], json!(options));
+        assert!(with_text.get("ultimate_clone").is_none());
+        let mut clone_options = options.clone();
+        clone_options.insert("ultimate_clone".into(), json!(true));
+        assert_eq!(with_text["options"], json!(clone_options));
 
         for (lang, transcript) in [("auto", None), ("", Some("   "))] {
-            let without = request_body("Привет.", lang, &prepared, transcript, options.clone());
+            let without = request_body("Привет.", lang, &prepared, transcript, clone_options.clone());
             assert!(without.get("language").is_none());
             assert!(without.get("reference_text").is_none());
             assert!(without.get("ultimate_clone").is_none());
+            assert_eq!(without["options"], json!(options));
         }
     }
 

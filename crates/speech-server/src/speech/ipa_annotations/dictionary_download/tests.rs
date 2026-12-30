@@ -2,6 +2,61 @@ use super::*;
 use std::{cell::Cell, fs};
 
 #[test]
+fn stress_ru_is_addressed_only_by_consent_on_a_clean_installation() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let models = root.join("models");
+    let id = Dictionary::IpaStressRu;
+    let consent = id.consent();
+    assert_eq!(Consent::parse(&consent.token().unwrap()).unwrap(), consent);
+    assert_eq!(consent.version, "1.2.2");
+    let catalog = setup::manifest();
+    assert!(catalog.iter().flat_map(|c| c.files).all(|f| f.dest_rel != id.metadata().2));
+    let general = TransferPlan::full(root, &models, catalog, &["ipa-stress-ru".into()]);
+    assert_eq!(general.err().unwrap().code, "unknown_component");
+
+    let plan = id.plan(root, &models, setup::manifest()).unwrap();
+    assert_eq!(plan.ids(), ["ipa-stress-ru"]);
+    assert_eq!(plan.pins().len(), 1);
+    let pin = plan.pins()[0];
+    assert_eq!(pin.dest_rel, "models/uccharan/stress-ru.ucd");
+    assert_eq!(pin.size, 5_523_390);
+    assert_eq!(pin.sha256, consent.sha256);
+    assert!(!plan.intact(&|| false).unwrap());
+    let rows = status(root, &models, setup::manifest);
+    assert_eq!(rows[0]["installed"], false);
+    assert!(rows[0]["reason"].is_null());
+    assert_eq!(rows[0]["license"], "CC-BY-SA-4.0");
+    assert_eq!(rows[0]["attribution"], "Wiktionary contributors via kaikki.org");
+    assert!(!models.exists());
+}
+
+#[test]
+fn stress_ru_rejects_catalog_substitution_and_stale_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let models = root.join("models");
+    let id = Dictionary::IpaStressRu;
+    let mut consent = id.consent();
+    consent.version = "1.2.1".into();
+    assert_eq!(consent.token().unwrap_err().code, "requirement_changed");
+    consent = id.consent();
+    consent.sha256.clear();
+    assert_eq!(consent.token().unwrap_err().code, "requirement_changed");
+
+    let mut catalog = setup::manifest();
+    let owner = catalog.iter_mut().find(|c| c.id == "ruaccent").unwrap();
+    let mut pin = owner.files[0].clone();
+    pin.dest_rel = id.metadata().2;
+    owner.files = vec![pin].leak();
+    assert_eq!(id.plan(root, &models, catalog).err().unwrap().code, "requirement_changed");
+    let mut catalog = setup::manifest();
+    catalog[0].id = "ipa-stress-ru";
+    assert_eq!(id.plan(root, &models, catalog).err().unwrap().code, "requirement_changed");
+    assert!(!models.exists());
+}
+
+#[test]
 fn consent_is_exact_and_each_shared_plan_has_only_one_pin() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

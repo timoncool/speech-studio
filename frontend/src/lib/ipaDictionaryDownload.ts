@@ -13,6 +13,7 @@ export type Dictionary = Pin & {
   size: number;
   terms: string;
   license: string;
+  attribution?: string;
   installed: boolean | null;
   reason: string | null;
 };
@@ -61,6 +62,7 @@ export async function readDictionaries(): Promise<Snapshot> {
       ? "https://github.com/alexeydott/uccharan/blob/115092916e32e6c039ed80592dc710311d0654f0/DATA_LICENSES.md"
       : "https://github.com/alexeydott/uccharan/blob/ef1bd1f75824c6073b7e65e200464e51a1fb8e65/data/ruaccent-dictionaries/LICENSE.ruaccent";
     if (!row || !validPin(row) || row.source !== sources[id] || row.terms !== terms ||
+        (row.attribution !== undefined && (typeof row.attribution !== "string" || row.attribution.length > 256)) ||
         row.license !== (stress ? "CC-BY-SA-4.0" : "MIT") || !Number.isSafeInteger(row.size) || row.size <= 0 ||
         !(row.installed === null ? typeof row.reason === "string" && row.reason : typeof row.installed === "boolean" && row.reason === null)) {
       throw new Error("invalid_response");

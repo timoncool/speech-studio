@@ -1,0 +1,65 @@
+{
+  "en": {
+    "recordedEdit": {
+      "steps": "To edit the recording, keep it as a take, trim the edges, then select words in Replace phrase. Otherwise it is only a voice sample.",
+      "active": "Take {{take}} · {{from}}–{{to}} s.",
+      "times": "Word times available.",
+      "noTimes": "No word times.",
+      "retry": "Reload the saved version"
+    }
+  },
+  "ru": {
+    "recordedEdit": {
+      "steps": "Чтобы править запись, оставьте её как дубль, подрежьте края и выделите слова для замены фразы. Иначе запись будет только образцом голоса.",
+      "active": "Дубль {{take}} · {{from}}–{{to}} с.",
+      "times": "Есть метки слов.",
+      "noTimes": "Меток слов нет.",
+      "retry": "Перечитать сохранённую версию"
+    }
+  },
+  "zh": {
+    "recordedEdit": {
+      "steps": "要编辑录音，请先将其保留为一条录音，裁剪首尾，再选中要替换的词语。否则仅用作声音样本。",
+      "active": "录音 {{take}} · {{from}}–{{to}} 秒。",
+      "times": "有词级时间戳。",
+      "noTimes": "无词级时间戳。",
+      "retry": "重新读取已保存的版本"
+    }
+  },
+  "es": {
+    "recordedEdit": {
+      "steps": "Para editar la grabación, consérvala como toma, recorta los extremos y selecciona las palabras que quieras sustituir. De lo contrario, solo se usará como muestra de voz.",
+      "active": "Toma {{take}} · {{from}}–{{to}} s.",
+      "times": "Hay marcas de tiempo por palabra.",
+      "noTimes": "Sin marcas de tiempo por palabra.",
+      "retry": "Volver a leer la versión guardada"
+    }
+  },
+  "pt": {
+    "recordedEdit": {
+      "steps": "Para editar a gravação, mantenha-a como tomada, corte as pontas e selecione as palavras a substituir. Caso contrário, ela será apenas uma amostra de voz.",
+      "active": "Tomada {{take}} · {{from}}–{{to}} s.",
+      "times": "Há marcações de tempo por palavra.",
+      "noTimes": "Sem marcações de tempo por palavra.",
+      "retry": "Recarregar a versão salva"
+    }
+  },
+  "fr": {
+    "recordedEdit": {
+      "steps": "Pour modifier l’enregistrement, gardez-le comme prise, coupez les extrémités et sélectionnez les mots à remplacer. Sinon, il servira uniquement d’échantillon vocal.",
+      "active": "Prise {{take}} · {{from}}–{{to}} s.",
+      "times": "Repères temporels par mot disponibles.",
+      "noTimes": "Aucun repère temporel par mot.",
+      "retry": "Relire la version enregistrée"
+    }
+  },
+  "tr": {
+    "recordedEdit": {
+      "steps": "Kaydı düzenlemek için ses kaydı olarak saklayın, uçlarını kırpın ve değiştirilecek sözcükleri seçin. Aksi takdirde yalnızca ses örneği olarak kullanılır.",
+      "active": "Kayıt {{take}} · {{from}}–{{to}} sn.",
+      "times": "Sözcük zamanları var.",
+      "noTimes": "Sözcük zamanları yok.",
+      "retry": "Kayıtlı sürümü yeniden oku"
+    }
+  }
+}

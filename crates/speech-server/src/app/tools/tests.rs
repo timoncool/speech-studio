@@ -49,6 +49,14 @@ async fn verify29_tools() {
     let review: Value = serde_json::from_slice(&reply_of(response).await.unwrap().bytes).unwrap();
     let id = review["reference_id"].as_str().unwrap();
     let key = uuid::Uuid::new_v4().to_string();
+    // The blind A/B decision belongs to a window; a tool's preview key is
+    // not a capability for either the labels or the biometric measurements.
+    let reveal = Request::post("/voices/transfer/reveal")
+        .header("host","localhost").header("content-type","application/json")
+        .extension(super::voice_transfer::Owner(uuid::Uuid::parse_str(&key).unwrap()))
+        .body(Body::from(json!({"ids":[id, "Other"]}).to_string())).unwrap();
+    let denied = api.clone().oneshot(reveal).await.unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
     let calls = json!([
         {"name":"voice_transfer_reference","arguments":reference},
         {"name":"voice_transfer_suggest","arguments":{"action":"prepare","input":{}}},
@@ -694,6 +702,7 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("GET", "/projects/{pid}/performance", "only the native author window may obtain an editor lease and private block and role access"),
     ("DELETE", "/projects/{pid}/performance", "only the owning editor may revoke its lease and cancel its pending work"),
     ("GET", "/voices/transfer/reference", "only the selecting window can listen to the temporary reference"),
+    ("POST", "/voices/transfer/reveal", "only the window that listened to both trials may reveal the blind comparison"),
     ("GET", "/voices/voxcpm/status", "the local author reviews private corpus inventory and device availability"),
     ("POST", "/voices/voxcpm/datasets", "the author supplies recordings, transcripts and explicit training consent"),
     ("GET", "/voices/voxcpm/datasets/{id}", "only the window may inspect private transcripts and consent history"),

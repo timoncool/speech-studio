@@ -6,7 +6,6 @@ import { activeTake, cueTime, manualStressChoices, MARKERS, speechApi, withCase,
 import { api } from "../../lib/api";
 import { type blockSeed, chapterVoiceOf, setChapterVoice } from "../../lib/blockEdits";
 import type { EditorModel } from "./ProjectEditor";
-import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
 import { RowHold, useRowRetention } from "../../lib/rowRetention";
 import { useSortable } from "@dnd-kit/sortable";
@@ -142,6 +141,8 @@ export type BlockActions = {
   release: () => void;
   /** Uploads a clip as this block's own reference; its text is recognised, and with `keep` the clip itself becomes the block's take. */
   ownRef: (file: File, whole: boolean, keep: boolean) => Promise<void>;
+  recording?: "uploading" | "reading" | "opening" | "retry";
+  rereadRecording?: () => void;
   /** Opens the blind comparison of two engines on this block. */
   compare: () => void;
   /** Voices again only the phrase selected in the block's text. */
@@ -703,7 +704,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
           {!insertInPanel && insertAfter}
           <DictateButton pid={pid} block={block} area={text} panel={panelRef} />
           <button onClick={a.play} disabled={!take} className={icon} {...named(playing ? t("speech.stopPlaying") : t("speech.play"))}>{playing ? <Pause size={14} /> : <Play size={14} />}</button>
-          {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={a.locked || rendering} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
+              {take && (state === "ready" || state === "failed") && <button onClick={a.fragment} disabled={a.locked || rendering || !!a.recording} className={icon} {...named(t("speech.fragmentRevoice"))}><AudioLines size={14} /></button>}
           {a.restart && !block.hidden && state !== "skipped" && <button onClick={a.restart} disabled={a.locked}
             className={icon} {...named(t("pr036edit.restart"))}><AudioLines size={14} /></button>}
           {profile && refusal && <p role="alert" className="max-w-52 text-xs wrap-anywhere text-warn">{refusal}{" "}
@@ -771,25 +772,34 @@ export function StressReview({ doubts, disabled, pick }: {
 }
 
 /** The block's own reference instead of a voice: a clip with its text; "whole" continues the clip's speech. */
-export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: Pick<BlockActions, "locked" | "patch" | "ownRef"> }) {
+export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: Pick<BlockActions, "locked" | "patch" | "ownRef" | "recording" | "rereadRecording"> }) {
   const area = useRef<HTMLTextAreaElement>(null);
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const input = useRef<HTMLInputElement>(null);
   const [whole, setWhole] = useState(false);
   const [keep, setKeep] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const busy = !!a.recording && a.recording !== "retry";
+  const active = activeTake(block);
+  const recording = active?.source === "own" || active?.source === "own-fragment" ? active : null;
+  const clock = (seconds: number) => seconds.toLocaleString(i18n.language, { maximumFractionDigits: 3 });
   const [error, setError] = useState<string | null>(null);
   const r = block.own_ref;
   const upload = async (f: File) => {
-    if (!(await askCloneTerms())) return;
-    setBusy(true);
+    if (a.recording) return;
     setError(null);
-    try { await a.ownRef(f, whole, keep); } catch (e) { setError(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); }
+    try { await a.ownRef(f, whole, keep); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
   };
   const field = "mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]";
   return (
-    <fieldset className="rounded-md border border-[var(--color-border)] px-2 py-1.5 space-y-1.5">
+    <fieldset disabled={busy} aria-busy={busy} className="rounded-md border border-[var(--color-border)] px-2 py-1.5 space-y-1.5">
       <legend className="px-1 text-[11px] text-[var(--color-muted)]">{t("speech.ownRef")} <Hint text={t("speech.ownRefHint")} /></legend>
+      <p className="text-[12px] text-[var(--color-muted)]">{t("recordedEdit.steps")}</p>
+      {recording && <p role="status" className="text-[12px] tabnum">
+        {t("recordedEdit.active", { take: recording.n, from: clock(recording.cut?.[0] ?? 0), to: clock(recording.cut?.[1] ?? recording.duration) })}
+        {" "}{t(recording.qc?.timed?.length ? "recordedEdit.times" : "recordedEdit.noTimes")}
+      </p>}
+      {a.recording === "retry" && <button type="button" onClick={() => { setError(null); a.rereadRecording?.(); }}
+        className="px-2 py-1.5 rounded border border-[var(--color-border)] text-[12px]">{t("recordedEdit.retry")}</button>}
       {r && (
         <>
           <div className="flex items-center gap-2 text-[12px]">
@@ -807,7 +817,7 @@ export function OwnRefField({ pid, block, a }: { pid: string; block: Block; a: P
         </>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <button onClick={() => input.current?.click()} disabled={busy} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
+        <button type="button" onClick={() => input.current?.click()} disabled={!!a.recording} className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-[var(--color-border)] text-[11px] hover:border-[var(--color-accent)] disabled:opacity-40">
           {busy ? <Loader2 size={12} className="animate-spin" /> : <Plus size={12} />}{t("speech.ownRefUpload")}
         </button>
         <label className="flex items-center gap-1.5 text-[11px]">

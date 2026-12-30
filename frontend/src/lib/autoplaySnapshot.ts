@@ -1,6 +1,6 @@
 import { currentPlaybackTake } from "./continuousPlayback";
 import { runCovers } from "./playbackQueue";
-import { activeTake, engineOf, voiceOf, type Block, type SpeechProject, type Take } from "./speech";
+import { activeTake, engineOf, sameRecording, voiceOf, type Block, type SpeechProject, type Take } from "./speech";
 
 type Scope = { ids?: string[]; from?: string; force?: boolean };
 
@@ -9,7 +9,8 @@ export function autoplayRun(pid: string, generation: number, jobId: string, base
   const boundary = scope.from === undefined ? 0 : order.indexOf(scope.from);
   const ids = scope.ids ? [...scope.ids] : null;
   const suffix = scope.from === undefined ? null : order.slice(boundary < 0 ? order.length : boundary);
-  const selected = ids || suffix ? new Set(ids ?? suffix) : null;
+  const selected = ids && new Set(ids);
+  const tail = suffix && new Set(suffix);
   const forced = !!scope.force;
   const candidates = new Set<string>();
   const included = new Map<string, Block>();
@@ -17,7 +18,8 @@ export function autoplayRun(pid: string, generation: number, jobId: string, base
     for (const block of chapter.blocks) {
       const state = baseline.status?.[block.id]?.state ?? "pending";
       if (block.hidden || state === "skipped" || (selected && !selected.has(block.id))) continue;
-      const covered = runCovers({ ids: ids && [block.id], forced }, block, state);
+      if (tail && !tail.has(block.id)) continue;
+      const covered = runCovers({ ids: ids && [block.id], forced }, block, state, engineOf(baseline, block));
       if (covered) candidates.add(block.id);
       if (covered || !forced) included.set(block.id, block);
     }
@@ -27,10 +29,6 @@ export function autoplayRun(pid: string, generation: number, jobId: string, base
 
 export type AutoplaySnapshot = ReturnType<typeof autoplayRun> & { fresh: SpeechProject };
 
-function sameRecording(a: Take, b: Take): boolean {
-  return a.n === b.n && a.file === b.file && a.key === b.key && a.created === b.created;
-}
-
 export function hasResult(run: AutoplaySnapshot, model: SpeechProject): boolean {
   const results = new Map<string, Take>();
   for (const chapter of run.fresh.chapters) {
@@ -38,9 +36,11 @@ export function hasResult(run: AutoplaySnapshot, model: SpeechProject): boolean 
       if (!run.candidates.has(b.id)) continue;
       const before = run.included.get(b.id)!;
       const take = currentPlaybackTake(run.fresh, b);
-      if (take && (!currentPlaybackTake(run.baseline, before) || !before.takes.some(old => sameRecording(old, take)))) {
-        results.set(b.id, take);
-      }
+      if (!take) continue;
+      // A stale recording can become current again without a change of active take.
+      const refreshed = run.baseline.status?.[b.id]?.state === "stale" &&
+        run.fresh.status?.[b.id]?.state === "ready" && sameRecording(activeTake(before), take);
+      if (refreshed || !before.takes.some(old => sameRecording(old, take))) results.set(b.id, take);
     }
   }
   return model.chapters.some(c => c.blocks.some(b => {

@@ -146,6 +146,19 @@ it("no result", async () => {
   expect(created).toHaveLength(0);
 });
 
+it("does not start playback when a peer activates an existing take during synthesis", async () => {
+  const base = book();
+  base.chapters[0].blocks[0].active = null;
+  base.status!.a.state = "pending";
+  await editor(base, true);
+  const peek = vi.spyOn(speechApi, "peek").mockResolvedValue(book());
+  await act(async () => model.runSynth({ ids: ["a"] }));
+  expect(peek).toHaveBeenCalledOnce();
+  expect(created).toHaveLength(0);
+  expect(player().state()).toMatchObject({ playing: null, queued: [] });
+  expect(model.jobError).toBeNull();
+});
+
 it("peek failure", async () => {
   await editor();
   vi.spyOn(speechApi, "peek").mockRejectedValue(new Error("read failed"));
@@ -207,9 +220,23 @@ it("scoped seek", async () => {
   expect(created).toEqual(heard);
 });
 
-it("force", async () => {
+it("does not autoplay a legacy approved take when a forced batch observes a refreshed status", async () => {
   const base = draft();
   base.chapters[0].blocks.forEach(b => { b.review = "approved"; });
+  expect(base.chapters[0].blocks[0].approved_take == null).toBe(true);
+  await editor(base, true);
+  const refreshed = structuredClone(base);
+  refreshed.status!.a.state = "ready";
+  vi.spyOn(speechApi, "peek").mockResolvedValueOnce(refreshed);
+  await act(async () => model.runSynth({ force: true }));
+  expect(created).toHaveLength(0);
+  expect(order()).toEqual([]);
+});
+
+it("a forced batch only autoplays the stale unconfirmed take that became ready", async () => {
+  const base = draft();
+  base.chapters[0].blocks.forEach(b => { b.review = "approved"; });
+  base.chapters[0].blocks[0].approved_take_inferred = true;
   base.status!.c.state = "skipped";
   await editor(base, true);
   const peek = vi.spyOn(speechApi, "peek");

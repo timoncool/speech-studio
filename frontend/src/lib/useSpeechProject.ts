@@ -503,6 +503,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       return () => { listeners.delete(listener); };
     },
     read: () => ({ busy: isBusy() }),
+    isReading: () => reading !== null,
     isBusy,
     isDiagnosticCurrent,
     replacingSnapshot: (project: T, revision: number) => active && replacing && !missed && !conflict

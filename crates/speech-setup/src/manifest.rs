@@ -7,6 +7,33 @@ pub fn set_manifest_transform(f: fn(Vec<Component>) -> Vec<Component>) {
     *MANIFEST_TRANSFORM.write().expect("manifest transform lock") = Some(f);
 }
 
+/// Keep this pin outside the general catalogue: only the IPA consent flow may install it.
+pub fn ipa_stress_ru_plan(data: &std::path::Path, models: &std::path::Path, mut all: Vec<Component>) -> Result<TransferPlan, DlError> {
+    const ID: &str = "ipa-stress-ru";
+    const PIN: FileSpec = FileSpec {
+        url: "https://raw.githubusercontent.com/alexeydott/uccharan/115092916e32e6c039ed80592dc710311d0654f0/data/packs/stress-ru.ucd",
+        dest_rel: "models/uccharan/stress-ru.ucd",
+        size: 5_523_390,
+        sha256: "20eb24d983ce75ffe6bef09a872d777ae74a4f3ec5987ae241e750e512530daa",
+        extract: Extract::None,
+    };
+    if all.iter().any(|c| c.id == ID || c.files.iter().any(|f| f.dest_rel.eq_ignore_ascii_case(PIN.dest_rel))) {
+        return Err(DlError::new("requirement_changed", "dictionary_pin_changed"));
+    }
+    all.push(Component {
+        id: ID,
+        name: "Uccharan stress-ru 1.2.2".into(),
+        purpose: "Wiktionary contributors via kaikki.org · CC BY-SA 4.0".into(),
+        requirement: Requirement::Optional,
+        delivery: Delivery::Download,
+        size: PIN.size,
+        files: &[PIN],
+        markers: &[Marker { rel: PIN.dest_rel, expect: PIN.size }],
+        external_url: None,
+    });
+    TransferPlan::addressed(data, models, all, &[(ID, PIN.dest_rel)])
+}
+
 /// Полный список компонентов. Порядок = порядок показа в панели «Первый запуск».
 pub fn manifest() -> Vec<Component> {
     let mut all = vec![

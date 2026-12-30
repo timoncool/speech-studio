@@ -8,6 +8,10 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Voice comparisons.** After a blind choice, reveal the mode and settings for each take and see which similarity measurements are available. The comparison also indicates when the settings differ.
+
+- **Expression library.** Search by how a tag sounds and see a short example for the selected emotion, style, pause or sound.
+
 - **Recorded speech.** When correcting a phrase in your own recording, choose whether local voice cloning should preserve its timing. The editor checks the source recording and trim before replacing audio.
 
 - **Agent proposals.** Review or decline suggestions in the current speech editor. Opening a suggestion does not start recording, render audio or approve a take.
@@ -30,6 +34,12 @@ release notes on GitHub are taken from the release's section.
 - **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
 
 ### Fixed
+
+- **Books and playback.** Rebuilding a book no longer assigns a recording or approval to an ambiguous repeated line. Batch autoplay respects approved takes and the chosen generation range.
+
+- **Editing.** Importing a recording stays protected while it is saved and reloaded. Recorded lines show their actual duration. Pronunciation counts follow the latest text and dictionary edits.
+
+- **Local speech.** VoxCPM2 now receives the reference transcript mode requested by the studio. The optional Russian stress dictionary can be downloaded separately after reviewing its terms.
 
 - **Switching projects.** The previous editor and its controls are removed when you change books, even if both books use the same block IDs.
 - **Voice transfer.** Reopen a draft with its engine, mode and automatic stress setting. If that combination has disappeared, choose another explicitly. Recorded references in FLAC and other supported formats no longer require manual conversion to WAV.

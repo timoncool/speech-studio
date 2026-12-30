@@ -1,0 +1,67 @@
+import type translations from "../locales/additions/expressionMeaning.json";
+import type { Expression } from "./expressionLibrary";
+
+type Meaning = keyof typeof translations.en.expressionMeaning;
+type Sample = keyof typeof translations.en.expressionSample;
+
+const meanings = new Map<string, readonly [Meaning, Sample]>([
+  ["emotion:affection", ["affection", "affection"]],
+  ["emotion:amusement", ["amusement", "amusement"]],
+  ["emotion:anger", ["anger", "anger"]],
+  ["emotion:arousal", ["arousal", "arousal"]],
+  ["emotion:awe", ["awe", "awe"]],
+  ["emotion:bitterness", ["bitterness", "bitterness"]],
+  ["emotion:confusion", ["confusion", "amusement"]],
+  ["emotion:contemplation", ["contemplation", "contemplation"]],
+  ["emotion:contentment", ["contentment", "awe"]],
+  ["emotion:determination", ["determination", "determination"]],
+  ["emotion:disgust", ["disgust", "anger"]],
+  ["emotion:elation", ["elation", "determination"]],
+  ["emotion:enthusiasm", ["enthusiasm", "arousal"]],
+  ["emotion:fear", ["fear", "fear"]],
+  ["emotion:helplessness", ["helplessness", "helplessness"]],
+  ["emotion:longing", ["longing", "affection"]],
+  ["emotion:pride", ["pride", "determination"]],
+  ["emotion:relief", ["relief", "determination"]],
+  ["emotion:sadness", ["sadness", "bitterness"]],
+  ["emotion:shame", ["shame", "helplessness"]],
+  ["emotion:surprise", ["surprise", "amusement"]],
+  ["prosody:speed_very_slow", ["speed_very_slow", "contemplation"]],
+  ["prosody:speed_slow", ["speed_slow", "contemplation"]],
+  ["prosody:speed_fast", ["speed_fast", "arousal"]],
+  ["prosody:speed_very_fast", ["speed_very_fast", "arousal"]],
+  ["prosody:pitch_low", ["pitch_low", "pitch_low"]],
+  ["prosody:pitch_high", ["pitch_high", "pitch_low"]],
+  ["prosody:expressive_high", ["expressive_high", "pitch_low"]],
+  ["prosody:expressive_low", ["expressive_low", "pitch_low"]],
+  ["prosody:pause", ["pause", "contemplation"]],
+  ["prosody:long_pause", ["long_pause", "contemplation"]],
+  ["style:singing", ["singing", "awe"]],
+  ["style:shouting", ["shouting", "anger"]],
+  ["style:whispering", ["whispering", "fear"]],
+  ["sfx:cough", ["cough", "cough"]],
+  ["sfx:laughter", ["laughter", "laughSound"]],
+  ["sfx:crying", ["crying", "crySound"]],
+  ["sfx:screaming", ["screaming", "screaming"]],
+  ["sfx:burping", ["burping", "burping"]],
+  ["sfx:humming", ["humming", "humming"]],
+  ["sfx:sigh", ["sigh", "sighSound"]],
+  ["sfx:sniff", ["sniff", "sniff"]],
+  ["sfx:sneeze", ["sneeze", "sneeze"]],
+  ["event:laughs", ["laughter", "amusement"]],
+  ["event:sighs", ["sigh", "helplessness"]],
+  ["event:gasps", ["gasps", "fear"]],
+  ["event:clears throat", ["clears throat", "pitch_low"]],
+  ["event:hesitates", ["hesitates", "contemplation"]],
+  ["event:pause", ["pause", "contemplation"]],
+  ["event:laugh", ["laughter", "amusement"]],
+  ["event:breath", ["breath", "pitch_low"]],
+  ["event:sigh", ["sigh", "helplessness"]],
+  ["scope:whisper", ["whispering", "fear"]],
+  ["scope:slow", ["speed_slow", "contemplation"]],
+  ["scope:emphasis", ["emphasis", "determination"]],
+]);
+
+export function expressionMeaning(tag: Expression) {
+  return meanings.get(tag.category + ":" + tag.value);
+}
