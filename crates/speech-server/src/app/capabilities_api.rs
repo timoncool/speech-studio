@@ -154,14 +154,20 @@ pub(super) async fn apple_models(st: &AppState) -> Result<(Vec<String>, Option<S
         if let Ok(build) = acpp::build_for(models::server_choice(&library, "tts_backend")) {
             let server = acpp_server::SERVERS.running(build.backend()).filter(|s| s.alive());
             let config = fixture.as_ref().or_else(|| server.as_ref().map(|s| s.config()));
-            if let Some(config) = config.filter(|c| c.exe == acpp::exe(&root, build)
+            if let Some(config) = config.filter(|c| acpp::program(&root, build).is_ok_and(|p| p.path == c.exe)
                 && c.data_dir == root.join("logs").join(build.folder())) {
                 let higgs = acpp::higgs_gguf(&library);
                 let mut entries = acpp::server_models(&library, higgs.is_file().then_some(higgs.as_path()), None);
                 for stress in [false, true] {
                     entries.extend(speech_engines::qwen::server_model(&library, &models::qwen_quant(&library), stress));
                 }
-                for engine in crate::engines::for_window(&library) {
+                if let Ok(path) = crate::engines::audio8::resolved(&root, &library) {
+                    if path.is_file() {
+                        entries.retain(|m| m.id != acpp::AUDIO8);
+                        entries.push(acpp_server::ModelEntry::audio8_tts(acpp::AUDIO8, &path));
+                    }
+                }
+                for engine in crate::engines::for_window_at(&root, &library) {
                     if engine.unavailable.is_some() { continue; }
                     let Some(entry) = entries.iter().find(|m| m.id == engine.id) else { continue };
                     if !config.models.iter().any(|m| m.id == entry.id) { continue; }

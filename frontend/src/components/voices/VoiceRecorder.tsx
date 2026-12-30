@@ -21,6 +21,7 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
   const saved = typeof phase === "object" ? phase : null;
   const live = useRef(false);
   const starting = useRef(false);
+  const session = useRef<string | null>(null);
   const [level, setLevel] = useState(0);
   const [seconds, setSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +36,7 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
     }, (e: unknown) => { if (active && live.current) { setDevices([]); setError(errorText(e)); } });
     return () => {
       active = live.current = false;
+      session.current = null;
       if (timer.current !== null) window.clearInterval(timer.current);
       timer.current = null;
     };
@@ -50,6 +52,11 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
       const r = await api.recordStart(name.trim(), device || undefined);
       if (!live.current) return;
       if (!r.ok) { setError(r.error ?? t("voices.recordFailed")); return; }
+      if (typeof r.session_id !== "string" || !r.session_id.trim()) {
+        setError(t("voices.recordUnidentified"));
+        return;
+      }
+      session.current = r.session_id;
       setPhase("recording");
       setSeconds(0);
       started.current = Date.now();
@@ -75,7 +82,8 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
     onClose();
   };
   const stop = async () => {
-    if (timer.current === null) return;
+    const id = session.current;
+    if (timer.current === null || !id) return;
     window.clearInterval(timer.current);
     timer.current = null;
     setPhase("saving");
@@ -83,13 +91,17 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
     setError(null);
     let r: Awaited<ReturnType<typeof api.recordStop>>;
     try {
-      r = await api.recordStop({ clean, transcribe: true });
+      r = await api.recordStop({ session_id: id, clean, transcribe: true });
     } catch (e) {
-      if (live.current) { setError(errorText(e)); setPhase("idle"); }
+      if (live.current && session.current === id) {
+        session.current = null;
+        setError(errorText(e));
+        setPhase("idle");
+      }
       return;
     }
     const take = { name: r.name, level_problem: r.level_problem, processing_problem: r.processing_problem };
-    if (live.current) {
+    if (live.current && session.current === id) {
       setPhase(take);
       onRecorded(r.name);
     }
@@ -97,11 +109,11 @@ export default function VoiceRecorder({ clean, onClose, onRecorded }: { clean: b
       try {
         await followJob(r.job_id, clean ? "voice_clean" : "voice_transcript");
       } catch (e) {
-        if (live.current) setPhase({ ...take, processing_problem: errorText(e) });
+        if (live.current && session.current === id) setPhase({ ...take, processing_problem: errorText(e) });
         return;
       }
     }
-    if (!r.level_problem && !r.processing_problem) close();
+    if (session.current === id && !r.level_problem && !r.processing_problem) close();
   };
   useEscapeLayer(close);
 

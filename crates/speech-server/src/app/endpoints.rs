@@ -504,7 +504,7 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
     }).await.map_err(|_| "verification_failed")?
 }
 
-pub async fn select_model(State(st): State<AppState>,
+pub async fn select_model(State(st): State<AppState>, headers: axum::http::HeaderMap,
     input: Result<Json<Selection>, axum::extract::rejection::JsonRejection>) -> Response {
     use crate::engines::profiles::packages::{self, Input};
     let invalid = || (StatusCode::BAD_REQUEST, "invalid selection").into_response();
@@ -550,6 +550,11 @@ pub async fn select_model(State(st): State<AppState>,
     if let (Some(key), Some(val)) =
         (body.get("key").and_then(Value::as_str), body.get("value").and_then(Value::as_str))
     {
+        if key == "mat3_openrail" {
+            if let Err(error) = super::setup_api::window(&headers) {
+                return super::setup_api::dl_error_response(error);
+            }
+        }
         if key == "gpu_index" && val != "auto" {
             return invalid();
         }
@@ -567,6 +572,9 @@ pub async fn select_model(State(st): State<AppState>,
             return invalid();
         }
         if let Err(e) = crate::engines::models::set_selection(&st.models_root, key, val) {
+            if key == "mat3_openrail" {
+                return super::setup_api::internal_error("Cannot save OpenRAIL selection".into());
+            }
             return (StatusCode::INTERNAL_SERVER_ERROR, format!("write selection: {e}")).into_response();
         }
         return Json(crate::engines::models::public_selection(&st.models_root)).into_response();

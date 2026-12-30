@@ -22,6 +22,9 @@ mod media;
 mod performance;
 pub(super) mod personal;
 mod portable;
+pub(super) mod sharing;
+#[cfg(test)]
+mod sharing_tests;
 mod stage;
 
 #[cfg(test)]
@@ -267,7 +270,7 @@ pub(super) fn pack_reviewed(
         Some((revision, _)) => super::storage::with_writer(&p.workspace, pid, revision, |book| Ok(book.clone()))?,
         None => crate::speech::load(&p.workspace, pid)?,
     };
-    export_project(p, pid, project, with_audio, false, review)
+    export_project(p, pid, project, with_audio, Export::Backup(review))
 }
 
 // A file name (even an agent-generated one) is not evidence about its current bytes.
@@ -323,23 +326,43 @@ fn validate_pending(project: &SpeechProject, with_audio: bool, declared: &BTreeM
 }
 
 fn pack_project(p: &SpeechPaths, pid: &str, project: SpeechProject, with_audio: bool, agent: bool) -> Result<(String, u64), String> {
-    export_project(p, pid, project, with_audio, agent, None)
+    export_project(p, pid, project, with_audio, if agent { Export::Agent } else { Export::Backup(None) })
+}
+
+enum Export<'a> {
+    Agent,
+    Backup(Option<(u64, &'a BTreeSet<String>)>),
+    Sharing(u64),
 }
 
 fn export_project(
-    p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_audio: bool, agent: bool,
-    review: Option<(u64, &BTreeSet<String>)>,
+    p: &SpeechPaths, pid: &str, mut project: SpeechProject, with_audio: bool, mode: Export<'_>,
 ) -> Result<(String, u64), String> {
+    let agent = matches!(mode, Export::Agent);
+    let sharing = matches!(mode, Export::Sharing(_));
+    let (revision, selected) = match mode {
+        Export::Sharing(rev) => (Some(rev), None),
+        Export::Backup(Some((rev, ids))) => (Some(rev), Some(ids)),
+        _ => (None, None),
+    };
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    performance::export(&p.workspace.join(pid), &mut project, with_audio, review.map(|(_, ids)| ids), &mut files)?;
+    performance::export(&p.workspace.join(pid), &mut project, with_audio, selected, &mut files)?;
     if !with_audio { omit_audio(&mut project); }
+    if sharing {
+        sharing::redact(&mut project, with_audio);
+        sharing::check_paths(&project)?;
+    }
     if project.version != SpeechProject::default().version {
         return Err(t!("speechproj-not-a-package"));
     }
     portable::validate_references(&project)?;
     super::validate(&project)?;
     let resources = media::resources(&project, with_audio, VERSION)?;
-    let (voices, generations) = portable::library_names(p, &project)?;
+    let (voices, generations) = if sharing {
+        (Vec::new(), Vec::new())
+    } else {
+        portable::library_names(p, &project)?
+    };
     let mut readers = Vec::new();
     for voice in &generations {
         readers.extend(voice.publication(&p.voices_dir)?);
@@ -368,7 +391,7 @@ fn export_project(
         name: project.name.clone(),
         engines: engines_of(&project, crate::speech::jobs::engine_tag(p, &project, &project.settings.engine)),
         with_audio,
-        portable: portable::evidence(p, &project, &voices, &assets)?,
+        portable: if sharing { portable::Evidence::default() } else { portable::evidence(p, &project, &voices, &assets)? },
         voices,
         assets,
     };
@@ -432,7 +455,7 @@ fn export_project(
     drop(check);
     let name = format!("{}.speechproj", crate::speech::jobs::file_stem(&project.name, None));
     let publish = || tmp.persist(dir.join(&name)).map_err(|e| format!("{name}: {e}"));
-    if let Some((revision, _)) = review {
+    if let Some(revision) = revision {
         super::storage::with_writer(&p.workspace, pid, revision, |_| publish())?;
     } else {
         publish()?;

@@ -35,6 +35,7 @@ export type Preview = {
   diagnostics: Record<string, { constraints: string[] }>;
 };
 type Action = "list" | { preview: Proposal }
+  | { create_role: { block_id: string; speaker: string; confirmed: true } }
   | { apply: { plan_id: string; confirmed: true; changed: string[]; losses: string[] } }
   | { undo: { undo_operation: string; confirmed: true } };
 
@@ -54,7 +55,11 @@ export async function requestStyle(provider: StyleProvider, revision: number, ac
   if (!provider.current()) throw Error("stale_source");
   const reply = await provider.request({ request_id: crypto.randomUUID(), expected_revision: revision, action });
   if (!reply || typeof reply !== "object" || !("rev" in reply) || typeof reply.rev !== "number") throw Error("acting_response");
-  if (action !== "list" && ("undo" in action || "apply" in action)) {
+  if (action !== "list" && "create_role" in action) {
+    if (!provider.current() || !Number.isSafeInteger(reply.rev) || reply.rev !== revision + 1
+      || !("character_id" in reply) || typeof reply.character_id !== "string" || !reply.character_id.trim()) throw Error("acting_response");
+    provider.refresh(reply.rev);
+  } else if (action !== "list" && ("undo" in action || "apply" in action)) {
     if (!Number.isSafeInteger(reply.rev) || reply.rev <= revision || !("undone" in reply) || reply.undone !== ("undo" in action)) throw Error("acting_response");
     provider.refresh(reply.rev);
   } else if (!provider.current() || reply.rev !== revision) throw Error("stale_source");

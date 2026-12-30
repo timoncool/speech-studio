@@ -1225,7 +1225,11 @@ pub async fn listen_stop(State(st): State<AppState>) -> Response {
 /// What the microphone does now, for the window's indicator: on or not, for what (live, listening, voice, test), for
 /// how many seconds, and whether the conversation is muted.
 pub fn mic_state() -> Value {
-    let Some((test, on_for)) = crate::voices::record::in_use() else {
+    mic_state_for(None)
+}
+
+fn mic_state_for(owner: Option<(&std::path::Path, &str)>) -> Value {
+    let Some((test, on_for, session)) = crate::voices::record::capture_state(owner) else {
         return json!({ "on": false });
     };
     let listening = crate::listening::recording().is_some();
@@ -1239,12 +1243,18 @@ pub fn mic_state() -> Value {
         "voice"
     };
     let (asr, lang) = crate::listening::recognition::engine().unzip();
-    json!({ "on": true, "what": what, "seconds": on_for.as_secs(), "muted": crate::listening::recognition::muted().unwrap_or(false), "asr": asr, "lang": lang })
+    let mut state = json!({ "on": true, "what": what, "seconds": on_for.as_secs(), "muted": crate::listening::recognition::muted().unwrap_or(false), "asr": asr, "lang": lang });
+    if let ("voice", Some(id)) = (what, session) {
+        state["session_id"] = json!(id);
+    }
+    state
 }
 
 /// GET /mic/state — see `mic_state`.
-pub async fn mic_state_route() -> Json<Value> {
-    Json(mic_state())
+pub async fn mic_state_route(State(st): State<AppState>, headers: HeaderMap) -> impl IntoResponse {
+    let actor = crate::app::current_actor();
+    let owner = (!crate::app::agent::by_agent(&headers)).then_some((st.voices_dir.as_path(), actor.as_str()));
+    ([(axum::http::header::CACHE_CONTROL, "private, no-store")], Json(mic_state_for(owner)))
 }
 
 /// The microphone stays on with no window of the studio open this long at most: nobody would see it is on.

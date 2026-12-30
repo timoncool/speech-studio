@@ -71,32 +71,46 @@ export function interfaceLanguageName(code: Lang): string {
 }
 
 const isLang = (v: string): v is Lang => (LANGS as readonly string[]).includes(v);
-const detect = (): Lang => {
-  try {                                                     // ?lang=xx — глубокая ссылка на язык (и для скринов)
-    const q = new URLSearchParams(location.search).get("lang");
-    if (q && isLang(q)) return q;
-  } catch { /* нет URL/DOM */ }
-  const stored = localStorage.getItem("lang");
-  if (stored && isLang(stored)) return stored;
-  const nav = (navigator.language || "en").slice(0, 2).toLowerCase();
-  return isLang(nav) ? nav : "en";
-};
+function windowLanguage(tag: string | null) {
+  if (!tag) return;
+  try {
+    const locale = new Intl.Locale(tag);
+    if (isLang(locale.language)) {
+      return { lang: locale.language, locale: locale.region ? locale.baseName : locale.language };
+    }
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+  }
+}
+
+const initial = windowLanguage(new URLSearchParams(globalThis.location?.search).get("lang"))
+  ?? windowLanguage(localStorage.getItem("lang"))
+  ?? windowLanguage(navigator.language)
+  ?? { lang: "en", locale: "en" };
 
 const resources = Object.fromEntries(Object.entries(bundles).map(([k, v]) => [k, { t: v }]));
 
 i18n.use(initReactI18next).init({
   resources,
-  lng: detect(),
+  lng: initial.lang,
   fallbackLng: "en",
   defaultNS: "t",
   interpolation: { escapeValue: false },
 });
 
+// A later explicit choice, even of the same base language, supersedes detection.
+let initialLocale: string | undefined = initial.locale;
+i18n.on("languageChanged", () => { initialLocale = undefined; });
+
+export function numeralLocale(language: string) {
+  return language === initial.lang && initialLocale ? initialLocale : language;
+}
+
 // Keep <html lang> in sync with the ACTIVE language. The static index.html ships lang="en", which made
 // Chrome treat the page as English (offering to "translate from English") even when the UI is Russian.
 function updateDocument(lang: string) {
   if (typeof document === "undefined") return;
-  document.documentElement.lang = lang;
+  document.documentElement.lang = lang.split("-")[0];
   const t = i18n.getFixedT(lang);
   document.title = `${t("app.name")} - ${t("app.tagline")}`;
 }

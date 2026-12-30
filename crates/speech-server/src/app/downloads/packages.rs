@@ -4,6 +4,17 @@ use crate::components::packages::Snapshot;
 use crate::model_storage;
 use serde_json::json;
 
+#[cfg(test)]
+mod identities;
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Coordinates<'a> {
+    unit_id: &'a str,
+    release_id: &'a str,
+    variant: &'a str,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Target {
@@ -88,9 +99,9 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
     let mut rows = Vec::new();
     let Some(units) = snapshot.units() else { return Ok(rows) };
     let digest = hex(&snapshot);
+    let mut available = Vec::new();
+    let mut keys = std::collections::BTreeMap::new();
     for unit in units {
-        let mut available = Vec::new();
-        let mut keys = std::collections::BTreeMap::new();
         for release in &unit.releases {
             let mut variants = std::collections::BTreeSet::new();
             for build in &release.builds {
@@ -103,50 +114,67 @@ pub(crate) fn rows(root: &Path) -> anyhow::Result<Vec<Value>> {
                     Err(_) => continue,
                 };
                 let status = serde_json::to_value(plan.status()?)?;
-                let key = status["available"].as_str().ok_or_else(|| anyhow::anyhow!("missing generation key"))?;
-                keys.insert(key.to_owned(), release.release_id.clone());
-                available.push((release, plan, status));
+                if status["verified"] == true {
+                    let coordinates = Coordinates {
+                        unit_id: &unit.unit_id, release_id: &release.release_id, variant: &build.variant,
+                    };
+                    anyhow::ensure!(keys.insert(plan.generation().to_owned(), coordinates).is_none(), "duplicate_generation");
+                }
+                available.push((unit, release, plan, status));
             }
         }
-        for (release, plan, status) in available {
-            let selection = plan.selection();
-            let (_, build) = selection.choices().iter().zip(selection.builds())
-                .find(|(choice, _)| choice.unit_id == unit.unit_id)
-                .ok_or_else(|| anyhow::anyhow!("missing_unit"))?;
-            let name = |key: &Value| key.as_str().and_then(|k| keys.get(k));
-            let selected = name(&status["selected"]);
-            let installed = status["verified"] == true;
-            let download_bytes = if installed { 0 } else {
-                selection.bytes().checked_sub(plan.local_bytes()?).ok_or_else(|| anyhow::anyhow!("invalid_size"))?
-            };
-            let held = status["held"] == true;
-            let current = status["selected"] == status["available"];
-            let running = status["in_use"].as_array().and_then(|keys| keys.iter().find_map(name));
-            let busy = status["in_use"].as_array().is_some_and(|keys| !keys.is_empty());
-            let mut actions = Vec::new();
+    }
+    for (unit, release, plan, status) in available {
+        let selection = plan.selection();
+        let (_, build) = selection.choices().iter().zip(selection.builds())
+            .find(|(choice, _)| choice.unit_id == unit.unit_id)
+            .ok_or_else(|| anyhow::anyhow!("missing_unit"))?;
+        let name = |key: &Value| key.as_str().and_then(|k| keys.get(k));
+        let selected = name(&status["selected"]);
+        let previous = name(&status["previous"]);
+        let local = |target: &&Coordinates| target.unit_id == unit.unit_id;
+        let selected_id = selected.filter(local).map(|target| target.release_id);
+        let installed = status["verified"] == true;
+        let damaged = status["damaged"] == true;
+        let download_bytes = if installed { 0 } else if damaged { selection.bytes() } else {
+            selection.bytes().checked_sub(plan.local_bytes()?).ok_or_else(|| anyhow::anyhow!("invalid_size"))?
+        };
+        let held = status["held"] == true;
+        let current = status["selected"] == status["available"];
+        let in_use = status["in_use"].as_array().ok_or_else(|| anyhow::anyhow!("missing_in_use"))?;
+        let mut seen = std::collections::BTreeSet::new();
+        let running: Vec<_> = in_use.iter().filter_map(name)
+            .filter(|target| seen.insert((target.unit_id, target.release_id, target.variant))).collect();
+        let busy = !in_use.is_empty();
+        let mut actions = Vec::new();
+        if damaged {
+            if !busy { actions.push(Action::Repair); }
+        } else {
             if !installed { actions.push(Action::Install); }
-            if !held && selected.is_some_and(|id| unit.releases.iter().any(|r| &r.release_id == id && r.order < release.order)) {
+            if !held && selected_id.is_some_and(|id| unit.releases.iter().any(|r| r.release_id == id && r.order < release.order)) {
                 actions.push(Action::Update);
             }
             if installed && !current {
                 actions.push(Action::Select);
                 if status["previous"] == status["available"] { actions.push(Action::Rollback); }
-                if running != Some(&release.release_id) { actions.push(Action::Repair); }
+                if !in_use.contains(&status["available"]) { actions.push(Action::Repair); }
             }
             if current { actions.push(if held { Action::Unhold } else { Action::Hold }); }
-            let dependencies: Vec<_> = selection.choices().iter().filter(|c| c.unit_id != unit.unit_id)
-                .map(|c| json!({"unitId":c.unit_id,"releaseId":c.release_id,"variant":c.variant})).collect();
-            rows.push(json!({
-                "unitId":unit.unit_id, "kind":unit.kind, "family":unit.family, "label":unit.label,
-                "digest":digest, "releaseId":release.release_id, "version":release.version,
-                "variant":build.variant, "backend":build.backend,
-                "installedReleaseId":installed.then_some(&release.release_id), "selectedReleaseId":selected,
-                "runningReleaseId":running, "previousReleaseId":name(&status["previous"]),
-                "held":held, "busy":busy, "restartRequired":status["restart_required"],
-                "reason":release.reason, "downloadBytes":download_bytes,
-                "dependencies":dependencies, "actions":actions
-            }));
         }
+        let dependencies: Vec<_> = selection.choices().iter().filter(|c| c.unit_id != unit.unit_id)
+            .map(|c| json!({"unitId":c.unit_id,"releaseId":c.release_id,"variant":c.variant})).collect();
+        rows.push(json!({
+            "unitId":unit.unit_id, "kind":unit.kind, "family":unit.family, "label":unit.label,
+            "digest":digest, "releaseId":release.release_id, "version":release.version,
+            "variant":build.variant, "backend":build.backend,
+            "installedReleaseId":installed.then_some(&release.release_id), "selectedReleaseId":selected_id,
+            "runningReleaseId":running.iter().copied().find(local).map(|target| target.release_id),
+            "previousReleaseId":previous.filter(local).map(|target| target.release_id),
+            "selected":selected, "previous":previous, "running":running,
+            "held":held, "busy":busy, "damaged":damaged, "restartRequired":status["restart_required"],
+            "reason":release.reason, "downloadBytes":download_bytes,
+            "dependencies":dependencies, "actions":actions
+        }));
     }
     Ok(rows)
 }

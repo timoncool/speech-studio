@@ -146,29 +146,36 @@ pub fn report(x: &[f32], sr: u32) -> Result<Report, String> {
 
 /// Детерминированный розовато-белый шум для room tone (без генератора случайных чисел, чтобы файл повторялся).
 fn noise(n: usize, level_db: f64, seed: u64) -> Vec<f32> {
+    let mut sample = noise_generator(level_db, seed);
+    (0..n).map(|_| sample()).collect()
+}
+
+fn noise_generator(level_db: f64, seed: u64) -> impl FnMut() -> f32 {
     let amp = 10f64.powf(level_db / 20.0) * 3f64.sqrt();
     let mut state = seed | 1;
     let mut prev = 0.0f64;
-    (0..n)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            let white = (state as f64 / u64::MAX as f64) * 2.0 - 1.0;
-            prev = 0.7 * prev + 0.3 * white;
-            (prev * amp * 1.8) as f32
-        })
-        .collect()
+    move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let white = (state as f64 / u64::MAX as f64) * 2.0 - 1.0;
+        prev = 0.7 * prev + 0.3 * white;
+        (prev * amp * 1.8) as f32
+    }
+}
+
+pub(crate) fn fill_silence() -> impl FnMut(&mut f32) {
+    let mut noise = noise_generator(ROOM_TONE_DB, 0x5eed);
+    move |s| {
+        let n = noise();
+        if s.abs() < 1e-5 { *s += n; }
+    }
 }
 
 /// Room tone: цифровая тишина (паузы склейки) заполняется тихим шумом, по краям — нужная ACX тишина.
 pub fn room_tone(x: &mut Vec<f32>, sr: u32, head: f64, tail: f64) {
-    let floor = noise(x.len(), ROOM_TONE_DB, 0x5eed);
-    for (s, n) in x.iter_mut().zip(floor) {
-        if s.abs() < 1e-5 {
-            *s += n;
-        }
-    }
+    x.iter_mut().for_each(fill_silence());
+    if head == 0.0 && tail == 0.0 { return; }
     let head_n = (head * sr as f64) as usize;
     let tail_n = (tail * sr as f64) as usize;
     let mut out = noise(head_n, ROOM_TONE_DB, 0xbeef);

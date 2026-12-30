@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import studioI18n from "../../lib/i18n";
+import studioI18n, { numeralLocale } from "../../lib/i18n";
 import { api, ApiError, bindQueueSignal, isObsoleteSnapshot, JobCancelledError, jobFailure, jobProgressVersion, JobStreamError, onQueueRemoved, projectRev, queueResponseTicket, reconcileJobProgress, type JobSnapshot } from "../../lib/api";
 import type { VoiceAge, VoiceGender } from "../../lib/api";
 import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourceOffsets, spliceChars, SPEAKER_TINTS, speechApi, stressDoubts, voiceOf, type Block, type BlockState, type Take, type SpeechProject, type QueuedSynth, type StressWord, type BookPreview } from "../../lib/speech";
@@ -606,7 +606,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     setJobError(null);
     setNote(null);
     try {
-      const n = await spellSelected([...selected], i18n.language);
+      const n = await spellSelected([...selected], numeralLocale(i18n.language));
       if (request !== spellRequest.current || n === null) return;
       if (n > 0) splitGeneration.current++;
       setNote(n ? t("speech.spellNumeralsDone", { n: countText(n) }) : t("speech.spellNumeralsNone"));

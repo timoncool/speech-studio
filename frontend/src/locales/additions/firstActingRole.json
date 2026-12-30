@@ -1,0 +1,51 @@
+{
+  "en": {
+    "firstActingRole": {
+      "confirm": "Create a performance role for {{speaker}} without changing the voice.",
+      "create": "Create performance role",
+      "failed": "Could not confirm role creation. Refresh the book and check the assignment."
+    }
+  },
+  "ru": {
+    "firstActingRole": {
+      "confirm": "Создать роль исполнения для «{{speaker}}», не меняя голос.",
+      "create": "Создать роль исполнения",
+      "failed": "Не удалось подтвердить создание роли. Обновите книгу и проверьте назначение."
+    }
+  },
+  "zh": {
+    "firstActingRole": {
+      "confirm": "为“{{speaker}}”创建表演角色，保留原有声音。",
+      "create": "创建表演角色",
+      "failed": "无法确认角色是否已创建。请刷新书籍并检查声音分配。"
+    }
+  },
+  "es": {
+    "firstActingRole": {
+      "confirm": "Crear un papel de interpretación para «{{speaker}}» sin cambiar la voz.",
+      "create": "Crear papel de interpretación",
+      "failed": "No se pudo confirmar la creación del papel. Actualiza el libro y revisa la asignación."
+    }
+  },
+  "pt": {
+    "firstActingRole": {
+      "confirm": "Criar um papel de interpretação para «{{speaker}}» sem mudar a voz.",
+      "create": "Criar papel de interpretação",
+      "failed": "Não foi possível confirmar a criação do papel. Atualize o livro e confira a atribuição."
+    }
+  },
+  "fr": {
+    "firstActingRole": {
+      "confirm": "Créer un rôle d’interprétation pour « {{speaker}} » sans changer la voix.",
+      "create": "Créer un rôle d’interprétation",
+      "failed": "Impossible de confirmer la création du rôle. Actualisez le livre et vérifiez l’attribution."
+    }
+  },
+  "tr": {
+    "firstActingRole": {
+      "confirm": "Sesi değiştirmeden {{speaker}} için bir performans rolü oluştur.",
+      "create": "Performans rolü oluştur",
+      "failed": "Rolün oluşturulduğu doğrulanamadı. Kitabı yenileyip atamayı kontrol edin."
+    }
+  }
+}

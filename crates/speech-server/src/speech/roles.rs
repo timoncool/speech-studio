@@ -16,6 +16,8 @@ use serde_json::{json, Map, Value};
 
 use crate::app::{refuse, AppState};
 
+mod role_review;
+
 const FOLDER: &str = "roles";
 const REVIEWS: &str = "reviews";
 
@@ -74,6 +76,17 @@ fn folder(root: &Path) -> PathBuf {
 
 fn is_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 40 && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+fn starter(id: &str) -> bool {
+    STARTERS.iter().any(|(name, _)| name.eq_ignore_ascii_case(id))
+}
+
+fn user_file(root: &Path, id: &str) -> Result<PathBuf, String> {
+    if !is_id(id) || starter(id) {
+        return Err(t!("role-bad-id", id = id.to_string()));
+    }
+    Ok(role_file(root, id))
 }
 
 /// The starters the folder does not have yet are written into it; one written before and gone since was removed by
@@ -181,10 +194,10 @@ pub fn list(root: &Path, lang: &str) -> Result<Vec<Value>, String> {
             Err(problem) => json!({ "id": id, "name": id, "problem": problem }),
         };
         role["file"] = json!(path);
-        role["starter"] = json!(STARTERS.iter().any(|(s, _)| *s == id));
+        role["starter"] = json!(starter(id));
         role["last_review"] = match last_review(&kept, id) {
             None => Value::Null,
-            Some(Ok(r)) => json!({ "at": r["at"], "goal": r["goal"], "wpm": r["metrics"]["wpm"], "fillers_per_100_words": r["metrics"]["fillers_per_100_words"] }),
+            Some(Ok(r)) => json!({ "at": r["at"].as_str(), "goal": r["goal"].as_str(), "wpm": r["metrics"]["wpm"].as_f64(), "fillers_per_100_words": r["metrics"]["fillers_per_100_words"].as_f64() }),
             Some(Err(problem)) => json!({ "problem": problem }),
         };
         roles.push(role);
@@ -252,7 +265,10 @@ fn take(root: &Path, id: Option<&str>, changes: Option<&Value>, lang: &str, keep
             fields.insert(key.clone(), value.clone());
         }
     }
-    let own_id = raw.get("id").and_then(Value::as_str).map(str::to_string).or_else(|| id.map(str::to_string)).unwrap_or_else(|| "custom".into());
+    let own_id = match raw.get("id") {
+        Some(value) => value.as_str().ok_or_else(|| t!("role-bad-id", id = value.to_string()))?,
+        None => id.unwrap_or("custom"),
+    }.to_owned();
     if !is_id(&own_id) {
         return Err(t!("role-bad-id", id = own_id));
     }
@@ -260,7 +276,7 @@ fn take(root: &Path, id: Option<&str>, changes: Option<&Value>, lang: &str, keep
     let role = resolved(&raw, &own_id, lang)?;
     if keep {
         let bytes = serde_json::to_vec_pretty(&raw).map_err(|e| e.to_string())?;
-        crate::platform::fs::write_atomic(&role_file(root, &own_id), &bytes)?;
+        crate::platform::fs::write_atomic(&user_file(root, &own_id)?, &bytes)?;
     }
     let state = crate::listening::recognition::state_with_words();
     let since_line = super::say::person_lines(&state).0.len();
@@ -271,9 +287,13 @@ fn take(root: &Path, id: Option<&str>, changes: Option<&Value>, lang: &str, keep
 
 /// The role's file goes to the system's bin; the role in play is ended when it is that one. Its reviews stay.
 fn remove(root: &Path, id: &str) -> Result<(), String> {
+    remove_with(root, id, |file| trash::delete(file).map_err(|e| format!("{}: {e}", file.display())))
+}
+
+fn remove_with(root: &Path, id: &str, discard: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
+    let file = user_file(root, id)?;
     load(root, id)?;
-    let file = role_file(root, id);
-    trash::delete(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+    discard(&file)?;
     let mut cur = current();
     if cur.as_ref().is_some_and(|c| c.role["id"] == id) {
         *cur = None;
@@ -294,19 +314,30 @@ fn review_files(root: &Path) -> Result<Vec<PathBuf>, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(format!("{}: {e}", dir.display())),
     };
-    let mut files: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.extension().is_some_and(|x| x == "json")).collect();
-    files.sort_by_key(|f| f.file_stem().map(|s| s.to_os_string()));
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| format!("{}: {e}", dir.display()))?.path();
+        if path.extension().is_some_and(|x| x == "json") {
+            files.push(path);
+        }
+    }
+    files.sort_by_cached_key(|file| role_review::key(file).map(|(id, date, time, n)| (id.to_owned(), date, time, n)));
     Ok(files)
 }
 
 /// The latest review of role `id` among `files`; one that cannot be read is told, not passed over.
 fn last_review(files: &[PathBuf], id: &str) -> Option<Result<Value, String>> {
-    let prefix = format!("{id}-");
     files
         .iter()
         .rev()
-        .find(|p| p.file_stem().and_then(|s| s.to_str()).and_then(|s| s.strip_prefix(&prefix)).is_some_and(|stamp| stamp.starts_with(|c: char| c.is_ascii_digit())))
-        .map(|f| read_file(f))
+        .find(|p| role_review::key(p).is_some_and(|key| key.0 == id))
+        .map(|file| {
+            let review = read_file(file)?;
+            if !review.is_object() || review.get("role").is_some_and(|role| role != id) {
+                return Err(t!("role-bad-id", id = id.to_owned()));
+            }
+            Ok(review)
+        })
 }
 
 /// What is compared between two reviews of a role: the number's place in the metrics.
@@ -359,6 +390,10 @@ pub fn review(root: &Path, workspace: &Path, noticed: &Value) -> Result<Value, S
     }
     let fillers = crate::audio::fillers::list(workspace)?;
     let metrics = super::metrics::measure(&lines, &super::metrics::studio_speech(), &fillers);
+    keep_review(root, &role, &lines, turns, &metrics, noticed)
+}
+
+fn keep_review(root: &Path, role: &Value, lines: &[Value], turns: usize, metrics: &Value, noticed: &Value) -> Result<Value, String> {
     let id = role["id"].as_str().unwrap_or("custom").to_string();
     let dir = reviews(root);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -377,7 +412,7 @@ pub fn review(root: &Path, workspace: &Path, noticed: &Value) -> Result<Value, S
         "quotes": texts(noticed, "quotes"),
         "fixes": texts(noticed, "fixes"),
         "goal": noticed.get("goal").and_then(Value::as_str).map(str::trim).filter(|g| !g.is_empty()),
-        "before": before.as_ref().map(|b| json!({ "at": b["at"], "goal": b["goal"], "change": change(&metrics, &b["metrics"]) })),
+        "before": before.as_ref().map(|b| json!({ "at": b["at"], "goal": b["goal"], "change": change(metrics, &b["metrics"]) })),
     });
     let bytes = serde_json::to_vec_pretty(&out).map_err(|e| e.to_string())?;
     crate::platform::fs::write_atomic(&file, &bytes)?;
@@ -391,11 +426,23 @@ fn window_lang() -> String {
 
 /// GET /speech/roles — `live_role_list`: the roles of the studio's folder in the window's language (`?lang=` another),
 /// and the one in play.
-pub async fn roles(State(st): State<AppState>, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
+pub async fn roles(State(st): State<AppState>, headers: axum::http::HeaderMap, axum::extract::Query(q): axum::extract::Query<std::collections::HashMap<String, String>>) -> Response {
     let lang = q.get("lang").filter(|l| !l.is_empty()).cloned().unwrap_or_else(window_lang);
     let root = st.repo_root.clone();
-    match tokio::task::spawn_blocking(move || list(&root, &lang)).await {
-        Ok(Ok(roles)) => Json(json!({ "folder": folder(&st.repo_root), "roles": roles, "playing": playing(), "brief": BRIEF })).into_response(),
+    let detailed = q.get("review").is_some_and(|v| v == "current") && !crate::app::agent::by_agent(&headers);
+    match tokio::task::spawn_blocking(move || {
+        let roles = list(&root, &lang)?;
+        let mut response = json!({ "folder": folder(&root), "roles": roles, "playing": playing(), "brief": BRIEF });
+        if detailed {
+            let review = match response["playing"]["id"].as_str() {
+                Some(id) => role_review::latest(&root, id)?,
+                None => Value::Null,
+            };
+            response["review"] = review;
+        }
+        Ok::<_, String>(response)
+    }).await {
+        Ok(Ok(response)) => Json(response).into_response(),
         Ok(Err(e)) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "bad_roles", e),
         Err(e) => refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()),
     }

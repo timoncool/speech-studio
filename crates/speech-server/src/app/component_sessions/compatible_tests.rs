@@ -133,6 +133,77 @@ fn independent_providers_share_a_pinned_runtime_slot_not_an_install_directory() 
 }
 
 #[test]
+fn discovery_and_launch_use_the_same_private_generation_and_fail_closed_on_damage() {
+    use crate::engines::audio8;
+    let root = tempfile::tempdir().unwrap();
+    let input = tempfile::tempdir().unwrap();
+    let repo = root.path();
+    let library = repo.join("models");
+    let sessions = crate::model_storage::sessions(repo);
+    sessions.set_fixture(fixture(&catalogue()));
+    let slot = acpp::server_unit(Build::Cpu);
+    let server = prepare(&sessions, "example-tts", "initial", Action::Update).unwrap();
+    let voice = prepare(&sessions, "another-voice", "initial", Action::Update).unwrap();
+    for plan in [&server, &voice] {
+        stage(input.path(), plan);
+        plan.import_from_dir(input.path()).unwrap();
+    }
+    let selected = acpp::program(repo, Build::Cpu).unwrap();
+    assert!(selected.managed && !selected.external && selected.ready(repo, Build::Cpu));
+    let mut cfg = acpp::config(repo, Vec::new(), Build::Cpu);
+    assert!(!cfg.exe.exists());
+    let pin = acpp::bind_program(&sessions.pin().unwrap(), Build::Cpu, &mut cfg.exe).unwrap().unwrap();
+    assert_eq!(cfg.exe, selected.path);
+    let weights = audio8::resolved(repo, &library).unwrap();
+    assert!(!audio8::gguf(&library).exists());
+    acpp::bind_model(&mut cfg, acpp::AUDIO8, &weights).unwrap();
+    assert!(cfg.models.iter().any(|m| m.id == acpp::AUDIO8 && m.path == weights));
+    let mut route = crate::components::capabilities::route("audio.cpp", "audio8_tts", acpp::AUDIO8, "tts",
+        acpp_server::Mode::Streaming, false);
+    route["planned_backend"] = json!("cpu");
+    route["requested_backend"] = json!("cpu");
+    route["route_id"] = crate::engines::profiles::route_id(&route).into();
+    let mut caps = json!({"routes":[route]});
+    crate::engines::profiles::packages::publish(repo, &library, &mut caps);
+    assert!(caps["routes"][0]["packages"].as_array().is_some_and(|list| list.iter().any(|p|
+        p["interface"] == "audio8" && p["unitId"] == "another-voice" && p["installed"] == true)), "{caps}");
+    let idle_child = pin.child_pin().unwrap();
+    drop(pin);
+    let next = prepare(&sessions, "different-host", "successor", Action::Update).unwrap();
+    stage(input.path(), &next);
+    next.import_from_dir(input.path()).unwrap();
+    let status = next.status().unwrap();
+    assert_eq!(status.selected.as_deref(), Some(next.generation()));
+    assert_eq!(status.in_use, vec![server.generation()]);
+    assert!(!status.restart_required);
+    assert!(sessions.removal(&["example-tts".into()]).is_err());
+    drop(idle_child);
+    assert!(next.status().unwrap().in_use.is_empty());
+    let path = acpp::program(repo, Build::Cpu).unwrap().path;
+    assert_ne!(path, selected.path);
+    let loose = acpp::exe(repo, Build::Cpu);
+    fs::create_dir_all(loose.parent().unwrap()).unwrap();
+    fs::write(&loose, b"do-not-fall-back").unwrap();
+    fs::write(&path, b"different-host-SUCCESSOR").unwrap();
+    assert!(acpp::program(repo, Build::Cpu).is_err());
+    assert!(sessions.pin().unwrap().acquire(slot).is_err());
+    let damaged = next.status().unwrap();
+    assert!(damaged.damaged && !damaged.verified);
+    let repair = prepare(&sessions, "different-host", "successor", Action::Repair).unwrap();
+    let member = &repair.receipt.binding.as_ref().unwrap().member;
+    fs::write(input.path().join(member), b"bad").unwrap();
+    assert!(repair.import_from_dir(input.path()).is_err());
+    assert!(acpp::program(repo, Build::Cpu).is_err());
+    stage(input.path(), &repair);
+    repair.import_from_dir(input.path()).unwrap();
+    assert_eq!(acpp::program(repo, Build::Cpu).unwrap().path, path);
+    assert_eq!(fs::read(&path).unwrap(), b"different-host-successor");
+    assert_eq!(fs::read(&loose).unwrap(), b"do-not-fall-back");
+    assert_eq!(audio8::resolved(repo, &library).unwrap(), weights);
+    assert_eq!(fs::read(&weights).unwrap(), b"another-voice-initial");
+}
+
+#[test]
 fn new_provider_does_not_authorize_another_layout_abi_or_platform() {
     let root = tempfile::tempdir().unwrap();
     let sessions = Sessions::open(root.path());

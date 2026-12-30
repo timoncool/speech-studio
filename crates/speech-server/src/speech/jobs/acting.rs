@@ -257,7 +257,7 @@ pub(in crate::speech) fn artifacts(paths: &SpeechPaths, engine: &str, preset: bo
                 .map(|voice| dir.join("voice_styles").join(format!("{voice}.json"))));
         }
         "higgs" => files.push(crate::engines::acpp::higgs_gguf(root)),
-        crate::engines::audio8::ENGINE => files.push(crate::engines::audio8::gguf(root)),
+        crate::engines::audio8::ENGINE => files.push(crate::engines::audio8::resolved(&paths.repo_root, root)?),
         qwen_tts::ENGINE | qwen_tts::ENGINE_STRESS => {
             let quant = models::qwen_quant(root);
             files.push(qwen_tts::talker(root, &quant, !preset).ok_or("missing qwen talker")?);

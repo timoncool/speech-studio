@@ -141,6 +141,57 @@ async fn conflicts() {
 }
 
 #[tokio::test]
+async fn mat_download_needs_separate_window_consent() {
+    use axum::handler::Handler;
+    use crate::engines::models;
+    let tmp = tempfile::tempdir().unwrap();
+    let st = AppState::new(tmp.path().join("data"));
+    let select = |agent: bool| {
+        let mut request = axum::http::Request::post("/engine/select")
+            .header("content-type", "application/json").header("origin", "tauri://localhost");
+        if agent { request = request.header("x-speech-agent", "1"); }
+        Handler::call(app::endpoints::select_model, request.body(axum::body::Body::from(
+            r#"{"key":"mat3_openrail","value":"1"}"#)).unwrap(), st.clone())
+    };
+    assert_eq!(select(true).await.status(), StatusCode::FORBIDDEN);
+    let single = r#"{"ids":["mat-tts-v3"]}"#;
+    let mixed = r#"{"ids":["mat-tts-v3-campplus","mat-tts-v3"]}"#;
+    let injected = r#"{"ids":["mat-tts-v3"],"mat3_openrail":"1"}"#;
+    assert_eq!(post_download(&st, injected).await.status(), StatusCode::BAD_REQUEST);
+    for body in [single, mixed, single] {
+        let failure = error(post_download(&st, body).await).await;
+        assert_eq!(failure["code"], "requirement_blocked");
+        assert!(failure["detail"].as_str().unwrap().contains("OpenRAIL"));
+    }
+    assert_eq!(select(false).await.status(), StatusCode::OK);
+    assert_eq!(models::try_load_selection(&st.models_root).unwrap()["mat3_openrail"], "1");
+    std::fs::write(st.models_root.join("active.json"), "broken").unwrap();
+    let failure = error(post_download(&st, single).await).await;
+    assert_eq!(failure["code"], "selection_invalid");
+    assert!(!failure.to_string().contains("active.json"));
+    assert!(st.downloads.snapshot().unwrap().queue.items.is_empty());
+    assert!(st.downloads.active().is_none());
+}
+
+#[tokio::test]
+async fn mat_resume_and_retry_do_not_inherit_consent() {
+    for (status, action) in [("paused", "resume"), ("failed", "retry")] {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("data");
+        let models = root.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        let active = json!({"id":"mat", "ids":["mat-tts-v3"], "status":status,
+            "phase":"download","downloaded":5,"total":9,"speedBps":0,"waitingS":0,
+            "parts":[],"startedAt":12,"updatedAt":13});
+        std::fs::write(models.join(".setup-download.json"), json!({"active":active}).to_string()).unwrap();
+        let st = AppState::new(root);
+        let body = json!({"id":"mat","attempt":1,"action":action}).to_string();
+        assert_eq!(error(post_download(&st, &body).await).await["code"], "requirement_blocked");
+        assert_eq!(st.downloads.active().unwrap().attempt, 1);
+    }
+}
+
+#[tokio::test]
 async fn downloads_accept_only_a_single_host_resolved_target() {
     let tmp = tempfile::tempdir().unwrap();
     let st = AppState::new(tmp.path().join("data"));

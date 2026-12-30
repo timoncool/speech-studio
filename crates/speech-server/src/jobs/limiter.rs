@@ -179,7 +179,7 @@ pub fn limit_mono(x: &mut [f32], rate: u32, threshold: f64, config: &LimiterConf
 }
 
 /// Самый длинный кусок, по которому кривая гейна строится разом.
-const SEGMENT_SECS: f64 = 60.0;
+pub(crate) const SEGMENT_SECS: f64 = 60.0;
 
 /// Куски режутся только там, где перед разрезом столько секунд ни один сэмпл не выше порога — релиз (`SPEECH`:
 /// фильтр 2 Гц, τ 80 мс) затух до ~1e-11, — и после него ещё `QUIET_AFTER_SECS`, дальше атаки и удержания: кривая
@@ -219,7 +219,7 @@ fn piece_ends(x: &[f32], rate: u32, threshold: f64, segment: usize) -> Vec<usize
 /// sample is above the threshold. A stretch over the threshold all the time (a loud preset on dense speech) has no such
 /// place; then the cut goes where the quiet before it is longest, the release there decayed the most. None — `x` is
 /// the signal's tail, to be limited with what comes before it.
-fn quiet_cut(x: &[f32], rate: u32, threshold: f64, tail: bool) -> Option<usize> {
+pub(crate) fn quiet_cut(x: &[f32], rate: u32, threshold: f64, tail: bool) -> Option<usize> {
     let before = ((QUIET_BEFORE_SECS * rate as f64) as usize).max(1);
     let after = ((QUIET_AFTER_SECS * rate as f64) as usize).max(1);
     let (mut run, mut best) = (0, (0, x.len()));

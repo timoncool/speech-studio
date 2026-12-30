@@ -183,6 +183,8 @@ struct ExportInputs {
 struct DecodedTakes {
     remaining: BTreeMap<String, usize>,
     decoded: BTreeMap<String, Vec<f32>>,
+    spool: Option<paged::Disk>,
+    offsets: BTreeMap<String, (usize, usize)>,
 }
 
 fn input_digest(path: &Path) -> Result<String, String> {
@@ -258,7 +260,7 @@ impl DecodedTakes {
         for block in blocks {
             *remaining.entry(selected_take(block)?.file.clone()).or_insert(0) += 1;
         }
-        Ok(Self { remaining, decoded: BTreeMap::new() })
+        Ok(Self { remaining, decoded: BTreeMap::new(), spool: None, offsets: BTreeMap::new() })
     }
 
     fn samples(
@@ -267,6 +269,18 @@ impl DecodedTakes {
     ) -> Result<Vec<f32>, String> {
         let uses = self.remaining.get_mut(&take.file).ok_or("unplanned export source")?;
         *uses -= 1;
+        if let Some(spool) = &mut self.spool {
+            if let Some(&(start, end)) = self.offsets.get(&take.file) {
+                return spool.read(start, end);
+            }
+            let (samples, _) = decode(&snapshot_path(work, b, take), work, Some(SR))?;
+            if *uses > 0 {
+                let start = spool.len();
+                spool.write(start, &samples)?;
+                self.offsets.insert(take.file.clone(), (start, spool.len()));
+            }
+            return Ok(samples);
+        }
         if *uses == 0 {
             if let Some(samples) = self.decoded.remove(&take.file) {
                 return Ok(samples);
@@ -521,8 +535,16 @@ struct Cue {
     positions: Vec<Vec<usize>>,
 }
 
-/// The one montage both ordinary exports and EPUB read: the selected blocks are rendered through `Placer` and
-/// `render_samples`, with interruptions, breaths, tracks and the final trailing pause applied before loudness.
+mod paged {
+    include!("export/paged.rs");
+}
+
+#[cfg(test)]
+mod paged_tests {
+    use super::*;
+    include!("export/paged_tests.rs");
+}
+
 fn build_mix<'a>(
     p: &SpeechPaths, pid: &str, project: &'a SpeechProject, blocks: &[&'a Block], whole: bool, opts: &ExportOpts, work: &Path,
     progress: &dyn Fn(Value),
@@ -530,8 +552,26 @@ fn build_mix<'a>(
     decode: fn(&Path, &Path, Option<u32>) -> Result<(Vec<f32>, u32), String>,
     mix_tracks: fn(&Path, &str, &SpeechProject, u32, &mut Vec<f32>, &Path, Option<&mut std::collections::BTreeMap<String, Vec<f32>>>) -> Result<(), String>,
 ) -> Result<(Vec<f32>, Vec<Cue>), String> {
+    let (mut mix, cues) = assemble_mix(p, pid, project, blocks, whole, opts, work,
+        progress, stems, decode, mix_tracks, paged::Mix::Memory(Vec::new()))?;
+    Ok((std::mem::take(mix.memory()?), cues))
+}
+
+/// The one montage both ordinary exports and EPUB read: the selected blocks are rendered through `Placer` and
+/// `render_samples`, with interruptions, breaths, tracks and the final trailing pause applied before loudness.
+fn assemble_mix<'a>(
+    p: &SpeechPaths, pid: &str, project: &'a SpeechProject, blocks: &[&'a Block], whole: bool, opts: &ExportOpts, work: &Path,
+    progress: &dyn Fn(Value),
+    stems: &mut std::collections::BTreeMap<String, Vec<f32>>,
+    decode: fn(&Path, &Path, Option<u32>) -> Result<(Vec<f32>, u32), String>,
+    mix_tracks: fn(&Path, &str, &SpeechProject, u32, &mut Vec<f32>, &Path, Option<&mut std::collections::BTreeMap<String, Vec<f32>>>) -> Result<(), String>,
+    mut mix: paged::Mix,
+) -> Result<(paged::Mix, Vec<Cue>), String> {
     let export_language = crate::i18n::language();
     let mut takes = DecodedTakes::new(blocks)?;
+    if matches!(&mix, paged::Mix::Disk(_)) && takes.remaining.values().any(|&n| n > 1) {
+        takes.spool = Some(paged::Disk::new(work)?);
+    }
     // EPUB enters the shared montage without the audio export's snapshot validation.
     if opts.format == "epub" {
         let mut snapshots = BTreeMap::new();
@@ -547,7 +587,7 @@ fn build_mix<'a>(
     }
     let chapter_of: std::collections::HashMap<&str, usize> = project.chapters.iter().enumerate()
         .flat_map(|(ci, c)| c.blocks.iter().map(move |b| (b.id.as_str(), ci))).collect();
-    let mut mix: Vec<f32> = Vec::new();
+
     let mut placer = Placer::new(project, SR);
     let mut prev_audio: Option<(usize, Vec<f32>)> = None;
     let mut cues: Vec<Cue> = Vec::with_capacity(blocks.len());
@@ -574,7 +614,7 @@ fn build_mix<'a>(
         if let Some((prev_at, prev)) = prev_audio.as_ref()
             .filter(|(pa, pv)| consecutive && b.cut_previous && *pa < at && at < pa + pv.len())
         {
-            cut_tail(&mut mix, *prev_at, prev, at);
+            mix.edit(*prev_at, prev.len(), |audio| cut_tail(audio, 0, prev, at - *prev_at))?;
             if let Some(track) = stems.get_mut(&prev_speaker) {
                 cut_tail(track, *prev_at, prev, at);
             }
@@ -602,9 +642,6 @@ fn build_mix<'a>(
             speaker: b.speaker.clone(), text, positions,
             recipe: recipe_block(b, take), had_words, words, word_indices, trimmed_words, clipped: had_words && take.cut.is_some(),
         });
-        if mix.len() < at + samples.len() {
-            mix.resize(at + samples.len(), 0.0);
-        }
         if let Some(end) = prev_end.filter(|_| project.settings.breaths) {
             let gap = at.saturating_sub(end) as f64 / SR as f64;
             if (0.40..=1.80).contains(&gap) {
@@ -612,8 +649,8 @@ fn build_mix<'a>(
                 let b = breath(SR, i, level);
                 let margin = (0.04 * SR as f64) as usize;
                 let b_at = at.saturating_sub(b.len() + margin).max(end + margin);
-                for (k, s) in b.iter().enumerate().take(at.saturating_sub(b_at)) {
-                    mix[b_at + k] += *s;
+                if b_at < at {
+                    mix.add(b_at, &b[..b.len().min(at - b_at)])?;
                 }
                 if opts.stems {
                     let track = stems.entry(blocks[i].speaker.clone()).or_default();
@@ -626,9 +663,7 @@ fn build_mix<'a>(
                 }
             }
         }
-        for (k, s) in samples.iter().enumerate() {
-            mix[at + k] += *s;
-        }
+        mix.add(at, &samples)?;
         if opts.stems {
             let track = stems.entry(b.speaker.clone()).or_default();
             if track.len() < at + samples.len() {
@@ -641,7 +676,7 @@ fn build_mix<'a>(
         prev_speaker = b.speaker.clone();
         prev_end = Some(at + samples.len());
         if let Some(own) = b.pause_ms.filter(|_| i + 1 == blocks.len()) {
-            mix.resize(mix.len() + (SR as i64 * own.max(0) / 1000) as usize, 0.0);
+            mix.extend_to(mix.len() + (SR as i64 * own.max(0) / 1000) as usize)?;
         }
         prev_audio = Some((at, samples));
         prev_block = Some(b.id.as_str());
@@ -654,7 +689,7 @@ fn build_mix<'a>(
             clip.cut = Some(clip.kept().map(position));
         }
         crate::i18n::with_message_language("tracks-stem", &export_language, || {
-            mix_tracks(&p.workspace, pid, &with_tracks, SR, &mut mix, work, opts.stems.then_some(stems))
+            mix_tracks(&p.workspace, pid, &with_tracks, SR, mix.memory()?, work, opts.stems.then_some(stems))
         })?;
     }
     Ok((mix, cues))
@@ -703,11 +738,18 @@ fn export_with_request_codec(
         return Ok(result);
     }
     let mut stems: std::collections::BTreeMap<String, Vec<f32>> = std::collections::BTreeMap::new();
-    let (mut mix, cues) = build_mix(
+    let storage = if !opts.stems && (!whole || project.tracks.is_empty())
+        && (opts.per_chapter || opts.part_minutes.is_some_and(|m| m > 0))
+    {
+        paged::Mix::Disk(paged::Disk::new(work.path())?)
+    } else {
+        paged::Mix::Memory(Vec::new())
+    };
+    let (mut mix, cues) = assemble_mix(
         p, pid, &project, &blocks, whole, opts, work.path(), &|mut event| {
             event["export_id"] = json!(inputs.id);
             progress(event);
-        }, &mut stems, codec.decode, codec.mix_tracks,
+        }, &mut stems, codec.decode, codec.mix_tracks, storage,
     )?;
     // Interruptions and multipart global marks follow project order. All file-local records
     // follow playback order, with project order breaking ties within a chapter.
@@ -765,25 +807,21 @@ fn export_with_request_codec(
     }
     let indices = export_indices(request, bounds.len())?;
     let selected_bounds = &bounds[indices.clone()];
-    let unlevelled = (opts.stems && !acx).then(|| mix.clone());
+    let unlevelled = if opts.stems && !acx { Some(mix.memory()?.clone()) } else { None };
     let levelled = match loudness(&project.settings.loudness) {
-        Some((i, tp, _)) if !acx => Some(crate::audio::loudness::level(&mut mix, SR, i, peak_for(&opts.format, tp), true)?),
+        Some((i, tp, _)) if !acx => Some(mix.level(i, peak_for(&opts.format, tp))?),
         _ => None,
     };
-    let lufs_before = if acx && bounds.len() == 1 {
-        crate::audio::loudness::integrated_lufs(&mix, SR)
-    } else {
-        levelled.map(|l| l.before)
-    };
+    let mut lufs_before = levelled.map(|l| l.before);
     let mut lufs_after = levelled.map(|l| l.after);
     if !acx && project.settings.room_tone {
-        crate::speech::acx::room_tone(&mut mix, SR, 0.0, 0.0);
+        mix.room_tone()?;
     }
     for track in stems.values_mut() {
         track.resize(mix.len(), 0.0);
     }
     if let Some(before) = unlevelled {
-        let gains = gain_envelope(&before, &mix);
+        let gains = gain_envelope(&before, mix.memory()?);
         for track in stems.values_mut() {
             track.iter_mut().zip(&gains).for_each(|(s, g)| *s *= g);
         }
@@ -869,11 +907,15 @@ fn export_with_request_codec(
         let chapter_title = &chapters[*index].2;
         let mastered;
         let head = if acx { export_sample(crate::speech::acx::HEAD) } else { 0 };
+        let part = mix.part(from, to)?;
         let audio = if acx {
-            mastered = master_part(&mix[from..to], from, &mut stems, &opts.format)?;
+            if bounds.len() == 1 {
+                lufs_before = crate::audio::loudness::integrated_lufs(&part, SR);
+            }
+            mastered = master_part(&part, from, &mut stems, &opts.format)?;
             mastered.as_slice()
         } else {
-            &mix[from..to]
+            part.as_ref()
         };
         let within = |s: f64| (from..to).contains(&export_sample(s));
         let local = |s: f64| (s - seconds(from) + seconds(head)).clamp(seconds(head), seconds(head + to - from));

@@ -590,7 +590,23 @@ fn open(path: Option<&Path>, input: Input, test: bool, private: Option<Arc<Mutex
 
 /// The microphone in use now: whether it is a microphone test, and how long it has been on.
 pub fn in_use() -> Option<(bool, std::time::Duration)> {
-    recorder().lock().ok()?.running.as_ref().map(|st| (st.test, st.since.elapsed()))
+    capture_state(None).map(|(test, elapsed, _)| (test, elapsed))
+}
+
+pub(crate) fn capture_state(owner: Option<(&Path, &str)>) -> Option<(bool, std::time::Duration, Option<String>)> {
+    recorder().lock().ok()?.capture_state(owner)
+}
+
+impl Slot {
+    fn capture_state(&self, owner: Option<(&Path, &str)>) -> Option<(bool, std::time::Duration, Option<String>)> {
+        let running = self.running.as_ref()?;
+        let session = owner.and_then(|(dir, actor)| {
+            running.library.as_ref()
+                .filter(|take| !running.test && actor.starts_with("window:") && take.matches(dir, actor, None))
+                .map(|take| take.id.to_string())
+        });
+        Some((running.test, running.since.elapsed(), session))
+    }
 }
 
 /// Остановить запись → путь к готовому WAV.
@@ -1425,6 +1441,36 @@ pub(crate) static CAPTURE_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::con
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn capture_identity_is_private_and_old_stop_cannot_claim_next_take() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let actor = "window:first";
+        let recorder = FakeRecorder::default();
+        let session = |owner| recorder.0.lock().unwrap().capture_state(owner).unwrap().2;
+        let fresh = || LibraryTake::new(dir, "Anna".into(), actor.into()).unwrap();
+        let owner = Some((dir, actor));
+        let (first, _stop, done) = recorder.install(Some(fresh()), false);
+        assert_eq!(session(owner).as_ref(), Some(&first));
+        assert_eq!(session(None), None);
+        assert_eq!(session(Some((dir, "window:other"))), None);
+        assert_eq!(session(Some((dir, "agent"))), None);
+        done.send(Ok(())).unwrap();
+        recorder.finish(dir, actor, &first).unwrap();
+        let (second, stop, done) = recorder.install(Some(fresh()), false);
+        assert!(recorder.finish(dir, actor, &first).is_err());
+        assert!(recorder.finish(dir, "window:other", &second).is_err());
+        assert_eq!(stop.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+        assert_eq!(session(owner).as_ref(), Some(&second));
+        done.send(Ok(())).unwrap();
+        recorder.finish(dir, actor, &second).unwrap();
+        for test in [true, false] {
+            let other = FakeRecorder::default();
+            let _channels = other.install(None, test);
+            assert_eq!(other.0.lock().unwrap().capture_state(owner).unwrap().2, None);
+        }
+    }
     use dub_llm::test_http::{serve, Reply};
 
     #[tokio::test]

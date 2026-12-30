@@ -163,11 +163,12 @@ pub(super) fn requested(data: &Path, models: &Path, manifest: &[Component], keys
 
 fn resolve(repo_root: &Path, models_root: &Path, snapshot: Snapshot<'_>) -> Vec<Plan> {
     let device = synthesis_device(models_root);
-    let external = device.as_ref().ok().and_then(|&(build, _)| {
-        std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").map(|_| acpp::exe(repo_root, build))
-    });
-    let mut plans = plans_for(snapshot, device.as_ref().map(|(build, _)| (*build, acpp::component(*build)))
-        .map_err(|reason| reason.to_string()), external.as_deref());
+    let program = device.as_ref().ok().map(|&(build, _)| acpp::program(repo_root, build)).transpose();
+    let actual = program.as_ref().ok().and_then(Option::as_ref);
+    let independent = actual.filter(|p| p.managed || p.external);
+    let mut plans = resolved_plans(snapshot, device.as_ref().map(|(build, _)| (*build, acpp::component(*build)))
+        .map_err(|reason| reason.to_string()), independent.map(|p| p.path.as_path()),
+        actual.is_some_and(|p| p.managed), program.is_err());
     for plan in &mut plans {
         match &device {
             Ok((_, target)) => plan.target_id = target.clone(),
@@ -248,7 +249,13 @@ pub(super) fn executable_identity(path: &Path) -> std::io::Result<speech_setup::
     speech_setup::opened_identity(&file)
 }
 
+#[cfg(test)]
 fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), String>, external: Option<&Path>) -> Vec<Plan> {
+    resolved_plans(snapshot, device, external, false, false)
+}
+
+fn resolved_plans(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), String>,
+    external: Option<&Path>, managed: bool, invalid_program: bool) -> Vec<Plan> {
     let backend = device.as_ref().ok().map(|(build, _)| match build {
         Build::Cpu => "cpu",
         Build::Vulkan => "vulkan",
@@ -275,6 +282,9 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
             if let Some(module) = qwen::module_component(build) {
                 plan.add(&snapshot, module, "module", |_| true);
             }
+        } else if invalid_program {
+            plan.block("verification_failed");
+            return plan;
         } else if let Some(path) = external {
             plan.external_server = Some(path.to_path_buf());
             plan.external_identity = external_identity.clone();
@@ -284,13 +294,16 @@ fn plans_for(snapshot: Snapshot<'_>, device: Result<(Build, &'static str), Strin
                 dest_rel: None,
                 bytes: 0,
                 missing: external_missing,
-                external: true,
+                external: !managed,
                 pin: None,
             });
             if external_missing {
-                plan.block("external_server_missing");
+                plan.block(if managed { "verification_failed" } else { "external_server_missing" });
             }
-            return plan;
+            // A generation may ship its own libraries. Do not fetch a second
+            // runtime unless the selected executable actually depends on it.
+            if !managed || external_missing || acpp_server::asset::missing_libraries(build,
+                &[path.parent().unwrap_or(path)]).is_empty() { return plan; }
         } else if !snapshot.manifest.iter().any(|c| c.id == server && !c.files.is_empty()) {
             plan.block("unsupported_platform");
         } else {

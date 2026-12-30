@@ -6,6 +6,11 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Install signed, compatible audio servers and Audio8 providers independently of the app. Discovery, setup, synthesis and rollback now use the same selected version. Keep the current server pinned through work, show damaged installations and repair them explicitly.
+- Public project copies omit private reference audio, samples, notes and local voice data. Sharing rendered audio is opt-in and bound to the saved revision. Personal backups remain separate.
+- Stream eligible split audiobook exports through disk-backed audio pages, preserve published chapters on cancellation and limit microphone stop actions to the matching recording.
+- Require Mat-TTS weight consent before download, protect built-in Live roles and link the first performance role to a speaker in the open book. Respect regional numeral preferences and CJK transcript spacing.
+
 - Personal project copies now show which notes, recordings and transcripts will travel, and require approval of losses before saving. The desktop editor uses the same private session for readings, pronunciation suggestions, performance recordings, line auditions and batches.
 - Live keeps spoken replies in the conversation, measures the audible tail after generation ends and applies master volume only once to device tests.
 - Voice transfer remembers separate drafts for each language. Switching voices or opening a Hub notice no longer sends focus or late errors to an unrelated session.

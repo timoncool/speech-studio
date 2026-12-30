@@ -1360,14 +1360,18 @@ pub(super) fn profile_loads(root: &Path, sessions: &[super::profiles::synthesis:
 }
 
 fn audio8_selected(repo_root: &Path, models_root: &Path, profile: Option<super::profiles::synthesis::Session>) -> Result<Tts, String> {
-    if profile.is_none() && !crate::engines::audio8::installed(models_root) {
+    let path = match &profile {
+        Some(session) => session.path.clone(),
+        None => super::audio8::resolved(repo_root, models_root)?,
+    };
+    if !path.is_file() {
         return Err(t!("render-audio8-missing"));
     }
     let build = acpp::build_for(models::server_choice(models_root, "tts_backend"))?;
     let key = HostKey::Audio8 {
         repo: repo_root.into(), root: models_root.into(), build, profile: profile.clone(),
         placement: acpp::VoicePlacement::capture(models_root, build, acpp::AUDIO8, "audio8")?,
-        weights: revision(&profile.as_ref().map_or_else(|| super::audio8::gguf(models_root), |s| s.path.clone()))?,
+        weights: revision(&path)?,
     };
     let engine = load_or_reuse(&HOST, key.clone(), build.backend(), &PENDING_UNLOADS, || key.check_audio8(), || {
         let e = super::audio8::Model::load_selected(repo_root, models_root, profile.as_ref())
@@ -1413,12 +1417,12 @@ impl HostKey {
 
     fn check_audio8(&self) -> Result<(), String> {
         crate::jobs::check_cancelled()?;
-        let Self::Audio8 { root, build, weights, profile, placement, .. } = self else { return Err(t!("render-model-changed")) };
+        let Self::Audio8 { repo, root, build, weights, profile, placement } = self else { return Err(t!("render-model-changed")) };
         if profile.as_ref().is_some_and(|session| session.build != *build) { return Err("backend_conflict".into()); }
         if let Some(session) = profile { session.verify()?; }
         if acpp::build_for(models::server_choice(root, "tts_backend"))? != *build
             || acpp::VoicePlacement::capture(root, *build, acpp::AUDIO8, "audio8")? != *placement
-            || revision(&profile.as_ref().map_or_else(|| super::audio8::gguf(root), |s| s.path.clone()))? != *weights
+            || revision(&super::audio8::resolved(repo, root)?)? != *weights
         {
             return Err(t!("render-model-changed"));
         }

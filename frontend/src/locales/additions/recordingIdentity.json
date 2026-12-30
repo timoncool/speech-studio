@@ -1,0 +1,58 @@
+{
+  "en": {
+    "voices": {
+      "recordUnidentified": "The recording ID is missing. Use the microphone indicator to stop recording."
+    },
+    "mic": {
+      "voiceUnavailable": "This voice recording can’t be stopped from this window."
+    }
+  },
+  "ru": {
+    "voices": {
+      "recordUnidentified": "Нет идентификатора записи. Остановите запись через индикатор микрофона."
+    },
+    "mic": {
+      "voiceUnavailable": "Из этого окна нельзя остановить запись голоса."
+    }
+  },
+  "zh": {
+    "voices": {
+      "recordUnidentified": "缺少录音标识。请通过麦克风指示器停止录音。"
+    },
+    "mic": {
+      "voiceUnavailable": "无法在此窗口停止该语音录制。"
+    }
+  },
+  "es": {
+    "voices": {
+      "recordUnidentified": "Falta el identificador de la grabación. Detén la grabación desde el indicador del micrófono."
+    },
+    "mic": {
+      "voiceUnavailable": "No puedes detener esta grabación de voz desde esta ventana."
+    }
+  },
+  "pt": {
+    "voices": {
+      "recordUnidentified": "Falta o identificador da gravação. Pare a gravação pelo indicador do microfone."
+    },
+    "mic": {
+      "voiceUnavailable": "Não é possível parar esta gravação de voz nesta janela."
+    }
+  },
+  "fr": {
+    "voices": {
+      "recordUnidentified": "L’identifiant de l’enregistrement est absent. Arrêtez l’enregistrement via l’indicateur du micro."
+    },
+    "mic": {
+      "voiceUnavailable": "Impossible d’arrêter cet enregistrement vocal depuis cette fenêtre."
+    }
+  },
+  "tr": {
+    "voices": {
+      "recordUnidentified": "Kayıt kimliği eksik. Mikrofon göstergesinden kaydı durdurun."
+    },
+    "mic": {
+      "voiceUnavailable": "Bu ses kaydı bu pencereden durdurulamaz."
+    }
+  }
+}

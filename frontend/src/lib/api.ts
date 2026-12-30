@@ -1270,8 +1270,8 @@ export const api = {
   }),
   recordDevices: () => getJson<{ devices: string[] }>("/record/devices"),
   recordLevel: () => getPolled<{ level: number }>("/record/level"),
-  recordStart: (name: string, device?: string) => postJson<{ ok: boolean; name?: string; error?: string }>("/record/start", { name, device }),
-  recordStop: (opts: { clean: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null; processing_problem?: string | null }>("/record/stop", opts),
+  recordStart: (name: string, device?: string) => postJson<{ ok: true; name: string; session_id: string } | { ok: false; error?: string }>("/record/start", { name, device }),
+  recordStop: (opts: { session_id: string; clean?: boolean; transcribe: boolean }) => postCoded<VoiceListing & { name: string; job_id: string | null; level_problem?: string | null; processing_problem?: string | null }>("/record/stop", opts),
   voicesDownloadPack: () => fetch(`${BASE}/voices/download-pack`, { method: "POST" }).then(j<{ job_id: string }>),
   voicesCatalog: () => getCoded<VoiceCatalogSnapshot>("/voices/catalog"),
   voicesGet: (name: string, revision?: string) =>

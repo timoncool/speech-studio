@@ -76,6 +76,13 @@ fn matches_digest(roots: &Roots, rel: &str, expected: &str, cancel: &dyn Fn() ->
     cached_digest(roots.checked(rel)?, expected, cancel, || file_identity(&roots.data, &roots.models, rel))
 }
 
+/// Inspect a previously validated, private generation member. The generation
+/// store, not the manifest, checks the directory and link boundaries here.
+/// Do not use this polling cache to admit newly staged files.
+pub fn generation_intact(path: &Path, expected: &str) -> Result<bool, DlError> {
+    cached_digest(path.to_owned(), expected, &|| false, || opened_identity(&File::open(path)?))
+}
+
 fn cached_digest(path: PathBuf, expected: &str, cancel: &dyn Fn() -> bool,
     identify: impl Fn() -> std::io::Result<FileIdentity>) -> Result<bool, DlError> {
     use std::collections::HashMap;

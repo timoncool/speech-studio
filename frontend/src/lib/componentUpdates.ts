@@ -11,6 +11,8 @@ export type Release = Target & {
   label: Record<string, string>; digest: string;
   installedReleaseId: string | null; selectedReleaseId: string | null;
   runningReleaseId: string | null; previousReleaseId: string | null;
+  selected?: Target | null; previous?: Target | null; running?: Target[];
+  damaged?: boolean;
   held: boolean; busy: boolean; restartRequired: boolean; reason: string | null;
   downloadBytes: number; dependencies: Target[]; actions: Action[];
 };
@@ -25,6 +27,16 @@ export function validCandidate(c: Candidate) {
 
 function target(row: Target) {
   return row && [row.unitId, row.releaseId, row.variant].every(nonempty);
+}
+
+export function matchesTarget(row: Release, coordinate: Target | null | undefined, legacy: string | null) {
+  if (coordinate === undefined) return legacy === row.releaseId;
+  return !!coordinate && coordinate.unitId === row.unitId && coordinate.releaseId === row.releaseId
+    && coordinate.variant === row.variant;
+}
+
+export function providerRelease(groups: Map<string, Release[]>, coordinate: Target) {
+  return groups.get(coordinate.unitId)?.find(row => matchesTarget(row, coordinate, null));
 }
 
 export function packagesFor(status: SetupStatus, digest: string | undefined) {
@@ -42,6 +54,8 @@ export function packagesFor(status: SetupStatus, digest: string | undefined) {
       || ![row.installedReleaseId, row.selectedReleaseId, row.runningReleaseId, row.previousReleaseId, row.reason]
         .every(value => value === null || nonempty(value))
       || ![row.held, row.busy, row.restartRequired].every(value => typeof value === "boolean")
+      || (row.damaged !== undefined && typeof row.damaged !== "boolean")
+      || (row.damaged && row.installedReleaseId !== null)
       || !Number.isSafeInteger(row.downloadBytes) || row.downloadBytes < 0
       || !Array.isArray(row.dependencies) || !row.dependencies.every(target)
       || !Array.isArray(row.actions) || !row.actions.every(a => actions.includes(a))) return null;
@@ -49,6 +63,23 @@ export function packagesFor(status: SetupStatus, digest: string | undefined) {
     const rows = groups.get(row.unitId);
     if (rows) rows.push(row);
     else groups.set(row.unitId, [row]);
+  }
+  for (const rows of groups.values()) {
+    for (const row of rows) {
+      const known = (value: Target) => target(value) && Object.keys(value).length === 3
+        && providerRelease(groups, value)?.installedReleaseId === value.releaseId;
+      for (const field of ["selected", "previous"] as const) {
+        const value = row[field];
+        if (value === undefined) continue;
+        if (value !== null && !known(value)) return null;
+        if (row[`${field}ReleaseId`] !== (value?.unitId === row.unitId ? value.releaseId : null)) return null;
+      }
+      if (row.running !== undefined) {
+        if (!Array.isArray(row.running) || !row.running.every(known)
+          || new Set(row.running.map(value => providerRelease(groups, value))).size !== row.running.length
+          || (row.running.length > 0 && !row.busy)) return null;
+      }
+    }
   }
   return groups;
 }

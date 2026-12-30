@@ -469,8 +469,22 @@ where
 /// The transcript in the response_format OpenAI's clients read: json {text}, text, or verbose_json with segments and words.
 fn transcript_answer(format: &str, language: &str, parsed: &Value) -> Result<Response, Failure> {
     let lines = parsed["lines"].as_array().ok_or_else(|| server("the transcript has no lines array"))?;
-    let text = lines.iter().map(|line| line["text"].as_str()).collect::<Option<Vec<_>>>()
-        .ok_or_else(|| server("a transcript line has no text string"))?.join(" ");
+    let mut text = String::new();
+    for line in lines {
+        let piece = line["text"].as_str().ok_or_else(|| server("a transcript line has no text string"))?;
+        if piece.trim().is_empty() {
+            continue;
+        }
+        // join_text trims its inputs. Use it only for the separator so exported newlines survive.
+        if let (Some(left), Some(right)) = (text.chars().next_back(), piece.chars().next()) {
+            let tail = &text[text.len() - left.len_utf8()..];
+            let head = &piece[..right.len_utf8()];
+            if matches!(left, '\r' | '\n') || dub_asr::join_text([tail, head]).contains(' ') {
+                text.push(' ');
+            }
+        }
+        text.push_str(piece);
+    }
     Ok(match format {
         "text" => ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response(),
         "verbose_json" => Json(json!({
@@ -537,6 +551,9 @@ pub(super) mod boundary_tests;
 
 #[cfg(test)]
 mod profile_tests;
+
+#[cfg(test)]
+mod transcript_tests;
 
 #[cfg(test)]
 mod tests {

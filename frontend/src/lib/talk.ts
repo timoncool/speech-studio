@@ -50,7 +50,15 @@ export type LiveRole = {
 export type ListedRole = { id: string; name: string; goal?: string | null; problem?: string; last_review: { at: string; goal: string | null } | { problem: string } | null };
 /** The role in play, with how many turns the agent took in it. */
 export type PlayingRole = LiveRole & { turns_taken: number };
-export type LiveRoles = { folder: string; roles: ListedRole[]; playing: PlayingRole | null };
+export type RoleReview = { role: string; problem: true } | {
+  role: string;
+  quotes: string[];
+  fixes: string[];
+  goal: string | null;
+  comparison: Partial<Record<"words" | "wpm" | "fillers_per_100_words" | "pauses_500" | "pauses_1000" | "start_latency_median_ms",
+    { before: number; now: number }>>;
+};
+export type LiveRoles = { folder: string; roles: ListedRole[]; playing: PlayingRole | null; review?: RoleReview | null };
 
 export const retentionChoices = ["keep", "none", "day", "week", "month"] as const;
 export type ArchivePolicy = { revision: string; retention: typeof retentionChoices[number] };
@@ -134,7 +142,7 @@ export const talkApi = {
     }
   },
   silence: () => sendCoded<unknown>("DELETE", "/speech/say"),
-  roles: (lang: string) => getCodedPolled<LiveRoles>(`/speech/roles?lang=${encodeURIComponent(lang)}`),
+  roles: (lang: string, review = false) => getCodedPolled<LiveRoles>(`/speech/roles?lang=${encodeURIComponent(lang)}${review ? "&review=current" : ""}`),
   setRole: async (id: string | null, lang: string) => {
     const result = await postCoded<{ playing: PlayingRole | null }>("/speech/role", { id, lang });
     window.dispatchEvent(new CustomEvent(ROLE_CHANGED, { detail: { changed: "role" } }));

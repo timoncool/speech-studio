@@ -183,6 +183,7 @@ struct Index {
 pub(crate) struct Status {
     available: String,
     verified: bool,
+    damaged: bool,
     pub(crate) selected: Option<String>,
     previous: Option<String>,
     pending: Option<String>,
@@ -211,6 +212,10 @@ struct Live {
     index: Index,
     bytes: Option<Vec<u8>>,
     users: Map<String, usize>,
+    // Out-of-process, replaceable generations protect their files but don't
+    // require restarting the app or block selecting another generation.
+    children: Map<String, usize>,
+    repairing: Set<String>,
     resident: Set<String>,
     resident_permit: Option<OwnedRwLockReadGuard<()>>,
     removing: Vec<Vec<String>>,
@@ -251,7 +256,7 @@ impl Sessions {
         let result = (|| -> Result<_> {
             let _permit = self.permit()?;
             let (index, running, resident) = self.access(|live| {
-                let running = live.users.keys().chain(&live.resident).cloned().collect::<Set<_>>();
+                let running = live.users.keys().chain(&live.resident).chain(live.children.keys()).cloned().collect::<Set<_>>();
                 Ok((live.index.clone(), running, live.resident.clone()))
             })?;
             for (unit, key) in index.selected.iter().chain(&index.pending).chain(&index.previous) {
@@ -329,12 +334,29 @@ impl Sessions {
     }
 
     fn verify(&self, receipt: &Receipt) -> Result<()> {
+        self.verify_members(receipt, false)
+    }
+
+    fn verify_members(&self, receipt: &Receipt, polling: bool) -> Result<()> {
         receipt.validate(&self.catalogue())?;
         let dir = format!("{BASE}/{}", receipt.key);
         let bytes = std::fs::read(checked(&self.root, &format!("{dir}/receipt.json"))?)?;
         ensure!(bytes == serde_json::to_vec(receipt)?, "receipt_mismatch");
         for file in &receipt.files {
-            verify_file(&receipt.member_path(&self.root, file)?, file)?;
+            let path = receipt.member_path(&self.root, file)?;
+            if polling {
+                let meta = std::fs::metadata(&path)?;
+                ensure!(meta.is_file() && meta.len() == file.bytes &&
+                    speech_setup::generation_intact(&path, &file.sha256)
+                        .map_err(|_| anyhow::anyhow!("verification_failed"))?, "pin_mismatch");
+            } else {
+                verify_file(&path, file)?;
+            }
+            #[cfg(unix)]
+            if receipt.binding.as_ref().is_some_and(|b| b.member == file.path && b.logical.starts_with("tools/")) {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(std::fs::metadata(&path)?.permissions().mode() & 0o100 != 0, "program_not_executable");
+            }
         }
         if receipt.unit == amphion::UNIT {
             let descriptor = receipt.files.iter().find(|f| f.path == amphion::DESCRIPTOR).context("amphion_layout")?;
@@ -522,7 +544,7 @@ impl Sessions {
 
     fn pin_with(self: &Arc<Self>, permit: OwnedRwLockReadGuard<()>) -> Result<JobSnapshot> {
         let (selected, devices) = self.access(|live| {
-            ensure!(live.removing.is_empty(), "busy");
+            ensure!(live.removing.is_empty() && live.repairing.is_empty(), "busy");
             let selected = live.index.selected.iter().map(|(unit, key)| {
                 let receipt = live.index.installed.get(key).context("missing_receipt")?;
                 ensure!(receipt.slot() == unit && receipt.key == *key, "invalid_receipt");
@@ -545,6 +567,10 @@ impl Plan {
     pub(crate) fn selection(&self) -> &Selection { &self.selection }
 
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
+
+    pub(crate) fn provider(&self) -> &str { &self.receipt.unit }
+
+    pub(crate) fn slot(&self) -> &str { self.receipt.slot() }
 
     pub(crate) fn select_profile(&self, binding: &crate::engines::profiles::packages::Binding,
         downloads: &super::Downloads) -> Result<()> {
@@ -650,23 +676,31 @@ impl Plan {
     pub(crate) fn status(&self) -> Result<Status> {
         let _permit = self.owner.permit()?;
         let receipt = &self.receipt;
-        let status = self.owner.access(|live| {
+        let mut status = self.owner.access(|live| {
             let index = &live.index;
             let id = receipt.slot();
             let pending = index.pending.get(id).cloned();
             Ok(Status {
-                available: receipt.key.clone(), verified: index.installed.get(&receipt.key) == Some(receipt),
+                available: receipt.key.clone(), verified: index.installed.get(&receipt.key) == Some(receipt), damaged: false,
                 selected: index.selected.get(id).cloned(), previous: index.previous.get(id).cloned(),
                 restart_required: pending.as_ref().is_some_and(|key| index.installed[key].restart ||
                     live.resident.iter().any(|old| index.installed[old].conflicts(&index.installed[key]))),
                 pending, held: index.held.contains(id),
-                in_use: live.users.keys().chain(&live.resident).filter(|key| {
+                in_use: live.users.keys().chain(&live.resident).chain(live.children.keys()).filter(|key| {
                     let running = &index.installed[*key];
                     running.slot() == id || running.units.contains_key(id)
-                }).cloned().collect(),
+                }).cloned().collect::<Set<_>>().into_iter().collect(),
             })
         })?;
-        if status.verified { self.owner.verify(receipt)?; }
+        if status.verified {
+            if let Err(error) = self.owner.verify_members(receipt, true) {
+                if receipt.binding.is_none() { return Err(error); }
+                // A corrupt private module cannot authorize use, but must not
+                // take the entire setup catalogue (and its repair action) down.
+                status.damaged = true;
+                status.verified = false;
+            }
+        }
         Ok(status)
     }
 
@@ -727,6 +761,7 @@ impl Plan {
         let receipt = &self.receipt;
         receipt.validate(&sessions.catalogue())?;
         let key = &receipt.key;
+        let repairing_module = receipt.binding.is_some() && self.intent.request.action == Action::Repair;
         let (mut index, expected) = sessions.access(|live| {
             let repair = receipt.unit == amphion::UNIT && self.intent.request.action == Action::Repair;
             if repair {
@@ -737,15 +772,23 @@ impl Plan {
                         .all(|new| new.path != old.path || new == old)), "amphion_pin_mismatch");
                 }
             }
-            ensure!(!live.users.contains_key(key) && !live.resident.contains(key)
-                && (repair || !live.index.selected.values().any(|v| v == key)), "busy");
+            ensure!(!live.users.contains_key(key) && !live.resident.contains(key) &&
+                !live.children.contains_key(key) && !live.repairing.contains(key)
+                && (repair || repairing_module || !live.index.selected.values().any(|v| v == key)), "busy");
+            if repairing_module {
+                ensure!(live.index.installed.get(key) == Some(receipt), "not_installed");
+                ensure!(live.index.revisions.get(receipt.slot()).copied().unwrap_or_default()
+                    == self.intent.revision, "selection_changed");
+                live.repairing.insert(key.clone());
+            }
             Ok((live.index.clone(), live.bytes.clone()))
         })?;
-        let digest = receipt.shares_members().then_some(self.intent.request.digest);
+        let _repair = repairing_module.then(|| RepairGuard(sessions, key));
+        let digest = (receipt.shares_members() || repairing_module).then_some(self.intent.request.digest);
         let mut receipts = vec![(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
         let mut copies = Vec::new();
         for file in &receipt.files {
-            if let Some(expected) = digest {
+            if let Some(expected) = digest.filter(|_| receipt.shares_members()) {
                 ensure!(sessions.catalogue().digest() == expected, "digest_changed");
                 if sources.contains_key(&file.path) {
                     verify_file(&receipt.member_path(&sessions.root, file)?, file)?;
@@ -776,7 +819,20 @@ impl Plan {
         }
         index.installed.insert(key.clone(), receipt.clone());
         let bytes = serde_json::to_vec(&index)?;
-        let verify = || sessions.verify_candidate(receipt, digest).map_err(std::io::Error::other);
+        let verify = || {
+            // Offline archives are often unpacked with a non-executable umask.
+            // Normalize only the already digest-checked private entry point,
+            // inside the publication transaction, never the original file.
+            #[cfg(unix)]
+            if let Some(binding) = receipt.binding.as_ref().filter(|b| b.logical.starts_with("tools/")) {
+                use std::os::unix::fs::PermissionsExt;
+                let member = receipt.files.iter().find(|m| m.path == binding.member)
+                    .ok_or(std::io::ErrorKind::InvalidData)?;
+                let file = receipt.member_path(&sessions.root, member).map_err(std::io::Error::other)?;
+                std::fs::File::open(file)?.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+            }
+            sessions.verify_candidate(receipt, digest).map_err(std::io::Error::other)
+        };
         match import_root {
             Some(folder) => speech_setup::MoveWriter::import_generation(&sessions.root, &sessions.models,
                 folder, expected.as_deref(), &bytes, &copies, &receipts, verify)?,
@@ -800,12 +856,20 @@ struct Pinned {
     leases: Mutex<Map<String, Arc<Lease>>>,
 }
 
+struct RepairGuard<'a>(&'a Sessions, &'a str);
+
+impl Drop for RepairGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.access(|live| { live.repairing.remove(self.1); Ok(()) });
+    }
+}
+
 pub(super) struct Removal(Arc<Sessions>, Vec<String>);
 
 impl Sessions {
     pub(super) fn removal(self: &Arc<Self>, ids: &[String]) -> Result<Removal, DlError> {
         self.access(|live| {
-            ensure!(!live.users.keys().chain(&live.resident).any(|key|
+            ensure!(live.repairing.is_empty() && !live.users.keys().chain(&live.resident).chain(live.children.keys()).any(|key|
                 ids.iter().any(|id| live.index.installed[key].units.contains_key(id))), "busy");
             live.removing.push(ids.to_vec());
             Ok(Removal(self.clone(), ids.to_vec()))
@@ -826,6 +890,15 @@ impl Drop for Removal {
 pub(crate) struct JobSnapshot(Arc<Pinned>);
 
 impl JobSnapshot {
+    /// For UI and planning only. An absent selection permits the legacy layout;
+    /// a broken selection never does. Starting a process still requires acquire.
+    pub(crate) fn inspect(&self, root: &Path, slot: &str, logical: &str) -> Result<Option<PathBuf>> {
+        ensure!(self.0.owner.root == root, "selection_changed");
+        let Some(receipt) = self.0.selected.get(slot) else { return Ok(None); };
+        self.0.owner.verify_members(receipt, true)?;
+        receipt.lookup(root, logical).map(Some)
+    }
+
     pub(crate) fn belongs_to(&self, root: &Path, models: &Path) -> bool {
         self.0.owner.root == root && self.0.owner.models == models
     }
@@ -845,7 +918,8 @@ impl JobSnapshot {
         let permit = pinned.owner.permit()?;
         pinned.owner.verify(receipt)?;
         pinned.owner.access(|live| {
-            ensure!(!live.removing.iter().flatten().any(|id| receipt.units.contains_key(id)), "busy");
+            ensure!(!live.repairing.contains(&receipt.key)
+                && !live.removing.iter().flatten().any(|id| receipt.units.contains_key(id)), "busy");
             *live.users.entry(receipt.key.clone()).or_default() += 1;
             Ok(())
         })?;
@@ -860,7 +934,39 @@ pub(crate) struct Lease {
     _permit: OwnedRwLockReadGuard<()>,
 }
 
+pub(crate) struct ChildPin {
+    owner: Arc<Sessions>,
+    generation: String,
+    _permit: OwnedRwLockReadGuard<()>,
+}
+
+impl Drop for ChildPin {
+    fn drop(&mut self) {
+        let _ = self.owner.access(|live| {
+            let count = live.children.get_mut(&self.generation).context("unmatched_child")?;
+            *count -= 1;
+            if *count == 0 { live.children.remove(&self.generation); }
+            Ok(())
+        });
+    }
+}
+
 impl Lease {
+    pub(crate) fn isolated_audio(&self) -> bool {
+        self.receipt.binding.is_some() && !self.receipt.restart
+    }
+
+    pub(crate) fn child_pin(&self) -> Result<ChildPin> {
+        ensure!(self.isolated_audio(), "unsupported_generation");
+        let pin = ChildPin { owner: self.owner.clone(), generation: self.generation().into(),
+            _permit: self.owner.permit()? };
+        self.owner.access(|live| {
+            *live.children.entry(pin.generation.clone()).or_default() += 1;
+            Ok(())
+        })?;
+        Ok(pin)
+    }
+
     pub(crate) fn amphion_entry(&self) -> Result<acpp_server::ModelEntry> {
         ensure!(self.receipt.unit == amphion::UNIT, "amphion_contract_mismatch");
         self.owner.verify(&self.receipt)?;
@@ -881,10 +987,7 @@ impl Lease {
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
 
     pub(crate) fn lookup(&self, relative: &str) -> Result<PathBuf> {
-        let relative = self.receipt.binding.as_ref().filter(|b| b.logical == relative)
-            .map_or(relative, |b| b.member.as_str());
-        let file = self.receipt.files.iter().find(|file| file.path == relative).context("unknown_member")?;
-        self.receipt.member_path(&self.owner.root, file)
+        self.receipt.lookup(&self.owner.root, relative)
     }
 
     pub(crate) fn confirm(&self, generation: &str, unload_guaranteed: bool) -> Result<()> {
@@ -897,6 +1000,15 @@ impl Lease {
             })?;
         }
         Ok(())
+    }
+}
+
+impl Receipt {
+    fn lookup(&self, root: &Path, relative: &str) -> Result<PathBuf> {
+        let relative = self.binding.as_ref().filter(|b| b.logical == relative)
+            .map_or(relative, |b| b.member.as_str());
+        let file = self.files.iter().find(|file| file.path == relative).context("unknown_member")?;
+        self.member_path(root, file)
     }
 }
 

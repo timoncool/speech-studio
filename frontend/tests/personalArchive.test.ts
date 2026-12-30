@@ -2,7 +2,7 @@ import { act, createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import ExportDialog from "../src/components/speech/ExportDialog";
 import ProjectsHome from "../src/components/speech/ProjectsHome";
-import { WINDOW_ID } from "../src/lib/api";
+import { getCoded, resetProjectRevisions, WINDOW_ID } from "../src/lib/api";
 import type { SpeechProject } from "../src/lib/speech";
 import { mount } from "./support/mounted";
 
@@ -14,19 +14,28 @@ vi.mock("react-i18next", () => ({
   }),
 }));
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { resetProjectRevisions(); vi.unstubAllGlobals(); });
+
+async function readBook() {
+  vi.stubGlobal("fetch", async () => Response.json({ kind: "speech", chapters: [], settings: { loudness: "off" } },
+    { headers: { "x-project-rev": "3" } }));
+  return getCoded<SpeechProject>("/projects/book");
+}
 
 it("keeps portable audio independent of editor access and drops late responses after a project switch", async () => {
   let finish!: (value: Response) => void;
   const pending = new Promise<Response>(resolve => { finish = resolve; });
   const http = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(() => pending);
+  const project = await readBook();
   vi.stubGlobal("fetch", http);
-  const project = { chapters: [], settings: { loudness: "off" } } as unknown as SpeechProject;
   const dialog = (pid: string) => createElement(ExportDialog, {
     pid, project, flush: async () => undefined, onClose: vi.fn(), onVoiceMissing: vi.fn(), onDone: vi.fn(), onChange: vi.fn(),
   });
   const { container, rerender } = await mount(dialog("book"));
   const pack = () => [...container.querySelectorAll("button")].find(button => button.textContent === "speech.packRun")!;
+  const audio = container.querySelector<HTMLInputElement>('input[name="publicAudio"]')!;
+  expect(audio.checked).toBe(false);
+  await act(async () => audio.click());
   await act(async () => { pack().click(); });
   expect(http).toHaveBeenCalledTimes(1);
   const [url, request] = http.mock.calls[0];
@@ -47,11 +56,11 @@ it("keeps portable audio independent of editor access and drops late responses a
 });
 
 it("continues portable packaging when flush installs the saved snapshot for the same project", async () => {
+  const project = await readBook();
   const http = vi.fn(async () => Response.json({ file: "book.speechproj", bytes: 20 }));
   vi.stubGlobal("fetch", http);
   let finish!: () => void;
   const saved = new Promise<void>(resolve => { finish = resolve; });
-  const project = { chapters: [], settings: { loudness: "off" } } as unknown as SpeechProject;
   const dialog = (snapshot: SpeechProject) => createElement(ExportDialog, {
     pid: "book", project: snapshot, flush: () => saved, onClose: vi.fn(), onVoiceMissing: vi.fn(),
     onDone: vi.fn(), onChange: vi.fn(),
@@ -64,7 +73,7 @@ it("continues portable packaging when flush installs the saved snapshot for the 
   expect(http).not.toHaveBeenCalled();
   await act(async () => finish());
   expect(http).toHaveBeenCalledWith(expect.stringMatching(/\/projects\/book\/package$/),
-    expect.objectContaining({ method: "POST", body: JSON.stringify({ audio: true }) }));
+    expect.objectContaining({ method: "POST", body: JSON.stringify({ audio: false }) }));
   expect(pack()).toBeUndefined();
 });
 

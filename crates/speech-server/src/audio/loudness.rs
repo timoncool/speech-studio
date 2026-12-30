@@ -5,7 +5,7 @@
 use crate::jobs::limiter;
 
 /// Межсэмпловые пики выше выборочных: лимитер держит выборки на полдецибела ниже потолка true-peak.
-const TRUE_PEAK_MARGIN_DB: f64 = 0.5;
+pub(crate) const TRUE_PEAK_MARGIN_DB: f64 = 0.5;
 /// Частота, до которой поднимается сигнал при замере истинного пика.
 const TRUE_PEAK_RATE: u32 = 192_000;
 
@@ -13,42 +13,56 @@ const TRUE_PEAK_RATE: u32 = 192_000;
 /// биквады как в pyloudnorm) -> блоки 400мс с overlap 75% -> абсолютный гейт -70 + относительный -10.
 /// None если блоков не осталось (слишком коротко/тихо). Отфильтрованный сигнал держится только в пределах блока.
 pub fn integrated_lufs(x: &[f32], sr: u32) -> Option<f64> {
-    let hs = biquad_high_shelf(1681.9744509555319, 0.7071752369554196, 4.0, sr as f64);
-    let hp = biquad_high_pass(38.13547087613982, 0.5003270373253953, sr as f64);
-    let block = (0.4 * sr as f64) as usize;
-    let step = (0.1 * sr as f64) as usize;
-    if block == 0 || step == 0 || x.len() < block {
-        return None;
+    let mut meter = ProgrammeMeter::new(sr)?;
+    meter.feed(x);
+    meter.finish()
+}
+
+/// K-weighting and 400 ms gates carry across PCM pages. A page boundary
+/// is neither silence nor a new programme.
+pub(crate) struct ProgrammeMeter {
+    shelf: Biquad,
+    pass: Biquad,
+    ring: Vec<f32>,
+    step: usize,
+    seen: usize,
+    energy: Vec<f64>,
+}
+
+impl ProgrammeMeter {
+    pub(crate) fn new(sr: u32) -> Option<Self> {
+        let block = (0.4 * sr as f64) as usize;
+        let step = (0.1 * sr as f64) as usize;
+        if block == 0 || step == 0 { return None; }
+        Some(Self {
+            shelf: Biquad::new(&biquad_high_shelf(1681.9744509555319, 0.7071752369554196, 4.0, sr as f64)),
+            pass: Biquad::new(&biquad_high_pass(38.13547087613982, 0.5003270373253953, sr as f64)),
+            ring: vec![0.0; block], step, seen: 0, energy: Vec::new(),
+        })
     }
-    let (mut shelf, mut pass) = (Biquad::new(&hs), Biquad::new(&hp));
-    let mut ring = vec![0.0f32; block];
-    let mut zs: Vec<f64> = Vec::new();
-    for (n, &xn) in x.iter().enumerate() {
-        ring[n % block] = pass.next(shelf.next(xn));
-        let seen = n + 1;
-        if seen >= block && (seen - block) % step == 0 {
-            let start = seen % block;
-            let ms: f64 = ring[start..].iter().chain(&ring[..start]).map(|&v| (v as f64) * (v as f64)).sum::<f64>() / block as f64;
-            zs.push(ms);
+
+    fn loud(z: f64) -> f64 { -0.691 + 10.0 * z.max(1e-12).log10() }
+
+    pub(crate) fn feed(&mut self, x: &[f32]) {
+        let block = self.ring.len();
+        for &sample in x {
+            self.ring[self.seen % block] = self.pass.next(self.shelf.next(sample));
+            self.seen += 1;
+            if self.seen >= block && (self.seen - block) % self.step == 0 {
+                let start = self.seen % block;
+                let ms = self.ring[start..].iter().chain(&self.ring[..start])
+                    .map(|&v| (v as f64) * (v as f64)).sum::<f64>() / block as f64;
+                if Self::loud(ms) >= -70.0 { self.energy.push(ms); }
+            }
         }
     }
-    if zs.is_empty() {
-        return None;
+
+    pub(crate) fn finish(mut self) -> Option<f64> {
+        if self.energy.is_empty() { return None; }
+        let threshold = Self::loud(self.energy.iter().sum::<f64>() / self.energy.len() as f64) - 10.0;
+        self.energy.retain(|&ms| Self::loud(ms) >= threshold);
+        (!self.energy.is_empty()).then(|| Self::loud(self.energy.iter().sum::<f64>() / self.energy.len() as f64))
     }
-    let loud = |z: f64| -0.691 + 10.0 * (z.max(1e-12)).log10();
-    // абсолютный гейт -70 LUFS
-    let abs_gated: Vec<f64> = zs.iter().copied().filter(|&z| loud(z) >= -70.0).collect();
-    if abs_gated.is_empty() {
-        return None;
-    }
-    let mean_abs = abs_gated.iter().sum::<f64>() / abs_gated.len() as f64;
-    let rel_thr = loud(mean_abs) - 10.0;
-    let rel_gated: Vec<f64> = abs_gated.into_iter().filter(|&z| loud(z) >= rel_thr).collect();
-    if rel_gated.is_empty() {
-        return None;
-    }
-    let mean_rel = rel_gated.iter().sum::<f64>() / rel_gated.len() as f64;
-    Some(loud(mean_rel))
 }
 
 /// Биквад-фильтр прямой формы I (b/a нормированы на a0), по отсчёту.

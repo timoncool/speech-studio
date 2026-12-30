@@ -4,8 +4,8 @@ import { LoaderCircle } from "lucide-react";
 import type { SetupStatus } from "../../lib/api";
 import DeviceTargets from "./DeviceTargets";
 import { matchRelease, modelRoutes } from "../../lib/modelRoutes";
-import { checks, packagesFor, submitPackage, transfers, updateCode, validCandidate, validDigest,
-  type Action, type Operation } from "../../lib/componentUpdates";
+import { checks, matchesTarget, packagesFor, providerRelease, submitPackage, transfers, updateCode, validCandidate, validDigest,
+  type Action, type Operation, type Release } from "../../lib/componentUpdates";
 import { useEscapeLayer } from "../../lib/escape";
 import { fmtBytes } from "../../lib/format";
 import type { useSetupStatus } from "../../lib/useSetupStatus";
@@ -179,9 +179,22 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
           {[...groups].map(([unitId, rows]) => {
             const first = rows[0];
             const name = first.label[i18n.language] || first.label.en;
+            const describe = (coordinate: Release["selected"], legacy: string | null) => {
+              if (coordinate === undefined) return legacy;
+              if (!coordinate) return null;
+              const provider = providerRelease(groups, coordinate)!;
+              return t("providerVersions.identity", {
+                name: provider.label[i18n.language] || provider.label.en, unit: provider.unitId,
+                release: provider.releaseId, variant: provider.variant,
+              });
+            };
             return <article key={unitId} className="p-2 rounded-md bg-[var(--color-surface)]">
               <h4 className="font-medium">{t(`up08.${unitId === "official-voices" ? "voices" : first.kind}`)} · {name} · {first.family} · {unitId}</h4>
               {rows.map(row => {
+                const selected = describe(row.selected, row.selectedReleaseId);
+                const previous = describe(row.previous, row.previousReleaseId);
+                const running = row.running === undefined ? row.runningReleaseId
+                  : row.running.map(value => describe(value, null)).join("; ");
                 const target = [name, unitId, row.version, row.releaseId, row.variant, row.backend].join(" · ");
                 const deps = row.dependencies.map(d => [d.unitId, d.releaseId, d.variant].join(" · ")).join(", ");
                 const shared = row.kind === "runtime" || row.dependencies.some(d => groups.get(d.unitId)?.[0].kind === "runtime");
@@ -191,24 +204,26 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
                   row.busy && t("up08.busy"), row.restartRequired && t("up08.restart")].filter(Boolean).join(" · ");
                 return <div key={JSON.stringify([row.releaseId, row.variant])} className="mt-2 pt-2 space-y-1 border-t border-[var(--color-border)]">
                   <p className="mono">{row.version} · {row.releaseId} · {row.variant} · {row.backend}</p>
-                  <p>{row.installedReleaseId ? t("up08.installed") + ": " + row.installedReleaseId : t("up08.missing")}
-                    {row.selectedReleaseId && " · " + t("up08.selected") + ": " + row.selectedReleaseId}
-                    {row.runningReleaseId && " · " + t("up08.running") + ": " + row.runningReleaseId}
-                    {row.previousReleaseId && " · " + t("up08.previous") + ": " + row.previousReleaseId}
+                  <p>{row.damaged ? <span className="text-[var(--color-warn)]">{t("providerVersions.damaged")}</span>
+                    : row.installedReleaseId ? t("up08.installed") + ": " + row.installedReleaseId : t("up08.missing")}
                     {row.held && " · " + t("up08.held")}</p>
+                  {selected && <p>{t("up08.selected")}: {selected}</p>}
+                  {running && <p>{t("up08.running")}: {running}</p>}
+                  {previous && <p>{t("up08.previous")}: {previous}</p>}
                   <p>{details}</p>
                   {modelRoutes(status)?.map(route => {
                     if (!route.targets) return null;
                     const pkg = route.packages.find(p => matchRelease(route, p, rows) === row);
                     return pkg && <DeviceTargets key={route.route_id} route={route} pkg={pkg}
                       disabled={disabled || busy || !!setup.error || !!catalogueErr || row.busy || row.held ||
-                        !!row.reason || row.selectedReleaseId !== row.releaseId} />;
+                        !!row.reason || !matchesTarget(row, row.selected, row.selectedReleaseId)} />;
                   })}
                   {row.reason && <p className="text-[var(--color-warn)]">{t(row.reason.includes("abi") ? "up08.abi"
                     : row.reason.includes("external") ? "up08.external" : "up08.blocked")}</p>}
                   <div className={controls}>
                     {row.actions.map(action => {
-                      if (action === "rollback" && row.previousReleaseId !== row.releaseId) return null;
+                      if (action === "rollback" && !matchesTarget(row, row.previous, row.previousReleaseId)) return null;
+                      if (action === "update" && row.selected && row.selected.unitId !== unitId) return null;
                       return <div key={action} className={controls}>
                         {ask({ row, action, local: false }, actionLabel(action, false), target,
                           transfers(action) && !offline ? t("up08.size", { size }) + " · " + details : details)}

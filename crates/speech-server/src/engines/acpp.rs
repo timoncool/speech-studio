@@ -192,25 +192,55 @@ pub(crate) fn one_at_a_time_or_cancel(key: &str, cancel: &AtomicBool) -> Result<
 
 pub use speech_setup::build::{build_for, component, runtime_component};
 
-/// The server program of a build: env SPEECH_STUDIO_AUDIOCPP_SERVER, else `tools/<build folder>` of the program.
+/// Loose layout for development/legacy installs. All checks of actual
+/// availability and identity go through program() below.
 pub fn exe(repo_root: &Path, build: Build) -> PathBuf {
     if let Some(p) = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER") {
         return PathBuf::from(p);
     }
-    let name = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
-    repo_root.join("tools").join(build.folder()).join(name)
+    repo_root.join(server_member(build))
 }
 
-/// The CUDA libraries a CUDA build imports that are in none of the places they come to: beside the program, the CUDA
-/// 13 runtime component (`models/higgs-engine`), the CUDA 12.9 one (`models/cuda12-runtime`).
-pub fn missing_libraries(repo_root: &Path, build: Build) -> Vec<&'static str> {
-    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() {
-        return Vec::new();
+fn server_member(build: Build) -> String {
+    let name = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
+    format!("tools/{}/{name}", build.folder())
+}
+
+pub(crate) struct Program {
+    pub path: PathBuf,
+    pub external: bool,
+    pub managed: bool,
+}
+
+impl Program {
+    pub(crate) fn ready(&self, repo: &Path, build: Build) -> bool {
+        self.path.is_file() && (self.external || missing_beside(repo, build, &self.path).is_empty())
     }
-    let beside = repo_root.join("tools").join(build.folder());
+}
+
+pub(crate) fn program(repo: &Path, build: Build) -> Result<Program, String> {
+    if let Some(path) = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER") {
+        return Ok(Program { path: path.into(), external: true, managed: false });
+    }
+    let selected = audio_snapshot(repo)?.inspect(repo, server_unit(build), &server_member(build))
+        .map_err(|e| format!("{}: {e:#}", server_unit(build)))?;
+    Ok(Program { managed: selected.is_some(), external: false, path: selected.unwrap_or_else(|| exe(repo, build)) })
+}
+
+/// Launch and keep the exact generation alive, including for short-lived tools
+/// that don't use the shared registry.
+pub(crate) fn bind_program(snapshot: &JobSnapshot, build: Build, exe: &mut PathBuf) -> Result<Option<Arc<Lease>>, String> {
+    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() { return Ok(None); }
+    let Some(lease) = selected(snapshot, server_unit(build))? else { return Ok(None); };
+    *exe = lease.lookup(&server_member(build)).map_err(|e| e.to_string())?;
+    Ok(Some(lease))
+}
+
+pub(crate) fn missing_beside(repo_root: &Path, build: Build, program: &Path) -> Vec<&'static str> {
+    let beside = program.parent().unwrap_or(program);
     let cuda13 = repo_root.join("models").join("higgs-engine");
     let cuda12 = repo_root.join("models").join("cuda12-runtime");
-    acpp_server::asset::missing_libraries(build, &[&beside, &cuda13, &cuda12])
+    acpp_server::asset::missing_libraries(build, &[beside, &cuda13, &cuda12])
 }
 
 /// Nemotron 3 Diarization, which the server reads as it is: env SPEECH_STUDIO_SORTFORMER, else
@@ -551,14 +581,7 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         config.data_dir = repo.join("logs").join(build.folder());
     }
     let mut leases = Vec::new();
-    if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
-        let unit = server_unit(build);
-        if let Some(lease) = selected(snapshot, unit)? {
-            let program = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
-            config.exe = lease.lookup(&format!("tools/{}/{program}", build.folder())).map_err(|e| e.to_string())?;
-            leases.push(lease);
-        }
-    }
+    leases.extend(bind_program(snapshot, build, &mut config.exe)?);
     let weights = match model {
         HIGGS if std::env::var_os("SPEECH_STUDIO_HIGGS_MODEL").is_none() => {
             let entry = config.models.iter().find(|m| m.id == HIGGS).ok_or_else(|| t!("render-model-changed"))?;
@@ -612,11 +635,16 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
         validate_config(repo, &config, build, model)?;
         return placement.start(config, model, snapshot, leases, call);
     }
-    let server = shared_or_start(config, model, acpp_server::SERVERS.running(build.backend()),
+    // Private programs and GGUFs run in a separate process. Registry::get now
+    // swaps only an idle child, and only after its replacement reports ready.
+    let pins = leases.iter().filter(|lease| lease.isolated_audio())
+        .map(|lease| lease.child_pin().map(|pin| (lease.generation(), pin)).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let server = reuse_or_replace(config, model, acpp_server::SERVERS.running(build.backend()), !pins.is_empty(),
         Server::config, Server::alive, |config| configured_server(repo, config, build, model))?;
-    // SERVERS owns the process beyond the last job and exposes no final-unload notification.
+    for (generation, pin) in pins { server.retain_generation(generation, pin); }
     for lease in leases {
-        lease.confirm(lease.generation(), false).map_err(|e| e.to_string())?;
+        lease.confirm(lease.generation(), lease.isolated_audio()).map_err(|e| e.to_string())?;
     }
     Ok(server)
 }
@@ -678,13 +706,22 @@ pub(crate) fn bind_model(config: &mut ServerConfig, model: &str, path: &Path) ->
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn shared_or_start<S>(
     requested: ServerConfig, model: &str, running: Option<Arc<S>>,
     config: impl FnOnce(&S) -> &ServerConfig, alive: impl FnOnce(&S) -> bool,
     start: impl FnOnce(ServerConfig) -> Result<Arc<S>, String>,
 ) -> Result<Arc<S>, String> {
-    // Passing a catalogue without the now unavailable Higgs to SERVERS.get
-    // would kill a healthy process even though every other entry still matches.
+    reuse_or_replace(requested, model, running, false, config, alive, start)
+}
+
+fn reuse_or_replace<S>(
+    requested: ServerConfig, model: &str, running: Option<Arc<S>>, isolated: bool,
+    config: impl FnOnce(&S) -> &ServerConfig, alive: impl FnOnce(&S) -> bool,
+    start: impl FnOnce(ServerConfig) -> Result<Arc<S>, String>,
+) -> Result<Arc<S>, String> {
+    // Do not churn a healthy process just because an unrelated loose Higgs
+    // disappeared. Never equate different packaged generations.
     let without_higgs = |config: &ServerConfig| {
         let mut config = config.clone();
         config.models.retain(|m| m.id != HIGGS && !m.id.starts_with("higgs-custom-"));
@@ -697,10 +734,11 @@ pub(crate) fn shared_or_start<S>(
             || current.models.iter().any(|old| requested.models.iter().any(|new|
                 old.id == new.id && old.path != new.path && (managed(&old.path) || managed(&new.path))));
         if replaces_generation {
-            // Servers::get kills the old process before checking the replacement's health.
-            if alive(&server) {
+            if !isolated && alive(&server) {
                 return Err("audio: restart_required".into());
             }
+            // Don't let this lookup itself make the registry report Busy.
+            drop(server);
             return start(requested);
         }
         if model != HIGGS && !model.starts_with("higgs-custom-")
@@ -718,7 +756,7 @@ fn validate_config(repo_root: &Path, config: &ServerConfig, build: Build, model:
         return Err(t!("acpp-no-server", path = config.exe.display().to_string()));
     }
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
-        let missing = missing_libraries(repo_root, build);
+        let missing = missing_beside(repo_root, build, &config.exe);
         if !missing.is_empty() {
             return Err(t!("acpp-no-libraries", files = missing.join(", ")));
         }

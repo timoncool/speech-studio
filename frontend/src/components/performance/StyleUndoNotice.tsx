@@ -11,7 +11,7 @@ export default function StyleUndoNotice() {
 function Undo({ provider, revision }: { provider: StyleProvider; revision: number }) {
   const { t } = useTranslation();
   const [operation, setOperation] = useState<{ provider: StyleProvider; id: string }>();
-  const [error, setError] = useState(false);
+  const [failedProvider, setFailedProvider] = useState<StyleProvider>();
   const writingRef = useRef(false);
   useEffect(() => {
     let active = true;
@@ -19,10 +19,10 @@ function Undo({ provider, revision }: { provider: StyleProvider; revision: numbe
       if (!active) return;
       const id = checkedCatalog(reply).undo_operation;
       setOperation(id ? { provider, id } : undefined);
-    }).catch(() => { if (active) setError(true); });
+    }).catch(() => { if (active) setFailedProvider(provider); });
     return () => { active = false; };
   }, [provider, revision]);
-  if (error) return <p role="alert">{t("manner.failed")}</p>;
+  if (failedProvider === provider) return <p role="alert">{t("manner.failed")}</p>;
   if (operation?.provider !== provider) return null;
   return <StyleUndoControl key={operation.id} provider={provider} revision={revision}
     id={operation.id} writingRef={writingRef} />;
@@ -43,7 +43,7 @@ export function StyleUndoControl({ provider, revision, id, writingRef, onClose }
   }, []);
   if (error) return <p role="alert">{t("manner.failed")}</p>;
   if (submitted) return null;
-  return <div className="flex flex-wrap gap-2">
+  return <div data-mcp-secret="style-undo" className="flex flex-wrap gap-2">
     <label><input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />{t("manner.undo")}</label>
     <button type="button" disabled={!confirmed} onClick={async () => {
       if (!confirmed || writingRef.current) return;

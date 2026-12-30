@@ -269,7 +269,7 @@ it.each(["switch", "unmount", "close"])("ignores late results after %s", async a
 const take = { name: "Anna 2", job_id: "abc012345def", processing_problem: null, level_problem: null };
 async function start() {
   fill('[role="dialog"] input', "Anna");
-  request.mockResolvedValueOnce(Response.json({ ok: true, name: "Anna" }));
+  request.mockResolvedValueOnce(Response.json({ ok: true, name: "Anna", session_id: "Anna-take-1" }));
   await click("voices.recordStart");
   expect(request).toHaveBeenCalledWith("/record/start", "POST", { name: "Anna", device: "virtual" });
 }
@@ -401,7 +401,7 @@ it.each([
   job.mockReturnValueOnce(task.promise);
   request.mockResolvedValueOnce(Response.json({ ...take, level_problem: warn ? "low volume" : null }));
   await click("voices.recordStop");
-  expect(request).toHaveBeenLastCalledWith("/record/stop", "POST", { clean, transcribe: true });
+  expect(request).toHaveBeenLastCalledWith("/record/stop", "POST", { session_id: "Anna-take-1", clean, transcribe: true });
   expect(job.mock.calls).toEqual([[take.job_id, clean ? "voice_clean" : "voice_transcript"]]);
   expect(recorded.mock.calls).toEqual([[take.name]]);
   library.listing.voices.push({ ...initial, name: take.name });

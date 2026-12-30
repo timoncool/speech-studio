@@ -162,9 +162,10 @@ impl Capability {
             if id == FISH && !matches!(build, Build::Cuda12 | Build::Cuda13) {
                 return Err(t!("audio-tools-fish-cuda"));
             }
-            files.push(identity(&acpp::exe(&p.repo_root, build), None)?);
-            if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
-                let missing = acpp::missing_libraries(&p.repo_root, build);
+            let program = acpp::program(&p.repo_root, build)?;
+            files.push(identity(&program.path, None)?);
+            if !program.external {
+                let missing = acpp::missing_beside(&p.repo_root, build, &program.path);
                 if !missing.is_empty() {
                     return Err(format!("{id}: missing {}", missing.join(", ")));
                 }

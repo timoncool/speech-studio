@@ -1,0 +1,128 @@
+{
+  "en": {
+    "roleReview": {
+      "title": "Last conversation review",
+      "problem": "Could not read the last review.",
+      "quotes": "Your phrases",
+      "fixes": "What to improve",
+      "goal": "Next goal",
+      "metric": "Measure",
+      "previous": "Previous",
+      "latest": "Latest",
+      "words": "Words",
+      "wpm": "Words per minute",
+      "fillers_per_100_words": "Fillers per 100 words",
+      "pauses_500": "Pauses ≥ 500 ms",
+      "pauses_1000": "Pauses ≥ 1 s",
+      "start_latency_median_ms": "Median response time (ms)"
+    }
+  },
+  "ru": {
+    "roleReview": {
+      "title": "Разбор последнего разговора",
+      "problem": "Не удалось прочитать последний разбор.",
+      "quotes": "Ваши фразы",
+      "fixes": "Что исправить",
+      "goal": "Следующая цель",
+      "metric": "Показатель",
+      "previous": "Было",
+      "latest": "Стало",
+      "words": "Слова",
+      "wpm": "Слов в минуту",
+      "fillers_per_100_words": "Слов-паразитов на 100 слов",
+      "pauses_500": "Паузы от 500 мс",
+      "pauses_1000": "Паузы от 1 с",
+      "start_latency_median_ms": "Медиана времени ответа (мс)"
+    }
+  },
+  "zh": {
+    "roleReview": {
+      "title": "上次对话回顾",
+      "problem": "无法读取上次回顾。",
+      "quotes": "你的原话",
+      "fixes": "改进建议",
+      "goal": "下次目标",
+      "metric": "指标",
+      "previous": "前一次",
+      "latest": "最近一次",
+      "words": "词数",
+      "wpm": "每分钟词数",
+      "fillers_per_100_words": "每百词中的填充词数",
+      "pauses_500": "停顿 ≥ 500 毫秒",
+      "pauses_1000": "停顿 ≥ 1 秒",
+      "start_latency_median_ms": "回应时间中位数（毫秒）"
+    }
+  },
+  "es": {
+    "roleReview": {
+      "title": "Análisis de la última conversación",
+      "problem": "No se pudo leer el último análisis.",
+      "quotes": "Tus frases",
+      "fixes": "Qué mejorar",
+      "goal": "Próximo objetivo",
+      "metric": "Indicador",
+      "previous": "Anterior",
+      "latest": "Último",
+      "words": "Palabras",
+      "wpm": "Palabras por minuto",
+      "fillers_per_100_words": "Muletillas por cada 100 palabras",
+      "pauses_500": "Pausas ≥ 500 ms",
+      "pauses_1000": "Pausas ≥ 1 s",
+      "start_latency_median_ms": "Mediana del tiempo de respuesta (ms)"
+    }
+  },
+  "pt": {
+    "roleReview": {
+      "title": "Análise da última conversa",
+      "problem": "Não foi possível ler a última análise.",
+      "quotes": "Suas frases",
+      "fixes": "O que melhorar",
+      "goal": "Próxima meta",
+      "metric": "Indicador",
+      "previous": "Anterior",
+      "latest": "Atual",
+      "words": "Palavras",
+      "wpm": "Palavras por minuto",
+      "fillers_per_100_words": "Vícios de linguagem por 100 palavras",
+      "pauses_500": "Pausas ≥ 500 ms",
+      "pauses_1000": "Pausas ≥ 1 s",
+      "start_latency_median_ms": "Mediana do tempo de resposta (ms)"
+    }
+  },
+  "fr": {
+    "roleReview": {
+      "title": "Bilan de la dernière conversation",
+      "problem": "Impossible de lire le dernier bilan.",
+      "quotes": "Vos phrases",
+      "fixes": "Points à améliorer",
+      "goal": "Prochain objectif",
+      "metric": "Indicateur",
+      "previous": "Précédent",
+      "latest": "Dernier",
+      "words": "Mots",
+      "wpm": "Mots par minute",
+      "fillers_per_100_words": "Tics de langage pour 100 mots",
+      "pauses_500": "Pauses de 500 ms ou plus",
+      "pauses_1000": "Pauses de 1 s ou plus",
+      "start_latency_median_ms": "Temps de réponse médian (ms)"
+    }
+  },
+  "tr": {
+    "roleReview": {
+      "title": "Son konuşmanın değerlendirmesi",
+      "problem": "Son değerlendirme okunamadı.",
+      "quotes": "İfadeleriniz",
+      "fixes": "Geliştirilecek noktalar",
+      "goal": "Sonraki hedef",
+      "metric": "Ölçüt",
+      "previous": "Önceki",
+      "latest": "Son",
+      "words": "Sözcük sayısı",
+      "wpm": "Dakikadaki sözcük sayısı",
+      "fillers_per_100_words": "100 sözcükteki dolgu sözcükleri",
+      "pauses_500": "En az 500 ms süren duraklamalar",
+      "pauses_1000": "En az 1 sn süren duraklamalar",
+      "start_latency_median_ms": "Ortanca yanıt süresi (ms)"
+    }
+  }
+}

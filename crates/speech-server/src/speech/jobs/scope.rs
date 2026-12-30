@@ -626,7 +626,7 @@ fn engines_not_ready(
     }
     engines.retain(|id| !crate::engines::qwen_tts::is_engine(id) && *id != crate::engines::supertonic::ENGINE);
     if engines.is_empty() { return None; }
-    let window = crate::engines::for_window(&p.models_root);
+    let window = crate::engines::for_window_at(&p.repo_root, &p.models_root);
     for id in engines {
         match id {
             "google" if crate::platform::credentials::google_api_key().is_none() => return Some(("no_key", t!("cloud-no-key", provider = "Google"))),
@@ -710,7 +710,7 @@ fn required_components(
         let installed = match id {
             "higgs" => acpp::higgs_gguf(&p.models_root).is_file(),
             supertonic::ENGINE => supertonic::installed(&p.models_root),
-            audio8::ENGINE => audio8::installed(&p.models_root),
+            audio8::ENGINE => audio8::resolved(&p.repo_root, &p.models_root)?.is_file(),
             VOXCPM => true,
             _ => qwen_tts::dir(&p.models_root).join(qwen_tts::CODEC).is_file(),
         };

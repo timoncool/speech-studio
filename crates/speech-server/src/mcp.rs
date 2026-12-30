@@ -470,7 +470,7 @@ mod tests {
         crate::speech::save(&state.workspace, "wire", &book).unwrap();
         let exports = state.workspace.join("wire/exports");
         std::fs::create_dir_all(&exports).unwrap();
-        let app = crate::build_router(state);
+        let app = crate::build_router(state.clone());
         let local = Request::post("/projects/wire/package").header(header::HOST, "127.0.0.1")
             .header(header::CONTENT_TYPE, "application/json").body(Body::from("{}")).unwrap();
         let response = app.oneshot(local).await.unwrap();
@@ -497,7 +497,7 @@ mod tests {
         book.chapters[0].blocks[0].note = "closed-note".into();
         crate::speech::save(&state.workspace, "wire", &book).unwrap();
         let exports = state.workspace.join("wire/exports");
-        let app = crate::build_router(state);
+        let app = crate::build_router(state.clone());
         let local = Request::post("/projects/wire/package").header(header::HOST, "127.0.0.1")
             .header(header::CONTENT_TYPE, "application/json").body(Body::from(r#"{"agent":true}"#)).unwrap();
         let response = app.clone().oneshot(local).await.unwrap();
@@ -505,6 +505,10 @@ mod tests {
         let body: Value = serde_json::from_slice(&to_bytes(response.into_body(), 4096).await.unwrap()).unwrap();
         let file = body["file"].as_str().unwrap();
         let original = std::fs::read(exports.join(file)).unwrap();
+        // Both portable and agent archives now strip notes. Separate their actual content,
+        // not just their names, to exercise replacement with unapproved bytes.
+        book.chapters[0].blocks[0].text = "Updated public text.".into();
+        crate::speech::save(&state.workspace, "wire", &book).unwrap();
         let local = Request::get(format!("/projects/wire/exports/{file}")).header(header::HOST, "127.0.0.1")
             .body(Body::empty()).unwrap();
         let response = app.oneshot(local).await.unwrap();
@@ -518,7 +522,9 @@ mod tests {
             let args = json!({"pid":"wire","file":copy["file"]});
             let fetched = call("project_export_file", args.clone()).await;
             assert_eq!(fetched["result"]["isError"], false, "{fetched}");
-            std::fs::write(exports.join(copy["file"].as_str().unwrap()), &original).unwrap();
+            let approved = exports.join(copy["file"].as_str().unwrap());
+            assert_ne!(std::fs::read(&approved).unwrap(), original);
+            std::fs::write(approved, &original).unwrap();
             assert_eq!(call("project_export_file", args).await["result"]["isError"], true);
         }
         let target = root.path().join("copy.speechproj");

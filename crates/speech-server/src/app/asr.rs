@@ -90,8 +90,9 @@ fn reference_installed(repo: &Path, root: &Path, spec: &AsrChoice) -> bool {
             let whisper = acpp::crisperwhisper_dir(root);
             let external = (whisper != root.join(acpp::CRISPERWHISPER_DIR)).then_some(whisper.as_path());
             server_weights_ready(repo, &manifest, spec, external) && acpp::build_for(choice).is_ok_and(|build| {
-                server_ready(&acpp::exe(repo, build), std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some(),
-                    || component_ready(repo, &manifest, acpp::component(build)) && acpp::missing_libraries(repo, build).is_empty())
+                acpp::program(repo, build).is_ok_and(|program| server_ready(&program.path, program.external,
+                    || (program.managed || component_ready(repo, &manifest, acpp::component(build)))
+                        && program.ready(repo, build)))
             })
         }
     }

@@ -120,6 +120,20 @@ fn changed() -> DlError {
     DlError::new("requirement_changed", "Synthesis selection changed".to_string())
 }
 
+fn mat_selection(models: &Path, transfer: &TransferPlan) -> Result<Option<Value>, DlError> {
+    // Multi-file package staging uses file IDs instead of the manifest component ID.
+    if !transfer.ids().iter().any(|id| id == "mat-tts-v3")
+        && !transfer.pins().iter().any(|pin| pin.dest_rel.contains("/models/mat-tts-v3/")) {
+        return Ok(None);
+    }
+    let selection = models::try_load_selection(models)
+        .map_err(|_| DlError::new("selection_invalid", "Cannot read model selection"))?;
+    if selection["mat3_openrail"] != "1" {
+        return Err(DlError::new("requirement_blocked", "Mat-TTS requires OpenRAIL acceptance"));
+    }
+    Ok(Some(selection))
+}
+
 impl Plan {
     pub(super) fn fingerprint(&self, selection: &Value) -> String {
         let mode = self;
@@ -154,6 +168,7 @@ impl Prepared {
 
     pub(super) fn from_components(data: &Path, models: &Path, all: Vec<Component>, ids: &[String], activate: bool) -> Result<Self, DlError> {
         let transfer = TransferPlan::full(data, models, all, ids)?;
+        let accepted = mat_selection(models, &transfer)?;
         let mut choices = Vec::new();
         if activate {
             for c in transfer.components().iter().filter(|c| transfer.ids().iter().any(|id| id == c.id)) {
@@ -163,7 +178,9 @@ impl Prepared {
                 }
             }
         }
-        let before = if choices.is_empty() { Value::Null } else { models::try_load_selection(models)? };
+        let before = if choices.is_empty() { Value::Null }
+            else if let Some(selection) = accepted { selection }
+            else { models::try_load_selection(models)? };
         Ok(Self { data: data.into(), models: models.into(), transfer, choices, before, modes: Vec::new(), generation: None })
     }
 
@@ -190,10 +207,14 @@ impl Prepared {
     }
 
     fn selection(&self) -> Result<Option<Vec<u8>>, DlError> {
+        let accepted = mat_selection(&self.models, &self.transfer)?;
         if self.choices.is_empty() && self.modes.is_empty() {
             return Ok(None);
         }
-        let mut current = models::try_load_selection(&self.models)?;
+        let mut current = match accepted {
+            Some(selection) => selection,
+            None => models::try_load_selection(&self.models)?,
+        };
         let qwen = self.modes.iter().any(|p| p.key.starts_with("qwen-"));
         if qwen && current.get("qwen_tts_quant") != self.before.get("qwen_tts_quant") {
             return Err(changed());

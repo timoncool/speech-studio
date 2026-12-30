@@ -461,8 +461,10 @@ impl ServerPlan {
     {
         let live = self.live.as_ref().ok_or("missing_contract")?;
         live.resolve(self, held, stop, |held| {
-            if self.target.is_none() {
-                let missing = acpp::missing_libraries(&self.repo_root, self.build);
+            if self.target.is_none() && std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
+                let mut path = acpp::exe(&self.repo_root, self.build);
+                let _program = acpp::bind_program(&self.snapshot, self.build, &mut path)?;
+                let missing = acpp::missing_beside(&self.repo_root, self.build, &path);
                 if !missing.is_empty() {
                     return Err(t!("acpp-no-libraries", files = missing.join(", ")));
                 }

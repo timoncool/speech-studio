@@ -187,6 +187,27 @@ fn route_build(row: &Value) -> Check<Option<Build>> {
 fn plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
     release_id: Option<&str>) -> Check<Vec<Plan>>
 {
+    let units = snapshot.units().ok_or("packages_absent")?;
+    let mut found = false;
+    let mut accepted = Vec::new();
+    for unit in units.iter().filter(|unit| unit.unit_id == id ||
+        (id == acpp::AUDIO8 && unit.family == "audio" && unit.releases.iter()
+            .any(|release| release.protocol == "audio8" && release.abi == "gguf"))) {
+        found = true;
+        match provider_plans(sessions, snapshot, &unit.unit_id, row, release_id) {
+            Ok(plans) => accepted.extend(plans.into_iter().filter(|p| p.slot() == id)),
+            Err("package_incompatible") => (),
+            Err(e) => return Err(e),
+        }
+    }
+    if !found { return Err("missing_unit"); }
+    if accepted.is_empty() { return Err("package_incompatible"); }
+    Ok(accepted)
+}
+
+fn provider_plans(sessions: &Arc<Sessions>, snapshot: &Snapshot, id: &str, row: &Value,
+    release_id: Option<&str>) -> Check<Vec<Plan>>
+{
     let unit = snapshot.units().ok_or("packages_absent")?.iter()
         .find(|u| u.unit_id == id).ok_or("missing_unit")?;
     let extension = super::slots::package(row);
@@ -250,6 +271,7 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
     let digest: String = snapshot.digest().iter().map(|b| format!("{b:02x}")).collect();
     let mut result = Vec::new();
     for plan in plans(sessions, snapshot, id, row, None)? {
+        let id = plan.provider();
         let selection = plan.selection();
         let choice = selection.choices().iter().find(|c| c.unit_id == id).ok_or("missing_unit")?;
         let status = json!(plan.status().map_err(|_| "verification_failed")?);
@@ -284,7 +306,7 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
         let mut package = json!({
             "route_id":row["route_id"],"targetId":row["plannedTargetId"],"revision":row["revision"],
             "closure":closure,"missingRoles":missing_roles,
-            "unitId":id,"family":choice.family,"release_id":choice.release_id,"variant":choice.variant,
+            "unitId":id,"interface":plan.slot(),"family":choice.family,"release_id":choice.release_id,"variant":choice.variant,
             "protocol":choice.protocol,"abi":choice.abi,"generation":status["available"],
             "files":files,"dependencies":dependencies,"localBytes":local,"downloadBytes":selection.bytes()-local,
             "installed":installed,"selected":selected,"held":status["held"],"restartRequired":status["restart_required"],
@@ -432,8 +454,19 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
     let row = routes.iter().find(|r| r["route_id"] == request.route_id).ok_or("route_missing")?;
     let id = owner(row, models_root, settings)?;
     let mut candidates = plans(sessions, snapshot, id, row, Some(&request.release_id))?;
+    // Release names are local to providers. A duplicate label is not a
+    // licence to select whichever provider happens to come first in JSON.
+    if candidates.len() > 1 && id == acpp::AUDIO8 {
+        let mut selected = Vec::new();
+        for plan in candidates {
+            let status = plan.status().map_err(|_| "verification_failed")?;
+            if status.selected.as_deref() == Some(plan.generation()) { selected.push(plan); }
+        }
+        candidates = selected;
+    }
     if candidates.len() != 1 { return Err("ambiguous_release"); }
     let plan = candidates.remove(0);
+    let id = plan.provider();
     let choice = plan.selection().choices().iter().find(|c| c.unit_id == id).ok_or("missing_unit")?;
     if (!row["release_id"].is_null() && row["release_id"] != choice.release_id)
         || (!row["generation"].is_null() && row["generation"] != plan.generation())

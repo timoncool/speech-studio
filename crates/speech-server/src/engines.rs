@@ -111,7 +111,7 @@ impl Binding {
     fn check_server(&self, opened: bool) -> Result<(), String> {
         if !self.plan.parts.iter().any(|part| part.role == "server") { return Ok(()); }
         let build = self.plan.build.ok_or_else(|| t!("render-model-changed"))?;
-        let exe = acpp::exe(&self.data, build);
+        let exe = acpp::program(&self.data, build)?.path;
         let generation = std::fs::File::open(&exe).and_then(|file| speech_setup::opened_identity(&file))
             .map_err(|e| e.to_string())?;
         if !self.plan.verified_server(&generation) {
@@ -497,6 +497,14 @@ pub(crate) fn ready_binding_fixture(data: &std::path::Path, key: &str, backend: 
 /// Движки для окна: у Higgs, Drama 3, Supertonic, Audio8 и Qwen3-TTS — почему они здесь не пойдут (видеокарта или
 /// нескачанные файлы).
 pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
+    window_with_audio8(models_root, crate::engines::audio8::installed(models_root))
+}
+
+pub(crate) fn for_window_at(repo: &std::path::Path, models_root: &std::path::Path) -> Vec<Engine> {
+    window_with_audio8(models_root, crate::engines::audio8::resolved(repo, models_root).is_ok_and(|p| p.is_file()))
+}
+
+fn window_with_audio8(models_root: &std::path::Path, audio8_ready: bool) -> Vec<Engine> {
     let mut all = all();
     for e in all.iter_mut() {
         if e.id == acpp::HIGGS {
@@ -507,7 +515,7 @@ pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
             e.unavailable = Some(t!("render-supertonic-missing"));
         } else if e.id == speech_engines::catalog::MAT3 {
             e.unavailable = acpp::mat3::Identity::capture(models_root).err();
-        } else if e.id == crate::engines::audio8::ENGINE && !crate::engines::audio8::installed(models_root) {
+        } else if e.id == crate::engines::audio8::ENGINE && !audio8_ready {
             e.unavailable = Some(t!("render-audio8-missing"));
         } else if e.id == speech_engines::voxcpm::ENGINE && !speech_engines::voxcpm::installed(models_root) {
             e.unavailable = Some(t!("render-voxcpm-missing"));

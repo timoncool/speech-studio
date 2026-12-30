@@ -11,6 +11,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use Status::{Inapplicable, Invalid, Stale};
 use crate::speech::{acting::Transition, director, storage};
 
+mod role_binding {
+    include!("plans/role_binding.rs");
+}
+
 #[cfg(test)]
 #[path = "../acting/transition_tests.rs"]
 mod transition_tests;
@@ -471,6 +475,7 @@ struct StyleRequest {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum StyleAction {
     List,
+    CreateRole { block_id: String, speaker: String, confirmed: bool },
     Scene(SceneRequest),
     Preview(style::Proposal),
     Apply { plan_id: String, confirmed: bool, changed: Vec<String>, losses: Vec<String> },
@@ -891,6 +896,26 @@ fn execute_style(
         return Err("acting_forbidden".into());
     }
     let (delta, expected, review) = match request.action {
+        StyleAction::CreateRole { block_id, speaker, confirmed } => {
+            if !confirmed { return Err("confirmation_required".into()); }
+            return storage::with_write_snapshot(&state.workspace, pid, |snapshot| {
+                if app::project_revision_at(&dir)? != revision { return Err(app::PROJECT_CHANGED.into()); }
+                let mut book = storage::load_snapshot(&state.workspace, pid, snapshot)?;
+                book.validate_performance_pid(pid)?;
+                book.validate_performance()?;
+                let role = role_binding::create(&mut book, &block_id, &speaker)?;
+                let mut cache = history.lock()?;
+                ticket.commit_locked(state, || {
+                    if state.acting.current().m2 { return Err("acting_forbidden".into()); }
+                    storage::save_snapshot(&state.workspace, pid, &book, snapshot, storage::Media::None)
+                })?;
+                let reply = json!({"rev":app::project_revision_at(&dir)?, "character_id":role});
+                cache.pending.remove(&nonce);
+                cache.style_requests.remove(&nonce);
+                cache.replies.insert((nonce, id), reply.clone());
+                Ok(reply)
+            });
+        }
         StyleAction::Scene(action) => {
             let reply = execute_scene(state, headers, pid, nonce, revision, action)?;
             if reply.get("undone").is_some() {

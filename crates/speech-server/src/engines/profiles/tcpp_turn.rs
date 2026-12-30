@@ -154,7 +154,7 @@ impl Detector {
                 if job.held == Some(backend) { return Err("busy".into()); }
                 let _guard = acpp::try_one_at_a_time(acpp::backend_key(backend)).ok_or("busy")?;
                 let build = acpp_server::asset::Build::Cpu;
-                if !server.alive() || config.exe != acpp::exe(&job.root, build) || config.device != 0
+                if !server.alive() || config.exe != acpp::program(&job.root, build)?.path || config.device != 0
                     || !acpp_server::SERVERS.running(backend).is_some_and(|s| Arc::ptr_eq(&s, &server))
                 {
                     return Err("generation_changed".into());

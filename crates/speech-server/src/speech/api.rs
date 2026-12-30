@@ -1077,7 +1077,7 @@ pub async fn try_file(State(st): State<AppState>, AxPath((pid, file)): AxPath<(S
 
 /// GET /engines — капабилити-манифест движков: окно строит из него контролы.
 pub async fn engines(State(st): State<AppState>) -> Json<Value> {
-    Json(json!({ "engines": crate::engines::for_window(&st.models_root) }))
+    Json(json!({ "engines": crate::engines::for_window_at(&st.repo_root, &st.models_root) }))
 }
 
 pub async fn tags(Query(q): Query<HashMap<String, String>>) -> Response {
@@ -1140,18 +1140,34 @@ pub async fn package(State(st): State<AppState>, AxPath(pid): AxPath<String>, he
     if body.get("personal").is_some() {
         return crate::speech::package::personal::handle(st, pid, headers, body).await;
     }
-    let audio = body.get("audio").and_then(Value::as_bool).unwrap_or(true);
     let p = paths(&st);
     let agent = crate::app::agent::by_agent(&headers);
+    let audio = match body.get("audio") {
+        _ if agent => false,
+        Some(Value::Bool(value)) => *value,
+        None if body.is_object() => false,
+        _ => return refuse(StatusCode::BAD_REQUEST, "bad_request", "audio"),
+    };
+    let values = headers.get_all("x-project-rev");
+    let mut revisions = values.iter();
+    let revision = match revisions.next() {
+        _ if agent => None,
+        None => None,
+        Some(value) => match value.to_str().ok().and_then(|s| s.parse::<u64>().ok()) {
+            Some(rev) if revisions.next().is_none() => Some(rev),
+            _ => return refuse(StatusCode::BAD_REQUEST, "invalid_revision", "revision"),
+        },
+    };
     match joined(tokio::task::spawn_blocking(move || {
         if agent {
             crate::speech::package::pack_for_agent(&p, &pid)
         } else {
-            crate::speech::package::pack(&p, &pid, audio)
+            crate::speech::package::sharing::pack(&p, &pid, audio, revision)
         }
     }).await) {
         Ok(Ok((file, bytes))) if agent => Json(json!({ "file": file, "bytes": bytes, "with_audio": false, "voices": [] })).into_response(),
         Ok(Err(_)) if agent => refuse(StatusCode::BAD_REQUEST, "speechproj-failed", "cannot create a safe agent copy of this project"),
+        Ok(Err(e)) if e.starts_with(PROJECT_CHANGED) => refuse(StatusCode::CONFLICT, PROJECT_CHANGED, "revision"),
         Ok(Ok((file, bytes))) => Json(json!({ "file": file, "bytes": bytes })).into_response(),
         Ok(Err(e)) => refuse(StatusCode::BAD_REQUEST, "speechproj-failed", e),
         Err(r) => r,

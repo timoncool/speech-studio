@@ -368,8 +368,8 @@ impl Downloads {
                     return Err(DlError::new("requirement_changed", "Download root changed"));
                 }
             }
-            prepared.check_admission()?;
             self.check_queue_space(prepared)?;
+            prepared.check_admission()?;
             if stop() {
                 return Err(DlError::new(setup::CANCELLED, t!("setup-paused")));
             }
@@ -385,8 +385,12 @@ impl Downloads {
                 dictionary_download::install(data, models, &prepared.transfer, &stop, &on_progress, validate, || seal(&pause))?;
                 Ok(Value::Null)
             } else if let Some(plan) = generation {
-                setup::fetch_plan(&prepared.transfer, &stop, &on_progress, || Ok((None, ())),
+                setup::fetch_plan(&prepared.transfer, &stop, &on_progress, || {
+                    prepared.check_admission()?;
+                    Ok((None, ()))
+                },
                     || seal(&pause), |_| ())?;
+                prepared.check_admission()?;
                 plan.complete()?;
                 Ok(Value::Null)
             } else {

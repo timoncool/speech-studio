@@ -16,6 +16,17 @@ use super::profiles::{ProfileSelection, synthesis::Session};
 
 pub use speech_engines::audio8::*;
 
+pub(crate) fn resolved(repo: &Path, library: &Path) -> Result<std::path::PathBuf, String> {
+    let snapshot = acpp::audio_snapshot(repo)?;
+    match snapshot.inspect(repo, acpp::AUDIO8, &format!("models/audio8/{GGUF}"))
+        .map_err(|e| format!("audio8: {e:#}"))?
+    {
+        None => Ok(gguf(library)),
+        Some(path) if snapshot.belongs_to(repo, library) => Ok(path),
+        Some(_) => Err("selection_changed".into()),
+    }
+}
+
 /// The model ends every phrase with one codec frame (2048 samples at 44.1 kHz) that is not speech: after the voice
 /// has died away it holds a burst, heard as a click at the end of the take.
 const TERMINAL_FRAME: usize = 2048;
@@ -189,7 +200,10 @@ impl Model {
 
     pub(super) fn load_selected(repo_root: &Path, models_root: &Path, profile: Option<&Session>) -> Result<Model, String> {
         crate::jobs::check_cancelled()?;
-        let gguf = profile.map_or_else(|| gguf(models_root), |s| s.path.clone());
+        let gguf = match profile {
+            Some(session) => session.path.clone(),
+            None => resolved(repo_root, models_root)?,
+        };
         if !gguf.is_file() {
             return Err(t!("render-audio8-model-missing", path = gguf.display().to_string()));
         }

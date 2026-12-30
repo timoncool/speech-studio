@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 /// A running `audiocpp_server`. Dropping it stops the process.
 pub struct Server {
     process: Mutex<Process>,
+    resources: Mutex<std::collections::BTreeMap<String, Box<dyn Send + Sync>>>,
     pid: u32,
     tail_path: PathBuf,
     pub(crate) config: ServerConfig,
@@ -404,6 +405,7 @@ impl Server {
             owned.child_active = true;
         }
         Ok(Server {
+            resources: Mutex::default(),
             pid: child.id(),
             process: Mutex::new(Process { child, attempt, last_log: None }),
             tail_path: instance.tail_path(),
@@ -504,6 +506,16 @@ impl Server {
                 let _ = writeln!(io::stderr(), "audiocpp_server {} wait: {error}", self.pid);
             }
         }
+    }
+}
+
+impl Server {
+    /// Keep private executable/weight files immutable for exactly this child.
+    /// The registry also holds idle children; these tokens are not user jobs.
+    /// Drop runs before the fields are released, so kill precedes unpinning.
+    pub fn retain_generation(&self, key: &str, token: impl Send + Sync + 'static) {
+        self.resources.lock().unwrap_or_else(|p| p.into_inner())
+            .entry(key.to_owned()).or_insert_with(|| Box::new(token));
     }
 }
 

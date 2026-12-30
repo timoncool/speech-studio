@@ -225,7 +225,7 @@ fn current(p: &SpeechPaths, pid: &str, request: &Request) -> Result<Plan, &'stat
     if inputs.snapshot != request.snapshot {
         return Err("snapshot_changed");
     }
-    let unavailable = crate::engines::for_window(&p.models_root).into_iter()
+    let unavailable = crate::engines::for_window_at(&p.repo_root, &p.models_root).into_iter()
         .filter(|e| e.unavailable.is_some()).map(|e| e.id).collect();
     let result = plan(p, pid, inputs.project, revision, request, &unavailable)?;
     if crate::app::project_revision_at(&dir).ok() != Some(revision) {

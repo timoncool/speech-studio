@@ -1,0 +1,44 @@
+{
+  "en": {
+    "providerVersions": {
+      "damaged": "File verification failed. Repair this version before using it.",
+      "identity": "Provider {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  },
+  "ru": {
+    "providerVersions": {
+      "damaged": "Файлы не прошли проверку. Восстановите эту версию перед использованием.",
+      "identity": "Поставщик {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  },
+  "zh": {
+    "providerVersions": {
+      "damaged": "文件验证失败。请先修复此版本再使用。",
+      "identity": "提供方 {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  },
+  "es": {
+    "providerVersions": {
+      "damaged": "Los archivos no superaron la verificación. Repara esta versión antes de usarla.",
+      "identity": "Proveedor {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  },
+  "pt": {
+    "providerVersions": {
+      "damaged": "Os arquivos não passaram na verificação. Repare esta versão antes de usá-la.",
+      "identity": "Fornecedor {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  },
+  "fr": {
+    "providerVersions": {
+      "damaged": "La vérification des fichiers a échoué. Réparez cette version avant de l’utiliser.",
+      "identity": "Fournisseur {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  },
+  "tr": {
+    "providerVersions": {
+      "damaged": "Dosyalar doğrulanamadı. Kullanmadan önce bu sürümü onarın.",
+      "identity": "Sağlayıcı {{name}} ({{unit}}) · {{release}} · {{variant}}"
+    }
+  }
+}

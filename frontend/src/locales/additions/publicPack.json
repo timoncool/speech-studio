@@ -1,0 +1,44 @@
+{
+  "en": {
+    "publicPack": {
+      "contents": "Shares the text, settings, dictionary, cover and styles. Excludes private notes, voice library files, original references, performance samples and their transcripts. Local voice assignments and adapters, cloud parameters and comparison votes are also omitted.",
+      "audio": "Include tracks and all takes with their history, including personal recordings"
+    }
+  },
+  "ru": {
+    "publicPack": {
+      "contents": "В копию войдут текст, настройки, словарь, обложка и стили. Личные заметки, файлы библиотеки голосов, исходные эталоны, образцы манеры и их расшифровки останутся у вас. Назначения локальных голосов, адаптеры, параметры облачного синтеза и результаты сравнений также не переносятся.",
+      "audio": "Добавить дорожки и все дубли с историей, включая личные записи"
+    }
+  },
+  "zh": {
+    "publicPack": {
+      "contents": "副本包含文本、设置、词典、封面和风格。不包含私人笔记、音色库文件、原始参考录音、表演样本及其转写文本。本地音色分配、适配器、云端合成参数和对比投票也不会复制。",
+      "audio": "包含音轨和所有试录及其历史记录，包括个人录音"
+    }
+  },
+  "es": {
+    "publicPack": {
+      "contents": "La copia incluye el texto, los ajustes, el diccionario, la portada y los estilos. Excluye las notas privadas, los archivos de la biblioteca de voces, las referencias originales, las muestras de interpretación y sus transcripciones. Tampoco se incluyen las asignaciones de voces locales, los adaptadores, los parámetros de síntesis en la nube ni los votos de comparación.",
+      "audio": "Incluir pistas y todas las tomas con su historial, incluidas las grabaciones personales"
+    }
+  },
+  "pt": {
+    "publicPack": {
+      "contents": "A cópia inclui texto, configurações, dicionário, capa e estilos. Exclui notas privadas, arquivos da biblioteca de vozes, referências originais, amostras de interpretação e suas transcrições. Também ficam de fora as atribuições de vozes locais, os adaptadores, os parâmetros de síntese na nuvem e os votos de comparação.",
+      "audio": "Incluir faixas e todas as tomadas com seu histórico, inclusive gravações pessoais"
+    }
+  },
+  "fr": {
+    "publicPack": {
+      "contents": "La copie contient le texte, les réglages, le dictionnaire, la couverture et les styles. Elle exclut les notes privées, les fichiers de la bibliothèque de voix, les références originales, les échantillons d’interprétation et leurs transcriptions. Les voix locales attribuées, les adaptateurs, les paramètres de synthèse dans le cloud et les votes de comparaison sont également exclus.",
+      "audio": "Inclure les pistes et toutes les prises avec leur historique, y compris les enregistrements personnels"
+    }
+  },
+  "tr": {
+    "publicPack": {
+      "contents": "Kopya metni, ayarları, sözlüğü, kapağı ve stilleri içerir. Özel notlar, ses kitaplığı dosyaları, özgün referanslar, performans örnekleri ve bunların dökümleri kopyalanmaz. Yerel ses atamaları, bağdaştırıcılar, bulut sentezi parametreleri ve karşılaştırma oyları da aktarılmaz.",
+      "audio": "Kişisel kayıtlar dahil olmak üzere ses parçalarını ve tüm çekimleri geçmişleriyle birlikte ekle"
+    }
+  }
+}

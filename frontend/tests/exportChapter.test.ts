@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ExportDialog from "../src/components/speech/ExportDialog";
 import DirectorChapterBaseline from "../src/components/speech/DirectorChapterBaseline";
 import * as baselines from "../src/lib/directorBaseline";
+import { getCoded, resetProjectRevisions } from "../src/lib/api";
 import { followJob } from "../src/lib/followJob";
 import i18n from "../src/lib/i18n";
 import { speechApi, type SpeechProject } from "../src/lib/speech";
@@ -47,6 +48,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  resetProjectRevisions();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -257,13 +259,15 @@ it("keeps the new chapter export error when the previous file list fails", async
 it.each(["pack", "files"] as const)("reports a pending %s failure only in its project", async (action) => {
   let fail!: (error: Error) => void;
   const pending = new Promise<never>((_, reject) => { fail = reject; });
-  await mount(book);
   if (action === "pack") {
+    request.mockResolvedValueOnce(Response.json({ ...book, kind: "speech" }, { headers: { "x-project-rev": "4" } }));
+    await mount(await getCoded<SpeechProject>("/projects/book"));
     const pack = vi.spyOn(speechApi, "pack").mockReturnValueOnce(pending);
     await click(buttons().find(button => button.textContent === "Make the project file")!);
-    expect(pack).toHaveBeenCalledWith("book", true);
+    expect(pack).toHaveBeenCalledWith("book", false, 4);
     await select(second);
   } else {
+    await mount(book);
     const files = vi.spyOn(speechApi, "exports").mockReturnValueOnce(pending);
     await toggleFiles(true);
     expect(files).toHaveBeenCalledWith("book");

@@ -124,8 +124,10 @@ pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value,
     if selected.next().is_some() || package["generation"] != generation || package["installed"] != true {
         return Err("generation_changed".into());
     }
-    if package["unitId"] != acpp::AUDIO8 || package["protocol"] != "audio8"
-        || package["abi"] != "gguf" || package["variant"] != "q8_0"
+    let known = package["unitId"] == acpp::AUDIO8 && package["variant"] == "q8_0";
+    let compatible = package["interface"] == acpp::AUDIO8 && package["variant"] == "portable-q8_0"
+        && package["unitId"].as_str().is_some_and(|id| !id.is_empty());
+    if (!known && !compatible) || package["protocol"] != "audio8" || package["abi"] != "gguf"
         || package["files"].as_array().is_none_or(|files| files.len() != 1 || files[0]["role"] != "weights")
     {
         return Err("package_incompatible".into());

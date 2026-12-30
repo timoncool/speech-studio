@@ -100,7 +100,7 @@ pub(super) fn dl_error_response(e: setup::DlError) -> Response {
         | "held" | "not_installed" | "rollback_unavailable" | "dependency_busy"
         | "offline_missing" | "offline_import_failed" | "blocked_external_asset" => StatusCode::CONFLICT,
         "window_required" => StatusCode::FORBIDDEN,
-        "busy" | "requirement_blocked" | "requirement_changed" => StatusCode::CONFLICT,
+        "busy" | "requirement_blocked" | "requirement_changed" | "selection_invalid" => StatusCode::CONFLICT,
         "invalid_installation" | "unknown_requirement" | "invalid_request" => StatusCode::BAD_REQUEST,
         "disk_space" => StatusCode::INSUFFICIENT_STORAGE,
         "nothing_to_download" | "unknown_component" | "not_removable" | "no_ids" => StatusCode::BAD_REQUEST,
@@ -238,7 +238,7 @@ impl<'de> serde::Deserialize<'de> for DownloadRequest {
     }
 }
 
-fn window(headers: &axum::http::HeaderMap) -> Result<(), setup::DlError> {
+pub(super) fn window(headers: &axum::http::HeaderMap) -> Result<(), setup::DlError> {
     let origins = headers.get_all("origin");
     if headers.contains_key("x-speech-agent") || !app::local_origin(headers)
         || origins.iter().count() > 1 || origins.iter().any(|v| !v.to_str().is_ok_and(|s| {

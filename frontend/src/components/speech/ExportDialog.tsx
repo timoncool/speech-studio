@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Download, FolderInput, Loader2, Package, Sparkles, X } from "lucide-react";
 import { EXPORT_FORMATS, speechApi, type AcxReport, type ExportAudioResult, type ExportBookResult, type ExportFormat, type ExportPart, type ExportProblem, type ExportResult, type SpeechProject } from "../../lib/speech";
 import { followJob } from "../../lib/followJob";
-import { api, JobCancelledError } from "../../lib/api";
+import { api, isObsoleteSnapshot, JobCancelledError, projectRev, snapshotRev } from "../../lib/api";
 import type { ExportCheck, ExportProgress, ExportScope } from "../../lib/speech";
 import ExportSources from "./ExportSources";
 import PersonalArchive from "./PersonalArchive";
@@ -191,15 +191,18 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
   const setError = (text: string | null, at: "export" | "pack" | "files" = "export") =>
     setFailure(text ? { source: previous, at, text } : null);
   const shown = (at: "export" | "pack" | "files") => error?.at === at && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error.text}</p>;
-  const [withAudio, setWithAudio] = useState(true);
+  const [audioChoice, setAudioChoice] = useState<{ project: SpeechProject; enabled: boolean } | null>(null);
+  const withAudio = audioChoice?.project === project && audioChoice.enabled;
   const [personal, setPersonal] = useState(false);
   const [rate, setRate] = useState(0);
   const [bits, setBits] = useState(0);
   const [kbps, setKbps] = useState(0);
   const pickClass = "bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-md px-1.5 py-1 text-[12px]";
-  const [pack, setPack] = useState<{ file: string; bytes: number } | null>(null);
+  const [pack, setPack] = useState<{ project: SpeechProject; file: string } | null>(null);
   const [packing, setPacking] = useState(false);
   const packRequest = useRef<symbol | null>(null);
+  const packProject = useRef(project);
+  useLayoutEffect(() => { packProject.current = project; }, [project]);
   useLayoutEffect(() => () => { packRequest.current = null; }, [pid]);
   const runPack = async () => {
     if (packRequest.current) return;
@@ -210,8 +213,20 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     try {
       await flush();
       if (packRequest.current !== request) return;
-      const result = await speechApi.pack(pid, withAudio);
-      if (packRequest.current === request) setPack(result);
+      const revision = projectRev(pid);
+      // Saving can install a new object. Never transfer consent to an unrelated edit.
+      const saved = packProject.current;
+      if (saved !== project && JSON.stringify(saved) !== JSON.stringify(project)) {
+        throw new Error(t("speech.changedElsewhere"));
+      }
+      const current = () => packProject.current === saved && !isObsoleteSnapshot(saved)
+        && projectRev(pid) === revision && (snapshotRev(saved) === undefined || snapshotRev(saved) === revision)
+        && (snapshotRev(saved) !== undefined || !isObsoleteSnapshot(project));
+      if (!current() || revision === undefined) throw new Error(t("speech.changedElsewhere"));
+      const result = await speechApi.pack(pid, withAudio, revision);
+      if (packRequest.current !== request) return;
+      if (!current()) throw new Error(t("speech.changedElsewhere"));
+      setPack({ project: saved, file: result.file });
     } catch (e) {
       if (packRequest.current === request) setError(errorText(e), "pack");
     } finally {
@@ -284,7 +299,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         setFailure(null);
         setPack(null);
         setPacking(false);
-        setWithAudio(true);
+        setAudioChoice(null);
         setPersonal(false);
       }
       setPreflightResult(null);
@@ -755,11 +770,11 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
               onClick={() => setPersonal(true)}>{t("personalCopy.title")}</button>
           </div>
           {personal ? <PersonalArchive key={pid} pid={pid} project={project} flush={flush} /> : <>
-          <p className="text-[12px] text-[var(--color-muted)]">{t("speech.packHint")}</p>
+          <p className="text-[12px] text-[var(--color-muted)]">{t("publicPack.contents")}</p>
           <label className="flex items-center gap-2 text-[12px] cursor-pointer">
-            <input type="checkbox" disabled={packing} checked={withAudio} onChange={(e) => { setWithAudio(e.target.checked); setPack(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.packAudio")} <Hint text={t("hint.packAudio")} />
+            <input type="checkbox" name="publicAudio" disabled={packing} checked={withAudio} onChange={(e) => { setAudioChoice({ project, enabled: e.target.checked }); setPack(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("publicPack.audio")}
           </label>
-          {pack ? (
+          {pack?.project === project ? (
             <FileActions pid={pid} file={pack.file} />
           ) : (
             <button onClick={() => void runPack()} disabled={packing} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] font-medium hover:border-[var(--color-accent)] disabled:opacity-40">

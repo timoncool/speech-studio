@@ -105,16 +105,19 @@ fn model(root: &Path, selection: &Value) -> Result<ModelEntry, String> {
     })
 }
 
-fn config(repo: &Path, build: Build, model: ModelEntry) -> Result<ServerConfig, String> {
+type BatchConfig = (ServerConfig, Option<Arc<super::component_sessions::Lease>>);
+
+fn config(repo: &Path, build: Build, model: ModelEntry) -> Result<BatchConfig, String> {
     if !matches!(build, Build::Cuda12 | Build::Cuda13) {
         return Err(cuda());
     }
-    let exe = acpp::exe(repo, build);
+    let mut exe = acpp::exe(repo, build);
+    let pin = acpp::bind_program(&acpp::audio_snapshot(repo)?, build, &mut exe)?;
     if !exe.is_file() || (std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none()
-        && !acpp::missing_libraries(repo, build).is_empty()) {
+        && !acpp::missing_beside(repo, build, &exe).is_empty()) {
         return Err(cuda());
     }
-    Ok(ServerConfig {
+    Ok((ServerConfig {
         exe,
         backend: build.backend(),
         device: 0,
@@ -122,7 +125,7 @@ fn config(repo: &Path, build: Build, model: ModelEntry) -> Result<ServerConfig, 
         models: vec![model],
         data_dir: repo.join("logs").join(ID).join(build.folder()),
         log: false,
-    })
+    }, pin))
 }
 
 struct Lease {
@@ -160,13 +163,13 @@ async fn acquire<T: Send + 'static>(
     Ok((lease, port.await.map_err(|_| incomplete())??))
 }
 
-async fn stream(config: ServerConfig, body: Value, tx: &tokio::sync::mpsc::Sender<String>) -> Result<(), String> {
+async fn stream((config, pin): BatchConfig, body: Value, tx: &tokio::sync::mpsc::Sender<String>) -> Result<(), String> {
     let (_lease, port) = acquire(acpp::backend_key(config.backend), move || {
         let server = Server::start(&config, Duration::from_secs(60), &|_| {}).map_err(|_| cuda())?;
         let bytes = std::fs::read(server.config().config_path()).map_err(|_| incomplete())?;
         let cfg: Value = serde_json::from_slice(&bytes).map_err(|_| incomplete())?;
         let port = cfg["port"].as_u64().and_then(|n| u16::try_from(n).ok()).filter(|n| *n != 0).ok_or_else(incomplete)?;
-        Ok((server, port))
+        Ok(((server, pin), port))
     }).await?;
     // request_local buffers the complete response; a batch must be consumed one event at a time.
     let client = reqwest::Client::builder().no_proxy()

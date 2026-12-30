@@ -116,7 +116,8 @@ fn observe(root: &Path, build: Build, allow_live_probe: bool) -> Check<Observati
     let _guard = acpp::try_one_at_a_time(acpp::backend_key(backend)).ok_or("busy")?;
     let server = SERVERS.running(backend).filter(|s| s.alive()).ok_or("not_running")?;
     let config = server.config();
-    if config.exe != acpp::exe(root, build) || config.data_dir != root.join("logs").join(build.folder())
+    if config.exe != acpp::program(root, build).map_err(|_| "verification_failed")?.path
+        || config.data_dir != root.join("logs").join(build.folder())
         || config.device != 0
     {
         return Err("generation_changed");
@@ -427,7 +428,10 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     let resolve = |stage| {
         let choice = models::server_choice(library, stage);
         let build = devices.build(choice);
-        (choice, build, build.and_then(|build| check_package(&snapshot, build, automatic)))
+        (choice, build, build.and_then(|build| {
+            let program = acpp::program(root, build).map_err(|_| "verification_failed")?;
+            if program.managed { Ok(true) } else { check_package(&snapshot, build, automatic) }
+        }))
     };
     let asr = resolve("asr_backend");
     let diarization = resolve("diar_backend");
@@ -455,7 +459,13 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             row["planned_backend"] = json!(backend_key(build.backend()));
             package?;
             let bound;
-            let entry = if family == "gigaam_asr" {
+            let entry = if id == AUDIO8 {
+                let path = engines::audio8::resolved(root, library).map_err(|_| "verification_failed")?;
+                if !path.is_file() { return Err("artifact_missing"); }
+                if planned.is_some_and(|p| p.path != path) { return Err("generation_changed"); }
+                bound = ModelEntry::audio8_tts(AUDIO8, &path);
+                planned.unwrap_or(&bound)
+            } else if family == "gigaam_asr" {
                 let job = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
                 let base = [GIGAAM, GIGAAM_MULTILINGUAL].into_iter()
                     .find(|base| *base == id || live_id(base) == Some(id)).ok_or("unsupported_model")?;
@@ -474,8 +484,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
             if entry.family != family || entry.task != task || entry.mode != mode {
                 return Err("unsupported_mode");
             }
-            if !exe(root, build).is_file() || (std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none()
-                && !missing_libraries(root, build).is_empty())
+            if !acpp::program(root, build).map_err(|_| "verification_failed")?.ready(root, build)
             {
                 return Err("artifact_missing");
             }
