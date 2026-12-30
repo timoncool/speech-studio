@@ -2,7 +2,10 @@ import { api, ApiError, postCoded, type QueueJob, type SetupStatus } from "./api
 
 export type Candidate = { revision: number; digest: string; updated_at: string; overrides_count: number };
 export const checks = ["idle", "repaired", "offline", "current", "available", "unavailable", "rejected", "conflict", "stale"] as const;
-const kinds = ["engine", "model", "data", "runtime", "tool"] as const;
+const kinds = ["engine", "model", "data", "runtime", "tool", "trainer"] as const;
+export const voxRunner = "voxcpm-runner";
+export const trainingModel = "voxcpm2-training-q8";
+const trainingRelease = "c4e9349121809f40e16d9d1a7e254eff5aa7b2b5";
 const actions = ["install", "update", "select", "hold", "unhold", "repair", "rollback"] as const;
 export type Action = typeof actions[number];
 type Target = { unitId: string; releaseId: string; variant: string };
@@ -47,6 +50,12 @@ export function packagesFor(status: SetupStatus, digest: string | undefined) {
   for (const row of status.packages as Release[]) {
     if (!row || !nonempty(row.kind)) return null;
     if (!kinds.includes(row.kind)) continue;
+    if (row.unitId === trainingModel && (row.kind !== "model" || row.family !== "tts"
+      || row.backend !== "cpu" || row.variant !== "q8_0" || row.releaseId !== trainingRelease)) continue;
+    if (row.kind === "trainer" || row.unitId === voxRunner) {
+      if (row.kind !== "trainer" || row.unitId !== voxRunner || row.family !== "tools"
+        || row.backend !== "cuda13" || row.variant !== "cuda13-sm89") continue;
+    }
     const key = JSON.stringify([row.unitId, row.releaseId, row.variant]);
     if (seen.has(key) || !target(row) || !validDigest(row.digest) || row.digest !== digest
       || ![row.family, row.version, row.backend, row.label?.en].every(nonempty)

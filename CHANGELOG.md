@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Voice training now links to the exact trainer and model in Settings, separates downloads from activation, and rechecks signed versions before starting.
+
 - The component catalogue can deliver a separately pinned voxr training and comparison pair for the qualified Windows CUDA 13 / SM 8.9 host. Selection takes effect after restart; a damaged pair can be repaired or rolled back without replacing the base model.
 - Added strict package checks for independent audio.cpp providers and streaming analysis support for VoxLingua107 and Silero.
 

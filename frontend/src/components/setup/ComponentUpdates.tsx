@@ -4,7 +4,7 @@ import { LoaderCircle } from "lucide-react";
 import type { SetupStatus } from "../../lib/api";
 import DeviceTargets from "./DeviceTargets";
 import { matchRelease, modelRoutes } from "../../lib/modelRoutes";
-import { checks, matchesTarget, packagesFor, providerRelease, submitPackage, transfers, updateCode, validCandidate, validDigest,
+import { checks, matchesTarget, packagesFor, providerRelease, submitPackage, trainingModel, transfers, updateCode, validCandidate, validDigest, voxRunner,
   type Action, type Operation, type Release } from "../../lib/componentUpdates";
 import { useEscapeLayer } from "../../lib/escape";
 import { fmtBytes } from "../../lib/format";
@@ -188,7 +188,11 @@ export default function ComponentUpdates({ setup, status, selection, disabled, l
                 release: provider.releaseId, variant: provider.variant,
               });
             };
-            return <article key={unitId} className="p-2 rounded-md bg-[var(--color-surface)]">
+            const training = unitId === voxRunner || unitId === trainingModel;
+            if (training && (catalog?.status === "error" || catalogueErr || setup.error)) return null;
+            return <article key={unitId} data-model={training ? unitId : undefined}
+              data-settings-part={training ? unitId : undefined} tabIndex={training ? -1 : undefined}
+              className="p-2 rounded-md bg-[var(--color-surface)] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)]">
               <h4 className="font-medium">{t(`up08.${unitId === "official-voices" ? "voices" : first.kind}`)} · {name} · {first.family} · {unitId}</h4>
               {rows.map(row => {
                 const selected = describe(row.selected, row.selectedReleaseId);

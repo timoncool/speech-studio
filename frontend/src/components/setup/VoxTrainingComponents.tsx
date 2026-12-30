@@ -6,7 +6,8 @@ import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useStore } from "../../store";
 import { fmtBytes } from "../../lib/format";
 import { voxStatus, type VoxStatus } from "../../lib/voxTraining";
-import { trainingSnapshot, validProfiles, voxTrainingSetup } from "../../lib/voxTrainingSetup";
+import { trainingInventory, trainingSnapshot, validProfiles, voxTrainingSetup } from "../../lib/voxTrainingSetup";
+import { trainingModel, voxRunner } from "../../lib/componentUpdates";
 
 export function VoxSummary({ status, setup, navigate }: {
   status: VoxStatus; setup: SetupStatus; navigate?: (target: string) => void;
@@ -21,9 +22,9 @@ export function VoxSummary({ status, setup, navigate }: {
       </p>)}
     </div>
     {components.map(({ id, component, state, target }) => <div key={id} className="flex flex-wrap items-center gap-2">
-      {navigate && target && component
+      {navigate && target
         ? <button type="button" className="min-w-0 py-2 text-[var(--color-accent-2)] underline focus-visible:outline-2"
-          onClick={() => navigate(target)}>{t("voxsetup.open", { name: component.name })}</button>
+          onClick={() => navigate(target)}>{t("voxsetup.open", { name: component?.name ?? id })}</button>
         : component?.name ?? id}
       <span>{t(state)}</span>
     </div>)}
@@ -40,11 +41,12 @@ export default function VoxTrainingComponents({ revision, setup, visible, row, f
   const [attempt, setAttempt] = useState(0);
   const [answer, setAnswer] = useState<{ key: string; status: VoxStatus | null }>();
   const settings = useStore(state => state.overlay === "settings");
-  const enabled = settings || requested || !!focus || setup.components.some(c => !visible.has(c.id) && c.id !== "voxcpm2");
+  const inventory = trainingInventory(setup);
+  const enabled = settings || requested || !!focus || !!inventory || setup.components.some(c => !visible.has(c.id) && c.id !== "voxcpm2");
   useChanged(SETTINGS_CHANGED, () => { if (enabled) setAttempt(n => n + 1); });
   useChanged(SELECTION_CHANGED, () => { if (enabled) setAttempt(n => n + 1); });
   const key = JSON.stringify([revision, attempt, setup.gpu, setup.updates, setup.components.map(c => [c.id, c.installed, c.size, c.delivery]),
-    setup.active?.status, setup.queue?.items.map(job => [job.id, job.status, job.attempt])]);
+    inventory, setup.active?.status, setup.queue?.items.map(job => [job.id, job.status, job.attempt])]);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
@@ -60,12 +62,15 @@ export default function VoxTrainingComponents({ revision, setup, visible, row, f
   const revealed = useRef("");
   const status = enabled && answer?.key === key ? answer.status : undefined;
   useLayoutEffect(() => {
-    if (!focus || !status || revealed.current === focus) return;
-    const target = Array.from(root.current!.querySelectorAll<HTMLElement>("[data-model]")).find(el => el.dataset.model === focus);
+    if (revealed.current !== focus) revealed.current = "";
+    if (!focus || revealed.current === focus) return;
+    const target = focus === voxRunner || (focus === trainingModel && inventory?.weights)
+      ? root.current?.parentElement?.parentElement?.querySelector<HTMLElement>(`article[data-model="${focus}"]`)
+      : Array.from(root.current!.querySelectorAll<HTMLElement>("[data-model]")).find(el => el.dataset.model === focus);
     target?.scrollIntoView({ block: "nearest" });
     target?.focus({ preventScroll: true });
     if (target) revealed.current = focus;
-  }, [focus, status]);
+  });
   return <section ref={root} className="space-y-2 text-xs [overflow-wrap:anywhere]" aria-label={t("voxsetup.title")}>
     <button type="button" className="py-2 text-[var(--color-accent-2)] focus-visible:outline-2"
       onClick={() => { setRequested(true); setAttempt(n => n + 1); if (enabled) refresh(); }}>

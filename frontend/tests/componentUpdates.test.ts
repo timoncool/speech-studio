@@ -148,6 +148,29 @@ it("shows unavailable releases without inventing actions and ignores unrecognize
   expect(find("Use this version")).toBeUndefined();
 });
 
+it("keeps trainer installation separate from selection and rejects a stale digest", async () => {
+  const trainer: Release = { ...row, unitId: "voxcpm-runner", family: "tools", kind: "trainer",
+    backend: "cuda13", variant: "cuda13-sm89", installedReleaseId: null, selected: null, selectedReleaseId: null,
+    runningReleaseId: null, previousReleaseId: null, held: false, busy: false, restartRequired: false,
+    dependencies: [], actions: ["install"] };
+  status = { ...base, packages: [trainer, { ...trainer, unitId: "foreign" }] };
+  await show();
+  expect(container.querySelectorAll("article")).toHaveLength(1);
+  expect(container.textContent).toContain("Training engine");
+  expect(find("Use this version")).toBeUndefined();
+  await click("Install without selecting");
+  await click("Cancel");
+  expect(posts).toEqual([]);
+  await click("Install without selecting");
+  respond = () => Response.json({ status });
+  await click("Confirm");
+  expect(posts).toEqual([["/setup/download", { package: { unitId: trainer.unitId, releaseId: "old",
+    variant: trainer.variant, digest, action: "install", offline: false } }]]);
+  status = { ...base, packages: [{ ...trainer, digest: candidate.digest }] };
+  await refresh();
+  expect(container.querySelector("article")).toBeNull();
+});
+
 it.each(["hold", "unhold", "install", "update"] as const)("sends only the authorized %s action in offline mode", async action => {
   status = { ...base, packages: [{ ...row, actions: [action], held: action === "unhold" }] };
   await show();
