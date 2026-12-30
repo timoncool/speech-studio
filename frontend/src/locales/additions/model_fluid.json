@@ -1,0 +1,56 @@
+{
+  "en": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · Edited transcript",
+      "verbatim": "Fluid Speech Pro · Verbatim transcript",
+      "unverified": "Each style needs a separate model package. No verified release is available.",
+      "offline": "Word timestamps, long recordings and splitting at pauses are unavailable.",
+      "live": "Streaming and speech detection are unavailable."
+    }
+  },
+  "ru": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · Чистовая расшифровка",
+      "verbatim": "Fluid Speech Pro · Дословная расшифровка",
+      "unverified": "Для каждого варианта нужен отдельный пакет модели. Проверенного выпуска пока нет.",
+      "offline": "Время слов, обработка длинных записей и разбиение по паузам недоступны.",
+      "live": "Потоковое распознавание и обнаружение речи недоступны."
+    }
+  },
+  "zh": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · 整理稿",
+      "verbatim": "Fluid Speech Pro · 逐字稿",
+      "unverified": "两种转写方式各需独立的模型包。目前没有通过验证的版本。",
+      "offline": "暂不支持词级时间戳、长录音处理和按停顿分段。",
+      "live": "暂不支持流式识别和语音活动检测。"
+    }
+  },
+  "es": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · Transcripción editada",
+      "verbatim": "Fluid Speech Pro · Transcripción literal",
+      "unverified": "Cada estilo requiere un paquete de modelo distinto. No hay una versión verificada.",
+      "offline": "No están disponibles las marcas de tiempo por palabra, el procesamiento de grabaciones largas ni la división por pausas.",
+      "live": "El reconocimiento en directo y la detección de voz no están disponibles."
+    }
+  },
+  "pt": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · Transcrição editada",
+      "verbatim": "Fluid Speech Pro · Transcrição literal",
+      "unverified": "Cada estilo exige um pacote de modelo diferente. Não há versão verificada.",
+      "offline": "As marcações de tempo por palavra, o processamento de gravações longas e a divisão por pausas estão indisponíveis.",
+      "live": "O reconhecimento em tempo real e a detecção de fala estão indisponíveis."
+    }
+  },
+  "fr": {
+    "modelFluid": {
+      "clean": "Fluid Speech Pro · Transcription révisée",
+      "verbatim": "Fluid Speech Pro · Transcription mot à mot",
+      "unverified": "Chaque style nécessite un paquet de modèle distinct. Aucune version vérifiée n’est disponible.",
+      "offline": "L’horodatage des mots, le traitement des enregistrements longs et le découpage aux pauses sont indisponibles.",
+      "live": "La reconnaissance en direct et la détection de la parole sont indisponibles."
+    }
+  }
+}

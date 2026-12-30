@@ -5,7 +5,7 @@ import { checks, packagesFor, submitPackage, updateCode, validCandidate, type Re
 import { refreshEngines } from "../../lib/engines";
 import { fmtBytes } from "../../lib/format";
 import { matchRelease, modelRoutes, parameters, resolveProfile, selectProfile, targetProblem, validRule, validValue,
-  type profileRegistry, type ProfileBinding,
+  unavailableProfile, type profileRegistry, type ProfileBinding,
   type Fields, type ModelRoute, type Package, type ProfileSelection } from "../../lib/modelRoutes";
 import { queueItems } from "../../lib/setupQueue";
 import type { useSetupStatus } from "../../lib/useSetupStatus";
@@ -113,7 +113,9 @@ export default function ModelRouteSettings(props: Props) {
         void setup.loadCatalogue();
         window.dispatchEvent(new Event(SELECTION_CHANGED));
       }}>{t("url.retry")}</button>}
-      {custom && !route.packages.length && <p role="status" className="text-warn">{t("speech.engineUnavailable")}</p>}
+      {custom && !route.packages.length && <ProfileSlot binding={null} allowed={false}
+        unavailable={unavailableProfile(route, props.registry)}
+        values={{ route_id: route.route_id, session: {}, request: {} }} onChange={null} />}
       {route.packages.map(p => {
         const key = JSON.stringify([route.route_id, p.unitId, p.release_id, p.variant]);
         const row = matchRelease(route, p, groups?.get(p.unitId));

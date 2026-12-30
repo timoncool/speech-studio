@@ -50,6 +50,7 @@ export const parameters = {
 } as const;
 type Parameter = keyof typeof parameters;
 export type ProfileProps = Readonly<{
+  unavailableModel?: string;
   route_id: string; release_id: string; stage: ProfileStage; allowed: boolean;
   session: Readonly<Partial<Record<Parameter, Fields[string]>>>;
   request: Readonly<Partial<Record<Parameter, Fields[string]>>>;
@@ -140,8 +141,27 @@ function validThinkerField(key: string, value: Fields[string]) {
   }
 }
 
+function fluid(route: ModelRoute) {
+  return route.profile_slug === "fluid" || route.family === "fluid_speech"
+    || route.model === "fluid_speech_pro_q8_0" || route.model === "fluid_speech_pro_clean_q8_0";
+}
+
+export function unavailableProfile(route: ModelRoute, registry = profileRegistry) {
+  const stage = route.profile_stage;
+  if (route.profile_slug !== "fluid" || route.engine !== "audio.cpp" || route.family !== "fluid_speech"
+    || route.task !== "asr" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+    || !(stage === "asr" && route.mode === "offline" || stage === "live" && route.mode === "streaming")
+    || route.selectable !== false || route.running || route.usable || route.release_id !== null
+    || route.generation !== null || route.packages.length || targetProblem(route)
+    || !(route.selection_reason === "missing_release" || route.selection_reason === "missing_contract")) return null;
+  const mod = registry("fluid");
+  return mod?.identity.slug === "fluid" && mod.identity.stages.includes(stage)
+    ? { Renderer: mod.Renderer, stage, model: route.model } : null;
+}
+
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
+  if (fluid(route)) return null;
   const { profile_slug: slug, task, mode } = route;
   if (slug === "delta_drama" && (task !== "tts" || mode !== "offline" || route.engine !== "audio.cpp"
     || route.family !== "fish_drama3" || route.model !== "fish_drama3" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
@@ -261,6 +281,7 @@ export function targetProblem(r: ModelRoute) {
 }
 
 export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
+  if (fluid(r)) return null;
   const row = releases?.find(x => x.releaseId === p.release_id && x.variant === p.variant && x.unitId === p.unitId);
   if (!row || p.route_id !== r.route_id || !id(p.generation) || (row.backend !== "any" && row.backend !== r.planned_backend)
     || (p.targetId ?? null) !== (r.plannedTargetId ?? null) || (p.revision ?? null) !== (r.revision ?? null)
@@ -308,6 +329,7 @@ export function sameFields(a: Fields, b: Fields) {
 type Receipt = ProfileSelection & Pick<Package, "release_id" | "variant" | "generation" | "unitId" | "selected" | "targetId" | "revision">
   & { planId?: string; plannedTargetId?: string; reason?: string; restartRequired?: boolean };
 export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSelection, plan?: Receipt) {
+  if (fluid(r)) throw new ApiError("missing_release", "");
   if (thinker(r, p)) {
     if (Object.keys(values.session).length || Object.entries(values.request).some(([key, value]) =>
       !validThinkerField(key, value))) throw new ApiError("invalid_parameter", "");

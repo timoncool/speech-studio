@@ -338,6 +338,9 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 Unit::Unavailable if matches!(slug, "seed_vc" | "rvc") && stage == "vc" && route.mode == Mode::Offline => {}
                 Unit::Unavailable if slug == "crisper" && matches!(stage, "asr" | "align")
                     && route.mode == Mode::Offline && route.engine == "audio.cpp" => {}
+                Unit::Unavailable if slug == "fluid" && route.engine == "audio.cpp"
+                    && route.family == "fluid_speech" && route.task == "asr"
+                    && matches!(route.model, "fluid_speech_pro_q8_0" | "fluid_speech_pro_clean_q8_0") => {}
                 Unit::Builtin(id) if super::packages::legacy_unit(id)
                     && super::packages::legacy_family(id) == family => {}
                 Unit::Model { id, variant, files } if family != "-" && !id.is_empty()
@@ -365,10 +368,11 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let beat_variants = slug == "beat" && route.task == "midi" && prior.route.task == "midi"
                     && prior.route.model != route.model;
                 let mean_variants = slug == "meanvc2" && prior.route.model != route.model;
+                let fluid_variants = slug == "fluid" && prior.route.model != route.model;
                 let giga_variants = slug == "delta_giga_asr" && prior.route.model != route.model
                     && route.family == "gigaam_asr" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
-                    && !beat_variants && !mean_variants && !giga_variants)
+                    && !beat_variants && !mean_variants && !giga_variants && !fluid_variants)
                 {
                     return Err("duplicate_registration");
                 }
@@ -403,14 +407,14 @@ pub(super) fn listening_routes() -> impl Iterator<Item = &'static Route> {
 pub(super) fn add_unavailable_listening(rows: &mut Vec<Value>) {
     for slot in SLOTS.iter() {
         let registration = &slot.registration;
-        if registration.unit != Unit::Unavailable || registration.handler.window() != "asr"
+        if registration.unit != Unit::Unavailable || (registration.handler.window() != "asr" && slot.slug != "fluid")
             || rows.iter().any(|row| matches(registration, row))
         {
             continue;
         }
         let route = &registration.route;
         rows.push(crate::components::capabilities::route(
-            route.engine, route.family, route.model, route.task, Mode::Offline, false,
+            route.engine, route.family, route.model, route.task, route.mode.clone(), false,
         ));
     }
 }
@@ -475,11 +479,16 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     let r = &slot.registration;
     if r.unit == Unit::Unavailable {
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
-        if r.handler.window() == "asr" || slot.slug == "reuse" {
+        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid") {
             let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
             let row = matching.next().ok_or("route_missing")?;
             if !matches(r, row) || super::route_id(row) != selection.route_id {
                 return Err("route_changed");
+            }
+            #[cfg(speech_profile = "fluid")]
+            if slot.slug == "fluid" {
+                if matching.next().is_some() { return Err("ambiguous_route"); }
+                super::fluid::validate(selection, row)?;
             }
             #[cfg(speech_profile = "reuse")]
             if slot.slug == "reuse" {
@@ -542,7 +551,11 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                         routes[index]["profile_slug"] = Value::Null;
                         routes[index]["profile_stage"] = Value::Null;
                     }
-                    if window == "asr" || slot.slug == "reuse" {
+                    if slot.slug == "fluid" {
+                        routes[index]["profile_slug"] = slot.slug.into();
+                        routes[index]["profile_stage"] = window.into();
+                    }
+                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid") {
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }
@@ -617,7 +630,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
     previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'s, T>>, &'a str>
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
-        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug, "beat" | "meanvc2" | "delta_giga_asr")
+        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug, "beat" | "meanvc2" | "delta_giga_asr" | "fluid")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };
