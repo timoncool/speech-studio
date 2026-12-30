@@ -268,10 +268,10 @@ pub fn paths(st: &AppState) -> SpeechPaths {
 fn shown(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Value {
     let _pass = crate::voices::voxcpm_profile::render_pass();
     let silent = speech_jobs::output_silence(p, project);
-    let keys = speech_jobs::keys_cached(p, project);
+    let (keys, fits) = speech_jobs::editor_keys_and_fits(p, pid, project, silent.as_ref().ok());
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
-    let mut value = sp::with_status(&thin, &keys);
+    let mut value = sp::status_snapshot(&thin, &keys, Some(&fits));
     for id in speech_jobs::stale_matches(p, pid, project, &keys) {
         value["status"][&id]["state"] = json!("stale");
     }

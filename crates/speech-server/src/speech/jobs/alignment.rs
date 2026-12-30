@@ -6,8 +6,12 @@ use crate::speech::review_montage::digest;
 mod tests;
 
 fn language(book: &SpeechProject, b: &Block) -> Option<String> {
-    let code = book.lang_of(b).trim().split(['-', '_']).next()?.to_ascii_lowercase();
-    let text = stx::visible(&b.text).to_lowercase();
+    comparable_language(book.lang_of(b), &b.text)
+}
+
+pub(in crate::speech) fn comparable_language(code: &str, text: &str) -> Option<String> {
+    let code = code.trim().split(['-', '_']).next()?.to_ascii_lowercase();
+    let text = stx::visible(text).to_lowercase();
     let mut scripts = 0;
     for c in text.chars().filter(|c| c.is_alphabetic()) {
         scripts |= match c {

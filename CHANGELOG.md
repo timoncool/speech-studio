@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- The editor and timeline now use the same cue limits, dictionary readings, measured audio and verified voice samples. Ambiguous auto-detected languages no longer mix speakers’ pacing statistics.
+- The MCP journal records new voice entries only after a successful save, never when a preview is queued.
+
 - Live now sends Haru and Amphion sessions through the verified main window. The Live button checks the selected package before opening the microphone; leaving the page releases only the recording it owns. Keep classic Live, text responses and playback receipts separate.
 
 - VoxCPM2 training now checks the complete voxr runner archive inventory, including the required notices and licenses, independently of the model payload.

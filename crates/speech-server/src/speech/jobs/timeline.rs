@@ -1,4 +1,6 @@
 
+pub(super) use pace_forecast::{Cue as ForecastCue, forecast_draft, table_seconds};
+
 /// Пауза между главами при сборке одним файлом (граница раздела у tts-audiobook-tool — 2–2,5 с).
 const CHAPTER_PAUSE_MS: i64 = 2_000;
 /// MP3 at a constant 192 kbps: ACX's rate, and plenty for speech.
@@ -147,6 +149,49 @@ fn timeline(project: &SpeechProject) -> Vec<Value> {
     timeline_with(project, blocks, None, &pace_forecast::Rates::default(), &mut batch)
 }
 
+/// Compute the editor badges with the same full dictionary, measured takes, speaker
+/// evidence and cue limits as the timeline, before removing the dictionary from the wire.
+pub(super) fn editor_keys_and_fits(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, silent: Option<&std::collections::HashSet<String>>,
+) -> (BTreeMap<String, String>, BTreeMap<String, &'static str>) {
+    let mut fits = BTreeMap::new();
+    if !project.settings.timeline || silent.is_none() {
+        return (keys_cached(p, project), fits);
+    }
+    let Ok(mut batch) = KeyBatch::new(p, project) else { return (invalid_keys(project), fits) };
+    let keys: BTreeMap<_, _> = with_cached_preparation(&mut batch, &KEY_CACHE, false, |batch, known, stored, _| {
+        project.blocks().map(|b| (b.id.clone(), batch.key(b, Some((known, stored))))).collect()
+    });
+    let blocks = project.blocks().filter(|b| !silent.is_some_and(|s| s.contains(&b.id))).collect::<Vec<_>>();
+    let rates = match pace_forecast::Rates::collect(&mut batch, pid, &blocks, Some(&keys)) {
+        Ok(rates) => rates,
+        Err(error) => {
+            tracing::warn!("Cannot read voice timing samples: {error}");
+            return (keys, fits);
+        }
+    };
+    let cues = pace_forecast::cues(project);
+    for b in blocks {
+        let Some(cue) = cues.get(b.id.as_str()) else { continue };
+        let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
+        let (seconds, lead) = match take {
+            Some(t) => {
+                // Older takes may need a measurement from the original recording.
+                let Some(duration) = stored_seconds(project, b, t).or_else(|| {
+                    legacy_take_secs(&takes_dir(p, pid).join(&t.file)).ok()
+                }) else { continue };
+                (duration, t.fit_lead)
+            }
+            None => {
+                let (seconds, lead, _) = rates.forecast(&mut batch, b, Some(cue));
+                (seconds, lead)
+            }
+        };
+        fits.insert(b.id.clone(), sp::fit_label(cue.verdict(seconds, Some(lead))));
+    }
+    (keys, fits)
+}
+
 pub(super) fn output_silence(p: &SpeechPaths, project: &SpeechProject) -> Result<std::collections::HashSet<String>, String> {
     let ids: Vec<_> = project.blocks().map(|b| b.id.clone()).collect();
     silent_ids(p, project, &ids)
@@ -171,7 +216,7 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
     }
     let blocks: Vec<_> = audible().collect();
     let mut batch = KeyBatch::new(p, project)?;
-    let rates = pace_forecast::Rates::collect(&mut batch, pid, &blocks)?;
+    let rates = pace_forecast::Rates::collect(&mut batch, pid, &blocks, None)?;
     let rows = timeline_with(project, blocks, Some(&measured), &rates, &mut batch);
     for (engine, provider) in &batch.providers {
         if let Err(error) = provider {
@@ -225,6 +270,16 @@ fn pause_preserving_take_secs(path: &Path) -> Result<f64, String> {
     Ok(crate::audio::trim::tidy_keeping_pauses(&samples, sr).samples.len() as f64 / sr as f64)
 }
 
+pub(super) fn stored_seconds(project: &SpeechProject, b: &Block, t: &Take) -> Option<f64> {
+    if let Some([a, z]) = t.cut {
+        return Some(export_sample(z).saturating_sub(export_sample(a)) as f64 / SR as f64);
+    }
+    if !tidy_export(project, b, t) { return Some(t.duration); }
+    if t.tidy_pauses.is_some() || t.tidy.is_none() { return Some(t.tidy_pauses.unwrap_or(t.duration)); }
+    if crate::text::markup::has_explicit_pause(&b.text) { return None; }
+    t.tidy
+}
+
 fn timeline_with<'a>(
     project: &'a SpeechProject, blocks: Vec<&'a Block>, measured: Option<&BTreeMap<String, f64>>,
     rates: &pace_forecast::Rates, batch: &mut KeyBatch<'_>,
@@ -239,22 +294,12 @@ fn timeline_with<'a>(
     let mut rows: Vec<Value> = Vec::new();
     for b in blocks {
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
-        let measured_take = take.map(|t| (t.fit_lead, match t.cut {
-            Some([a, z]) => export_sample(z).saturating_sub(export_sample(a)) as f64 / SR as f64,
-            None if tidy_export(project, b, t) => t.tidy_pauses.unwrap_or_else(|| {
+        let measured_take = take.map(|t| (t.fit_lead, stored_seconds(project, b, t)
+            .unwrap_or_else(|| {
                 // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
-                // A repaired take has no tidy of its own and its raw duration already carries the whole pause.
-                let Some(tidy) = t.tidy else { return t.duration };
-                if let Some(measured) = measured {
-                    // export keeps the written pauses only when the text asks for one; otherwise it uses the plain tidy
-                    if !crate::text::markup::has_explicit_pause(&b.text) {
-                        return tidy;
-                    }
-                    if let Some(secs) = measured.get(&b.id) {
-                        return *secs;
-                    }
-                }
+                let tidy = t.tidy.expect("legacy tidy duration");
+                if let Some(secs) = measured.and_then(|map| map.get(&b.id)) { return *secs; }
                 // The written pause is in the unfitted timeline: the take was fitted to its cue, and a fitted pause is the
                 // written one divided by the speed the whole waveform was played at, both for the 1.2 s threshold and for
                 // the amount the tidy removed down to 0.6 s.
@@ -277,9 +322,7 @@ fn timeline_with<'a>(
                     })
                     .sum();
                 tidy + written
-            }),
-            None => t.duration,
-        }));
+            })));
         let (secs, lead, forecast) = match measured_take {
             Some((lead, seconds)) => (seconds, lead, None),
             None => {

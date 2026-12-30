@@ -39,6 +39,7 @@ async fn selection_pace_coverage_and_note_independent_snapshot() {
     let (app, p) = router(root.path());
     let pid = project::new_id();
     let mut book = review_montage::fixture(&p, &pid, 6);
+    book.settings.lang = "en".into();
     let blocks = &mut book.chapters[0].blocks;
     let ids: Vec<_> = blocks.iter().map(|b| b.id.clone()).collect();
     blocks[1].takes[0].qc.as_mut().unwrap().timed.push(("third".into(),0.85,0.95));
@@ -75,6 +76,23 @@ async fn selection_pace_coverage_and_note_independent_snapshot() {
     assert_eq!(changed["signals"],json!([]));
     assert_eq!(report["snapshot"],changed["snapshot"]);
     assert_ne!(report["revision"],changed["revision"]);
+}
+
+#[tokio::test]
+async fn ambiguous_recordings_do_not_form_an_approved_reference() {
+    let root = tempfile::tempdir().unwrap();
+    let (app, p) = router(root.path());
+    let pid = project::new_id();
+    let mut book = review_montage::fixture(&p, &pid, 4);
+    for (block, text) in book.chapters[0].blocks.iter_mut().zip(["Hello", "Bonjour", "Україна", "Їхати"]) {
+        block.takes[0].spoken_lang = Some("auto".into());
+        block.takes[0].spoken_text = Some(text.into());
+    }
+    save(&p.workspace, &pid, &book).unwrap();
+    let report = send(&app, &pid, "review", json!({}), 200).await;
+    for (i, count) in [0, 0, 1, 1].into_iter().enumerate() {
+        assert_eq!(report["blocks"][i]["comparisons"]["approved"]["n"], count);
+    }
 }
 
 #[tokio::test]

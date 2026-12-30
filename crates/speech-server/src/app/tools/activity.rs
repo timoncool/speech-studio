@@ -58,9 +58,7 @@ pub(super) const JOURNAL: &[(&str, &str, &str)] = &[
     ("voice_clean", "clean", "voice"),
     ("voice_denoise", "clean", "voice"),
     ("voice_level", "update", "voice"),
-    ("voice_design", "create", "voice"),
     ("voice_design_keep", "create", "voice"),
-    ("voice_transfer", "create", "voice"),
     ("voice_transfer_keep", "create", "voice"),
     ("voice_restore", "restore", "voice"),
     ("voice_ref_apply", "update", "voice"),
@@ -150,6 +148,32 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
         return None;
     }
     Some(match name {
+        "voice_design" | "voice_transfer" | "voice_transfer_reference" | "voice_transfer_suggest"
+        | "voice_design_sample" | "voice_transfer_sample" | "studio_wait" => return None,
+        "voice_design_keep" | "voice_transfer_keep" => {
+            let reply = answer?.as_object()?;
+            let voice = reply.get("voice")?;
+            let versioned = voice.as_object()?.keys().all(|key| matches!(key.as_str(),
+                "name" | "audio" | "size" | "transcript" | "photo" | "original" | "quiet"
+                | "card" | "revision" | "audio_revision"
+            ));
+            let saved_name = voice["name"].as_str()?;
+            let revision = |value: &Value| value.as_str().is_some_and(|digest| {
+                digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit())
+            });
+            let card = &voice["card"];
+            let matches_route = match name {
+                "voice_design_keep" => card["kind"] == "design",
+                _ => card["kind"] == "clone" && card["source"] == "transfer",
+            };
+            if reply.len() != 1 || !versioned || !matches_route || crate::voices::check_name(saved_name).is_err()
+                || voice["audio"] != "wav" || voice["size"].as_u64()? == 0
+                || !revision(&voice["revision"]) || !revision(&voice["audio_revision"])
+            {
+                return None;
+            }
+            ""
+        }
         name if DIRECTOR_WRITES.contains(&name) => {
             let reply = answer?;
             if reply["revision"].as_u64()? == 0 || reply["changed"] == false
@@ -306,6 +330,83 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
         false
+    }
+
+    #[test]
+    fn only_matching_voice_keep_receipts_confirm_creation() {
+        let design = json!({"kind":"design","source":"private description"});
+        let transfer = json!({"kind":"clone","source":"transfer"});
+        for (name, card, other) in [
+            ("voice_design_keep", &design, &transfer),
+            ("voice_transfer_keep", &transfer, &design),
+        ] {
+            let saved = json!({"voice":{"name":"Private","audio":"wav","size":128,"card":card,
+                "revision":"a".repeat(64),"audio_revision":"b".repeat(64)}});
+            let target = |answer: Option<&Value>| completed_target(name, "voice", "Private", answer);
+            assert_eq!(target(Some(&saved)), Some(""));
+            assert_eq!(target(None), None);
+            for preview in ["voice_design", "voice_transfer", "voice_transfer_reference", "voice_transfer_suggest",
+                "voice_design_sample", "voice_transfer_sample", "studio_wait"] {
+                assert!(!JOURNAL.iter().any(|entry| entry.0 == preview));
+                assert_eq!(completed_target(preview, "voice", "Private", Some(&saved)), None);
+            }
+            for mut invalid in [
+                json!({"job_id":"pending"}), json!({"status":"cancelled"}), json!({"done":false}),
+                json!({"error":"failed"}), json!({"changed":false}), json!({"reused":true}),
+                json!({"existing":true}), json!({"preview":true}),
+            ] {
+                invalid["voice"] = saved["voice"].clone();
+                assert_eq!(target(Some(&invalid)), None, "{name}: {invalid}");
+            }
+            for (field, value) in [
+                ("card", other.clone()), ("name", json!("../Private")), ("size", json!(0)),
+                ("error", json!("failed")), ("reused", json!(true)),
+                ("revision", json!("invalid")), ("audio_revision", Value::Null), ("audio", json!("")),
+            ] {
+                let mut invalid = saved.clone();
+                invalid["voice"][field] = value;
+                assert_eq!(target(Some(&invalid)), None, "{name}: {field}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn design_job_and_invalid_keep_do_not_create_a_voice() {
+        if !in_journal_child("app::tools::activity::tests::design_job_and_invalid_keep_do_not_create_a_voice") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        journal::open(root.path());
+        let path = root.path().join("journal.jsonl");
+        let api = Router::new()
+            .route("/voices/design", axum::routing::post(|| async { Json(json!({"job_id":"private-job"})) }))
+            .route("/voices/design/keep", axum::routing::post(|Json(args): Json<Value>| async move {
+                if args["k"] == 0 {
+                    return Json(json!({"voice":{"name":"private-name"}}));
+                }
+                Json(json!({"voice":{"name":"private-name","audio":"wav","size":128,
+                    "revision":"a".repeat(64),"audio_revision":"b".repeat(64),
+                    "transcript":"private-text","card":{"kind":"design","source":"private-description"}}}))
+            }));
+        let tool = |name: &str| tools().iter().find(|tool| tool.name == name).unwrap();
+        let mut args = json!({"description":"private-description","sample":"private-text"});
+        TEST_API.scope(api, async {
+            run_tool(tool("voice_design"), &args, Caller::Agent).await.unwrap();
+            args["name"] = json!("private-name");
+            args["id"] = json!("private-id");
+            args["k"] = json!(0);
+            run_tool(tool("voice_design_keep"), &args, Caller::Agent).await.unwrap();
+            assert!(!path.exists());
+            args["k"] = json!(1);
+            run_tool(tool("voice_design_keep"), &args, Caller::Agent).await.unwrap();
+        }).await;
+        let disk = std::fs::read_to_string(path).unwrap();
+        assert!(!disk.contains("private-"));
+        let line: Value = serde_json::from_str(&disk).unwrap();
+        assert_eq!(line["verb"], "create");
+        assert_eq!(line["kind"], "voice");
+        assert_eq!(line["target"], "");
+        assert_eq!(line["text"], "");
     }
 
     #[test]

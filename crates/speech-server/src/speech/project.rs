@@ -179,7 +179,7 @@ impl TakeOrigin {
         Some(code)
     }
 
-    fn safe_render(&self) -> bool {
+    pub(super) fn safe_render(&self) -> bool {
         let Self::Rendered {
             app_version, engine, model, weights, manifest_revisions, voice, language,
             direction_digest, engine_speed, rates, rate_chars, fit_stretch,
@@ -3091,44 +3091,70 @@ fn own_engine_ok(engine: &str, project_engine: &str, rules: &ValidationRules) ->
 /// Прогноз до синтеза для блока по таймкодам: `fits`, `tight` (уложится ускорением) или `impossible` — по
 /// оценке длины текста при темпе языка (механизм `dub_core::fit::verdict`).
 pub fn fit_forecast(project: &SpeechProject, b: &Block) -> Option<&'static str> {
-    forecast_with_next(project, b, || {
-        let mut timed = project.blocks().filter(|x| !x.hidden && x.start.is_some());
-        timed.find(|x| x.id == b.id)?;
-        timed.next()?.start
-    })
-}
-
-fn next_starts(project: &SpeechProject) -> HashMap<&str, f64> {
-    let mut starts = HashMap::new();
-    let mut next = None;
-    // В обратном порядке при повторе id остаётся сосед первого видимого вхождения.
-    for block in project.chapters.iter().rev().flat_map(|chapter| chapter.blocks.iter().rev()) {
-        #[cfg(test)]
-        tests::START_VISITS.with(|visits| visits.set(visits.get() + 1));
-        if let (false, Some(start)) = (block.hidden, block.start) {
-            if let Some(time) = next.replace(start) {
-                starts.insert(block.id.as_str(), time);
-            }
+    let (true, Some(_), Some(_)) = (project.settings.timeline, b.start, b.end) else { return None };
+    let compiled = crate::text::pron_dict::compiled(&project.dictionary);
+    let mut timed = project.blocks().filter(|x| !x.hidden && x.start.is_some());
+    let mut previous = 0.0;
+    while let Some(line) = timed.next() {
+        if line.id == b.id {
+            return forecast_with_next(project, b, timed.next().and_then(|x| x.start), previous, &compiled);
         }
+        previous = line.end.unwrap_or(0.0);
     }
-    starts
+    forecast_with_next(project, b, None, 0.0, &compiled)
 }
 
-fn forecast_with_next(project: &SpeechProject, b: &Block, next_start: impl FnOnce() -> Option<f64>) -> Option<&'static str> {
+pub(super) fn cue_neighbors(project: &SpeechProject) -> HashMap<&str, (Option<f64>, f64)> {
+    let mut neighbors = HashMap::new();
+    let mut timed = project.blocks()
+        .inspect(|_| {
+            #[cfg(test)]
+            tests::START_VISITS.with(|visits| visits.set(visits.get() + 1));
+        })
+        .filter(|b| !b.hidden && b.start.is_some()).peekable();
+    let mut previous = 0.0;
+    while let Some(block) = timed.next() {
+        let next = timed.peek().and_then(|b| b.start);
+        neighbors.entry(block.id.as_str()).or_insert((next, previous));
+        previous = block.end.unwrap_or(0.0);
+    }
+    neighbors
+}
+
+fn forecast_with_next(
+    project: &SpeechProject, b: &Block, next: Option<f64>, previous: f64, compiled: &crate::text::pron_dict::Compiled,
+) -> Option<&'static str> {
     let (true, Some(start), Some(end)) = (project.settings.timeline, b.start, b.end) else { return None };
-    let next = next_start().unwrap_or(end + 3600.0);
-    let rules = dub_core::fit::FitRules { speech_rate_on: false, qc_duration: true, max_stretch: project.settings.max_stretch, lead_into_silence: false };
-    let slot = dub_core::fit::slot(start, end, start, next, &rules);
-    let lang = if project.settings.lang == "auto" { if crate::text::stress::is_russian(&b.text, "auto") { "ru" } else { "en" } } else { project.settings.lang.as_str() };
-    let est = dub_core::fit::estimate(&crate::speech::text::visible(&b.text), dub_core::fit::table_cps(lang));
-    Some(match dub_core::fit::verdict(est, &slot, &rules) {
+    let cue = super::jobs::ForecastCue::new(project, start, end, next, previous);
+    let take = b.takes.iter().find(|t| Some(t.n) == b.active && t.duration.is_finite() && t.duration > 0.0);
+    let seconds = match take {
+        Some(t) => super::jobs::stored_seconds(project, b, t).unwrap_or(t.duration),
+        None => {
+            let voice = project.voice_of(b);
+            let scope = if crate::engines::is_cloud(project.engine_of(b)) {
+                Some(project.settings.cloud_voice.trim()).filter(|name| !name.is_empty())
+            } else { voice.as_deref() };
+            let draft = super::jobs::forecast_draft(project, b, scope, compiled);
+            super::jobs::table_seconds(project, b, &draft.prepared.text, &draft.lang)
+        }
+    };
+    Some(fit_label(cue.verdict(seconds, take.map(|t| t.fit_lead))))
+}
+
+pub(super) fn fit_label(verdict: dub_core::fit::Verdict) -> &'static str {
+    match verdict {
         dub_core::fit::Verdict::Fits => "fits",
         dub_core::fit::Verdict::Tight => "tight",
         dub_core::fit::Verdict::Impossible => "impossible",
-    })
+    }
 }
 
+#[cfg(test)]
 pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> Value {
+    status_snapshot(project, keys, None)
+}
+
+pub(super) fn status_snapshot(project: &SpeechProject, keys: &BTreeMap<String, String>, fits: Option<&BTreeMap<String, &'static str>>) -> Value {
     let mut v = serde_json::to_value(project).unwrap_or(Value::Null);
     // Keep null in the editor snapshot, not in project.json. Agent projection removes this field.
     for (chapter_index, chapter) in project.chapters.iter().enumerate() {
@@ -3138,7 +3164,7 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
             }
         }
     }
-    let starts = project.settings.timeline.then(|| next_starts(project));
+    let timeline = (fits.is_none() && project.settings.timeline).then(|| (cue_neighbors(project), crate::text::pron_dict::compiled(&project.dictionary)));
     let st: serde_json::Map<String, Value> = project
         .blocks()
         .map(|b| {
@@ -3151,8 +3177,13 @@ pub fn with_status(project: &SpeechProject, keys: &BTreeMap<String, String>) -> 
                         entry["next_seed"] = next;
                     }
                 }
-                if let Some(fit) = forecast_with_next(project, b, || starts.as_ref()?.get(b.id.as_str()).copied()) {
+                if let Some(fit) = fits.and_then(|map| map.get(&b.id)) {
                     entry["fit"] = json!(fit);
+                } else if let Some((neighbors, compiled)) = &timeline {
+                    let (next, previous) = neighbors.get(b.id.as_str()).copied().unwrap_or_default();
+                    if let Some(fit) = forecast_with_next(project, b, next, previous, compiled) {
+                        entry["fit"] = json!(fit);
+                    }
                 }
             }
             (b.id.clone(), entry)
@@ -3381,18 +3412,20 @@ mod tests {
             .inspect(|_| *visits += 1)
             .filter(|b| !b.hidden && b.start.is_some())
             .collect();
-        let next = timed.iter().position(|b| b.id == block.id)
-            .and_then(|i| timed.get(i + 1))
-            .and_then(|b| b.start)
-            .unwrap_or(end + 3600.0);
-        let rules = dub_core::fit::FitRules { speech_rate_on: false, qc_duration: true, max_stretch: project.settings.max_stretch, lead_into_silence: false };
-        let slot = dub_core::fit::slot(start, end, start, next, &rules);
+        let index = timed.iter().position(|b| b.id == block.id);
+        let next = index.and_then(|i| timed.get(i + 1)).and_then(|b| b.start);
+        let previous = index.and_then(|i| i.checked_sub(1)).and_then(|i| timed[i].end).unwrap_or(0.0);
+        let rules = dub_core::fit::FitRules { speech_rate_on: false, qc_duration: true, max_stretch: project.settings.max_stretch, lead_into_silence: project.settings.lead_into_silence };
+        let mut slot = dub_core::fit::slot(start, end, start, next.unwrap_or(end + 3600.0), &rules);
         let lang = match project.settings.lang.as_str() {
             "auto" if crate::text::stress::is_russian(&block.text, "auto") => "ru",
             "auto" => "en",
             lang => lang,
         };
         let est = dub_core::fit::estimate(&crate::speech::text::visible(&block.text), dub_core::fit::table_cps(lang));
+        let lead = dub_core::fit::lead(est, &slot, (start - previous).max(0.0), &rules);
+        slot.target = (next.unwrap_or(end) - start).max(0.0) + lead;
+        if slot.target == 0.0 && est > 0.0 { return Some("impossible"); }
         Some(match dub_core::fit::verdict(est, &slot, &rules) {
             dub_core::fit::Verdict::Fits => "fits",
             dub_core::fit::Verdict::Tight => "tight",
@@ -3455,11 +3488,11 @@ mod tests {
             }
         };
         check(&project);
-        let starts = next_starts(&project);
-        assert_eq!(starts["dup"], 3.0);
-        assert_eq!(starts["cross"], 3.0);
-        assert_eq!(starts["late"], 2.0);
-        assert!(!starts.contains_key("last"));
+        let starts = cue_neighbors(&project);
+        assert_eq!(starts["dup"].0, Some(3.0));
+        assert_eq!(starts["cross"].0, Some(3.0));
+        assert_eq!(starts["late"].0, Some(2.0));
+        assert_eq!(starts["last"].0, None);
         assert!(fit_forecast(&project, &project.chapters[0].blocks[2]).is_some());
 
         project.chapters[0].blocks[2].hidden = false;

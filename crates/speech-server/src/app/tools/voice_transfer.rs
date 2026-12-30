@@ -192,6 +192,8 @@ mod tests {
         }
         let original = fs::read(dir.join("A.wav")).unwrap();
         let api = crate::build_router(state.clone());
+        crate::app::journal::open(root.path());
+        let journal = root.path().join("journal.jsonl");
         let listing = voices::http::listing(dir);
         let revision = |name: &str| listing["voices"].as_array().unwrap().iter()
             .find(|entry| entry["name"] == name).unwrap()["revision"].clone();
@@ -226,6 +228,9 @@ mod tests {
         let started = &response["result"]["structuredContent"];
         assert!(started["job_id"].is_string(), "{response}");
         let job = state.jobs.wait(started["job_id"].as_str().unwrap(), 5).await.unwrap();
+        let waited = rpc(&api, "full", "studio_wait", json!({"job_id":started["job_id"]})).await;
+        assert_eq!(waited["result"]["structuredContent"]["done"], true, "{waited}");
+        assert!(!journal.exists());
         let result = &job["result"];
         assert_eq!(result["duration_s"], 1.0, "{job}");
         let mut sample = json!({"id":result["id"],"preview_key":Uuid::new_v4().to_string()});
@@ -242,8 +247,19 @@ mod tests {
         stale["reference_id"] = "old".into();
         assert_eq!(rpc(&api,"full","voice_transfer_keep",stale).await["result"]["isError"],true);
         assert!(!dir.join("Copy.wav").exists());
+        assert!(!journal.exists());
         let saved = rpc(&api,"full","voice_transfer_keep",keep.clone()).await;
         assert!(dir.join("Copy.wav").is_file(), "{saved}");
+        let disk = fs::read_to_string(&journal).unwrap();
+        let line: Value = serde_json::from_str(&disk).unwrap();
+        assert_eq!(line["verb"], "create");
+        assert_eq!(line["kind"], "voice");
+        assert_eq!(line["target"], "");
+        assert_eq!(line["text"], "");
+        for private in ["Copy", sample["id"].as_str().unwrap(), sample["preview_key"].as_str().unwrap(),
+            keep["reference_id"].as_str().unwrap()] {
+            assert!(!disk.contains(private));
+        }
         assert_eq!(fs::read(dir.join("Copy.wav")).unwrap().as_slice(), expected.as_ref());
         assert_eq!(fs::read(dir.join("A.wav")).unwrap(), original);
         let (samples, rate) = crate::audio::wavio::read_mono_f32(&dir.join("Copy.wav")).unwrap();
@@ -252,5 +268,6 @@ mod tests {
         assert_eq!(samples[0], -0.25);
         assert!(samples[1..].iter().all(|sample| *sample == 0.125));
         assert_eq!(rpc(&api,"full","voice_transfer_keep",keep).await["result"]["isError"],true);
+        assert_eq!(fs::read_to_string(journal).unwrap(), disk);
     }
 }

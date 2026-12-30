@@ -262,7 +262,9 @@ mod tests {
             id: "expand".into(), find: "ZX".into(), say: "mama mama mama".into(),
             voice: other.clone(), ..Default::default()
         });
+        let digest = |s: &str| format!("blake3:{}", blake3::hash(s.as_bytes()).to_hex());
         let keys = speech_jobs::keys_checked(&paths, &project).unwrap();
+        let speed = project.settings.params.speed;
         for (i, duration) in [1.0, 3.0, 1.1, 3.1, 0.9, 2.9].into_iter().enumerate() {
             let b = &mut project.chapters[0].blocks[i];
             let file = format!("{i}.wav");
@@ -271,7 +273,15 @@ mod tests {
             b.active = Some(1);
             b.takes.push(sp::Take {
                 n: 1, file, duration, bytes: path.metadata().unwrap().len(), text: b.text.clone(),
-                voice: b.voice.clone().unwrap_or_else(|| preset.clone()), engine: project.settings.engine.clone(),
+                voice: b.voice.clone().unwrap_or_else(|| preset.clone()), engine: "supertonic:int8".into(),
+                spoken_text: Some(b.text.clone()),
+                origin: Some(sp::TakeOrigin::Rendered {
+                    app_version: "1.0".into(), engine: "supertonic".into(), model: "supertonic:int8".into(),
+                    weights: sp::WeightOrigin::Unknown, manifest_revisions: vec![],
+                    voice: sp::VoiceOrigin::Preset { id: digest(b.voice.as_deref().unwrap_or(&preset)) },
+                    language: Some("en".into()), direction_digest: None, engine_speed: Some(speed),
+                    rates: vec![1.0], rate_chars: vec![15], fit_stretch: 1.0,
+                }),
                 key: keys[&b.id].clone(), source: "synth".into(), fit_stretch: 1.0, native_speed: 1.0,
                 ..Default::default()
             });
@@ -303,6 +313,13 @@ mod tests {
             assert_eq!(forecast["overflow"], overflow);
             assert_eq!(rows[i]["end"].as_f64().unwrap() - rows[i]["start"].as_f64().unwrap(), seconds);
         }
+        let shown = super::super::shown(&paths, &pid, &project);
+        assert_eq!(shown["status"][&project.chapters[0].blocks[6].id]["fit"], "fits");
+        assert_eq!(shown["status"][&project.chapters[0].blocks[7].id]["fit"], "impossible");
+        let mut unknown = project.clone();
+        unknown.chapters[0].blocks[1].takes[0].origin = None;
+        crate::speech::save(&paths.workspace, &pid, &unknown).unwrap();
+        assert_eq!(get().await[7]["forecast"]["source"], "table");
         let table = dub_core::fit::estimate("Mama mama mama.", dub_core::fit::table_cps("en"));
         assert_eq!(rows[9]["forecast"], json!({"source":"table","seconds":table,"samples":0}));
 
@@ -321,11 +338,19 @@ mod tests {
         cloud.settings.lead_into_silence = true;
         cloud.chapters[0].blocks[6].end = Some(13.0);
         let keys = speech_jobs::keys_checked(&paths, &cloud).unwrap();
+        let provider = crate::app::google::setup(&paths.models_root, "", "Kore").unwrap();
         for (i, b) in cloud.chapters[0].blocks[..6].iter_mut().enumerate() {
             let take = &mut b.takes[0];
-            take.engine = "google".into();
+            take.engine = format!("google:{}", provider.model);
             take.voice = if i % 2 == 1 { "Kore" } else { "Puck" }.into();
             take.key = keys[&b.id].clone();
+            take.origin = Some(sp::TakeOrigin::Rendered {
+                app_version: "1.0".into(), engine: "google".into(), model: digest(&provider.model),
+                weights: sp::WeightOrigin::NotApplicable, manifest_revisions: vec![],
+                voice: sp::VoiceOrigin::Cloud { id: Some(digest(&take.voice)) },
+                language: None, direction_digest: None, engine_speed: None,
+                rates: vec![1.0], rate_chars: vec![15], fit_stretch: 1.0,
+            });
         }
         crate::speech::save(&paths.workspace, &pid, &cloud).unwrap();
         let rows = get().await;

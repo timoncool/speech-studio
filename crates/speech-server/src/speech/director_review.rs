@@ -212,10 +212,21 @@ fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64, book:
     contexts: &super::director_annotations::Contexts<'_>) -> Value {
     let rows = &cache.rows;
     let pace = &cache.pace;
+    let languages: Vec<_> = rows.iter().zip(book.blocks()).map(|(row, block)| {
+        let take = block.takes.iter().find(|t| Some(t.n) == block.active)?;
+        let text = take.spoken_text.as_deref().unwrap_or(&take.text);
+        // QC may have stored "ru" from the automatic stress heuristic.
+        let code = match &take.origin {
+            Some(project::TakeOrigin::Rendered { language: Some(code), .. }) if code != "na" => code.as_str(),
+            _ if row.lang == "ru" && matches!(book.lang_of(block), "auto" | "") => "auto",
+            _ => row.lang.as_str(),
+        };
+        super::jobs::alignment::comparable_language(code, text)
+    }).collect();
     let mut groups = HashMap::<_, Reference>::new();
-    for (row, rate) in rows.iter().zip(pace) {
-        if let Some(net) = rate.net.filter(|_| row.approved) {
-            let group = groups.entry((&row.speaker, &row.lang)).or_default();
+    for ((row, rate), language) in rows.iter().zip(pace).zip(&languages) {
+        if let (Some(net), Some(language)) = (rate.net.filter(|_| row.approved), language) {
+            let group = groups.entry((&row.speaker, language)).or_default();
             group.count += 1;
             group.total += net;
             group.hash.update(row.fingerprint.as_bytes());
@@ -265,7 +276,7 @@ fn report(cache: &Cache, selected: &[bool], revision: u64, threshold: f64, book:
                 compare(kind, None, 0, "", None);
             }
         }
-        if let Some(group) = groups.get(&(&row.speaker, &row.lang)) {
+        if let Some(group) = languages[i].as_ref().and_then(|lang| groups.get(&(&row.speaker, lang))) {
             let own = rate.net.filter(|_| row.approved);
             let count = group.count - usize::from(own.is_some());
             let mean = (count > 0).then(|| (group.total - own.unwrap_or(0.0)) / count as f64);
