@@ -5,6 +5,7 @@ import { speechApi, type Prepared, type PrepLayer } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import type { IpaView } from "../../lib/ipaAnnotations";
 import IpaReadingText from "./IpaReadingText";
+import DramaIpaNotes, { type DramaTrial } from "./DramaIpaNotes";
 
 const LAYER_TINT: Record<PrepLayer, string> = {
   ssml: "text-[#8fc8ff] border-[#8fc8ff]/40",
@@ -15,8 +16,14 @@ const LAYER_TINT: Record<PrepLayer, string> = {
 };
 
 /** What synthesis will say for a block: the text the engine gets and every change of each layer, live as the text changes. */
-export default function PrepareView({ pid, block, text, engine, ipa }: { pid: string; block: string; text: string; engine?: string; ipa?: IpaView | null }) {
+export default function PrepareView({ pid, block, text, engine, ipa, trial }: { pid: string; block: string; text: string; engine?: string; ipa?: IpaView | null; trial?: DramaTrial }) {
   const { t } = useTranslation();
+  if (trial) {
+    if (engine !== "drama3" || trial.start !== null || trial.end !== null || trial.pause_ms !== null || trial.cut_previous)
+      return <p role="alert">{t("speech.changedElsewhere")}</p>;
+    return <DramaIpaNotes key={JSON.stringify([pid, block, text, trial.mode, trial.revision])}
+      pid={pid} block={block} text={text} trial={trial} />;
+  }
   return <>
     {ipa && ipa.pid === pid && ipa.block_id === block && ipa.text === text && ipa.entries.length > 0 &&
       <div className="text-[12px]">{t("fk051.source")} <IpaReadingText target={ipa} view={ipa} /></div>}

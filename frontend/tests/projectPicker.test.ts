@@ -4,10 +4,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ListenCard } from "../src/lib/listen";
 import { speechApi, type ProjectCard } from "../src/lib/speech";
 import { useRecentProjects } from "../src/lib/useRecentProjects";
+import { BASE } from "../src/lib/api";
+import { project, settings } from "./support/factories";
 
 vi.mock("../src/lib/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/lib/api")>(),
-  api: { capabilities: async () => ({ selection: {}, asr_engines: [] }) },
+  api: { setupStatus: (await importOriginal<typeof import("../src/lib/api")>()).api.setupStatus,
+    capabilities: async () => ({ selection: {}, asr_engines: [] }) },
   ApiError: class extends Error {},
   useSpeechChoice: () => ({ engine: "higgs", blocked: false, mac: false, error: null }),
 }));
@@ -148,6 +151,83 @@ describe("recent project reads", () => {
     state.removed(speech.pid);
     pending.reject(new Error("late"));
     expect(read).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Russian Drama corpus", () => {
+  const runtime = { state: "confirmed", currentVersion: "2", expectedVersion: "2", ruIpa: true };
+  async function picker(dramaRuntime: unknown, refuseFirst = false) {
+    vi.spyOn(speechApi, "list").mockResolvedValue({ projects: [] });
+    const open = vi.fn();
+    const requests: Record<string, unknown>[] = [];
+    const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async (url, init) => {
+      if (String(url).startsWith(BASE + "/setup/status"))
+        return Response.json({ components: [{ id: "drama3", installed: true, dramaRuntime }] });
+      if (url !== BASE + "/projects" || init?.method !== "POST") throw new Error(String(url));
+      const body = JSON.parse(String(init.body));
+      requests.push(body);
+      if (refuseFirst && requests.length === 1) throw new Error("offline");
+      return Response.json({ project_id: "test", project: project([], {
+        settings: settings({ drama_ipa_mode: body.drama_ipa_mode }),
+      }) });
+    });
+    await act(async () => { root.render(createElement(ProjectsHome, { onOpen: open })); });
+    await act(async () => { container.querySelector<HTMLButtonElement>("#speech-way-more")!.click(); });
+    const corpus = container.querySelector<HTMLSelectElement>("#speech-way-panel select")!;
+    const select = async (field: HTMLSelectElement, value: string) => act(async () => {
+      field.value = value;
+      field.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    await select(corpus, "ru_drama_ipa");
+    const mode = container.querySelector<HTMLOptionElement>('option[value="plain"]')!.parentElement as HTMLSelectElement;
+    const submit = () => [...container.querySelectorAll("button")].find(button => button.textContent === "speech.corpus")!;
+    return { fetch, requests, open, select, corpus, mode, submit };
+  }
+
+  it.each(["plain", "ipa", "compat"])("sends only the chosen trial and clears %s on exit", async mode => {
+    const ui = await picker(runtime);
+    expect(ui.mode.value).toBe("plain");
+    await ui.select(ui.mode, mode);
+    expect(ui.requests).toHaveLength(0);
+    await act(async () => { ui.submit().click(); });
+    expect(ui.requests).toEqual([{ corpus: "ru_drama_ipa", drama_ipa_mode: mode,
+      name: "speech.corpusSets.ru_drama_ipa", key: expect.any(String) }]);
+    expect(ui.open).toHaveBeenCalledWith("test");
+    await ui.select(ui.corpus, "ru_hard");
+    await act(async () => { ui.submit().click(); });
+    expect(ui.requests[1]).toEqual({ text: "", corpus: "ru_hard", voice: null, engine: "higgs" });
+    expect(ui.fetch.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2);
+  });
+
+  it.each([undefined, null, { ...runtime, state: "outdated" }, { ...runtime, currentVersion: "1" }])(
+    "does not trust installation without a confirmed Windows runtime: %j", async status => {
+      const ui = await picker(status);
+      expect(ui.submit().disabled).toBe(true);
+      expect(container.textContent).toContain("fk054.platform");
+      expect(ui.requests).toHaveLength(0);
+    });
+
+  it("retains the creation key and restores focus after failure", async () => {
+    const ui = await picker(runtime, true);
+    await act(async () => { ui.submit().click(); });
+    expect(ui.open).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(ui.submit());
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain("offline");
+    await act(async () => { ui.submit().click(); });
+    expect(ui.requests).toHaveLength(2);
+    expect(ui.requests[1].key).toBe(ui.requests[0].key);
+    expect(ui.open).toHaveBeenCalledTimes(1);
+  });
+
+  it("allows only explicit plain control without the optional export", async () => {
+    const ui = await picker({ ...runtime, ruIpa: false });
+    expect(ui.submit().disabled).toBe(false);
+    for (const mode of ["ipa", "compat"]) {
+      await ui.select(ui.mode, mode);
+      expect(ui.submit().disabled).toBe(true);
+      expect(ui.mode.value).toBe(mode);
+    }
+    expect(ui.requests).toHaveLength(0);
   });
 });
 

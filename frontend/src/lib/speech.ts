@@ -26,7 +26,18 @@ export function managedTakeState(project: SpeechProject, blockId: string, take: 
 }
 
 export type Alignment = { target: string; source: string; baseline_wpm: number | null };
+export type DramaMode = "plain" | "ipa" | "compat";
+export type DramaPreview = {
+  id: string; mode: DramaMode; source: string; engine_text: string;
+  expected_effective_text: string | null; available: boolean; reason: string | null;
+  dll_sha256: string | null; delivery: null; quality: null;
+};
+type DramaReceipt = {
+  schema: string; pid: string; mode: DramaMode; id: string; wire: string; dll_version: string;
+  expected_effective_text: string; delivery: string; effective_text: null; quality: null;
+};
 export type Take = {
+  drama_ipa_receipt?: DramaReceipt;
   voice?: string;
   comparison?: { pair: string; index: number; side: AbSide };
   origin?: { status: string; voice?: { kind: string } };
@@ -142,6 +153,7 @@ export type EngineCaps = {
 };
 export type Loudness = "off" | "video" | "podcast" | "acx";
 export type SpeechSettings = {
+  drama_ipa_mode?: DramaMode;
   lang: string; engine: string; params: SpeechParams; voice: string | null;
   pause_same_ms: number; pause_switch_ms: number; loudness: Loudness; qc: QcSettings; auto_stress: boolean; normalize: boolean;
   /** Groups of the normalizer left as written: numbers, dates, time, money, phones, web, codes, roman. */
@@ -316,7 +328,10 @@ export const speechApi = {
   enrich: (pid: string, ids: string[] | null, mode: "tags" | "punctuation" | "rewrite" = "tags", instruction?: string) => postCoded<{ job_id: string }>(`/projects/${pid}/enrich`, { ...(ids ? { ids } : {}), mode, instruction }),
   /** The director writes what comes next in the project's script; the job's result is the lines to add. */
   extend: (pid: string, minutes: number, direction: string) => postCoded<{ job_id: string }>(`/projects/${pid}/extend`, { minutes, direction }),
-  create: (body: { name?: string; text: string; corpus?: "ru_hard" | "ru_acting" | "zh_acting" | "zh_acting_holdout" | "ru_prosody"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string; block_chars?: number }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
+  create: (body: { name?: string; corpus: "ru_drama_ipa"; drama_ipa_mode: DramaMode; key: string } |
+    { name?: string; text: string; corpus?: "ru_hard" | "ru_acting" | "zh_acting" | "zh_acting_holdout" | "ru_prosody"; voice?: string | null; lang?: string; split?: "paragraphs" | "lines" | "blank" | "markers"; files?: { name: string; text: string }[]; engine?: string; key?: string; block_chars?: number }) => postCoded<{ project_id: string; project: SpeechProject }>("/projects", body),
+  dramaPreview: (pid: string, bid: string, revision: number) =>
+    sendCoded<DramaPreview>("POST", "/text/drama-ipa/preview", { pid, bid }, { "x-project-rev": String(revision) }),
   get: (pid: string) => getCoded<SpeechProject>(`/projects/${pid}`),
   /** The project as the server holds it, read to decide what to play: it does not become the window's copy and does not
    * move the revision that copy is at. The read goes around the wrapping fetch of `api` exactly so that its answer's

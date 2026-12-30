@@ -21,9 +21,10 @@ import QuickSpeak, { SpeechEngineSelect } from "./QuickSpeak";
 import type { ExportFormat } from "../../lib/speech";
 import Hint from "../Hint";
 import UndoToast from "../UndoToast";
+import DramaIpaCorpus from "./DramaIpaCorpus";
 
 const FORMATS: ExportFormat[] = ["mp3", "wav", "flac", "ogg", "m4a"];
-const CORPUS_SETS = ["ru_hard", "ru_acting", "zh_acting", "ru_prosody"] as const;
+const CORPUS_SETS = ["ru_hard", "ru_acting", "zh_acting", "ru_prosody", "ru_drama_ipa"] as const;
 type Corpus = (typeof CORPUS_SETS)[number] | "zh_acting_holdout";
 
 const pick = "w-full bg-[var(--color-surface-2)] border border-[var(--color-border)] rounded-lg px-2 py-1.5 text-[12px]";
@@ -136,6 +137,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const [way, setWay] = useState<Way>(savedWay);
   const pickWay = (next: Way) => {
     if (way === "more" && next !== way) {
+      if (corpus === "ru_drama_ipa") setCorpus("ru_hard");
       corpusRequest.current = null;
       setCorpusBusy(false);
       setCorpusError(null);
@@ -254,7 +256,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const createCorpus = async () => {
-    if (blocked || busy || corpusRequest.current) return;
+    if (corpus === "ru_drama_ipa" || blocked || busy || corpusRequest.current) return;
     const request = Symbol();
     corpusRequest.current = request;
     setCorpusBusy(true);
@@ -383,7 +385,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                         settings: t("prefs.title"), models: t("prefs.sections.models"), asr: t("settings.roleAsr"),
                       })}</p>
                     </>}
-                    <p>{t("speech.corpusCheckHint")}</p>
+                    {corpus !== "ru_drama_ipa" && <p>{t("speech.corpusCheckHint")}</p>}
                   </div>
                   {corpusSet === "zh_acting" && (
                     <div className="space-y-1">
@@ -396,11 +398,13 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                       <p id={holdoutHintId} className="text-[var(--color-muted)]">{t("speech.corpusMandarinHoldoutHint")}</p>
                     </div>
                   )}
+                  {corpus === "ru_drama_ipa" ?
+                    <DramaIpaCorpus busy={busy || corpusBusy} setBusy={setCorpusBusy} onOpen={onOpen} /> :
                   <button type="button" onClick={() => void createCorpus()} disabled={blocked || busy || corpusBusy}
                     aria-describedby={holdout ? holdoutHintId : corpusHintId} className={`${start} max-w-full text-[13px] font-medium`}>
                     {corpusBusy ? <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin" /> : <FlaskConical size={15} className="mt-0.5 shrink-0 text-[var(--color-accent)]" />}
                     {t("speech.corpus")}
-                  </button>
+                  </button>}
                   {corpusError && <p role="alert" className="text-[var(--color-warn)]">{corpusError}</p>}
                 </div>
               </div>

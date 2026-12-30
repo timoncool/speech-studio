@@ -289,7 +289,9 @@ function RetakeNote({ take, busy, onRun }: { take: Take; busy: boolean; onRun: (
   );
 }
 
-export default function BlockRow({ pid, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, adapterParent, oneVoice, seed, changeEngine, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
+export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projectEngine, projectLang, speakerEngine, voice, block, index, state, fit, rendering, playing, playingTake, playhead, simple, variants, inheritedParams, adapterParent, oneVoice, seed, changeEngine, tint, stressing, doubts, selected, selecting, open, side, a, found = null, foundHere = false }: {
+  dramaMode?: import("../../lib/speech").DramaMode;
+  dramaRevision?: number;
   /** The project search's pattern, highlighted in the text; foundHere: the block the search last went to. */
   found?: RegExp | null;
   foundHere?: boolean;
@@ -535,7 +537,9 @@ export default function BlockRow({ pid, engine, projectEngine, projectLang, spea
       )}
       <details open={howRead} onToggle={(e) => setHowRead(e.currentTarget.open)} className="rounded-md border border-[var(--color-border)] px-2 py-1.5">
         <summary className="cursor-pointer text-[11px] text-[var(--color-muted)]">{t("speech.howRead")} <Hint text={t("hint.howRead")} /></summary>
-        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} ipa={ipa} /></div>}
+        {howRead && <div className="mt-2"><PrepareView pid={pid} block={block.id} text={block.text} engine={engine} ipa={ipa}
+          trial={dramaMode === undefined ? undefined : { mode: dramaMode, revision: dramaRevision, take,
+            start: block.start, end: block.end, pause_ms: block.pause_ms, cut_previous: block.cut_previous }} /></div>}
       </details>
       </>}
       <div className="flex flex-wrap gap-1">

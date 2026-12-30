@@ -6,6 +6,7 @@ import { errorText } from "../../lib/voices";
 import { currentUiZoom } from "../../lib/uiScale";
 import { activeTake, engineOf, newId, reviewableTake, VOICE_FX, speechApi, voiceOf } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
+import { snapshotRev } from "../../lib/api";
 import { followJob } from "../../lib/followJob";
 import { named } from "../../lib/a11y";
 import i18n from "../../lib/i18n";
@@ -755,6 +756,8 @@ export function renderEditor(model: EditorModel) {
                   const row = () => <Fragment key={b.id}>
                     <BlockRow key={b.id} pid={pid} engine={engineOf(project, b)} projectEngine={project.settings.engine} projectLang={project.settings.lang} speakerEngine={project.cast_engines?.[b.speaker] || null} voice={voiceOf(project, b)} block={b} index={index} state={state} fit={project.status?.[b.id]?.fit} rendering={rendering} playing={playing === b.id} playingTake={playing === b.id ? playingTake : null} playhead={playing === b.id ? audio : undefined} simple={simple} variants={variantsFor(b)} inheritedParams={project.settings.one_voice || project.cast_params?.[b.speaker]?.inherit_sampling ? project.settings.params : project.cast_params?.[b.speaker] ?? project.settings.params}
                     oneVoice={project.settings.one_voice} adapterParent={voxParent(project.settings.params, project.cast_params?.[b.speaker])} tint={tintOf(b.speaker)}
+                    dramaMode={project.settings.drama_ipa_mode}
+                    dramaRevision={project.settings.drama_ipa_mode && model.isDiagnosticCurrent() ? snapshotRev(project) : undefined}
                     seed={panel === b.id ? blockSeed(project, b, model.isDiagnosticCurrent(), actions(b).patch, flushStrict, error => setJobError(errorText(error))) : undefined}
                     changeEngine={change => {
                       touchBlock(b.id);

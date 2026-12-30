@@ -1,0 +1,116 @@
+{
+  "en": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama: Russian pronunciation trial"
+      }
+    },
+    "fk054": {
+      "mode": "Trial mode",
+      "plain": "Control without phonemes (plain)",
+      "ipa": "IPA phonemes",
+      "compat": "IPA compatibility (compat)",
+      "platform": "Requires a verified Windows DLL for Drama.",
+      "unavailable": "Mode unavailable: {{reason}}",
+      "invalid": "Cannot verify trial data (missing_contract).",
+      "wire": "Engine input",
+      "forecast": "Predicted text, not a measured result",
+      "sent": "Sent to DLL {{version}}. Pronunciation has not been assessed."
+    }
+  },
+  "ru": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama: испытание русского произношения"
+      }
+    },
+    "fk054": {
+      "mode": "Режим испытания",
+      "plain": "Контроль без фонем (plain)",
+      "ipa": "Фонемы IPA",
+      "compat": "Совместимость IPA (compat)",
+      "platform": "Необходима проверенная DLL Drama для Windows.",
+      "unavailable": "Режим недоступен: {{reason}}",
+      "invalid": "Данные испытания не подтверждены (missing_contract).",
+      "wire": "Вход движка",
+      "forecast": "Прогноз, а не фактический результат",
+      "sent": "Отправлено в DLL {{version}}. Произношение не оценивалось."
+    }
+  },
+  "zh": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama：俄语发音测试"
+      }
+    },
+    "fk054": {
+      "mode": "测试模式",
+      "plain": "不带音素的对照组 (plain)",
+      "ipa": "IPA 音素",
+      "compat": "IPA 兼容模式 (compat)",
+      "platform": "需要经过验证的 Windows 版 Drama DLL。",
+      "unavailable": "模式不可用：{{reason}}",
+      "invalid": "无法验证测试数据 (missing_contract)。",
+      "wire": "引擎输入",
+      "forecast": "预测文本，非实测结果",
+      "sent": "已发送至 DLL {{version}}。尚未评估发音。"
+    }
+  },
+  "es": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama: prueba de pronunciación rusa"
+      }
+    },
+    "fk054": {
+      "mode": "Modo de prueba",
+      "plain": "Control sin fonemas (plain)",
+      "ipa": "Fonemas AFI",
+      "compat": "Compatibilidad AFI (compat)",
+      "platform": "Se necesita una DLL verificada de Drama para Windows.",
+      "unavailable": "Modo no disponible: {{reason}}",
+      "invalid": "No se pueden verificar los datos de la prueba (missing_contract).",
+      "wire": "Entrada del motor",
+      "forecast": "Texto previsto, no un resultado medido",
+      "sent": "Enviado a la DLL {{version}}. No se ha evaluado la pronunciación."
+    }
+  },
+  "pt": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama: teste de pronúncia russa"
+      }
+    },
+    "fk054": {
+      "mode": "Modo de teste",
+      "plain": "Controle sem fonemas (plain)",
+      "ipa": "Fonemas do AFI",
+      "compat": "Compatibilidade com o AFI (compat)",
+      "platform": "É necessária uma DLL verificada do Drama para Windows.",
+      "unavailable": "Modo indisponível: {{reason}}",
+      "invalid": "Não foi possível verificar os dados do teste (missing_contract).",
+      "wire": "Entrada do mecanismo",
+      "forecast": "Texto previsto, não um resultado medido",
+      "sent": "Enviado à DLL {{version}}. A pronúncia não foi avaliada."
+    }
+  },
+  "fr": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama : essai de prononciation russe"
+      }
+    },
+    "fk054": {
+      "mode": "Mode d’essai",
+      "plain": "Témoin sans phonèmes (plain)",
+      "ipa": "Phonèmes de l’API",
+      "compat": "Compatibilité API (compat)",
+      "platform": "Une DLL Drama vérifiée pour Windows est requise.",
+      "unavailable": "Mode indisponible : {{reason}}",
+      "invalid": "Impossible de vérifier les données de l’essai (missing_contract).",
+      "wire": "Entrée du moteur",
+      "forecast": "Texte prévu, et non résultat mesuré",
+      "sent": "Envoi à la DLL {{version}} confirmé. La prononciation n’a pas été évaluée."
+    }
+  }
+}
