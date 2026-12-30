@@ -99,7 +99,49 @@ export function verifiedEvidence(value: unknown, ids: string[], preference: stri
 }
 
 type Comparison = { id: string | null; delta_pct: number | null; reason: string | null };
+type Interval = [number, number];
+type Pause = {
+  inside?: Interval; between?: Interval; quiet: Interval | null;
+  reason: string | null; suspected_inside_word: boolean;
+};
+type Neighbor = { id: string; take: number | null; speech_gap_samples: number | null; reason: string | null };
+export type Observation = {
+  kind: "observation"; fingerprint: string; sample_rate: number; start: number; end: number;
+  reason?: string; previous: Neighbor | null; next: Neighbor | null;
+  melody?: { reason: string } | { span_st: number; final_st_per_s: number | null };
+  timing?: { reason: string } | { words: Interval[]; pauses: Pause[] };
+};
+
+export function safeGap(observation: Observation, pause: Pause) {
+  const { between, quiet } = pause;
+  const timing = observation.timing;
+  return observation.reason === undefined && observation.sample_rate === 24000
+    && Number.isSafeInteger(observation.start) && observation.start >= 0 && Number.isSafeInteger(observation.end)
+    && typeof observation.fingerprint === "string" && !!observation.fingerprint.trim()
+    && pause.suspected_inside_word === false && pause.reason === null && !pause.inside
+    && Array.isArray(between) && Array.isArray(quiet) && between.length === 2 && quiet.length === 2
+    && [...between, ...quiet].every(Number.isSafeInteger)
+    && between[0] > 0 && between[0] <= quiet[0] && quiet[1] <= between[1]
+    && between[1] < observation.end - observation.start && quiet[1] - quiet[0] >= observation.sample_rate * 0.08
+    && !!timing && "words" in timing && Array.isArray(timing.words)
+    && timing.words.some((word, i) => word[1] === between[0] && timing.words[i + 1]?.[0] === between[1]);
+}
+
+export function verifiedGap(reply: unknown, observation: Observation, index: number, length: number) {
+  const result = reply as { original: "a" | "b"; removed_samples: number; pause_index: number;
+    lead_in: number; observation: Observation };
+  const timing = observation.timing;
+  const pause = timing && "pauses" in timing && timing.pauses[index];
+  if (!pause || !safeGap(observation, pause) || !pause.quiet || !result || result.pause_index !== index
+    || result.observation?.fingerprint !== observation.fingerprint || !["a", "b"].includes(result.original)
+    || result.removed_samples !== Math.floor((pause.quiet[1] - pause.quiet[0]) / 2)
+    || !Number.isSafeInteger(result.lead_in) || result.lead_in < 0
+    || length < result.lead_in + observation.end - observation.start) throw invalidPair();
+  return result;
+}
+
 type ReviewBlock = {
+  prosody?: Observation | { reason: "no_audio" };
   id: string; status: string; start: number | null; end: number | null;
   wpm: number | null; active_wpm: number | null; reason: string | null;
   comparisons: Record<"previous" | "next" | "approved", Comparison>;

@@ -400,6 +400,23 @@ impl AppState {
     pub fn author_audition_request(
         port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
+        if operation == "prosody" || (operation == "audio" && body.get("action").is_some()) {
+            let mut payload = body;
+            let block = payload.as_object_mut().and_then(|map| map.remove("block_id")).ok_or("bad_request")?;
+            let bid = block.as_str().ok_or("bad_request")?;
+            if bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':'])
+                || bid.chars().any(char::is_control)
+                || !matches!((operation, payload["action"].as_str()),
+                    ("prosody", Some("prepare" | "cancel" | "reveal")) | ("audio", Some("audio")))
+            {
+                return Err("bad_request");
+            }
+            let mut request = Self::performance_post(port, pid, editor, nonce, revision, "prosody", payload)?;
+            let block = percent_encoding::utf8_percent_encode(bid, percent_encoding::NON_ALPHANUMERIC);
+            *request.uri_mut() = format!("/projects/{pid}/blocks/{block}/performance/prosody")
+                .parse().map_err(|_| "invalid_target")?;
+            return Ok(request);
+        }
         if !matches!(operation, "plan" | "request" | "status" | "cancel" | "audio" | "recheck" | "accept") {
             return Err("invalid_operation");
         }

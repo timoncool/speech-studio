@@ -37,7 +37,7 @@ export type CaptureDriver = {
 
 export type PerformanceIPC = {
   batch?(pid: string, editor: string, revision: number, operation: BatchOperation, body: BatchBody): Promise<unknown>;
-  audition?(pid: string, editor: string, revision: number, operation: AuditionOperation, body: unknown): Promise<unknown>;
+  audition?(pid: string, editor: string, revision: number, operation: AuditionOperation | "prosody", body: unknown): Promise<unknown>;
   stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest): Promise<unknown>;
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
   commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
@@ -71,6 +71,10 @@ export function subscribe(listener: () => void) {
 export const currentWindow = () => active;
 
 type PairChannel = {
+  gap: (block_id: string, request_id: string, command:
+    | { action: "prepare"; snapshot: string; fingerprint: string; pause_index: number }
+    | { action: "audio"; side: "a" | "b" }
+    | { action: "reveal" | "cancel" }) => Promise<unknown>;
   pid: string;
   revision: number;
   current: () => boolean;
@@ -166,18 +170,23 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       const serial = discovery;
       const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && Date.now() < expires && valid();
       if (!send || !live()) return;
-      const dispatch = async (operation: AuditionOperation, body: unknown, expected: number) => {
+      const dispatch = async (operation: AuditionOperation | "prosody", body: unknown, expected: number) => {
         if (!live()) throw Error("stale_source");
         const result = await send(pid, editor, expected, operation, body);
         if (!live()) throw Error("stale_source");
         return result;
       };
       // Neither private pairs nor historical rechecks publish an intermediate revision.
-      if (base === revision && !historyChannels.has(valid)) {
-        const channel = { pid, revision, current: live,
-          send: (operation: AuditionOperation, body: unknown) => dispatch(operation, body, revision) };
-        historyChannels.set(valid, channel);
-      }
+      if (base === revision && !historyChannels.has(valid)) historyChannels.set(valid, {
+        pid, revision, current: live, send: (operation, body) => dispatch(operation, body, revision),
+        gap: async (block_id, request_id, command) => {
+          const body = { block_id, request_id, ...command };
+          // A row can go stale before its cleanup. Only revoke that exact lease's request.
+          if (command.action === "cancel" && current() && opened && serial === discovery)
+            return send(pid, editor, revision, "prosody", body);
+          return dispatch(command.action === "audio" ? "audio" : "prosody", body, revision);
+        },
+      });
       return (operation: AuditionOperation, body: unknown) => {
         const published = operation === "audio" || operation === "recheck" || operation === "accept";
         return dispatch(operation, body, base + Number(published));

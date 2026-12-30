@@ -1,12 +1,16 @@
-import { useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { Flag, Play, Square, X } from "lucide-react";
 import { named } from "../../lib/a11y";
-import { ApiError } from "../../lib/api";
+import { ApiError, snapshotRev } from "../../lib/api";
+import { ActingContext } from "../../lib/performance/editor";
+import { pairChannel } from "../../lib/performance/transport";
+import DirectorProsody from "./DirectorProsody";
 import { validateReviewReport, type ReviewDecisionSignal } from "../../lib/directorAnnotations";
 import { useEscapeLayer, LAYER_OPENED } from "../../lib/escape";
-import { previews, review, type DirectorReport } from "../../lib/directorReview";
+import { rememberDialogSource } from "../../lib/dialogFocus";
+import { previews, review, type ActingChannel, type DirectorReport } from "../../lib/directorReview";
 import { speechApi, type SpeechProject } from "../../lib/speech";
 import DirectorReviewAnnotations from "./DirectorReviewAnnotations";
 import DirectorChapterBaseline from "./DirectorChapterBaseline";
@@ -27,7 +31,9 @@ function speechProjectOf(value: unknown): SpeechProject | null {
 
 export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onClose, markers, pps }: Props) {
   const { t, i18n } = useTranslation();
+  const editor = useContext(ActingContext);
   useEscapeLayer(onClose, true, false);
+  useLayoutEffect(rememberDialogSource, []);
   const [scope, setScope] = useState("book");
   const [chapter, setChapter] = useState("");
   const [ids, setIds] = useState<string[]>([]);
@@ -43,10 +49,11 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   const [playing, setPlaying] = useState<string | null>(null);
   const [position, setPosition] = useState({ time: 0, duration: 0 });
   const [session, setSession] = useState<{
-    project: SpeechProject; chapter: string; id: string; snapshot: string; mode: "pronunciation" | "blindComparison";
+    channel?: ActingChannel;
+    project: SpeechProject; chapter: string; id: string; snapshot: string; mode: "pronunciation" | "blindComparison" | "prosody";
   } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  useEscapeLayer(() => setSession(null), !!session);
+  useEscapeLayer(() => setSession(null), !!session, true, dialog);
   useLayoutEffect(() => {
     if (session) dialog.current?.showModal();
   }, [session]);
@@ -88,6 +95,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
     const previous = speechProjectOf(source) || project;
     const incoming = speechProjectOf(refresh);
     setSource(refresh);
+    if (session?.mode === "prosody") setSession(null);
     setProject(incoming || (refresh === undefined ? previous : null));
     setReport(null);
     setReviewSignals([]);
@@ -205,13 +213,25 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
   const joins = new Map(report?.joins.map(join => [join.left, join]));
   const label = (id: string) => textOf(id) || id;
   const remaining = report ? report.joins.length - urls.size : 0;
+  const revision = editor && snapshotRev(saved);
+  function channelFor(id: string) {
+    const scope = editor?.scopes.get(id);
+    if (editor?.pid === pid && editor.revision === report?.revision && refresh !== undefined
+      && (revision === undefined || revision === editor.revision) && scope?.role && scope.source !== "off" && scope.audition)
+      return pairChannel(pid, editor.revision, scope.audition);
+  }
+  const observation = session?.mode === "prosody" && report?.blocks.find(row => row.id === session.id)?.prosody;
+  const channel = session?.channel;
+  if (session?.mode === "prosody" && (!channel || channel !== channelFor(session.id))) setSession(null);
 
   function openSession({ currentTarget }: MouseEvent<HTMLButtonElement>) {
     const { name: mode, value: id } = currentTarget;
     const owner = owners.get(id);
-    if (!saved || !report || !owner || (mode !== "pronunciation" && mode !== "blindComparison")) return;
+    if (!saved || !report || !owner || (mode !== "pronunciation" && mode !== "blindComparison" && mode !== "prosody")) return;
+    currentTarget.focus();
     stop();
-    setSession({ project: saved, chapter: owner, id, snapshot: report.snapshot, mode });
+    setSession({ project: saved, chapter: owner, id, snapshot: report.snapshot, mode,
+      channel: mode === "prosody" ? channelFor(id) : undefined });
   }
 
   function playJoin({ currentTarget }: MouseEvent<HTMLButtonElement>) {
@@ -252,13 +272,18 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
         ))}
       </div>}
       {issue && <p role="alert" className="text-[var(--color-warn)]">{t(`directorReviewUi.${issue}`)}</p>}
-      {session && selected && selected.active != null && <dialog ref={dialog} aria-label={t(`directorCompareUi.${session.mode}`)}
+      {session && selected && selected.active != null && <dialog ref={dialog}
+        aria-label={session.mode === "prosody" ? t("fk048.open") : t(`directorCompareUi.${session.mode}`)}
         className="m-auto w-[min(94vw,560px)] rounded-xl glass-panel p-4 text-[var(--color-text)]"
         onCancel={() => setSession(null)}>
         <button className="ml-auto block" {...named(t("a11y.close"))} onClick={() => setSession(null)}><X size={16} /></button>
-        {session.mode === "pronunciation"
+        {session.mode === "prosody"
+          ? channel && observation && "kind" in observation && <DirectorProsody key={observation.fingerprint} channel={channel} block={selected.id}
+              observation={observation} snapshot={session.snapshot} label={label} onClose={() => setSession(null)} />
+          : session.mode === "pronunciation"
           ? <DirectorPronunciation pid={pid} snapshot={session.snapshot} blockId={selected.id} take={selected.active} />
           : <DirectorCompare pid={pid} snapshot={session.snapshot} project={session.project} block={selected} chapter={session.chapter}
+              reportRevision={report?.revision}
               onClose={() => setSession(null)} onChanged={() => { reset(); setIssue("staleReport"); }} />}
       </dialog>}
       {scope === "chapter" && saved?.chapters.filter(c => c.id === chapter).map(c =>
@@ -299,7 +324,10 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
                 <button key={mode} className={button} name={mode} value={block.id} onClick={openSession}>
                   {t(`directorCompareUi.${mode}`)}
                 </button>)}
-              {block.wpm === null || block.active_wpm === null
+              {owner && block.prosody && "kind" in block.prosody && block.prosody.kind === "observation"
+                && block.prosody.start === block.start && block.prosody.end === block.end && channelFor(block.id) &&
+                <button className={button} name="prosody" value={block.id} onClick={openSession}>{t("fk048.open")}</button>}
+              {(!session || !editor || session.mode === "pronunciation") && (block.wpm === null || block.active_wpm === null
                 ? t(block.reason === "no_timings" ? "directorReviewUi.noTimings" : block.reason === "too_few_words" ? "directorReviewUi.tooFewWords" : "directorReviewUi.noAudio")
                 : <>
                   <span>{t("directorReviewUi.tempoWithPauses", { wpm: number.format(block.wpm) })}</span>
@@ -312,7 +340,7 @@ export default function DirectorReviewPanel({ pid, refresh, textOf, onJump, onCl
                         t(kind === "approved" ? "directorReviewUi.approvedDelta" : "directorReviewUi.neighborDelta", { percent: number.format(comparison.delta_pct) })}
                     </span>;
                   })}
-                </>}
+                </>)}
               {join && (url === null || join.reason === "no_audio" ? t("directorReviewUi.noAudio") :
                 <button className={button} disabled={!url} aria-pressed={playing === join.join_id}
                   {...named(t("directorReviewUi.listenJoin", { from: label(join.left), to: label(join.right) }))}

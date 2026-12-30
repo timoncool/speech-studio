@@ -125,6 +125,14 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
   if (busy) return <section><p role="status">{t("status.working")}</p>{close}</section>;
   if (ready && evidence) return <>
     <TakeEvidence evidence={evidence} first={ready.ids[0]} rate={rate} />
+    <p>{t("fk048.limit")}</p>
+    {ready.ids.map((id, index) => {
+      const side = evidence.control === id ? "control" : "attempt";
+      const span = evidence.report.measurements?.span_st;
+      const status = span && "Ok" in span ? "fk048.measured"
+        : span?.Err[side] ? "fk048.insufficient" : "fk041.absent";
+      return <p key={id}>{sides[index].toUpperCase()} · {t(status)}</p>;
+    })}
     <button className={control} onClick={onClose}>{t("a11y.close")}</button>
   </>;
   if (ready) return <section className="space-y-2">
@@ -149,7 +157,7 @@ function ActingPair({ channel, role, block, language, text, protectedTake, onClo
 
 type Issue = "loadFailed" | "playbackFailed" | "generationFailed" | "decisionFailed" | "pairExpired" | "unavailableSource";
 
-function BlindPlayer({ pair, onError, onPick, onClose, preference = false }: {
+export function BlindPlayer({ pair, onError, onPick, onClose, preference = false }: {
   preference?: boolean;
   pair: BlindPair; onError: (issue: Issue, url?: string) => void; onPick: (choice: Side | "tie") => void; onClose: () => void;
 }) {
@@ -251,7 +259,8 @@ function BlindPlayer({ pair, onError, onPick, onClose, preference = false }: {
 
   return <section className="space-y-3">
     <strong>{t("directorCompareUi.blindComparison")}</strong>
-    <input type="range" className="block w-full" min={0} max={duration} step="any" value={position}
+    <input type="range" className="block w-full" min={0} max={preference ? 100 : duration} step="any"
+      value={preference ? Math.round(position / duration * 100) : position}
       aria-label={t("directorCompareUi.sharedPosition")}
       aria-keyshortcuts={preference ? "Space" : undefined}
       onKeyDown={event => {
@@ -259,8 +268,8 @@ function BlindPlayer({ pair, onError, onPick, onClose, preference = false }: {
         event.preventDefault();
         if (!event.repeat) player.current?.seek(player.current.position(), playing ? null : lastSide.current);
       }}
-      aria-valuetext={new Intl.NumberFormat(i18n.language, { style: "unit", unit: "second" }).format(position)}
-      onChange={event => player.current?.seek(event.target.valueAsNumber, playing)} />
+      aria-valuetext={preference ? undefined : new Intl.NumberFormat(i18n.language, { style: "unit", unit: "second" }).format(position)}
+      onChange={event => player.current?.seek(event.target.valueAsNumber * (preference ? duration / 100 : 1), playing)} />
     {sides.map(side => {
       const params = { side: side.toUpperCase() };
       const play = t("directorCompareUi.playSide", params);
@@ -284,6 +293,7 @@ function BlindPlayer({ pair, onError, onPick, onClose, preference = false }: {
 
 type Props = {
   pid: string; project: SpeechProject; block: Block; chapter: string; snapshot: string;
+  reportRevision?: number;
   onClose: () => void; onChanged: () => void;
   previousOnly?: boolean;
 };
@@ -327,19 +337,29 @@ function Comparison(props: Props) {
   const driver = scope?.audition;
   const revision = driver && snapshotRev(project);
   const channel = !props.previousOnly && editor?.pid === pid && (revision === undefined || revision === editor.revision)
+    && (props.reportRevision === undefined || props.reportRevision === editor.revision)
     && scope?.role && scope.source !== "off" && driver
     ? pairChannel(pid, editor.revision, driver) : undefined;
   const [selected, select] = useState<ActingChannel>();
+  const pairButton = useRef<HTMLButtonElement>(null);
+  const restore = useRef(false);
+  useLayoutEffect(() => {
+    if (restore.current && !selected) {
+      restore.current = false;
+      pairButton.current?.focus();
+    }
+  }, [selected]);
   const context = engineOf(project, block) === "drama3" && previousContext(project, chapter, block);
   const identity = context && context.at !== undefined && context.at >= 0
     ? linkInputs(project, project.chapters[context.index], context.at) : null;
   if (channel && driver && scope?.role && selected === channel)
     return <ActingPair channel={channel} role={scope.role} block={block} language={driver.language}
-      text={driver.text} protectedTake={driver.protectedTake} onClose={() => select(undefined)} />;
-  return <Attempt {...props} identity={identity} openPair={channel && (() => select(channel))} />;
+      text={driver.text} protectedTake={driver.protectedTake} onClose={() => { restore.current = true; select(undefined); }} />;
+  return <Attempt {...props} identity={identity} pairButton={pairButton} openPair={channel && (() => select(channel))} />;
 }
 
-function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, previousOnly, identity, openPair }: Props & {
+function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, previousOnly, identity, openPair, pairButton }: Props & {
+  pairButton: React.RefObject<HTMLButtonElement | null>;
   identity: string | null; openPair?: () => void;
 }) {
   const reloadTimeline = useContext(TimelineDecisionReload);
@@ -553,7 +573,7 @@ function Attempt({ pid, project, block, chapter, snapshot, onClose, onChanged, p
       const state = managedTakeState(project, block.id, recording.n);
       return state && history.controls(block.id, recording, state.managed);
     })}
-    {openPair && !busy && take === null && <button className={control} onClick={openPair}>{t("fk041.open")}</button>}
+    {openPair && !busy && take === null && <button ref={pairButton} className={control} onClick={openPair}>{t("fk041.open")}</button>}
     {issue && !(trial && issue === "pairExpired") && <p role="alert">{t(`directorCompareUi.${issue}`)}</p>}
     {engineId === "drama3" && take === null && !busy && <DirectorMatchPrevious key={identity} pid={pid} project={project} block={block}
       chapter={chapter} snapshot={snapshot} run={run}

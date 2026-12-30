@@ -1,3 +1,19 @@
+# Private prosody review
+
+Director review may include a block's `prosody` observation. The private native
+`acting_audition` operation `prosody` and `acting_audition_audio` (action
+`audio`) forward `block_id` as the path segment of the existing author-only
+`POST /projects/{pid}/blocks/{bid}/performance/prosody`. The main speech
+window, editor, lease nonce and project revision are checked as for audition.
+No public or MCP access. The shell retains the nonce.
+
+All actions use the same fresh `request_id` UUID for one pair. `prepare`
+adds `snapshot`, observation `fingerprint` and zero-based `pause_index`;
+returns only request ID and sides a/b. `audio` adds `side`, returns no-store
+mono 24 kHz PCM16 WAV. `reveal` returns original side, removed samples,
+pause index, lead-in and observation. `cancel` releases the pair (204).
+No preference, adoption or project write. See [interpretation](acting-prosody.md).
+
 # Speech model comparison
 
 `POST /projects/{pid}/blocks/{bid}/ab` accepts two `sides`, each with engine,

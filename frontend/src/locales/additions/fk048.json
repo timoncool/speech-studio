@@ -1,0 +1,110 @@
+{
+  "en": {
+    "fk048": {
+      "open": "Pitch and pauses",
+      "limit": "Pitch describes the sound, not the emotion or quality of the performance.",
+      "measured": "Pitch range measured",
+      "insufficient": "Insufficient data for pitch range",
+      "noTiming": "Word timing unavailable",
+      "details": "Show or hide measurements",
+      "join": "Speech gap: {{from}} → {{to}} · {{time}}",
+      "pause": "Pause {{index}} in the line: {{interval}}",
+      "compound": "Possible break inside a word or compound",
+      "unsafe": "Cannot safely shorten",
+      "confirmed": "Confirmed quiet between words",
+      "compare": "Compare pause {{index}} in context",
+      "result": "Original: {{original}}. Shortened by {{time}}: {{shorter}}.",
+      "preference": "You preferred {{side}}"
+    }
+  },
+  "ru": {
+    "fk048": {
+      "open": "Интонация и паузы",
+      "limit": "Интонация описывает звучание, а не эмоции или качество игры.",
+      "measured": "Диапазон высоты тона измерен",
+      "insufficient": "Недостаточно данных о диапазоне высоты тона",
+      "noTiming": "Нет временных меток слов",
+      "details": "Показать или скрыть измерения",
+      "join": "Стык речи: {{from}} → {{to}} · {{time}}",
+      "pause": "Пауза {{index}} в реплике: {{interval}}",
+      "compound": "Возможный разрыв внутри слова, в том числе составного",
+      "unsafe": "Безопасно сократить нельзя",
+      "confirmed": "Подтверждена тишина между словами",
+      "compare": "Сравнить паузу {{index}} в контексте",
+      "result": "Исходная пауза: {{original}}. Короче на {{time}}: {{shorter}}.",
+      "preference": "Вы предпочли {{side}}"
+    }
+  },
+  "zh": {
+    "fk048": {
+      "open": "语调与停顿",
+      "limit": "音高描述声音，不评判情感或表演质量。",
+      "measured": "已测得音高范围",
+      "insufficient": "音高范围数据不足",
+      "noTiming": "无词级时间戳",
+      "details": "显示或隐藏测量值",
+      "join": "语音间隔：{{from}} → {{to}} · {{time}}",
+      "pause": "台词内停顿 {{index}}：{{interval}}",
+      "compound": "词或复合词内部可能有停顿",
+      "unsafe": "无法安全缩短",
+      "confirmed": "已确认词间静音",
+      "compare": "在上下文中比较停顿 {{index}}",
+      "result": "原版：{{original}}。缩短 {{time}}：{{shorter}}。",
+      "preference": "你更喜欢 {{side}}"
+    }
+  },
+  "es": {
+    "fk048": {
+      "open": "Entonación y pausas",
+      "limit": "El tono describe el sonido, no la emoción ni la calidad de la interpretación.",
+      "measured": "Rango tonal medido",
+      "insufficient": "Datos insuficientes para el rango tonal",
+      "noTiming": "Sin marcas de tiempo de palabras",
+      "details": "Mostrar u ocultar mediciones",
+      "join": "Intervalo de voz: {{from}} → {{to}} · {{time}}",
+      "pause": "Pausa {{index}} en la frase: {{interval}}",
+      "compound": "Posible corte dentro de una palabra simple o compuesta",
+      "unsafe": "No se puede acortar con seguridad",
+      "confirmed": "Silencio confirmado entre palabras",
+      "compare": "Comparar la pausa {{index}} en contexto",
+      "result": "Original: {{original}}. Con {{time}} menos: {{shorter}}.",
+      "preference": "Preferiste {{side}}"
+    }
+  },
+  "fr": {
+    "fk048": {
+      "open": "Intonation et pauses",
+      "limit": "La hauteur décrit le son, pas l’émotion ni la qualité du jeu.",
+      "measured": "Étendue mélodique mesurée",
+      "insufficient": "Données insuffisantes pour l’étendue mélodique",
+      "noTiming": "Horodatage des mots indisponible",
+      "details": "Afficher ou masquer les mesures",
+      "join": "Intervalle de parole : {{from}} → {{to}} · {{time}}",
+      "pause": "Pause {{index}} dans la réplique : {{interval}}",
+      "compound": "Coupure possible dans un mot simple ou composé",
+      "unsafe": "Raccourcissement risqué",
+      "confirmed": "Silence confirmé entre les mots",
+      "compare": "Comparer la pause {{index}} en contexte",
+      "result": "Version initiale : {{original}}. Réduite de {{time}} : {{shorter}}.",
+      "preference": "Votre préférence : {{side}}"
+    }
+  },
+  "pt": {
+    "fk048": {
+      "open": "Entonação e pausas",
+      "limit": "A altura descreve o som, não a emoção nem a qualidade da interpretação.",
+      "measured": "Faixa de altura medida",
+      "insufficient": "Dados insuficientes para a faixa de altura",
+      "noTiming": "Sem marcações de tempo das palavras",
+      "details": "Mostrar ou ocultar medições",
+      "join": "Intervalo de fala: {{from}} → {{to}} · {{time}}",
+      "pause": "Pausa {{index}} na fala: {{interval}}",
+      "compound": "Possível corte dentro de uma palavra simples ou composta",
+      "unsafe": "Não é seguro encurtar",
+      "confirmed": "Silêncio confirmado entre palavras",
+      "compare": "Comparar a pausa {{index}} no contexto",
+      "result": "Original: {{original}}. Com {{time}} a menos: {{shorter}}.",
+      "preference": "Você preferiu {{side}}"
+    }
+  }
+}

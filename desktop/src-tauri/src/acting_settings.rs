@@ -623,6 +623,26 @@ mod tests {
     use tauri::ipc::Origin;
     use tauri::utils::acl::resolved::Resolved;
 
+    #[test]
+    fn prosody_bridge_scope() {
+        let request = |operation, action: &str, bid: &str| AppState::author_audition_request(
+            8797, "book", "editor", "nonce", 7, operation,
+            json!({"block_id":bid, "request_id":"id", "action":action}),
+        );
+        for (operation, action) in [("prosody","prepare"), ("prosody","cancel"), ("prosody","reveal"), ("audio","audio")] {
+            let req = request(operation, action, "line").unwrap();
+            assert_eq!(req.uri().path(), "/projects/book/blocks/line/performance/prosody");
+            assert_eq!(req.headers()["x-speech-window"], "main");
+            assert_eq!(req.headers()["x-acting-editor"], "editor");
+            assert_eq!(req.headers()["x-acting-nonce"], "nonce");
+            assert_eq!(req.headers()["x-project-rev"], "7");
+        }
+        assert!(request("prosody", "accept", "line").is_err());
+        assert!(request("prosody", "audio", "line").is_err());
+        assert!(request("audio", "prepare", "line").is_err());
+        assert!(request("prosody", "prepare", "../line").is_err());
+    }
+
     fn url(value: &str) -> tauri::Url {
         value.parse().expect("тестовый URL должен разбираться")
     }

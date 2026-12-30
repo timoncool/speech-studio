@@ -8,6 +8,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **Prosody review.** In the acting editor, inspect pitch and pauses at speech boundaries and compare a shorter pause by ear without editing the take.
+
 - **Private line rehearsal.** Supported author windows can rehearse a confirmed session recording and listen once without saving a take or creating a library voice.
 
 - **Audition history.** Listen to recorded performances even when their source is missing. Applying a saved candidate requires a fresh check in the current editor.
