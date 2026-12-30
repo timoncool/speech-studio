@@ -16,9 +16,17 @@ struct Plan {
 }
 
 #[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Action {
+    Live(Command),
+    Listen(reattest::Slice),
+}
+
+#[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Command {
     request_id: String,
+    take: Option<u32>,
     accepted_budget: Option<u32>,
     side: Option<String>,
     reveal: Option<Reveal>,
@@ -51,6 +59,7 @@ struct Intent {
     revealed: Option<Reveal>,
     confirmation: Option<Uuid>,
     accepted: Option<Uuid>,
+    cancelled: bool,
 }
 
 type Entries = HashMap<Uuid, (Uuid, Arc<Mutex<Intent>>)>;
@@ -118,7 +127,7 @@ pub(crate) async fn handle(
         if let Some((lease, intent)) = existing {
             if lease != nonce { return Err(denied()); }
             let intent = intent.lock().await;
-            if intent.payload != digest { return Err(conflict()); }
+            if intent.cancelled || intent.payload != digest { return Err(conflict()); }
             snapshot(&state, &pid, Some(revision))?;
             Json(intent.reply.clone()).into_response()
         } else {
@@ -147,7 +156,7 @@ pub(crate) async fn handle(
                     "audition_plan", id, &payload).map_err(|_| denied())?.ok_or_else(conflict)?;
                 let intent = Intent {
                     payload: digest, revision, reply: reply.clone(), preview: Some(preview), role, job: None,
-                    result: Arc::default(), confirmation: None, accepted: None,
+                    result: Arc::default(), confirmation: None, accepted: None, cancelled: false,
                     paired, pair: Arc::default(), played: HashSet::new(), revealed: None,
                 };
                 entries.insert(id, (nonce, Arc::new(Mutex::new(intent))));
@@ -160,9 +169,20 @@ pub(crate) async fn handle(
             }
         }
     } else {
-        let command: Command = serde_json::from_slice(&body).map_err(|_| bad())?;
+        let command = match serde_json::from_slice(&body).map_err(|_| bad())? {
+            Action::Live(command) => command,
+            Action::Listen(slice) if operation == "audio" => {
+                let wav = app::joined(tokio::task::spawn_blocking(app::carry(move || {
+                    HISTORY_READ.sync_scope(pid.clone(), || slice.listen(&state, &headers, pid, revision))
+                })).await)?.map_err(|_| unavailable())?;
+                leases.verify(&owner, nonce)?;
+                return Ok(([(header::CONTENT_TYPE, "audio/wav"), (header::CACHE_CONTROL, "no-store")], wav).into_response());
+            }
+            Action::Listen(_) => return Err(bad()),
+        };
         let id = uuid(&command.request_id)?;
-        if command.accepted_losses.is_some() != (operation == "request")
+        if command.take.is_some() && operation != "recheck"
+            || command.accepted_losses.is_some() != (operation == "request" || command.take.is_some())
             || (command.cut.is_some() || command.side.is_some()) != (operation == "audio")
             || command.confirmation.is_some() != (operation == "accept")
         {
@@ -172,7 +192,9 @@ pub(crate) async fn handle(
         if lease != nonce { return Err(denied()); }
         let mut intent = entry.lock_owned().await;
         leases.verify(&owner, nonce)?;
+        if intent.cancelled && operation != "status" { return Err(conflict()); }
         if command.accepted_budget != (intent.paired && operation == "request").then_some(2)
+            || intent.paired && command.take.is_some()
             || command.side.is_some() != (intent.paired && operation == "audio")
             || command.cut.is_some() != (!intent.paired && operation == "audio")
             || command.reveal.is_some() != (intent.paired && operation == "recheck")
@@ -180,7 +202,14 @@ pub(crate) async fn handle(
         {
             return Err(bad());
         }
-        if operation == "request" {
+        if operation == "cancel" && intent.job.is_none() && !intent.paired {
+            if revision != intent.revision || intent.accepted.is_some() { return Err(conflict()); }
+            snapshot(&state, &pid, Some(revision))?;
+            intent.preview = None;
+            intent.confirmation = None;
+            intent.cancelled = true;
+            Json(json!({"status":"cancelled","rev":revision})).into_response()
+        } else if operation == "request" {
             let losses = command.accepted_losses.ok_or_else(bad)?;
             if revision != intent.revision || intent.reply["losses"] != json!(losses) {
                 return Err(conflict());
@@ -235,10 +264,28 @@ pub(crate) async fn handle(
             }
             Json(json!({"request_id":command.request_id,"submitted":true})).into_response()
         } else {
-            let job = intent.job.as_ref().ok_or_else(conflict)?;
-            let status = state.jobs.snapshot(job).await.ok_or_else(unavailable)?;
-            let done = status["status"] == "done";
-            let published_revision = intent.revision.checked_add(u64::from(!intent.paired)).ok_or_else(conflict)?;
+            let historical = intent.job.is_none();
+            let status = if let Some(job) = &intent.job {
+                if command.take.is_some() { return Err(conflict()); }
+                Some(state.jobs.snapshot(job).await.ok_or_else(unavailable)?)
+            } else {
+                if revision != intent.revision || intent.paired { return Err(conflict()); }
+                if let Some(number) = command.take {
+                    if intent.reply["losses"] != json!(command.accepted_losses) { return Err(conflict()); }
+                    let preview = intent.preview.take().ok_or_else(conflict)?;
+                    let copy = state.clone();
+                    let request_headers = headers.clone();
+                    let published = app::joined(tokio::task::spawn_blocking(app::carry(move || {
+                        preview.reattest(&copy, &request_headers, number)
+                    })).await)?.map_err(|_| unavailable())?;
+                    intent.result.set(published).map_err(|_| conflict())?;
+                } else if operation != "accept" || intent.result.get().is_none() {
+                    return Err(conflict());
+                }
+                None
+            };
+            let done = status.as_ref().is_none_or(|report| report["status"] == "done");
+            let published_revision = intent.revision.checked_add(u64::from(!intent.paired && !historical)).ok_or_else(conflict)?;
             match operation {
                 "status" | "cancel" => {
                     if revision != intent.revision && !(done && revision == published_revision) {
@@ -247,8 +294,14 @@ pub(crate) async fn handle(
                     let current = if done { published_revision } else { intent.revision };
                     snapshot(&state, &pid, Some(current))?;
                     let report = if operation == "cancel" {
-                        state.jobs.cancel(job).await.map_err(|_| conflict())?
-                    } else { status };
+                        let job = intent.job.as_ref().ok_or_else(conflict)?;
+                        let report = state.jobs.cancel(job).await.map_err(|_| conflict())?;
+                        if !intent.paired {
+                            intent.cancelled = true;
+                            intent.confirmation = None;
+                        }
+                        report
+                    } else { status.ok_or_else(conflict)? };
                     if intent.paired {
                         let mut reply = json!({"status":report["status"],"rev":current});
                         if done {

@@ -10,6 +10,8 @@ release notes on GitHub are taken from the release's section.
 
 - **Private line rehearsal.** Supported author windows can rehearse a confirmed session recording and listen once without saving a take or creating a library voice.
 
+- **Audition history.** Listen to recorded performances even when their source is missing. Applying a saved candidate requires a fresh check in the current editor.
+
 - **Batch auditions.** In supported acting editors, review costs and losses for selected lines in groups of up to 32, start only checked candidates, and resume interrupted work after a fresh review.
 
 - **Component catalogue.** The local API can check for a signed catalogue update without applying it, then accept only the revision and digest you reviewed. These controls are for the studio window, not agent tools.

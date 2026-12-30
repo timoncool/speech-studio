@@ -73,13 +73,20 @@ impl Published {
         let snapshot = &recipe.plan.snapshot;
         let revision = snapshot.revision.checked_add(1).ok_or("revision overflow")?;
         let book = jobs::acting::read_book(paths, &snapshot.project_id, revision)?;
+        Self::from_book(paths, recipe, &book, number, passed)
+    }
+
+    pub(super) fn from_book(
+        paths: &SpeechPaths, recipe: Recipe, book: &SpeechProject, number: u32, passed: bool,
+    ) -> Result<Self, String> {
+        let snapshot = &recipe.plan.snapshot;
         let take = book.blocks().find(|block| block.id == snapshot.block_id)
             .and_then(|block| block.takes.iter().find(|take| take.n == number))
             .filter(|take| crate::speech::project::recording_file(&take.file)).ok_or("missing audio")?;
         let path = jobs::takes_dir(paths, &snapshot.project_id).join(&take.file);
         let modified = path.symlink_metadata().and_then(|meta| meta.modified()).map_err(|e| e.to_string())?;
-        let published = Self { number, passed, document: document(&book)?, modified, recipe };
-        published.take(&book)?;
+        let published = Self { number, passed, document: document(book)?, modified, recipe };
+        published.take(book)?;
         Ok(published)
     }
 

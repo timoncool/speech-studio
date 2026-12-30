@@ -113,6 +113,24 @@ The plan and its audio share a 120-second lifetime capped by the lease.
 Replacement, recheck, revocation, close, project changes and restart invalidate
 access. No project recording, saved take, library voice, archive or agent tool.
 
+# Private audition history
+
+Use the existing author-only POST methods under `/projects/{pid}/performance/audition/`
+with the current revision, window, editor and lease headers. No query parameters,
+agent access or cached replies. Single candidates only; blind pairs still use side IDs.
+
+- `audio`: instead of a live request ID, send `{block_id,role_id,take,cut:[from,to]}`
+  for a recorded performance. Native frame interval, end exclusive. Returns
+  `audio/wav` even if a source is detached. This never opens an intent or confirms a take.
+- For a local candidate, first obtain a ready `plan` at the current revision with
+  new request and plan IDs, the recorded seed and matching controls. Instead of
+  `request`, send `recheck` with `{request_id,take,accepted_losses}` (exact ordered
+  losses from the preview). This consumes the preview without rendering. Only
+  matching inputs, scene context, recording and verified observations yield
+  `{confirmation}`. Use `accept` with `{request_id,confirmation}` at that same revision.
+  A failed verification or `cancel` requires a new preview. Imported history
+  does not transfer the original project identity, lease or confirmation.
+
 # Private performance batches
 
 Use only when the native author GET `/projects/{pid}/performance` reports

@@ -146,8 +146,25 @@ pub(crate) mod audition {
 pub(crate) mod batch;
 pub(crate) mod batch_route;
 mod render;
+mod reattest;
 mod plans {
     include!("acting_api/plans.rs");
+
+    impl Preview {
+        pub(super) fn reattest(
+            self, state: &AppState, headers: &HeaderMap, number: u32,
+        ) -> Result<super::render::Published, String> {
+            let prepared = self.prepared.as_ref().ok_or("incomplete preview")?;
+            let (pid, bid) = prepared.access.target();
+            self.recheck(state, headers, pid, bid, &prepared.candidate).map_err(|_| "stale preview")?;
+            let book = acting::read_book(&api::paths(state), pid, prepared.candidate.expected_revision)?;
+            let Prepared { calculation, candidate, .. } = self.prepared.ok_or("incomplete preview")?;
+            let Calculation { inputs, rows, plan, keys } = calculation;
+            let recorded = inputs.recorded_plan(&book, &rows, plan, &keys, number)?;
+            let recipe = Recipe { candidate, plan: recorded, keys, artifacts: inputs.artifacts };
+            super::render::Published::from_book(&api::paths(state), recipe, &book, number, true)
+        }
+    }
 
     pub(super) fn line_inputs(
         paths: &SpeechPaths, book: &SpeechProject, bid: &str, revision: u64,
@@ -253,6 +270,10 @@ fn changed() -> Response {
     app::refuse(StatusCode::CONFLICT, app::PROJECT_CHANGED, "revision")
 }
 
+tokio::task_local! {
+    static HISTORY_READ: String;
+}
+
 fn snapshot(state: &AppState, pid: &str, expected: Option<u64>) -> Result<(u64, Value), Response> {
     let workspace = &state.workspace;
     let dir = workspace.join(pid);
@@ -269,7 +290,11 @@ fn snapshot(state: &AppState, pid: &str, expected: Option<u64>) -> Result<(u64, 
         return Err(changed());
     }
     let project = super::load(workspace, pid).map_err(|_| unavailable())?;
-    project.validate_performance_pid(pid).map_err(|_| denied())?;
+    // Storage authenticates foreign recorded plans against the import receipt.
+    // Only discovery and the nested raw-take reader may see those plans.
+    if !HISTORY_READ.try_with(|target| target == pid).is_ok_and(|reading| reading) {
+        project.validate_performance_pid(pid).map_err(|_| denied())?;
+    }
     if rev != revision()? {
         return Err(changed());
     }
@@ -303,7 +328,9 @@ pub(crate) async fn discover(
     }
     let book = owner.pid.clone();
     let available = !state.acting.current().m2;
-    let (rev, mut body) = app::joined(tokio::task::spawn_blocking(app::carry(move || snapshot(&state, &book, expected))).await)??;
+    let (rev, mut body) = app::joined(tokio::task::spawn_blocking(app::carry(move || {
+        HISTORY_READ.sync_scope(book.clone(), || snapshot(&state, &book, expected))
+    })).await)??;
     body["batchEnabled"] = json!(batch.is_some() && available);
     body["linePrivateAuditionEnabled"] = json!(private.is_some() && available);
     let id = leases.open(owner, nonce)?;

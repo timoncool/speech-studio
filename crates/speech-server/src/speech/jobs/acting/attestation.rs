@@ -49,6 +49,47 @@ pub(super) fn commit(
     Ok(())
 }
 
+impl Inputs {
+    pub(in crate::speech) fn recorded_plan(
+        &self, book: &SpeechProject, rows: &[Row], mut fresh: pt::PerformancePlan,
+        keys: &compile::Keys, number: u32,
+    ) -> Result<pt::PerformancePlan, String> {
+        self.verify_book(&self.paths, book, rows)?;
+        let bid = &self.snapshot.block_id;
+        let (entry, recorded) = book.acting_history(bid, number)?;
+        let block = book.blocks().find(|b| &b.id == bid).ok_or("missing block")?;
+        let take = block.takes.iter().find(|t| t.n == number).ok_or("missing candidate")?;
+        if entry.evaluator_version != "candidate-qc-v1" || entry.qc != pt::Qc::Passed
+            || !entry.reproducible || entry.seed != Some(self.seed.to_string()) || take.seed != self.seed
+            || entry.render_key != keys.render_key || entry.target_key != keys.target_key
+            || entry.recipe_hash != hash(&(recorded, self.seed, &keys.render_key, &keys.target_key))?
+            || take.engine != self.adapter_version || take.voice != self.voice_id
+            || take.text != block.text || take.direction != block.direction
+            || take.spoken_text.as_ref() != Some(&request_words(&self.mapped.engine_text))
+            || take.spoken_lang.as_ref() != Some(&self.snapshot.language_plan.speech_lang.effective)
+            || take.fit_stretch != self.candidate.rate.unwrap_or(1.0)
+        {
+            return Err("changed candidate recipe".into());
+        }
+        // The neighbor digest includes the target block before publication. Keep
+        // every other take, selection and scene row in the comparison.
+        let mut before = book.clone();
+        before.block_mut(bid).ok_or("missing block")?.takes.retain(|t| t.n != number);
+        let target = before.blocks().find(|b| &b.id == bid).ok_or("missing block")?;
+        fresh.snapshot.neighbors_hash = neighbors(&before, target, rows)?;
+        // These envelope fields include the whole pre-publication document and
+        // attempt number. The live document and applied sound keys were checked above.
+        fresh.id = recorded.id.clone();
+        fresh.snapshot.revision = recorded.snapshot.revision;
+        fresh.snapshot.settings_hash = recorded.snapshot.settings_hash.clone();
+        let snap = &mut fresh.snapshot;
+        snap.proposed_key = hash(&(&snap.original_key, &snap.settings_hash, &snap.neighbors_hash,
+            &snap.dictionary_hash, &snap.map_version, &snap.voice_fingerprint, &self.policy))?;
+        if &fresh != recorded { return Err("changed performance context".into()); }
+        Ok(recorded.clone())
+    }
+}
+
 impl Attempt {
     pub(super) fn publish(&self, mut take: Take, audio: TemporaryFlac) -> Result<Value, String> {
         let input = &self.inputs;
