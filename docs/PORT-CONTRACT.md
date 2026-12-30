@@ -91,6 +91,35 @@ Both actions require an `application/json` object of at most 1024 bytes, with no
 
 `POST /setup/catalogue/rollback` (no body required) swaps the active metadata with the verified `components.previous.snapshot`, so the swap itself can be reversed. It does not lower `highest_revision`. Missing previous metadata returns 409 `no_rollback`; other failures return 500 `rollback_failed`. These routes only affect catalogue metadata (the setup manifest's download URL, size and SHA-256 pins). They do not install or roll back binaries or models, or change the selected model.
 
+# Private performance batches
+
+Use only when the native author GET `/projects/{pid}/performance` reports
+`batchEnabled:true` (absent means false). POST JSON, at most 64 KiB, under
+`/projects/{pid}/performance/batch/`, with the same window, editor and lease
+headers as audition. No query parameters or agent access. Every body includes
+a fresh canonical non-nil UUID `request_id` and `expected_revision` equal to
+`X-Project-Rev`. To recover a lost preview or start response, repeat its exact
+body and original revision within the same lease. Changing the payload with the
+same UUID conflicts. Replies are private and not cached.
+
+- `preview`: add `chapter`, 1–32 unique explicit `selected_ids`, optional visible
+  `resume` (inclusive). Returns `{batch_plan_id,revision,rows}` in chapter order.
+  Each row has `id,role,binding,status` plus `reason` for blocked, `take,qc` for
+  current, or ordered `losses` and candidate `cost` for ready. The planner's
+  internal limit of 256 does not enlarge the transport limit.
+- `start`: add `batch_plan_id` and nonempty unique `accepted:[{block,losses}]`
+  matching ready rows exactly, including loss order. Returns `{batch_id}`.
+  One checked style candidate per accepted row, in chapter order. No pair,
+  line, activation or automatic retry. The plan is spent even on interruption.
+- `status` and `cancel`: add `batch_id`. Supply the initial revision or one
+  published by this batch. Returns `{running,cancel_requested,outcome:{reason,revision,next}}`.
+  Reason is null while running, then completed, cancelled or a failure code.
+  Next is the first unpublished accepted block ID or null. Cancellation requests
+  a stop; poll until terminal. A publication that won the commit race remains.
+  Only a verified child publication advances the revision, exactly by one.
+  External edits conflict (409); expired or replaced leases lose access (403).
+  Review again before resuming.
+
 # Private performance measurements
 
 `POST /projects/{pid}/blocks/{bid}/performance/style` is local author only (M1, project access,

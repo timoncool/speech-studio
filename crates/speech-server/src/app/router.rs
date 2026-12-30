@@ -396,6 +396,25 @@ impl AppState {
         Self::performance_post(port, pid, editor, nonce, revision, &format!("audition/{operation}"), body)
     }
 
+    pub fn author_batch_request(
+        port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
+    ) -> Result<axum::extract::Request, &'static str> {
+        if !matches!(operation, "preview" | "start" | "status" | "cancel") {
+            return Err("invalid_operation");
+        }
+        Self::performance_post(port, pid, editor, nonce, revision, &format!("batch/{operation}"), body)
+    }
+
+    /// Native IPC must verify the main author webview before calling this.
+    pub async fn author_batch(
+        pid: &str, editor: &str, nonce: &str, revision: u64, operation: &str, body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let port = service::bound_port().ok_or("acting_unavailable")?;
+        let request = Self::author_batch_request(port, pid, editor, nonce, revision, operation, body)?;
+        let (_, value) = super::performance_reply(request).await?;
+        Ok(value)
+    }
+
     fn performance_post(
         port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, path: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
@@ -480,6 +499,7 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
     request.extensions_mut().insert(acting_api::Expected(expected));
     if request.extensions().get::<axum::extract::MatchedPath>().is_some_and(|route| {
         route.as_str() == "/projects/{pid}/performance/audition/request"
+            || route.as_str().starts_with("/projects/{pid}/performance/batch/")
     }) {
         // Disconnecting between spending the ticket and recording the queue ID
         // must not leave a replay with neither a ticket nor a receipt.
@@ -835,6 +855,39 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/performance",
             get(acting_api::discover).delete(acting_api::close)
+                .layer(axum::Extension(acting_api::BatchEnabled))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/batch/preview",
+            post(acting_api::batch_route::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/batch/start",
+            post(acting_api::batch_route::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/batch/status",
+            post(acting_api::batch_route::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/performance/batch/cancel",
+            post(acting_api::batch_route::handle)
+                .layer(axum::extract::DefaultBodyLimit::max(64 * 1024))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),

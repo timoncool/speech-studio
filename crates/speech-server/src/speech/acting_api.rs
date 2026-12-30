@@ -125,7 +125,17 @@ pub(crate) mod capture {
     }
 }
 mod lease;
-pub(crate) mod audition;
+pub(crate) mod audition {
+    include!("acting_api/audition.rs");
+
+    impl History {
+        pub(super) fn private_jobs(&self) -> Arc<Mutex<HashSet<String>>> {
+            self.private_jobs.clone()
+        }
+    }
+}
+pub(crate) mod batch;
+pub(crate) mod batch_route;
 mod render;
 mod plans {
     include!("acting_api/plans.rs");
@@ -161,6 +171,7 @@ pub(crate) struct Leases {
     styles: plans::StyleHistory,
     lines: line::History,
     auditions: audition::History,
+    batches: batch_route::History,
     pub(crate) captures: capture::Captures,
 }
 
@@ -178,6 +189,9 @@ mod capture_tests;
 
 #[derive(Clone)]
 pub(crate) struct Expected(pub(crate) Option<u64>);
+
+#[derive(Clone)]
+pub(crate) struct BatchEnabled;
 
 const NONCE: &str = "x-acting-nonce";
 
@@ -263,6 +277,7 @@ fn snapshot(state: &AppState, pid: &str, expected: Option<u64>) -> Result<(u64, 
         .map(|block| json!({"id":block.id, "role_id":roles.get(&block.speaker)})).collect();
     Ok((rev, json!({
         "pid":pid, "rev":rev, "m1":true, "m2":false, "capture":false,
+        "batchEnabled":false,
         "blocks":blocks, "roles":roles.values().collect::<Vec<_>>(),
         "ttl_seconds":lease::TTL.as_secs()
     })))
@@ -270,7 +285,7 @@ fn snapshot(state: &AppState, pid: &str, expected: Option<u64>) -> Result<(u64, 
 
 pub(crate) async fn discover(
     State(state): State<AppState>, Path(pid): Path<String>, Extension(Expected(expected)): Extension<Expected>,
-    headers: HeaderMap,
+    batch: Option<Extension<BatchEnabled>>, headers: HeaderMap,
 ) -> Result<Response, Response> {
     let (owner, nonce) = credentials(&headers, pid)?;
     let leases = state.acting_leases.clone();
@@ -278,7 +293,9 @@ pub(crate) async fn discover(
         leases.verify(&owner, id)?;
     }
     let book = owner.pid.clone();
-    let (rev, body) = app::joined(tokio::task::spawn_blocking(app::carry(move || snapshot(&state, &book, expected))).await)??;
+    let enabled = batch.is_some() && !state.acting.current().m2;
+    let (rev, mut body) = app::joined(tokio::task::spawn_blocking(app::carry(move || snapshot(&state, &book, expected))).await)??;
+    body["batchEnabled"] = json!(enabled);
     let id = leases.open(owner, nonce)?;
     let mut response = Json(body).into_response();
     let mut token = HeaderValue::from_str(&id.to_string()).expect("UUID header");

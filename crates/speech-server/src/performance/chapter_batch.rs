@@ -77,12 +77,71 @@ impl Attestation {
     }
 }
 
+pub(crate) fn editor_plan(
+    book: &SpeechProject, revision: u64, chapter_id: &str, ids: &[String], resume: Option<&str>,
+    editor: &crate::speech::acting_api::batch::Editor<'_>,
+) -> Result<Vec<Line>, Status> {
+    let chapter = book.chapters.iter().find(|c| c.id == chapter_id).ok_or(Status::Stale)?;
+    let doc = book.performance.as_ref().ok_or(Status::Inapplicable)?;
+    let roles = doc.characters.as_deref().ok_or(Status::Inapplicable)?;
+    let mut selected = Vec::new();
+    let mut blocks = Vec::new();
+    let mut project_language = None;
+    for (index, block) in chapter.blocks.iter().enumerate() {
+        let mut matching = roles.iter().filter(|r| r.speaker == block.speaker);
+        let role = matching.next().ok_or(Status::Inapplicable)?;
+        if matching.next().is_some() { return Err(Status::Invalid); }
+        if ids.contains(&block.id) {
+            selected.push((block.id.clone(), role.id.clone()));
+        }
+        if block.hidden { continue; }
+        let Some(binding) = doc.bindings.iter().flatten().find(|b| b.block_id == block.id) else { continue };
+        let (Some(reading), Some(language)) = (&binding.reading, &binding.language_plan) else { continue };
+        let key = format!("{}@{}", reading.selected.id, reading.selected.rev);
+        let text = book.reading_revisions.get(&key).ok_or(Status::Stale)?;
+        if language.speech_lang.source == LanguageSource::Project {
+            project_language = Some(language.speech_lang.clone());
+        }
+        let focus = match binding.focus.as_deref() {
+            None | Some([]) => None,
+            Some([focus]) => Some(focus.clone()),
+            _ => return Err(Status::Inapplicable),
+        };
+        blocks.push(scenes::Block {
+            id: block.id.clone(), chapter: chapter.id.clone(), order: index.try_into().map_err(|_| Status::Invalid)?,
+            visible: true, role: role.id.clone(), text: text.clone(), reading: reading.clone(),
+            language: language.clone(), permitted: editor.permitted(block, language, text)?,
+            manual: None, tempo: None, carry_from_previous_scene: false, focus, review: None,
+        });
+    }
+    if selected.len() != ids.len() { return Err(Status::Stale); }
+    let input = scenes::ChapterInput {
+        id: chapter_id, revision, roles, project_language: project_language.as_ref(), blocks: &blocks,
+    };
+    let request = Request { revision, chapter: chapter_id, selected: &selected, resume };
+    let resolve = |binding: &BlockBinding, rows: &[scenes::Row], seed| editor.resolve(binding, rows, seed);
+    let verify = |entry: &TakePerformance| editor.verify(entry);
+    if blocks.len() == chapter.blocks.len() {
+        plan(book, input, request, Some(&resolve), Some(&verify))
+    } else {
+        review(book, input, request, Some(&resolve), Some(&verify), true)
+    }
+}
+
 pub(crate) fn plan(
+    book: &SpeechProject, input: scenes::ChapterInput<'_>, request: Request<'_>,
+    resolve: Option<&Resolve<'_>>, verify: Option<&Verify<'_>>,
+) -> Result<Vec<Line>, Status> {
+    review(book, input, request, resolve, verify, false)
+}
+
+fn review(
     book: &SpeechProject,
     input: scenes::ChapterInput<'_>,
     request: Request<'_>,
     resolve: Option<&Resolve<'_>>,
     verify: Option<&Verify<'_>>,
+    sparse: bool,
 ) -> Result<Vec<Line>, Status> {
     use Status::{Invalid, Stale};
     if !(1..=256).contains(&request.selected.len()) || request.chapter.trim().is_empty() {
@@ -98,8 +157,8 @@ pub(crate) fn plan(
         return Err(Stale);
     }
     let chapter = book.chapters.iter().find(|c| c.id == input.id).ok_or(Stale)?;
-    if chapter.blocks.len() != input.blocks.len() || chapter.blocks.iter().zip(input.blocks)
-        .any(|(block, line)| block.id != line.id || block.hidden == line.visible)
+    if !sparse && (chapter.blocks.len() != input.blocks.len() || chapter.blocks.iter().zip(input.blocks)
+        .any(|(block, line)| block.id != line.id || block.hidden == line.visible))
         || chapter.blocks.iter().filter(|b| selected.contains_key(&b.id)).count() != selected.len()
     {
         return Err(Stale);
@@ -114,7 +173,9 @@ pub(crate) fn plan(
         return Err(Stale);
     }
     if let Some(roles) = roles {
-        for (block, line) in chapter.blocks.iter().zip(input.blocks) {
+        for (index, line) in input.blocks.iter().enumerate() {
+            let block = chapter.blocks.get(if sparse { line.order as usize } else { index }).ok_or(Stale)?;
+            if block.id != line.id || block.hidden == line.visible { return Err(Stale); }
             if !roles.iter().any(|r| r.id == line.role && r.speaker == block.speaker) {
                 return Err(Stale);
             }
@@ -129,8 +190,10 @@ pub(crate) fn plan(
     }
     let preview = scenes::preview(input, &scenes)?;
     let mut result = Vec::new();
-    for (block, line) in chapter.blocks.iter().zip(input.blocks).skip(start) {
+    let lines: BTreeMap<_, _> = input.blocks.iter().map(|line| (&line.id, line)).collect();
+    for block in chapter.blocks.iter().skip(start) {
         let Some(&role) = selected.get(&block.id) else { continue };
+        let line = lines.get(&block.id);
         let decide = || -> Result<Decision, Blocked> {
             if block.hidden {
                 return Err(Blocked::Hidden);
@@ -142,6 +205,7 @@ pub(crate) fn plan(
                 return Err(Blocked::Pinned);
             }
             let doc = doc.ok_or(Blocked::MissingContract)?;
+            let line = line.ok_or(Blocked::MissingContract)?;
             roles.ok_or(Blocked::MissingContract)?;
             let engine = book.engine_of(block);
             if line.role != *role
@@ -198,7 +262,7 @@ pub(crate) fn plan(
         let decision = decide().unwrap_or_else(|reason| Decision::Blocked { reason });
         result.push(Line {
             id: block.id.clone(),
-            role: line.role.clone(),
+            role: line.map_or_else(|| role.clone(), |line| line.role.clone()),
             binding: (!matches!(decision, Decision::Blocked { .. })).then(|| block.id.clone()),
             decision,
         });

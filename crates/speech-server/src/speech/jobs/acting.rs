@@ -165,6 +165,10 @@ pub(in crate::speech) fn read_book(paths: &SpeechPaths, pid: &str, expected: u64
     })
 }
 
+pub(in crate::speech) fn batch_seed(book: &SpeechProject, block: &Block) -> Result<u64, String> {
+    seed(block, &book.checked_params(block)?, last_attempt(block, 1)?, None)
+}
+
 fn seed(block: &Block, params: &tts_host::Params, turn: u32, requested: Option<&str>) -> Result<u64, String> {
     if let Some(crate::engines::profiles::Parameter::Integer(value)) =
         params.model_profile.as_ref().and_then(|p| p.request.get("seed"))
