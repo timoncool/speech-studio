@@ -100,5 +100,22 @@
       "failed": "Essai indisponible. Vérifiez la réplique et les autorisations.",
       "conversion": "La conversion vocale est indisponible ici. Ce mode utilise l’enregistrement pour guider la synthèse vocale, pas pour remplacer la voix enregistrée."
     }
+  },
+  "tr": {
+    "fk046": {
+      "temporary": "Bu prova en fazla iki dakika sürer. Çekim oluşturulmaz ve kitaplığa ses eklenmez.",
+      "plan": "Prova planını önizle",
+      "start": "Geçici ses oluştur",
+      "play": "Provayı oynat",
+      "protected": "Replik korumalı olsa bile denemeye izin ver",
+      "consent": "Provanın değil, özgün mikrofon kaydının ve kontrol edilmiş dökümün bu projeye kaydedilmesini kabul ediyorum.",
+      "retain": "Kaynağı projeye kaydet",
+      "reopen": "Kaynağı yeniden aç ve tekrar analiz et",
+      "preview": "Deneme planını önizle",
+      "noRender": "Plan kontrol edildi. Bu modda kayıtlı kaynaktan çekim oluşturulamaz.",
+      "expired": "Provanın süresi doldu. Yeni bir plan isteyin.",
+      "failed": "Deneme yapılamıyor. Repliği ve izinlerini tekrar kontrol edin.",
+      "conversion": "Ses dönüştürme burada kullanılamıyor. Bu mod, kaydı sesin kendisini değiştirmek için değil, konuşma sentezini yönlendirmek için kullanır."
+    }
   }
 }

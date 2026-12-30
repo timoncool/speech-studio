@@ -40,5 +40,12 @@
       "spellNumeralsDone": "Blocs où les nombres ont été écrits en toutes lettres : {{n}}",
       "spellNumeralsNone": "Aucun bloc n’a été modifié."
     }
+  },
+  "tr": {
+    "speech": {
+      "spellNumerals": "Sayıları yazıya çevir",
+      "spellNumeralsDone": "Sayıların yazıya çevrildiği blok sayısı: {{n}}",
+      "spellNumeralsNone": "Hiçbir blok değiştirilmedi."
+    }
   }
 }

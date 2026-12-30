@@ -76,5 +76,18 @@
       "empty": "Aucune autre voix adaptée",
       "changed": "Extrait modifié ou indisponible. Actualisez la bibliothèque."
     }
+  },
+  "tr": {
+    "audition": {
+      "compare": "Karşılaştır",
+      "similar": "Benzer sesleri bul",
+      "contrast": "Zıt özellikteki sesleri bul",
+      "relative": "Perde ve tını yalnızca bu filtre kapsamındaki seslerin en fazla ilk 12 saniyesi kullanılarak karşılaştırılır. Dinleyerek doğrulayın.",
+      "running": "Sesler karşılaştırılıyor…",
+      "unavailable": "Örnek kullanılamıyor",
+      "invalid": "Bu örnekler analiz edilemiyor",
+      "empty": "Belirgin bir eşleşme yok",
+      "changed": "Örnek değişti veya kullanılamıyor. Kitaplığı yenileyin."
+    }
   }
 }

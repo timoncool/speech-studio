@@ -82,5 +82,19 @@
       "denied": "Accès refusé.",
       "cleanup": "Échec du nettoyage. Vérifiez le stockage avant de réessayer."
     }
+  },
+  "tr": {
+    "ipaInstall": {
+      "title": "Rusça IPA sözlükleri",
+      "manual": "IPA simgelerini elle girmeye devam edebilirsiniz. Sözlük yüklemek önerileri etkinleştirmez.",
+      "hash": "SHA-256 sağlama toplamı: {{hash}}",
+      "previous": "Önceki deneme: {{version}}",
+      "stopping": "Durduruluyor…",
+      "accept": "Bu sürümü yüklemeden önce {{license}} lisansının koşullarını inceleyin.",
+      "confirm": "Kabul et ve yükle",
+      "conflict": "Yüklü RUAccent paketiyle çakışıyor.",
+      "denied": "Erişim reddedildi.",
+      "cleanup": "Temizleme başarısız oldu. Tekrar denemeden önce depolama alanını kontrol edin."
+    }
   }
 }

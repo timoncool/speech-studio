@@ -310,5 +310,57 @@
         "attempt_slice": "Trecho de teste divergente"
       }
     }
+  },
+  "tr": {
+    "fk041": {
+      "open": "Kör seslendirme karşılaştırması",
+      "notice": "Her iki sürümü de dinleyin. Tercihinizi belirttiğinizde sonuçlar gösterilir, ancak hiçbir çekim seçilmez veya onaylanmaz.",
+      "prefer": "{{side}} tarafını tercih et ve sonuçları göster",
+      "start": "İki sürümü de oluştur (toplam {{n}} çekim)",
+      "clear": "Her iki sürüm de net duyuluyor",
+      "unconfirmed": "Netlik doğrulanmadı",
+      "preferred": "Tercihiniz",
+      "control": "{{side}} · Kontrol ×{{rate}}",
+      "attempt": "{{side}} · Deneme ×{{rate}}",
+      "excluded": "Kayıtlı klipler karşılaştırılamıyor",
+      "listen": "Kayıtlı klipler dinlenerek değerlendirilmeli",
+      "comparable": "Kayıtlı klipler karşılaştırılabilir",
+      "absent": "Eşleştirilmiş veri yok",
+      "incompatible": "Ölçekler uyumsuz",
+      "noText": "Metin kontrolü kullanılamıyor",
+      "wer": "Sözcük hataları: {{value}}",
+      "cer": "Karakter hataları: {{value}}",
+      "active_per_s": "Konuşma süresinin her saniyesindeki sözcük sayısı",
+      "inner_fraction": "Duraklama oranı",
+      "span_st": "Perde aralığı (yarım ses)",
+      "final_st_per_s": "Sondaki perde eğimi (yarım ses/sn)",
+      "contrast_db": "Karşıtlık (dB)",
+      "focus_db": "Vurgu (dB)",
+      "cosine": "Ses benzerliği: {{value}}",
+      "qc": {
+        "passed": "Kontrol başarılı",
+        "failed": "Kontrol başarısız",
+        "pending": "Kontrol bekleniyor",
+        "unavailable": "Kontrol kullanılamıyor"
+      },
+      "reason": {
+        "cancelled": "İptal edildi",
+        "same_take": "Aynı çekim",
+        "role": "Roller farklı",
+        "reading": "Okunuşlar farklı",
+        "state": "Durumlar farklı",
+        "engine": "Motorlar farklı",
+        "parameters": "Ayarlar farklı",
+        "seed": "Rastgele sayı üreteci tohumları farklı",
+        "context": "Bağlamlar farklı",
+        "voice": "Sesler farklı",
+        "reference": "Referanslar farklı",
+        "cohort": "Çalıştırmalar farklı",
+        "budget": "Bütçeler farklı",
+        "segments": "Bölümler farklı",
+        "control_slice": "Kontrol klibi eşleşmiyor",
+        "attempt_slice": "Deneme klibi eşleşmiyor"
+      }
+    }
   }
 }

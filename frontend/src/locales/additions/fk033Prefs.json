@@ -118,5 +118,25 @@
       "read": "Impossible de lire les paramètres de l’expérience.",
       "write": "Impossible de confirmer la modification. Le dernier choix confirmé est affiché."
     }
+  },
+  "tr": {
+    "fk033Prefs": {
+      "title": "Deneysel seslendirme",
+      "next": "Sonraki açılışta {{mode}}",
+      "status": "{{support}}. Şu anda: {{current}}",
+      "available": "Kullanılabilir",
+      "unsupported": "Desteklenmiyor",
+      "on": "açık",
+      "off": "kapalı",
+      "loading": "Kullanılabilirlik kontrol ediliyor…",
+      "restart": "Seçiminizin uygulanması için yeniden başlatmanız gerekiyor.",
+      "action": "Şimdi yeniden başlat",
+      "requested": "Yeniden başlatma isteği gönderildi.",
+      "cancelled": "Yeniden başlatma iptal edildi.",
+      "blocked": "Yeniden başlatılamıyor. Açık kitabın kaydedildiğinden ve tüm görevlerin tamamlandığından emin olup tekrar deneyin.",
+      "denied": "Bu ayar yalnızca ana masaüstü penceresinden değiştirilebilir.",
+      "read": "Deney ayarları okunamadı.",
+      "write": "Değişiklik doğrulanamadı. Son doğrulanan seçim gösteriliyor."
+    }
   }
 }

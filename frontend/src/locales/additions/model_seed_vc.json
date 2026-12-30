@@ -52,5 +52,14 @@
       "speech": "Seed-VC v2 无需训练即可从本地样本迁移音色。仅限说话声。",
       "compare": "请用同一段录音对比 RVC 的结果和原声，注意俄语辅音、音高变化和拼接处。"
     }
+  },
+  "tr": {
+    "seedVC": {
+      "steps": "Difüzyon adımları",
+      "intelligibility": "Konuşma netliği için yönlendirme",
+      "similarity": "Ses benzerliği için yönlendirme",
+      "speech": "Seed-VC v2, eğitim gerektirmeden yerel bir örnekten ses tınısını aktarır. Yalnızca konuşma için uygundur.",
+      "compare": "Aynı çekimi RVC sürümüyle ve özgün hâliyle karşılaştırın. Rusçadaki ünsüzlere, perde değişimlerine ve birleşim noktalarına dikkat edin."
+    }
   }
 }

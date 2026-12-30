@@ -46,5 +46,13 @@
       "overlap": "Sobreposição (s)",
       "invalid": "A sobreposição deve ser mais curta que a janela."
     }
+  },
+  "tr": {
+    "sidon": {
+      "hint": "Model, pencereler arasında sesleri eşleştirmek ve geçişleri yumuşatmak için örtüşen bölümü kullanır.",
+      "duration": "Pencere (sn)",
+      "overlap": "Örtüşme (sn)",
+      "invalid": "Örtüşme süresi pencere süresinden kısa olmalıdır."
+    }
   }
 }

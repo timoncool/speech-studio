@@ -148,5 +148,30 @@
       "unsaved": "Enregistrement non confirmé. Actualisez avant de modifier à nouveau.",
       "refresh": "Actualiser"
     }
+  },
+  "tr": {
+    "stressTrial": {
+      "unavailable": "Bu çekim için deneme dinlemesi yapılamıyor.",
+      "wait": "Lütfen bekleyin…",
+      "choose": "Metindeki eşleşmelerden birini seçin (karakter konumları)",
+      "syllable": "Tonuyla birlikte tek bir pinyin hecesi (1–5)",
+      "preview": "Önizle",
+      "rejected": "İstek reddedildi. Okunuşu ve proje sürümünü kontrol edin.",
+      "requested": "İstenen pinyin:",
+      "hint": "Sözcük ipucu:",
+      "input": "Deneme için motora gönderilen girdi:",
+      "render": "Deneme oluştur",
+      "original": "Özgün çekim",
+      "candidate": "Deneme çekimi",
+      "adopt": "Deneme çekimini kullan",
+      "cancel": "İptal",
+      "personal": "Duyduklarım · yalnızca kişisel not",
+      "unheard": "Henüz dinlemedim",
+      "unsure": "Emin değilim",
+      "save": "Duyduklarımı kaydet",
+      "clear": "Notu temizle",
+      "unsaved": "Kaydetme işlemi doğrulanamadı. Yeniden düzenlemeden önce yenileyin.",
+      "refresh": "Yenile"
+    }
   }
 }

@@ -70,5 +70,17 @@
       "active": "正在使用：",
       "unavailable": "不可用"
     }
+  },
+  "tr": {
+    "liveModel": {
+      "text": "Metin tabanlı yankı kontrolü",
+      "input": "Giriş sinyalini işleme",
+      "echo": "Hoparlör yankısını bastır",
+      "turn": "Konuşma sırasının sonu",
+      "timer": "Duraklama",
+      "smart": "Anlama göre (Smart Turn)",
+      "active": "Etkin:",
+      "unavailable": "Kullanılamıyor"
+    }
   }
 }

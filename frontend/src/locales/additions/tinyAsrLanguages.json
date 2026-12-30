@@ -58,5 +58,15 @@
       "empty": "未找到匹配的语言。",
       "shared": "请在下方选择语言包。每个语言包包含组内所有语言，共用引擎和语音活动检测器。"
     }
+  },
+  "tr": {
+    "tinyAsrLanguages": {
+      "title": "TinyASR dilleri",
+      "search": "Dile veya koda göre ara",
+      "all": "Tüm paketler",
+      "unavailable": "Doğrulanmış dil paketi yok.",
+      "empty": "Eşleşen dil yok.",
+      "shared": "Aşağıdan bir paket seçin. Her grup, altında listelenen tüm dilleri kapsar. Gruptaki diller aynı motoru ve konuşma etkinliği algılayıcısını kullanır."
+    }
   }
 }

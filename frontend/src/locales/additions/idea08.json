@@ -190,5 +190,37 @@
       "invalid": "Résultat inconnu ou minutage incorrect",
       "unchanged": "Minutage inchangé"
     }
+  },
+  "tr": {
+    "idea08": {
+      "title": "Altyazı zamanlaması",
+      "file": "Özgün SRT veya ASS (UTF-8)",
+      "analyze": "Zamanlamayı kontrol et",
+      "wait": "Kontrol ediliyor…",
+      "save": "Kopyayı kaydet ({{n}})",
+      "review": "İncelenecek satırlar:",
+      "before": "Özgün hâlini oynat (sn)",
+      "after": "Öneriyi oynat (sn)",
+      "accept": "Kabul et",
+      "skip": "Atla",
+      "accepted": "Kabul edildi",
+      "skipped": "Atlandı",
+      "format": "Biçimi açıkça belirlenebilen, zamanları geçerli ve sıralı olan UTF-8 kodlu bir SRT veya ASS dosyası gerekiyor.",
+      "stale": "Kayıt veya sonuçlar değişti. Zamanlamayı tekrar kontrol edin.",
+      "words_and_pause": "Sözcükler ve duraklama eşleşti",
+      "cue_overlap": "Altyazılar çakışıyor. Komşu satırları kontrol edin.",
+      "repeated_phrase": "Aynı ifade yakın bir yerde tekrarlanıyor",
+      "speaker_conflict": "Konuşmacı eşleşmiyor",
+      "speech_overlap": "Konuşmalar çakışıyor. Komşu satırları kontrol edin.",
+      "uncertain_alignment": "Sözcük zamanlaması belirsiz",
+      "outside_recording": "Kayıt sınırlarının dışında",
+      "no_words": "Sözcük yok",
+      "no_exact_match": "Tam eşleşme yok",
+      "unreliable_words": "Sözcük zamanlaması güvenilir değil",
+      "silent_word": "Konuşma yerine sessizlik var",
+      "no_clear_pause": "Belirgin duraklama yok",
+      "invalid": "Bilinmeyen sonuç veya geçersiz zamanlama",
+      "unchanged": "Zamanlama değişmedi"
+    }
   }
 }

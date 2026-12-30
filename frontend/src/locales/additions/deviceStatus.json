@@ -136,5 +136,28 @@
         "unknown": "Tarefa desconhecida"
       }
     }
+  },
+  "tr": {
+    "deviceStatus": {
+      "cpu": "İşlemci",
+      "mixed": "Metal + CPU (karma)",
+      "card": "Grafik işlemcisi {{number}}",
+      "active": "Etkin: {{number}}",
+      "shared": "Paylaşılan RAM",
+      "used": "Cihazda kullanılan",
+      "total": "Toplam",
+      "free": "Kullanılabilir",
+      "sensor": "Sistemin GPU sensörü (cihaz atamasını göstermez)",
+      "load": "Yük",
+      "tasks": {
+        "asr": "Konuşma tanıma",
+        "diar": "Konuşmacıları ayırma",
+        "tts": "Konuşma sentezi",
+        "clon": "Ses klonlama",
+        "voice-gate": "Ses doğrulama",
+        "wake-word": "Uyandırma sözcüğü",
+        "unknown": "Bilinmeyen görev"
+      }
+    }
   }
 }

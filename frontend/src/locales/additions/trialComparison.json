@@ -46,5 +46,13 @@
       "apply": "Utiliser l’extrait choisi",
       "cancel": "Annuler la comparaison"
     }
+  },
+  "tr": {
+    "trialComparison": {
+      "start": "Önizlemeleri kimliklerini görmeden karşılaştır",
+      "choose": "Tercih ettiğiniz önizlemeyi seçin",
+      "apply": "Seçili önizlemeyi kullan",
+      "cancel": "Karşılaştırmayı iptal et"
+    }
   }
 }

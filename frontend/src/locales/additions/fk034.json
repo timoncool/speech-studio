@@ -154,5 +154,31 @@
       "saved": "Échantillon confirmé.",
       "save": "Confirmer l’échantillon"
     }
+  },
+  "tr": {
+    "sample": {
+      "title": "Seslendirme örneği kaydet",
+      "denied": "Bu pencerede bu blok için kayıt izni yok.",
+      "busy": "Mikrofon kullanımda. Önce diğer kaydı bitirin.",
+      "failed": "Kayıt yapılamıyor. Mikrofon erişimini ve proje sürümünü kontrol edin.",
+      "invalid": "Kaynağı ve kare aralığını kontrol edin.",
+      "take": "{{n}} numaralı çekim değişmedi. Kayıtlı çekimin analizi kullanılamıyor.",
+      "purpose": "Amaç",
+      "style": "Yeni üslup örneği",
+      "line": "Yeni replik örneği",
+      "storage": "Saklama",
+      "session": "Yalnızca bu oturumda",
+      "project": "Projede",
+      "limits": "Sentez, ses klonlama veya arşivleme izni yok. Önizleme ve parametre çıkarma kullanılamıyor.",
+      "allow": "Seçilen amaç için mikrofonla kayda izin ver.",
+      "frames": "Kaynak: {{n}} kare. En az bir kare içeren bir aralık seçin.",
+      "from": "İlk kare",
+      "to": "Bitiş (hariç)",
+      "keep": "Kaydın tamamını projede sakla ve bu aralığı işaretle.",
+      "temp": "Bu oturum için yalnızca bu aralığı sakla.",
+      "pending": "İşleniyor…",
+      "saved": "Örnek onaylandı.",
+      "save": "Örneği onayla"
+    }
   }
 }

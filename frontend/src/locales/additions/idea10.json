@@ -112,5 +112,24 @@
       "keep": "Enregistrer une copie",
       "return": "Revenir à l’original"
     }
+  },
+  "tr": {
+    "idea10": {
+      "title": "Bölgesel efekt",
+      "help": "Dalga biçimi üzerinde iki sınırı da saniye cinsinden ayarlayın. Bitiş noktası aralığa dahil değildir. Her iki taraftan birer saniyeyi de dinleyerek karşılaştırın, ardından kaydetmeden önce sonucu oynatın.",
+      "refine": "Yaklaşık sınırları sözcük işaretlerinden uzaklaştırın.",
+      "level": "Kazanç (dB)",
+      "missing": "Gürültü azaltma kullanılamıyor. Yüklü modelleri kontrol edin.",
+      "batch": "Tüm seçim yerine yalnızca kontrol edilmiş duraklamaları işle",
+      "unknown": "Kontrol edilmemiş sinyal",
+      "energy_without_words": "Sözcük içermeyen ses: konuşma, kahkaha veya nefes sesi olup olmadığını kontrol edin.",
+      "quiet": "Sessiz duraklama",
+      "speech": "Metne dökülmüş konuşma içeriyor.",
+      "preview": "Önizleme oluştur",
+      "result": "Efektli",
+      "fade": "[{{start}}, {{end}}) sn · Her iki uçta geçiş süresi: {{ms}} ms",
+      "keep": "Bir kopya kaydet",
+      "return": "Özgün hâline dön"
+    }
   }
 }

@@ -4,5 +4,10 @@
   "zh": { "selectionToolbar": { "actions": "操作" } },
   "es": { "selectionToolbar": { "actions": "Acciones" } },
   "pt": { "selectionToolbar": { "actions": "Ações" } },
-  "fr": { "selectionToolbar": { "actions": "Actions groupées" } }
+  "fr": { "selectionToolbar": { "actions": "Actions groupées" } },
+  "tr": {
+    "selectionToolbar": {
+      "actions": "İşlemler"
+    }
+  }
 }

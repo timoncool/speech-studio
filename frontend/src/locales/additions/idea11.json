@@ -94,5 +94,21 @@
       "after": "Phrase suivante · {{name}}",
       "keep": "Enregistrer les deux pistes sur une nouvelle copie"
     }
+  },
+  "tr": {
+    "idea11": {
+      "title": "Diyaloğu ayır · DialogueSidon2",
+      "missing": "DialogueSidon2 modelinin yerel olarak kullanılabildiği doğrulanmadı.",
+      "mix": "Özgün miks",
+      "track": "Ses izi {{n}}",
+      "save": "{{n}} numaralı ses izini WAV olarak kaydet…",
+      "invalid": "Kayıtlı ses izi çifti eksik veya geçersiz.",
+      "risk": "Sesler iz değiştirebilir veya birbirine karışabilir. Kaydetmeden önce miksle karşılaştırın.",
+      "unknown": "Atanmamış",
+      "swap": "Ses izlerinin yerini değiştir",
+      "before": "Önceki ifade · {{name}}",
+      "after": "Sonraki ifade · {{name}}",
+      "keep": "Her iki ses izini de yeni bir kopyaya kaydet"
+    }
   }
 }
