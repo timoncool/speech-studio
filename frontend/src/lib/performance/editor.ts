@@ -1,9 +1,11 @@
 import { createContext } from "react";
 import type { CaptureDriver } from "./transport";
+import type { Audition } from "./managedTake";
 import type { StyleProvider } from "./roleStyles";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
 
 export type ActingScope = {
+  audition?: Audition;
   capture?: CaptureDriver;
   role: string | null;
   styleRevision?: string;

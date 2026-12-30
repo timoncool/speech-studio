@@ -136,8 +136,15 @@ impl AppState {
     pub async fn author_open_performance(
         pid: &str, editor: &str, revision: Option<u64>,
     ) -> Result<(serde_json::Value, String), String> {
+        Self::author_discover_performance(pid, editor, revision, None).await
+    }
+
+    /// Rediscover after candidate publication without revoking the private audition ticket.
+    pub async fn author_discover_performance(
+        pid: &str, editor: &str, revision: Option<u64>, existing: Option<&str>,
+    ) -> Result<(serde_json::Value, String), String> {
         let port = service::bound_port().ok_or("acting_unavailable")?;
-        let request = Self::author_performance_request(port, pid, editor, None, revision, false)?;
+        let request = Self::author_performance_request(port, pid, editor, existing, revision, false)?;
         let (headers, value) = performance_reply(request).await?;
         let nonce = headers.get("x-acting-nonce").and_then(|h| h.to_str().ok()).ok_or("acting_response")?;
         Ok((value, nonce.to_owned()))

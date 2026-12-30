@@ -2,6 +2,7 @@ import type { SpeechProject, UnlinkBody, UnlinkTransport } from "../speech";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
 import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
+import type { AuditionOperation, PendingTrial } from "./managedTake";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
 import type { LanguagePlan, Purpose, Reading, Storage } from "./types";
 
@@ -22,11 +23,12 @@ export type CaptureDriver = {
 };
 
 export type PerformanceIPC = {
+  audition?(pid: string, editor: string, revision: number, operation: AuditionOperation, body: unknown): Promise<unknown>;
   stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest): Promise<unknown>;
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
   commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
   capture?(pid: string, editor: string, revision: number, action: CaptureAction, body: Record<string, unknown>): Promise<unknown>;
-  open(pid: string, editor: string, revision: number): Promise<unknown>;
+  open(pid: string, editor: string, revision: number, resume?: boolean): Promise<unknown>;
   close(pid: string, editor: string): Promise<void>;
   unlink(pid: string, editor: string, bid: string, body: UnlinkBody): Promise<unknown>;
 };
@@ -61,6 +63,8 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let revisionAtOpen: number | undefined;
   let readingUndo: { bid: string; revision: number; value: NonNullable<ReadingTarget["undo"]> } | undefined;
   let discovery = 0;
+  let pending: PendingTrial | undefined;
+  let expires = 0;
   let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
   const current = () => !closed && active === window && window.ready();
   const release = async () => {
@@ -74,12 +78,19 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   };
   return {
     current,
+    pending: () => pending,
+    remember(trial: PendingTrial | undefined) { pending = trial; },
     async open(revision: number) {
       if (!current()) throw new Error("acting_window_only");
       const serial = ++discovery;
       revisionAtOpen = undefined;
       grant = undefined;
-      const response = await window.ipc.open(pid, editor, revision);
+      const resume = pending && (revision === pending.revision || revision === pending.revision + 1) && Date.now() < expires;
+      if (!resume) {
+        pending = undefined;
+        expires = Date.now() + 600_000;
+      }
+      const response = resume ? await window.ipc.open(pid, editor, revision, true) : await window.ipc.open(pid, editor, revision);
       if (serial !== discovery) throw Error("stale_source");
       opened = true;
       revisionAtOpen = revision;
@@ -92,6 +103,19 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
+    },
+    audition(revision: number, valid: () => boolean, base: number) {
+      const send = window.ipc.audition?.bind(window.ipc);
+      const serial = discovery;
+      const live = () => current() && opened && serial === discovery && revisionAtOpen === revision && Date.now() < expires && valid();
+      if (!send || !live()) return;
+      return async (operation: AuditionOperation, body: unknown) => {
+        if (!live()) throw Error("stale_source");
+        const published = operation === "audio" || operation === "recheck" || operation === "accept";
+        const result = await send(pid, editor, base + Number(published), operation, body);
+        if (!live()) throw Error("stale_source");
+        return result;
+      };
     },
     style(revision: number, styles: StyleProvider["styles"], valid: () => boolean, refresh: StyleProvider["refresh"]): StyleProvider | undefined {
       const send = window.ipc.stylePlan?.bind(window.ipc);

@@ -5,6 +5,7 @@ import { checkedCatalog, parameters, requestStyle, type Catalog, type Preview, t
 import { useEscapeLayer } from "../../lib/escape";
 import RoleMannerCopy from "./RoleMannerCopy";
 import SceneTransitions from "./SceneTransitions";
+import ActingAudition from "./ActingAudition";
 
 type Props = { target: StyleTarget; onClose: () => void };
 
@@ -22,6 +23,7 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
   useLayoutEffect(() => { dialog.current?.focus(); }, []);
   const [loaded, setLoaded] = useState<{ editor: ActingEditor; catalog: Catalog }>();
   const [scenes, setScenes] = useState(false);
+  const [audition, setAudition] = useState(false);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!editor?.style) return;
@@ -50,10 +52,17 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
           <p>{destination === "default" ? t("manner.base") : "mood" in destination ? destination.mood.mood_id : destination.block.block_id}
             {" · "}{block && !block.styleRevision ? t("manner.inherited") : t("manner.direct")} · {binding ?? t("manner.none")}</p>
           {"scene_transitions" in catalog && catalog.scene_transitions === true &&
-            <button type="button" aria-pressed={scenes} onClick={() => { if (!writingRef.current) setScenes(!scenes); }}>
+            <button type="button" aria-pressed={scenes} onClick={() => {
+              if (!writingRef.current) { setAudition(false); setScenes(!scenes); }
+            }}>
               {t("fk039.title")}
             </button>}
-          <div hidden={scenes}>
+          {block?.audition && <button type="button" className="mx-2" aria-pressed={audition}
+            onClick={() => { if (!writingRef.current) { setScenes(false); setAudition(!audition); } }}>
+            {t("fk040.title")}
+          </button>}
+          {audition && block?.audition && <ActingAudition driver={block.audition} writing={writingRef} onClose={onClose} />}
+          <div hidden={scenes || audition}>
             <Draft provider={editor.style} catalog={catalog} target={target} binding={binding}
               onClose={onClose} writingRef={writingRef} />
           </div>

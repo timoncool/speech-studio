@@ -1,0 +1,134 @@
+{
+  "en": {
+    "fk040": {
+      "title": "Audition",
+      "dismiss": "Leave trial without accepting",
+      "saved": "Saved reading · {{language}}",
+      "protected": "This block is pinned or approved. The trial will not replace its active take.",
+      "limits": "Listen to the full trial before checking. Speech checks do not prove the intended performance.",
+      "late": "Stopping cannot remove audio already published.",
+      "current": "Current take",
+      "candidate": "Trial take",
+      "plan": "Confirm reading and language and review plan",
+      "constraints": "Constraints:",
+      "confirm": "I accept this plan and the listed losses",
+      "start": "Start one trial",
+      "status": "Recover trial status",
+      "cancel": "Stop trial",
+      "cancelled": "Trial stopped",
+      "check": "Recheck trial",
+      "accept": "Accept trial",
+      "unavailable": "The operation failed or evidence is unavailable. Acceptance is blocked."
+    }
+  },
+  "ru": {
+    "fk040": {
+      "title": "Проба",
+      "dismiss": "Закрыть пробу без принятия",
+      "saved": "Сохранённое чтение · {{language}}",
+      "protected": "Блок закреплён или одобрен. Проба не заменит действующий дубль.",
+      "limits": "Прослушайте пробу целиком до проверки. Проверка речи не подтверждает актёрский замысел.",
+      "late": "Остановка не удалит уже опубликованный звук.",
+      "current": "Действующий дубль",
+      "candidate": "Пробный дубль",
+      "plan": "Подтвердить чтение и язык и посмотреть план",
+      "constraints": "Ограничения:",
+      "confirm": "Принимаю этот план и перечисленные потери",
+      "start": "Запустить одну пробу",
+      "status": "Восстановить статус пробы",
+      "cancel": "Остановить пробу",
+      "cancelled": "Проба остановлена",
+      "check": "Проверить пробу заново",
+      "accept": "Принять пробу",
+      "unavailable": "Операция не удалась или нет данных для проверки. Принятие заблокировано."
+    }
+  },
+  "zh": {
+    "fk040": {
+      "title": "试音",
+      "dismiss": "退出试音，不采用",
+      "saved": "已保存的读法 · {{language}}",
+      "protected": "此段已固定或获批。试音不会替换当前录音。",
+      "limits": "请先完整听完试音再检查。语音检查无法证明表演符合预期。",
+      "late": "停止操作无法删除已发布的音频。",
+      "current": "当前录音",
+      "candidate": "试音录音",
+      "plan": "确认读法和语言并查看方案",
+      "constraints": "限制：",
+      "confirm": "我接受此方案及列出的损失",
+      "start": "开始一次试音",
+      "status": "恢复试音状态",
+      "cancel": "停止试音",
+      "cancelled": "试音已停止",
+      "check": "重新检查试音",
+      "accept": "采用试音",
+      "unavailable": "操作失败或缺少验证依据，无法采用。"
+    }
+  },
+  "es": {
+    "fk040": {
+      "title": "Prueba de voz",
+      "dismiss": "Salir sin aceptar la prueba",
+      "saved": "Lectura guardada · {{language}}",
+      "protected": "El bloque está fijado o aprobado. La prueba no sustituirá la toma activa.",
+      "limits": "Escucha la prueba completa antes de verificarla. La verificación del habla no garantiza la interpretación deseada.",
+      "late": "Detener la prueba no elimina el audio ya publicado.",
+      "current": "Toma actual",
+      "candidate": "Toma de prueba",
+      "plan": "Confirmar lectura e idioma y revisar el plan",
+      "constraints": "Restricciones:",
+      "confirm": "Acepto este plan y las pérdidas indicadas",
+      "start": "Iniciar una prueba",
+      "status": "Recuperar el estado de la prueba",
+      "cancel": "Detener la prueba",
+      "cancelled": "Prueba detenida",
+      "check": "Volver a verificar la prueba",
+      "accept": "Aceptar la prueba",
+      "unavailable": "La operación falló o faltan pruebas para verificarla. No se puede aceptar."
+    }
+  },
+  "pt": {
+    "fk040": {
+      "title": "Teste de voz",
+      "dismiss": "Sair sem aceitar o teste",
+      "saved": "Leitura salva · {{language}}",
+      "protected": "O bloco está fixado ou aprovado. O teste não substituirá a tomada ativa.",
+      "limits": "Ouça o teste inteiro antes de verificar. A verificação da fala não garante a interpretação desejada.",
+      "late": "Parar não remove o áudio já publicado.",
+      "current": "Tomada atual",
+      "candidate": "Tomada de teste",
+      "plan": "Confirmar leitura e idioma e revisar o plano",
+      "constraints": "Restrições:",
+      "confirm": "Aceito este plano e as perdas indicadas",
+      "start": "Iniciar um teste",
+      "status": "Recuperar o estado do teste",
+      "cancel": "Parar o teste",
+      "cancelled": "Teste interrompido",
+      "check": "Verificar o teste novamente",
+      "accept": "Aceitar o teste",
+      "unavailable": "A operação falhou ou faltam evidências para a verificação. Não é possível aceitar."
+    }
+  },
+  "fr": {
+    "fk040": {
+      "title": "Essai vocal",
+      "dismiss": "Quitter sans accepter l’essai",
+      "saved": "Lecture enregistrée · {{language}}",
+      "protected": "Ce bloc est épinglé ou approuvé. L’essai ne remplacera pas la prise active.",
+      "limits": "Écoutez tout l’essai avant la vérification. Le contrôle de la parole ne garantit pas l’interprétation souhaitée.",
+      "late": "Arrêter ne supprime pas le son déjà publié.",
+      "current": "Prise actuelle",
+      "candidate": "Prise d’essai",
+      "plan": "Confirmer la lecture et la langue et examiner le plan",
+      "constraints": "Contraintes :",
+      "confirm": "J’accepte ce plan et les pertes indiquées",
+      "start": "Lancer un essai",
+      "status": "Retrouver l’état de l’essai",
+      "cancel": "Arrêter l’essai",
+      "cancelled": "Essai arrêté",
+      "check": "Vérifier à nouveau l’essai",
+      "accept": "Accepter l’essai",
+      "unavailable": "Échec de l’opération ou données de vérification indisponibles. Acceptation bloquée."
+    }
+  }
+}

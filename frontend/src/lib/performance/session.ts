@@ -4,6 +4,7 @@ import type { useSpeechProject } from "../useSpeechProject";
 import type { ActingEditor, ActingScope } from "./editor";
 import { currentWindow, ownerFor, subscribe } from "./transport";
 import { PROJECT_CHANGED } from "../mcpBridge";
+import { createAudition } from "./managedTake";
 
 type Installed = NonNullable<ReturnType<typeof useSpeechProject>["installed"]>;
 type Discovery = {
@@ -33,7 +34,9 @@ function projectScopes(pid: string, { project, revision }: Installed, response: 
       actions: linkedTakes.length ? ["unlink"] : [], reason: linkedTakes.length ? undefined : "unavailable_handler",
     });
   }
-  if (scopes.size !== blocks.size) throw invalid;
+  for (const block of blocks.values()) {
+    if (!block.hidden && block.text.trim() && !scopes.has(block.id)) throw invalid;
+  }
   return { pid, revision, scopes };
 }
 
@@ -67,14 +70,36 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
         const response = await owner.open(installed.revision);
         if (!valid() || !installed.current()) return;
         const context = projectScopes(pid, installed, response);
+        const refresh = (rev?: number) => globalThis.window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, {
+          detail: { changed: "project", pid, rev },
+        }));
+        const current = () => valid() && installed.current();
+        const { styles = [], bindings } = installed.project.performance ?? {};
+        context.style = owner.style(installed.revision, styles, current, refresh);
+        const previous = owner.pending();
+        const send = owner.audition(installed.revision, current, installed.revision);
+        if (send && context.style) {
+          const byBlock = new Map(bindings?.map(binding => [binding.blockId, binding]));
+          for (const chapter of installed.project.chapters) for (const block of chapter.blocks) {
+            const scope = context.scopes.get(block.id);
+            if (!scope?.role || scope.source === "off" || block.hidden || !block.text.trim()) continue;
+            const pending = previous?.block.id === block.id && previous.role === scope.role
+              && previous.block.text === block.text && previous.block.active === block.active ? previous : undefined;
+            const binding = byBlock.get(block.id);
+            const selected = binding?.reading?.selected;
+            const text = selected && installed.project.reading_revisions?.[`${selected.id}@${selected.rev}`];
+            if (binding?.reading?.approved && binding.languagePlan && text?.trim()) {
+              const request = pending ? owner.audition(installed.revision, current, pending.revision) : send;
+              if (request) scope.audition = createAudition(pid, pending?.revision ?? installed.revision, pending?.block ?? block,
+                text, binding.languagePlan.speechLang.effective, scope.role, request, current, refresh, owner.remember, pending);
+            }
+          }
+        }
         const request = owner.ipa(response, installed.revision);
         if (!request) {
           context.ipa = null;
           context.ipaReason = "acting_window_only";
         } else {
-          const refresh = (rev?: number) => globalThis.window.dispatchEvent(new CustomEvent(PROJECT_CHANGED, {
-            detail: { changed: "project", pid, rev },
-          }));
           context.ipa = async (book, bid, rev, action) => {
             if (!valid() || !installed.current() || !context.scopes.has(bid)) throw Error("stale_source");
             try {

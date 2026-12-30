@@ -1,5 +1,5 @@
 import { useStore } from "./store";
-import { connectPerformance, refreshPerformance } from "./lib/performance/transport";
+import { connectPerformance, refreshPerformance, type PerformanceIPC } from "./lib/performance/transport";
 
 export type ActingSettings = { m1: boolean; m2: boolean };
 export type ActingSnapshot = {
@@ -8,10 +8,10 @@ export type ActingSnapshot = {
   pending: ActingSettings;
   restart_required: boolean;
 };
-export type ActingAdapter = {
+export type ActingAdapter = Pick<PerformanceIPC, "stylePlan" | "audition"> & {
   read(): Promise<ActingSnapshot>;
   save(settings: ActingSettings): Promise<ActingSnapshot>;
-  open?(pid: string, editor: string, revision?: number): Promise<unknown>;
+  open?(pid: string, editor: string, revision?: number, resume?: boolean): Promise<unknown>;
   close?(pid: string, editor: string): Promise<void>;
   unlink?(pid: string, editor: string, bid: string, action: unknown): Promise<unknown>;
   restart?(): Promise<boolean>;
@@ -63,9 +63,10 @@ export function connectActing(api: ActingAdapter): void {
     read: api.read.bind(api), save: api.save.bind(api),
     open: api.open?.bind(api), close: api.close?.bind(api), unlink: api.unlink?.bind(api),
     restart: api.restart?.bind(api),
+    stylePlan: api.stylePlan?.bind(api), audition: api.audition?.bind(api),
   };
-  const { open, close, unlink } = adapter;
-  if (open && close && unlink) connectPerformance({ open, close, unlink }, speechReady);
+  const { open, close, unlink, stylePlan, audition } = adapter;
+  if (open && close && unlink) connectPerformance({ open, close, unlink, stylePlan, audition }, speechReady);
 }
 
 let restartCheck: (() => boolean) | undefined;

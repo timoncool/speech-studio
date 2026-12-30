@@ -18,7 +18,10 @@ const UNLINK: &str = "acting_unlink";
 const RESTART: &str = "acting_restart";
 const IPA: &str = "author_ipa";
 const DICTIONARY: &str = "author_dictionary";
-const COMMANDS: [&str; 7] = [COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY];
+const STYLE: &str = "acting_style";
+const AUDITION: &str = "acting_audition";
+const AUDIO: &str = "acting_audition_audio";
+const COMMANDS: [&str; 10] = [COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY, STYLE, AUDITION, AUDIO];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
 const UNAVAILABLE: &str = "acting_unavailable";
@@ -310,9 +313,18 @@ impl EditorLeases {
 #[tauri::command]
 pub(super) async fn acting_open(
     window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
-    pid: String, editor: String, revision: Option<u64>,
+    pid: String, editor: String, revision: Option<u64>, resume: Option<bool>,
 ) -> Result<Value, String> {
     check_window(&window, &shell)?;
+    if resume == Some(true) {
+        let leases = &shell.leases;
+        return speech_only(OPEN, editor_claim(&window, &shell, OPEN, &call_id), |session| async move {
+            let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+            let (snapshot, returned) = AppState::author_discover_performance(&pid, &editor, revision, Some(&nonce)).await?;
+            if returned != nonce { return Err(RESPONSE.into()); }
+            Ok(snapshot)
+        }).await;
+    }
     let discover = speech_only(OPEN, editor_claim(&window, &shell, OPEN, &call_id), |session| async {
         let (snapshot, nonce) = AppState::author_open_performance(&pid, &editor, revision).await?;
         Ok((snapshot, nonce, session))
@@ -329,6 +341,47 @@ pub(super) async fn acting_close(
     speech_only(CLOSE, editor_claim(&window, &shell, CLOSE, &call_id), |session| async move {
         let nonce = leases.nonce(&pid, &editor, &session, true).await?;
         AppState::author_close_performance(&pid, &editor, &nonce).await
+    }).await
+}
+
+#[tauri::command]
+pub(super) async fn acting_style(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, body: Value,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(STYLE, editor_claim(&window, &shell, STYLE, &call_id), |session| async move {
+        let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+        let revision = body["expected_revision"].as_u64().ok_or("bad_request")?;
+        AppState::author_style_plan(&pid, &editor, &nonce, revision, body).await
+    }).await
+}
+
+#[tauri::command]
+pub(super) async fn acting_audition(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, revision: u64, operation: String, body: Value,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(AUDITION, editor_claim(&window, &shell, AUDITION, &call_id), |session| async move {
+        let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+        AppState::author_audition(&pid, &editor, &nonce, revision, &operation, body).await
+    }).await
+}
+
+#[tauri::command]
+pub(super) async fn acting_audition_audio(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, revision: u64, body: Value,
+) -> Result<tauri::ipc::Response, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(AUDIO, editor_claim(&window, &shell, AUDIO, &call_id), |session| async move {
+        let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+        let wav = AppState::author_audition_audio(&pid, &editor, &nonce, revision, body).await?;
+        Ok(tauri::ipc::Response::new(wav))
     }).await
 }
 
@@ -477,14 +530,14 @@ pub(super) fn main_bridge_script(port: u16) -> String {
     const moduleUrl = new URL("assets/acting-editor.js", `${window.location.origin}/`).href;
     import(moduleUrl)
       .then((module) => {
-        const open = async (pid, editor, revision) => {
+        const open = async (pid, editor, revision, resume) => {
           if (!module.speechReady()) throw new Error("acting_window_only");
           const key = JSON.stringify([pid, editor]);
           const previous = owners.get(key);
           const owner = { pid, editor };
           owners.set(key, owner);
           try {
-            const snapshot = await invoke("acting_open", { pid, editor, revision });
+            const snapshot = await invoke("acting_open", { pid, editor, revision, resume });
             const previews = new Map();
             const ipa = async (book, bid, rev, action) => {
               if (!module.speechReady() || owners.get(key) !== owner || book !== pid || rev !== revision ||
@@ -536,7 +589,11 @@ pub(super) fn main_bridge_script(port: u16) -> String {
             restarting = false;
           }
         };
-        module.connectActing({ read, save, open, close, unlink, restart });
+        const stylePlan = (pid, editor, body) => invoke("acting_style", { pid, editor, body });
+        const audition = (pid, editor, revision, operation, body) => operation === "audio"
+          ? invoke("acting_audition_audio", { pid, editor, revision, body })
+          : invoke("acting_audition", { pid, editor, revision, operation, body });
+        module.connectActing({ read, save, open, close, unlink, restart, stylePlan, audition });
         speechReady = module.speechReady;
         module.onSpeechDeparture(() => {
           const departing = session;
@@ -1046,7 +1103,7 @@ mod tests {
         );
         allow_command(&mut authority, 8797);
         let remote = |address: &str| Origin::Remote { url: url(address) };
-        for command in [COMMAND, "acting_open", "acting_close", "acting_unlink", "author_ipa", "acting_restart", "author_dictionary"] {
+        for command in COMMANDS {
             assert!(authority
                 .resolve_access(command, MAIN_WINDOW, MAIN_WINDOW, &remote("http://127.0.0.1:8797/"))
                 .is_some());
@@ -1090,10 +1147,10 @@ mod tests {
         assert!(script.contains(r#"invoke("acting_settings", { settings })"#));
         assert!(script.contains("module.canRestartActing() === true"));
         assert!(script.contains(r#"send("acting_restart", { callId, checkId })"#));
-        assert!(script.contains(r#"invoke("acting_open", { pid, editor, revision })"#));
+        assert!(script.contains(r#"invoke("acting_open", { pid, editor, revision, resume })"#));
         assert!(script.contains(r#"invoke("acting_close", { pid, editor })"#));
         assert!(script.contains(r#"invoke("acting_unlink", { pid, editor, bid, action })"#));
-        assert!(script.contains("connectActing({ read, save, open, close, unlink, restart })"));
+        assert!(script.contains("connectActing({ read, save, open, close, unlink, restart, stylePlan, audition })"));
         assert!(script.contains(r#"invoke("author_ipa", { pid, editor, bid, revision, action, confirmed })"#));
         assert!(script.contains("owners.get(key) !== owner"));
         assert!(script.contains("previews.get(bid) !== JSON.stringify(action.change)"));
@@ -1132,6 +1189,8 @@ mod tests {
         assert_eq!(commands, [
             "acting_settings::author", "acting_settings::acting_open",
             "acting_settings::acting_close", "acting_settings::acting_unlink",
+            "acting_settings::acting_style", "acting_settings::acting_audition",
+            "acting_settings::acting_audition_audio",
             "acting_settings::author_ipa", "acting_settings::acting_restart",
             "acting_settings::author_dictionary",
         ]);
