@@ -12,6 +12,8 @@ use tokio::sync::OwnedRwLockReadGuard;
 mod tests;
 #[cfg(test)]
 mod upgrade_tests;
+#[cfg(test)]
+mod device_flow_tests;
 pub(crate) mod devices;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
