@@ -120,7 +120,7 @@ pub(in crate::speech) fn render(
     let book = attempt.current()?;
     let block = book.blocks().find(|b| b.id == context.block_id).ok_or("request_conflict")?;
     let (samples, mut take) = attempt.render_line(&book, block)?;
-    let mut file = attempt.checked_line(&book, block, &mut take, &samples)?;
+    let mut file = attempt.checked_line(&book, block, &mut take, &samples, &[])?;
     let guard = || attempt.guard();
     let native = Native::decode(&file, &guard)?;
     let rate = native.audio.sample_rate;
@@ -133,7 +133,7 @@ pub(in crate::speech) fn render(
         take.duration = samples.len() as f64 / rate as f64;
         (take.fit_lead, take.fit_over) = kept_fit(&book, block, take.duration);
         take.qc = None;
-        file = attempt.checked_line(&book, block, &mut take, &samples)?;
+        file = attempt.checked_line(&book, block, &mut take, &samples, &[[at, at + added]])?;
         let result = Native::decode(&file, &guard)?;
         if result.audio.sample_rate != rate || result.pcm != samples { return Err(UNVERIFIED.into()); }
         final_core = result.measure(&attempt, block, &take, &source, &permitted, context)?;
@@ -145,9 +145,6 @@ pub(in crate::speech) fn render(
             return Err(UNVERIFIED.into());
         }
         result_hash = result.audio.hash;
-        let check = take.qc.as_mut().ok_or(UNVERIFIED)?;
-        let written = check.inserted_inner_s.ok_or(UNVERIFIED)?;
-        check.inserted_inner_s = Some(written + f64::from(added) / f64::from(rate));
         take.key = hash(&(VERSION, &take.key, &attempt.keys.target_key, at, added, &result_hash))?;
     }
     let before = BTreeMap::from([
@@ -199,15 +196,51 @@ pub(in crate::speech) fn confirmed_insertion(
     {
         return Err(UNVERIFIED.into());
     }
+    let from = frame(&entry.before, "natural_from")?;
+    let final_from = frame(&entry.after, "final_from")?;
+    let final_to = frame(&entry.after, "final_to")?;
+    let expected_to = frame(&entry.before, "natural_to")?.checked_add(added).ok_or(UNVERIFIED)?;
+    let frames = (take.duration * f64::from(SR)).round() as u32;
+    if frames > 24 * SR || final_from >= final_to || final_to >= frames || expected_to >= frames
+        || natural < 2 * SR.div_ceil(100) || final_from.abs_diff(from) > SR.div_ceil(100)
+        || final_to.abs_diff(expected_to) > SR.div_ceil(100)
+    {
+        return Err(UNVERIFIED.into());
+    }
     if added == 0 && !entry.after.contains_key("insert_at") { return Ok(None); }
     let at = frame(&entry.after, "insert_at")?;
     let end = at.checked_add(added).ok_or(UNVERIFIED)?;
-    if added == 0 || at <= frame(&entry.before, "natural_from")? || at >= frame(&entry.before, "natural_to")?
+    if added == 0 || at != from + natural / 2
         || at < frame(&entry.after, "final_from")? || end > frame(&entry.after, "final_to")?
     {
         return Err(UNVERIFIED.into());
     }
     Ok(Some([at, end]))
+}
+
+pub(in crate::speech) fn observation<'a>(
+    book: &'a SpeechProject, block: &Block, take: &Take,
+) -> Option<&'a pt::TakePerformance> {
+    book.performance.as_ref()?.takes.as_ref()?.iter().find(|entry| {
+        entry.block_id == block.id && entry.take == take.n && entry.evaluator_version == VERSION
+    })
+}
+
+pub(in crate::speech) fn checked_file(
+    book: &SpeechProject, block: &Block, take: &Take, file: &Path,
+) -> Result<Option<[u32; 2]>, String> {
+    let Some(entry) = observation(book, block, take) else { return Ok(None) };
+    if take.cut.is_some() { return Ok(None); }
+    let digest = codec::content_digest(file, || crate::jobs::check_cancelled().map_err(FlacError::Cancelled))
+        .map_err(|e| e.to_string())?;
+    let info = codec::streaminfo(file).map_err(|e| e.to_string())?;
+    if info != (SR, 1, 24, (take.duration * f64::from(SR)).round() as u64)
+        || !take.file.ends_with(&format!("-{}.flac", digest.to_hex())) || entry.render_key != take.key
+    {
+        return Err(UNVERIFIED.into());
+    }
+    let (_, plan) = book.acting_history(&block.id, take.n)?;
+    confirmed_insertion(plan, take, entry, digest)
 }
 
 impl Pending {
@@ -334,6 +367,126 @@ mod tests {
         assert!(confirmed_insertion(&plan, &take, &entry, digest).is_err());
         entry.evaluator_version = "candidate-qc-v1".into();
         assert_eq!(confirmed_insertion(&plan, &take, &entry, digest).unwrap(), None);
+    }
+
+    #[test]
+    fn final_clock_excludes_only_verified_frames_and_survives_transfer() {
+        use crate::speech::{package, storage};
+        use crate::app::recognition::Heard;
+        use crate::voices::ref_pick::Word;
+        let dir = tempfile::tempdir().unwrap();
+        let paths = SpeechPaths {
+            repo_root: dir.path().into(), workspace: dir.path().join("workspace"),
+            voices_dir: dir.path().join("voices"), models_root: dir.path().join("models"),
+        };
+        let ws = &paths.workspace;
+        let (mut book, wav, _) = storage::performance_tests::recording(ws, "book");
+        book.settings.qc.heuristics = vec!["long_pause".into()];
+        book.settings.qc.similarity = false;
+        book.settings.tidy_pauses = true;
+        book.settings.level_pieces = false;
+        book.settings.room_tone = false;
+        book.settings.loudness = "off".into();
+        let block = &book.chapters[0].blocks[0];
+        let judge = |second: u32, spans: &[[u32; 2]]| {
+            let last = 52800 + second;
+            let mut pcm = vec![0.0; (last + 9600) as usize];
+            for start in [0, 43200, last] {
+                for i in 0..9600 {
+                    pcm[(start + i) as usize] = 0.25 * (std::f32::consts::TAU * i as f32 / 120.0).sin();
+                }
+            }
+            let mut take = Take {
+                n: 2, source: "managed".into(), text: block.text.clone(),
+                spoken_text: Some(block.text.clone()), spoken_lang: Some("en".into()),
+                duration: pcm.len() as f64 / f64::from(SR), key: pt::digest("target"), ..Default::default()
+            };
+            let heard = || Heard {
+                text: block.text.clone(),
+                words: block.text.split_whitespace().zip([0, 43200, last]).map(|(word, start)| Word {
+                    word: word.into(), start: f64::from(start) / f64::from(SR),
+                    end: f64::from(start + 9600) / f64::from(SR),
+                }).collect(),
+            };
+            let (file, qc) = qc_shared::check_candidate_at(&paths, &book, block, &take, &pcm, spans, &|| Ok(()),
+                |_, _| Ok(Some(heard())),
+                |_, samples| Ok(vec![0.9; samples.len().div_ceil(crate::engines::vad::FRAME)]),
+                |_, _| Ok(Some(heard())), |_, _| unreachable!(),
+            ).unwrap();
+            take.qc = Some(qc);
+            (file, take)
+        };
+        let first = [12000, 40800];
+        let second = [55200, 84000];
+        let flagged = |take: &Take| take.qc.as_ref().unwrap().notes.iter().any(|n| n == "long_pause");
+        assert!(flagged(&judge(33600, &[first]).1));
+        assert!(flagged(&judge(33600, &[second]).1));
+        assert!(!flagged(&judge(33600, &[first, second]).1));
+        assert!(flagged(&judge(28800, &[first]).1));
+        assert!(!flagged(&judge(28560, &[first]).1));
+        let (file, mut take) = judge(4800, &[first]);
+        let digest = codec::content_digest(file.path(), || Ok(())).unwrap();
+        take.file = format!("target-{}.flac", digest.to_hex());
+        let takes = takes_dir(&paths, "book");
+        std::fs::create_dir_all(&takes).unwrap();
+        crate::audio::wavio::write_mono_f32(&takes.join(&block.takes[0].file), &vec![0.125; SR as usize], SR).unwrap();
+        take.bytes = std::fs::copy(file.path(), takes.join(&take.file)).unwrap();
+        let check = take.qc.as_ref().unwrap();
+        assert_eq!(check.inserted_inner_s, Some(1.2));
+        assert_eq!(check.timed[1], ("line".into(), 1.8, 2.2));
+        let doc = book.performance.as_mut().unwrap();
+        let sample = &mut doc.samples.as_mut().unwrap()[0];
+        sample.transcript.as_mut().unwrap().text = "private-source".into();
+        let plan = &doc.plans.as_ref().unwrap()[0];
+        let entry = &mut doc.takes.as_mut().unwrap()[0];
+        entry.take = take.n;
+        entry.evaluator_version = VERSION.into();
+        entry.render_key = take.key.clone();
+        entry.alignment_id = Some(pt::digest("verified"));
+        entry.qc = pt::Qc::Passed;
+        entry.before = BTreeMap::from([("source_after".into(), 4.0), ("natural_from".into(), 9600.0),
+            ("natural_to".into(), 14400.0)]);
+        entry.after = BTreeMap::from([("target_after".into(), 4.0), ("sample_rate".into(), 24000.0),
+            ("requested_frames".into(), 33600.0), ("added_frames".into(), 28800.0), ("insert_at".into(), 12000.0),
+            ("final_from".into(), 9600.0), ("final_to".into(), 43200.0)]);
+        entry.recipe_hash = recipe(plan, &take, entry).unwrap();
+        let block = &mut book.chapters[0].blocks[0];
+        block.takes.push(take.clone());
+        block.active = Some(take.n);
+        block.pinned = Some(take.n);
+        block.approved_take = Some(take.n);
+        let sample = &book.performance.as_ref().unwrap().samples.as_ref().unwrap()[0];
+        storage::with_writer(ws, "book", 1, |_| storage::save_samples(ws, "book", &book, &[(sample, &wav)])).unwrap();
+        let mut pid = "book".to_owned();
+        for _ in 0..2 {
+            let result = export_with(&paths, &pid, &export::options(), &|_| {},
+                &ExportCodec { decode: decode_export, ..export::PCM }).unwrap();
+            let path = Path::new(result["path"].as_str().unwrap());
+            let (audio, rate) = crate::audio::wavio::read_mono_f32(path).unwrap();
+            assert_eq!((audio.len(), rate), (67200, SR));
+            assert!(audio[9600..43200].iter().all(|x| *x == 0.0));
+            assert!(audio[9599].abs() > 0.001 && audio[43201].abs() > 0.001);
+            let loudness = crate::audio::loudness::integrated_lufs(&audio, rate).unwrap();
+            assert!((loudness - check.lufs.unwrap()).abs() < 0.1);
+            let srt = std::fs::read_to_string(path.with_extension("srt")).unwrap();
+            let lrc = std::fs::read_to_string(path.with_extension("lrc")).unwrap();
+            assert!(srt.contains("00:00:01,800 --> 00:00:02,200\nline"));
+            assert!(lrc.contains("<00:01.80>line"));
+            let (name, _) = package::pack(&paths, &pid, true).unwrap();
+            let archive = std::fs::read(ws.join(&pid).join("exports").join(name)).unwrap();
+            pid = package::unpack(&paths, &archive).unwrap().0;
+            let reopened = crate::speech::load(ws, &pid).unwrap();
+            assert!(!serde_json::to_string(&reopened).unwrap().contains("private-source"));
+            let block = &reopened.chapters[0].blocks[0];
+            assert_eq!(block.takes.len(), 2);
+            assert!(observation(&reopened, block, &block.takes[0]).is_none());
+            let selected = selected_take(block).unwrap();
+            assert_eq!(selected.n, take.n);
+            assert_eq!(selected.qc.as_ref().unwrap().timed, check.timed);
+            let history = reopened.acting_history("b17", take.n).unwrap().0;
+            assert!(!history.reproducible && history.before.is_empty());
+            assert_eq!(history.after["added_frames"], 28800.0);
+        }
     }
 
     #[test]

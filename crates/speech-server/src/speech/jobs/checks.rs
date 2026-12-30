@@ -1536,8 +1536,11 @@ fn run_checks(
                     legacy.insert((snapshot.batch.compiled.content_key(), words)).1.as_ref()
                 };
                 let mut reference = None;
+                let mut spec = CheckSpec::for_take(project, b, input.retained.take, spoken, lang, norm);
+                let insertion = acting::target_rhythm::checked_file(project, b, input.retained.take, &input.retained.file)?;
+                spec.insertions = insertion.as_slice();
                 let check = input.judge(
-                    CheckSpec::for_take(project, b, input.retained.take, spoken, lang, norm),
+                    spec,
                     primary,
                     |file| {
                         guard()?;
@@ -1989,7 +1992,8 @@ mod checks {
     }
 
     fn spec<'a>(spoken: &'a str, want: &'a [String]) -> CheckSpec<'a> {
-        CheckSpec { spoken, expected: spoken, lang: "en", strictness: "strict", pace: 1.0, want, norm: Default::default() }
+        CheckSpec { spoken, expected: spoken, lang: "en", strictness: "strict", pace: 1.0, want,
+            norm: Default::default(), insertions: &[], final_lufs: None }
     }
 
     #[test]

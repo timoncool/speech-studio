@@ -26,8 +26,9 @@ pub(in crate::speech) mod pair {
 
         pub(super) fn checked_line(
             &self, book: &SpeechProject, block: &Block, take: &mut Take, samples: &[f32],
+            insertions: &[[u32; 2]],
         ) -> Result<TemporaryFlac, String> {
-            let audio = self.check(book, block, take, samples)?;
+            let audio = self.check_with_insertions(book, block, take, samples, insertions)?;
             let qc = take.qc.as_ref().ok_or("line_mismatch")?;
             if !qc.passed || qc.wer != 0.0 || qc.words != qc.timed.len() || take.cut.is_some() {
                 return Err("line_mismatch".into());

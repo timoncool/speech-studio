@@ -354,6 +354,7 @@ fn export_project(
     for (path, local) in resources {
         files.push((path, media::read(&p.workspace.join(pid), &local)?));
     }
+    performance::target_observations(&mut project, &files)?;
     let mut json = Vec::new();
     serde_json::to_writer_pretty(Document::new(&mut json, false), &project).map_err(|e| e.to_string())?;
     files.push(("project.json".into(), json));

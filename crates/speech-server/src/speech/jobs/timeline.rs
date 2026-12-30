@@ -162,7 +162,7 @@ pub fn timeline_for(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Resu
     if project.settings.tidy_pauses {
         for b in audible() {
             let Some(take) = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n)) else { continue };
-            if take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
+            if !tidy_export(project, b, take) || take.cut.is_some() || take.tidy_pauses.is_some() || take.tidy.is_none() || !crate::text::markup::has_explicit_pause(&b.text) {
                 continue;
             }
             let path = takes_dir(p, pid).join(&take.file);
@@ -241,7 +241,7 @@ fn timeline_with<'a>(
         let take = b.active.and_then(|n| b.takes.iter().find(|t| t.n == n));
         let measured_take = take.map(|t| (t.fit_lead, match t.cut {
             Some([a, z]) => export_sample(z).saturating_sub(export_sample(a)) as f64 / SR as f64,
-            None if project.settings.tidy_pauses => t.tidy_pauses.unwrap_or_else(|| {
+            None if tidy_export(project, b, t) => t.tidy_pauses.unwrap_or_else(|| {
                 // An old take stored only the plain tidy length, which shortens a pause over 1.2 s to 0.6 s while the
                 // export with written pauses keeps it as recorded: put back only what the text asked for beyond that.
                 // A repaired take has no tidy of its own and its raw duration already carries the whole pause.

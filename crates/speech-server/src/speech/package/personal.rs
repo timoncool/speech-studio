@@ -310,6 +310,7 @@ fn project_copy(root: &Path, source: &SpeechProject, requested_audio: bool, grou
     for (name, local) in media::resources(&book, audio, VERSION)? {
         files.push((name, media::read(root, &local)?));
     }
+    performance::target_observations(&mut book, &files)?;
     let bytes = document(&book)?;
     check_paths(&serde_json::from_slice(&bytes).map_err(|e| e.to_string())?)?;
     files.push(("project.json".into(), bytes));

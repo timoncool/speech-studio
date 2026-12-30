@@ -14,7 +14,26 @@ pub(super) fn render_block<'a>(
     let take = selected_take(b)?;
     let src = takes_dir(p, pid).join(&take.file);
     let (samples, _) = decode_export(&src, work, Some(SR))?;
+    verify_target_audio(placer.project, b, take, &src, &samples)?;
     render_samples(placer, b, take, samples)
+}
+
+fn verify_target_audio(
+    project: &SpeechProject, block: &Block, take: &Take, path: &Path, samples: &[f32],
+) -> Result<(), String> {
+    if let Some([start, end]) = acting::target_rhythm::checked_file(project, block, take, path)? {
+        if samples.len() != export_sample(take.duration)
+            || !samples.get(start as usize..end as usize).is_some_and(|span| span.iter().all(|&x| x == 0.0))
+        {
+            return Err("source_pause_unverified".into());
+        }
+    }
+    Ok(())
+}
+
+fn tidy_export(project: &SpeechProject, block: &Block, take: &Take) -> bool {
+    project.settings.tidy_pauses && take.source != "own-fragment"
+        && acting::target_rhythm::observation(project, block, take).is_none()
 }
 
 fn selected_take(b: &Block) -> Result<&Take, String> {
@@ -38,7 +57,7 @@ fn render_samples<'a>(placer: &mut Placer<'a>, b: &'a Block, take: &'a Take, sam
     let project = placer.project;
     let (from, samples) = trimmed_take(take, samples);
     let to = from + samples.len();
-    let tidied = (project.settings.tidy_pauses && take.source != "own-fragment").then(|| {
+    let tidied = tidy_export(project, b, take).then(|| {
         if crate::text::markup::has_explicit_pause(&b.text) {
             crate::audio::trim::tidy_keeping_pauses(&samples, SR)
         } else {
@@ -485,6 +504,7 @@ fn decode_export(src: &Path, work: &Path, rate: Option<u32>) -> Result<(Vec<f32>
 }
 
 struct Cue {
+    lexical: bool,
     signal: export_sources::Signal,
     signal_end: usize,
     at: usize,
@@ -548,6 +568,7 @@ fn build_mix<'a>(
         crate::jobs::check_cancelled()?;
         let take = selected_take(b)?;
         let samples = takes.samples(b, take, work, decode)?;
+        verify_target_audio(project, b, take, &snapshot_path(work, b, take), &samples)?;
         let Rendered { take, at, samples, words, trimmed_words, word_indices } = render_samples(&mut placer, b, take, samples)?;
         let consecutive = whole || previous_source.get(b.id.as_str()).copied().flatten() == prev_block;
         if let Some((prev_at, prev)) = prev_audio.as_ref()
@@ -565,15 +586,17 @@ fn build_mix<'a>(
             }
             prev_end = Some(at);
         }
-        let text = crate::speech::text::visible(&b.text);
+        let lexical = acting::target_rhythm::observation(project, b, take).is_some();
+        let text = crate::speech::text::visible(if lexical { &take.text } else { &b.text });
         let positions = if !words.is_empty() && (take.cut.is_some() || opts.per_chapter
             || opts.part_minutes.is_some() || blocks.get(i + 1).is_some_and(|next| next.cut_previous)) {
             player_positions(&text, take, &recorded_language(project, b, take), trimmed_words, &word_indices)?
         } else {
             Vec::new()
         };
-        let had_words = trimmed_words || !words.is_empty();
+        let had_words = lexical || trimmed_words || !words.is_empty();
         cues.push(Cue {
+            lexical,
             signal: export_sources::Signal::new(&samples), signal_end: at + samples.len(),
             at, end: at + samples.len(), chapter: chapter_of[b.id.as_str()],
             speaker: b.speaker.clone(), text, positions,
@@ -859,6 +882,7 @@ fn export_with_request_codec(
             .map(|(s, e, title)| (local(seconds(*s)), local(seconds(*e)), title.clone()))
             .collect();
         let mut part_cues = Vec::new();
+        let mut subtitle_cues = Vec::new();
         let mut part_made = Vec::new();
         let mut events = Vec::new();
         for cue in &chronological {
@@ -870,6 +894,12 @@ fn export_with_request_codec(
             }
             let local_words: Vec<_> = cue.words.iter().filter(|(_, ws, _)| within(*ws))
                 .map(|(word, ws, we)| (word.clone(), local(*ws), local(*we))).collect();
+            if cue.lexical {
+                subtitle_cues.extend(cue.words.iter().filter(|(_, start, _)| within(*start))
+                    .map(|(word, start, end)| (*start, *end, cue.speaker.clone(), word.clone())));
+            } else if cue.at >= from {
+                subtitle_cues.push((seconds(cue.at), seconds(cue.end), cue.speaker.clone(), cue.text.clone()));
+            }
             // A preceding block can continue under the next speaker. Its cue belongs to the first file,
             // but each timed word belongs to the file in which that word starts.
             if cue.at >= from {
@@ -966,7 +996,8 @@ fn export_with_request_codec(
         // Classify SRT overlaps before clipping changes their duration.
         let subtitle_frames = export_sample(duration);
         let subtitles = format!("{name}.srt");
-        let srt_text = part_srt(&part_cues, local, subtitle_frames).map_err(|e| format!("{subtitles}: {e}"))?;
+        subtitle_cues.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let srt_text = part_srt(&subtitle_cues, local, subtitle_frames).map_err(|e| format!("{subtitles}: {e}"))?;
         for cue in &mut part_cues {
             cue.0 = local(cue.0);
             cue.1 = local(cue.1);
@@ -1955,11 +1986,12 @@ fn export_clips_with_request(
         crate::jobs::check_cancelled()?;
         let take = selected_take(b)?;
         let samples = takes.samples(b, take, work, codec.decode)?;
+        verify_target_audio(project, b, take, &snapshot_path(work, b, take), &samples)?;
         let mut samples = if acx {
             render_samples(&mut placer, b, take, samples)?.samples
         } else {
             let (_, samples) = trimmed_take(take, samples);
-            let samples = if project.settings.tidy_pauses && take.source != "own-fragment" {
+            let samples = if tidy_export(project, b, take) {
                 if crate::text::markup::has_explicit_pause(&b.text) {
                     crate::audio::trim::tidy_keeping_pauses(&samples, SR).samples
                 } else {

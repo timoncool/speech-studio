@@ -113,9 +113,15 @@ impl Attempt {
     }
 
     fn check(&self, book: &SpeechProject, block: &Block, take: &mut Take, samples: &[f32]) -> Result<TemporaryFlac, String> {
+        self.check_with_insertions(book, block, take, samples, &[])
+    }
+
+    fn check_with_insertions(
+        &self, book: &SpeechProject, block: &Block, take: &mut Take, samples: &[f32], insertions: &[[u32; 2]],
+    ) -> Result<TemporaryFlac, String> {
         let p = &self.inputs.paths;
         let guard = || self.guard();
-        let (audio, mut check) = qc_shared::check_candidate(p, book, block, take, samples, &guard,
+        let (audio, mut check) = qc_shared::check_candidate_at(p, book, block, take, samples, insertions, &guard,
             |file, lang| {
                 self.recognition.verify(&p.repo_root, &p.models_root, true)?;
                 let files = [(file.to_owned(), lang.to_owned(), block.id.clone())];

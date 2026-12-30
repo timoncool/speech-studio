@@ -97,7 +97,10 @@ pub(super) fn sound_flags(
 ) -> (crate::audio::flags::Features, Vec<String>, Vec<f64>) {
     let CheckSpec { spoken, lang, pace, want, norm, .. } = *spec;
     let on = |k: &str| want.iter().any(|w| w == k);
-    let features = crate::audio::flags::measure(samples, SR, on("whistle"), on("audio_repeat"));
+    let mut features = crate::audio::flags::measure(samples, SR, on("whistle"), on("audio_repeat"));
+    if let Some(lufs) = spec.final_lufs {
+        features.lufs = lufs;
+    }
     let mut pause = checked_pauses(take, &take.text);
     let leading = pause.inserted_s - pause.inserted_inner_s - pause.trailing_s;
     let quiet: f64 = features.quiet.iter().map(|(a, z)| z - a).sum();
@@ -117,6 +120,8 @@ pub(super) fn sound_flags(
 }
 
 pub(super) struct CheckSpec<'a> {
+    pub(super) insertions: &'a [[u32; 2]],
+    pub(super) final_lufs: Option<Option<f64>>,
     pub(super) spoken: &'a str,
     pub(super) expected: &'a str,
     pub(super) lang: &'a str,
@@ -130,6 +135,8 @@ impl<'a> CheckSpec<'a> {
     pub(super) fn for_take(project: &'a SpeechProject, b: &Block, take: &Take, words: &'a str, lang: &'a str, norm: crate::audio::flags::Norm) -> Self {
         let qc = &project.settings.qc;
         Self {
+            insertions: &[],
+            final_lufs: None,
             spoken: words,
             expected: words,
             lang,
@@ -153,9 +160,36 @@ impl CheckFailure for CandidateError {
     fn system(message: String) -> Self { Self::Media(FlacError::System(message)) }
 }
 
+// Both the quiet-window grid and ASR must run on the same clock. Removing
+// intervals in reverse keeps every coordinate in final FLAC frames.
+fn natural_clock(
+    samples: &mut Vec<f32>, words: &mut [crate::voices::ref_pick::Word], insertions: &[[u32; 2]],
+) -> Result<(), String> {
+    let mut limit = samples.len();
+    for &[start, end] in insertions.iter().rev() {
+        let (a, z) = (start as usize, end as usize);
+        if a == 0 || a >= z || z >= limit || samples[a..z].iter().any(|&x| x != 0.0) {
+            return Err("source_pause_unverified".into());
+        }
+        samples.drain(a..z);
+        limit = a;
+        let at = f64::from(start) / f64::from(SR);
+        let added = f64::from(end - start) / f64::from(SR);
+        for word in &mut *words {
+            for time in [&mut word.start, &mut word.end] {
+                *time -= (*time - at).clamp(0.0, added);
+            }
+            if word.end <= word.start {
+                return Err("source_pause_unverified".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn judge_input<E: CheckFailure>(
     input: &CheckInput,
-    spec: CheckSpec,
+    mut spec: CheckSpec,
     primary: Option<&crate::app::recognition::Heard>,
     noise: impl FnOnce(&Path) -> Result<bool, String>,
     recognise: impl FnOnce(&Path) -> Result<crate::app::recognition::Heard, String>,
@@ -170,7 +204,7 @@ pub(super) fn judge_input<E: CheckFailure>(
         check.notes.push("listen".into());
     }
     if measures_sound(spec.want, primary.is_some()) {
-        let samples = (input.read)(file).map_err(E::system)?;
+        let mut samples = (input.read)(file).map_err(E::system)?;
         if samples.is_empty() || samples.iter().any(|v| !v.is_finite()) {
             return Err(format!("{}: empty or invalid audio", take.file).into());
         }
@@ -182,10 +216,28 @@ pub(super) fn judge_input<E: CheckFailure>(
             false
         };
         let local = primary.map_or(&[][..], |h| h.words.as_slice());
-        let (features, raised, after) = sound_flags(take, &spec, &samples, local, &mut check);
+        let mut projected;
+        let frames = samples.len();
+        let timing = if spec.insertions.is_empty() {
+            local
+        } else {
+            if take.cut.is_some() || frames != (take.duration * f64::from(SR)).round() as usize {
+                return Err("source_pause_unverified".to_owned().into());
+            }
+            spec.final_lufs = Some(crate::audio::loudness::integrated_lufs(&samples, SR));
+            projected = local.to_vec();
+            natural_clock(&mut samples, &mut projected, spec.insertions)?;
+            &projected
+        };
+        let (features, raised, after) = sound_flags(take, &spec, &samples, timing, &mut check);
+        let added = (frames - samples.len()) as f64 / f64::from(SR);
+        if let Some(inner) = &mut check.inserted_inner_s {
+            *inner += added;
+        }
         if let Some(heard) = primary {
             let words = record_words(take, &mut check, heard)?;
-            check.issues = crate::audio::qc::timing_at(&words, used_sound_end(take, Some(&features)), |i| after[i]);
+            let judged = if spec.insertions.is_empty() { words.as_slice() } else { timing };
+            check.issues = crate::audio::qc::timing_at(judged, used_sound_end(take, Some(&features)), |i| after[i]);
             if repeated {
                 check.issues.push("repeat".to_string());
             }
@@ -193,7 +245,7 @@ pub(super) fn judge_input<E: CheckFailure>(
                 check.issues.push("noise".to_string());
             }
         }
-        check.speech_secs = Some(features.trimmed_s);
+        check.speech_secs = Some(features.trimmed_s + added);
         check.syllables = Some(crate::audio::flags::syllables(spec.spoken));
         check.lufs = features.lufs;
         let mut suspects = Vec::new();
@@ -275,6 +327,18 @@ fn candidate_model<T>(
 /// The caller owns freshness of the render context. No project state or final take path is written here.
 pub(crate) fn check_candidate(
     p: &SpeechPaths, project: &SpeechProject, block: &Block, take: &Take, samples: &[f32],
+    guard: &dyn Fn() -> Result<(), String>,
+    recognise: impl FnOnce(&Path, &str) -> Result<Option<Heard>, String>,
+    vad: impl FnOnce(&Path, &[f32]) -> Result<Vec<f32>, String>,
+    second_opinion: impl FnOnce(&Path, &str) -> Result<Option<Heard>, String>,
+    similarity: impl FnOnce(&Path, &str) -> Result<f64, String>,
+) -> Result<(TemporaryFlac, Check), CandidateError> {
+    check_candidate_at(p, project, block, take, samples, &[], guard, recognise, vad, second_opinion, similarity)
+}
+
+pub(crate) fn check_candidate_at(
+    p: &SpeechPaths, project: &SpeechProject, block: &Block, take: &Take, samples: &[f32],
+    insertions: &[[u32; 2]],
     guard: &dyn Fn() -> Result<(), String>,
     recognise: impl FnOnce(&Path, &str) -> Result<Option<Heard>, String>,
     vad: impl FnOnce(&Path, &[f32]) -> Result<Vec<f32>, String>,
@@ -371,8 +435,10 @@ pub(crate) fn check_candidate(
         }
         use crate::audio::qc::{speech_evidence, SpeechEvidence};
         let evidence = speech_evidence(&pcm, &probs, crate::engines::vad::FRAME);
+        let mut spec = CheckSpec::for_take(project, block, take, spoken, &item.lang, norm);
+        spec.insertions = insertions;
         let mut check = judge_input::<CandidateError>(
-            &input, CheckSpec::for_take(project, block, take, spoken, &item.lang, norm), Some(&primary),
+            &input, spec, Some(&primary),
             |_| match evidence {
                 SpeechEvidence::Speech => Ok(false),
                 SpeechEvidence::Noise => Ok(true),
