@@ -7,6 +7,40 @@ use std::{
 
 pub(super) type Identity = (u64, u64, i128);
 
+impl RenderInput {
+    pub(crate) fn checked_audio(path: &Path, digest: &str) -> Result<Self, String> {
+        use sha2::{Digest, Sha256};
+        let input = Self::open_project_audio(path)?;
+        if !path.symlink_metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err(format!("{}: {CHANGED}", path.display()));
+        }
+        let mut hash = Sha256::new();
+        let mut file = input.file();
+        let mut buffer = [0; 16384];
+        loop {
+            let count = file.read(&mut buffer).map_err(|e| format!("{}: {e}", path.display()))?;
+            if count == 0 {
+                break;
+            }
+            hash.update(&buffer[..count]);
+        }
+        file.rewind().map_err(|e| e.to_string())?;
+        let actual: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if file.metadata().map_err(|e| e.to_string())?.len() == 0 || actual != digest {
+            return Err(format!("{}: {CHANGED}", path.display()));
+        }
+        input.verify(path)?;
+        Ok(input)
+    }
+
+    pub(crate) fn copy_audio(path: &Path, private: &Path) -> Result<(), String> {
+        let original = Self::open_project_audio(path)?;
+        let mut copy = File::create_new(private).map_err(|e| e.to_string())?;
+        io::copy(&mut original.file(), &mut copy).map_err(|e| format!("{}: {e}", path.display()))?;
+        original.verify(path)
+    }
+}
+
 #[cfg(windows)]
 fn identity(file: &File) -> io::Result<Identity> {
     use std::os::windows::io::AsRawHandle;

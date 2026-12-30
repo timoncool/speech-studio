@@ -292,11 +292,13 @@ impl CheckSource {
 }
 
 struct CheckInput<'a> {
+    private_audio: Option<crate::voices::RenderInput>,
     retained: qc_shared::CheckInput<'a>,
     block_reference: Option<&'a BlockReference>,
     reference: Option<SimilarityReference>,
     legacy_words: Option<(u64, std::sync::Arc<str>)>,
     index: Option<(&'a CheckIndex, CheckScope)>,
+    recording: Option<&'a std::sync::OnceLock<SpeechProject>>,
     settings: Option<&'a sp::Settings>,
     source: Option<CheckSource>,
     review: bool,
@@ -313,8 +315,8 @@ impl<'a> CheckInput<'a> {
         decode: fn(&Path) -> Result<Vec<f32>, String>,
     ) -> Result<Self, CheckFailure> {
         let bind = |retained, source| Self {
-            retained, source, review, block_reference: None, reference: None,
-            legacy_words: None, index: None, settings: None,
+            retained, source, review, block_reference: None, reference: None, private_audio: None,
+            legacy_words: None, index: None, settings: None, recording: None,
         };
         if !needed {
             return Ok(bind(qc_shared::CheckInput::prepare(take, file, false, decode)?, None));
@@ -324,11 +326,7 @@ impl<'a> CheckInput<'a> {
         // Hash the private copy consumed by every model, not the replaceable path in takes/.
         let work = tempfile::Builder::new().prefix("qc-").tempdir().map_err(|e| e.to_string())?;
         let captured = work.path().join(file.file_name().ok_or_else(|| format!("{}: missing check source", file.display()))?);
-        {
-            let mut original = std::fs::File::open(&file).map_err(|e| e.to_string())?;
-            let mut copy = std::fs::File::create_new(&captured).map_err(|e| e.to_string())?;
-            std::io::copy(&mut original, &mut copy).map_err(|e| e.to_string())?;
-        }
+        crate::voices::RenderInput::copy_audio(&file, &captured)?;
         let source = CheckSource { audio, digest: CheckSource::digest(&captured)? };
         if take.pending_recording.as_ref().is_some_and(|digest| *digest != source.digest) {
             return Err(CheckFailure::RecordingEdited);
@@ -336,13 +334,21 @@ impl<'a> CheckInput<'a> {
         if selected.is_some_and(|original| original != &source) {
             return Err(format!("{}: audio changed during check", file.display()).into());
         }
+        let guard = crate::voices::RenderInput::checked_audio(&captured, &source.digest)?;
         let mut retained = qc_shared::CheckInput::prepare(take, captured.clone(), true, decode)
             .map_err(|error| source_diagnostic(error, &captured, &file))?;
+        guard.verify(&captured)?;
         // A cut already owns its retained WAV. Uncut inputs must keep the verified copy alive.
         if take.cut.is_none() {
             retained._work = Some(work.into());
         }
-        Ok(bind(retained, Some(source)))
+        let mut input = bind(retained, Some(source));
+        input.private_audio = Some(if take.cut.is_none() {
+            guard
+        } else {
+            crate::voices::RenderInput::open_project_audio(&input.retained.file)?
+        });
+        Ok(input)
     }
 
     fn judge(
@@ -793,6 +799,7 @@ impl KeyBatch<'_> {
 }
 
 struct CheckSnapshot<'a> {
+    recording: std::sync::OnceLock<SpeechProject>,
     batch: KeyBatch<'a>,
     scope: CheckScope,
     render_scope: Option<&'a Scope>,
@@ -846,7 +853,7 @@ impl<'a> CheckSnapshot<'a> {
             }
             Ok::<_, String>((index.clone(), blocks, by_id))
         })?;
-        Ok(Self { batch, scope, render_scope: None, index, blocks, by_id })
+        Ok(Self { batch, scope, render_scope: None, index, blocks, by_id, recording: Default::default() })
     }
 
     fn get(&self, id: &str) -> Option<&CheckBlock<'a>> {
@@ -928,7 +935,7 @@ fn similarity_target(project: &SpeechProject, block: &Block, take: &Take) -> Opt
 pub(super) fn check_recording(
     p: &SpeechPaths, pid: &str, pending: &Block, take: &Take,
     #[cfg(test)] recognise: Option<fn(&Path) -> Result<crate::app::recognition::Heard, String>>,
-) -> Result<(), String> {
+) -> Result<SpeechProject, String> {
     let (project, revision) = load_for_checks(p, pid)?;
     let id = &pending.id;
     let snapshot = match CheckSnapshot::new(p, &project, Some(&[id.as_str()].into()), CheckScope::Takes, pid, &KEY_CACHE, revision) {
@@ -958,7 +965,7 @@ pub(super) fn check_recording(
     if count != 1 {
         return Err(t!("speech-recording-edited"));
     }
-    Ok(())
+    snapshot.recording.into_inner().ok_or_else(|| t!("speech-recording-edited"))
 }
 
 /// `recognise` checks the text by recognition whatever the project's settings say.
@@ -1453,6 +1460,9 @@ fn run_checks(
                     }
                     input.retained.asr = item.asr;
                     input.index = Some((&snapshot.index, snapshot.scope));
+                    if take.pending_recording.is_some() {
+                        input.recording = Some(&snapshot.recording);
+                    }
                     input.settings = Some(&project.settings);
                     let slot = enabled.then(|| {
                         files.push((input.retained.file.clone(), item.lang.clone(), b.id.clone()));
@@ -1565,6 +1575,9 @@ fn run_checks(
                 input.reference = reference;
                 // A block may span portions. Keep its source snapshot, not the decoded cut, until ranking.
                 input.legacy_words = legacy;
+                if let Some(guard) = input.private_audio.take() {
+                    guard.verify(&input.retained.file)?;
+                }
                 input.retained._work = None;
                 Ok((input, check))
             });
@@ -1639,19 +1652,20 @@ fn publish_checks(
 ) -> Result<bool, String> {
     let id = &b.id;
     let rank = |c: &crate::audio::qc::Check| (!c.ok(), c.wer, -c.similarity.unwrap_or(0.0));
+    let mut recording_guard = None;
     for input in group {
         if let Some(digest) = &input.retained.take.pending_recording {
             let source = input.source.as_ref().ok_or_else(|| t!("speech-recording-edited"))?;
-            if !input.review || input.retained.take.source != "own"
-                || crate::setup::sha256_file(&source.audio.path, &|| false).map_err(|e| e.to_string())?.as_ref() != Some(digest)
-            {
+            if !input.review || input.retained.take.source != "own" {
                 return Err(t!("speech-recording-edited"));
             }
+            recording_guard = Some(crate::voices::RenderInput::checked_audio(&source.audio.path, digest)
+                .map_err(|_| t!("speech-recording-edited"))?);
         }
     }
     // Keep the settings reservation until try_edit has saved the new ranking.
     let mut publication = None;
-    crate::speech::storage::try_edit(&p.workspace, pid, |fresh| {
+    let (failed, saved) = crate::speech::storage::edit_snapshot(&p.workspace, pid, |fresh| {
         let changed = || format!("{id}: block changed during check");
         let planned = group.first().and_then(|input| input.index);
         let index = planned.map(|(index, _)| index);
@@ -1729,6 +1743,11 @@ fn publish_checks(
         if group.iter().any(|input| input.review) {
             let [(n, check)] = checks else { return Err(changed()) };
             if group[0].retained.take.pending_recording.is_some() {
+                if index.and_then(|i| i.revision) != Some(revision) {
+                    return Err(changed());
+                }
+                let source = group[0].source.as_ref().ok_or_else(changed)?;
+                recording_guard.as_ref().ok_or_else(changed)?.verify(&source.audio.path)?;
                 if !same_selection(block, b) || !check.text_checked || group[0].source.is_none()
                     || stale(group[0].retained.take, current_key) || (block.active != Some(*n) && block.pinned.is_none())
                 {
@@ -1792,7 +1811,11 @@ fn publish_checks(
             expected.block = block.clone();
         }
         Ok(!best.1.ok())
-    })
+    })?;
+    if let Some(recording) = group.first().and_then(|input| input.recording) {
+        recording.set(saved).expect("one verdict per pending recording");
+    }
+    Ok(failed)
 }
 
 #[cfg(test)]

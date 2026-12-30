@@ -426,6 +426,67 @@ pub(super) fn with_snapshot_lock<T>(
     Recovery::default().read(operation)
 }
 
+pub(super) fn recording_snapshot(workspace: &Path, pid: &str) -> Result<(SpeechProject, u64), String> {
+    with_snapshot_lock(workspace, pid, false, |snapshot| {
+        let revision = crate::app::project_revision_at(&workspace.join(pid))?;
+        Ok((load_snapshot(workspace, pid, snapshot)?, revision))
+    })
+}
+
+pub(super) fn require_revision(workspace: &Path, pid: &str, expected: u64) -> Result<(), String> {
+    if crate::app::project_revision_at(&workspace.join(pid))? != expected {
+        return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("speech-recording-edited")));
+    }
+    Ok(())
+}
+
+pub(super) fn edit_recording<T>(
+    workspace: &Path, pid: &str, revision: u64,
+    change: impl FnOnce(&mut SpeechProject) -> Result<T, String>,
+) -> Result<T, String> {
+    crate::app::RequestContext::with_exact_revision(revision, || {
+        try_edit(workspace, pid, |project| {
+            require_revision(workspace, pid, revision)?;
+            change(project)
+        })
+    })
+}
+
+// Keep the returned handle through the document save. Only the content-addressed
+// WAV can be shared; even identical audio must not replace a numbered take.
+pub(super) fn publish_recording(
+    staged: &Path, destination: &Path, digest: &str, created: &mut Option<PathBuf>,
+) -> Result<crate::voices::RenderInput, String> {
+    crate::voices::RenderInput::checked_audio(staged, digest)?;
+    let shared = destination.file_name().is_some_and(|name| name == std::ffi::OsStr::new(&format!("{digest}.wav")));
+    if !shared || !present(destination)? {
+        // On Windows a second hard link shares delete-pending state with the
+        // staging name. Move without replacement before opening the read pin.
+        let private = tempfile::TempPath::try_from_path(staged).map_err(|e| format!("{}: {e}", staged.display()))?;
+        match private.persist_noclobber(destination) {
+            Ok(()) => *created = Some(destination.to_owned()),
+            Err(e) if shared && e.error.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("{}: {}", destination.display(), e.error)),
+        }
+    }
+    crate::voices::RenderInput::checked_audio(destination, digest)
+}
+
+pub(super) fn remove_unused_recording(workspace: &Path, pid: &str, path: &Path, digest: &str) -> Result<(), String> {
+    with_write_snapshot(workspace, pid, |snapshot| {
+        let project = load_snapshot(workspace, pid, snapshot)?;
+        let file = path.file_name().and_then(|n| n.to_str()).ok_or("invalid recording name")?;
+        let shared = project.blocks().any(|b| b.own_ref.as_ref().is_some_and(|r| r.file.eq_ignore_ascii_case(file))
+            || b.takes.iter().any(|t| t.file.eq_ignore_ascii_case(file)));
+        if !shared && present(path)?
+            && crate::setup::sha256_file(path, &|| false).map_err(|e| e.to_string())?.as_deref() == Some(digest)
+        {
+            fs::remove_file(path).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
 pub fn load(workspace: &Path, pid: &str) -> Result<SpeechProject, String> {
     with_snapshot_lock(workspace, pid, false, |snapshot| {
         let dir = workspace.join(pid);
@@ -821,7 +882,7 @@ pub(super) fn with_write_snapshot<T>(
     })
 }
 
-fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect()
 }

@@ -1,6 +1,130 @@
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fragment_decodes_the_verified_copy_and_rejects_same_length_changes() {
+        use std::fs;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("source.wav");
+        let original = crate::audio::wavio::encode_wav(&vec![0.2; 24000], 24000, 1);
+        let other = crate::audio::wavio::encode_wav(&vec![0.4; 24000], 24000, 1);
+        fs::write(&path, &original).unwrap();
+        let source = CheckSource::capture(take_audio(&path).unwrap()).unwrap();
+        let decoded = source.decode_private(|private| {
+            assert_ne!(private, path);
+            fs::write(&path, &other).unwrap();
+            let heard = crate::audio::wavio::read_mono_f32(private)?;
+            fs::write(&path, &original).unwrap();
+            Ok(heard)
+        }).unwrap();
+        assert_eq!(decoded, crate::audio::wavio::read_mono_f32(&path).unwrap());
+        fs::write(&path, &other).unwrap();
+        assert!(source.decode_private::<()>(|_| panic!("replacement reached decoder")).is_err());
+        fs::write(&path, &original).unwrap();
+        assert!(source.decode_private(|private| {
+            fs::write(&path, &other).unwrap();
+            crate::audio::wavio::read_mono_f32(private)
+        }).is_err());
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
+        assert_eq!(fs::read(path).unwrap(), other);
+    }
+
+    #[test]
+    fn fragment_writer_rejects_aba_and_removes_only_unclaimed_candidates() {
+        use crate::audio::wavio;
+        use std::fs;
+        for action in ["aba", "delete", "late", "cancel", "reuse", "phrase"] {
+            let root = tempfile::tempdir().unwrap();
+            let p = SpeechPaths {
+                repo_root: root.path().into(), workspace: root.path().join("workspace"),
+                models_root: root.path().join("models"), voices_dir: root.path().join("voices"),
+            };
+            let book = p.timed_recordings("book");
+            let before = &book.chapters[0].blocks[0];
+            let id = &before.id;
+            let active = &before.takes[1];
+            let reference = before.own_ref.as_ref().unwrap();
+            let source = FragmentSource::timed(&p, "book", &book, before, &before.text, active.n,
+                &active.file, &reference.file, &active.key, active.cut).unwrap();
+            let dir = takes_dir(&p, "book");
+            let old = dir.join(&active.file);
+            let original = fs::read(&old).unwrap();
+            let blocked = p.workspace.join("book/project.json.tmp");
+            let reached = std::cell::Cell::new(false);
+            let result = revoice_with(&p, "book", id, 4, 7, "dos", Some(&source), &|_| {},
+                |project, one, _, _| {
+                    let samples = (0..SR).map(|i| (i as f32 * 0.47).sin() * 0.25).collect();
+                    Ok((samples, Value::Null, Take {
+                        engine: engine_tag(&p, project, project.engine_of(one)), voice: format!("ref:{}", reference.file),
+                        spoken_text: Some("dos".into()), ..Default::default()
+                    }))
+                },
+                |private| {
+                    assert_ne!(private, old);
+                    assert_eq!(fs::read(private).unwrap(), original);
+                    wavio::read_mono_f32(private).map(|r| r.0)
+                },
+                |samples, path| {
+                    assert_ne!(path.parent().unwrap(), dir);
+                    wavio::write_mono_f32(path, samples, SR)?;
+                    match action {
+                        "aba" => {
+                            for text in ["Temporary.", &before.text] {
+                                crate::speech::edit(&p.workspace, "book", |fresh| {
+                                    fresh.block_mut(id).unwrap().text = text.to_owned();
+                                })?;
+                            }
+                        }
+                        "delete" => crate::speech::edit(&p.workspace, "book", |fresh| { fresh.chapters[0].blocks.remove(0); })?,
+                        "late" => fs::create_dir(&blocked).unwrap(),
+                        _ => {}
+                    }
+                    reached.set(true);
+                    Ok(())
+                },
+                |n| {
+                    assert!(matches!(action, "cancel" | "reuse" | "phrase"));
+                    if action != "cancel" {
+                        crate::speech::edit(&p.workspace, "book", |fresh| {
+                            let b = fresh.block_mut(id).unwrap();
+                            let candidate = b.takes.iter().find(|take| take.n == n).unwrap().clone();
+                            if action == "reuse" {
+                                fresh.chapters[0].blocks[1].takes.push(Take {
+                                    n: 1, source: "ab".into(), file: candidate.file, duration: candidate.duration, ..Default::default()
+                                });
+                            } else {
+                                b.text = "Later.".into();
+                            }
+                        })?;
+                    }
+                    Err(crate::jobs::CANCELLED.into())
+                });
+            assert!(reached.get() && result.is_err(), "{action}: {result:?}");
+            if matches!(action, "cancel" | "reuse" | "phrase") {
+                assert_eq!(result.unwrap_err(), crate::jobs::CANCELLED);
+            }
+            if action == "late" {
+                fs::remove_dir(&blocked).unwrap();
+            }
+            let saved = crate::speech::load(&p.workspace, "book").unwrap();
+            if action == "delete" {
+                assert!(!saved.blocks().any(|b| b.id == *id));
+            } else {
+                let mut expected = before.clone();
+                if action == "phrase" {
+                    expected.text = "Later.".into();
+                }
+                assert_eq!(saved.chapters[0].blocks[0], expected, "{action}");
+            }
+            assert_eq!(fs::read(&old).unwrap(), original);
+            if action == "reuse" {
+                let other = &saved.chapters[0].blocks[1].takes[0];
+                assert!(dir.join(&other.file).is_file());
+            }
+            assert_eq!(fs::read_dir(&dir).unwrap().count(), if action == "reuse" { 3 } else { 2 });
+        }
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn ordinary_drama_bind_after_rejected_probe_uses_plain_admission() {

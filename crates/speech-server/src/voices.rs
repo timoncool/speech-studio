@@ -487,12 +487,20 @@ impl RenderInput {
     }
 
     pub(crate) fn open(path: &std::path::Path) -> Result<Self, String> {
+        Self::open_route(path, false)
+    }
+
+    pub(crate) fn open_project_audio(path: &std::path::Path) -> Result<Self, String> {
+        Self::open_route(path, true)
+    }
+
+    fn open_route(path: &std::path::Path, _project_audio: bool) -> Result<Self, String> {
         #[cfg(windows)]
         let directories = {
             use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
             use windows_sys::Win32::Storage::FileSystem::{
                 FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-                FILE_FLAG_OPEN_REPARSE_POINT, FILE_TRAVERSE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ,
+                FILE_FLAG_OPEN_REPARSE_POINT, FILE_TRAVERSE, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
             };
             // Pin from the root down. Opening the link itself is essential:
             // a handle to its target cannot prevent retargeting a junction.
@@ -503,10 +511,16 @@ impl RenderInput {
                 let route = absolute.clone();
                 let parents: Vec<_> = route.ancestors().skip(1).collect();
                 for parent in parents.into_iter().rev() {
-                    let dir = std::fs::File::options().read(true).access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
-                        .share_mode(FILE_SHARE_READ)
+                    // The project writer creates sibling files while the audio is
+                    // pinned. Never share deletion or allow a junction to be retargeted.
+                    let open_dir = |share| std::fs::File::options().read(true).access_mode(FILE_READ_ATTRIBUTES | FILE_TRAVERSE)
+                        .share_mode(share)
                         .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-                        .open(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+                        .open(parent).map_err(|e| format!("{}: {e}", parent.display()));
+                    let mut dir = open_dir(if _project_audio { FILE_SHARE_READ | FILE_SHARE_WRITE } else { FILE_SHARE_READ })?;
+                    if _project_audio && dir.metadata().map_err(|e| e.to_string())?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        dir = open_dir(FILE_SHARE_READ)?;
+                    }
                     let meta = dir.metadata().map_err(|e| e.to_string())?;
                     if meta.file_attributes() & FILE_ATTRIBUTE_DIRECTORY == 0 {
                         return Err(library::CHANGED.into());
