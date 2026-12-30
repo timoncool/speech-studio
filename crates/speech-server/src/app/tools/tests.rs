@@ -503,12 +503,13 @@ async fn chat_batches_keep_the_same_tool_restrictions_and_stop_policy() {
 }
 
 #[test]
-fn chat_omits_only_key_creation_and_assistant_requests_from_the_agent_catalog() {
+fn chat_omits_key_creation_assistant_and_client_bound_requests() {
     let mut expected = Vec::new();
     assert!(tools().iter().any(|tool| tool.name == "openai_api_key_create"));
     for tool in tools() {
         assert!(Caller::Agent.allows(tool.name), "{}", tool.name);
-        let allowed = !tool.name.starts_with("assistant_") && tool.name != "openai_api_key_create";
+        let allowed = !tool.name.starts_with("assistant_") && tool.name != "openai_api_key_create"
+            && !pronunciation::known(tool.name);
         assert_eq!(Caller::Chat.allows(tool.name), allowed, "{}", tool.name);
         if allowed {
             expected.push(tool.name);
@@ -786,6 +787,8 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
 /// Arguments for every property of a tool, and one set more for each other choice of an enum.
 fn samples(tool: &Tool, file: &std::path::Path) -> Vec<Value> {
     match tool.name {
+        "dictionary_set" => return vec![json!({"entries":[],"rev":"a".repeat(64)})],
+        "project_dictionary_set" => return vec![json!({"pid":"book","entries":[],"rev":1})],
         "voice_listen_playback" => return vec![json!({
             "session_id":"session1","epoch":7,"reply_id":"reply1","played_frames":480
         })],

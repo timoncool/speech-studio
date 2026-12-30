@@ -252,16 +252,26 @@ pub async fn handle(headers: HeaderMap, body: axum::body::Bytes) -> Response {
     handle_request(None, None, headers, body).await
 }
 
+tokio::task_local! {
+    pub(crate) static PRONUNCIATION_STATE: crate::AppState;
+    pub(crate) static PROJECT_READ: bool;
+}
+
 pub(crate) async fn handle_http(
     RawQuery(query): RawQuery,
     root: Option<axum::Extension<profiles::Root>>,
+    state: Option<axum::Extension<crate::AppState>>,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
     if root.is_none() && query.is_none() {
         return handle(headers, body).await;
     }
-    handle_request(root.map(|axum::Extension(root)| root), query.as_deref(), headers, body).await
+    let request = handle_request(root.map(|axum::Extension(root)| root), query.as_deref(), headers, body);
+    match state {
+        Some(axum::Extension(state)) => PRONUNCIATION_STATE.scope(state, request).await,
+        None => request.await,
+    }
 }
 
 async fn handle_request(root: Option<profiles::Root>, query: Option<&str>, headers: HeaderMap, body: axum::body::Bytes) -> Response {
@@ -395,7 +405,7 @@ async fn handle_request(root: Option<profiles::Root>, query: Option<&str>, heade
                     id.to_string() == raw && id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122))
                 .filter(|_| clients.next().is_none());
             let answer = crate::speech::acting_api::CLIENT.scope(
-                (performance_root, client), run_for_agent(tool, args)
+                (performance_root, client), PROJECT_READ.scope(profile.includes("project_get"), run_for_agent(tool, args))
             ).await;
             drop(message);
             match answer {

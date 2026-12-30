@@ -1261,7 +1261,7 @@ mod tests {
         let tools = tools();
         let get = tools.iter().find(|tool| tool.name == "project_dictionary_get").unwrap();
         let set = tools.iter().find(|tool| tool.name == "project_dictionary_set").unwrap();
-        assert_eq!((set.schema)()["required"], json!(["pid", "entries"]));
+        assert_eq!((set.schema)()["required"], json!(["pid", "entries", "rev"]));
         assert!((set.call)(&json!({"entries": []})).is_err());
         for rev in [json!(null), json!("0"), json!(false), json!(-1), json!(0.5),
             json!([]), json!({}), json!(9_007_199_254_740_992u64)] {

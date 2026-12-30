@@ -145,6 +145,27 @@ connected and the address to paste.
   `editor_state` says what is open (its blocks or lines, what is selected and playing), `editor_select` shows the user a
   block or a line. With several windows open: `windows_watch` (the windows and what the studio tells them),
   `window_focus` (which one the ui_* tools work in), `window_command_drop` (give up a command no window answered).
+- **Pronunciation** (full or individually enabled tools): keep a private random UUIDv4
+  in `x-speech-client` across calls. Use the saved `pid`, `bid` and `revision`
+  (project_get's _studio_rev); offsets are zero-based Unicode scalar positions, end exclusive.
+  With project read access, `block_stress_words` lists bounded plain-text candidates for
+  the active positive `take`. The author opens the request inbox in the editor.
+  `block_stress_agent_preview` takes that snapshot and take plus one exact selection:
+  {start,end,literal,vowel} (zero-based vowel index) or {start,end,literal,pinyin}
+  for one Han character (lowercase pinyin with a tone digit 1–5). Alternatively pass
+  only request_id to inspect progress.
+  `block_ipa_suggest_request` takes the snapshot and {start,end,source} as selection,
+  without take. Keep request_id private. Show only display_code to the author, who
+  decides manually in the editor and controls any local sources. Never approve for them.
+  Once allowed, use only request_id with `block_stress_agent_render` for one temporary
+  trial or `block_ipa_suggest_generate` for suggestions (options use phonetic and vowel).
+  After timeout use `block_stress_agent_status` or `block_ipa_suggest_status` with the
+  same id; never repeat generation. Without an id ask the author to check the inbox.
+  No audio, adoption, notes or dictionary edits. `drama_ipa_preview` takes the saved
+  snapshot of a fixed example and its mode (plain, ipa or compat); wire is exact input,
+  forecast is predicted effective text, not evidence of delivery or quality.
+  For dictionary replacements always send the exact rev from the first page (global:
+  64 lowercase hex digits; project: integer). On conflict reread all pages before editing.
 - **Performance review** (full profile or individually enabled tools): `project_performance_status`
   checks the focused editor (optional pid) and reports its saved revision. Use pid and expected_revision
   from the same `project_get` snapshot (_studio_rev) for `project_performance_capabilities` (optional bid),

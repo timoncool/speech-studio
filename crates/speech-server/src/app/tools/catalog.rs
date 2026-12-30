@@ -744,6 +744,7 @@ pub(super) fn tools() -> &'static [Tool] {
         all.extend(director::tools());
         all.extend(atomic::tools());
         all.extend(acting_tools::tools());
+        all.extend(pronunciation::tools());
         all.extend(window::tools());
         all.extend(studio_tools::tools());
         all.extend(guides::tools());
@@ -756,6 +757,11 @@ pub(super) fn tools() -> &'static [Tool] {
 
 /// MCP tool annotations, from what each tool does.
 pub(crate) fn annotations(name: &str) -> Value {
+    if pronunciation::known(name) {
+        let read = matches!(name, "block_stress_words" | "drama_ipa_preview") || name.ends_with("_status");
+        return json!({"title":name.replace('_', " "), "readOnlyHint":read, "destructiveHint":false,
+            "idempotentHint":read || name.ends_with("_render") || name.ends_with("_generate"), "openWorldHint":false});
+    }
     if name.starts_with("project_performance_") {
         let read = !matches!(name, "project_performance_request" | "project_performance_request_cancel");
         return json!({"title":name.replace('_', " "), "readOnlyHint":read, "destructiveHint":false,

@@ -186,7 +186,7 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
             }
             ""
         }
-        _ if matches!(kind, "key" | "proxy") => "",
+        _ if matches!(kind, "key" | "proxy" | "dictionary") => "",
         _ => target,
     })
 }

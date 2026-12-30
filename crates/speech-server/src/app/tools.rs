@@ -18,6 +18,9 @@ pub(crate) mod assistant;
 mod atomic;
 mod catalog;
 mod listen_process;
+mod pronunciation;
+#[cfg(test)]
+mod pronunciation_tests;
 pub(crate) mod guides;
 mod routing;
 mod speech_tools;
@@ -61,6 +64,7 @@ pub(crate) const LIMIT: usize = 60_000;
 
 /// What a tool sends to its route.
 enum Payload {
+    Pronunciation(pronunciation::Action),
     Transfer { owner: uuid::Uuid, body: Option<Value> },
     None,
     Json(Value),
@@ -108,7 +112,7 @@ impl Caller {
     fn allows(self, name: &str) -> bool {
         match self {
             Self::Agent => true,
-            Self::Chat => !name.starts_with("assistant_") && name != CREATE_API_KEY,
+            Self::Chat => !name.starts_with("assistant_") && name != CREATE_API_KEY && !pronunciation::known(name),
         }
     }
 }
@@ -395,6 +399,9 @@ async fn execute_tool(tool: &'static Tool, args: &Value, caller: Caller) -> Resu
         }
     }
     let answer = match call {
+        Call { payload: Payload::Pronunciation(action), .. } => {
+            return pronunciation::run(action, caller).await.map(Answer::Json);
+        }
         Call {
             payload: Payload::Window { command, args, seconds },
             ..

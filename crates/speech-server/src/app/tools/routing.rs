@@ -40,6 +40,7 @@ pub(super) async fn respond_with(api: Router, call: Call) -> Result<Response, St
         }
     }
     let request = match call.payload {
+        Payload::Pronunciation(_) => return Err("not_a_route".into()),
         Payload::Transfer { owner, body } => {
             let builder = builder.extension(voice_transfer::Owner(owner));
             match body {

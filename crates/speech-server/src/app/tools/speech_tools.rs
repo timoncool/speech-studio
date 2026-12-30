@@ -47,7 +47,7 @@ pub(super) fn list_scope(args: &Value) -> Result<Option<String>, String> {
     }
 }
 
-const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+pub(super) const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
 
 fn dictionary_number(args: &Value, name: &str, minimum: u64) -> Result<Option<u64>, String> {
     let Some(value) = args.get(name) else { return Ok(None) };
@@ -109,10 +109,13 @@ impl Dictionary {
             "rev": self.revision_schema()
         });
         match self {
-            Self::Global => object(properties, &["entries"]),
+            Self::Global => {
+                properties["rev"]["pattern"] = json!("^[0-9a-f]{64}$");
+                object(properties, &["entries", "rev"])
+            }
             Self::Project => {
                 properties["pid"] = pid();
-                object(properties, &["pid", "entries"])
+                object(properties, &["pid", "entries", "rev"])
             }
         }
     }
@@ -156,7 +159,11 @@ impl Dictionary {
         }
         let entries = args.get("entries").and_then(Value::as_array)
             .ok_or("'entries' is required and must be an array")?;
-        let snapshot = query(&[("rev", self.revision(args)?)]);
+        let rev = self.revision(args).map_err(|_| "invalid_revision")?.ok_or("invalid_revision")?;
+        if matches!(self, Self::Global) && (rev.len() != 64 || !rev.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))) {
+            return Err("invalid_revision".into());
+        }
+        let snapshot = query(&[("rev", Some(rev))]);
         send(Method::PUT, format!("{path}{snapshot}"), json!({ "entries": entries }))
     }
 }
@@ -769,8 +776,8 @@ mod tests {
         let digest = "ab".repeat(32);
         for (read, write, args, header, valid, invalid) in [
             ("project_get", "project_update", json!({"pid":"p", "project":{}}), REV_HEADER, "0", "9007199254740992"),
-            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"p", "entries":[]}), REV_HEADER, "0", "-1"),
-            ("dictionary_get", "dictionary_set", json!({"entries":[]}), DICTIONARY_REV_HEADER, digest.as_str(), "ABC"),
+            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"p", "entries":[],"rev":0}), REV_HEADER, "0", "-1"),
+            ("dictionary_get", "dictionary_set", json!({"entries":[],"rev":digest}), DICTIONARY_REV_HEADER, digest.as_str(), "ABC"),
         ] {
             for (headers, body) in [
                 (vec![], r#"{"entries":[]}"#),
@@ -802,7 +809,7 @@ mod tests {
             ("dictionary_get", "dictionary_set", DICTIONARY_REV_HEADER, digest.as_str(), json!(0)),
             ("project_dictionary_get", "project_dictionary_set", REV_HEADER, "0", json!("0")),
         ] {
-            let args = json!({"pid":"p", "entries":[]});
+            let args = json!({"pid":"p", "entries":[], "rev":if read == "dictionary_get" { json!(digest) } else { json!(0) }});
             for page in [
                 json!({"entries":[], "total":0, "next":0, "more":false}),
                 json!({"entries":[], "total":0, "next":0, "more":false, "rev":wrong_type}),
@@ -925,8 +932,8 @@ mod tests {
     #[test]
     fn dictionary_schemas_describe_pages_and_whole_replacements() {
         for (prefix, get_required, set_required) in [
-            ("", json!([]), json!(["entries"])),
-            ("project_", json!(["pid"]), json!(["pid", "entries"])),
+            ("", json!([]), json!(["entries","rev"])),
+            ("project_", json!(["pid"]), json!(["pid", "entries","rev"])),
         ] {
             let get = (tool(&format!("{prefix}dictionary_get")).schema)();
             let set = (tool(&format!("{prefix}dictionary_set")).schema)();
@@ -944,7 +951,9 @@ mod tests {
             assert_eq!(set["properties"]["entries"]["type"], "array");
             assert_eq!(set["properties"]["entries"]["items"]["type"], "object");
             let rev = &get["properties"]["rev"];
-            assert_eq!(set["properties"]["rev"], *rev);
+            let mut expected = rev.clone();
+            if prefix.is_empty() { expected["pattern"] = json!("^[0-9a-f]{64}$"); }
+            assert_eq!(set["properties"]["rev"], expected);
             if prefix.is_empty() {
                 assert_eq!(rev["type"], "string");
                 assert_eq!(rev["minLength"], 1);
@@ -1014,9 +1023,11 @@ mod tests {
                 assert!(set(&args).is_err(), "{name}: {args}");
             }
             args["entries"] = json!([]);
+            assert!(set(&args).is_err());
+            args["rev"] = if name == "dictionary_set" { json!("a".repeat(64)) } else { json!(0) };
             let call = set(&args).unwrap();
             assert_eq!(call.method, Method::PUT);
-            assert_eq!(call.path, path);
+            assert_eq!(call.path, format!("{path}?rev={}", if name == "dictionary_set" { "a".repeat(64) } else { "0".into() }));
             let Payload::Json(body) = call.payload else { panic!("expected JSON") };
             assert_eq!(body, json!({"entries": []}));
             args["base_rev"] = json!(0);
@@ -1027,7 +1038,7 @@ mod tests {
     #[test]
     fn dictionary_replacements_preserve_complete_rules_without_paging_the_body() {
         for (name, mut args, path) in [
-            ("dictionary_set", json!({"rev": " x1&rev=other?#% "}), "/dictionary?rev=%20x1%26rev%3Dother%3F%23%25%20"),
+            ("dictionary_set", json!({"rev": "a".repeat(64)}), "/dictionary?rev=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
             ("project_dictionary_set", json!({"pid": "a/b", "rev": 0}), "/projects/a%2Fb/dictionary?rev=0"),
         ] {
             for phrase in ["ёж".to_string(), "ёж".repeat(20_000)] {
