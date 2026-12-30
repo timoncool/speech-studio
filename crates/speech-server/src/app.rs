@@ -179,7 +179,11 @@ impl AppState {
         pid: &str, editor: &str, revision: Option<u64>, existing: Option<&str>,
     ) -> Result<(serde_json::Value, String), String> {
         let port = service::bound_port().ok_or("acting_unavailable")?;
-        let request = Self::author_performance_request(port, pid, editor, existing, revision, false)?;
+        let mut request = Self::author_performance_request(port, pid, editor, existing, revision, false)?;
+        // Only the native editor has installed the verified microphone and
+        // line IPC. Browser, agent and older discovery calls stay read-only.
+        request.extensions_mut().insert(crate::speech::acting_api::line::LineEnabled);
+        let request = Self::with_line_private_audition(request, true);
         let (headers, value) = performance_reply(request).await?;
         let nonce = headers.get("x-acting-nonce").and_then(|h| h.to_str().ok()).ok_or("acting_response")?;
         Ok((value, nonce.to_owned()))
@@ -296,6 +300,36 @@ async fn acting_settings_performance_uses_the_author_router_and_revokes_on_close
     let (snapshot, nonce) = AppState::author_open_performance("book", "one", Some(1)).await.unwrap();
     assert_eq!(snapshot["pid"], "book");
     assert!(!snapshot.to_string().contains(&nonce));
+    assert_eq!(snapshot["capture"], true);
+    assert_eq!(snapshot["lineEnabled"], true);
+    assert_eq!(snapshot["linePrivateAuditionEnabled"], true);
+    assert_eq!(snapshot["batchEnabled"], true);
+    let personal = || serde_json::json!({"audio":false,"personal":{"op":"preview",
+        "request_id":uuid::Uuid::new_v4().to_string(), "expected_revision":1,
+        "groups":{"notes":true,"samples":false,"transcripts":false}}});
+    let review = AppState::author_personal("book", "one", &nonce, 1, personal()).await.unwrap();
+    assert!(review["preview_id"].is_string());
+    assert_eq!(review["revision"], 1);
+    assert!(!review.to_string().contains(&nonce));
+    assert_eq!(AppState::author_personal("book", "one", &nonce, 2, personal()).await.unwrap_err(), "400");
+    assert_eq!(AppState::author_personal("book", "one", &nonce, 1,
+        serde_json::json!({"audio":false})).await.unwrap_err(), "400");
+    assert_eq!(AppState::author_personal("book", "other", &nonce, 1, personal()).await.unwrap_err(), "403");
+    for op in ["../start", "delete", "start?"] {
+        assert_eq!(AppState::author_capture("book", "one", &nonce, 1, op, serde_json::json!({})).await.unwrap_err(),
+            "invalid_operation");
+    }
+    let block = snapshot["blocks"][0]["id"].as_str().unwrap();
+    let capture = |op, body| AppState::author_capture("book", "one", &nonce, 1, op, body);
+    let id = || uuid::Uuid::new_v4().to_string();
+    let started = capture("start", serde_json::json!({
+        "request_id":id(), "block_id":block, "purpose":"style", "sample_lang":"en", "storage":"session"
+    })).await.unwrap();
+    let ticket = started["ticket"].as_str().unwrap();
+    let stopped = capture("stop", serde_json::json!({"request_id":id(),"ticket":ticket})).await.unwrap();
+    assert!(stopped["frames"].as_u64().unwrap() > 0);
+    let cancelled = capture("cancel", serde_json::json!({"request_id":id(),"ticket":ticket})).await.unwrap();
+    assert_eq!(cancelled["cancelled"], true);
     let action = || serde_json::json!({
         "request_id":uuid::Uuid::new_v4().to_string(), "expected_revision":1, "confirmed":true,
         "take":1, "plan_id":"plan-1", "recipe_hash":"a".repeat(64)
@@ -305,6 +339,7 @@ async fn acting_settings_performance_uses_the_author_router_and_revokes_on_close
     assert_eq!(unlink().await.unwrap_err(), "not_found");
     AppState::author_close_performance("book", "one", &nonce).await.unwrap();
     assert_eq!(unlink().await.unwrap_err(), "acting_window_only");
+    assert_eq!(AppState::author_personal("book", "one", &nonce, 1, personal()).await.unwrap_err(), "410");
 }
 
 pub use runtime::{apply_gpu_choice, augment_path_for_tools, ensure_library_path, init_proxy_route, prepare_service, set_ort_dylib_env};

@@ -4,7 +4,7 @@ import { api, ApiError, type EngineRoute, type VoiceEntry } from "../../lib/api"
 import { listenApi, recognitionGeneration, type ListenEngine, type ListenProject, type ListenSelection, type ListenTask, type PairScore, type Start, type VadPreview } from "../../lib/listen";
 import { followJob } from "../../lib/followJob";
 import { errorText, libraryVoiceName } from "../../lib/voices";
-import { LANG_CHOICES } from "../speech/langs";
+import { asrLanguageChoices } from "../../lib/asrLanguageChoices";
 import Hint from "../Hint";
 import ProfileSlot from "../ProfileSlot";
 import { useEscapeLayer } from "../../lib/escape";
@@ -39,6 +39,8 @@ export default function ListeningProfile({ value, onChange, routes, disabled, pr
   const { t } = useTranslation();
   const { engine, lang, profiles } = value;
   const { rows, legacy, invalid, error } = routes;
+  const languages = asrLanguageChoices(rows, profiles?.asr?.route_id);
+  const supported = languages.includes(lang);
   const paired = rows.filter(row => row.task === "paired" && !reasonFor(row, rows));
   const profileRows: ModelRoute[] = rows.filter(profileRow);
   const stale = tasks.some(task => {
@@ -99,10 +101,13 @@ export default function ListeningProfile({ value, onChange, routes, disabled, pr
         </label>;
       })}
       <label className="min-w-0 space-y-1">{t("speech.lang")} <Hint text={t("hint.listenLang")} />
-        <select className={field} aria-label={t("speech.lang")} value={lang} onChange={e => onChange({ engine, profiles, lang: e.target.value })}>
-          {!LANG_CHOICES.some(code => code === lang) && <option value={lang}>{lang}</option>}
-          {LANG_CHOICES.map(code => <option key={code} value={code}>{code === "auto" ? t("speech.langAuto") : code.toUpperCase()}</option>)}
+        <select className={field} aria-label={t("speech.lang")} aria-invalid={!supported} value={supported ? lang : ""} onChange={e => {
+          if (languages.includes(e.target.value)) onChange({ engine, profiles, lang: e.target.value });
+        }}>
+          {!supported && <option disabled value="">{lang === "auto" ? t("speech.langAuto") : lang}</option>}
+          {languages.map(code => <option key={code} value={code}>{code === "auto" ? t("speech.langAuto") : code.toUpperCase()}</option>)}
         </select>
+        {!supported && <span role="alert" className="text-warn">{t("asrLanguageChoices.unsupported")}</span>}
       </label>
     </div>
     {tasks.map(task => {

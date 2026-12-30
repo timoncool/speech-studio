@@ -10,6 +10,7 @@ import { createAudition } from "./managedTake";
 
 type Installed = NonNullable<ReturnType<typeof useSpeechProject>["installed"]>;
 type Discovery = {
+  suggest?: import("../ipaAnnotations").AuthorIpaSuggestionsRequest;
   batchEnabled?: boolean;
   pid: string; rev: number; ttl_seconds: number; m1: boolean; m2: boolean; capture: boolean;
   blocks: { id: string; role_id: string | null }[]; roles: string[];
@@ -82,6 +83,7 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
           detail: { changed: "project", pid, rev },
         }));
         const current = () => valid() && installed.current();
+        context.personal = owner.personal(installed.project, installed.revision, current);
         const batch = owner.batch(installed.revision, current, refresh);
         if (batch && (response as Discovery).batchEnabled === true) {
           for (const scope of context.scopes.values()) scope.batch = batch;
@@ -117,6 +119,17 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
           context.ipa = null;
           context.ipaReason = "acting_window_only";
         } else {
+          const suggest = (response as Discovery).suggest;
+          if (typeof suggest === "function") {
+            context.suggest = async (book, bid, rev, action) => {
+              if (!current() || book !== pid || rev !== installed.revision || !context.scopes.has(bid)) {
+                throw Error("stale_source");
+              }
+              const reply = await suggest(book, bid, rev, action);
+              if (!current()) throw Error("stale_source");
+              return reply;
+            };
+          }
           context.ipa = async (book, bid, rev, action) => {
             if (!valid() || !installed.current() || !context.scopes.has(bid)) throw Error("stale_source");
             try {

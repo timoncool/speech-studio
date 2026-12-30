@@ -32,13 +32,20 @@ struct State {
     tools: Option<tools::Dispatcher>,
     session: Option<DuplexSession>,
     current: Option<Response>,
+    tails: Vec<Tail>,
     expected: Option<DuplexReply>,
-    reply_ids: std::collections::HashSet<String>,
+    reply_ids: std::collections::VecDeque<String>,
     finishing: bool,
     output: NativeQueue,
     history: Vec<(NativeBlock, String)>,
     echo: Echo,
     closed: bool,
+}
+
+struct Tail {
+    block: NativeBlock,
+    frames: NativeFrames,
+    published: u64,
 }
 
 struct Response {
@@ -81,10 +88,20 @@ impl State {
         };
         if self.session.as_ref() != Some(&reply.session) { return Ok(()); }
         if event == ReplyEvent::ReplyStarted {
-            if self.current.is_some() && self.expected.as_ref() != Some(&reply) {
+            if self.current.as_ref().is_some_and(|r| !r.done || r.cut && self.expected.as_ref() != Some(&reply))
+                || self.expected.as_ref().is_some_and(|expected| expected != &reply)
+                || self.reply_ids.contains(&reply.reply_id) {
                 return Err("stale_reply".into());
             }
-            self.reply_ids.insert(reply.reply_id.clone());
+            if let Some(previous) = self.current.take().filter(|r| !r.cut && r.frames.played < r.published) {
+                if self.tails.len() >= 256 { return Err("playback_backpressure".into()); }
+                self.tails.push(Tail {
+                    block: previous.block, frames: previous.frames, published: previous.published,
+                });
+            }
+            // The transport enforces session-wide uniqueness; retain the output queue's replay window.
+            if self.reply_ids.len() == 256 { self.reply_ids.pop_front(); }
+            self.reply_ids.push_back(reply.reply_id.clone());
             self.expected = None;
             let block = NativeBlock::start(reply);
             self.output.push(&block, NativeOutput::Start)?;
@@ -116,6 +133,7 @@ impl State {
                 let frames = if r.cut { r.frames.played } else { r.published };
                 self.output.push(&r.block, NativeOutput::End { frames })?;
                 if !r.cut && !r.text.trim().is_empty() {
+                    if self.history.len() == 256 { self.history.remove(0); }
                     self.history.push((r.block.clone(), std::mem::take(&mut r.text)));
                 }
             }
@@ -127,7 +145,8 @@ impl State {
             ReplyEvent::AudioDelta { frame_index, samples } => {
                 if frame_index != r.published { return Err("invalid_output_offset".into()); }
                 r.published += samples.len() as u64;
-                if r.published - r.frames.played > if self.haru.is_some() { 24000 * 10 } else { 48000 * 10 } {
+                let pending: u64 = self.tails.iter().map(|tail| tail.published - tail.frames.played).sum();
+                if pending + r.published - r.frames.played > if self.haru.is_some() { 24000 * 10 } else { 48000 * 10 } {
                     return Err("playback_backpressure".into());
                 }
                 self.output.push(&r.block, NativeOutput::Pcm48 { from: frame_index, samples })?;
@@ -231,6 +250,7 @@ impl Native {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.output = NativeQueue::default();
         state.current = None;
+        state.tails.clear();
         state.closed = true;
     }
 
@@ -268,9 +288,15 @@ impl Native {
             return if state.closed { Err("session_closed".into()) } else { Ok(None) };
         };
         if let NativeOutput::Pcm48 { samples, .. } = &mut output {
-            let r = state.current.as_mut().filter(|r| r.block == block).ok_or("stale_reply")?;
-            r.frames.issued += samples.len() as u64;
-            if r.floor.is_some() {
+            let duck = if let Some(r) = state.current.as_mut().filter(|r| r.block == block) {
+                r.frames.issued += samples.len() as u64;
+                r.floor.is_some()
+            } else {
+                let tail = state.tails.iter_mut().find(|tail| tail.block == block).ok_or("stale_reply")?;
+                tail.frames.issued += samples.len() as u64;
+                false
+            };
+            if duck {
                 let gain = 10_f64.powf(floor::DUCK_DB / 20.0);
                 for sample in samples.iter_mut() {
                     *sample = (f64::from(*sample) * gain).round() as i16;
@@ -291,14 +317,24 @@ impl Native {
 
     pub(crate) fn control(&self, block: &NativeBlock, command: DuplexCommand) -> Result<(), String> {
         let mut state = self.active()?;
-        let closed = state.closed || self.finish.load(Ordering::Acquire);
+        let state_closed = state.closed;
+        let closed = state_closed || self.finish.load(Ordering::Acquire);
         let resuming = state.expected.is_some();
         if state.haru.is_some() && !matches!(command, DuplexCommand::PlayedFrames(_)) {
             return Err("unsupported_operation".into());
         }
+        if let DuplexCommand::PlayedFrames(n) = &command {
+            if let Some(index) = state.tails.iter().position(|tail| &tail.block == block) {
+                let tail = &mut state.tails[index];
+                tail.frames.confirm(*n)?;
+                if tail.frames.played == tail.published { state.tails.swap_remove(index); }
+                return Ok(());
+            }
+        }
         let r = state.current.as_mut().filter(|r| &r.block == block).ok_or("stale_reply")?;
         match &command {
-            DuplexCommand::PlayedFrames(n) if !r.cut => return r.frames.confirm(*n),
+            // audio.end closes wire CONTROL, not the player's issued-frame ledger.
+            DuplexCommand::PlayedFrames(n) if !r.cut && (!state_closed || r.done) => return r.frames.confirm(*n),
             _ if closed => return Err("session_closed".into()),
             DuplexCommand::InterruptOutput(n) if !r.ended && !r.cut => {
                 r.frames.confirm(*n)?;

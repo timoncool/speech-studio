@@ -6,6 +6,7 @@ import { followJob } from "../../lib/followJob";
 import { api, JobCancelledError } from "../../lib/api";
 import type { ExportCheck, ExportProgress, ExportScope } from "../../lib/speech";
 import ExportSources from "./ExportSources";
+import PersonalArchive from "./PersonalArchive";
 import { errorText } from "../../lib/voices";
 import { named } from "../../lib/a11y";
 import FileActions from "./FileActions";
@@ -191,6 +192,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     setFailure(text ? { source: previous, at, text } : null);
   const shown = (at: "export" | "pack" | "files") => error?.at === at && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error.text}</p>;
   const [withAudio, setWithAudio] = useState(true);
+  const [personal, setPersonal] = useState(false);
   const [rate, setRate] = useState(0);
   const [bits, setBits] = useState(0);
   const [kbps, setKbps] = useState(0);
@@ -206,6 +208,8 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
     setPacking(true);
     setError(null);
     try {
+      await flush();
+      if (packRequest.current !== request) return;
       const result = await speechApi.pack(pid, withAudio);
       if (packRequest.current === request) setPack(result);
     } catch (e) {
@@ -281,6 +285,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
         setPack(null);
         setPacking(false);
         setWithAudio(true);
+        setPersonal(false);
       }
       setPreflightResult(null);
       setAllowDuration(false);
@@ -742,7 +747,15 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
           </>
         )}
         <div className="pt-3 border-t border-[var(--color-border)] space-y-2">
-          <h3 className="text-[12px] font-semibold">{t("speech.packTitle")} <Hint text={t("speech.packHint")} /></h3>
+          <h3 className="text-[12px] font-semibold">{t("speech.packTitle")}</h3>
+          <div className="flex flex-wrap gap-2">
+            <button className={pickClass} aria-pressed={!personal} disabled={packing}
+              onClick={() => setPersonal(false)}>{t("personalCopy.portable")}</button>
+            <button className={pickClass} aria-pressed={personal} disabled={packing}
+              onClick={() => setPersonal(true)}>{t("personalCopy.title")}</button>
+          </div>
+          {personal ? <PersonalArchive key={pid} pid={pid} project={project} flush={flush} /> : <>
+          <p className="text-[12px] text-[var(--color-muted)]">{t("speech.packHint")}</p>
           <label className="flex items-center gap-2 text-[12px] cursor-pointer">
             <input type="checkbox" disabled={packing} checked={withAudio} onChange={(e) => { setWithAudio(e.target.checked); setPack(null); }} className="w-4 h-4 accent-[var(--color-accent)]" />{t("speech.packAudio")} <Hint text={t("hint.packAudio")} />
           </label>
@@ -754,6 +767,7 @@ export default function ExportDialog({ pid, project, onChange, flush, onClose, o
             </button>
           )}
           {shown("pack")}
+          </>}
         </div>
         <details key={JSON.stringify([pid, chapter])} onToggle={(e) => {
           const details = e.currentTarget;

@@ -331,7 +331,8 @@ fn snapshot(state: &AppState, pid: &str, expected: Option<u64>) -> Result<(u64, 
 
 pub(crate) async fn discover(
     State(state): State<AppState>, Path(pid): Path<String>, Extension(Expected(expected)): Extension<Expected>,
-    batch: Option<Extension<BatchEnabled>>, private: Option<Extension<line::PrivateEnabled>>, headers: HeaderMap,
+    batch: Option<Extension<BatchEnabled>>, private: Option<Extension<line::PrivateEnabled>>,
+    lines: Option<Extension<line::LineEnabled>>, headers: HeaderMap,
 ) -> Result<Response, Response> {
     let (owner, nonce) = credentials(&headers, pid)?;
     let leases = state.acting_leases.clone();
@@ -344,6 +345,10 @@ pub(crate) async fn discover(
         HISTORY_READ.sync_scope(book.clone(), || snapshot(&state, &book, expected))
     })).await)??;
     body["batchEnabled"] = json!(batch.is_some() && available);
+    if lines.is_some() && available {
+        body["capture"] = json!(true);
+        body["lineEnabled"] = json!(true);
+    }
     body["linePrivateAuditionEnabled"] = json!(private.is_some() && available);
     let id = leases.open(owner, nonce)?;
     leases.discovery(id, rev, batch.is_some() && available, private.is_some() && available)?;

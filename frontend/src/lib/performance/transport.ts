@@ -45,6 +45,7 @@ export type CaptureDriver = {
 };
 
 export type PerformanceIPC = {
+  personal?(pid: string, editor: string, revision: number, body: unknown): Promise<unknown>;
   line?(pid: string, editor: string, revision: number, bid: string, operation: LineOperation, body: unknown): Promise<unknown>;
   batch?(pid: string, editor: string, revision: number, operation: BatchOperation, body: BatchBody): Promise<unknown>;
   audition?(pid: string, editor: string, revision: number, operation: AuditionOperation | "prosody" | "reference", body: unknown): Promise<unknown>;
@@ -118,6 +119,25 @@ type ProposalRequest = {
     | { deliver: { proposal_id: string } } | { reject: { proposal_id: string } } | { open: { proposal_id: string } };
 };
 
+export type PersonalGroups = { notes: boolean; samples: boolean; transcripts: boolean };
+export const personalLosses = [
+  "notes_unavailable", "own_reference_omitted", "library_voices_not_embedded", "audio_history_unavailable",
+  "conversion_requires_transcript", "samples_unavailable", "transcripts_unavailable",
+] as const;
+type Loss = typeof personalLosses[number];
+export type PersonalPlan = {
+  losses: readonly Loss[];
+  expires: number;
+  commitCopy(): Promise<boolean>;
+};
+export type PersonalDriver = {
+  project: SpeechProject;
+  current(): boolean;
+  preview(audio: boolean, groups: PersonalGroups, active: () => boolean): Promise<PersonalPlan>;
+};
+
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
 export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   const editor = crypto.randomUUID();
   let closed = false;
@@ -158,6 +178,57 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   };
   return {
     current,
+    personal(project: SpeechProject, revision: number, valid: () => boolean): PersonalDriver | undefined {
+      const dispatch = window.ipc.personal?.bind(window.ipc);
+      if (!dispatch) return;
+      const serial = discovery;
+      const live = () => current() && opened && discovery === serial && revisionAtOpen === revision
+        && Number.isSafeInteger(revision) && revision >= 0 && Date.now() < expires && valid();
+      return {
+        project, current: live,
+        async preview(audio, { notes, samples, transcripts }, active) {
+          const groups = { notes, samples, transcripts };
+          if (![audio, notes, samples, transcripts].every(value => typeof value === "boolean")
+            || !(notes || samples || transcripts)) throw Error("400");
+          const check = () => { if (!live() || !active()) throw Error("409"); };
+          const send = async (action: { op: "preview" } | {
+            op: "commit"; preview_id: string; confirmed: true; accepted_losses: Loss[];
+          }) => {
+            check();
+            const personal = { ...action, request_id: crypto.randomUUID(), expected_revision: revision, groups };
+            const reply = await dispatch(pid, editor, revision, { audio, personal });
+            check();
+            if (!reply || typeof reply !== "object" || Array.isArray(reply)) throw Error("acting_response");
+            return reply as Record<string, unknown>;
+          };
+          const reply = await send({ op: "preview" });
+          const { preview_id, losses, expires_at } = reply;
+          const echoed = reply.groups as PersonalGroups;
+          if (typeof preview_id !== "string" || !uuid.test(preview_id) || reply.revision !== revision
+            || !echoed || Object.keys(echoed).length !== 3 || echoed.notes !== notes || echoed.samples !== samples
+            || echoed.transcripts !== transcripts || typeof expires_at !== "number" || !Number.isSafeInteger(expires_at)
+            || !Array.isArray(losses)) throw Error("acting_response");
+          if (losses.some(code => !personalLosses.includes(code))) throw Error("unknown_loss");
+          const deadline = Math.min(expires, expires_at * 1000);
+          if (deadline <= Date.now()) throw Error("410");
+          let used = false;
+          return {
+            losses: Object.freeze(losses), expires: deadline,
+            async commitCopy() {
+              if (used || deadline <= Date.now()) throw Error("410");
+              used = true;
+              const { saved, file, bytes } = await send({
+                op: "commit", preview_id, confirmed: true, accepted_losses: [...losses],
+              });
+              if (saved === false && file === null && bytes === 0) return false;
+              if (saved !== true || typeof file !== "string" || !/^[^/\\:]+\.speechproj$/i.test(file)
+                || typeof bytes !== "number" || !Number.isSafeInteger(bytes) || bytes <= 0) throw Error("acting_response");
+              return true;
+            },
+          };
+        },
+      };
+    },
     proposals(stream: number, revision: number, valid: () => boolean) {
       const send = window.ipc.stylePlan?.bind(window.ipc);
       if (!send) return;

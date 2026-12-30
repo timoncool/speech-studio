@@ -22,9 +22,14 @@ export function coveringLayerOpen(): boolean {
   return covering > 0;
 }
 
+export function topDialog() {
+  return layers.findLast(layer => layer.covers)?.dialog?.current;
+}
+
 function onKey(e: KeyboardEvent) {
+  if (e.isComposing || e.keyCode === 229) return;
   if (e.key === "Tab" && !e.altKey && !e.ctrlKey && !e.metaKey) {
-    const root = layers.findLast(layer => layer.covers)?.dialog?.current;
+    const root = topDialog();
     if (!root) return;
     e.preventDefault();
     e.stopPropagation();
@@ -45,7 +50,7 @@ export function useEscapeLayer(onEscape: () => void, active = true, covers = tru
     latest.current = onEscape;
   });
   useLayoutEffect(() => {
-    if (active && dialog?.current) return rememberDialogSource(() => layers.findLast(item => item.covers)?.dialog?.current);
+    if (active && dialog?.current) return rememberDialogSource(topDialog);
   }, [active, dialog]);
   useLayoutEffect(() => {
     if (!active) return;

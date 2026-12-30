@@ -7,7 +7,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import { textareaText } from "../../lib/textareaSource";
 import type { Block, SpeechProject } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
-import { LANG_CHOICES } from "./langs";
+import { ASR_LANGUAGES } from "../../lib/asrLanguageChoices";
 
 export function DictateButton({ pid, block, area, panel }: {
   pid: string; block: Block; area: RefObject<HTMLTextAreaElement | null>; panel: Target["panel"];
@@ -331,7 +331,7 @@ function Proposal({ pid, blocks, selected, edit, locate, flushStrict, isCurrent,
       <label className="block">{t("idea15.language")}
         <select ref={language} className={field} value={lang} onChange={event => setLang(event.target.value)}>
           <option value="" disabled>—</option>
-          {LANG_CHOICES.map(code => <option key={code} value={code}>{code === "auto" ? t("speech.langAuto") : code.toUpperCase()}</option>)}
+          {ASR_LANGUAGES.map(code => <option key={code} value={code}>{code === "auto" ? t("speech.langAuto") : code.toUpperCase()}</option>)}
         </select>
       </label>
       <label className="block">{t("idea15.names")}

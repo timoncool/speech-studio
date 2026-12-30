@@ -10,7 +10,7 @@ import { stopPreview } from "../../lib/voicePreview";
 import { api, ApiError, slot, type Selection, type VoiceEntry } from "../../lib/api";
 import { askCloneTerms } from "../../lib/cloudConsent";
 import { named } from "../../lib/a11y";
-import { useEscapeLayer } from "../../lib/escape";
+import { overlayOpen, useEscapeLayer } from "../../lib/escape";
 import { openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, VOICES_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { errorText, langName, prettyVoice, useVoices, voiceLabel } from "../../lib/voices";
@@ -64,8 +64,13 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   const [training, setTraining] = useState(false);
   const trainingButton = useRef<HTMLButtonElement>(null);
   const [transferName, setTransfer] = useState<string | null>(null);
+  const transferButton = useRef<HTMLButtonElement>(null);
   const [transferDrafts] = useState<TransferDrafts>(() => new Map());
   const transfer = listing?.voices.find(voice => voice.name === transferName);
+  function closeTransfer() {
+    setTransfer(null);
+    if (!overlayOpen()) transferButton.current?.focus({ preventScroll: true });
+  }
   if (transferName !== null && !transfer) setTransfer(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -209,7 +214,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
   };
 
   return (
-    <div className="fixed inset-0 z-[55] grid place-items-center glass-scrim anim-fade" onClick={onClose}>
+    <div className="fixed inset-0 z-[55] grid place-items-center glass-scrim anim-fade" onClick={transfer ? undefined : onClose}>
       <div role="dialog" aria-modal="true" aria-labelledby="voices-title" className="w-[min(96vw,1100px)] max-w-full h-[min(92vh,860px)] max-h-full flex flex-col rounded-xl glass-panel anim-pop overflow-y-auto" onClick={(e) => e.stopPropagation()}>
         <div className="flex flex-wrap items-center gap-3 px-3 py-3.5 border-b border-[var(--color-border)]">
           <h2 id="voices-title" className="font-semibold">{t("voices.title")}</h2>
@@ -324,7 +329,12 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
                   <span className={`text-[11px] truncate flex-1 min-w-20 ${v.transcript?.trim() ? "text-[var(--color-muted)]" : "text-[var(--color-warn)]"}`} title={v.transcript ?? ""}>
                     {v.transcript?.trim() ? <><Check size={11} className="inline mr-0.5 -mt-0.5" />{t("voices.transcriptReady")}</> : t("voices.transcriptNone")}
                   </span>
-                  <button type="button" onClick={() => { stopPreview(); setSource(""); setTransfer(v.name); }} {...named(t("voices.transfer"))}
+                  <button type="button" onClick={event => {
+                    transferButton.current = event.currentTarget;
+                    stopPreview();
+                    setSource("");
+                    setTransfer(v.name);
+                  }} {...named(t("voices.transfer"))}
                     className="p-1 rounded-md text-[var(--color-muted)] hover:text-[var(--color-accent)]"><Languages size={14} /></button>
                   <button onClick={() => api.voiceSetCard(v.name, { favorite: !v.card.favorite }).then((r) => patch(r.voice), (e: unknown) => setError(errorText(e)))}
                     aria-pressed={v.card.favorite} {...named(t("voices.favorite"))}
@@ -355,7 +365,7 @@ export default function VoiceLibrary({ onClose, onPick }: { onClose: () => void;
       {recording && <VoiceRecorder clean={cleanOn} onClose={() => setRecording(false)} onRecorded={() => reload()} />}
       {catalog && <VoiceCatalog have={names} onClose={() => setCatalog(false)} onGot={reload} />}
       {designing && <VoiceDesigner onClose={() => setDesigning(false)} onKept={(name) => { setDesigning(false); reload(); setEditing(name); }} />}
-      {transfer && <VoiceTransfer drafts={transferDrafts} source={transfer} onClose={() => setTransfer(null)} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
+      {transfer && <VoiceTransfer drafts={transferDrafts} source={transfer} onClose={closeTransfer} onKept={(name) => { setTransfer(null); reload(); setEditing(name); }} />}
     </div>
   );
 }

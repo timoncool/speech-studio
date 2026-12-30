@@ -41,7 +41,8 @@ export async function haruSupport() {
 
 let lastEpoch = -1;
 
-export function subscribeDuplex(session: NativeSession, confirmed: () => void, ended: (error?: unknown) => void) {
+export function subscribeDuplex(session: NativeSession, confirmed: () => void, ended: (error?: unknown) => void,
+  conversation?: (kind: "start" | "text" | "end", text?: string) => void) {
   const { session_id, epoch, profile, output_rate } = session;
   const player = aloudPlayback();
   if (!player || !session_id?.trim() || !Number.isSafeInteger(epoch) || epoch <= lastEpoch ||
@@ -51,6 +52,8 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
   const source = new EventSource(`${BASE}/speech/live?profile=${profile}&session_id=${encodeURIComponent(session_id)}&epoch=${epoch}`);
   lastEpoch = epoch;
   let current: DuplexReply | undefined;
+  const draining = new Map<string, DuplexReply>();
+  let ending = false;
   let closed = false;
   let seq = 0;
   const seen = new Set<string>();
@@ -59,15 +62,15 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
     if (closed || epoch !== lastEpoch) return;
     if (interrupted) {
       if (profile !== HARU || !cuts.delete(reply.reply_id)) return;
-    } else if (reply !== current) return;
+    } else if (reply !== current && draining.get(reply.reply_id) !== reply) return;
     try {
       const result = await postCoded<{ played_frames: number }>("/speech/listen/playback",
         { session_id, epoch, reply_id: reply.reply_id, played_frames, interrupted });
       if (result.played_frames !== played_frames) throw new ApiError("invalid_response", "played_frames");
     } catch (error) {
       // A rejected in-flight progress report must not poison the cut queued behind it.
-      if (profile !== HARU || interrupted || (!closed && epoch === lastEpoch && reply === current)) throw error;
-      console.warn("Late Haru playback response:", error);
+      if (!closed && epoch === lastEpoch && (interrupted || reply === current || draining.get(reply.reply_id) === reply)) throw error;
+      console.warn("Late duplex playback response");
     }
   }, output_rate);
   const close = () => {
@@ -76,30 +79,49 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
     stream.stop();
   };
   source.onopen = () => {
-    if (!closed) confirmed();
+    if (!closed && epoch === lastEpoch) confirmed();
   };
   source.onerror = () => {
-    if (closed) return;
+    if (closed || ending || epoch !== lastEpoch) return;
     close();
     ended(new ApiError("invalid_response", "duplex"));
   };
   source.onmessage = message => {
-    if (closed) return;
+    if (closed || ending || epoch !== lastEpoch) return;
     try {
       const event = JSON.parse(message.data);
       if (event.session_id !== session_id || event.epoch !== epoch || event.seq <= seq) return;
       if (!Number.isSafeInteger(event.seq)) throw new ApiError("invalid_response", "seq");
       seq = event.seq;
       const { reply_id } = event;
-      if (event.kind === "session_end") { close(); ended(); return; }
+      if (event.kind === "session_end") {
+        if (draining.size) {
+          ending = true;
+          source.close();
+        } else { close(); ended(); }
+        return;
+      }
       if (event.kind === "error") throw new ApiError(event.reason_code, "duplex");
       if (event.kind === "reply_start") {
         if (typeof reply_id !== "string" || !reply_id.trim() || seen.has(reply_id)) return;
+        if (draining.has(reply_id)) return;
+        if (draining.size >= 256) throw new ApiError("invalid_response", "playback_backpressure");
+        if (seen.size >= 256) seen.delete(seen.values().next().value!);
         seen.add(reply_id);
         current = { session_id, epoch, reply_id, attempt: seq };
         stream.start(current);
+        conversation?.("start");
+      } else if (event.kind === "yield" && draining.has(reply_id)) {
+        if (profile === HARU && event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
+        if (event.receipt_required === true) cuts.add(reply_id);
+        stream.yield(draining.get(reply_id)!);
+        draining.delete(reply_id);
+        if (!current && !draining.size) conversation?.("end");
       } else if (current && reply_id === current.reply_id) {
-        if (event.kind === "pcm") {
+        if (event.kind === "text") {
+          if (typeof event.text !== "string") throw new ApiError("invalid_response", "text");
+          if (event.text) conversation?.("text", event.text);
+        } else if (event.kind === "pcm") {
           if (event.sample_rate !== output_rate || !Number.isSafeInteger(event.frame_index) || event.frame_index < 0 ||
               !Array.isArray(event.samples) || !event.samples.every((n: number) => Number.isInteger(n) && n >= -32768 && n <= 32767))
             throw new ApiError("invalid_response", "pcm");
@@ -109,9 +131,16 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
           if (event.receipt_required === true) cuts.add(reply_id);
           stream.yield(current);
           current = undefined;
+          conversation?.("end");
         } else if (event.kind === "reply_end") {
-          stream.end(current);
+          const reply = current;
+          draining.set(reply_id, reply);
           current = undefined;
+          stream.end(reply, () => {
+            if (closed || epoch !== lastEpoch || !draining.delete(reply_id)) return;
+            if (!current && !draining.size) conversation?.("end");
+            if (ending && !draining.size) { close(); ended(); }
+          });
         }
       }
     } catch (error) {

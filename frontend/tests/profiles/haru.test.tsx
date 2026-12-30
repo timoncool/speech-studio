@@ -124,7 +124,7 @@ async function fixture(sampleRate: number, failure = "") {
   return { ui, view, select, choose, click, emit, play, session, nodes, clock, starts, calls, streams, mic, receipts, acknowledge };
 }
 
-it.each([44100, 48000])("reports a continuous 12 second Haru reply from the output clock at %i Hz", async rate => {
+it.each([44100, 48000])("reports 12 seconds and the final audible second after Haru ends production at %i Hz", async rate => {
   const f = await fixture(rate);
   await f.choose(HARU);
   await f.click();
@@ -146,10 +146,21 @@ it.each([44100, 48000])("reports a continuous 12 second Haru reply from the outp
     expect(f.receipts).toHaveLength(tick);
     expect(f.receipts.at(-1)).toEqual({ ...f.session, reply_id: "long", played_frames: tick * 6000, interrupted: false });
   }
-  f.emit("reply_end", "long");
-  output += 0.25;
+  f.emit("reply_end", "long", { frames: 13 * 24000 });
+  // Producer completion is not a receipt. With a stationary clock none of the
+  // remaining second can be credited; then report precisely the heard tail.
   await vi.advanceTimersByTimeAsync(250);
   expect(f.receipts).toHaveLength(48);
+  for (let tick = 49; tick <= 52; tick++) {
+    output = f.nodes[0].at + tick / 4 + 0.1 / rate;
+    f.clock.currentTime = output + 0.1;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.receipts).toHaveLength(tick);
+    expect(f.receipts.at(-1)).toEqual({ ...f.session, reply_id: "long", played_frames: tick * 6000, interrupted: false });
+  }
+  output += 1;
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(f.receipts).toHaveLength(52);
   await f.click();
   await f.ui.unmount();
 });

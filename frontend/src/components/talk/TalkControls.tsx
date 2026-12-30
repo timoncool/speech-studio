@@ -21,7 +21,7 @@ import { useEngines } from "../../lib/engines";
 import type { EngineCaps, ParamSpec, SpeechParams } from "../../lib/speech";
 import type { TalkVoice } from "../../lib/talk";
 import { setTalkPrefs, talkPrefs, useTalkPrefs } from "../../lib/talkPrefs";
-import { LANG_CHOICES } from "../speech/langs";
+import { asrLanguageChoices } from "../../lib/asrLanguageChoices";
 import Hint, { Tip } from "../Hint";
 import type { useTalk } from "./useTalk";
 
@@ -354,6 +354,9 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
   const { active, profile, applying, chooseProfile } = talk;
   const locked = applying || (running && !active);
   const selectedAsr = active ? active.asr.route_id : profile.asr;
+  const languages = asrLanguageChoices(routes, selectedAsr);
+  const lang = active?.lang ?? prefs.lang;
+  const supported = languages.includes(lang);
   const selectedCleanup = active ? active.cleanup?.route_id : profile.cleanup;
   const selectedTurn = active ? active.turn_route?.route_id ?? active.turn_selection : profile.turn;
   useEffect(() => {
@@ -467,10 +470,16 @@ function TalkSettings({ talk, running, relisten, onClose, testProblem, onTestPro
             {talk.error ?? t("liveModel.unavailable")} {active?.reason}
           </p>}
           <label className={label}>{t("talk.lang")}
-            <select value={prefs.lang} onChange={(e) => { setTalkPrefs({ lang: e.target.value }); relisten(); }} className={field}>
-              {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("talk.langAuto") : l.toUpperCase()}</option>)}
+            <select value={supported ? lang : ""} aria-invalid={!supported} disabled={locked} onChange={e => {
+              if (!languages.includes(e.target.value)) return;
+              setTalkPrefs({ lang: e.target.value });
+              relisten();
+            }} className={field}>
+              {!supported && <option disabled value="">{lang === "auto" ? t("talk.langAuto") : lang}</option>}
+              {languages.map(l => <option key={l} value={l}>{l === "auto" ? t("talk.langAuto") : l.toUpperCase()}</option>)}
             </select>
           </label>
+          {!supported && <p role="alert" className="text-warn">{t("asrLanguageChoices.unsupported")}</p>}
           {parakeet && !selectedAsr && prefs.lang !== "auto" && <p className="text-[11px] text-[var(--color-muted)]">{t("talk.parakeetLang")}</p>}
         </>
       )}

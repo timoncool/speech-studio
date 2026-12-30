@@ -21,7 +21,11 @@ const DICTIONARY: &str = "author_dictionary";
 const STYLE: &str = "acting_style";
 const AUDITION: &str = "acting_audition";
 const AUDIO: &str = "acting_audition_audio";
-const COMMANDS: [&str; 10] = [COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY, STYLE, AUDITION, AUDIO];
+const PROJECT: &str = "acting_project";
+const LINE_AUDIO: &str = "acting_line_audio";
+const COMMANDS: [&str; 12] = [
+    COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY, STYLE, AUDITION, AUDIO, PROJECT, LINE_AUDIO,
+];
 const MAIN_WINDOW: &str = "main";
 const WINDOW_ONLY: &str = "acting_window_only";
 const UNAVAILABLE: &str = "acting_unavailable";
@@ -385,6 +389,66 @@ pub(super) async fn acting_audition_audio(
     }).await
 }
 
+/// Only fixed editor operations. No request path, caller label or lease token
+/// crosses the bridge from JavaScript.
+#[derive(Deserialize)]
+#[serde(tag = "channel", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum ProjectAction {
+    Personal { revision: u64, body: Value },
+    Batch { revision: u64, operation: String, body: Value },
+    Capture { revision: u64, operation: String, body: Value },
+    Line { revision: u64, bid: String, operation: String, body: Value },
+    Reading { bid: String, commit: bool, body: Value },
+    Pronunciation { revision: u64, bid: String, operation: String, body: Value },
+    Suggest { revision: u64, bid: String, body: Value },
+    Stress { revision: u64, bid: String, operation: String, body: Value },
+}
+
+#[tauri::command]
+pub(super) async fn acting_project(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, action: ProjectAction,
+) -> Result<Value, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(PROJECT, editor_claim(&window, &shell, PROJECT, &call_id), |session| async move {
+        use ProjectAction::*;
+        let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+        match action {
+            Personal { revision, body } =>
+                AppState::author_personal(&pid, &editor, &nonce, revision, body).await,
+            Batch { revision, operation, body } =>
+                AppState::author_batch(&pid, &editor, &nonce, revision, &operation, body).await,
+            Capture { revision, operation, body } =>
+                AppState::author_capture(&pid, &editor, &nonce, revision, &operation, body).await,
+            Line { revision, bid, operation, body } =>
+                AppState::author_line(&pid, &editor, &nonce, revision, &bid, &operation, body).await,
+            Reading { bid, commit, body } =>
+                AppState::author_reading(&pid, &editor, &nonce, &bid, commit, body).await,
+            Pronunciation { revision, bid, operation, body } =>
+                AppState::author_pronunciation(&pid, &editor, &nonce, revision, &bid, &operation, body).await,
+            Suggest { revision, bid, body } =>
+                AppState::author_ipa_suggestions(&pid, &bid, revision, body).await,
+            Stress { revision, bid, operation, body } =>
+                AppState::dispatch_author_stress(&pid, &bid, revision, &operation, body).await,
+        }
+    }).await
+}
+
+#[tauri::command]
+pub(super) async fn acting_line_audio(
+    window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
+    pid: String, editor: String, bid: String, revision: u64, operation: String, body: Value,
+) -> Result<tauri::ipc::Response, String> {
+    check_window(&window, &shell)?;
+    let leases = &shell.leases;
+    speech_only(LINE_AUDIO, editor_claim(&window, &shell, LINE_AUDIO, &call_id), |session| async move {
+        let nonce = leases.nonce(&pid, &editor, &session, false).await?;
+        let wav = AppState::author_line_audio(&pid, &editor, &nonce, revision, &bid, &operation, body).await?;
+        Ok(tauri::ipc::Response::new(wav))
+    }).await
+}
+
 #[tauri::command]
 pub(super) async fn acting_unlink(
     window: WebviewWindow, shell: State<'_, Shell>, call_id: String,
@@ -530,6 +594,14 @@ pub(super) fn main_bridge_script(port: u16) -> String {
     const moduleUrl = new URL("assets/acting-editor.js", `${window.location.origin}/`).href;
     import(moduleUrl)
       .then((module) => {
+        const project = async (pid, editor, action) => {
+          const key = JSON.stringify([pid, editor]);
+          const owner = owners.get(key);
+          if (!owner || !module.speechReady()) throw new Error("acting_window_only");
+          const reply = await invoke("acting_project", { pid, editor, action });
+          if (!module.speechReady() || owners.get(key) !== owner) throw new Error("acting_window_only");
+          return reply;
+        };
         const open = async (pid, editor, revision, resume) => {
           if (!module.speechReady()) throw new Error("acting_window_only");
           const key = JSON.stringify([pid, editor]);
@@ -551,7 +623,18 @@ pub(super) fn main_bridge_script(port: u16) -> String {
               if (preview !== undefined) previews.set(bid, preview);
               return reply;
             };
-            return { ...snapshot, ipa };
+            const blockRequest = (book, bid, rev, action) => {
+              if (owners.get(key) !== owner || book !== pid || rev !== revision ||
+                  !snapshot.blocks.some(block => block.id === bid)) throw new Error("acting_window_only");
+              return project(pid, editor, { ...action, bid, revision });
+            };
+            const pronunciation = (book, bid, rev, operation, body) =>
+              blockRequest(book, bid, rev, { channel: "pronunciation", operation, body });
+            const stress = (book, bid, rev, operation, body) =>
+              blockRequest(book, bid, rev, { channel: "stress", operation, body });
+            const suggest = (book, bid, rev, body) =>
+              blockRequest(book, bid, rev, { channel: "suggest", body });
+            return { ...snapshot, ipa, suggest, pronunciation, stress, localHints: true };
           } catch (error) {
             if (owners.get(key) === owner) {
               if (previous) owners.set(key, previous);
@@ -593,7 +676,30 @@ pub(super) fn main_bridge_script(port: u16) -> String {
         const audition = (pid, editor, revision, operation, body) => operation === "audio"
           ? invoke("acting_audition_audio", { pid, editor, revision, body })
           : invoke("acting_audition", { pid, editor, revision, operation, body });
-        module.connectActing({ read, save, open, close, unlink, restart, stylePlan, audition });
+        const personal = (pid, editor, revision, body) =>
+          project(pid, editor, { channel: "personal", revision, body });
+        const batch = (pid, editor, revision, operation, body) =>
+          project(pid, editor, { channel: "batch", revision, operation, body });
+        const capture = (pid, editor, revision, operation, body) =>
+          project(pid, editor, { channel: "capture", revision, operation, body });
+        const previewReading = (pid, editor, bid, body) =>
+          project(pid, editor, { channel: "reading", bid, commit: false, body });
+        const commitReading = (pid, editor, bid, body) =>
+          project(pid, editor, { channel: "reading", bid, commit: true, body });
+        const line = async (pid, editor, revision, bid, operation, body) => {
+          if (operation !== "listen" && operation !== "audition/listen") {
+            return project(pid, editor, { channel: "line", bid, revision, operation, body });
+          }
+          const key = JSON.stringify([pid, editor]);
+          const owner = owners.get(key);
+          if (!owner || !module.speechReady()) throw new Error("acting_window_only");
+          const wav = await invoke("acting_line_audio", { pid, editor, revision, bid, operation, body });
+          if (!module.speechReady() || owners.get(key) !== owner) throw new Error("acting_window_only");
+          if (!(wav instanceof ArrayBuffer) || !wav.byteLength) throw new Error("acting_response");
+          return new Blob([wav], { type: "audio/wav" });
+        };
+        module.connectActing({ read, save, open, close, unlink, restart, stylePlan, audition,
+          personal, batch, capture, line, previewReading, commitReading });
         speechReady = module.speechReady;
         module.onSpeechDeparture(() => {
           const departing = session;
@@ -1170,7 +1276,10 @@ mod tests {
         assert!(script.contains(r#"invoke("acting_open", { pid, editor, revision, resume })"#));
         assert!(script.contains(r#"invoke("acting_close", { pid, editor })"#));
         assert!(script.contains(r#"invoke("acting_unlink", { pid, editor, bid, action })"#));
-        assert!(script.contains("connectActing({ read, save, open, close, unlink, restart, stylePlan, audition })"));
+        assert!(script.contains("connectActing({ read, save, open, close, unlink, restart, stylePlan, audition,"));
+        assert!(script.contains("personal, batch, capture, line, previewReading, commitReading })"));
+        assert!(script.contains(r#"invoke("acting_project", { pid, editor, action })"#));
+        assert!(script.contains(r#"invoke("acting_line_audio", { pid, editor, revision, bid, operation, body })"#));
         assert!(script.contains(r#"invoke("author_ipa", { pid, editor, bid, revision, action, confirmed })"#));
         assert!(script.contains("owners.get(key) !== owner"));
         assert!(script.contains("previews.get(bid) !== JSON.stringify(action.change)"));
@@ -1209,6 +1318,7 @@ mod tests {
         assert_eq!(commands, [
             "acting_settings::author", "acting_settings::acting_open",
             "acting_settings::acting_close", "acting_settings::acting_unlink",
+            "acting_settings::acting_project", "acting_settings::acting_line_audio",
             "acting_settings::acting_style", "acting_settings::acting_audition",
             "acting_settings::acting_audition_audio",
             "acting_settings::author_ipa", "acting_settings::acting_restart",

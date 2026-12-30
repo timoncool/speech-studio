@@ -21,6 +21,8 @@ use crate::app::{
 use crate::engines::tts_host;
 use crate::listening::http as listen_api;
 use crate::{mcp, AppState};
+
+mod author_editor;
 use crate::speech::{http as speech_api, talk as say_api};
 use crate::speech::book_operations::{full_uuid, BookWindow, IMPORT_HEADER};
 use crate::speech::http::director as director_api;

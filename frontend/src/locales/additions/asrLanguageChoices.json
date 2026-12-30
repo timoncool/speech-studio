@@ -1,0 +1,9 @@
+{
+  "en": { "asrLanguageChoices": { "unsupported": "Choose a language supported by this recognizer." } },
+  "ru": { "asrLanguageChoices": { "unsupported": "Выберите язык, который поддерживает этот распознаватель." } },
+  "zh": { "asrLanguageChoices": { "unsupported": "请选择此识别引擎支持的语言。" } },
+  "es": { "asrLanguageChoices": { "unsupported": "Elige un idioma compatible con este reconocedor." } },
+  "pt": { "asrLanguageChoices": { "unsupported": "Escolha um idioma compatível com este reconhecedor." } },
+  "fr": { "asrLanguageChoices": { "unsupported": "Choisissez une langue prise en charge par ce moteur de reconnaissance." } },
+  "tr": { "asrLanguageChoices": { "unsupported": "Bu konuşma tanıma motorunun desteklediği bir dil seçin." } }
+}

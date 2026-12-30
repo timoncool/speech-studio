@@ -69,6 +69,27 @@ it.each([true, false])("keeps Hub above a replaced voice transfer dialog (dismis
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("returns focus to the opener after replacing the active transfer session", async () => {
+  function Library() {
+    const [open, setOpen] = useState(false);
+    const [name, setName] = useState("A");
+    return createElement("main", null,
+      createElement("button", { onClick: () => setOpen(true) }),
+      createElement("button", { onClick: () => setName("B") }),
+      open && createElement(VoiceTransfer, {
+        source: { name, card: { lang: "en" } } as VoiceEntry,
+        onClose: () => setOpen(false), onKept: vi.fn(),
+      }));
+  }
+  const { container } = await mount(createElement(Library));
+  const [open, replace] = container.querySelectorAll("button");
+  act(() => { open.focus(); open.click(); });
+  act(() => replace.click());
+  expect(document.activeElement).toBe(container.querySelector('[role="dialog"] button'));
+  await press("Escape");
+  expect(document.activeElement).toBe(open);
+});
+
 it("wraps reset confirmation above transfer and keeps the edited draft on Escape", async () => {
   const onClose = vi.fn();
   const source = { name: "Demo", card: { lang: "en" } } as VoiceEntry;

@@ -9,7 +9,7 @@ import WatchFolder from "./WatchFolder";
 import BatchList, { type BatchItem } from "../BatchList";
 import ListeningProfile from "./ListeningProfile";
 import { tasks, useListeningRoutes } from "./engines";
-import { LANG_CHOICES } from "../speech/langs";
+import { ASR_LANGUAGES, asrLanguageChoices } from "../../lib/asrLanguageChoices";
 import { speechApi } from "../../lib/speech";
 import { errorText } from "../../lib/voices";
 import { useRecentProjects } from "../../lib/useRecentProjects";
@@ -34,7 +34,7 @@ function savedStart(): Start {
     return {
       engine: typeof s.engine === "string" ? s.engine : "",
       profiles: Object.keys(profiles).length ? profiles : undefined,
-      lang: (LANG_CHOICES as readonly string[]).includes(s.lang ?? "") ? s.lang! : "auto",
+      lang: typeof s.lang === "string" && (profiles.asr || ASR_LANGUAGES.includes(s.lang)) ? s.lang : "auto",
     };
   } catch { return { engine: "", lang: "auto" }; }
 }
@@ -86,8 +86,12 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   const [batchRunning, setBatchRunning] = useState(false);
   const [formats, setFormats] = useState<TranscriptFormat[]>(["srt", "txt"]);
   const file = useRef<HTMLInputElement>(null);
-  const [start, setStart] = useState<Start>(savedStart);
-  const routes = useListeningRoutes(start);
+  const [selection, setStart] = useState<Start>(savedStart);
+  const routes = useListeningRoutes(selection);
+  const languages = asrLanguageChoices(routes.rows, selection.profiles?.asr?.route_id);
+  const start = languages.includes(selection.lang) || ASR_LANGUAGES.includes(selection.lang)
+    ? selection : { ...selection, lang: "auto" };
+  const unsupported = !languages.includes(start.lang);
   const [source, setSource] = useState<Source>(savedSource);
   const pickSource = (next: Source) => {
     setSource(next);
@@ -99,7 +103,7 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
   };
 
   const upload = async (files: File[]) => {
-    if (!files.length || routes.invalid) return;
+    if (!files.length || routes.invalid || unsupported) return;
     setBusy(true);
     setError(null);
     try {
@@ -174,13 +178,13 @@ export default function ListeningHome({ onOpen }: { onOpen: (pid: string) => voi
             >
               {busy ? <Loader2 size={22} className="animate-spin text-[var(--color-accent)]" /> : <FileAudio size={22} className="text-[var(--color-accent)]" />}
               <p className="text-[13px]">{busy ? t("listen.uploading") : t("listen.drop")}</p>
-              <button onClick={() => file.current?.click()} disabled={busy || routes.invalid} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
+              <button onClick={() => file.current?.click()} disabled={busy || routes.invalid || unsupported} className="px-3 py-1.5 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">{t("listen.pickFile")}</button>
               <input ref={file} type="file" accept={MEDIA} multiple hidden onChange={(e) => { const all = [...(e.target.files ?? [])]; e.target.value = ""; void upload(all); }} />
               <p className="text-[11px] text-[var(--color-muted)]">{t("listen.formats")}</p>
             </div>
             )}
             {source === "link" && <UrlImport onReady={(f) => onOpen(f.pid)} />}
-            {source === "mic" && <MicRecorder lang={start.lang} onDone={(pid, project) => { void prepare(pid, project, start).then(() => onOpen(pid), (e: unknown) => setError(errorText(e))); }} onError={setError} />}
+            {source === "mic" && <MicRecorder disabled={unsupported} lang={start.lang} onDone={(pid, project) => { void prepare(pid, project, start).then(() => onOpen(pid), (e: unknown) => setError(errorText(e))); }} onError={setError} />}
             {source === "folder" && <WatchFolder start={start} onOpen={onOpen} />}
           </div>
           {batch && (
@@ -243,7 +247,7 @@ function nowMs(): number {
   return performance.now();
 }
 
-function MicRecorder({ lang, onDone, onError }: { lang: string; onDone: (pid: string, project: ListenProject) => void; onError: (e: string) => void }) {
+function MicRecorder({ lang, disabled, onDone, onError }: { lang: string; disabled: boolean; onDone: (pid: string, project: ListenProject) => void; onError: (e: string) => void }) {
   const { t } = useTranslation();
   const [devices, setDevices] = useState<string[] | null>(null);
   const [device, setDevice] = useState("");
@@ -307,7 +311,7 @@ function MicRecorder({ lang, onDone, onError }: { lang: string; onDone: (pid: st
         {recording ? (
           <button onClick={() => void stop()} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--color-warn)] text-[var(--color-on-accent)] text-[12px] font-semibold"><Square size={12} />{t("listen.micStop")}</button>
         ) : (
-          <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={!devices?.length} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Mic size={12} />{t("listen.micStart")}</button>
+          <button onClick={(e) => { if (byPerson(e)) void start(); }} {...PERSON_ONLY} disabled={disabled || !devices?.length} className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[var(--color-border)] text-[12px] hover:border-[var(--color-accent)] disabled:opacity-40"><Mic size={12} />{t("listen.micStart")}</button>
         )}
       </div>
       {fetching && <p role="status" className="text-[12px] text-[var(--color-muted)]">{fetching}</p>}

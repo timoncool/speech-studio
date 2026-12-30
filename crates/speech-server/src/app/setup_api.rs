@@ -12,6 +12,8 @@ use serde_json::Value;
 use std::path::Path;
 use crate::speech::dictionary_download::{self, Consent};
 
+mod yo_backup_status;
+
 #[derive(Clone)]
 struct DictionaryProjection;
 
@@ -127,7 +129,7 @@ pub(super) async fn full_setup_status(root: std::path::PathBuf, downloads: &supe
 async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, detailed: bool) -> Result<Value, String> {
     let catalog = downloads.catalog;
     let author = AUTHOR.try_with(|_| ()).is_ok();
-    let dictionary_root = author.then(|| root.clone());
+    let detail_root = (author || detailed).then(|| root.clone());
     let (mut status, packages) = tokio::task::spawn_blocking(move || {
         (app::engine_setup::status_for(&root, &app::models_root(&root), &catalog(), detailed),
             packages::rows(&root))
@@ -143,10 +145,16 @@ async fn read_status(root: std::path::PathBuf, downloads: &super::Downloads, det
     }
     let mut value = serde_json::to_value(status).map_err(|e| e.to_string())?;
     // Verify files after the queue snapshot so terminal attempts never use a pre-install check.
-    if let Some(root) = dictionary_root {
-        value["ipaDictionaries"] = tokio::task::spawn_blocking(move ||
-            dictionary_download::status(&root, &app::models_root(&root), catalog))
-            .await.map_err(|e| e.to_string())?;
+    if let Some(root) = detail_root {
+        let (key, details) = tokio::task::spawn_blocking(move || {
+            let models = app::models_root(&root);
+            if author {
+                ("ipaDictionaries", dictionary_download::status(&root, &models, catalog))
+            } else {
+                ("yoBackups", yo_backup_status::status(&root, &models))
+            }
+        }).await.map_err(|e| e.to_string())?;
+        value[key] = details;
     }
     value["packages"] = Value::Array(packages.map_err(|e| e.to_string())?);
     Ok(value)

@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2, TriangleAlert } from "lucide-react";
-import { useEscapeLayer } from "../lib/escape";
+import { topDialog, useEscapeLayer } from "../lib/escape";
 
 export default function ConfirmDialog({ title, message, confirmLabel, danger = false, disabled = false, onConfirm, onCancel }: {
   title: string;
@@ -37,6 +37,7 @@ export default function ConfirmDialog({ title, message, confirmLabel, danger = f
   };
 
   useLayoutEffect(() => {
+    if (dialog.current !== topDialog()) return;
     if (busy) {
       dialog.current?.focus();
       return;

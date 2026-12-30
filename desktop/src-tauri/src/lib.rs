@@ -489,6 +489,8 @@ pub fn run() {
             acting_settings::acting_open,
             acting_settings::acting_close,
             acting_settings::acting_unlink,
+            acting_settings::acting_project,
+            acting_settings::acting_line_audio,
             acting_settings::acting_style,
             acting_settings::acting_audition,
             acting_settings::acting_audition_audio,

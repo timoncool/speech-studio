@@ -6,6 +6,11 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Personal project copies now show which notes, recordings and transcripts will travel, and require approval of losses before saving. The desktop editor uses the same private session for readings, pronunciation suggestions, performance recordings, line auditions and batches.
+- Live keeps spoken replies in the conversation, measures the audible tail after generation ends and applies master volume only once to device tests.
+- Voice transfer remembers separate drafts for each language. Switching voices or opening a Hub notice no longer sends focus or late errors to an unrelated session.
+- File, microphone and Live recognition offer Belarusian and Ukrainian where supported. Model settings identify the RUAccent user dictionary and backups after repair.
+
 - Compatible standalone audio servers and Audio8 model packages can have new catalogue IDs. Switching providers keeps running jobs pinned to their original files and preserves the previous generation for rollback.
 
 - Project and line language menus follow the selected speech engine. Existing unsupported choices stay visible with a warning.

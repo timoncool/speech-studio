@@ -1,0 +1,58 @@
+{
+  "en": {
+    "voices": {
+      "transferRegenerate": "These previews are for listening only. Generate a new preview to save the voice.",
+      "transferTargetLanguage": "Target language",
+      "transferKeepFailed": "Could not save the transferred voice (source: {{source}}): {{error}}",
+      "transferKeepJournal": "Could not log the save failure: {{error}}"
+    }
+  },
+  "ru": {
+    "voices": {
+      "transferRegenerate": "Эти пробы можно только прослушать. Чтобы сохранить голос, создайте новую пробу.",
+      "transferTargetLanguage": "Язык переноса",
+      "transferKeepFailed": "Не удалось сохранить перенесённый голос (исходный голос: {{source}}): {{error}}",
+      "transferKeepJournal": "Не удалось записать ошибку сохранения в журнал: {{error}}"
+    }
+  },
+  "zh": {
+    "voices": {
+      "transferRegenerate": "这些试听音频仅供收听。请重新生成试听音频以保存声音。",
+      "transferTargetLanguage": "目标语言",
+      "transferKeepFailed": "无法保存迁移后的声音（原始声音：{{source}}）：{{error}}",
+      "transferKeepJournal": "无法将保存错误写入日志：{{error}}"
+    }
+  },
+  "es": {
+    "voices": {
+      "transferRegenerate": "Estas muestras son solo para escuchar. Genera una nueva muestra para guardar la voz.",
+      "transferTargetLanguage": "Idioma de destino",
+      "transferKeepFailed": "No se pudo guardar la voz transferida (origen: {{source}}): {{error}}",
+      "transferKeepJournal": "No se pudo registrar el error de guardado: {{error}}"
+    }
+  },
+  "pt": {
+    "voices": {
+      "transferRegenerate": "Estas amostras são apenas para ouvir. Gere uma nova amostra para salvar a voz.",
+      "transferTargetLanguage": "Idioma de destino",
+      "transferKeepFailed": "Não foi possível salvar a voz transferida (origem: {{source}}): {{error}}",
+      "transferKeepJournal": "Não foi possível registrar a falha ao salvar: {{error}}"
+    }
+  },
+  "fr": {
+    "voices": {
+      "transferRegenerate": "Ces extraits sont réservés à l’écoute. Générez un nouvel extrait pour enregistrer la voix.",
+      "transferTargetLanguage": "Langue cible",
+      "transferKeepFailed": "Impossible d’enregistrer la voix transférée (source : {{source}}) : {{error}}",
+      "transferKeepJournal": "Impossible de consigner l’échec de l’enregistrement : {{error}}"
+    }
+  },
+  "tr": {
+    "voices": {
+      "transferRegenerate": "Bu örnekler yalnızca dinleme amaçlıdır. Sesi kaydetmek için yeni bir örnek oluşturun.",
+      "transferTargetLanguage": "Hedef dil",
+      "transferKeepFailed": "Aktarılan ses kaydedilemedi (kaynak: {{source}}): {{error}}",
+      "transferKeepJournal": "Kaydetme hatası günlüğe yazılamadı: {{error}}"
+    }
+  }
+}

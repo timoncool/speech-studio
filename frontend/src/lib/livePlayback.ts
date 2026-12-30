@@ -83,7 +83,7 @@ export type DuplexReply = { session_id: string; epoch: number; reply_id: string;
 type DuplexFeedback = (reply: DuplexReply, played_frames: number, interrupted: boolean) => Promise<void>;
 
 type Take = {
-  duplex?: { reply: DuplexReply; feedback: DuplexFeedback };
+  duplex?: { reply: DuplexReply; feedback: DuplexFeedback; drained?: () => void };
   lease?: ReturnType<typeof acquireArchive>;
   project: string;
   block: string;
@@ -149,7 +149,7 @@ export class LivePlayer {
     return {
       start: (reply: DuplexReply) => {
         if (!owns(reply) || (current?.attempt !== undefined && current.attempt >= reply.attempt)) return;
-        this.cancel(take => take === current);
+        if (!current?.ended) this.cancel(take => take === current);
         const take: Take = {
           project: session, block: reply.reply_id, attempt: reply.attempt, player: token.native ? null : this.me,
           ended: false, next: 0, heard: 0, duplex: { reply, feedback },
@@ -173,10 +173,12 @@ export class LivePlayer {
         }
       },
       yield: (reply: DuplexReply) => {
-        if (matches(reply, current)) this.cancel(take => take === current);
+        if (!owns(reply)) return;
+        this.cancel(take => !!take.duplex && matches(reply, take));
       },
-      end: (reply: DuplexReply) => {
-        if (!matches(reply, current)) return;
+      end: (reply: DuplexReply, drained?: () => void) => {
+        if (!matches(reply, current) || current.ended || !current.duplex) return;
+        current.duplex.drained = drained;
         current.ended = true;
         current.ok = true;
         this.finish(current);
@@ -210,6 +212,11 @@ export class LivePlayer {
     this.sample(take);
     this.report(take, take.ok ? "finished" : "interrupted");
     if (take.timer !== undefined) window.clearInterval(take.timer);
+    if (take.duplex) {
+      const { drained } = take.duplex;
+      if (drained) void Promise.resolve(take.reports).then(drained);
+      return;
+    }
     void Promise.resolve(take.reports).then(() => take.lease).then((release) => release?.()).catch((error: unknown) => this.playbackError(error));
   }
 
@@ -496,7 +503,8 @@ export class LivePlayer {
 
   private drain(take: Take): void {
     const timestamp: number = this.ctx && typeof this.ctx.getOutputTimestamp === "function" ? Number(this.ctx.getOutputTimestamp().contextTime) : NaN;
-    this.playing = this.playing.filter((piece) => piece.take !== take || !piece.rendered || (Number.isFinite(timestamp) && timestamp < piece.until));
+    this.playing = this.playing.filter((piece) => piece.take !== take || !piece.rendered ||
+      (Number.isFinite(timestamp) && (take.duplex ? piece.observed < piece.samples.length : timestamp < piece.until)));
     this.finish(take);
   }
 
@@ -504,7 +512,7 @@ export class LivePlayer {
     if (take.duplex && !take.reportFailed) {
       const { feedback, reply } = take.duplex;
       const frames = take.heard;
-      if (end === "progress" && frames === (take.reported ?? 0)) return;
+      if (end !== "interrupted" && frames === (take.reported ?? 0)) return;
       take.reported = frames;
       take.reports = Promise.resolve(take.reports).then(async () => {
         if (!take.reportFailed) await feedback(reply, frames, end === "interrupted");

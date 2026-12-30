@@ -1,0 +1,58 @@
+{
+  "en": {
+    "yoBackups": {
+      "user": "RUAccent v1 only: save your ё entries in this user dictionary. Reinstalling restores the built-in dictionary.",
+      "saved": "Backups of the modified ё dictionary: {{n}}. Folder:",
+      "restore": "Manually merge the entries you need into the user dictionary above. Backups are not applied automatically.",
+      "unavailable": "Could not check ё dictionary backups."
+    }
+  },
+  "ru": {
+    "yoBackups": {
+      "user": "Только для RUAccent v1: добавляйте слова с ё в этот пользовательский словарь. При переустановке штатный словарь восстанавливается.",
+      "saved": "Сохранено копий изменённого словаря ё: {{n}}. Папка:",
+      "restore": "Вручную перенесите нужные записи в пользовательский словарь выше. Копии не применяются автоматически.",
+      "unavailable": "Не удалось проверить резервные копии словаря ё."
+    }
+  },
+  "zh": {
+    "yoBackups": {
+      "user": "仅限 RUAccent v1：请将含 ё 的词条添加到以下用户词典。重新安装会还原内置词典。",
+      "saved": "修改过的 ё 词典备份数：{{n}}。所在文件夹：",
+      "restore": "请手动将所需词条合并到上方的用户词典中。备份不会自动生效。",
+      "unavailable": "无法检查 ё 词典备份。"
+    }
+  },
+  "es": {
+    "yoBackups": {
+      "user": "Solo RUAccent v1: añade las palabras con ё a este diccionario de usuario. La reinstalación restaura el diccionario integrado.",
+      "saved": "Copias de seguridad del diccionario de ё modificado: {{n}}. Carpeta:",
+      "restore": "Incorpora manualmente las entradas que necesites al diccionario de usuario indicado arriba. Las copias no se aplican automáticamente.",
+      "unavailable": "No se pudieron comprobar las copias del diccionario de ё."
+    }
+  },
+  "pt": {
+    "yoBackups": {
+      "user": "Apenas RUAccent v1: adicione palavras com ё a este dicionário do usuário. A reinstalação restaura o dicionário integrado.",
+      "saved": "Cópias de segurança do dicionário de ё modificado: {{n}}. Pasta:",
+      "restore": "Adicione manualmente as entradas desejadas ao dicionário do usuário acima. As cópias não são aplicadas automaticamente.",
+      "unavailable": "Não foi possível verificar as cópias do dicionário de ё."
+    }
+  },
+  "fr": {
+    "yoBackups": {
+      "user": "RUAccent v1 uniquement : ajoutez les mots contenant ё à ce dictionnaire utilisateur. La réinstallation restaure le dictionnaire intégré.",
+      "saved": "Sauvegardes du dictionnaire de ё modifié : {{n}}. Dossier :",
+      "restore": "Ajoutez manuellement les entrées souhaitées au dictionnaire utilisateur ci-dessus. Les sauvegardes ne sont pas appliquées automatiquement.",
+      "unavailable": "Impossible de vérifier les sauvegardes du dictionnaire de ё."
+    }
+  },
+  "tr": {
+    "yoBackups": {
+      "user": "Yalnızca RUAccent v1 için: ё içeren sözcükleri bu kullanıcı sözlüğüne ekleyin. Yeniden kurulum yerleşik sözlüğü geri yükler.",
+      "saved": "Değiştirilen ё sözlüğünün yedek sayısı: {{n}}. Klasör:",
+      "restore": "Gerekli girdileri yukarıdaki kullanıcı sözlüğüne elle ekleyin. Yedekler otomatik olarak uygulanmaz.",
+      "unavailable": "RUAccent kullanıcı sözlüğünün yedekleri kontrol edilemedi."
+    }
+  }
+}

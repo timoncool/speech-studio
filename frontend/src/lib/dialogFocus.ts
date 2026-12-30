@@ -44,8 +44,9 @@ export function rememberDialogSource(top?: () => HTMLElement | null | undefined)
     // React may remove inert or focus a replacement dialog later in the same commit.
     if (document.activeElement !== document.body) return;
     const current = top?.();
-    if (current && available(current) && (!prior || !current.contains(prior))) {
-      (controls(current)[0] ?? current).focus();
+    if (current && available(current)) {
+      if (prior && prior !== current && current.contains(prior) && available(prior)) prior.focus();
+      else (controls(current)[0] ?? current).focus();
     } else if (prior && available(prior)) prior.focus();
     else if (parent && available(parent)) (controls(parent)[0] ?? parent).focus();
   });

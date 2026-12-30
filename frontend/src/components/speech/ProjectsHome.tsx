@@ -415,6 +415,7 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
           </div>
           {imported && <div className="space-y-2 text-[12px]">
             <p role="status">{t("fk017.imported", { n: imported.voices_added.length.toLocaleString(i18n.language) })}</p>
+            <p>{t("personalCopy.imported")}</p>
             <button className={start} disabled={busy || corpusBusy} onClick={() => onOpen(imported.project_id)}>{t("fk017.open")}</button>
           </div>}
           {error && <p role="alert" className="text-[12px] text-[var(--color-warn)] break-words">{error}</p>}

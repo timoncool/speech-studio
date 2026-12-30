@@ -46,6 +46,28 @@ it("keeps portable audio independent of editor access and drops late responses a
   expect(container.textContent).not.toContain("old.speechproj");
 });
 
+it("continues portable packaging when flush installs the saved snapshot for the same project", async () => {
+  const http = vi.fn(async () => Response.json({ file: "book.speechproj", bytes: 20 }));
+  vi.stubGlobal("fetch", http);
+  let finish!: () => void;
+  const saved = new Promise<void>(resolve => { finish = resolve; });
+  const project = { chapters: [], settings: { loudness: "off" } } as unknown as SpeechProject;
+  const dialog = (snapshot: SpeechProject) => createElement(ExportDialog, {
+    pid: "book", project: snapshot, flush: () => saved, onClose: vi.fn(), onVoiceMissing: vi.fn(),
+    onDone: vi.fn(), onChange: vi.fn(),
+  });
+  const { container, rerender } = await mount(dialog(project));
+  const pack = () => [...container.querySelectorAll("button")].find(button => button.textContent === "speech.packRun");
+  await act(async () => { pack()!.click(); });
+  await rerender(dialog({ ...project }));
+  expect(pack()!.disabled).toBe(true);
+  expect(http).not.toHaveBeenCalled();
+  await act(async () => finish());
+  expect(http).toHaveBeenCalledWith(expect.stringMatching(/\/projects\/book\/package$/),
+    expect.objectContaining({ method: "POST", body: JSON.stringify({ audio: true }) }));
+  expect(pack()).toBeUndefined();
+});
+
 it("reports an import into an empty library before opening the new project, without editor credentials", async () => {
   const sent: RequestInit[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
@@ -70,6 +92,7 @@ it("reports an import into an empty library before opening the new project, with
   expect([...(sent[0].body as FormData).keys()]).toEqual(["file"]);
   expect(new Headers(sent[0].headers).has("x-acting-nonce")).toBe(false);
   expect(container.textContent).toContain("fk017.imported:0");
+  expect(container.textContent).toContain("personalCopy.imported");
   expect(onOpen).not.toHaveBeenCalled();
   await act(async () => { [...container.querySelectorAll("button")].find(button => button.textContent === "fk017.open")!.click(); });
   expect(onOpen).toHaveBeenCalledWith("newbook");

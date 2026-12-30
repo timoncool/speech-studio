@@ -5,6 +5,7 @@ import { Download, FolderDown, RefreshCw, Undo2, Users, X } from "lucide-react";
 import SettingSwitch from "../settings/SettingSwitch";
 import TinyAsrLanguages from "./TinyAsrLanguages";
 import RuAccentV2 from "./RuAccentV2";
+import YoBackups from "./YoBackups";
 import { api, llmProviderOf, requestSetupDetails, SELECTION_CHANGED, slot, SetupError, type Capabilities, type SetupComponent } from "../../lib/api";
 import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
@@ -428,6 +429,7 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           {c.id.startsWith("ruaccent") && <div className="text-[11px]">
             {t("ru2.bytes", { size: c.size.toLocaleString(i18n.language) })} · {t(c.installed ? "setup.installed" : "settings.notInstalled")}
           </div>}
+          {c.id === "ruaccent" && !statusErr && status !== initialStatus && <YoBackups info={status.yoBackups} />}
           {c.id === "voxcpm2" && <div className="text-[11px] text-[var(--color-muted)] break-words">
             <p>{t("settings.voxcpm2.hint")}</p>
             {c.installed ? <VoxCpmStatus refreshAfterInstall={awaitingInstall} />

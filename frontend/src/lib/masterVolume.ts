@@ -7,7 +7,9 @@ let level = readLevel();
 const elements = new Set<WeakRef<HTMLMediaElement>>();
 const gains = new Set<WeakRef<GainNode>>();
 const ownVolume = new WeakMap<HTMLMediaElement, number>();
+const routed = new WeakSet<HTMLMediaElement>();
 const outputOf = new WeakMap<BaseAudioContext, GainNode>();
+let installed = false;
 
 function readLevel(): number {
   try {
@@ -31,7 +33,7 @@ export function setMasterVolume(v: number): void {
   try { localStorage.setItem(KEY, String(level)); } catch { /* the level is only remembered where storage works */ }
   for (const ref of elements) {
     const el = ref.deref();
-    if (!el) { elements.delete(ref); continue; }
+    if (!el || routed.has(el)) { elements.delete(ref); continue; }
     nativeVolume?.set?.call(el, (ownVolume.get(el) ?? 1) * level);
   }
   for (const ref of gains) {
@@ -46,33 +48,46 @@ export function setMasterVolume(v: number): void {
 
 const nativeVolume = typeof HTMLMediaElement !== "undefined" ? Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "volume") : undefined;
 
-function track(el: HTMLMediaElement) {
-  if (!ownVolume.has(el)) {
-    ownVolume.set(el, 1);
-    elements.add(new WeakRef(el));
-  }
-}
-
 /** Routes every element and every Web Audio output through the studio's level; called once at startup. */
 export function installMasterVolume(): void {
-  if (typeof HTMLMediaElement === "undefined" || !nativeVolume?.set || !nativeVolume.get) return;
+  if (installed || typeof HTMLMediaElement === "undefined" || !nativeVolume?.set || !nativeVolume.get) return;
+  installed = true;
   const { get, set } = nativeVolume;
+  function track(el: HTMLMediaElement) {
+    if (!ownVolume.has(el)) {
+      ownVolume.set(el, get.call(el));
+      if (!routed.has(el)) elements.add(new WeakRef(el));
+    }
+  }
+  function applyVolume(el: HTMLMediaElement, volume: number) {
+    set.call(el, routed.has(el) ? volume : volume * level);
+  }
   Object.defineProperty(HTMLMediaElement.prototype, "volume", {
     configurable: true,
     get(this: HTMLMediaElement) { track(this); return ownVolume.get(this) ?? get.call(this); },
-    set(this: HTMLMediaElement, v: number) { track(this); ownVolume.set(this, v); set.call(this, v * level); },
+    set(this: HTMLMediaElement, v: number) { track(this); applyVolume(this, v); ownVolume.set(this, v); },
   });
   const play = HTMLMediaElement.prototype.play;
   HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
     track(this);
-    set.call(this, (ownVolume.get(this) ?? 1) * level);
+    applyVolume(this, ownVolume.get(this) ?? 1);
     return play.call(this);
   };
-  if (typeof AudioNode === "undefined") return;
+  if (typeof AudioNode === "undefined" || typeof AudioContext === "undefined") return;
+  const createSource = AudioContext.prototype.createMediaElementSource;
+  if (typeof createSource === "function") {
+    AudioContext.prototype.createMediaElementSource = function (this: AudioContext, el: HTMLMediaElement) {
+      const source = createSource.call(this, el);
+      // Successful creation permanently redirects playback, even before the source is connected.
+      routed.add(el);
+      set.call(el, ownVolume.get(el) ?? get.call(el));
+      return source;
+    };
+  }
   const connect = AudioNode.prototype.connect as (this: AudioNode, ...args: unknown[]) => unknown;
   AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
     const dest = args[0];
-    if (dest instanceof AudioDestinationNode && !(this instanceof GainNode && outputOf.get(this.context) === this)) {
+    if (this.context instanceof AudioContext && dest === this.context.destination && outputOf.get(this.context) !== this) {
       let out = outputOf.get(this.context);
       if (!out) {
         out = this.context.createGain();
@@ -81,8 +96,15 @@ export function installMasterVolume(): void {
         outputOf.set(this.context, out);
         gains.add(new WeakRef(out));
       }
-      return connect.call(this, out, ...args.slice(1));
+      connect.call(this, out, ...args.slice(1));
+      return dest;
     }
     return connect.call(this, ...args);
   } as typeof AudioNode.prototype.connect;
+  const disconnect = AudioNode.prototype.disconnect as (this: AudioNode, ...args: unknown[]) => void;
+  AudioNode.prototype.disconnect = function (this: AudioNode, ...args: unknown[]) {
+    const out = outputOf.get(this.context);
+    if (out && this !== out && args[0] === this.context.destination) args[0] = out;
+    return disconnect.call(this, ...args);
+  };
 }

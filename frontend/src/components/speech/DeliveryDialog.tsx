@@ -226,7 +226,8 @@ export default function DeliveryDialog({ pid, block, engine, voice, lang, index,
           {binding?.ipa && <div hidden={!author || text !== before.text}>
             <h3>{t("fk051.source")}</h3>
             <IpaAnnotationsPanel target={{ pid: base.pid, block_id: before.id, text: before.text, rev: binding.revision, lang: base.lang }}
-              selection={focus} request={binding.ipa} readOnly={blocked || !author || reading || text !== before.text}
+              selection={focus} request={binding.ipa} suggest={author?.suggest}
+              readOnly={blocked || !author || reading || text !== before.text}
               onChanged={() => area.current?.focus()} />
           </div>}
           <fieldset disabled={blocked || reading} className="space-y-3">

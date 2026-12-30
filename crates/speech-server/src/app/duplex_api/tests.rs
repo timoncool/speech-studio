@@ -160,6 +160,74 @@ async fn owner_receipts_and_boundaries() {
 }
 
 #[tokio::test]
+async fn owner_can_confirm_the_tail_after_producer_exit() {
+    for frames in [0, 480] {
+        let root = tempfile::tempdir().unwrap();
+        let owner = AppState::live_player();
+        let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
+        let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
+        session.native.queue_finished_reply("first", frames, true);
+        let next = || session.output.lock().unwrap().next(&session.native).unwrap();
+        {
+            let mut output = session.output.lock().unwrap();
+            output.watching = true;
+            output.finished = true;
+        }
+        assert_eq!(next().unwrap()["kind"], "reply_start");
+        assert_eq!(next().unwrap()["text"], "answer");
+        if frames > 0 { assert_eq!(next().unwrap()["kind"], "pcm"); }
+        assert_eq!(next().unwrap()["kind"], "reply_end");
+        let request = |count: u64| owner.request(8797, Method::POST, "/speech/listen/playback", Some(json!({
+            "session_id":session.id, "epoch":session.epoch, "reply_id":"first", "played_frames":count
+        }))).unwrap();
+        if frames > 0 {
+            assert!(next().is_none());
+            send(&api, request(481), StatusCode::CONFLICT).await;
+            send(&api, request(240), StatusCode::OK).await;
+            assert!(next().is_none());
+            assert_eq!(session.output.lock().unwrap().reply.as_ref().unwrap().reported, 240);
+            send(&api, request(239), StatusCode::CONFLICT).await;
+            send(&api, request(480), StatusCode::OK).await;
+        }
+        assert_eq!(next().unwrap()["kind"], "session_end");
+        send(&api, request(frames as u64), StatusCode::CONFLICT).await;
+    }
+}
+
+#[tokio::test]
+async fn next_reply_waits_for_the_confirmed_tail() {
+    let root = tempfile::tempdir().unwrap();
+    let owner = AppState::live_player();
+    let session = Arc::new(Session::new(owner.clone(), "test-input".into()));
+    let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
+    session.output.lock().unwrap().watching = true;
+    let next = || session.output.lock().unwrap().next(&session.native).unwrap();
+    let receipt = |id: &str, count: u64| owner.request(8797, Method::POST, "/speech/listen/playback", Some(json!({
+        "session_id":session.id, "epoch":session.epoch, "reply_id":id, "played_frames":count
+    }))).unwrap();
+    session.native.queue_finished_reply("first", 3200, false);
+    assert_eq!(next().unwrap()["kind"], "reply_start");
+    assert_eq!(next().unwrap()["kind"], "text");
+    assert_eq!(next().unwrap()["samples"].as_array().unwrap().len(), 3200);
+    assert_eq!(next().unwrap()["kind"], "reply_end");
+    session.native.queue_finished_reply("second", 100, true);
+    assert!(next().is_none());
+    send(&api, receipt("first", 1600), StatusCode::OK).await;
+    assert!(next().is_none());
+    send(&api, receipt("second", 1), StatusCode::CONFLICT).await;
+    send(&api, receipt("first", 3200), StatusCode::OK).await;
+    let start = next().unwrap();
+    assert_eq!(start["kind"], "reply_start");
+    assert_eq!(start["reply_id"], "second");
+    send(&api, receipt("first", 3200), StatusCode::CONFLICT).await;
+    assert_eq!(next().unwrap()["kind"], "text");
+    assert_eq!(next().unwrap()["samples"].as_array().unwrap().len(), 100);
+    assert_eq!(next().unwrap()["kind"], "reply_end");
+    send(&api, receipt("second", 100), StatusCode::OK).await;
+    assert_eq!(next().unwrap()["kind"], "session_end");
+}
+
+#[tokio::test]
 async fn session_mute_and_stop() {
     let root = tempfile::tempdir().unwrap();
     let owner = AppState::live_player();

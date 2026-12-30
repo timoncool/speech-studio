@@ -28,6 +28,8 @@ export function useTalk({ fed }: { fed: boolean }) {
   const starting = useRef(false);
   const duplex = useRef(false);
   const native = useRef<{ session: NativeSession; close: () => void } | null>(null);
+  const conversation = useRef<((kind: "reset" | "start" | "text" | "end", text?: string) => void) | null>(null);
+  const nativeTimeline = useRef(false);
   const [profile, setProfile] = useState<LiveProfile>({});
   const [active, setActive] = useState<ActiveLive | null>(null);
   const [applying, setApplying] = useState(false);
@@ -67,7 +69,37 @@ export function useTalk({ fed }: { fed: boolean }) {
         return [entry ? confirmed.get(entry[0]) : undefined];
       }));
     };
+    let reply: { index: number; at: number } | null = null;
+    conversation.current = (kind, text) => {
+      if (kind === "reset") {
+        timeline.length = 0;
+        texts.clear();
+        starts.clear();
+        confirmed.clear();
+        current = null;
+        seen = -1;
+        setHeard([]);
+        setPartial("");
+        setPhraseError(null);
+        publish();
+      }
+      if (kind === "text") {
+        if (!reply || !text) return;
+        const combined = (timeline[reply.index]?.text ?? "") + text;
+        timeline[reply.index] = { who: "agent", text: combined, at: reply.at };
+        setSaying(combined);
+        if (timeline.length > 256) {
+          timeline.shift();
+          reply.index--;
+        }
+        publish();
+        return;
+      }
+      reply = kind === "start" ? { index: timeline.length, at: Date.now() } : null;
+      setSaying(null);
+    };
     const playback = (event: Event) => {
+      if (native.current) return;
       const detail = (event as CustomEvent<{ project: string; block: string; attempt: number; played?: Played }>).detail;
       const key = phraseKey(detail.project, detail.block);
       if (detail.played && detail.played.attempt === detail.attempt) confirmed.set(key, detail.played);
@@ -141,7 +173,7 @@ export function useTalk({ fed }: { fed: boolean }) {
       if (known) { show(known); return; }
       start.loading = true;
       talkApi.session(ev.project).then((s) => {
-        if (disposed) return;
+        if (disposed || starts.get(key) !== start) return;
         start.loading = false;
         for (const p of s.phrases) {
           const phrase = phraseKey(ev.project, p.id);
@@ -158,6 +190,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
     return () => {
       disposed = true;
+      conversation.current = null;
       revision.current++;
       native.current?.close();
       native.current = null;
@@ -263,12 +296,21 @@ export function useTalk({ fed }: { fed: boolean }) {
           revision.current++;
           native.current = null;
           duplex.current = false;
+          conversation.current?.("end");
           setRunning(false);
           if (candidate === pendingProfile()) proposeProfile(null);
           if (error) setError(errorText(error));
+        }, (kind, text) => {
+          if (revision.current === request && native.current?.session === session) conversation.current?.(kind, text);
         });
+        conversation.current?.("reset");
+        nativeTimeline.current = true;
         native.current = { session, close };
       } else {
+        if (nativeTimeline.current) {
+          conversation.current?.("reset");
+          nativeTimeline.current = false;
+        }
         confirmProfile();
         revision.current++;
       }
@@ -300,9 +342,11 @@ export function useTalk({ fed }: { fed: boolean }) {
     setApplying(false);
     try {
       // ending the conversation ends what the agent is saying too, as hanging up a call does
-      if (duplex.current) aloudPlayback()?.stopDuplex();
+      if (native.current) {
+        native.current.close();
+        conversation.current?.("end");
+      } else if (duplex.current) aloudPlayback()?.stopDuplex();
       await Promise.all([duplex.current ? undefined : talkApi.silence(), talkApi.listenStop(native.current?.session)]);
-      native.current?.close();
       native.current = null;
       duplex.current = false;
       revision.current++;

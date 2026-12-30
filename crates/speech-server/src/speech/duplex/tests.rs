@@ -26,6 +26,62 @@ fn pcm(native: &Native, reply: &DuplexReply, from: u64, samples: Vec<i16>) {
     emit(native, reply, ReplyEvent::AudioDelta { frame_index: from, samples }).unwrap();
 }
 
+impl Native {
+    pub(crate) fn queue_finished_reply(&self, id: &str, frames: usize, last: bool) {
+        let mut target = reply("tail", 1);
+        target.reply_id = id.into();
+        self.active().unwrap().event(DuplexEvent::SessionStarted(target.session.clone())).unwrap();
+        emit(self, &target, ReplyEvent::ReplyStarted).unwrap();
+        emit(self, &target, ReplyEvent::TextDelta("answer".into())).unwrap();
+        if frames > 0 { pcm(self, &target, 0, vec![17; frames]); }
+        emit(self, &target, ReplyEvent::AudioEnd { frames: frames as u64 }).unwrap();
+        emit(self, &target, ReplyEvent::ReplyDone(ReplyReason::Final)).unwrap();
+        self.active().unwrap().closed = last;
+    }
+}
+
+#[test]
+fn generation_end_does_not_confirm_or_discard_issued_audio() {
+    let native = Native::default();
+    native.queue_finished_reply("first", 480, true);
+    let (block, _) = native.next_output().unwrap().unwrap();
+    assert!(native.control(&block, DuplexCommand::PlayedFrames(1)).is_err());
+    native.next_output().unwrap().unwrap();
+    native.next_output().unwrap().unwrap();
+    assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::End { frames: 480 }))));
+    native.control(&block, DuplexCommand::PlayedFrames(180)).unwrap();
+    assert!(native.control(&block, DuplexCommand::PlayedFrames(179)).is_err());
+    assert!(native.control(&block, DuplexCommand::PlayedFrames(481)).is_err());
+    native.control(&block, DuplexCommand::PlayedFrames(480)).unwrap();
+    let state = native.active().unwrap();
+    let frames = &state.current.as_ref().unwrap().frames;
+    assert_eq!((frames.played, frames.reported), (480, 0));
+}
+
+#[test]
+fn queued_tail_and_next_interrupt_are_independent() {
+    let native = Native::default();
+    native.queue_finished_reply("first", 3200, false);
+    let mut second = reply("tail", 1);
+    second.reply_id = "second".into();
+    emit(&native, &second, ReplyEvent::ReplyStarted).unwrap();
+    pcm(&native, &second, 0, vec![3; 480]);
+    let (first, _) = native.next_output().unwrap().unwrap();
+    assert!(native.control(&first, DuplexCommand::PlayedFrames(1)).is_err());
+    native.next_output().unwrap().unwrap();
+    assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::Pcm48 { .. }))));
+    assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::End { frames: 3200 }))));
+    let (next, _) = native.next_output().unwrap().unwrap();
+    native.next_output().unwrap().unwrap();
+    native.control(&first, DuplexCommand::PlayedFrames(1600)).unwrap();
+    native.control(&next, DuplexCommand::PlayedFrames(120)).unwrap();
+    emit(&native, &second, ReplyEvent::Yield { reason: None }).unwrap();
+    assert!(matches!(native.next_output().unwrap(), Some((_, NativeOutput::Cut { played: 120 }))));
+    native.control(&first, DuplexCommand::PlayedFrames(3200)).unwrap();
+    assert!(native.control(&first, DuplexCommand::PlayedFrames(3200)).is_err());
+    assert_eq!(native.active().unwrap().command(), Some((second, DuplexCommand::InterruptOutput(120))));
+}
+
 #[test]
 fn unavailable_guards_fail_closed() {
     let models = tempfile::tempdir().unwrap();

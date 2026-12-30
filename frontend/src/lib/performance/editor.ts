@@ -1,10 +1,10 @@
 import { createContext } from "react";
 import type { BatchDriver } from "./batch";
-import type { CaptureDriver } from "./transport";
+import type { CaptureDriver, PersonalDriver } from "./transport";
 import type { LineDriver } from "./lineEditor";
 import type { Audition } from "./managedTake";
 import type { StyleProvider } from "./roleStyles";
-import type { AuthorIpaRequest } from "../ipaAnnotations";
+import type { AuthorIpaRequest, AuthorIpaSuggestionsRequest } from "../ipaAnnotations";
 
 export type ActingScope = {
   batch?: BatchDriver;
@@ -22,8 +22,10 @@ export type ActingScope = {
 };
 
 export type ActingEditor = {
+  personal?: PersonalDriver;
   style?: StyleProvider;
   ipa?: AuthorIpaRequest | null;
+  suggest?: AuthorIpaSuggestionsRequest;
   ipaReason?: "acting_window_only";
   pid: string;
   revision: number;

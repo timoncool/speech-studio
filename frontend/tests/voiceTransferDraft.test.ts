@@ -42,8 +42,104 @@ async function setup() {
   const generate = vi.spyOn(api, "voiceTransfer").mockResolvedValue({ job_id: "job" });
   vi.spyOn(api, "watchJob").mockResolvedValueOnce({ id: "one" }).mockResolvedValueOnce({ id: "two" });
   const audio = vi.spyOn(api, "voiceTransferAudio").mockResolvedValue(new Blob(["wave"]));
-  return { ...view, drafts, screen, onClose, change, click, button, escape, generate, audio, api, ApiError, t: i18n.t.bind(i18n) };
+  const language = (value: string) => act(() => {
+    const select = container.querySelector("select")!;
+    select.value = value;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  return { ...view, drafts, screen, language, onClose, change, click, button, escape, generate, audio, api, ApiError, t: i18n.t.bind(i18n) };
 }
+
+it("keeps authored and empty texts across mounted source changes, but not reset or revision changes", async () => {
+  const { container, screen, rerender, language, change, click, t, onClose } = await setup();
+  const area = () => container.querySelector("textarea")!;
+  await act(async () => (container.firstElementChild as HTMLElement).click());
+  expect(onClose).not.toHaveBeenCalled();
+  await change(area(), "English A");
+  language("fr");
+  await change(area(), "");
+  await rerender(screen("B"));
+  await change(area(), "English B");
+  await rerender(screen());
+  expect(area().lang).toBe("fr");
+  expect(area().value).toBe("");
+  language("en");
+  expect(area().value).toBe("English A");
+  await rerender(screen("A", "2"));
+  expect(area().value).not.toBe("English A");
+  await rerender(screen("B"));
+  expect(area().value).toBe("English B");
+  await rerender(screen());
+  await click(t("voices.resetTransfer"));
+  await click(t("voices.resetTransfer"));
+  language("fr");
+  expect(area().value).not.toBe("");
+  language("en");
+  expect(area().value).not.toBe("English A");
+});
+
+it("evicts the least recently edited of nine voices and expires after an hour without input", async () => {
+  const { container, screen, rerender, drafts, change } = await setup();
+  let now = Date.now();
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  for (const name of "ABCDEFGHAI") {
+    now += 100;
+    await rerender(screen(name));
+    await change(container.querySelector("textarea")!, name + now);
+  }
+  expect(drafts.size).toBe(8);
+  expect([...drafts.values()].some(d => d.texts.en?.startsWith("B"))).toBe(false);
+  now += 1800000;
+  await rerender(screen());
+  expect(container.querySelector("textarea")!.value.startsWith("A")).toBe(true);
+  await rerender(null);
+  now += 1800000;
+  await rerender(screen());
+  expect(drafts.size).toBe(0);
+});
+
+it("never reopens legacy handles even when their audio is still available", async () => {
+  const { container, screen, rerender, audio, click, t, change } = await setup();
+  await change(container.querySelector("textarea")!, "retain this");
+  await click(t("voices.transferGenerate"));
+  expect(container.querySelector("audio")).not.toBeNull();
+  await rerender(null);
+  await rerender(screen());
+  expect(audio).toHaveBeenCalledOnce();
+  expect(container.querySelector("audio")).toBeNull();
+  expect(container.querySelector("textarea")!.value).toBe("retain this");
+  expect(container.textContent).not.toContain(t("voices.designKeep"));
+});
+
+it("compares local audio after reopening without fetching or saving legacy IDs", async () => {
+  const { container, screen, rerender, audio, click, t, drafts, api, button } = await setup();
+  const keep = vi.spyOn(api, "voiceTransferKeep");
+  const reveal = vi.spyOn(api, "voiceTransferReveal");
+  await click(t("voices.transferGenerate"));
+  await click(t("voices.designAgain"));
+  await rerender(null);
+  expect([...drafts.values()]).toMatchObject([{ trials: [], selected: null }]);
+  await rerender(screen());
+  await click(t("trialComparison.start"));
+  await act(async () => container.querySelector<HTMLInputElement>('input[type="radio"]')!.click());
+  await click(t("clipCompare.reveal"));
+  await click(t("trialComparison.apply"));
+  expect(audio).toHaveBeenCalledTimes(2);
+  expect(container.querySelector("audio")).not.toBeNull();
+  expect(container.textContent).not.toContain(t("voices.designKeep"));
+  expect(container.textContent).toContain(t("voices.transferRegenerate"));
+  expect(button(t("voices.transferGenerate")).disabled).toBe(false);
+  expect(keep).not.toHaveBeenCalled();
+  expect(reveal).not.toHaveBeenCalled();
+  expect([...drafts.values()]).toMatchObject([{ trials: [], selected: null }]);
+  vi.mocked(api.watchJob).mockResolvedValueOnce({ id: "fresh" });
+  await click(t("voices.transferGenerate"));
+  expect(container.textContent).not.toContain(t("voices.transferRegenerate"));
+  keep.mockResolvedValueOnce({ voice: { name: "Fresh" } as VoiceEntry });
+  await click(t("voices.designKeep"));
+  expect(keep.mock.calls.map(([id]) => id)).toEqual(["fresh"]);
+  expect(reveal).not.toHaveBeenCalled();
+});
 
 it("isolates window and revision, restores unfinished fields and confirms only the active reset", async () => {
   const { container, drafts, screen, rerender, change, click, escape, onClose, t } = await setup();
@@ -89,15 +185,28 @@ it("isolates window and revision, restores unfinished fields and confirms only t
 });
 
 it("rechecks IDs without substituting a neighbour, stops detached players and never autoplays", async () => {
-  const { container, rerender, screen, button, click, generate, audio, ApiError, onClose, t } = await setup();
+  const { container, rerender, screen, button, click, generate, audio, api, change, ApiError, onClose, t } = await setup();
+  const recipe = { reference_id: "clip", generation: "gen", engine: "other", mode: "ref_text", automatic_stress: false } as const;
+  vi.spyOn(api, "voiceTransferReference").mockImplementation(async request => ({
+    ...request, ...recipe, draft: "transcript", modes: [{ ...recipe, max_samples: 32000 }],
+    rate: 16000, max_samples: 32000, expires_in_s: 60,
+  }));
+  vi.mocked(api.watchJob).mockReset().mockResolvedValueOnce({ id: "one", recipe }).mockResolvedValueOnce({ id: "two", recipe });
+  await click(t("clipCompare.add"));
+  await change(container.querySelectorAll<HTMLInputElement>('input[type="number"]')[1], "16000");
+  await click(t("clipCompare.prepare"));
+  await click(t("clipCompare.use"));
   const play = vi.spyOn(HTMLMediaElement.prototype, "play").mockResolvedValue();
   const first = button(t("voices.transferGenerate"));
   await act(async () => { first.click(); first.click(); });
   expect(generate).toHaveBeenCalledOnce();
+  await click(t("clipCompare.reveal"));
   const player = container.querySelector("audio")!;
   const pause = vi.spyOn(player, "pause");
   player.currentTime = 1.25;
   await act(async () => (container.firstElementChild as HTMLElement).click());
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => container.querySelector("button")!.click());
   expect(onClose).toHaveBeenCalledOnce();
   await rerender(null);
   expect(pause).toHaveBeenCalled();
@@ -106,13 +215,14 @@ it("rechecks IDs without substituting a neighbour, stops detached players and ne
   resumed.dispatchEvent(new Event("loadedmetadata"));
   expect(resumed.currentTime).toBe(1.25);
   await click(t("voices.designAgain"));
+  await click(t("clipCompare.reveal"));
   await rerender(null);
   audio.mockImplementation(async id => {
     if (id === "two") throw new ApiError("transfer_gone", "Expired");
     return new Blob(["available"]);
   });
   await rerender(screen());
-  expect(audio.mock.calls.slice(-2).map(([id]) => id)).toEqual(["one", "two"]);
+  expect(audio.mock.calls.slice(-3).map(([id]) => id)).toEqual(["one", "two", "clip"]);
   expect(container.querySelector("audio")).toBeNull();
   expect(container.textContent).not.toContain(t("voices.designKeep"));
   await click(t("voices.transferPreview") + " 1");

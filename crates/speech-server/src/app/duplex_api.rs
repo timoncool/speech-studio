@@ -176,6 +176,7 @@ struct Output {
 
 struct Reply {
     block: NativeBlock,
+    ended: Option<Instant>,
     issued: u64,
     played: u64,
     reported: u64,
@@ -278,7 +279,7 @@ pub(super) async fn start(
             let mut slot = sessions.0.lock().unwrap();
             if let Some(session) = slot.as_ref() {
                 let output = session.output.lock().unwrap();
-                if output.haru && !output.stopped && !output.finished { return unavailable("busy"); }
+                if output.haru && !output.stopped && (!output.finished || output.draining()) { return unavailable("busy"); }
                 let finished_haru = output.haru && (output.stopped || output.finished);
                 drop(output);
                 if finished_haru { slot.take(); }
@@ -296,7 +297,7 @@ pub(super) async fn start(
         if let Some(session) = slot.as_ref() {
             let closed = {
                 let output = session.output.lock().unwrap();
-                if output.haru != haru && !output.finished && !output.stopped { return unavailable("busy"); }
+                if output.draining() || (output.haru != haru && !output.finished && !output.stopped) { return unavailable("busy"); }
                 output.finished || output.stopped
             };
             if !closed || player.is_none() || headers.contains_key("x-speech-agent") || super::agent::by_agent(&headers) {
@@ -343,7 +344,7 @@ pub(super) async fn playback(
         Err(e) => return refuse(StatusCode::BAD_REQUEST, e, e),
     };
     let mut output = session.output.lock().unwrap();
-    if !output.watching || output.stopped || output.finished || session.id != receipt.session_id
+    if !output.watching || output.stopped || output.error.is_some() || session.id != receipt.session_id
         || session.epoch != receipt.epoch { return unavailable("stale_session"); }
     let cutting = output.cutting;
     let haru = output.haru;
@@ -367,16 +368,28 @@ pub(super) async fn playback(
 }
 
 impl Output {
+    fn draining(&self) -> bool {
+        self.finished && self.watching && !self.stopped && self.error.is_none()
+    }
+
     fn publish(&mut self, block: NativeBlock, item: NativeOutput) -> Result<Value, &'static str> {
         let id = block.reply.reply_id.clone();
         let mut event = match item {
             NativeOutput::Start => {
-                self.reply = Some(Reply { block, issued: 0, played: 0, reported: 0 });
+                if self.reply.is_some() || self.cutting {
+                    return Err("stale_reply");
+                }
+                self.reply = Some(Reply { block, ended: None, issued: 0, played: 0, reported: 0 });
                 json!({"kind":"reply_start"})
             }
-            NativeOutput::Text(text) => json!({"kind":"text","text":text}),
+            NativeOutput::Text(text) => {
+                if !self.reply.as_ref().is_some_and(|r| r.block == block && r.ended.is_none()) {
+                    return Err("stale_reply");
+                }
+                json!({"kind":"text","text":text})
+            }
             NativeOutput::Pcm48 { from, samples } => {
-                let reply = self.reply.as_mut().filter(|r| r.block == block).ok_or("stale_reply")?;
+                let reply = self.reply.as_mut().filter(|r| r.block == block && r.ended.is_none()).ok_or("stale_reply")?;
                 if reply.issued != from { return Err("invalid_output_offset"); }
                 reply.issued += samples.len() as u64;
                 json!({"kind":"pcm","sample_rate":if self.haru { 24000 } else { 48000 },"frame_index":from,"samples":samples})
@@ -391,7 +404,16 @@ impl Output {
                 json!({"kind":"yield","played_frames":played})
             }
             NativeOutput::End { frames } => {
-                self.reply = None;
+                // An interrupted reply was already retired by the cut.
+                if let Some(reply) = &mut self.reply {
+                    if reply.block != block || reply.ended.is_some() { return Err("stale_reply"); }
+                    if reply.issued != frames { return Err("invalid_output_length"); }
+                    let rate = if self.haru { 24000.0 } else { 48000.0 };
+                    let tail = Duration::from_secs_f64((frames - reply.played) as f64 / rate);
+                    // Allow the outstanding audio plus the same receipt grace as a Haru cut.
+                    reply.ended = Some(Instant::now() + tail + Duration::from_secs(2));
+                    if reply.reported == frames { self.reply = None; }
+                }
                 json!({"kind":"reply_end","frames":frames})
             }
             NativeOutput::ToolCall { .. } => return Err("private_event"),
@@ -406,16 +428,27 @@ impl Output {
         // Coalesce cumulative receipts without letting a slow reader grow a control queue.
         if let Some(reply) = self.reply.as_mut().filter(|r| r.played > r.reported) {
             match native.control(&reply.block, DuplexCommand::PlayedFrames(reply.played)) {
-                Ok(()) => reply.reported = reply.played,
+                Ok(()) => {
+                    reply.reported = reply.played;
+                    if reply.ended.is_some() && reply.reported == reply.issued { self.reply = None; }
+                }
                 // A yield may already be queued ahead of this receipt.
-                Err(e) if e == "stale_reply" => self.reply = None,
+                Err(e) if e == "stale_reply" && reply.ended.is_none() => self.reply = None,
                 Err(_) => return Err("playback_rejected"),
             }
+        }
+        if let Some(deadline) = self.reply.as_ref().and_then(|reply| reply.ended) {
+            if Instant::now() >= deadline { return Err("playback_timeout"); }
+            return Ok(None);
         }
         match native.next_output() {
             Ok(Some((block, item))) => self.publish(block, item).map(Some),
             Ok(None) => Ok(None),
-            Err(e) if e == "session_closed" => Ok(Some(json!({"kind":"session_end"}))),
+            Err(e) if e == "session_closed" => {
+                if self.reply.is_some() { return Err("invalid_reply_end"); }
+                self.stopped = true;
+                Ok(Some(json!({"kind":"session_end"})))
+            }
             Err(_) => Err("output_failed"),
         }
     }
