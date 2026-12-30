@@ -1,0 +1,32 @@
+{
+  "en": {
+    "talk": {
+      "tcppTurnPause": "Smart Turn v3.2 via transcribe.cpp is an alternative to audio.cpp. It checks up to the last eight seconds once per pause, not continuously. End-of-turn threshold: {{threshold}}."
+    }
+  },
+  "ru": {
+    "talk": {
+      "tcppTurnPause": "Smart Turn v3.2 через transcribe.cpp — альтернатива audio.cpp. Модель оценивает до восьми последних секунд один раз за паузу, а не в потоке. Порог завершения реплики: {{threshold}}."
+    }
+  },
+  "fr": {
+    "talk": {
+      "tcppTurnPause": "Smart Turn v3.2 via transcribe.cpp est une alternative à audio.cpp. Le modèle analyse au plus les huit dernières secondes une fois par pause, et non en continu. Seuil de fin de parole : {{threshold}}."
+    }
+  },
+  "es": {
+    "talk": {
+      "tcppTurnPause": "Smart Turn v3.2 con transcribe.cpp es una alternativa a audio.cpp. Analiza hasta los últimos ocho segundos una vez por pausa, no de forma continua. Umbral de fin de turno: {{threshold}}."
+    }
+  },
+  "pt": {
+    "talk": {
+      "tcppTurnPause": "O Smart Turn v3.2 com transcribe.cpp é uma alternativa ao audio.cpp. Analisa até os últimos oito segundos uma vez por pausa, não continuamente. Limite para o fim da fala: {{threshold}}."
+    }
+  },
+  "zh": {
+    "talk": {
+      "tcppTurnPause": "可用 transcribe.cpp 的 Smart Turn v3.2 替代 audio.cpp。每次停顿时仅分析一次最近最多八秒的音频，不进行连续检测。发言结束阈值：{{threshold}}。"
+    }
+  }
+}
