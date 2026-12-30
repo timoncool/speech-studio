@@ -575,10 +575,10 @@ it.each([false, true])("ignores a late manual trim after a library refresh (retu
     await render();
     await click("voices.trimOpen");
     await click("voices.trimApply");
-    expect(trim).toHaveBeenCalledWith(name, 0, 12);
+    expect(trim).toHaveBeenCalledWith(name, 0, 12, { expected_voice_revision: voice.revision });
     await render(replacement);
     if (back) await render(voice);
-    await click("voices.trimOpen");
+    expect(button("voices.trimApply")).toBeUndefined();
     await click("voices.trimOpen");
     fill("textarea", "new edit");
     expect(button("voices.trimApply").disabled).toBe(false);
