@@ -6,6 +6,7 @@ import { useEscapeLayer } from "../../lib/escape";
 import RoleMannerCopy from "./RoleMannerCopy";
 import SceneTransitions from "./SceneTransitions";
 import ActingAudition from "./ActingAudition";
+import { StyleUndoControl } from "./StyleUndoNotice";
 
 type Props = { target: StyleTarget; onClose: () => void };
 
@@ -63,6 +64,9 @@ function Dialog({ editor, target, onClose }: Props & { editor: ActingEditor | nu
           </button>}
           {audition && block?.audition && <ActingAudition driver={block.audition} writing={writingRef} onClose={onClose} />}
           <div hidden={scenes || audition}>
+            {catalog.undo_operation && <StyleUndoControl key={catalog.undo_operation}
+              provider={editor.style} revision={catalog.rev} id={catalog.undo_operation}
+              writingRef={writingRef} onClose={onClose} />}
             <Draft provider={editor.style} catalog={catalog} target={target} binding={binding}
               onClose={onClose} writingRef={writingRef} />
           </div>

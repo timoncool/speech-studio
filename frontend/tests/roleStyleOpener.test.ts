@@ -12,6 +12,7 @@ import type { StyleRequest } from "../src/lib/performance/roleStyles";
 
 vi.mock("../src/lib/voices", () => ({ useVoices: () => ({ listing: { voices: [] } }), recentVoices: () => [], prettyVoice: String }));
 vi.mock("../src/lib/engines", () => ({
+  useMatCam: () => undefined,
   useEngines: () => [{ id: "full", name: "Full", direction: true, presets: [], tags: [], glued_tags: [] }],
   voiceName: String, isCloudEngine: () => false,
 }));

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import { Star } from "lucide-react";
 import { changeOccurrence, expressions, filterExpressions, insertExpression, occurrences } from "../../lib/expressionLibrary";
@@ -7,6 +7,49 @@ import en from "../../locales/en.json";
 
 const storageKey = "speech.expressionFavorites";
 const control = "min-w-0 max-w-full rounded-md border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-40";
+
+type Favorites = { keys: Set<string>; readError?: string; writeError?: string };
+let snapshot: Favorites | undefined;
+const listeners = new Set<() => void>();
+
+function subscribeFavorites(listener: () => void) {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) snapshot = undefined;
+  };
+}
+
+function getFavorites(): Favorites {
+  if (snapshot) return snapshot;
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const keys: unknown = raw === null ? [] : JSON.parse(raw);
+    if (!Array.isArray(keys) || !keys.every(key => typeof key === "string")) {
+      throw new TypeError(storageKey);
+    }
+    snapshot = { keys: new Set<string>(keys) };
+  } catch (error) {
+    snapshot = { keys: new Set<string>(), readError: String(error) };
+  }
+  return snapshot;
+}
+
+function toggleFavorite(key: string) {
+  const { keys, readError } = getFavorites();
+  const next = new Set(keys);
+  if (!next.delete(key)) next.add(key);
+  snapshot = { keys: next, readError };
+  // An unreadable list may still contain favourites from other engines.
+  if (readError === undefined) {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify([...next]));
+    } catch (error) {
+      snapshot.writeError = String(error);
+    }
+  }
+  for (const listener of listeners) listener();
+}
 
 export default function ExpressionLibrary({ caps, area, value, commit, locked }: {
   caps: EngineCaps;
@@ -19,10 +62,7 @@ export default function ExpressionLibrary({ caps, area, value, commit, locked }:
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("");
   const [onlyStars, setOnlyStars] = useState(false);
-  const [favorites, setFavorites] = useState(() => {
-    const raw = localStorage.getItem(storageKey);
-    return new Set<string>(raw === null ? [] : JSON.parse(raw));
-  });
+  const { keys: favorites, readError, writeError } = useSyncExternalStore(subscribeFavorites, getFavorites);
   const [chosen, setChosen] = useState("");
   const [warning, setWarning] = useState(false);
   const pending = useRef<ReturnType<typeof changeOccurrence> | null>(null);
@@ -75,6 +115,8 @@ export default function ExpressionLibrary({ caps, area, value, commit, locked }:
             </select>
             <label><input type="checkbox" checked={onlyStars} onChange={event => setOnlyStars(event.target.checked)} /> {t("expression.favorites")}</label>
           </div>
+          {readError !== undefined && <p role="alert">{t("prefs.loadFailed", { error: readError })}</p>}
+          {writeError !== undefined && <p role="alert">{t("prefs.saveFailed", { error: writeError })}</p>}
           {current ? <>
             <div className="flex gap-1">
               <select className={control + " flex-1"} aria-label={t("speech.tagsTitle")} value={current.key}
@@ -82,12 +124,7 @@ export default function ExpressionLibrary({ caps, area, value, commit, locked }:
                 {results.map(tag => <option key={tag.key} value={tag.key}>{label(tag.category)} · {label(tag.value)}</option>)}
               </select>
               <button type="button" className={control} aria-label={t("expression.favorite")} aria-pressed={favorites.has(current.key)}
-                onClick={() => {
-                  const next = new Set(favorites);
-                  if (!next.delete(current.key)) next.add(current.key);
-                  localStorage.setItem(storageKey, JSON.stringify([...next]));
-                  setFavorites(next);
-                }}><Star size={14} fill={favorites.has(current.key) ? "currentColor" : "none"} /></button>
+                onClick={() => toggleFavorite(current.key)}><Star size={14} fill={favorites.has(current.key) ? "currentColor" : "none"} /></button>
             </div>
             <p className="text-[var(--color-muted)]">{t(`expression.${current.place}`)}</p>
             <code className="block wrap-anywhere">{current.open}{current.close && "…"}{current.close}</code>

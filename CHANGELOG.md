@@ -29,6 +29,8 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Expression favourites.** Open blocks share the same favourites. An unreadable list or a storage error no longer prevents editing the text.
+- **Role styles.** The style editor offers the most recent undo operation with a separate confirmation. A change of role or revision clears that confirmation.
 - **Windows packaging.** Verify the six bundled runtime libraries in staging and reject missing, skipped or mismatched setup checks.
 - **Voice selection.** Each block shows which voice or reference the selected engine will use. Language and transcript warnings leave the saved choice intact. Use the arrow keys to switch variants.
 - **Show exported files.** Speech Studio now reports when the file manager cannot start and refuses to reveal links outside the export folder.
