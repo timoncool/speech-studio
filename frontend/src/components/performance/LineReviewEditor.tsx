@@ -4,6 +4,7 @@ import { byPerson, PERSON_ONLY } from "../../lib/person";
 import { checkedReview, excerpt, recheckBody, type LineDriver, type Review } from "../../lib/performance/lineEditor";
 import type { ConfirmedLine } from "../../lib/performance/transport";
 import PrivateLineAudition from "./PrivateLineAudition";
+import RhythmProposals from "./RhythmProposals";
 import VoiceConversionUnavailable from "./VoiceConversionUnavailable";
 
 const button = "rounded-md border border-[var(--color-border)] px-2 py-1 hover:border-[var(--color-accent)] disabled:opacity-40";
@@ -182,6 +183,8 @@ function LineSession({ driver, lang }: { driver: LineDriver; lang: string }) {
         onClick={event => { if (byPerson(event)) void run("check", sample); }}>
         {review ? t("lineReview.recheck") : reopen ? t("fk046.reopen") : t("lineReview.analyze")}
       </button>
+      {review && reading && language && !busy && !changed && !consent && focus === null && pause === null &&
+        review.anchors.length === 1 && <RhythmProposals key={JSON.stringify([review.review_id, selected])} driver={driver} review={review} />}
       {driver.linePrivateAuditionEnabled && review && reading && language && !busy && !changed && focus === null && pause === null && <>
         {!consent && <PrivateLineAudition key={review.review_id} driver={driver} review={review} project={!!reopen} />}
         {!reopen && <div className="space-y-1 border-t pt-2">

@@ -1,0 +1,116 @@
+{
+  "en": {
+    "fk047": {
+      "duration": "Author’s exact duration in the text:",
+      "mark": "Author’s pause cue:",
+      "unmarked": "No pause tag here. A natural pause can only be verified in audio.",
+      "title": "Rhythm in another line",
+      "natural": "A natural pause is part of the speech. Silence alone does not count as an instruction.",
+      "exact": "An exact duration belongs to the reviewed reading. Another text gets only a relative suggestion, without changing the recording.",
+      "target": "Choose an approved reading",
+      "boundary": "Choose a word boundary to check",
+      "split": "{{left}} | pause here | {{right}}",
+      "check": "Check the suggestion",
+      "none": "No suitable boundary here. Try another word or reading.",
+      "failed": "Could not verify the suggestion. Check the current reading again.",
+      "short": "Suggestion: short pause",
+      "medium": "Suggestion: medium pause",
+      "long": "Suggestion: long pause"
+    }
+  },
+  "ru": {
+    "fk047": {
+      "duration": "Точная авторская длительность в тексте:",
+      "mark": "Авторская отметка паузы:",
+      "unmarked": "Здесь нет тега паузы. Естественную паузу можно подтвердить только по звуку.",
+      "title": "Ритм другой реплики",
+      "natural": "Естественная пауза — часть речи. Сама по себе тишина не означает указания автора.",
+      "exact": "Точная авторская длительность относится к проверенному чтению. Для другого текста предлагается только относительная длина паузы, без изменения записи.",
+      "target": "Выберите утверждённое чтение",
+      "boundary": "Выберите границу слов для проверки",
+      "split": "{{left}} | пауза | {{right}}",
+      "check": "Проверить предложение",
+      "none": "Здесь нет подходящей границы. Выберите другое слово или чтение.",
+      "failed": "Не удалось проверить предложение. Повторите проверку текущего чтения.",
+      "short": "Рекомендация: короткая пауза",
+      "medium": "Рекомендация: средняя пауза",
+      "long": "Рекомендация: длинная пауза"
+    }
+  },
+  "zh": {
+    "fk047": {
+      "duration": "文本中作者指定的精确时长：",
+      "mark": "作者的停顿标记：",
+      "unmarked": "此处没有停顿标签。自然停顿只能通过音频核实。",
+      "title": "其他台词的节奏",
+      "natural": "自然停顿是说话的一部分。静音本身并不代表作者的指示。",
+      "exact": "作者指定的精确时长仅适用于已核实的读法。其他文本只提供相对时长建议，不会更改录音。",
+      "target": "选择已批准的读法",
+      "boundary": "选择要核实的词语边界",
+      "split": "{{left}}｜停顿｜{{right}}",
+      "check": "核实建议",
+      "none": "此处没有合适的边界。请选择其他词语或读法。",
+      "failed": "无法核实建议。请重新检查当前读法。",
+      "short": "建议：短停顿",
+      "medium": "建议：中等停顿",
+      "long": "建议：长停顿"
+    }
+  },
+  "es": {
+    "fk047": {
+      "duration": "Duración exacta indicada por el autor en el texto:",
+      "mark": "Marca de pausa del autor:",
+      "unmarked": "Aquí no hay etiqueta de pausa. Solo el audio permite verificar una pausa natural.",
+      "title": "Ritmo en otra frase",
+      "natural": "Una pausa natural forma parte del habla. El silencio por sí solo no indica una instrucción del autor.",
+      "exact": "La duración exacta del autor solo corresponde a la lectura verificada. Para otro texto se sugiere una duración relativa sin modificar la grabación.",
+      "target": "Elige una lectura aprobada",
+      "boundary": "Elige un límite entre palabras para verificar",
+      "split": "{{left}} | pausa | {{right}}",
+      "check": "Verificar sugerencia",
+      "none": "No hay un límite adecuado aquí. Prueba con otra palabra o lectura.",
+      "failed": "No se pudo verificar la sugerencia. Vuelve a comprobar la lectura actual.",
+      "short": "Sugerencia: pausa corta",
+      "medium": "Sugerencia: pausa media",
+      "long": "Sugerencia: pausa larga"
+    }
+  },
+  "pt": {
+    "fk047": {
+      "duration": "Duração exata indicada pelo autor no texto:",
+      "mark": "Marcação de pausa do autor:",
+      "unmarked": "Não há etiqueta de pausa aqui. Só é possível verificar uma pausa natural pelo áudio.",
+      "title": "Ritmo em outra frase",
+      "natural": "Uma pausa natural faz parte da fala. O silêncio por si só não indica uma instrução do autor.",
+      "exact": "A duração exata do autor só vale para a leitura verificada. Para outro texto, sugere-se uma duração relativa sem alterar a gravação.",
+      "target": "Escolha uma leitura aprovada",
+      "boundary": "Escolha um limite entre palavras para verificar",
+      "split": "{{left}} | pausa | {{right}}",
+      "check": "Verificar sugestão",
+      "none": "Não há um limite adequado aqui. Tente outra palavra ou leitura.",
+      "failed": "Não foi possível verificar a sugestão. Confira a leitura atual novamente.",
+      "short": "Sugestão: pausa curta",
+      "medium": "Sugestão: pausa média",
+      "long": "Sugestão: pausa longa"
+    }
+  },
+  "fr": {
+    "fk047": {
+      "duration": "Durée exacte indiquée par l’auteur dans le texte :",
+      "mark": "Indication de pause de l’auteur :",
+      "unmarked": "Aucune balise de pause ici. Seul l’audio permet de vérifier une pause naturelle.",
+      "title": "Rythme d’une autre réplique",
+      "natural": "Une pause naturelle fait partie de la parole. Le silence seul ne vaut pas consigne de l’auteur.",
+      "exact": "La durée exacte de l’auteur ne concerne que la lecture vérifiée. Pour un autre texte, seule une durée relative est proposée, sans modifier l’enregistrement.",
+      "target": "Choisir une lecture approuvée",
+      "boundary": "Choisir une limite entre deux mots à vérifier",
+      "split": "{{left}} | pause | {{right}}",
+      "check": "Vérifier la suggestion",
+      "none": "Aucune limite adaptée ici. Essayez un autre mot ou une autre lecture.",
+      "failed": "Impossible de vérifier la suggestion. Vérifiez à nouveau la lecture actuelle.",
+      "short": "Suggestion : pause courte",
+      "medium": "Suggestion : pause moyenne",
+      "long": "Suggestion : pause longue"
+    }
+  }
+}

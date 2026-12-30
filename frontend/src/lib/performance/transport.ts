@@ -27,6 +27,7 @@ export type CaptureDriver = {
   text: string;
   lineAllowed: boolean;
   lineText?: string;
+  readonly approvedReading?: TextRevision;
   readonly lineEnabled: boolean;
   readonly line?: LineDriver | null;
   openLine(): Promise<ConfirmedLine>;
@@ -304,6 +305,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       let channel: LineDriver | undefined;
       const driver: CaptureDriver = {
         pid, bid, revision, text, lineAllowed, lineText,
+        approvedReading: lineAllowed && reading?.approved ? { ...reading.selected } : undefined,
         get line() {
           const sample = line;
           if (!lineEnabled || !dispatch || !sample || !driver.lineEnabled || !lineText || !sampleLang || !sampleRate) return null;
