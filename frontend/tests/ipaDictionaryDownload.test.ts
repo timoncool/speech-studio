@@ -24,7 +24,12 @@ async function open() {
   vi.stubGlobal("fetch", vi.fn(async (url: string) => Response.json(url.endsWith("/setup/status")
     ? { components: [], gpu: { cards: [] }, active: null, queue: { revision: 1, items: [] } }
     : { selection: {} })));
-  return mount(createElement(ModelsSection));
+  const view = await mount(createElement(ModelsSection));
+  await act(async () => {
+    if (vi.isFakeTimers()) await vi.advanceTimersByTimeAsync(0);
+    else await new Promise(resolve => setTimeout(resolve, 0));
+  });
+  return view;
 }
 
 it("shows exactly three licenses before consent and cancels without a write", async () => {

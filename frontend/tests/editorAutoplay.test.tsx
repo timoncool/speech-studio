@@ -438,6 +438,7 @@ it("Live", async () => {
   const first = controller();
   const stream = Stream.all.at(-1)!;
   expect(stream.url).toMatch(/\/speech\/live$/);
+  stream.send({ kind: "start", project: "book", block: "a", attempt: 1 });
   stream.send(chunk(1, 60, 1, 2));
   stream.send(chunk(1, 61, 2, 3));
   expect(first.speaking).toBe(true);
@@ -475,6 +476,7 @@ it("Live", async () => {
   const legacy = { ...chunk(undefined, 0, 6), project: "other", from: undefined };
   stream.send(legacy);
   expect(Context.all).toHaveLength(1);
+  next.send({ kind: "start", project: "other", block: "a" });
   next.send(legacy);
   first.stop();
   expect(other.speaking).toBe(true);
@@ -511,11 +513,13 @@ it("Live cancel", async () => {
     const peek = vi.spyOn(speechApi, "peek").mockResolvedValue(book());
     let done!: Promise<void>;
     await act(async () => { done = model.runSynth({}); });
+    stream.send({ kind: "start", project: "book", block: "a", attempt: 1 });
     stream.send(chunk(1, 0, 1));
     stream.send({ ...chunk(1, 0, 2), project: "other" });
     stream.send({ ...chunk(1, 0, 3), aloud: true });
     expect(controller().speaking).toBe(true);
     await act(async () => model.stopSynth());
+    if (model.groupStop) await act(async () => { model.groupStop?.confirm(); });
     await act(async () => { job.resolve(); await done; });
     stream.send(chunk(1, 1, 4));
     expect(peek).not.toHaveBeenCalled();

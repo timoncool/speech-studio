@@ -6,7 +6,9 @@ import { ActingContext, type ActingEditor, type ActingScope } from "../src/lib/p
 import { mount } from "./support/mounted";
 import { block, project } from "./support/factories";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...await importOriginal<typeof import("react-i18next")>(),
+  useTranslation: () => ({ t: (key: string) => key }) }));
 
 const book = project([block("one", "first"), block("two", "second")]);
 const inherited: ActingScope = { role: "id", source: "inherit", actions: [], linkedTakes: [] };

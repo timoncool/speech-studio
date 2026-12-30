@@ -24,6 +24,9 @@ const transport = vi.fn(async (input: string, init: RequestInit) => {
 });
 
 beforeEach(() => {
+  vi.spyOn(api, "setupStatus").mockResolvedValue({
+    engine_capabilities: { schema: 1, routes: [] },
+  } as unknown as Awaited<ReturnType<typeof api.setupStatus>>);
   resetProjectRevisions();
   transport.mockClear();
   vi.stubGlobal("fetch", transport);

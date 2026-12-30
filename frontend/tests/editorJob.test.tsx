@@ -26,6 +26,10 @@ vi.mock("../src/components/speech/QualityReport", () => ({ QualityButton: () => 
 vi.mock("../src/components/speech/BlockRow", () => ({ default: () => null, ChapterVoicePicker: () => null }));
 vi.mock("../src/components/speech/BlockDictation", () => ({ default: ({ children }: { children: React.ReactNode }) => children }));
 let model: EditorModel;
+async function stopAndConfirm() {
+  await act(async () => { await model.stopSynth(); });
+  if (model.groupStop) await act(async () => { model.groupStop?.confirm(); });
+}
 vi.mock("../src/components/speech/EditorView", async importOriginal => {
   const { renderEditor } = await importOriginal<typeof import("../src/components/speech/EditorView")>();
   return { renderEditor: (value: EditorModel) => { model = value; return renderEditor(value); } };
@@ -123,6 +127,9 @@ it("counts the whole book during a suffix run and after reload", async () => {
   expect(useStore.getState().progress).toMatchObject({ pct: 60, since: 90000, eta: 7 });
   const stop = Array.from(reopened.container.querySelectorAll("button")).find(b => b.textContent === model.t("speech.stop"));
   await act(async () => { stop!.click(); });
+  expect(api.cancelJob).not.toHaveBeenCalled();
+  expect(model.groupStop).toBeTruthy();
+  await act(async () => { model.groupStop!.confirm(); });
   expect(api.cancelJob).toHaveBeenCalledWith("run");
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [], project_job: null });
   await act(async () => { stream.send({ type: "cancelled" }); });
@@ -446,7 +453,7 @@ it.each(["local", "cloud", "stop"])("waits for a job-triggered document refresh 
   await act(async () => { void model.runSynth({ ids: ["a"] }); });
   expect(model.jobError).toBeNull();
   expect(synth).not.toHaveBeenCalled();
-  if (mode === "stop") await act(async () => { await model.stopSynth(); });
+  if (mode === "stop") await stopAndConfirm();
   const refreshed = structuredClone(book);
   if (mode === "cloud") refreshed.settings.engine = "google";
   await act(async () => { release(Response.json(refreshed, { headers: { "x-project-rev": "2" } })); });
@@ -614,7 +621,8 @@ it("rechecks the announced owner after a rejected submission during peek", async
   await act(async () => { notice("run"); });
   await act(async () => { await model.runSynth({ ids: ["b"] }); });
   expect(model.job?.id).toBe("run");
-  await act(async () => { await model.stopSynth(); release(); });
+  await stopAndConfirm();
+  await act(async () => { release(); });
   expect(api.cancelJob).toHaveBeenCalledWith("run");
   await view.unmount();
 });
@@ -634,7 +642,8 @@ it("discovers the queued POST owner before the obsolete peek returns", async () 
   await act(async () => { await model.runSynth({ ids: ["b"] }); });
   expect(model.job?.id).toBe("run");
   expect(model.synthQueue).toEqual([item]);
-  await act(async () => { await model.stopSynth(); release(); });
+  await stopAndConfirm();
+  await act(async () => { release(); });
   expect(api.cancelJob).toHaveBeenCalledWith("run");
   await view.unmount();
 });
@@ -1052,7 +1061,7 @@ it("discovers a POST accepted after Stop and the old terminal", async () => {
   expect(model.job?.id).toBe("run");
   expect(streams).toHaveLength(2);
   expect(useStore.getState().progress).toMatchObject({ pct: 50, job: { id: "run" } });
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   expect(api.cancelJob).toHaveBeenLastCalledWith("run");
   expect(speechApi.synth).toHaveBeenCalledTimes(2);
   await view.unmount();
@@ -1105,7 +1114,8 @@ it("journals queued Stop once without disturbing a running transfer", async () =
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [{ ...queued, stage: null, msg: null, pct: null, started_at: null }], project_job: null });
   const host = await mount(<BridgeHost />);
   const view = await mount(editor("p"));
-  await act(async () => { notice("wait"); await model.stopSynth(); });
+  await act(async () => { notice("wait"); });
+  await stopAndConfirm();
   expect(api.cancelJob).toHaveBeenCalledWith("wait");
   await act(async () => { streams[0].send({ type: "cancelled" }); });
   expect(model.job).toBeNull();
@@ -1311,7 +1321,7 @@ it("recovers after three failed polls", async () => {
   expect(streams).toHaveLength(2);
   expect(model.job?.id).toBe("run");
   expect(useStore.getState().progress).toMatchObject({ pct: 50, since: 90000 });
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   expect(api.cancelJob).toHaveBeenCalledWith("run");
   await view.unmount();
 });
@@ -1444,7 +1454,7 @@ it.each(["done", "queued"] as const)("hands off pending autoplay to a %s snapsho
   await act(async () => { notice("run"); });
   if (status === "queued") {
     expect(model.job?.id).toBe("run");
-    await act(async () => { await model.stopSynth(); });
+    await stopAndConfirm();
     expect(api.cancelJob).toHaveBeenCalledWith("run");
   }
   await act(async () => { read(); });
@@ -1531,7 +1541,7 @@ it.each(["accepted", "rejected", "stop"])("recovers the active observer during a
   await act(async () => { await vi.advanceTimersByTimeAsync(15000); });
   if (mode === "stop") {
     expect(streams).toHaveLength(1);
-    await act(async () => { await model.stopSynth(); });
+    await stopAndConfirm();
   }
   const recovered = streams.length;
   const owner = model.job;
@@ -1562,7 +1572,7 @@ it.each(["notice", "reconnect", "unchanged"])("validates a healthy observer duri
   });
   if (mode !== "reconnect") await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   const owner = model.job;
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await view.unmount();
   expect(api.jobs).toHaveBeenCalled();
   expect(owner?.id).toBe("run");
@@ -1584,7 +1594,7 @@ it.each(["error", "done", "cancelled", "cached", "stop", "late discovery"] as co
   vi.mocked(api.jobs).mockResolvedValue({ jobs: mode === "stop" ? [running, previous] : mode === "late discovery" ? [] : [previous], project_job: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [running], project_job: null });
-  if (mode === "stop") await act(async () => { await model.stopSynth(); });
+  if (mode === "stop") await stopAndConfirm();
   else await act(async () => { void model.runSynth({ ids: ["a"] }); });
   if (mode === "cached") useStore.getState().recordTerminal("old", "error");
   if (mode === "late discovery") vi.mocked(api.jobs).mockResolvedValue({ jobs: [running, previous], project_job: null });
@@ -1661,7 +1671,7 @@ it.each(["known", "older"])("keeps discovering past %s terminal history", async 
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   const owner = model.job;
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await view.unmount();
   expect(owner?.id).toBe("run");
   expect(api.cancelJob).toHaveBeenCalledWith("run");
@@ -1686,7 +1696,7 @@ it.each(["empty", "terminal"])("settles queue discovery: %s", async mode => {
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [queued], project_job: null });
   await act(async () => { notice("wait"); });
   await act(async () => { release(); });
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await view.unmount();
   expect(reads).toBe(0);
   expect(api.cancelJob).toHaveBeenCalledWith("wait");
@@ -1723,7 +1733,7 @@ it.each(["running", "empty"])("bounds discovery after undated history: %s", asyn
   await act(async () => { release(); });
   const confirmed = model.job;
   const progress = useStore.getState().progress;
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await view.unmount();
   expect(recovered?.id).toBe("run");
   expect(confirmed).toMatchObject({ id: "run", ids: ["b"], forced: true });
@@ -1756,7 +1766,7 @@ it.each(["running", "empty"])("continues past a foreign completion: %s", async m
     expect(model.job?.ids).toEqual(["b"]);
     expect(eta).not.toBeNull();
     expect(useStore.getState().progress).toMatchObject({ since, eta, pct: 50 });
-    await act(async () => { await model.stopSynth(); });
+    await stopAndConfirm();
     expect(api.cancelJob).toHaveBeenCalledWith("run");
     expect(streams).toHaveLength(1);
   } else {
@@ -1796,7 +1806,7 @@ it.each(["predecessor", "expired", "recovered"])("bounds discovery after adoptio
     const { since, eta } = useStore.getState().progress;
     await act(async () => { release(); });
     const confirmedProgress = useStore.getState().progress;
-    await act(async () => { await model.stopSynth(); });
+    await stopAndConfirm();
     await view.unmount();
     expect(owner?.id).toBe("run");
     expect(eta).not.toBeNull();
@@ -1868,7 +1878,7 @@ it.each(["before running", "after running", "before missing", "after missing", "
   }).mockResolvedValue({ jobs, project_job: null });
   await act(async () => { release(); });
   if (mode.startsWith("before")) await act(async () => { streams[0].send({ type: "done" }); });
-  if (mode === "stop") await act(async () => { await model.stopSynth(); });
+  if (mode === "stop") await stopAndConfirm();
   if (mode === "switch") await view.rerender(editor("other"));
   if (mode === "manual") await act(async () => { model.listenFrom("a"); });
   play.mockClear();
@@ -2024,7 +2034,7 @@ it("restores controls while preflight awaits a document refresh", async () => {
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [running], project_job: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(model.job?.id).toBe("run");
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await act(async () => { release(Response.json(book, { headers: { "x-project-rev": "2" } })); });
   expect(synth).not.toHaveBeenCalled();
   expect(api.cancelJob).toHaveBeenCalledWith("run");
@@ -2044,7 +2054,7 @@ it.each(["stop", "retry"])("discovers during stalled cloud consent: %s", async m
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [running], project_job: null });
   await act(async () => { notice("run"); await vi.advanceTimersByTimeAsync(5000); });
   const owner = model.job;
-  if (mode === "stop") await act(async () => { await model.stopSynth(); });
+  if (mode === "stop") await stopAndConfirm();
   else await act(async () => { void model.runSynth({ ids: ["a"] }); });
   await act(async () => { release(true); });
   await view.unmount();
@@ -2068,7 +2078,7 @@ it.each(["match", "different", "reject", "stop", "switch", "unmount"])("discover
   expect(api.jobs).not.toHaveBeenCalled();
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   const adopted = model.job;
-  if (mode === "stop" && adopted) await act(async () => { await model.stopSynth(); });
+  if (mode === "stop" && adopted) await stopAndConfirm();
   if (mode === "different") vi.mocked(api.jobs).mockResolvedValue({ jobs: [{ ...running, id: "next" }, queued], project_job: null });
   if (mode === "switch") await view.rerender(editor("other"));
   if (mode === "unmount") await view.unmount();
@@ -2107,7 +2117,7 @@ it.each(["done", "stop", "successor"])("retires a stalled submission after disco
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [running], project_job: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
   expect(model.job?.id).toBe("run");
-  if (mode === "stop") await act(async () => { await model.stopSynth(); });
+  if (mode === "stop") await stopAndConfirm();
   vi.mocked(api.jobs).mockResolvedValue({ jobs: mode === "successor" ? [{ ...running, id: "next" }] : [], project_job: null });
   await act(async () => { streams[0].send({ type: mode === "stop" ? "cancelled" : "done" }); });
   if (mode !== "successor") await act(async () => { void model.runSynth({ ids: ["a"] }); });
@@ -2169,7 +2179,7 @@ it.each([4999, 5000, 5001])("keeps the first scope across a waiting append at %i
   else expect(model.job?.suffix).toContain("b");
   expect(useStore.getState().progress).toMatchObject({ since, eta });
   expect(streams).toHaveLength(1);
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   expect(api.cancelJob).toHaveBeenCalledWith("run");
   await act(async () => { streams[0].send({ type: "cancelled" }); });
   expect(model.job).toBeNull();
@@ -2190,7 +2200,7 @@ it.each(["ids", "suffix"])("restores delayed scope after append: %s", async mode
   await act(async () => { release(); });
   const owner = model.job;
   expect(useStore.getState().progress).toMatchObject({ since, eta });
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await act(async () => { streams[0].send({ type: "cancelled" }); });
   expect(model.job).toBeNull();
   await view.unmount();
@@ -2225,7 +2235,7 @@ it.each([1000, 6000])("discovers a replacement after owner retirement at %i", as
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [{ ...running, id: "next", created_at: Date.now() }], project_job: null });
   await act(async () => { await vi.advanceTimersByTimeAsync(30000); });
   const owner = model.job;
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   await view.unmount();
   expect(owner?.id).toBe("next");
   expect(api.cancelJob).toHaveBeenCalledWith("next");
@@ -2274,7 +2284,7 @@ it.each(["cached", "discovered", "late terminal", "missing", "newer"])("checks c
     expect(useStore.getState().progress).toMatchObject({ pct: 70, since });
     expect(peek).not.toHaveBeenCalled();
   }
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   expect(api.cancelJob).toHaveBeenCalledWith(mode === "newer" ? "post" : "run");
   await view.unmount();
 });
@@ -2303,7 +2313,7 @@ it("discovers a stalled POST behind a retired autoplay observer", async () => {
   vi.mocked(api.jobs).mockResolvedValue({ jobs: [running], project_job: null });
   await act(async () => { notice("run"); await vi.advanceTimersByTimeAsync(5000); });
   expect(model.job?.id).toBe("run");
-  await act(async () => { await model.stopSynth(); });
+  await stopAndConfirm();
   expect(api.cancelJob).toHaveBeenCalledWith("run");
   await view.unmount();
 });

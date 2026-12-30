@@ -5,7 +5,7 @@ import { mount } from "./support/mounted";
 import ListenEditor from "../src/components/listening/ListenEditor";
 import ProcessPreview from "../src/components/listening/ProcessPreview";
 import { listenApi } from "../src/lib/listen";
-import { BASE, resetProjectRevisions } from "../src/lib/api";
+import { api, BASE, resetProjectRevisions } from "../src/lib/api";
 import i18n from "../src/lib/i18n";
 
 const id = "a".repeat(32);
@@ -39,6 +39,9 @@ const transport = vi.fn(async (input: string, init: RequestInit) => {
   throw new Error(url);
 });
 beforeEach(() => {
+  vi.spyOn(api, "setupStatus").mockResolvedValue({
+    engine_capabilities: { schema: 1, routes: [] },
+  } as unknown as Awaited<ReturnType<typeof api.setupStatus>>);
   resetProjectRevisions();
   players.length = 0;
   streams.length = 0;

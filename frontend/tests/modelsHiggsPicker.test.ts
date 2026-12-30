@@ -66,6 +66,7 @@ function http() {
       case "GET /engine/capabilities": return server.read();
       case "POST /pick-folder": return Response.json({ dir: server.dir });
       case "POST /engine/select": return server.write();
+      case "GET /voices/voxcpm/status": return Response.json({ profiles: [], devices: [], datasets: [] });
       case "GET /setup/status": return Response.json(status);
       case "GET /setup/catalogue": return Response.json(catalogue);
       case "GET /engine/google/settings": return Response.json({ configured: false, source: null, environment_variable: "GOOGLE_API_KEY" });

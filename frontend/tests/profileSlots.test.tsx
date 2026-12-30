@@ -65,7 +65,7 @@ function fixture() {
 
 it("uses the empty production glob without enabling a tagged route; preserves the legacy form", async () => {
   const { open, screen, route } = fixture();
-  const view = await open();
+  const view = await open(buildProfileRegistry({}));
   expect(view.apply().disabled).toBe(true);
   expect(view.container.textContent).toContain(i18n.t("speech.engineUnavailable"));
   expect(view.container.querySelector("input")).toBeNull();
@@ -142,15 +142,16 @@ it("rejects ambiguous assignments, wrong paths and missing handlers", () => {
 });
 
 it.each([
-  ["asr", "batch", "asr", "", "return_timestamps"],
+  ["asr", "offline", "asr", "", "return_timestamps"],
   ["asr", "streaming", "live", "gigaam_asr.future_context_ms", ""],
   ["turn", "streaming", "live", "", ""],
-  ["diar", "batch", "asr", "", ""],
+  ["diar", "offline", "asr", "", ""],
   ["clon", "batch", "tts", "", ""],
   ["vc", "batch", "vc", "", ""],
   ["ops", "batch", "ops", "", ""],
 ] as const)("matches %s/%s to %s without exposing unrelated fields", async (task, mode, stage, session, fields) => {
-  const { route, open } = fixture();
+  const { route, open, pkg } = fixture();
+  if (stage === "asr") pkg.selected = true;
   Object.assign(route, { task, mode, profile_stage: stage, profile_slug: "sample" });
   Object.assign(route.profile_params.session, { "gigaam_asr.future_context_ms": { type: "integer", enum: [1] } });
   const view = await open(buildProfileRegistry({ "../components/profiles/sample.tsx": registration("sample", stage) }));

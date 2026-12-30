@@ -75,7 +75,7 @@ beforeEach(() => {
       case "/engine/select":
         Object.assign(selection, { [body.key]: body.value });
         return json(selection);
-      case "/speech/say/voice": return json({ engine: "qwen3-tts", voice: null, params: null });
+      case "/speech/say/voice": return json(method === "POST" ? body : { engine: "qwen3-tts", voice: null, params: null });
       case "/voice-gate": return json({ enrolled: false });
       case "/voices": return json({ voices: [], broken: [] });
       case "/engines": return json({ engines: [{

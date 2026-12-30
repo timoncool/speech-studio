@@ -5,11 +5,11 @@ import type { Adapter } from "./voxTrainingRuns";
 import type { VoxProfile } from "./voxTraining";
 
 export type VoxParent = { source: "project" | "role"; choice: VoxChoice };
-export function voxParent(project: SpeechParams, role?: SpeechParams): VoxParent {
+export function voxParent(project: SpeechParams | undefined, role?: SpeechParams): VoxParent {
   const choice = role?.voxcpm_adapter;
   return choice && choice.mode !== "inherit"
     ? { source: "role", choice }
-    : { source: "project", choice: project.voxcpm_adapter ?? { mode: "off" } };
+    : { source: "project", choice: project?.voxcpm_adapter ?? { mode: "off" } };
 }
 
 type Catalog = {

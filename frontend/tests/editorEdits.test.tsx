@@ -1,4 +1,5 @@
 import "./support/initialLanguage";
+import { mockCopies } from "./support/mockCopies";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
@@ -10,14 +11,16 @@ import { chapterVoiceEngine, chapterVoiceMixed, chapterVoiceOf, duplicateBlocks,
 import type { SpeechProject } from "../src/lib/speech";
 import { UI_SCALE_EVENT } from "../src/lib/uiScale";
 
+let versioned = false;
 let studio: ReturnType<typeof createFakeStudio>;
 let model: EditorModel;
 vi.mock("../src/lib/speech", async importOriginal => {
   const original = await importOriginal<typeof import("../src/lib/speech")>();
   return { ...original, speechApi: {
     ...original.speechApi,
-    get: (pid: string) => studio.speechApi.get(pid),
-    put: (pid: string, value: SpeechProject) => studio.speechApi.put(pid, value),
+    get: (pid: string) => versioned ? original.speechApi.get(pid) : studio.speechApi.get(pid),
+    put: (pid: string, value: SpeechProject, base?: number) => versioned
+      ? original.speechApi.put(pid, value, base) : studio.speechApi.put(pid, value, base),
     engines: async () => ({ engines: [] }),
   } };
 });
@@ -47,6 +50,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(api, "jobs").mockResolvedValue({ jobs: [], project_job: null });
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Unexpected HTTP"); }));
+  versioned = false;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -97,6 +101,10 @@ it("does not split approved, pinned or timed blocks", async () => {
 });
 
 it("clones a Ctrl/Shift selection across chapters in one undo step", async () => {
+  versioned = true;
+  const { resetProjectRevisions } = await import("../src/lib/api");
+  resetProjectRevisions();
+  mockCopies(() => studio);
   const original = { ...source, review: "approved" as const, approved_take: 1, approved_take_inferred: true,
     pinned: 1, start: 0, end: 2, own_ref: { file: "a.wav", text: "a", whole: true } };
   const book = project([], { chapters: [
@@ -111,7 +119,7 @@ it("clones a Ctrl/Shift selection across chapters in one undo step", async () =>
   await act(() => { row("b").dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
   await act(() => { row("a").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
   expect(model.menuIds()).toEqual(["a", "c"]);
-  await act(() => container.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+  await act(async () => container.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
   const cloned = model.project;
   expect(model.selected).toEqual([model.blocks[1].id, model.blocks[4].id]);
   expect(new Set(model.blocks.map(b => b.id)).size).toBe(6);

@@ -2201,7 +2201,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     });
   };
   const stopSynth = async () => {
-    if (job && job.ids?.length !== 1 && latestJob.current === job) {
+    if (job && jobObserver.current && job.ids?.length !== 1 && latestJob.current === job) {
       setGroupTarget(job);
       return;
     }

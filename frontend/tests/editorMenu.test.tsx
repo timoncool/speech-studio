@@ -1,4 +1,5 @@
 import "./support/initialLanguage";
+import { mockCopies } from "./support/mockCopies";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ProjectEditor, { type EditorModel } from "../src/components/speech/ProjectEditor";
@@ -22,13 +23,15 @@ const listing: VoiceListing = {
   }],
   broken: [],
 };
+let versioned = false;
 let studio: ReturnType<typeof createFakeStudio>;
 vi.mock("../src/lib/speech", async importOriginal => {
   const original = await importOriginal<typeof import("../src/lib/speech")>();
   return { ...original, speechApi: {
     ...original.speechApi,
-    get: (pid: string) => studio.speechApi.get(pid),
-    put: (pid: string, value: SpeechProject) => studio.speechApi.put(pid, value),
+    get: (pid: string) => versioned ? original.speechApi.get(pid) : studio.speechApi.get(pid),
+    put: (pid: string, value: SpeechProject, base?: number) => versioned
+      ? original.speechApi.put(pid, value, base) : studio.speechApi.put(pid, value, base),
     engines: async () => ({ engines: [] }),
   } };
 });
@@ -53,6 +56,7 @@ beforeEach(() => {
   vi.spyOn(api, "jobs").mockResolvedValue({ jobs: [], project_job: null });
   vi.spyOn(api, "voices").mockResolvedValue(listing);
   vi.stubGlobal("fetch", vi.fn(() => { throw new Error("Unexpected HTTP"); }));
+  versioned = false;
 });
 afterEach(() => {
   document.documentElement.style.zoom = "";
@@ -131,7 +135,11 @@ it("leaves native fields and selected text alone", async () => {
 });
 
 it("uses only surviving selected ids and drops the menu when its target disappears", async () => {
-  const studio = await open(project([a, b, c, block("d", "four")]));
+  versioned = true;
+  const { resetProjectRevisions } = await import("../src/lib/api");
+  resetProjectRevisions();
+  mockCopies(() => studio);
+  await open(project([a, b, c, block("d", "four")]));
   mouse(row("a"), "click");
   mouse(row("d"), "click", { shiftKey: true });
   mouse(row("b"), "click", { ctrlKey: true });
@@ -139,7 +147,7 @@ it("uses only surviving selected ids and drops the menu when its target disappea
   expect(model.selected).toEqual(["a", "c", "d"]);
   await studio.speechApi.put("book", project([a, b, c]));
   await act(async () => model.reload());
-  key(items()[2], "Enter");
+  await act(async () => { key(items()[2], "Enter"); });
   expect(model.blocks.map(x => x.text)).toEqual(["one", "one", "two", "three", "three"]);
   await act(async () => model.undo());
   expect(model.blocks.map(x => x.id)).toEqual(["a", "b", "c"]);

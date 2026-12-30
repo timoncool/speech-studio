@@ -67,7 +67,7 @@ function inWindow() {
 }
 
 async function settle() {
-  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 }
 
 async function activate(target: HTMLButtonElement, input: "Enter" | " " | "mouse" | "touch") {
@@ -97,7 +97,7 @@ async function activate(target: HTMLButtonElement, input: "Enter" | " " | "mouse
 }
 
 beforeEach(async () => {
-  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   vi.stubGlobal("__APP_VERSION__", "1.0.0");
   vi.stubGlobal("ResizeObserver", class {
     private notify: () => void;
@@ -175,7 +175,7 @@ describe("ResourceMonitor", () => {
   });
 
   it("late and replaced slot", async () => {
-    const intervals = vi.spyOn(window, "setInterval");
+    const intervals = vi.spyOn(window, "setTimeout");
     const add = vi.spyOn(window, "addEventListener");
     const remove = vi.spyOn(window, "removeEventListener");
     const { container, rerender, unmount } = await mount(<><ResourceMonitor /></>);
@@ -202,7 +202,7 @@ describe("ResourceMonitor", () => {
     expect(document.activeElement).toBe(button("monitor.popOut"));
     expect(container.querySelectorAll("button")).toHaveLength(1);
     expect(snapshot).toHaveBeenCalledTimes(1);
-    expect(intervals).toHaveBeenCalledTimes(1);
+    expect(intervals.mock.calls.filter(([, delay]) => delay === 1000)).toHaveLength(1);
     expect(intervals).toHaveBeenCalledWith(expect.any(Function), 1000);
     await activate(button("monitor.popOut"), "touch");
     await unmount();
@@ -268,12 +268,15 @@ describe("ResourceMonitor", () => {
     viewport(1440, 900);
     restore('{"x":620.5,"y":462}');
     naturalHeight = 115;
-    snapshot.mockResolvedValueOnce({ ...gpu, gpuName: "", totalRam: 0 })
-      .mockResolvedValueOnce({ ...gpu, gpuName: "" });
+    snapshot.mockResolvedValueOnce({ ...gpu, gpuName: "", totalRam: 0, totalVram: 0 })
+      .mockResolvedValueOnce({ ...gpu, gpuName: "", totalVram: 0 });
     const { container } = await mount(<><button /><ResourceMonitor /></>);
     const other = container.querySelector("button")!;
     other.focus();
-    expect(container.querySelector(".glass-panel")).toBeNull();
+    const initial = container.querySelector(".glass-panel")!;
+    expect(initial).not.toBeNull();
+    expect(initial.textContent).not.toContain("VRAM");
+    expect(initial.textContent).not.toContain("RAM");
     await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
     const panel = inWindow();
     expect(panel.style.width).toBe("248px");

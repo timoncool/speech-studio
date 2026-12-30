@@ -5,8 +5,9 @@ import type { ListenCard } from "../src/lib/listen";
 import { speechApi, type ProjectCard } from "../src/lib/speech";
 import { useRecentProjects } from "../src/lib/useRecentProjects";
 
-vi.mock("../src/lib/api", () => ({
-  api: {},
+vi.mock("../src/lib/api", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../src/lib/api")>(),
+  api: { capabilities: async () => ({ selection: {}, asr_engines: [] }) },
   ApiError: class extends Error {},
   useSpeechChoice: () => ({ engine: "higgs", blocked: false, mac: false, error: null }),
 }));

@@ -36,6 +36,7 @@ it.each([
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const requests: RequestInit[] = [];
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === BASE + "/engine/capabilities") return Response.json({ selection: {}, asr_engines: [] });
     if (url === BASE + "/engine/presets") return Response.json({ presets: [], hardware: {}, current: "" });
     if (url === BASE + "/speech/live/archive/policy") return Response.json({ revision: "1", retention: "keep" });
     if (url !== BASE + path) throw new Error(url);

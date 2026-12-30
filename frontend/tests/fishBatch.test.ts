@@ -75,6 +75,7 @@ function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["c
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ route, input, init, body });
     switch (route) {
+      case "GET /voices/voxcpm/status": return Response.json({ profiles: [], devices: [], datasets: [] });
       case "GET /setup/status": return Response.json(status);
       case "GET /setup/catalogue": return Response.json({
         revision: 1, updated_at: "2026-01-01", source: "built_in", can_rollback: false, status: "current",
@@ -154,7 +155,7 @@ type Label = keyof typeof pr070.en.settings.fishBatch;
 const label = (key: Label, n = 1) => i18n.t(`settings.fishBatch.${key}`, { n });
 async function models() {
   const { container, unmount } = await mount(createElement(ModelsSection, { part: "models" }));
-  const panel = () => container.querySelector<HTMLElement>('[data-settings-part="fish-audio"]')!;
+  const panel = () => container.querySelector<HTMLElement>('section[data-settings-part="fish-audio"]')!;
   const button = (key: Label | "cancel", n = 1) => Array.from(panel().querySelectorAll("button"))
     .find((item) => item.textContent === (key === "cancel" ? i18n.t("common.cancel") : label(key, n)))!;
   const click = (key: Label | "cancel", n = 1) => act(async () => button(key, n).click());
