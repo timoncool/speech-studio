@@ -187,17 +187,36 @@ pub(crate) mod synthesis;
 pub(crate) enum Parameter {
     Flag(bool),
     Integer(u64),
+    Decimal(f64),
+    Choice(Choice),
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Choice { Cpu, Same, Embedding, Reference }
+
 type Fields = BTreeMap<String, Parameter>;
+
+fn profile_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+    let fields = Fields::deserialize(d)?;
+    for (key, value) in &fields {
+        let valid = match value {
+            Parameter::Decimal(_) => matches!(key.as_str(), "speaking_rate_bps" | "headroom_db"),
+            Parameter::Choice(_) => matches!(key.as_str(), "encoder_backend" | "speaker_mode"),
+            _ => true,
+        };
+        if !valid { return Err(serde::de::Error::custom("invalid_parameter")); }
+    }
+    Ok(fields)
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ProfileSelection {
     pub route_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_fields")]
     pub session: Fields,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "profile_fields")]
     pub request: Fields,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resource: Option<String>,
@@ -231,7 +250,10 @@ fn registered(row: &Value) -> bool {
 }
 
 fn schema(row: &Value) -> Value {
-    if row["running"] != true || row["usable"] != true || !registered(row)
+    let mut supported = registered(row);
+    #[cfg(speech_profile = "zonos_mini")]
+    { supported |= slots::speech_slug(row) == Ok("zonos_mini"); }
+    if row["running"] != true || row["usable"] != true || !supported
         || row["backend"] != row["planned_backend"] || row["backend"].is_null()
         || !row["reason"].is_null() || row.get("schema").is_some_and(|s| s != 1)
     {
@@ -241,6 +263,10 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "zonos_mini")]
+    if row["model"] == zonos_mini::MODEL {
+        return zonos_mini::rules(has);
+    }
     let mut schema = json!({"session":{}, "request":{}});
     let streaming = row["mode"] == json!(acpp_server::Mode::Streaming);
     if row["family"] == "audio8_tts" && row["model"] == super::acpp::AUDIO8 && row["task"] == "tts" && streaming {
@@ -294,6 +320,11 @@ impl ProfileSelection {
                     routes.insert(route_id(&row), row);
                 }
             }
+            #[cfg(speech_profile = "zonos_mini")]
+            for backend in [Backend::Cpu, Backend::Metal] {
+                let row = zonos_mini::address(super::acpp::backend_key(backend));
+                routes.insert(route_id(&row), row);
+            }
             routes
         });
         let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;
@@ -310,6 +341,8 @@ impl ProfileSelection {
             }
         }
         self.check_fields(&row["profile_params"])?;
+        #[cfg(speech_profile = "zonos_mini")]
+        if row["model"] == zonos_mini::MODEL { zonos_mini::combination(self)?; }
         Ok(row)
     }
 
@@ -336,6 +369,14 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
     for (key, value) in fields {
         let rule = rules.get(key).ok_or(unknown)?;
         let valid = match value {
+            Parameter::Choice(_) => rule["enum"].as_array().is_some_and(|items| items.contains(&json!(value))),
+            Parameter::Decimal(_) | Parameter::Integer(_) if rule["type"] == "number" => {
+                json!(value).as_f64().is_some_and(|n| n.is_finite()
+                    && rule["minimum"].as_f64().is_none_or(|min| n >= min)
+                    && rule["exclusiveMinimum"].as_f64().is_none_or(|min| n > min)
+                    && rule["maximum"].as_f64().is_none_or(|max| n <= max))
+            }
+            Parameter::Decimal(_) => false,
             Parameter::Flag(_) => rule["type"] == "boolean",
             Parameter::Integer(n) => rule["type"] == "integer" && match rule["enum"].as_array() {
                 Some(values) => values.iter().any(|v| v.as_u64() == Some(*n)),
@@ -447,6 +488,13 @@ fn resolve_with<'a>(
     }
     let rules = schema(row);
     selection.check_fields(&rules)?;
+    #[cfg(speech_profile = "zonos_mini")]
+    if row["model"] == zonos_mini::MODEL {
+        selection.checked(Some(zonos_mini::MODEL))?;
+        if zonos_mini::required_unit(selection) != zonos_mini::MODEL {
+            return Err("missing_release");
+        }
+    }
     Ok(ProfileSnapshot { selection: selection.clone(), binding, actual_device: row["actual_device"].clone() })
 }
 

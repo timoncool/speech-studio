@@ -1,0 +1,50 @@
+{
+  "en": {
+    "zonosMini": {
+      "embedding": "Mini · Speaker embedding: {{size}} bytes.",
+      "reference": "Full reference: {{size}} bytes ({{extra}} more for ZAC and SSL). Use a recording only with the author’s permission.",
+      "estimate": "Estimated sizes only. Check the actual download and license before confirming installation.",
+      "language": "Speech prepares Russian text. Mini does not apply English normalization to it."
+    }
+  },
+  "ru": {
+    "zonosMini": {
+      "embedding": "Mini · Вектор голоса: {{size}} байт.",
+      "reference": "Полный референс: {{size}} байт (ещё {{extra}} для ZAC и SSL). Запись можно использовать только с разрешения автора.",
+      "estimate": "Размеры ориентировочные. Перед подтверждением установки проверьте объём загрузки и лицензию.",
+      "language": "Русский текст готовит Speech. Mini не применяет к нему английскую нормализацию."
+    }
+  },
+  "fr": {
+    "zonosMini": {
+      "embedding": "Mini · Empreinte vocale : {{size}} octets.",
+      "reference": "Référence complète : {{size}} octets ({{extra}} de plus pour ZAC et SSL). Utilisez un enregistrement uniquement avec l’accord de son auteur.",
+      "estimate": "Tailles estimées. Vérifiez le volume à télécharger et la licence avant de confirmer l’installation.",
+      "language": "Speech prépare le texte russe. Mini ne lui applique pas la normalisation anglaise."
+    }
+  },
+  "es": {
+    "zonosMini": {
+      "embedding": "Mini · Vector de voz: {{size}} bytes.",
+      "reference": "Referencia completa: {{size}} bytes ({{extra}} adicionales para ZAC y SSL). Usa una grabación solo con permiso del autor.",
+      "estimate": "Tamaños estimados. Comprueba la descarga real y la licencia antes de confirmar la instalación.",
+      "language": "Speech prepara el texto en ruso. Mini no le aplica la normalización del inglés."
+    }
+  },
+  "pt": {
+    "zonosMini": {
+      "embedding": "Mini · Vetor de voz: {{size}} bytes.",
+      "reference": "Referência completa: {{size}} bytes (mais {{extra}} para ZAC e SSL). Use a gravação somente com permissão do autor.",
+      "estimate": "Tamanhos estimados. Confira o tamanho real do download e a licença antes de confirmar a instalação.",
+      "language": "O Speech prepara o texto em russo. O Mini não aplica a normalização do inglês a esse texto."
+    }
+  },
+  "zh": {
+    "zonosMini": {
+      "embedding": "Mini · 说话人嵌入向量：{{size}} 字节。",
+      "reference": "完整参考音频包：{{size}} 字节（ZAC 和 SSL 需额外下载 {{extra}} 字节）。使用录音须经作者许可。",
+      "estimate": "大小仅供参考。确认安装前请核对实际下载量和许可条款。",
+      "language": "俄语文本由 Speech 预处理，Mini 不会对其应用英语规范化规则。"
+    }
+  }
+}

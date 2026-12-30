@@ -43,7 +43,18 @@ pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value,
 impl Session {
     pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
-        slots::speech_slug(selection.checked(Some(engine))?)?;
+        let route = selection.checked(Some(engine))?;
+        slots::speech_slug(route)?;
+        #[cfg(speech_profile = "zonos_mini")]
+        if engine == super::zonos_mini::MODEL {
+            let unit = super::zonos_mini::required_unit(selection);
+            let catalogue = crate::model_storage::sessions(root).catalogue();
+            if !catalogue.units().is_some_and(|units| units.iter().any(|u| u.unit_id == unit && !u.releases.is_empty())) {
+                return Err("missing_release".into());
+            }
+            // A catalogue entry alone does not establish a compatible Mini host.
+            return Err("missing_contract".into());
+        }
         if engine != acpp::AUDIO8 { return Err("unsupported_mode".into()); }
         let settings = models::try_load_selection(library).map_err(|e| e.to_string())?;
         if settings.get("tts_backend").or_else(|| settings.get("local_backend"))
