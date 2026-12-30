@@ -1,0 +1,122 @@
+{
+  "en": {
+    "lineReview": {
+      "title": "Review line",
+      "reading": "I confirm the reading and pronunciation",
+      "language": "I confirm the spoken language: {{lang}}",
+      "heard": "Recognized: {{text}}",
+      "format": "Adjust transcript formatting only",
+      "group": "{{word}} → {{heard}} · frames {{from}}–{{to}}",
+      "listen": "Listen to fragment",
+      "focus": "Emphasize selection",
+      "pause": "Pause after selection",
+      "analyze": "Check alignment",
+      "recheck": "Recheck line",
+      "listenFailed": "Could not play this fragment.",
+      "pauseFailed": "The recording does not confirm this pause.",
+      "mismatch": "The words or language do not match the reading.",
+      "voice": "The voice is unavailable.",
+      "asr": "Speech recognition is unavailable or failed."
+    }
+  },
+  "ru": {
+    "lineReview": {
+      "title": "Проверка реплики",
+      "reading": "Подтверждаю чтение и произношение",
+      "language": "Подтверждаю язык речи: {{lang}}",
+      "heard": "Распознано: {{text}}",
+      "format": "Изменить только оформление расшифровки",
+      "group": "{{word}} → {{heard}} · кадры {{from}}–{{to}}",
+      "listen": "Прослушать фрагмент",
+      "focus": "Выделить голосом",
+      "pause": "Пауза после выделения",
+      "analyze": "Проверить соответствие",
+      "recheck": "Перепроверить реплику",
+      "listenFailed": "Не удалось воспроизвести фрагмент.",
+      "pauseFailed": "Пауза не подтверждена записью.",
+      "mismatch": "Слова или язык не совпадают с чтением.",
+      "voice": "Голос недоступен.",
+      "asr": "Распознавание речи недоступно или завершилось ошибкой."
+    }
+  },
+  "zh": {
+    "lineReview": {
+      "title": "核对台词",
+      "reading": "我确认朗读内容和发音",
+      "language": "我确认语音语言为 {{lang}}",
+      "heard": "识别结果：{{text}}",
+      "format": "仅调整转写格式",
+      "group": "{{word}} → {{heard}} · 第 {{from}}–{{to}} 帧",
+      "listen": "播放片段",
+      "focus": "重读所选部分",
+      "pause": "在所选部分后停顿",
+      "analyze": "检查对齐",
+      "recheck": "重新核对台词",
+      "listenFailed": "无法播放此片段。",
+      "pauseFailed": "录音中未能确认该停顿。",
+      "mismatch": "字词或语言与朗读内容不符。",
+      "voice": "音色不可用。",
+      "asr": "语音识别不可用或失败。"
+    }
+  },
+  "es": {
+    "lineReview": {
+      "title": "Revisar frase",
+      "reading": "Confirmo la lectura y la pronunciación",
+      "language": "Confirmo el idioma hablado: {{lang}}",
+      "heard": "Reconocido: {{text}}",
+      "format": "Ajustar solo el formato de la transcripción",
+      "group": "{{word}} → {{heard}} · fotogramas {{from}}–{{to}}",
+      "listen": "Escuchar fragmento",
+      "focus": "Enfatizar selección",
+      "pause": "Pausa tras la selección",
+      "analyze": "Comprobar alineación",
+      "recheck": "Volver a revisar la frase",
+      "listenFailed": "No se pudo reproducir el fragmento.",
+      "pauseFailed": "La grabación no confirma esta pausa.",
+      "mismatch": "Las palabras o el idioma no coinciden con la lectura.",
+      "voice": "La voz no está disponible.",
+      "asr": "El reconocimiento de voz falló o no está disponible."
+    }
+  },
+  "fr": {
+    "lineReview": {
+      "title": "Vérifier la réplique",
+      "reading": "Je confirme la lecture et la prononciation",
+      "language": "Je confirme la langue parlée : {{lang}}",
+      "heard": "Texte reconnu : {{text}}",
+      "format": "Modifier uniquement la mise en forme de la transcription",
+      "group": "{{word}} → {{heard}} · trames {{from}}–{{to}}",
+      "listen": "Écouter l’extrait",
+      "focus": "Accentuer la sélection",
+      "pause": "Pause après la sélection",
+      "analyze": "Vérifier l’alignement",
+      "recheck": "Revérifier la réplique",
+      "listenFailed": "Impossible de lire cet extrait.",
+      "pauseFailed": "L’enregistrement ne confirme pas cette pause.",
+      "mismatch": "Les mots ou la langue ne correspondent pas à la lecture.",
+      "voice": "La voix est indisponible.",
+      "asr": "La reconnaissance vocale est indisponible ou a échoué."
+    }
+  },
+  "pt": {
+    "lineReview": {
+      "title": "Revisar fala",
+      "reading": "Confirmo a leitura e a pronúncia",
+      "language": "Confirmo o idioma falado: {{lang}}",
+      "heard": "Texto reconhecido: {{text}}",
+      "format": "Ajustar apenas a formatação da transcrição",
+      "group": "{{word}} → {{heard}} · quadros {{from}}–{{to}}",
+      "listen": "Ouvir trecho",
+      "focus": "Enfatizar seleção",
+      "pause": "Pausa após a seleção",
+      "analyze": "Verificar alinhamento",
+      "recheck": "Verificar a fala novamente",
+      "listenFailed": "Não foi possível reproduzir o trecho.",
+      "pauseFailed": "A gravação não confirma esta pausa.",
+      "mismatch": "As palavras ou o idioma não correspondem à leitura.",
+      "voice": "A voz não está disponível.",
+      "asr": "O reconhecimento de fala falhou ou não está disponível."
+    }
+  }
+}

@@ -7,6 +7,7 @@ import type { Purpose } from "../../lib/performance/types";
 import type { Block } from "../../lib/speech";
 import { useEscapeLayer } from "../../lib/escape";
 import { byPerson, PERSON_ONLY } from "../../lib/person";
+import LineReviewEditor from "./LineReviewEditor";
 
 const button = "rounded-md border border-[var(--color-border)] px-3 py-2 hover:border-[var(--color-accent)] disabled:opacity-40";
 type Recording = Awaited<ReturnType<CaptureDriver["start"]>>;
@@ -18,6 +19,7 @@ export default function SampleCapture({ pid, block, lang, locked }: {
   const editor = useContext(ActingContext);
   const driver = editor?.scopes.get(block.id)?.capture;
   const [open, setOpen] = useState<CaptureDriver>();
+  const line = editor?.scopes.get(block.id)?.line;
   if (open && (locked || driver !== open || editor?.pid !== pid || editor?.revision !== open.revision
     || open.text !== block.text || block.hidden)) setOpen(undefined);
   if (!editor || editor.pid !== pid) return null;
@@ -26,6 +28,8 @@ export default function SampleCapture({ pid, block, lang, locked }: {
   return <>
     <button type="button" className={button + " text-xs"} aria-haspopup="dialog" disabled={locked}
       data-sample="open" onClick={() => setOpen(driver)}>{t("sample.title")}</button>
+    {!locked && !open && driver.lineEnabled && line?.capture === driver && line.current() &&
+      <LineReviewEditor key={line.key + lang} driver={line} lang={lang} />}
     {!locked && open === driver && createPortal(
       <CaptureDialog key={lang} driver={driver} lang={lang} take={block.active} close={() => setOpen(undefined)} />,
       document.body)}

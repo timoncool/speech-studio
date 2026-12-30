@@ -3,6 +3,7 @@ import type { AuthorIpaRequest } from "../ipaAnnotations";
 import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
 import type { BatchDriver, BatchOperation, BatchBody } from "./batch";
+import type { LineDriver, LineOperation } from "./lineEditor";
 import type { Audition, AuditionOperation, PendingTrial } from "./managedTake";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
 import type { LanguagePlan, PerformanceSample, Purpose, Reading, Storage, TextRevision } from "./types";
@@ -14,7 +15,7 @@ export type ConfirmedLine = {
   sample_id: string; rev: number; storage: Retention; from: number; to: number; reading: TextRevision;
 };
 
-async function textDigest(text: string) {
+export async function textDigest(text: string) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, "0")).join("");
 }
@@ -27,6 +28,7 @@ export type CaptureDriver = {
   lineAllowed: boolean;
   lineText?: string;
   readonly lineEnabled: boolean;
+  readonly line?: LineDriver | null;
   openLine(): Promise<ConfirmedLine>;
   start(target: Target, signal: AbortSignal): Promise<{
     stop(): Promise<number>;
@@ -36,6 +38,7 @@ export type CaptureDriver = {
 };
 
 export type PerformanceIPC = {
+  line?(pid: string, editor: string, revision: number, bid: string, operation: LineOperation, body: unknown): Promise<unknown>;
   batch?(pid: string, editor: string, revision: number, operation: BatchOperation, body: BatchBody): Promise<unknown>;
   audition?(pid: string, editor: string, revision: number, operation: AuditionOperation | "prosody", body: unknown): Promise<unknown>;
   stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest): Promise<unknown>;
@@ -105,6 +108,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let readingUndo: { bid: string; revision: number; value: NonNullable<ReadingTarget["undo"]> } | undefined;
   let discovery = 0;
   let batchEnabled = false;
+  let lineEnabled = false;
   let pending: PendingTrial | undefined;
   let expires = 0;
   let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
@@ -126,6 +130,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       if (!current()) throw new Error("acting_window_only");
       const serial = ++discovery;
       batchEnabled = false;
+      lineEnabled = false;
       revisionAtOpen = undefined;
       grant = undefined;
       const resume = pending && (revision === pending.revision || revision === pending.revision + 1) && Date.now() < expires;
@@ -145,6 +150,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       batchEnabled = data?.batchEnabled === true && data.pid === pid && data.rev === revision
         && Number.isSafeInteger(revision) && revision >= 0;
       if (data?.capture === true && data.pid === pid && data.rev === revision && Array.isArray(data.blocks)) {
+        lineEnabled = "lineEnabled" in data && data.lineEnabled === true && Number.isSafeInteger(revision) && revision >= 0;
         grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
@@ -271,6 +277,8 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
       let published = false;
       const live = () => current() && opened && grant === lease && !published && Date.now() < expires && valid();
       let line: ConfirmedLine | undefined;
+      let sampleLang = saved?.sampleLang;
+      let sampleRate = saved?.audio.sampleRate;
       if (saved?.purpose === "line" && saved.consent && saved.storage === "project" && saved.availability === "available"
         && saved.reading && reading && saved.reading.id === reading.selected.id && saved.reading.rev === reading.selected.rev
         && saved.reading.digest === reading.selected.digest && saved.audio.from >= 0 && saved.audio.from < saved.audio.to) {
@@ -285,8 +293,27 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         const source = reading ? reading.selected : { id: bid, rev: 1, digest };
         return { id: source.id, rev: source.rev, digest: source.digest };
       };
-      return {
+      const dispatch = window.ipc.line?.bind(window.ipc);
+      let channel: LineDriver | undefined;
+      const driver: CaptureDriver = {
         pid, bid, revision, text, lineAllowed, lineText,
+        get line() {
+          const sample = line;
+          if (!lineEnabled || !dispatch || !sample || !driver.lineEnabled || !lineText || !sampleLang || !sampleRate) return null;
+          if (!channel) {
+            const current = () => lineEnabled && sample === line && driver.lineEnabled;
+            channel = {
+              key: crypto.randomUUID(), capture: driver, text: lineText, reading, current, sampleLang, sampleRate,
+              async request(operation, body) {
+                if (!current()) throw Error("stale_source");
+                const result = await dispatch(pid, editor, revision, bid, operation, body);
+                if (!current()) throw Error("stale_source");
+                return result;
+              },
+            };
+          }
+          return channel;
+        },
         get lineEnabled() { return lineAllowed && !!line && live(); },
         async openLine() {
           const confirmed = line;
@@ -319,6 +346,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
           }
           let phase: "recording" | "pending" | "draft" | "released" = "recording";
           let frames = 0;
+          let rate = 0;
           return {
             async cancel() {
               if (phase === "released") return;
@@ -335,6 +363,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
               if (!Number.isSafeInteger(result?.frames) || result.frames <= 0 || result.frames > 0xffffffff
                 || !Number.isSafeInteger(result.sample_rate) || result.sample_rate <= 0) throw new Error("acting_response");
               frames = result.frames;
+              rate = result.sample_rate;
               phase = "draft";
               return frames;
             },
@@ -353,11 +382,15 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
                 refresh?.(revision + 1);
               } else if (selected && live() && !signal.aborted) {
                 line = { sample_id: ticket, rev: 1, storage, from, to, reading: selected };
+                channel = undefined;
+                sampleLang = lang;
+                sampleRate = rate;
               }
             },
           };
         },
       };
+      return driver;
     },
     close() {
       closed = true;

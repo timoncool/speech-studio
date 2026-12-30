@@ -31,7 +31,8 @@ function projectScopes(pid: string, { project, revision }: Installed, response: 
     const linkedTakes = block.takes.filter(take => managedTakeState(project, id, take.n)?.managed).map(take => take.n);
     scopes.set(id, {
       role, linkedTakes, source: binding?.mode ?? "inherit", styleRevision: binding?.styleRev,
-      line: null, lineReason: "line_contract_missing",
+      get line() { return this.capture?.line ?? null; },
+      get lineReason() { return this.line ? undefined : "line_contract_missing" as const; },
       defaultStyleRevision: role ? profiles.get(role)?.defaultStyleRev : undefined,
       actions: linkedTakes.length ? ["unlink"] : [], reason: linkedTakes.length ? undefined : "unavailable_handler",
     });
