@@ -62,7 +62,11 @@ pub(crate) use files::REVEAL_SPAWN;
 pub(crate) use jobs_api::enqueue_error;
 pub fn build_router(state: AppState) -> axum::Router {
     let roots = std::sync::Arc::new((state.repo_root.clone(), state.models_root.clone()));
-    let _ = TOOL_ROOTS.set(roots.clone());
+    if TOOL_ROOTS.set(roots.clone()).is_ok() {
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            TOOL_RUNTIME.set(runtime).expect("first tool router");
+        }
+    }
     crate::engines::tts_host::register_profile(&roots);
     let api = router::build_router(state).layer(axum::middleware::from_fn(
         move |request: axum::extract::Request, next: axum::middleware::Next| {
@@ -289,6 +293,40 @@ pub(crate) use context::{carry, current_actor};
 type SubmissionRoots = std::sync::Arc<(std::path::PathBuf, std::path::PathBuf)>;
 // tools::install retains the first in-process API router for the lifetime of the service.
 static TOOL_ROOTS: std::sync::OnceLock<SubmissionRoots> = std::sync::OnceLock::new();
+static TOOL_RUNTIME: std::sync::OnceLock<tokio::runtime::Handle> = std::sync::OnceLock::new();
+
+pub(crate) fn duplex_tools(models: &std::path::Path) -> Option<(tokio::runtime::Handle, std::path::PathBuf)> {
+    let roots = TOOL_ROOTS.get()?;
+    if roots.1 != models { return None; }
+    Some((TOOL_RUNTIME.get()?.clone(), roots.0.clone()))
+}
+
+pub(crate) async fn duplex_guide(root: std::path::PathBuf, topic: &str) -> Result<String, &'static str> {
+    use axum::response::IntoResponse;
+    use crate::mcp::profiles;
+
+    let response = profiles::get(axum::Extension(profiles::Root(root))).await.into_response();
+    if !response.status().is_success() { return Err("profile_unavailable"); }
+    let bytes = axum::body::to_bytes(response.into_body(), 1024 * 1024).await.map_err(|_| "profile_unavailable")?;
+    let snapshot: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| "profile_unavailable")?;
+    // MCP's implicit full profile is not a user selection.
+    let selected = snapshot["default"].as_str().ok_or("profile_unavailable")?;
+    if snapshot["revision"].as_str().is_none_or(|revision| revision == "missing")
+        || !snapshot["profiles"].as_array().is_some_and(|entries| entries.iter().any(|entry| {
+            entry["id"] == selected && entry["tools"].as_array().is_some_and(|names| names.iter().any(|n| n == "studio_guide"))
+        })) {
+        return Err("tool_denied");
+    }
+    let catalog = tools::chat_tools();
+    let guide = catalog.iter().find(|tool| tool["function"]["name"] == "studio_guide").ok_or("tool_denied")?;
+    if !guide["function"]["parameters"]["properties"]["topic"]["enum"].as_array()
+        .is_some_and(|topics| topics.iter().any(|value| value == topic)) {
+        return Err("invalid_arguments");
+    }
+    let answer = tools::chat_call("studio_guide", &serde_json::json!({ "topic": topic })).await.map_err(|_| "tool_failed")?;
+    if answer.image.is_some() { return Err("unsupported_result"); }
+    Ok(answer.text)
+}
 type SubmittedPlans = Result<Vec<SynthesisPlan>, String>;
 
 tokio::task_local! {

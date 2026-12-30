@@ -14,6 +14,7 @@ use crate::engines::duplex::{Reader, Upload};
 
 #[cfg(test)]
 mod tests;
+mod tools;
 
 #[derive(Default)]
 pub(crate) struct Native {
@@ -26,6 +27,7 @@ pub(crate) struct Native {
 
 #[derive(Default)]
 struct State {
+    tools: Option<tools::Dispatcher>,
     session: Option<DuplexSession>,
     current: Option<Response>,
     expected: Option<DuplexReply>,
@@ -41,6 +43,8 @@ struct Response {
     frames: NativeFrames,
     published: u64,
     call: Option<String>,
+    seen: std::collections::HashSet<String>,
+    pending: Option<tools::Pending>,
     command: Option<DuplexCommand>,
     cut: bool,
     ended: bool,
@@ -49,6 +53,7 @@ struct Response {
 
 impl State {
     fn event(&mut self, event: DuplexEvent) -> Result<(), String> {
+        if self.closed { return Err("session_closed".into()); }
         let (reply, event) = match event {
             DuplexEvent::SessionStarted(session) => {
                 if self.session.is_none() { self.session = Some(session); }
@@ -68,6 +73,7 @@ impl State {
             self.current = Some(Response {
                 block, text: String::new(), frames: NativeFrames::default(), published: 0,
                 call: None, command: None, cut: false, ended: false, done: false,
+                seen: Default::default(), pending: None,
             });
             return Ok(());
         }
@@ -79,6 +85,8 @@ impl State {
                 if frames != expected { return Err("invalid_output_length".into()); }
                 r.ended = true;
                 r.call = None;
+                r.pending = None;
+                if matches!(r.command, Some(DuplexCommand::ToolResult { .. })) { r.command = None; }
             }
             ReplyEvent::ReplyDone(reason) => {
                 if !r.ended || r.cut != (reason == ReplyReason::Interrupted) {
@@ -105,8 +113,15 @@ impl State {
                 self.output.push(&r.block, NativeOutput::Pcm48 { from: frame_index, samples })?;
             }
             ReplyEvent::ToolCall { call_id, name, arguments } => {
-                r.call = Some(call_id.clone());
-                self.output.push(&r.block, NativeOutput::ToolCall { call_id, name, arguments })?;
+                if r.ended || r.call.is_some() || r.command.is_some() || call_id.trim().is_empty()
+                    || call_id.len() > 128 || call_id.chars().any(char::is_control)
+                    || r.seen.len() >= 128 || !r.seen.insert(call_id.clone()) {
+                    return Err("invalid_tool_call".into());
+                }
+                r.call = Some(call_id);
+                if let Some(tools) = &self.tools {
+                    r.pending = Some(tools.start(&name, &arguments));
+                }
             }
             ReplyEvent::Yield { .. } => self.interrupt()?,
             ReplyEvent::ReplyStarted => unreachable!(),
@@ -120,12 +135,19 @@ impl State {
         self.output.cut(&r.block, r.frames.played)?;
         r.cut = true;
         r.call = None;
+        r.pending = None;
         r.command = Some(DuplexCommand::InterruptOutput(r.frames.played));
         Ok(())
     }
 
     fn command(&mut self) -> Option<(DuplexReply, DuplexCommand)> {
+        if self.closed { return None; }
         let r = self.current.as_mut()?;
+        if let Some(result) = r.pending.as_mut().and_then(tools::Pending::poll) {
+            r.pending = None;
+            let call_id = r.call.take().expect("pending tool belongs to this reply");
+            return Some((r.block.reply.clone(), DuplexCommand::ToolResult { call_id, result }));
+        }
         let command = r.command.take().or_else(|| {
             (!r.cut && !r.ended && r.frames.played > r.frames.reported)
                 .then_some(DuplexCommand::PlayedFrames(r.frames.played))
@@ -147,7 +169,7 @@ impl State {
             match command {
                 DuplexCommand::PlayedFrames(n) | DuplexCommand::InterruptOutput(n)
                     if n == ack.played_frames => r.frames.reported = n,
-                DuplexCommand::ToolResult { call_id, .. } if ack.call_id.as_ref() == Some(&call_id) => {}
+                DuplexCommand::ToolResult { call_id, .. } if ack.op == "tool_result" && ack.call_id.as_ref() == Some(&call_id) => {}
                 _ => return Err("invalid_control_ack".into()),
             }
         }
@@ -174,6 +196,13 @@ impl Native {
 
     pub(crate) fn finish_input(&self) {
         self.finish.store(true, Ordering::Release);
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.tools = None;
+        if let Some(r) = &mut state.current {
+            r.pending = None;
+            r.call = None;
+            if matches!(r.command, Some(DuplexCommand::ToolResult { .. })) { r.command = None; }
+        }
     }
 
     pub(crate) fn muted(&self) -> bool {
@@ -221,7 +250,7 @@ impl Native {
                 return state.interrupt();
             }
             DuplexCommand::ResumeOutput if r.cut && r.done && !resuming && r.command.is_none() => {}
-            DuplexCommand::ToolResult { call_id, result } if r.call.as_ref() == Some(call_id)
+            DuplexCommand::ToolResult { call_id, result } if r.pending.is_none() && r.call.as_ref() == Some(call_id)
                 && result.len() <= 4096 && r.command.is_none() => r.call = None,
             _ => return Err("stale_reply".into()),
         }
@@ -232,6 +261,12 @@ impl Native {
     pub(crate) fn drive(&self, pid: &str, models: &Path, from: Receiver<Vec<f32>>, rate: u32,
         upload: &Upload<'_>, reader: &mut Reader<'_>) -> Result<(), String> {
         let mut input = Input::new(rate)?;
+        {
+            let mut state = self.active()?;
+            if !self.finish.load(Ordering::Acquire) {
+                state.tools = Some(tools::Dispatcher(crate::app::duplex_tools(models)));
+            }
+        }
         let mut deadline = Instant::now() + Duration::from_secs(10);
         let mut check_guard = Instant::now();
         let mut finished = false;
@@ -248,8 +283,29 @@ impl Native {
             if !finished {
                 let command = self.active()?.command();
                 if let Some((reply, command)) = command {
-                    let ack = reader.control(&reply, command.clone())?;
-                    self.active()?.acknowledge(command, ack)?;
+                    let ack = if matches!(command, DuplexCommand::ToolResult { .. }) {
+                        // CONTROL waits for its acknowledgement; PCM upload is independent.
+                        std::thread::scope(|scope| {
+                            let control = scope.spawn(|| {
+                                {
+                                    let state = self.active()?;
+                                    if self.finish.load(Ordering::Acquire) || state.closed
+                                        || !state.current.as_ref().is_some_and(|r| r.block.reply == reply && !r.cut && !r.ended) {
+                                        return Ok(None);
+                                    }
+                                }
+                                reader.control(&reply, command.clone()).map(Some)
+                            });
+                            while !control.is_finished() && !self.finish.load(Ordering::Acquire) {
+                                if input.pump(self, &from, |pcm| upload.feed(pcm))? { break; }
+                                std::thread::sleep(Duration::from_millis(2));
+                            }
+                            control.join().map_err(|_| "tool_control_failed")?
+                        })?
+                    } else {
+                        Some(reader.control(&reply, command.clone())?)
+                    };
+                    if let Some(ack) = ack { self.active()?.acknowledge(command, ack)?; }
                 }
                 if !draining && self.finish.load(Ordering::Acquire) {
                     self.detach();
@@ -266,7 +322,9 @@ impl Native {
                 Some(LiveSpeechEvent::Duplex(event)) => self.active()?.event(event)?,
                 Some(LiveSpeechEvent::TextDone(_) | LiveSpeechEvent::AudioDone { .. }) => {}
                 Some(LiveSpeechEvent::Done) => {
-                    self.active()?.closed = true;
+                    let mut state = self.active()?;
+                    state.closed = true;
+                    if let Some(r) = &mut state.current { r.pending = None; }
                     return Ok(());
                 }
                 None => {}
