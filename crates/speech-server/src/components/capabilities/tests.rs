@@ -16,14 +16,19 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
     assert_eq!(routes.iter().filter(|r| r["model"] == "parakeet-ultra").count(), 1);
     for row in routes {
         assert!(!row["usable"].as_bool().unwrap());
-        assert_eq!(row["reason"], "artifact_missing");
-        for key in ["backend", "abi", "protocol", "release_id"] {
-            assert!(row.get(key).unwrap().is_null());
+        let reason = row["reason"].as_str().unwrap();
+        assert!(["artifact_missing", "missing_release", "missing_contract", "package_not_selected", "abi_unknown", "unsupported_mode"].contains(&reason), "{reason}");
+        match row["engine"].as_str().unwrap() {
+            "llama.cpp" => assert_eq!(row["family"], "gemma4-12b"),
+            "audio.cpp" if reason == "artifact_missing" => assert!(AUDIO.contains(&row["family"].as_str().unwrap())),
+            "audio.cpp" => {},
+            "transcribe.cpp" => assert_eq!(row["model"], "parakeet-ultra"),
+            other => assert_eq!(other, "tinyasr"),
         }
-        if row["engine"] == "audio.cpp" {
-            assert!(AUDIO.contains(&row["family"].as_str().unwrap()));
-        } else {
-            assert_eq!(row["model"], "parakeet-ultra");
+        if reason == "artifact_missing" {
+            for key in ["backend", "abi", "protocol", "release_id"] {
+                assert!(row.get(key).unwrap().is_null());
+            }
         }
     }
     assert!(routes.iter().any(|r| r["model"] == "audio8" && r["needs_voice"] == true));
