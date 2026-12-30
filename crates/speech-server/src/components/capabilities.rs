@@ -621,7 +621,10 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
     }
     let external = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some();
     #[cfg(speech_profile = "tinyasr")]
-    routes.push(tinyasr_candidate());
+    let native = engines::tinyasr::snapshot(root, library).ok();
+    #[cfg(speech_profile = "tinyasr")]
+    routes.extend(tinyasr_routes(native.as_ref(), local_asr && selected == "tinyasr"
+        && selection["tinyasr_pack"].as_str().is_none_or(|id| matches!(id, "auto" | "tinyasr-en-ru-uk"))));
     for row in routes.iter_mut().filter(|row| row["engine"] == "audio.cpp") {
         // Device revisions include the address; selection also needs the published targets.
         row["route_id"] = engines::profiles::route_id(row).into();
@@ -658,7 +661,50 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         stale["reason"] = "generation_changed".into();
         return stale;
     }
+    #[cfg(speech_profile = "tinyasr")]
+    if let Some(pin) = native.as_ref() {
+        return engines::tinyasr::with_components(pin, || response(routes));
+    }
     response(routes)
+}
+
+/// This CPU profile has no background server: activation probes ABI and model
+/// bytes, a job holds the exact receipt, and the native session opens on demand.
+#[cfg(speech_profile = "tinyasr")]
+pub(crate) fn tinyasr_routes(snapshot: Option<&crate::app::component_sessions::JobSnapshot>, selected: bool) -> [Value; 2] {
+    use crate::app::component_sessions::tinyasr as packs;
+    let mut routes = [tinyasr_candidate(), engines::tinyasr::live_candidate()];
+    let Some(job) = snapshot.filter(|job| packs::active(job, packs::FILE_MODEL)) else { return routes };
+    let Ok(lease) = job.acquire(packs::FILE_MODEL) else {
+        for r in &mut routes { r["reason"] = "verification_failed".into(); }
+        return routes;
+    };
+    let Ok(files) = packs::profile_files(&lease) else { return routes };
+    for row in &mut routes {
+        let release = packs::release(&lease);
+        row["installed"] = true.into();
+        row["available"] = true.into();
+        row["selected"] = selected.into();
+        row["usable"] = true.into();
+        row["nativeOnDemand"] = true.into();
+        row["reason"] = Value::Null;
+        row["backend"] = "cpu".into();
+        row["variant"] = "cpu".into();
+        row["abi"] = "10".into();
+        row["protocol"] = "tinyasr".into();
+        row["release_id"] = release.into();
+        row["generation"] = lease.generation().into();
+        row["files"] = files.clone();
+        row["restartRequired"] = false.into();
+        row["packages"] = json!([{
+            "unitId":packs::FILE_MODEL, "generation":lease.generation(),
+            "release_id":release, "protocol":"tinyasr", "abi":"10", "variant":"cpu",
+            "route_id":engines::profiles::route_id(row), "installed":true, "selected":true,
+            "busy":packs::profile_busy(&lease), "restartRequired":false, "downloadBytes":0, "package":null,
+            "files":files, "session":{}, "request":{}
+        }]);
+    }
+    routes
 }
 
 #[cfg(speech_profile = "tinyasr")]

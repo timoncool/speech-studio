@@ -190,6 +190,28 @@ pub(crate) fn file_approval<'a>(lease: &'a super::Lease, release: &str, generati
     approval(receipt)?.context("missing_release")
 }
 
+pub(crate) fn profile_busy(lease: &super::Lease) -> bool {
+    lease.owner.access(|live| {
+        let key = lease.generation();
+        // This read holds its own lease, not a running audio job.
+        Ok(live.index.pending.contains_key(FILE_MODEL) || live.resident.contains(key)
+            || live.users.get(key).copied().unwrap_or_default() > 1)
+    }).unwrap_or(true)
+}
+
+/// Never expose absolute user paths in capability or project responses.
+pub(crate) fn profile_files(lease: &super::Lease) -> Result<serde_json::Value> {
+    let receipt = &lease.receipt;
+    ensure!(receipt.unit == FILE_MODEL, "generation_changed");
+    file_approval(lease, &receipt.release, &receipt.key)?;
+    let files: Vec<_> = receipt.files.iter().map(|member| {
+        let role = if member.path.ends_with(".tzf.gz") { "int4" }
+            else if member.path.ends_with(".onnx.gz") { "vad" } else { "library" };
+        serde_json::json!({"fileId":role, "role":role, "bytes":member.bytes, "sha256":member.sha256, "missing":false})
+    }).collect();
+    Ok(files.into())
+}
+
 pub(crate) fn open_file_model(lease: &super::Lease, release: &str) -> Result<crate::engines::tinyasr::Runtime> {
     let approved = file_approval(lease, release, lease.generation())?;
     load(&lease.receipt, &lease.owner.root, &approved)?.context("missing_contract")

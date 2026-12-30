@@ -146,6 +146,26 @@ test("Quick refuses a changed CPU target and retries the saved selection only wh
   expect(saved.profiles?.asr?.targetId).toBe(first);
 });
 
+test("an installed on-demand CPU pack needs all three verified members, not a running server", () => {
+  const row = probe();
+  row.nativeOnDemand = true;
+  row.running = false;
+  row.abi = "10";
+  const pkg = row.packages[0];
+  const resolve = () => resolveProfile([row], row, pkg, "asr");
+  expect(resolve()).toBeNull();
+  pkg.files = ["library", "int4", "vad"].map(fileId => ({ fileId, bytes: 10, missing: false }));
+  expect(resolve()?.stage).toBe("asr");
+  pkg.files[1].missing = true;
+  expect(resolve()).toBeNull();
+  pkg.files[1].missing = false;
+  row.nativeOnDemand = false;
+  expect(resolve()).toBeNull();
+  row.nativeOnDemand = true;
+  row.engine = "audio.cpp";
+  expect(resolve()).toBeNull();
+});
+
 test("binding rejects wrong stage, release, missing target and stale device plan", () => {
   const row = probe();
   const pkg = row.packages[0];

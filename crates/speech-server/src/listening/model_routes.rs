@@ -79,6 +79,18 @@ fn probe(p: &ListenPaths, profile: &mut ProfileSelection, task: &str,
     crate::jobs::check_cancelled()?;
     let row = checked(profile, task)?;
     let (_, unit) = slots::listening(row).ok_or("unsupported_stage")?;
+    #[cfg(speech_profile = "tinyasr")]
+    if unit == slots::Unit::TinyAsrPack {
+        use crate::app::component_sessions::tinyasr::FILE_MODEL;
+        let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
+        let now = current.acquire(FILE_MODEL).map_err(|e| e.to_string())?;
+        let lease = snapshot.acquire(FILE_MODEL).map_err(|e| e.to_string())?;
+        if now.generation() != lease.generation() { return Err("generation_changed".into()); }
+        let mut routes = crate::components::capabilities::tinyasr_routes(Some(snapshot), true);
+        profiles::describe(&mut routes);
+        profiles::resolve(&routes, profile, None)?;
+        return Ok(Vec::from(routes));
+    }
     // recognition() probes the audio.cpp catalogue only, never a namesake on another engine.
     if row["engine"] != "audio.cpp" { return Err("probe_required".into()); }
     if unit == slots::Unit::Unpackaged { return Err("packages_absent".into()); }
@@ -292,7 +304,9 @@ pub(super) fn verify_packages(p: &ListenPaths, project: &ListenProject, extra: O
     let Some(selections) = &project.settings.profiles else { return Ok(()) };
     for selection in [selections.asr.as_ref(), selections.align.as_ref(), extra].into_iter().flatten() {
         let row = selection.checked(None)?;
-        let (unit, _) = member(row)?;
+        let unit = if matches!(slots::listening(row), Some((_, slots::Unit::TinyAsrPack))) {
+            crate::app::component_sessions::tinyasr::FILE_MODEL
+        } else { member(row)?.0 };
         let snapshot = crate::jobs::current_components().ok_or("missing job snapshot")?;
         let pinned = snapshot.acquire(unit).map_err(|e| e.to_string())?;
         let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;

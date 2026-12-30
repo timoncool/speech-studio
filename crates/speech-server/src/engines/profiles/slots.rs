@@ -605,7 +605,8 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
     }
     let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
     let row = routes.iter().find(|row| row["route_id"] == selection.route_id).unwrap();
-    if row["running"] != true || row["usable"] != true { return Err("probe_required"); }
+    let on_demand = r.unit == Unit::TinyAsrPack && super::native_on_demand(row);
+    if (row["running"] != true && !on_demand) || row["usable"] != true { return Err("probe_required"); }
     if row["protocol"] != r.protocol { return Err("unsupported_protocol"); }
     if row["abi"] != r.abi { return Err("unsupported_abi"); }
     if r.unit == Unit::TinyAsrPack && row["files"].as_array().is_none_or(|files| files.len() != 3) {

@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Offer the verified native recognition profile in both files and Live. Report an idle CPU package as ready on demand, not as a running server.
+
 - Stream dictation through the selected TinyASR language pack, keep provisional text editable until the final result, and link missing languages to Settings. Use the same selection for Quick, listening projects and Live without overriding earlier choices. Verify the CPU library, Silero and language pack together against signed package metadata.
 
 - Component updates reuse verified local payloads instead of transferring unchanged files. Qwen can share the same base across compatible CPU and GPU builds and roll back one model without affecting other quantizations.

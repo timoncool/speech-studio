@@ -195,6 +195,31 @@ mod tinyasr {
         packs::drain_fixture(&sessions).unwrap();
         let selected = || sessions.pin().unwrap().acquire(primary).unwrap().generation().to_owned();
         assert_eq!(selected(), first.generation());
+        #[cfg(speech_profile = "tinyasr")]
+        {
+            use crate::engines::{profiles, tinyasr};
+            let job = sessions.pin().unwrap();
+            let mut routes = crate::components::capabilities::tinyasr_routes(Some(&job), true);
+            tinyasr::with_components(&job, || {
+                profiles::describe(&mut routes);
+                for (route, stage) in routes.iter().zip(["asr", "live"]) {
+                    assert_eq!(route["selectable"], true, "{route}");
+                    assert_eq!(route["profile_stage"], stage);
+                    assert_eq!(route["running"], false);
+                    assert_eq!(route["packages"][0]["selected"], true);
+                    assert_eq!(route["packages"][0]["generation"], first.generation());
+                    assert_eq!(route["files"].as_array().unwrap().len(), 3);
+                    assert_eq!(route["packages"][0]["route_id"], route["route_id"]);
+                }
+                assert_eq!(routes[1]["live_stage"], "asr");
+                routes[0]["files"][0]["bytes"] = json!(1_000_000);
+                profiles::describe(&mut routes);
+                assert_eq!(routes[0]["selection_reason"], "generation_changed");
+                assert_eq!(routes[1]["selectable"], true);
+            });
+            profiles::describe(&mut routes);
+            assert_eq!(routes[1]["selectable"], false);
+        }
         for index in [2, versions.len(), versions.len() + 1] {
             let mut changed = doc.clone();
             changed["files"][index]["sha256"] = json!(pin(b"foreign").1);

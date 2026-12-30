@@ -334,7 +334,10 @@ fn verify(row: &Value) -> Check<()> {
     }
     let release = row["release_id"].as_str().ok_or("missing_release")?;
     let generation = row["generation"].as_str().ok_or("identity_unknown")?;
-    approved_lease(release, generation).map(drop)
+    let lease = approved_lease(release, generation)?;
+    let files = pack::profile_files(&lease).map_err(|_| "generation_changed")?;
+    if row["files"] != files { return Err("generation_changed"); }
+    Ok(())
 }
 
 fn approved_lease(release: &str, generation: &str) -> Check<Arc<Lease>> {

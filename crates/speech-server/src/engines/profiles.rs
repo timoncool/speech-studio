@@ -710,6 +710,15 @@ pub(crate) fn resolve<'a>(
     resolve_with(routes, selection, previous, registered)
 }
 
+// An in-process recognizer has no resident server to poll. The slot verifier
+// below still acquires the pinned receipt and compares every file and ABI.
+fn native_on_demand(row: &Value) -> bool {
+    row["nativeOnDemand"] == true && row["running"] == false && row["backend"] == "cpu"
+        && row["engine"] == "tinyasr" && row["family"] == "tinyasr"
+        && row["task"] == "asr" && row["model"] == crate::app::component_sessions::tinyasr::FILE_MODEL
+        && row["protocol"] == "tinyasr" && row["abi"] == "10"
+}
+
 fn resolve_with<'a>(
     routes: &'a [Value], selection: &ProfileSelection, previous: Option<&ProfileSnapshot>,
     accepts: impl FnOnce(&Value) -> bool,
@@ -746,7 +755,7 @@ fn resolve_with<'a>(
         return Err("backend_conflict");
     }
     if row["planned_backend"].as_str().is_none_or(|s| s.trim().is_empty())
-        || (!cold && (row["running"] != true || row["usable"] != true))
+        || (!cold && ((row["running"] != true && !native_on_demand(row)) || row["usable"] != true))
     {
         return Err("probe_required");
     }

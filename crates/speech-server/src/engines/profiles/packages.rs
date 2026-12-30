@@ -335,6 +335,15 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
     let Some(routes) = caps["routes"].as_array_mut() else { return };
     let silero = std::cell::OnceCell::new();
     for row in routes.iter_mut() {
+        // Native packs are selected as complete signed CPU closures, not
+        // through the audio.cpp provider picker or a running device lease.
+        if row["engine"] == "tinyasr" {
+            if row["nativeOnDemand"] != true {
+                row["packages"] = json!([]);
+                row["packageReason"] = row["reason"].clone();
+            }
+            continue;
+        }
         #[cfg(speech_profile = "gradium")]
         if super::slots::speech_slug(row) == Ok("gradium") {
             row["packages"] = json!([]);
