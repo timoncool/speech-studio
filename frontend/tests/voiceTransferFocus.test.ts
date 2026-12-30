@@ -4,11 +4,18 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import ConfirmDialog from "../src/components/ConfirmDialog";
 import Hint from "../src/components/Hint";
 import VoiceTransfer from "../src/components/voices/VoiceTransfer";
+import HubPopup from "../src/components/HubPopup";
+import type { HubItem } from "../src/lib/studioHub";
 import type { VoiceEntry } from "../src/lib/api";
 import { useEscapeLayer } from "../src/lib/escape";
 import i18n from "../src/lib/i18n";
 import { applyUiScale } from "../src/lib/uiScale";
 import { mount } from "./support/mounted";
+
+vi.mock("../src/lib/studioHub", async original => ({
+  ...await original<typeof import("../src/lib/studioHub")>(),
+  reportNotice: vi.fn(async () => undefined),
+}));
 
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -28,6 +35,39 @@ async function press(key: string, shiftKey = false, repeat = false) {
   await act(async () => { document.activeElement!.dispatchEvent(event); });
   expect(event.defaultPrevented).toBe(true);
 }
+
+it.each([true, false])("keeps Hub above a replaced voice transfer dialog (dismissible=%s)", async dismissible => {
+  const item: HubItem = {
+    id: "overlay", kind: "popup", date: null, priority: 1, eligible: true, dismissible, theme: null,
+    ad: null, image: null, rules: { delay_s: 0, views: null },
+    content: { en: { title: "News", body: "Details", buttons: [{ action: "dismiss", style: "primary", label: "OK" }] } },
+  };
+  const close = vi.fn();
+  const notice = vi.fn();
+  const ui = (name: string, show: boolean) => createElement("main", null,
+    createElement(VoiceTransfer, { key: name, source: { name, card: { lang: "en" } } as VoiceEntry, onClose: close, onKept: vi.fn() }),
+    show && createElement(HubPopup, { key: "hub", item, onClose: notice }));
+  const { container, rerender } = await mount(ui("first", false));
+  await rerender(ui("first", true));
+  const dialog = container.querySelector('[aria-labelledby="hub-overlay"]')!;
+  const actions = dialog.querySelectorAll("button");
+  expect(document.activeElement).toBe(actions[0]);
+  await rerender(ui("second", true));
+  expect(document.activeElement).toBe(actions[0]);
+  await press("Tab", true);
+  expect(document.activeElement).toBe(actions[actions.length - 1]);
+  await press("Tab");
+  expect(document.activeElement).toBe(actions[0]);
+  await press("Escape");
+  expect(notice).toHaveBeenCalledTimes(dismissible ? 1 : 0);
+  expect(close).not.toHaveBeenCalled();
+  if (!dismissible) act(() => actions[0].click());
+  expect(notice).toHaveBeenCalledOnce();
+  await rerender(ui("second", false));
+  expect(document.activeElement).toBe(container.querySelector('[aria-labelledby="voice-transfer-title"] button'));
+  await press("Escape");
+  expect(close).toHaveBeenCalledOnce();
+});
 
 it("wraps reset confirmation above transfer and keeps the edited draft on Escape", async () => {
   const onClose = vi.fn();

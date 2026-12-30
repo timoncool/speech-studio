@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { act, createElement } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { VoiceEntry } from "../src/lib/api";
+import fk026help from "../src/locales/additions/fk026help.json";
 import { mount } from "./support/mounted";
 
 const resource = vi.hoisted(() => vi.fn((text: string): string | Promise<string> => text));
@@ -85,11 +86,27 @@ it("reads every local article from Help, ignoring a late result after a language
   const button = await open();
   await vi.waitFor(() => expect(finish).toBeTypeOf("function"));
   expect(request).not.toHaveBeenCalled();
-  expect(LANGS).toHaveLength(6);
-  for (const language of [...LANGS.filter(l => l !== "en"), "en"]) {
+  expect(LANGS).toEqual(["en", "ru", "zh", "es", "pt", "fr", "tr"]);
+  for (const language of [...LANGS.filter(l => l !== "en"), "en"] as const) {
     await change(language);
+    const labels = fk026help[language].transferGuide;
+    for (const name of ["title", "failed", "retry"] as const) {
+      const key = `transferGuide.${name}` as const;
+      expect(labels[name].trim()).not.toBe("");
+      expect(labels[name]).not.toBe(key);
+      expect(i18n.getResource(language, "t", key)).toBe(labels[name]);
+      expect(i18n.t(key, { returnDetails: true })).toMatchObject({ usedLng: language, usedNS: "t", res: labels[name] });
+    }
+    expect(button.textContent).toBe(labels.title);
+    expect(article().querySelector("h2")!.textContent).toBe(labels.title);
+    const reader = article().querySelector<HTMLElement>('[role="region"]')!;
+    expect(reader.lang).toBe(language);
+    expect(reader.getAttribute("aria-label")).toBe(labels.title);
     await loaded();
     if (language === "ru") await act(async () => finish());
+    expect(reader.getAttribute("aria-busy")).toBe("false");
+    expect(reader.querySelector('[role="alert"]')).toBeNull();
+    if (language !== "en") expect(resource).toHaveBeenCalledOnce();
     const suffix = language === "en" ? "" : "-" + language.toUpperCase();
     const file = readFileSync(join(import.meta.dirname, "../../docs", `VOICE-TRANSFER${suffix}.md`), "utf8");
     expect(file).toContain("# " + i18n.t("transferGuide.title"));

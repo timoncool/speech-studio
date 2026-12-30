@@ -17,6 +17,6 @@ pub(super) fn capture(
     if version != mapped.map.version {
         return Err("stale preparation or dictionary".into());
     }
-    let stress_model = stress.then(|| crate::engines::stress::omograph_model(&paths.models_root));
+    let stress_model = stress.then(|| crate::engines::stress::model_tag(&paths.models_root));
     hash(&(&book.dictionary, compiled.content_key(), stress_model))
 }

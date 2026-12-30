@@ -296,6 +296,7 @@ async fn private_book_cancellation_is_not_an_agent_action() {
     let forged = json!({"id":id.to_string(),"window":window,
         "headers":{"x-speech-window":window,"x-book-import-id":id.to_string(),"Origin":"http://localhost"}});
     let names = ["book_import_cancel", "cancel_book_import", "setup_ipa_dictionaries_confirm", "confirm_dictionary", "drama_ipa_preview"];
+    let full_preview = |path: &str, name: &str| path == "/mcp" && name == "drama_ipa_preview";
     for name in names {
         assert!(crate::app::agent::chat_call(name, &forged).await.is_err());
         assert!(!crate::app::agent::chat_tools().iter().any(|tool| tool["function"]["name"] == name));
@@ -307,9 +308,15 @@ async fn private_book_cancellation_is_not_an_agent_action() {
             assert!(listed(name), "{path}: {name}");
         }
         for name in names {
-            assert!(!listed(name));
+            assert_eq!(listed(name), full_preview(path, name));
             let reply = rpc(path, "tools/call", json!({"name":name,"arguments":forged})).await;
-            assert_eq!(reply["error"]["code"], -32602);
+            if full_preview(path, name) {
+                assert_eq!(reply["result"]["isError"], true);
+                assert_eq!(reply["result"]["content"][0]["text"], "invalid_pronunciation_request");
+                assert!(reply["result"].get("structuredContent").is_none());
+            } else {
+                assert_eq!(reply["error"]["code"], -32602);
+            }
         }
         let calls = names.map(|name| json!({"name":name,"arguments":forged}));
         let batch = rpc(path, "tools/call", json!({"name":"studio_batch","arguments":{"calls":calls,"keep_going":true}})).await;
@@ -318,7 +325,12 @@ async fn private_book_cancellation_is_not_an_agent_action() {
             for (index, name) in names.iter().enumerate() {
                 let call = &batch["result"]["structuredContent"]["calls"][index];
                 assert_eq!(call["name"], *name);
-                assert!(call["error"].as_str().unwrap().contains(*name));
+                let error = call["error"].as_str().unwrap();
+                if full_preview(path, name) {
+                    assert_eq!(error, "invalid_pronunciation_request");
+                } else {
+                    assert!(error.contains(*name));
+                }
                 assert!(call.get("result").is_none());
             }
         } else {

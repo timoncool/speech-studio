@@ -944,27 +944,48 @@ it.each([404, 503])("restores bridge progress after HTTP %s without a new start"
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it.each(["timer", "editor", "unmount"])("releases a bridge retry on %s", async reason => {
+it.each(["timer", "editor", "snapshot", "unmount"])("releases a bridge retry on %s", async reason => {
+  const intervals = vi.spyOn(window, "setInterval");
+  const cleared = vi.spyOn(window, "clearInterval");
   const host = await mount(createElement(BridgeHost));
+  expect(intervals).toHaveBeenCalledExactlyOnceWith(expect.any(Function), 2000);
+  const pronunciationPoll = intervals.mock.results[0].value;
+  expect(vi.getTimerCount()).toBe(1);
   request.mockResolvedValueOnce(new Response(null, { status: 404 }));
   window.dispatchEvent(new CustomEvent(JOBS_CHANGED,
     { detail: { changed: "jobs", kind: "synth", job_id: "a", by: "agent" } }));
   streams[0].send({ type: "progress", stage: "voice", pct: 50, started_at: 90000 });
   streams[0].onerror!();
   await tick();
+  expect(streams[0].close).toHaveBeenCalledOnce();
+  expect(vi.getTimerCount()).toBe(2);
   if (reason === "timer") await vi.advanceTimersByTimeAsync(5000);
+  const expectedStreams = reason === "timer" || reason === "editor" ? 2 : 1;
   if (reason !== "unmount") {
-    const other = reason === "editor" ? followJob("a", "synth", { snapshot: snap }) : undefined;
-    expect(streams).toHaveLength(2);
-    streams[1].send({ type: "done" });
-    await other;
-    expect(vi.getTimerCount()).toBe(0);
-    expect(playSfx).toHaveBeenCalledTimes(reason === "editor" ? 1 : 0);
+    if (reason === "snapshot") {
+      await followJob("a", "synth", { snapshot: { ...snap, status: "done" } });
+    } else {
+      const other = reason === "editor" ? followJob("a", "synth", { snapshot: snap }) : undefined;
+      expect(streams).toHaveLength(2);
+      streams[1].send({ type: "done" });
+      await other;
+      expect(streams[1].close).toHaveBeenCalledOnce();
+    }
+    expect(useStore.getState().terminalJobs.get("a")?.status).toBe("done");
+    expect(vi.getTimerCount()).toBe(1);
+    expect(cleared).not.toHaveBeenCalledWith(pronunciationPoll);
+    expect(playSfx).toHaveBeenCalledTimes(reason === "timer" ? 0 : 1);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(streams).toHaveLength(expectedStreams);
+    expect(request).toHaveBeenCalledOnce();
   }
   await host.unmount();
+  expect(cleared).toHaveBeenCalledWith(pronunciationPoll);
+  intervals.mockRestore();
+  cleared.mockRestore();
   expect(vi.getTimerCount()).toBe(0);
   await vi.advanceTimersByTimeAsync(5000);
-  expect(streams).toHaveLength(reason === "unmount" ? 1 : 2);
+  expect(streams).toHaveLength(expectedStreams);
 });
 
 it("rejects invalid job snapshots without leaking diagnostics or settling a foreign result", async () => {

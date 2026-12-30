@@ -6,19 +6,26 @@ import { mount } from "./support/mounted";
 import { block, project, take } from "./support/factories";
 import ProjectEditor, { type EditorModel } from "../src/components/speech/ProjectEditor";
 import { api, resetProjectRevisions } from "../src/lib/api";
-import { speechApi } from "../src/lib/speech";
+import { speechApi, type SpeechProject } from "../src/lib/speech";
+import type { ActingEditor } from "../src/lib/performance/editor";
 
 let model: EditorModel;
 let annotated: boolean;
 vi.mock("../src/lib/performance/session", () => ({
-  useActingSession: (pid: string, installed?: { revision: number }) => installed && ({
-    context: { pid, revision: installed.revision, ipa: async (_pid: string, block_id: string, rev: number) => {
-      const digest = "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed";
-      const note = { id: "private", source: { block_id, digest, from: 0, to: 3, expected: "one" }, ipa: "PRIVATE" };
-      return { pid, rev, block_id, digest, writable: true,
-        entries: annotated && block_id === "a" ? [{ ...note, stale: false }] : [],
-        stale: block_id === "b" ? [{ ...note, id: "removed", stale: true }] : [] };
-    } },
+  useActingSession: (pid: string, installed?: { revision: number; project: SpeechProject }) => installed && ({
+    context: {
+      pid, revision: installed.revision,
+      scopes: new Map(installed.project.chapters.flatMap(chapter => chapter.blocks.map(({ id }) => [
+        id, { role: null, source: "inherit", linkedTakes: [], actions: [], reason: "unavailable_handler" },
+      ] as const))),
+      ipa: async (_pid, block_id, rev) => {
+        const digest = "7692c3ad3540bb803c020b3aee66cd8887123234ea0c6e7143c0add73ff431ed";
+        const note = { id: "private", source: { block_id, digest, from: 0, to: 3, expected: "one" }, ipa: "PRIVATE" };
+        return { pid, rev, block_id, digest, writable: true,
+          entries: annotated && block_id === "a" ? [{ ...note, stale: false }] : [],
+          stale: block_id === "b" ? [{ ...note, id: "removed", stale: true }] : [] };
+      },
+    } satisfies ActingEditor,
   }),
 }));
 vi.mock("../src/lib/voices", async original => ({

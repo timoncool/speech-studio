@@ -156,18 +156,26 @@ export function emptyBlock(id: string, speaker: string, text = ""): Block {
   return { id, speaker, voice: null, text, direction: "", pause_ms: null, hidden: false, takes: [], active: null, pinned: null, error: null, note: "", marker: "", start: null, end: null };
 }
 
-export function newStory(project: SpeechProject, narrator: string, makeId: () => string): SpeechProject {
+export function projectSpeakers(project: SpeechProject | null): string[] {
+  if (!project) return [];
   const roles = new Set<string>();
-  const used = new Set<string>();
   for (const chapter of project.chapters) {
-    used.add(chapter.id);
     for (const block of chapter.blocks) {
-      used.add(block.id);
       if (block.speaker.trim()) roles.add(block.speaker);
     }
   }
   for (const map of [project.cast, project.cast_engines, project.cast_params, project.cast_fx, project.characters]) {
     if (map) for (const role of Object.keys(map)) if (role.trim()) roles.add(role);
+  }
+  return [...roles];
+}
+
+export function newStory(project: SpeechProject, narrator: string, makeId: () => string): SpeechProject {
+  const roles = projectSpeakers(project);
+  const used = new Set<string>();
+  for (const chapter of project.chapters) {
+    used.add(chapter.id);
+    for (const block of chapter.blocks) used.add(block.id);
   }
   const nextId = () => {
     const id = makeId();
@@ -182,7 +190,7 @@ export function newStory(project: SpeechProject, narrator: string, makeId: () =>
   delete draft._managed_takes;
   delete draft.reading_revisions;
   const id = nextId();
-  draft.chapters = [{ id, title: "", blocks: Array.from(roles.size ? roles : [narrator], role => emptyBlock(nextId(), role)) }];
+  draft.chapters = [{ id, title: "", blocks: (roles.length ? roles : [narrator]).map(role => emptyBlock(nextId(), role)) }];
   return draft;
 }
 

@@ -1,12 +1,15 @@
 import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { setUiScale, UI_SCALE_EVENT } from "../src/lib/uiScale";
+import { scaleForKey, setUiScale, storedUiScale, UI_SCALE_EVENT } from "../src/lib/uiScale";
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  if (url !== "/settings/ui-lang") throw new Error(url);
+  return Response.json({});
 }));
-vi.mock("../src/lib/i18n", () => ({ LANGS: ["en"], DUB_LANGS: [] }));
+const { default: i18n } = await import("../src/lib/i18n");
+vi.unstubAllGlobals();
+
 vi.mock("../src/lib/theme", () => ({ THEMES: ["dark"], savedTheme: () => "dark" }));
 vi.mock("../src/lib/voiceGate", () => ({ voiceGateApi: { get: async () => ({ autostart: false }) } }));
 vi.mock("../src/lib/simpleMode", () => ({ useSimpleMode: () => false }));
@@ -34,7 +37,7 @@ beforeEach(async () => {
   root = createRoot(container);
   await act(async () => { root.render(createElement(InterfaceSection)); });
   const label = Array.from(container.querySelectorAll("label")).find(
-    (element) => element.textContent.includes("prefs.uiScale"),
+    (element) => element.firstElementChild?.textContent === i18n.t("prefs.uiScale"),
   )!;
   slider = document.getElementById(label.htmlFor) as HTMLInputElement;
 });
@@ -69,6 +72,68 @@ function expectScale(displayed: number, applied: number, count: number) {
 }
 
 describe("interface scale slider", () => {
+  it("keeps the saved scale and focus when selecting each interface language", async () => {
+    const previousLanguage = i18n.language;
+    const storedLanguage = localStorage.getItem("lang");
+    const save = vi.fn(async () => Response.json({}));
+    vi.stubGlobal("fetch", save);
+    try {
+      const select = container.querySelector("select")!;
+      const names = {
+        ru: "Русский", zh: "中文", es: "Español", pt: "Português",
+        fr: "Français", tr: "Türkçe", en: "English",
+      };
+      expect(select.options).toHaveLength(7);
+      input(150);
+      select.focus();
+      for (const [code, name] of Object.entries(names)) {
+        const option = select.querySelector<HTMLOptionElement>(`option[value="${code}"]`)!;
+        expect(option.lang).toBe(code);
+        expect(option.textContent).toBe(name);
+        await act(async () => {
+          select.value = code;
+          select.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+        expect(select.value).toBe(code);
+        expect(document.activeElement).toBe(select);
+        expect(document.documentElement.lang).toBe(code);
+        expect(localStorage.getItem("lang")).toBe(code);
+        expect(save).toHaveBeenLastCalledWith("/settings/ui-lang", expect.objectContaining({
+          method: "PUT", body: JSON.stringify({ lang: code }),
+        }));
+        for (const [control, key] of [[select, "prefs.uiLanguage"], [slider, "prefs.uiScale"]] as const) {
+          const title = i18n.getResource(code, "t", key);
+          expect(title).toMatch(/\S/);
+          const label = container.querySelector(`label[for="${control.id}"]`)!;
+          expect(label.firstElementChild?.textContent).toBe(title);
+        }
+        expectScale(150, 150, 1);
+      }
+    } finally {
+      await act(async () => { await i18n.changeLanguage(previousLanguage); });
+      if (storedLanguage === null) localStorage.removeItem("lang");
+      else localStorage.setItem("lang", storedLanguage);
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("reflects scale shortcuts in the focused slider and restores the saved value on remount", async () => {
+    slider.focus();
+    let count = 0;
+    for (const [key, expected] of [["+", 110], ["=", 120], ["0", 100], ["-", 90], ["_", 90], ["=", 100], ["+", 110]] as const) {
+      const next = scaleForKey(key, storedUiScale());
+      expect(next).toBe(expected);
+      act(() => { setUiScale(next!); });
+      expectScale(expected, expected, ++count);
+      expect(document.activeElement).toBe(slider);
+    }
+    expect(scaleForKey("a", storedUiScale())).toBeNull();
+    act(() => { root.render(null); });
+    await act(async () => { root.render(createElement(InterfaceSection)); });
+    slider = container.querySelector<HTMLInputElement>('input[type="range"]')!;
+    expectScale(110, 110, count);
+  });
+
   it.each(["mouse", "pen", "touch"])("previews a %s drag until release outside", (kind) => {
     expect([slider.type, slider.min, slider.max, slider.step]).toEqual(["range", "90", "150", "10"]);
     pointer("pointerdown", 1, slider, kind);

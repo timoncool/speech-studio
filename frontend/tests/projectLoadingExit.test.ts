@@ -110,7 +110,7 @@ const status = () => container.querySelector('[role="status"]');
 it("renders the two exact local resources in each language, not an English fallback", async () => {
   expectTypeOf<TypeOptions["strictKeyChecks"]>().toEqualTypeOf<true>();
   expectTypeOf<(typeof keys)[number]>().toExtend<ParseKeys>();
-  expect(LANGS).toEqual(["en", "ru", "zh", "es", "pt", "fr"]);
+  expect(LANGS).toEqual(["en", "ru", "zh", "es", "pt", "fr", "tr"]);
   for (const lang of LANGS) {
     await act(async () => { await translator.changeLanguage(lang); });
     expect(container.querySelectorAll("button")).toHaveLength(1);

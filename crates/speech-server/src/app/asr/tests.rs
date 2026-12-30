@@ -314,18 +314,25 @@ fn asr_preparation_uses_its_stage_backend_instead_of_other_stages() {
     );
     // Parakeet v3 runs in the server's processor build
     let cpu = crate::engines::acpp::component(crate::engines::acpp::build_for("cpu").unwrap()).to_string();
-    assert_eq!(missing_parts(root.path(), &models, "parakeet"), ["parakeet".to_string(), cpu]);
+    assert_eq!(missing_parts(root.path(), &models, "parakeet"), ["parakeet".to_string(), cpu.clone()]);
     selection(
         root.path(),
-        json!({"local_backend":"cpu", "asr_backend":"gpu", "sep_backend":"cpu", "diar_backend":"cpu"}),
+        json!({"local_backend":"cpu", "asr_backend":"gpu", "langid_backend":"cpu", "sep_backend":"cpu", "diar_backend":"cpu"}),
     );
-    // CrisperWhisper: its weights, the language id on transcribe.cpp, and the server build of the card with its runtime
-    let mut whisper: Vec<String> =
-        ["crisperwhisper-turbo", "langid", crate::engines::models::tcpp_build(&models).dir()].map(String::from).to_vec();
+    let mut whisper = vec!["crisperwhisper-turbo".to_string(), "langid".to_string()];
     if let Ok(build) = crate::engines::acpp::build_for("gpu") {
         whisper.push(crate::engines::acpp::component(build).to_string());
         whisper.extend(crate::engines::acpp::runtime_component(build).map(String::from));
     }
+    let mut split = whisper.clone();
+    if !split.contains(&cpu) {
+        split.insert(2, cpu);
+    }
+    assert_eq!(missing_parts(root.path(), &models, "whisper"), split);
+    selection(
+        root.path(),
+        json!({"local_backend":"cpu", "asr_backend":"gpu", "sep_backend":"cpu", "diar_backend":"cpu"}),
+    );
     assert_eq!(missing_parts(root.path(), &models, "whisper"), whisper);
 }
 
@@ -374,7 +381,7 @@ fn an_explicit_missing_recognizer_returns_an_error_without_installing() {
 fn each_request_resolves_current_selection_without_changing_previous_specification() {
     let root = tempfile::tempdir().unwrap();
     let models = selection(root.path(), json!({"local_backend":"cpu", "asr":"int8"}));
-    for id in ["transcribe-engine-cpu", "parakeet", "parakeet-ultra"] {
+    for id in ["parakeet", "parakeet-ultra"] {
         // installed means the markers at their pinned size: the content is not read here
         for m in crate::setup::manifest().iter().find(|c| c.id == id).unwrap().markers {
             let path = root.path().join(m.rel);
@@ -389,7 +396,7 @@ fn each_request_resolves_current_selection_without_changing_previous_specificati
         matches!(first, crate::engines::asr::AsrChoice::Server {model, choice: "cpu", ..} if model.id == "parakeet-v3")
     );
     assert!(
-        matches!(second, crate::engines::asr::AsrChoice::Ggml {model, build: crate::engines::tcpp_asr::Build::Cpu, ..} if model.id == "parakeet-ultra")
+        matches!(second, crate::engines::asr::AsrChoice::Server {model, choice: "cpu", build: crate::engines::tcpp_asr::Build::Cpu, ..} if model.id == "parakeet-ultra")
     );
     assert_ne!(first.label(), second.label());
 }

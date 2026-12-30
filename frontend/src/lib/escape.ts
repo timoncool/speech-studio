@@ -1,10 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef, type RefObject } from "react";
 import { rememberDialogSource, tabInDialog } from "./dialogFocus";
 
 // Открытые окна в порядке открытия: Escape достаётся только последнему (подтверждение внутри настроек
 // закрывает себя, а не настройки).
 type DialogRef = RefObject<HTMLElement | null>;
-const layers: { close: () => void; covers: boolean; dialog?: DialogRef }[] = [];
+const layers: { close: () => void; covers: boolean; dialog?: DialogRef; overlay: boolean }[] = [];
+
+/** A Hub notice is above page dialogs even when MCP replaces the page underneath. */
+export function overlayOpen() {
+  return layers.some(layer => layer.overlay);
+}
 
 /** Fired when a window opens over the page: what the page plays stops, its controls being under that window. */
 export const LAYER_OPENED = "speech:layer-opened";
@@ -34,19 +39,21 @@ function onKey(e: KeyboardEvent) {
 
 /** While mounted and `active`, Escape runs `onEscape` when this is the window opened last. `covers`: the window lies
  * over the page's player (a dialog), not beside it (a side panel, a bar in the page). */
-export function useEscapeLayer(onEscape: () => void, active = true, covers = true, dialog?: DialogRef): void {
+export function useEscapeLayer(onEscape: () => void, active = true, covers = true, dialog?: DialogRef, overlay = false): void {
   const latest = useRef(onEscape);
   useLayoutEffect(() => {
     latest.current = onEscape;
   });
   useLayoutEffect(() => {
-    if (active && dialog?.current) return rememberDialogSource();
+    if (active && dialog?.current) return rememberDialogSource(() => layers.findLast(item => item.covers)?.dialog?.current);
   }, [active, dialog]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!active) return;
-    const layer = { close: () => latest.current(), covers, dialog };
+    const layer = { close: () => latest.current(), covers, dialog, overlay };
     if (layers.length === 0) window.addEventListener("keydown", onKey, true);
-    layers.push(layer);
+    const above = overlay ? -1 : layers.findIndex(item => item.overlay);
+    if (above < 0) layers.push(layer);
+    else layers.splice(above, 0, layer);
     if (covers) {
       covering += 1;
       window.dispatchEvent(new Event(LAYER_OPENED));
@@ -56,5 +63,5 @@ export function useEscapeLayer(onEscape: () => void, active = true, covers = tru
       if (layers.length === 0) window.removeEventListener("keydown", onKey, true);
       if (covers) covering -= 1;
     };
-  }, [active, covers, dialog]);
+  }, [active, covers, dialog, overlay]);
 }

@@ -103,7 +103,21 @@ impl Package {
 
 pub(crate) fn model_tag(models_root: &Path) -> String {
     match selection(models_root).and_then(|choice| choice.map(|dict| Package::selected(models_root, dict)).transpose()) {
-        Ok(None) => omograph_model(models_root),
+        Ok(None) => {
+            let model = omograph_model(models_root);
+            // Keep the legacy key when there is no overlay. A user can replace
+            // the dictionary in place, keeping both its size and timestamp.
+            let root = dir(models_root);
+            if model == "tiny2" && (!root.join("nn/nn_omograph/tiny2/model.onnx").is_file()
+                || !root.join("nn/nn_omograph/tiny2/tokenizer.json").is_file()) {
+                return model;
+            }
+            match std::fs::read(root.join("user/yo_words.json.gz")) {
+                Ok(bytes) => format!("{model}:yo:{}", blake3::hash(&bytes)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => model,
+                Err(e) => format!("!ruaccent:yo:{}", e.kind()),
+            }
+        }
         Ok(Some(package)) => package.tag(),
         Err(error) => format!("!ruaccent:{error}"),
     }

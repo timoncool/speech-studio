@@ -1,7 +1,7 @@
 import { act, createElement, type ComponentType, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { hubChanged, hubMediaUrl, openNews } from "../src/lib/studioHub";
+import { hubChanged, hubMediaUrl, openNews, reportNotice, type HubState } from "../src/lib/studioHub";
 
 const setup = vi.hoisted(() => ({
   download: vi.fn(), stage: vi.fn(), ready: false, language: "en",
@@ -23,7 +23,6 @@ vi.mock("../src/lib/setupText", () => ({ useDownloadErrorText: () => String }));
 vi.mock("../src/lib/format", () => ({ fmtBytes: String }));
 vi.mock("../src/lib/programs", () => ({ takenFromLabel: vi.fn() }));
 vi.mock("../src/lib/sfx", () => ({ playSfx: vi.fn() }));
-vi.mock("../src/lib/modelVariants", () => ({ ASR_VARIANT_I18N: {} }));
 vi.mock("../src/lib/useSetupStatus", () => ({
   useSetupStatus: () => ({
     refresh: vi.fn(),
@@ -40,12 +39,14 @@ const { default: Settings } = await vi.importActual<Screen>("../src/components/s
 const { default: FirstRun } = await vi.importActual<Screen>("../src/components/setup/FirstRun.tsx");
 const { default: WhatsNew } = await vi.importActual<Screen>("../src/components/WhatsNew.tsx");
 const external = "https://example.invalid/image";
-function response(telemetry = false, news = false, disabledByEnv = false, local_only = true) {
+function response(telemetry = false, news = false, disabledByEnv = false, local_only = true): HubState {
   return {
-    local_only,
+    local_only, busy: false, source: null, fetchedAt: null, lastError: null,
     telemetry: { enabled: telemetry, acknowledged: true, disabledByEnv, install: null },
     news: { enabled: news }, privacyError: null,
-    items: [{ id: "remote", kind: "news", eligible: true, image: external,
+    items: [{ id: disabledByEnv ? "remote-dnt" : "remote", kind: "news", eligible: true, image: external,
+      priority: 1, date: "2026-01-01", dismissible: false, theme: null, ad: null,
+      rules: { delay_s: 0, views: ["news"] },
       content: { en: { title: "remote", body: "body", buttons: [] } } }],
   };
 }
@@ -67,6 +68,8 @@ beforeEach(() => {
       return Response.json({ telemetry: server.telemetry, news: server.news, local_only: server.local_only });
     }
     if (url === "/v1/hub/state?lang=" + setup.language && !init) return Response.json(server);
+    if (url === "/v1/hub/notices/" + server.items[0].id + "/shown" && init?.method === "POST") return Response.json({ ok: true });
+    if (url === "/v1/hub/notices/remote/clicked?button=b0" && init?.method === "POST") return Response.json({ ok: true });
     throw new Error("Unexpected request: " + url);
   });
   vi.stubGlobal("fetch", request);
@@ -91,7 +94,7 @@ function button(key: string) {
 }
 function writes() {
   return request.mock.calls.filter(([, init]) => init?.method === "POST")
-    .map(([url, init]) => [url, JSON.parse(String(init?.body))]);
+    .map(([url, init]) => [url, init?.body === undefined ? undefined : JSON.parse(String(init.body))]);
 }
 
 it("keeps unacknowledged telemetry off on first run and persists only the explicit choice", async () => {
@@ -164,8 +167,48 @@ it("honours DNT without disabling news", async () => {
   await render();
   expect(boxes()[1].disabled).toBe(true);
   expect(boxes()[1].checked).toBe(false);
+  await act(async () => openNews());
+  expect(container.querySelector("img")).toBeNull();
+  expect(hubMediaUrl(external)).toBe("about:blank");
+  const get = ["/v1/hub/state?lang=" + setup.language, undefined];
+  expect(request.mock.calls).toEqual([get]);
+  let confirm!: (r: Response) => void;
+  request.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
   await act(async () => boxes()[2].click());
   expect(writes()).toEqual([["/v1/hub/privacy", { telemetry: false, news: true, local_only: true }]]);
+  expect(container.querySelector("img")).toBeNull();
+  expect(hubMediaUrl(external)).toBe("about:blank");
+  server = response(true, true, true);
+  await act(async () => confirm(Response.json(server)));
+  expect(container.querySelector("img")?.src).toBe(external);
+  expect(boxes()[1].checked).toBe(false);
+  expect(boxes()[1].disabled).toBe(true);
+  expect(request.mock.calls).toEqual([
+    get, ["/v1/hub/privacy", expect.objectContaining({ method: "POST" })], get,
+    ["/v1/hub/notices/remote-dnt/shown", { method: "POST" }],
+  ]);
+  await act(async () => reportNotice("remote-dnt", "clicked", "b0"));
+  expect(writes()).toHaveLength(2);
+});
+
+it("reports clicks only after the server confirms telemetry", async () => {
+  server = response(true, true);
+  server.telemetry.acknowledged = false;
+  await render();
+  await act(async () => reportNotice("remote", "clicked", "b0"));
+  expect(writes()).toEqual([]);
+  let confirm!: (r: Response) => void;
+  request.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
+  await act(async () => boxes()[1].click());
+  expect(boxes()[1].checked).toBe(false);
+  await act(async () => reportNotice("remote", "clicked", "b0"));
+  expect(writes()).toEqual([["/v1/hub/privacy", { telemetry: true, news: true, local_only: true }]]);
+  server.telemetry.acknowledged = true;
+  await act(async () => confirm(Response.json(server)));
+  expect(boxes()[1].checked).toBe(true);
+  await act(async () => reportNotice("remote", "clicked", "b0"));
+  expect(writes()).toHaveLength(2);
+  expect(writes().at(-1)).toEqual(["/v1/hub/notices/remote/clicked?button=b0", undefined]);
 });
 
 it("never displays a refused opt-in and retries the requested choice", async () => {
@@ -205,17 +248,27 @@ it("drops cached images immediately and ignores a late feed even after a failed 
   await render();
   await act(async () => openNews());
   expect(container.querySelector("img")?.src).toBe(external);
+  expect(writes()).toEqual([["/v1/hub/notices/remote/shown", undefined]]);
   let finish!: (r: Response) => void;
   request.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   hubChanged();
-  request.mockResolvedValueOnce(new Response(null, { status: 500 }));
+  expect(request.mock.calls.at(-1)).toEqual(["/v1/hub/state?lang=" + setup.language, undefined]);
+  let refuse!: (r: Response) => void;
+  request.mockReturnValueOnce(new Promise(resolve => { refuse = resolve; }));
   await act(async () => boxes()[2].click());
+  const revoke = ["/v1/hub/privacy", { telemetry: true, news: false, local_only: true }];
+  expect(writes().at(-1)).toEqual(revoke);
+  expect(container.querySelector("img")).toBeNull();
+  expect(hubMediaUrl(external)).toBe("about:blank");
+  await act(async () => refuse(new Response(null, { status: 500 })));
   expect(container.querySelector("img")).toBeNull();
   await act(async () => finish(Response.json(server)));
   expect(container.querySelector("img")).toBeNull();
   expect(hubMediaUrl(external)).not.toBe(external);
   expect(boxes().map(box => box.checked)).toEqual([true, true, false]);
   await act(async () => button("url.retry").click());
+  expect(writes().slice(1)).toEqual([revoke, revoke]);
+  expect(request.mock.calls.at(-1)).toEqual(["/v1/hub/state?lang=" + setup.language, undefined]);
   expect(server.news.enabled).toBe(false);
   expect(container.querySelector("img")).toBeNull();
 });

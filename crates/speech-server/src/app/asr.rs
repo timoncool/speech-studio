@@ -520,14 +520,15 @@ fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut
     }
     let mut ids: Vec<String> = Vec::new();
     if sel.get("asr_engine").and_then(serde_json::Value::as_str) == Some("whisper") {
-        // its weights, and the language id (VoxLingua107) with the transcribe.cpp build it runs on for «auto»
         if !crate::engines::acpp::crisperwhisper_installed(models_root) {
             ids.push("crisperwhisper-turbo".to_string());
         }
-        ids.extend(["langid".to_string(), models::tcpp_stage(&sel, "langid_backend").dir().to_string()]);
-        if let Ok(build) = crate::engines::acpp::build_for(crate::engines::models::server_choice(models_root, "asr_backend")) {
-            ids.push(crate::engines::acpp::component(build).to_string());
-            ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
+        ids.push("langid".to_string());
+        for stage in ["langid_backend", "asr_backend"] {
+            if let Ok(build) = crate::engines::acpp::build_for(models::backend(&sel, stage)) {
+                ids.push(crate::engines::acpp::component(build).to_string());
+                ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
+            }
         }
     } else {
         match crate::engines::models::resolve_asr_choice(repo_root, models_root, &sel) {
@@ -549,11 +550,12 @@ fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut
         }
     }
     let manifest = crate::setup::manifest();
+    let mut ids = super::engine_setup::migration_ids(&ids);
     ids.retain(|id| {
         manifest
             .iter()
             .find(|c| c.id == id.as_str())
-            .is_some_and(|c| !crate::setup::component_status(repo_root, c).installed)
+            .is_some_and(|c| !crate::setup::status_at(repo_root, models_root, c).installed)
     });
     ids
 }

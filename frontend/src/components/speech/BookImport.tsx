@@ -6,7 +6,7 @@ import { BookOpen, ChevronDown, Loader2, X } from "lucide-react";
 import { speechApi, type BookPreview, type BookRemoval, type RebuildStats } from "../../lib/speech";
 import { ApiError } from "../../lib/api";
 import { useBookOperation } from "../../lib/bookOperation";
-import { blockOptions, readBlockLimit, saveBlockLimit, type FileBlockLimit } from "../../lib/fileBlockLimit";
+import { blockOptions, readBlockLimit, saveBlockLimit, type BlockLimitSource, type FileBlockLimit } from "../../lib/fileBlockLimit";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
 import VoicePicker from "./VoicePicker";
@@ -16,7 +16,7 @@ import { Tip } from "../Hint";
 
 
 export function FileBlockField({ source, limit, onChange }: {
-  source: "files" | "book"; limit: FileBlockLimit; onChange: (limit: FileBlockLimit) => void;
+  source: BlockLimitSource; limit: FileBlockLimit; onChange: (limit: FileBlockLimit) => void;
 }) {
   const { t, i18n } = useTranslation();
   const hint = useId();

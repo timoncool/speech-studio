@@ -36,14 +36,17 @@ export function tabInDialog(root: HTMLElement, backwards: boolean) {
   items[next].focus();
 }
 
-export function rememberDialogSource() {
+export function rememberDialogSource(top?: () => HTMLElement | null | undefined) {
   const source = document.activeElement;
-  if (!(source instanceof HTMLElement) || source === document.body) return;
-  const parent = source.closest<HTMLElement>('[role="dialog"],[role="alertdialog"]');
+  const prior = source instanceof HTMLElement && source !== document.body ? source : null;
+  const parent = prior?.closest<HTMLElement>('[role="dialog"],[role="alertdialog"]');
   return () => queueMicrotask(() => {
     // React may remove inert or focus a replacement dialog later in the same commit.
     if (document.activeElement !== document.body) return;
-    if (available(source)) source.focus();
+    const current = top?.();
+    if (current && available(current) && (!prior || !current.contains(prior))) {
+      (controls(current)[0] ?? current).focus();
+    } else if (prior && available(prior)) prior.focus();
     else if (parent && available(parent)) (controls(parent)[0] ?? parent).focus();
   });
 }

@@ -8,8 +8,8 @@ import messages from "../src/locales/additions/pr067.json";
 
 vi.mock("../src/lib/i18n", () => ({ default: {}, DUB_LANGS: [{ code: "en" }] }));
 vi.mock("../src/lib/mcpBridge", () => ({ VOICES_CHANGED: "voices", useChanged: vi.fn() }));
-vi.mock("../src/lib/engines", () => ({
-  isCloudEngine: () => false,
+vi.mock("../src/lib/engines", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/engines")>(),
   useEngines: () => [{ id: "local", name: "Local", presets: [], clone: "voice", ref_text_required: true }],
 }));
 vi.mock("../src/lib/followJob", () => ({ followJob: vi.fn() }));

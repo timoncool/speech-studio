@@ -56,11 +56,19 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
   const seen = new Set<string>();
   const cuts = new Set<string>();
   const stream = player.openDuplex("session", session_id, epoch, async (reply, played_frames, interrupted) => {
-    // Haru's cut is requested by the input side. The server retires the reply at EOF.
-    if (closed || (profile === HARU ? !interrupted || !cuts.delete(reply.reply_id) : interrupted || reply !== current)) return;
-    const result = await postCoded<{ played_frames: number }>("/speech/listen/playback",
-      { session_id, epoch, reply_id: reply.reply_id, played_frames, interrupted });
-    if (result.played_frames !== played_frames) throw new ApiError("invalid_response", "played_frames");
+    if (closed || epoch !== lastEpoch) return;
+    if (interrupted) {
+      if (profile !== HARU || !cuts.delete(reply.reply_id)) return;
+    } else if (reply !== current) return;
+    try {
+      const result = await postCoded<{ played_frames: number }>("/speech/listen/playback",
+        { session_id, epoch, reply_id: reply.reply_id, played_frames, interrupted });
+      if (result.played_frames !== played_frames) throw new ApiError("invalid_response", "played_frames");
+    } catch (error) {
+      // A rejected in-flight progress report must not poison the cut queued behind it.
+      if (profile !== HARU || interrupted || (!closed && epoch === lastEpoch && reply === current)) throw error;
+      console.warn("Late Haru playback response:", error);
+    }
   }, output_rate);
   const close = () => {
     closed = true;

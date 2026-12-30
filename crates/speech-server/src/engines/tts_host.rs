@@ -3373,6 +3373,27 @@ pub(crate) mod tests {
         assert_eq!(HIGGS_READS.get(), 0);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn higgs_explicit_vulkan_overrides_global_gpu_for_cold_and_warm_renders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        acpp::tests::higgs_fixture(root);
+        std::fs::write(root.join("active.json"), json!({
+            "local_backend":"gpu", "tts_backend":"vulkan", "tts":"q6_k"
+        }).to_string()).unwrap();
+        let host = Mutex::new(None);
+        let pending = PendingUnloads::default();
+        let capture = || RenderSnapshot::capture(root, acpp::HIGGS, None).unwrap().unwrap().into_versioned();
+        let first = capture();
+        assert!(first.model.build == Build::Vulkan);
+        assert!(matches!(&first.model.destination, Destination::Server(place) if place.build == Build::Vulkan));
+        let warm = first.model.bind(&host, &pending, || Ok(1)).unwrap();
+        let second = capture();
+        let reused = second.model.bind(&host, &pending, || panic!("reloaded an unchanged Vulkan voice")).unwrap();
+        assert!(Arc::ptr_eq(&warm, &reused));
+    }
+
     #[test]
     fn higgs_stale_binding_preserves_unrelated_resident() {
         let temp = tempfile::tempdir().unwrap();

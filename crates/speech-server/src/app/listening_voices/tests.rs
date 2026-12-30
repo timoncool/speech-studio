@@ -34,6 +34,53 @@ fn fixture(root: &Path) -> (String, std::path::PathBuf) {
 }
 
 #[test]
+fn pinned_recording_cut_keeps_both_margins_and_replaces_previous_output() {
+    let root = tempfile::tempdir().unwrap();
+    let (pid, workspace) = fixture(root.path());
+    let source = workspace.join(pid).join("source.wav");
+    let recording = library::RenderInput::open_project_audio(&source).unwrap();
+    let cut = root.path().join("reference.flac");
+    fs::write(&cut, b"previous").unwrap();
+    crate::audio::media::keep_audio_ranges(&source, &cut, &[(0.35, 5.70)]).unwrap();
+    recording.verify(&source).unwrap();
+    let decoded = root.path().join("decoded.wav");
+    crate::audio::media::to_16k_mono(&cut, &decoded).unwrap();
+    let (samples, rate) = crate::audio::wavio::read_mono_f32(&decoded).unwrap();
+    let (original, original_rate) = crate::audio::wavio::read_mono_f32(&source).unwrap();
+    assert_eq!((rate, original_rate), (16_000, 16_000));
+    let expected = &original[5_600..91_200];
+    assert_eq!(samples.len(), expected.len());
+    assert!(samples.iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.0001));
+    let before = fs::read(&cut).unwrap();
+    assert!(crate::audio::media::keep_audio_ranges(&source, &cut, &[]).is_err());
+    assert_eq!(fs::read(&cut).unwrap(), before);
+}
+
+#[test]
+fn listening_import_publishes_timed_words_alongside_normalized_audio() {
+    let root = tempfile::tempdir().unwrap();
+    let (pid, workspace) = fixture(root.path());
+    let source = workspace.join(pid).join("source.wav");
+    let voices = root.path().join("voices");
+    let mut card = library::guess_card("Alice");
+    card.source = "listening".into();
+    card.lang = "ru".into();
+    card.transcript_auto = true;
+    let words = [library::ref_pick::Word { word: "Привет.".into(), start: 0.5, end: 5.5 }];
+    let imported = library::import_listening_reference(
+        &voices, "Alice", &source, &card, "Привет.", &words,
+    ).unwrap();
+    assert_eq!(json!(imported), "Alice");
+    drop(imported);
+    let audio = library::audio_path(&voices, "Alice").unwrap();
+    let (samples, rate) = crate::audio::wavio::read_mono_f32(&audio).unwrap();
+    assert!((samples.len() as f64 / rate as f64 - 6.0).abs() < 0.01);
+    assert_eq!(library::get(&voices, "Alice").unwrap().transcript.as_deref(), Some("Привет."));
+    let saved = library::read_words(&voices, "Alice").unwrap();
+    assert_eq!(json!(saved), json!(words));
+}
+
+#[test]
 fn selected_speaker_becomes_a_library_voice_with_the_same_reference_text_and_word_times() {
     let root = tempfile::tempdir().unwrap();
     let (pid, workspace) = fixture(root.path());

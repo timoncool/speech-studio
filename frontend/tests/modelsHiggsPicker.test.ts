@@ -43,7 +43,7 @@ const catalogue: SetupCatalogue = {
   overrides_count: 0, built_in_revision: 1, checked_at: null, checked_url: null, refresh_error: null,
 };
 
-function http(engineReads: number) {
+function http() {
   const requests: { route: string; headers: Headers; body: unknown }[] = [];
   const unexpected: string[] = [];
   const events = vi.fn();
@@ -67,7 +67,6 @@ function http(engineReads: number) {
     }
     requests.push({ route, headers: new Headers(init.headers), body: init.body ? JSON.parse(String(init.body)) : undefined });
     switch (route) {
-      case "GET /engines": return Response.json({ engines: [] });
       case "GET /engine/capabilities": return server.read();
       case "POST /pick-folder": return Response.json({ dir: server.dir });
       case "POST /engine/select": return server.write();
@@ -85,7 +84,7 @@ function http(engineReads: number) {
     window.removeEventListener(SELECTION_CHANGED, events);
     vi.unstubAllGlobals();
     expect(unexpected).toEqual([]);
-    expect(requests.filter(r => r.route === "GET /engines")).toHaveLength(engineReads);
+    expect(requests.filter(r => r.route === "GET /engines")).toHaveLength(0);
     expect(server.reads()).toBeGreaterThan(0);
     for (const { headers, route } of requests) {
       expect(headers.get("x-speech-window"), route).toMatch(/\S/);
@@ -131,7 +130,7 @@ const selectRequest = (value: string) => ({ route: "POST /engine/select", body: 
 
 describe("Models → local voicing → external Higgs through the HTTP client", () => {
   it("only applies explicitly, once, then shows the POST confirmation and follows the event's fresh GET", async () => {
-    const server = http(2);
+    const server = http();
     const ui = await openModels();
     expect(ui.quant().value).toBe("higgs-q6_k");
     await ui.type("F:\\Draft");
@@ -174,7 +173,7 @@ describe("Models → local voicing → external Higgs through the HTTP client", 
   });
 
   it.each([409, 500])("keeps the draft and saved problem on HTTP %i; Clear cannot race another write", async (code) => {
-    const server = http(2);
+    const server = http();
     const ui = await openModels();
     server.write = () => Response.json({ error: "cannot_save" }, { status: code });
     await ui.type(folder);
@@ -215,7 +214,7 @@ describe("Models → local voicing → external Higgs through the HTTP client", 
   });
 
   it("reopens after closing during save, reports disappearance, restores explicitly and retries a failed read", async () => {
-    const server = http(4);
+    const server = http();
     const post = deferredResponse();
     server.write = () => post.promise;
     server.read = () => capabilities(local);
@@ -250,7 +249,7 @@ describe("Models → local voicing → external Higgs through the HTTP client", 
   });
 
   it("ignores an older first hydration after a newer capabilities response without losing manual input", async () => {
-    const server = http(1);
+    const server = http();
     const stale = deferredResponse();
     server.read = () => stale.promise;
     const ui = await openModels();

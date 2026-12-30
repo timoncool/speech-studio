@@ -1,13 +1,13 @@
 export type FileBlockLimit = { enabled: boolean; value: string; storageError?: boolean };
-type Source = "files" | "book";
+export type BlockLimitSource = "text" | "files" | "book";
 
-export function blockOptions(limit: FileBlockLimit, split: "paragraphs" | "lines" | "blank" = "paragraphs"): { block_chars?: number } | null {
+export function blockOptions(limit: FileBlockLimit, split: "paragraphs" | "lines" | "blank" | "markers" = "paragraphs"): { block_chars?: number } | null {
   if (!limit.enabled || split !== "paragraphs") return {};
   const chars = Number(limit.value);
   return /^\d+$/.test(limit.value) && Number.isSafeInteger(chars) && chars > 0 ? { block_chars: chars } : null;
 }
 
-export function readBlockLimit(source: Source): FileBlockLimit {
+export function readBlockLimit(source: BlockLimitSource): FileBlockLimit {
   const initial = { enabled: false, value: "400" };
   try {
     const saved = localStorage.getItem(`speech.start.${source}.blockChars`);
@@ -23,7 +23,7 @@ export function readBlockLimit(source: Source): FileBlockLimit {
   }
 }
 
-export function saveBlockLimit(source: Source, { enabled, value }: FileBlockLimit): FileBlockLimit {
+export function saveBlockLimit(source: BlockLimitSource, { enabled, value }: FileBlockLimit): FileBlockLimit {
   if (!blockOptions({ enabled: true, value })) {
     if (enabled) return { enabled, value };
     value = "400";

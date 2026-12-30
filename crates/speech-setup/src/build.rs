@@ -22,18 +22,21 @@ pub fn build_for(choice: &str) -> Result<Build, String> {
     if let Some(mac) = Build::for_this_mac() {
         return Ok(mac);
     }
-    let report = speech_sys::hw::gpu_report();
-    choose(choice, report.cuda_build.map(audio_build), || {
+    choose_with_probe(choice, || speech_sys::hw::gpu_report().cuda_build.map(audio_build), || {
         speech_sys::hw::display_adapter().is_some_and(|name| !name.to_ascii_lowercase().contains("nvidia"))
     })
 }
 
 pub fn choose(choice: &str, cuda: Option<Build>, other_make: impl FnOnce() -> bool) -> Result<Build, String> {
+    choose_with_probe(choice, || cuda, other_make)
+}
+
+fn choose_with_probe(choice: &str, cuda: impl FnOnce() -> Option<Build>, other_make: impl FnOnce() -> bool) -> Result<Build, String> {
     match choice {
         "cpu" => Ok(Build::Cpu),
         "vulkan" => Ok(Build::Vulkan),
-        "gpu" | "cuda" => cuda.ok_or_else(|| t!("acpp-no-cuda-build")),
-        _ => Ok(cuda.unwrap_or_else(|| {
+        "gpu" | "cuda" => cuda().ok_or_else(|| t!("acpp-no-cuda-build")),
+        _ => Ok(cuda().unwrap_or_else(|| {
             if other_make() { Build::Vulkan } else { Build::Cpu }
         })),
     }
@@ -75,6 +78,18 @@ pub fn runtime_component(build: Build) -> Option<&'static str> {
 #[cfg(test)]
 mod device_tests {
     use super::*;
+
+    #[test]
+    fn explicit_vulkan_and_cpu_do_not_probe_cuda_or_require_its_runtime() {
+        for (choice, expected) in [("vulkan", Build::Vulkan), ("cpu", Build::Cpu)] {
+            let selected = choose_with_probe(choice, || panic!("unexpected CUDA probe"),
+                || panic!("explicit choice must not run auto detection")).unwrap();
+            assert!(selected == expected);
+            assert!(runtime_component(selected).is_none());
+        }
+        assert!(choose("auto", None, || true).unwrap() == Build::Vulkan);
+        assert!(choose("gpu", None, || true).is_err());
+    }
 
     #[test]
     fn compute_and_driver_select_the_runtime_per_card() {

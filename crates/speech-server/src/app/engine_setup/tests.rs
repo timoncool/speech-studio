@@ -199,9 +199,20 @@ fn voxcpm_optional() {
 #[test]
 fn ready_components_do_not_start_preparation_or_emit_progress() {
     let root = tempfile::tempdir().unwrap();
-    install_files(root.path(), "parakeet-ultra");
+    let ultra = manifest().into_iter().find(|c| c.id == "parakeet-ultra").unwrap();
+    let [file] = ultra.files else { panic!("expected one GGUF") };
+    let mut model = eng_setup::fixture(ultra.id, file.dest_rel, b"GGUF", setup::Extract::None);
+    model.markers = vec![setup::Marker { rel: file.dest_rel, expect: model.size }].leak();
+    let path = root.path().join(file.dest_rel);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"bad!").unwrap();
+    let models = root.path().join("models");
+    assert!(!setup::status_at(root.path(), &models, &model).installed);
+    std::fs::write(path, b"GGUF").unwrap();
+    assert!(setup::status_at(root.path(), &models, &model).installed);
     ensure_components_with(
         root.path(),
+        &[model],
         &["unknown", "parakeet-ultra"],
         &|_| panic!("already ready"),
         &|_, _, _, _| panic!("already ready"),
@@ -220,6 +231,7 @@ fn preparation_keeps_missing_order_progress_and_error_details() {
     let events = RefCell::new(Vec::new());
     let err = ensure_components_with(
         root.path(),
+        &manifest(),
         &["unknown", "parakeet", "parakeet-ultra", "parakeet"],
         &|event| events.borrow_mut().push(event),
         &|path, ids, cancel, progress| {
@@ -347,7 +359,7 @@ async fn preparation_download_observes_cancellation_of_the_current_job() {
             jobs::JobMeta::new(jobs::JobKind::Synth, None),
             Box::new(move |_| {
                 let started = RefCell::new(Some(started));
-                ensure_components_with(&owned, &["wespeaker"], &|_| {}, &|_, _, cancel, _| {
+                ensure_components_with(&owned, &manifest(), &["wespeaker"], &|_| {}, &|_, _, cancel, _| {
                     assert!(!cancel());
                     started.borrow_mut().take().unwrap().send(()).unwrap();
                     gate.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
@@ -446,11 +458,32 @@ fn status_is_read_only_even_with_invalid_engine_and_model_files() {
         json!({"local_backend":"cpu", "asr_engine":"parakeet", "asr":"ultra-int8"}),
     );
     let before = std::fs::read(models.join("active.json")).unwrap();
-    install_files(root.path(), "parakeet-ultra");
-    let engine = manifest().into_iter().find(|c| c.id == "transcribe-engine-cpu").unwrap();
-    sized(&root.path().join(engine.markers[0].rel), 1);
-    let st = setup_status(root.path());
+    let mut all = manifest();
+    let engine = acpp::component(acpp::build_for("cpu").unwrap());
+    let server = all.iter().find(|c| c.id == engine).unwrap();
+    let marker = root.path().join(server.markers[0].rel);
+    sized(&marker, 1);
+    let ultra = all.iter_mut().find(|c| c.id == "parakeet-ultra").unwrap();
+    let [file] = ultra.files else { panic!("expected one GGUF") };
+    let weights = root.path().join(file.dest_rel);
+    std::fs::create_dir_all(weights.parent().unwrap()).unwrap();
+    std::fs::write(&weights, b"bad!").unwrap();
+    let pinned = eng_setup::fixture(ultra.id, file.dest_rel, b"GGUF", setup::Extract::None);
+    ultra.files = pinned.files;
+    ultra.size = pinned.size;
+    ultra.markers = vec![setup::Marker { rel: file.dest_rel, expect: ultra.size }].leak();
+    let invalid = setup_status(root.path());
+    assert!(!invalid.components.iter().find(|c| c.id == "parakeet-ultra").unwrap().installed);
+    assert!(!invalid.ready);
+    let wrong_digest = status_from(root.path(), &models, &all);
+    assert!(!wrong_digest.components.iter().find(|c| c.id == "parakeet-ultra").unwrap().installed);
+    assert_eq!(std::fs::read(&weights).unwrap(), b"bad!");
+    std::fs::write(&weights, b"GGUF").unwrap();
+    let st = status_from(root.path(), &models, &all);
     assert!(st.components.iter().find(|c| c.id == "parakeet-ultra").unwrap().installed);
+    assert!(!st.components.iter().find(|c| c.id == engine).unwrap().installed);
+    assert_eq!(std::fs::metadata(marker).unwrap().len(), 1);
+    assert_eq!(std::fs::read(weights).unwrap(), b"GGUF");
     assert!(!st.ready);
     assert_eq!(std::fs::read(models.join("active.json")).unwrap(), before);
     assert!(!models.join("active.json.tmp").exists());

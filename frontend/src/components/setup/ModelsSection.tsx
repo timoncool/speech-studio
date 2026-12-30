@@ -10,6 +10,7 @@ import { OPEN_SETTINGS_EVENT, openSettings } from "../../lib/settingsNav";
 import { SETTINGS_CHANGED, useChanged } from "../../lib/mcpBridge";
 import { useSetupStatus, cachedStatus } from "../../lib/useSetupStatus";
 import { refreshEngines, subscribeEngines, useEngines } from "../../lib/engines";
+import { MAT3, MAT_CAM } from "../../lib/speech";
 import { useDownloadErrorText, useGpuReasonText } from "../../lib/setupText";
 import { fmtBytes } from "../../lib/format";
 import OpenRouterKey from "../OpenRouterKey";
@@ -111,16 +112,16 @@ function StorageMoveCard({ disabled, onDone }: { disabled: boolean; onDone: () =
   );
 }
 
-function VoxCpmStatus({ installed, refreshAfterInstall }: { installed: boolean; refreshAfterInstall: boolean }) {
+function VoxCpmStatus({ refreshAfterInstall }: { refreshAfterInstall: boolean }) {
   const { t } = useTranslation();
-  // Invalidate before useEngines subscribes so this row joins the open pickers' request.
-  useEffect(() => {
+  // Invalidate before any newly mounted useEngines subscriber starts its read.
+  useLayoutEffect(() => {
     if (refreshAfterInstall) refreshEngines();
   }, [refreshAfterInstall]);
   const engines = useEngines();
   // useEngines returns the cached snapshot first; only a new response can confirm readiness.
   const [staleSnapshot, setStaleSnapshot] = useState(engines);
-  const checking = installed && (refreshAfterInstall || !engines || engines === staleSnapshot);
+  const checking = refreshAfterInstall || !engines || engines === staleSnapshot;
   const [timedOut, setTimedOut] = useState(false);
   // useEngines exposes no rejection. Bound the wait without discarding a late successful response.
   useEffect(() => {
@@ -137,28 +138,25 @@ function VoxCpmStatus({ installed, refreshAfterInstall }: { installed: boolean; 
   });
   const engine = engines?.find((item) => item.id === "voxcpm2");
   const reason = typeof engine?.unavailable === "string" ? engine.unavailable.trim() : "";
-  let message = t("settings.notInstalled");
+  let message: string;
   let failed = false;
-  if (installed) {
-    if (checking) {
-      failed = timedOut;
-      message = t(timedOut ? "speech.engineUnavailable" : "settings.voxcpm2.checking");
-    } else if (engine?.unavailable === null) message = t("settings.voxcpm2.ready");
-    else {
-      failed = true;
-      if (!engine) message = t("settings.voxcpm2.notRegistered");
-      else if (reason) message = t("settings.voxcpm2.unavailable", { reason });
-      else message = t("speech.engineUnavailable");
-    }
+  if (checking) {
+    failed = timedOut;
+    message = t(timedOut ? "speech.engineUnavailable" : "settings.voxcpm2.checking");
+  } else if (engine?.unavailable === null) message = t("settings.voxcpm2.ready");
+  else {
+    failed = true;
+    if (!engine) message = t("settings.voxcpm2.notRegistered");
+    else if (reason) message = t("settings.voxcpm2.unavailable", { reason });
+    else message = t("speech.engineUnavailable");
   }
   return (
-    <div className="text-[11px] text-[var(--color-muted)] break-words">
-      <p>{t("settings.voxcpm2.hint")}</p>
+    <>
       <p role="status" className={failed ? "text-[var(--color-bad)]" : undefined}>{message}</p>
       {checking && timedOut && (
         <button type="button" className="text-[var(--color-accent-2)] underline" onClick={refreshEngines}>{t("url.retry")}</button>
       )}
-    </div>
+    </>
   );
 }
 
@@ -430,7 +428,11 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
           {c.id.startsWith("ruaccent") && <div className="text-[11px]">
             {t("ru2.bytes", { size: c.size.toLocaleString(i18n.language) })} · {t(c.installed ? "setup.installed" : "settings.notInstalled")}
           </div>}
-          {c.id === "voxcpm2" && <VoxCpmStatus installed={c.installed} refreshAfterInstall={c.installed && awaitingInstall} />}
+          {c.id === "voxcpm2" && <div className="text-[11px] text-[var(--color-muted)] break-words">
+            <p>{t("settings.voxcpm2.hint")}</p>
+            {c.installed ? <VoxCpmStatus refreshAfterInstall={awaitingInstall} />
+              : <p role="status">{t("settings.notInstalled")}</p>}
+          </div>}
           {runtime && <DramaRuntimeStatus runtime={runtime} component={c} status={status} repairId={repairId}
             disabled={requirementsDisabled || active || !!waiting(c.id) || !!asking}
             refresh={refreshStatus} start={startDownload} />}
@@ -602,6 +604,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
   };
   const driverUrl = get("nvidia-driver")?.externalUrl;
   const fish = get("fish-audio");
+  const hasMat = get(MAT3) || get(MAT_CAM) || ("packages" in status && Array.isArray(status.packages)
+    && status.packages.some(row => row?.unitId === MAT3 || row?.unitId === MAT_CAM));
 
   return (
     <div>
@@ -725,8 +729,8 @@ export default function ModelsSection({ part = "models", focus }: { part?: "mode
             {rowOf("supertonic3")}
             <SetupRequirements key={"supertonic:" + requirementVersion} {...requirementsProps} />
             {rowOf("audio8")}
-            <MatTts status={status} setup={setup} accepted={selv("mat3_openrail") === "1"}
-              reload={loadCap} disabled={requirementsDisabled || !!capError || !cap || !!asking} queuePanel={queuePanel} />
+            {status !== initialStatus && hasMat && <MatTts status={status} setup={setup} accepted={selv("mat3_openrail") === "1"}
+              reload={loadCap} disabled={requirementsDisabled || !!capError || !cap || !!asking} queuePanel={queuePanel} />}
             {statusErr !== null && get("voxcpm2") ? (
               <div role="alert" className="px-1 text-[11px] text-[var(--color-bad)]">
                 {get("voxcpm2")?.name} · {t("setup.catalogError")}{" "}

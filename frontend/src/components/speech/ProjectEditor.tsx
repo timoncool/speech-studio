@@ -47,7 +47,7 @@ import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
 import { DEFAULT_STAGE_FACT, FACT_STAGE, summarizeBookStages, visibleBlocks, type BookStage, type BookStageFact, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { cloneProject, duplicateBlocks, insertBlock, patchReviewedBlock, planSpeechSplit, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
+import { cloneProject, duplicateBlocks, insertBlock, patchReviewedBlock, planSpeechSplit, projectSpeakers, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { currentPlaybackTake, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
@@ -722,7 +722,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     return () => setSpeechEngine(null);
   }, [projectEngine, setSpeechEngine]);
 
-  const speakers = useMemo(() => [...new Set(blocks.map((b) => b.speaker).filter(Boolean))], [blocks]);
+  const speakers = useMemo(() => projectSpeakers(project), [project]);
   const tintOf = (s: string) => SPEAKER_TINTS[Math.max(0, speakers.indexOf(s)) % SPEAKER_TINTS.length];
   const stateOf = (b: Block): BlockState => project?.status?.[b.id]?.state ?? "pending";
   // While a completion run's queue plays, its read snapshot is the player's model: the editor's copy may still be behind

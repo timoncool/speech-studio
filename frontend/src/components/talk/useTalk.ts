@@ -248,7 +248,7 @@ export function useTalk({ fed }: { fed: boolean }) {
         ? await applyLive(profile, { lang, device: device || undefined, engine: profile.asr ? undefined : asr || undefined })
         : await talkApi.listenStart(lang, device || undefined, asr || undefined);
       if (revision.current !== request) return;
-      const confirm = () => {
+      const confirmProfile = () => {
         if (revision.current !== request || candidate !== pendingProfile()) return;
         if (candidate) {
           setTalkPrefs({ profile: selected });
@@ -258,7 +258,7 @@ export function useTalk({ fed }: { fed: boolean }) {
       if (selected === HARU || (selected === AMPHION && "session_id" in r)) {
         if (!("profile" in r) || r.profile !== selected || candidate !== pendingProfile()) throw new Error(t("haru.contract"));
         const session = r as NativeSession;
-        const close = subscribeDuplex(session, confirm, error => {
+        const close = subscribeDuplex(session, confirmProfile, error => {
           if (revision.current !== request) return;
           revision.current++;
           native.current = null;
@@ -269,7 +269,7 @@ export function useTalk({ fed }: { fed: boolean }) {
         });
         native.current = { session, close };
       } else {
-        confirm();
+        confirmProfile();
         revision.current++;
       }
       if (r.turn?.note) setError(r.turn.note);

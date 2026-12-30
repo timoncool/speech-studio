@@ -47,7 +47,9 @@ impl<'a> Opts<'a> {
     }
 
     pub(super) fn uses_stress_model(&self, text: &str) -> bool {
-        self.core().stress && crate::engines::get(self.engine).is_some_and(|e| e.reads.stress) && prep::block_lang(text, self.lang) == "ru"
+        self.core().stress && crate::engines::get(self.engine).is_some_and(|e| {
+            e.reads.stress || e.reads.yo
+        }) && prep::block_lang(text, self.lang) == "ru"
     }
 }
 
@@ -102,7 +104,17 @@ pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
 }
 
 pub(super) fn fingerprint_compiled(text: &str, o: &Opts, model: Option<&str>, compiled: &pron_dict::Compiled) -> String {
-    prep::fingerprint_compiled(text, &o.rules(), model, compiled)
+    let rules = o.rules();
+    let model = model.filter(|tag| {
+        // A yo-only engine did not previously key on the V1 stress model.
+        // Preserve that identity unless the overlay or V2 can affect speech.
+        if crate::engines::get(o.engine).is_some_and(|e| !e.reads.stress && e.reads.yo) {
+            return tag.contains(':') && prep::prepare_compiled(text, &rules, compiled)
+                .prepared.text.contains(['е', 'Е']);
+        }
+        true
+    });
+    prep::fingerprint_compiled(text, &rules, model, compiled)
 }
 
 pub(crate) struct PrepareText {

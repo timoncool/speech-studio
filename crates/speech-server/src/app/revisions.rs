@@ -293,7 +293,9 @@ fn next(rev: u64) -> Result<u64, String> {
 
 pub(super) fn revision_at(dir: &Path) -> Result<u64, String> {
     let files = Files::open(dir)?;
-    let _available = files.available()?;
+    // Reject re-entry during a move, but don't let a GET veto a restore.
+    // Both lifecycle writers hold saves across the move and revision update.
+    drop(files.available()?);
     let mut saves = files.state.saves.lock().unwrap_or_else(|p| p.into_inner());
     super::AppState::check_import(dir.parent().ok_or("missing workspace")?, project_id(dir)?)?;
     saves.observe(&files).inspect_err(|error| {

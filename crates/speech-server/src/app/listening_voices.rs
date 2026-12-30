@@ -6,7 +6,7 @@ use serde_json::{json, Value};
 pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &str, only: Option<&str>) -> Result<Value, String> {
     let dir = crate::listening::project_dir(ws, pid);
     let document = dir.join("project.json");
-    let project_input = crate::voices::RenderInput::open(&document)?;
+    let project_input = crate::voices::RenderInput::open_project_audio(&document)?;
     let project = crate::listening::load(ws, pid)?;
     let clean = dir.join("work").join("vocals16.wav");
     let pick_wav = if clean.is_file() {
@@ -20,8 +20,8 @@ pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &st
     let src = crate::listening::source_path(ws, pid, &project)?;
     let stems_vocals = dir.join("work").join("stems").join("vocals.wav");
     let cut_from = if stems_vocals.is_file() { stems_vocals } else { src };
-    let prepared = crate::voices::RenderInput::open(&pick_wav)?;
-    let recording = crate::voices::RenderInput::open(&cut_from)?;
+    let prepared = crate::voices::RenderInput::open_project_audio(&pick_wav)?;
+    let recording = crate::voices::RenderInput::open_project_audio(&cut_from)?;
     let (samples, sr) = crate::audio::wavio::read_mono_f32(&pick_wav)?;
     let sel = crate::engines::models::load_selection(models_root);
     let max_len = sel
@@ -51,14 +51,9 @@ pub(crate) fn extract(ws: &Path, voices_dir: &Path, models_root: &Path, pid: &st
             skipped.push(name.clone());
             continue;
         };
-        // into_temp_path keeps the path but closes the handle: ffmpeg writes a sibling and renames it onto this
-        // path, and Windows refuses that rename while the NamedTempFile still holds the target open (#20).
-        let tmp = tempfile::Builder::new()
-            .prefix("spk-")
-            .suffix(".flac")
-            .tempfile()
-            .map_err(|e| e.to_string())?
-            .into_temp_path();
+        // The atomic cut publishes to a vacant name, never over a Windows temporary-file handle.
+        let scratch = tempfile::Builder::new().prefix("spk-").tempdir().map_err(|e| e.to_string())?;
+        let tmp = scratch.path().join("reference.flac");
         crate::audio::media::keep_audio_ranges(&cut_from, &tmp, &[(best.start, best.end)])?;
         recording.verify(&cut_from)?;
         prepared.verify(&pick_wav)?;

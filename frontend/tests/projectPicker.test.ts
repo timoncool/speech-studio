@@ -24,7 +24,10 @@ vi.mock("react-i18next", () => ({
 }));
 vi.mock("../src/components/speech/VoicePicker", () => ({ default: () => null }));
 vi.mock("../src/components/speech/QuickSpeak", () => ({ default: () => null, SpeechEngineSelect: () => null }));
-vi.mock("../src/components/speech/BookImport", () => ({ default: () => null }));
+vi.mock("../src/components/speech/BookImport", async original => ({
+  ...await original<typeof import("../src/components/speech/BookImport")>(),
+  default: () => null,
+}));
 vi.mock("../src/components/speech/PodcastWriter", () => ({ default: () => null }));
 vi.mock("../src/components/speech/RenderLibrary", () => ({ default: () => null }));
 vi.mock("../src/components/listening/QuickListen", () => ({ default: () => null }));

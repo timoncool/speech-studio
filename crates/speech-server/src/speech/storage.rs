@@ -540,7 +540,8 @@ pub(super) fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) ->
     if !text.trim_start().starts_with('{') {
         return Err(format!("project {pid} must be a JSON object"));
     }
-    let header: Header = serde_json::from_str(text).map_err(|e| format!("invalid project header at {}:{}", e.line(), e.column()))?;
+    let header: Header = serde_json::from_str(text)
+        .map_err(|e| format!("{}: invalid project header at {}:{}", p.display(), e.line(), e.column()))?;
     if header.kind.as_deref() != Some(KIND) {
         return Err(format!("project {pid} is not a speech project"));
     }

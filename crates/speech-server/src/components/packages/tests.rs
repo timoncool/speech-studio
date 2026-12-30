@@ -59,27 +59,53 @@ fn profile_fragment_slot_policy_is_unique_and_scoped() {
 
 const PROFILE_BYTES: &[u8] = include_bytes!("../../../tests/fixtures/components/profiles-roundtrip.json");
 
+const VAD_PATH: &str = "GigaAM-VAD-GGUF/gigaam-vad-f32.gguf";
+
+fn registered_profile_fragment() -> Value {
+    let mut doc: Value = serde_json::from_slice(PROFILE_BYTES).unwrap();
+    let release = &mut doc["packages"]["units"][0]["releases"][0];
+    release["protocol"] = json!("gigaam_vad");
+    release["builds"][0]["variant"] = json!("f32");
+    let file = &mut doc["packages"]["files"][0];
+    file["path"] = json!(VAD_PATH);
+    file["marker"] = json!(VAD_PATH);
+    doc
+}
+
 #[test]
 fn profile_fragment_resolves_shared_codec_once() {
-    let snap = Snapshot::from_loaded(Arc::new(Loaded {
-        catalogue: parse(PROFILE_BYTES).unwrap(), json: PROFILE_BYTES.to_vec(),
-        signature: Vec::new(), source: "downloaded",
-    }));
     let ids = ["spk".into(), "giga_vad".into()];
+    // The PowerShell format sample uses a generic Parakeet layout even for the reserved VAD slot.
+    let sample = parse(PROFILE_BYTES).unwrap().packages.unwrap();
+    let registry = Registry::new(Build::Cpu, sample.units());
+    let generic = sample.resolve(&registry.host, &ids).unwrap();
+    assert_eq!(generic.files.len(), 3);
+    assert_eq!(generic.files.iter().filter(|file| file.role == "codec").count(), 1);
+    for id in &ids {
+        let single = sample.resolve(&registry.host, std::slice::from_ref(id)).unwrap();
+        assert_eq!(single.files.len(), 2);
+        assert!(single.files.iter().any(|file| file.path == format!("asr/{id}/v1/model.gguf")));
+        assert!(single.files.iter().any(|file| file.file_id == "qwen3-tts-codec"));
+    }
+    assert!(choose(&Snapshot::fixture(sample), "giga_vad").is_err());
+
+    let snap = snapshot(&registered_profile_fragment());
     let plan = snap.resolve(Build::Cpu, &ids, &BTreeMap::new(), BTreeMap::new()).unwrap();
     assert_eq!(plan.files().len(), 3);
     assert_eq!(plan.files().iter().filter(|file| file.role == "codec").count(), 1);
     for id in ids {
         let selection = choose(&snap, &id).unwrap();
         assert_eq!(selection.files().len(), 2);
-        assert!(selection.files().iter().any(|file| file.path == format!("asr/{id}/v1/model.gguf")));
+        let path = if id == "giga_vad" { VAD_PATH } else { "asr/spk/v1/model.gguf" };
+        assert!(selection.files().iter().any(|file| file.path == path));
         assert!(selection.files().iter().any(|file| file.file_id == "qwen3-tts-codec"));
     }
 }
 
 #[test]
 fn profile_fragment_rejects_invalid_pins_and_foreign_layouts() {
-    let doc: Value = serde_json::from_slice(PROFILE_BYTES).unwrap();
+    let doc = registered_profile_fragment();
+    choose(&snapshot(&doc), "giga_vad").unwrap();
     for (pointer, value) in [
         ("/packages/files/0/sha256", json!("invalid")),
         ("/packages/files/0/role", json!("codec")),
@@ -204,7 +230,11 @@ fn source_roundtrip_generations_require_distinct_destinations() {
 
 #[test]
 fn transfer_owns_the_original_pin_and_the_production_marker() {
+    use sha2::{Digest, Sha256};
+    let weights = [1u8; 17];
+    let digest: String = Sha256::digest(weights).iter().map(|byte| format!("{byte:02x}")).collect();
     let mut doc = document();
+    doc["packages"]["files"][0]["sha256"] = json!(digest);
     let first = snapshot(&doc);
     let plan = choose(&first, "langid").unwrap();
     assert_eq!(first.digest(), plan.digest());
@@ -228,7 +258,9 @@ fn transfer_owns_the_original_pin_and_the_production_marker() {
     assert!(!transfer.status(&projected[0]).installed);
     let target = root.path().join(projected[0].markers[0].rel);
     std::fs::create_dir_all(target.parent().unwrap()).unwrap();
-    std::fs::write(target, [1u8; 17]).unwrap();
+    std::fs::write(&target, [2u8; 17]).unwrap();
+    assert!(!transfer.status(&projected[0]).installed);
+    std::fs::write(target, weights).unwrap();
     assert!(transfer.status(&projected[0]).installed);
     doc["packages"]["files"][0]["mirrors"] = json!(["https://example.net/mirror"]);
     let moved = choose(&snapshot(&doc), "langid").unwrap();
@@ -237,7 +269,7 @@ fn transfer_owns_the_original_pin_and_the_production_marker() {
     doc["packages"]["files"][0]["sha256"] = json!("c".repeat(64));
     let next = choose(&snapshot(&doc), "langid").unwrap();
     assert!(!plan.same_execution(&next));
-    assert_eq!(transfer.pins()[0].sha256, "b".repeat(64));
+    assert_eq!(transfer.pins()[0].sha256, digest);
     assert_eq!(plan.files()[0].sha256, transfer.pins()[0].sha256);
 }
 

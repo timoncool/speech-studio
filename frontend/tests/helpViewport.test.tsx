@@ -3,7 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import ResourceMonitor from "../src/components/ResourceMonitor";
 import TopBar from "../src/components/shell/TopBar";
 import { coveringLayerOpen } from "../src/lib/escape";
-import i18n from "../src/lib/i18n";
+import i18n, { LANGS } from "../src/lib/i18n";
 import { DONATE } from "../src/lib/links";
 import type { EngineCaps } from "../src/lib/speech";
 import { pageZoom, setUiScale } from "../src/lib/uiScale";
@@ -28,7 +28,10 @@ const server = vi.hoisted(() => {
     if (method === "PUT" && path === "/settings/ui-lang") return Response.json({});
     if (method === "GET") {
       switch (path) {
-        case "/v1/hub/state": return Response.json({ items: [] });
+        case "/v1/hub/state": return Response.json({
+          items: [], privacyError: null, local_only: true, news: { enabled: false },
+          telemetry: { enabled: false, acknowledged: true, disabledByEnv: false, install: null },
+        });
         case "/journal": return Response.json([]);
         case "/mic/state": return Response.json({ on: false });
         case "/hw/snapshot": return Response.json({ totalRam: 4096, usedRam: 2048 });
@@ -163,7 +166,8 @@ function help() {
 }
 
 describe("HelpModal", () => {
-  it("setup: keys and nested settings", async () => {
+  it.each(LANGS)("setup: keys and nested settings (%s)", async (language) => {
+    await i18n.changeLanguage(language);
     useStore.setState({ stage: "setup" });
     await shell();
     const more = button(i18n.t("nav.more"));
@@ -188,6 +192,10 @@ describe("HelpModal", () => {
     expect(dialog.hasAttribute("inert")).toBe(true);
     const articleClose = article.querySelector("button")!;
     const reader = article.querySelector('[role="region"]')!;
+    await act(async () => { await vi.dynamicImportSettled(); });
+    expect(reader.getAttribute("lang")).toBe(language);
+    expect(reader.getAttribute("aria-busy")).toBe("false");
+    expect(reader.querySelector("h3")?.textContent).toBeTruthy();
     expect(document.activeElement).toBe(articleClose);
     await key("Tab");
     expect(document.activeElement).toBe(reader);
@@ -200,15 +208,26 @@ describe("HelpModal", () => {
     expect(dialog.isConnected).toBe(true);
     expect(dialog.hasAttribute("inert")).toBe(false);
     expect(document.activeElement).toBe(guide);
+    const clone = Array.from(body.querySelectorAll("button")).find(
+      (control) => control.textContent === i18n.t("cloneGuide.title"),
+    );
+    expect(clone).toBeDefined();
+    await key("Tab");
+    expect(document.activeElement).toBe(clone);
     await key("Tab");
     expect(document.activeElement).toBe(scroll);
     await key("Tab");
     const download = table.querySelector("button")!;
+    expect(download.textContent).toBe(i18n.t("engineTable.download"));
     expect(document.activeElement).toBe(download);
     await key("Tab", true);
     expect(document.activeElement).toBe(scroll);
     await key("Tab", true);
+    expect(document.activeElement).toBe(clone);
+    await key("Tab", true);
     expect(document.activeElement).toBe(guide);
+    await key("Tab");
+    expect(document.activeElement).toBe(clone);
     await key("Tab");
     expect(document.activeElement).toBe(scroll);
     await key("Tab");
@@ -222,6 +241,10 @@ describe("HelpModal", () => {
     await key("Escape");
     expect(layer.isConnected).toBe(false);
     expect(dialog.isConnected).toBe(true);
+    expect(document.activeElement).toBe(download);
+    await key("Tab");
+    expect(document.activeElement).toBe(body.querySelector(`a[href="${DONATE.lava}"]`));
+    await key("Tab", true);
     expect(document.activeElement).toBe(download);
     await key("Escape");
     expect(dialog.isConnected).toBe(false);
@@ -260,7 +283,7 @@ describe("HelpModal", () => {
       }
       vi.stubGlobal("innerHeight", 320);
       await input(() => { window.dispatchEvent(new Event("resize")); });
-      for (const language of ["en", "es", "fr", "pt", "zh", "ru"]) {
+      for (const language of LANGS) {
         await act(async () => { await i18n.changeLanguage(language); });
         expect(help().table).toBe(table);
         expect(body.querySelector("p")!.textContent).toBe(i18n.t("help.intro"));

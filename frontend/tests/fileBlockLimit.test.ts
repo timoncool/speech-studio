@@ -137,7 +137,8 @@ async function select(accept: string, selected = files, twice = false) {
   });
 }
 
-it("assembles all six sets of distinct labels with matching placeholders", () => {
+it("assembles all seven sets of distinct labels with matching placeholders", () => {
+  expect(LANGS).toHaveLength(7);
   const slots = (value: string) => value.match(/{{\w+}}/g)?.sort();
   for (const lang of LANGS) {
     const labels = additions[lang].speech;
@@ -159,6 +160,67 @@ it("only sends positive safe integers for enabled paragraph targets", () => {
     expect(blockOptions({ enabled: true, value }, "lines")).toEqual({});
   }
   expect(blockOptions({ enabled: true, value: "9007199254740991" })).toEqual({ block_chars: Number.MAX_SAFE_INTEGER });
+});
+
+it("validates pasted text targets and restores them independently of files and books", async () => {
+  await home();
+  await toggle();
+  type("150");
+  await click(button("speech.way_text"));
+  expect(field()).toBeNull();
+  expect(container.textContent).toContain("speech.blockTargetCustom");
+  await toggle();
+  type("275");
+  expect(JSON.parse(localStorage.getItem("speech.start.text.blockChars")!)).toEqual({ enabled: true, value: "275" });
+  book();
+  expect(field()).toBeNull();
+  await toggle();
+  type("350");
+  await home();
+  expect(field().value).toBe("150");
+  await click(button("speech.way_text"));
+  expect(field().value).toBe("275");
+  const area = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="speech.text"]')!;
+  const text = "First paragraph.\n\nSecond paragraph.";
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(area, text);
+  act(() => { area.dispatchEvent(new Event("input", { bubbles: true })); });
+  type("0");
+  expect(field().getAttribute("aria-invalid")).toBe("true");
+  expect(container.textContent).toContain("speech.blockTargetInvalid");
+  expect(button("speech.create").disabled).toBe(true);
+  await click(button("speech.create"));
+  expect(post).not.toHaveBeenCalled();
+  type("250");
+  reply({ project_id: "manual" });
+  await click(button("speech.create"));
+  expect(body(0)).toEqual({ text, voice: null, lang: "auto", engine: "higgs", split: "paragraphs", block_chars: 250 });
+  expect(open).toHaveBeenCalledExactlyOnceWith("manual");
+  expect(readBlockLimit("book")).toEqual({ enabled: true, value: "350" });
+  await click(button("speech.way_more"));
+  reply({ project_id: "corpus" });
+  await click(button("speech.corpus"));
+  expect(body(1)).not.toHaveProperty("block_chars");
+});
+
+it("ignores the text target outside paragraph mode and when disabled", async () => {
+  await home();
+  await click(button("speech.way_text"));
+  await toggle();
+  type("240");
+  const split = container.querySelector('option[value="markers"]')!.closest("select")!;
+  for (const mode of ["lines", "blank", "markers", "paragraphs"]) {
+    act(() => { split.value = mode; split.dispatchEvent(new Event("change", { bubbles: true })); });
+    if (mode === "paragraphs") {
+      expect(field().value).toBe("240");
+      await toggle();
+    }
+    expect(field()).toBeNull();
+    reply({ project_id: mode });
+    await click(button("speech.create"));
+    const sent = body(post.mock.calls.length - 1);
+    expect(sent.split).toBe(mode);
+    expect(sent).not.toHaveProperty("block_chars");
+  }
 });
 
 it("validates before selection, remembers the target and keeps file boundaries and line endings", async () => {

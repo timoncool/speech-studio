@@ -3,13 +3,13 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setUiScale } from "../src/lib/uiScale";
 
-vi.mock("react-i18next", () => ({
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
+vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+  if (url !== "/settings/ui-lang") throw new Error(url);
+  return Response.json({});
 }));
-vi.mock("../src/lib/i18n", () => ({
-  default: { language: "en", t: (key: string) => key },
-  LANGS: ["en"], DUB_LANGS: [{ code: "en", name: "English" }],
-}));
+const { default: i18n, LANGS } = await import("../src/lib/i18n");
+vi.unstubAllGlobals();
+
 vi.mock("../src/lib/theme", () => ({ THEMES: ["dark"], savedTheme: () => "dark" }));
 vi.mock("../src/lib/voiceGate", () => ({ voiceGateApi: { get: async () => ({ autostart: false }) } }));
 vi.mock("../src/lib/simpleMode", () => ({ useSimpleMode: () => false }));
@@ -72,9 +72,9 @@ it("shows themed download progress and a labelled cloud switch without mandatory
     expectClasses(track, "bg-[var(--color-border)]");
     expectClasses(track.firstElementChild!, "bg-[var(--color-accent)]", "motion-reduce:transition-none");
     const toggle = Array.from(container.querySelectorAll<HTMLButtonElement>('[role="switch"]'))
-      .find(button => document.getElementById(button.getAttribute("aria-labelledby")!)?.textContent === "cloud.autocast");
+      .find(button => document.getElementById(button.getAttribute("aria-labelledby")!)?.textContent === i18n.t("cloud.autocast"));
     expect(toggle?.getAttribute("aria-checked")).toBe("true");
-    expect(document.getElementById(toggle!.getAttribute("aria-describedby")!)?.textContent).toBe("cloud.autocastHint");
+    expect(document.getElementById(toggle!.getAttribute("aria-describedby")!)?.textContent).toBe(i18n.t("cloud.autocastHint"));
     expectClasses(toggle!.firstElementChild!, "bg-[var(--color-on-accent)]", "motion-reduce:transition-none");
     toggle!.focus();
     expect(document.activeElement).toBe(toggle);
@@ -131,23 +131,53 @@ describe("general settings in a zoomed window", () => {
     expectClasses(dialog.parentElement!, "fixed", "inset-0", "flex", "items-center", "justify-center");
     expectClasses(dialog, "[container-type:size]", "min-w-0", "min-h-0", "w-[94%]", "max-w-[900px]", "h-[88%]", "max-h-[760px]");
     expect(dialog.outerHTML).not.toMatch(/\d(?:vw|vh)/);
-    expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)!.textContent).toBe("prefs.sections.interface");
-    const close = dialog.querySelector('[aria-label="prefs.close"]')!;
+    expect(document.getElementById(dialog.getAttribute("aria-labelledby")!)!.textContent).toBe(i18n.t("prefs.sections.interface"));
+    const close = dialog.querySelector(`[aria-label="${i18n.t("prefs.close")}"]`)!;
     expectClasses(close, "shrink-0");
     const body = dialog.querySelector("input[type=range]")!.closest(".overflow-y-auto")!;
     expectClasses(body, "min-w-0", "min-h-0", "flex-1", "[@container(max-height:360px)]:flex-none");
     const column = body.parentElement!;
     expectClasses(column, "overflow-y-auto", "min-h-0", "min-w-0", "overscroll-contain");
     expect(column.firstElementChild!.contains(close)).toBe(true);
-    expect(body.nextElementSibling!.querySelector("button")!.textContent).toBe("prefs.done");
+    expect(body.nextElementSibling!.querySelector("button")!.textContent).toBe(i18n.t("prefs.done"));
     expectClasses(body.nextElementSibling!, "shrink-0");
     const lastShortcut = body.querySelector("li:last-child")!;
     expectClasses(lastShortcut, "grid", "grid-cols-[minmax(0,1fr)_auto]");
-    expectClasses(lastShortcut.querySelector('[aria-label="hotkeys.change"]')!, "min-w-0", "wrap-anywhere");
-    expect(lastShortcut.querySelector('[aria-label="hotkeys.reset"]')).not.toBeNull();
+    const [change, reset] = lastShortcut.querySelectorAll("button");
+    const action = lastShortcut.firstElementChild!.textContent;
+    expectClasses(change, "min-w-0", "wrap-anywhere");
+    expect(change.getAttribute("aria-label")).toBe(i18n.t("hotkeys.change", { action }));
+    expect(reset.getAttribute("aria-label")).toBe(i18n.t("hotkeys.reset", { keys: change.textContent }));
   });
 
-  it("gives controls a full row when narrow and reserves space for both percentages", () => {
+  it("gives controls a full row when narrow and reserves space for both percentages", expectControlLayout);
+
+  it.each(LANGS)("keeps labelled controls and both percentages at maximum scale in %s", async (language) => {
+    const previous = i18n.language;
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({})));
+    try {
+      await act(async () => { await i18n.changeLanguage(language); });
+      act(() => { setUiScale(150); });
+      const select = dialog.querySelector("select")!;
+      expect(select.value).toBe(language);
+      select.focus();
+      const arrow = new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true });
+      act(() => { select.dispatchEvent(arrow); });
+      expect(arrow.defaultPrevented).toBe(false);
+      expect(document.activeElement).toBe(select);
+      expect(onClose).not.toHaveBeenCalled();
+      expect(dialog.querySelector<HTMLInputElement>("input[type=range]")!.value).toBe("150");
+      expect(document.documentElement.style.zoom).toBe("1.5");
+      expectControlLayout();
+      act(() => { select.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+      expect(onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => { await i18n.changeLanguage(previous); });
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function expectControlLayout() {
     const labels = Array.from(dialog.querySelectorAll("label"));
     expect(labels).toHaveLength(4);
     for (const label of labels) {
@@ -165,7 +195,7 @@ describe("general settings in a zoomed window", () => {
         expect(control.nextElementSibling!.textContent).toBe(control.value + "%");
       }
     }
-  });
+  }
 
   it("updates the focused slider and adjacent value in place across scale changes", () => {
     const slider = dialog.querySelector<HTMLInputElement>('input[type="range"]')!;
@@ -185,9 +215,9 @@ describe("general settings in a zoomed window", () => {
     expectClasses(sidebar, "hidden", "@[680px]:flex", "overflow-y-auto");
     expectClasses(chips, "overflow-x-auto", "@[680px]:hidden");
     const active = () => Array.from(dialog.querySelectorAll('[aria-current="page"]'), (button) => button.textContent);
-    expect(active()).toEqual(["prefs.sections.interface", "prefs.sections.interface"]);
+    expect(active()).toEqual([i18n.t("prefs.sections.interface"), i18n.t("prefs.sections.interface")]);
     act(() => { chips.querySelector("button")!.click(); });
-    expect(active()).toEqual(["prefs.sections.models", "prefs.sections.models"]);
+    expect(active()).toEqual([i18n.t("prefs.sections.models"), i18n.t("prefs.sections.models")]);
     await render("cloud:key", 2);
     const input = dialog.querySelector('[data-settings-part="key"] input')!;
     expect(document.activeElement).toBe(input);
@@ -228,9 +258,9 @@ describe("general settings in a zoomed window", () => {
   it("closes on X, Done, Escape or backdrop, but not an inside click", () => {
     dialog.querySelector("h3")!.click();
     expect(onClose).not.toHaveBeenCalled();
-    dialog.querySelector<HTMLButtonElement>('[aria-label="prefs.close"]')!.click();
+    dialog.querySelector<HTMLButtonElement>(`[aria-label="${i18n.t("prefs.close")}"]`)!.click();
     expect(onClose).toHaveBeenCalledTimes(1);
-    Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === "prefs.done")!.click();
+    Array.from(dialog.querySelectorAll("button")).find((button) => button.textContent === i18n.t("prefs.done"))!.click();
     expect(onClose).toHaveBeenCalledTimes(2);
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     expect(onClose).toHaveBeenCalledTimes(3);

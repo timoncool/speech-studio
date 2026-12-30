@@ -38,7 +38,7 @@ const voiceListing: VoiceListing = {
 };
 const neighbors = { tts_provider: "local", tts: "q6_k", drama_vram_gb: "6", tts_backend: "cpu" };
 
-function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["cudaBuild"] = "cuda12", engineReads = 1) {
+function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["cudaBuild"] = "cuda12") {
   const ids = ["higgs", "higgs-q6_k", "drama3"];
   if (installed !== null) ids.push("fish-audio");
   const status: SetupStatus = {
@@ -75,7 +75,6 @@ function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["c
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ route, input, init, body });
     switch (route) {
-      case "GET /engines": return Response.json({ engines: [] });
       case "GET /voices/voxcpm/status": return Response.json({ profiles: [], devices: [], datasets: [] });
       case "GET /setup/status": return Response.json(status);
       case "GET /setup/catalogue": return Response.json({
@@ -99,7 +98,7 @@ function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["c
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     expect(unexpected).toEqual([]);
-    expect(server.calls("GET /engines")).toHaveLength(engineReads);
+    expect(server.calls("GET /engines")).toHaveLength(0);
     for (const { route, input, init } of requests) {
       const headers = new Headers(init.headers);
       expect(input, route).toBe(BASE + route.split(" ")[1]);
@@ -554,7 +553,7 @@ describe("Fish batch through the real HTTP client", () => {
   });
 
   it.each(["cancel", "title", "unmount"] as const)("aborts and releases partial results on %s, then starts cleanly", async (action) => {
-    const server = http(true, "cuda12", action === "unmount" ? 2 : 1);
+    const server = http();
     const first = stream();
     server.run = first.response;
     let ui = await models();

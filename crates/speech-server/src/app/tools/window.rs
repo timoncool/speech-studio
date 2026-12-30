@@ -1696,6 +1696,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let workspace = folder.path().to_path_buf();
         let queue = crate::jobs::JobQueue::new();
+        let observer = queue.clone();
         // the first job waits until the test lets it save: the window queues its own job meanwhile
         let (release, gate) = std::sync::mpsc::channel::<()>();
         let gate = Arc::new(Mutex::new(Some(gate)));
@@ -1720,9 +1721,16 @@ mod tests {
             )
             .layer(axum::middleware::from_fn(track));
         let mut page = events::subscribe();
-        send(&router, Method::POST, "/projects/jobtest3/render", &[(AGENT_HEADER, "1")]).await;
-        send(&router, Method::POST, "/projects/jobtest3/render", &[(WINDOW_HEADER, "tab-3")]).await;
+        let agent = send(&router, Method::POST, "/projects/jobtest3/render", &[(AGENT_HEADER, "1")]).await;
+        let window = send(&router, Method::POST, "/projects/jobtest3/render", &[(WINDOW_HEADER, "tab-3")]).await;
         release.send(()).unwrap();
+        for response in [agent, window] {
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 1 << 16).await.unwrap();
+            let queued: Value = serde_json::from_slice(&body).unwrap();
+            let job = observer.wait(queued["job_id"].as_str().unwrap(), 10).await.unwrap();
+            assert_eq!(job["status"], "done", "{job}");
+        }
         let mut saves = Vec::new();
         while saves.len() < 2 {
             let message = next_about(&mut page, "jobtest3").await;

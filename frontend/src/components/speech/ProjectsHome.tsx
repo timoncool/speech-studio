@@ -91,6 +91,8 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
   const [text, setText] = useState("");
   const area = useRef<HTMLTextAreaElement>(null);
   const [split, setSplit] = useState<"paragraphs" | "lines" | "blank" | "markers">("paragraphs");
+  const [textLimit, setTextLimit] = useState(() => readBlockLimit("text"));
+  const textOptions = blockOptions(textLimit, split);
   // the files panel cuts each file into blocks, so it offers no chapter-mark mode; its own state keeps the text panel's
   // choice from deciding how an imported file is cut
   const [filesSplit, setFilesSplit] = useState<"paragraphs" | "lines" | "blank">("paragraphs");
@@ -247,11 +249,11 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
     return folder ? { folder, copied } : null;
   };
   const create = async () => {
-    if (blocked || busy) return;
+    if (blocked || busy || !textOptions) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await speechApi.create({ name: name.trim() || undefined, text, voice, lang, split, engine });
+      const r = await speechApi.create({ name: name.trim() || undefined, text, voice, lang, split, engine, ...textOptions });
       onOpen(r.project_id);
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
@@ -334,9 +336,10 @@ export default function ProjectsHome({ onOpen }: { onOpen: (pid: string) => void
                   </select>
                 </label>
               </div>
+              {split === "paragraphs" && <FileBlockField source="text" limit={textLimit} onChange={setTextLimit} />}
               <div className="flex items-start gap-3">
                 <p className="flex-1 text-[11px] text-[var(--color-muted)] leading-relaxed">{t("speech.markupHint")}</p>
-                <button onClick={create} disabled={busy || blocked} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
+                <button onClick={create} disabled={busy || blocked || !textOptions} className="shrink-0 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[var(--color-accent)] text-[var(--color-on-accent)] text-[13px] font-semibold disabled:opacity-40">
                   {busy ? <Loader2 size={14} className="animate-spin" /> : <Plus size={14} />}{t("speech.create")}
                 </button>
               </div>

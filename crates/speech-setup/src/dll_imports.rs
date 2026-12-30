@@ -17,10 +17,8 @@ fn search_dirs(root: &Path) -> Vec<PathBuf> {
     ]
 }
 
-/// Что грузят процессы студии: (компонент, файл). ggml-cuda.dll llama.cpp и BSRoformer, подбиблиотеки cuDNN
-/// грузятся LoadLibrary'ем, поэтому проверяются отдельными точками входа. Сборки сервера и Qwen — в `entry_points`.
-const FIXED_ENTRY_POINTS: &[(&str, &str)] = &[
-    ("drama3", "models/drama-engine/drama_engine.dll"),
+// Inspect previous installations, but never request withdrawn downloads in a clean staging tree.
+const LEGACY_ENTRY_POINTS: &[(&str, &str)] = &[
     ("transcribe-engine", "models/transcribe-engine/transcribe.dll"),
     ("transcribe-engine", "models/transcribe-engine/ggml-cpu-x64.dll"),
     ("transcribe-engine", "models/transcribe-engine/ggml-cuda.dll"),
@@ -29,6 +27,12 @@ const FIXED_ENTRY_POINTS: &[(&str, &str)] = &[
     ("transcribe-engine-vulkan", "models/transcribe-engine-vulkan/transcribe.dll"),
     ("transcribe-engine-vulkan", "models/transcribe-engine-vulkan/ggml-cpu-x64.dll"),
     ("transcribe-engine-vulkan", "models/transcribe-engine-vulkan/ggml-vulkan.dll"),
+];
+
+/// Что грузят процессы студии: (компонент, файл). ggml-cuda.dll llama.cpp и BSRoformer, подбиблиотеки cuDNN
+/// грузятся LoadLibrary'ем, поэтому проверяются отдельными точками входа. Сборки сервера и Qwen — в `entry_points`.
+const FIXED_ENTRY_POINTS: &[(&str, &str)] = &[
+    ("drama3", "models/drama-engine/drama_engine.dll"),
     ("onnxruntime", "models/runtime/onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll"),
     (
         "onnxruntime-gpu",
@@ -118,7 +122,9 @@ pub fn check_components(
         .filter(|(_, _, id)| manifest.iter().any(|c| c.id == *id && c.delivery == Delivery::Bundled))
         .map(|(name, dir, _)| (name, dir))
         .collect();
-    let all = entry_points();
+    let mut all = entry_points();
+    all.extend(LEGACY_ENTRY_POINTS.iter().filter(|(_, rel)| root.join(rel).is_file())
+        .map(|(id, rel)| (*id, rel.to_string())));
     let entries: Vec<(&str, &str)> = all.iter().filter(|(component, _)| include(component)).map(|(c, rel)| (*c, rel.as_str())).collect();
     check_binaries(root, &entries, &search_dirs(root), &bundled, seen)
 }
@@ -126,6 +132,15 @@ pub fn check_components(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_staging_checks_vulkan_server_without_requesting_retired_transcribe_packages() {
+        let entries = entry_points();
+        assert!(!entries.iter().any(|(id, _)| id.starts_with("transcribe-engine")));
+        let vulkan = acpp_server::asset::Build::Vulkan;
+        let id = crate::build::component(vulkan);
+        assert!(entries.contains(&(id, format!("tools/{}/audiocpp_server.exe", vulkan.folder()))));
+    }
 
     #[test]
     fn diagnostics_checks_only_the_requested_components() {

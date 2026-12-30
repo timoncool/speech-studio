@@ -3,6 +3,7 @@ struct PreparedKey {
     candidates: Option<blake3::Hash>,
     drama_output: Option<blake3::Hash>,
     current: String,
+    projected: Option<String>,
     fingerprint: String,
     projection: std::sync::OnceLock<(String, Option<blake3::Hash>)>,
     drama_silent: bool,
@@ -435,6 +436,27 @@ impl<'a> KeyBatch<'a> {
             let applied = crate::text::pron_dict::apply_compiled(&text, &self.compiled, &scope(), false);
             (!applied.hits.is_empty()).then(|| blake3::hash(applied.text.as_bytes()))
         };
+        // The historical fingerprint describes raw matches. A render also depends on
+        // dictionary matches exposed by SSML and on the normalization groups that
+        // actually change this block. Keep that projection separate from the V1 key:
+        // it may change even when the raw candidates, and hence the cached key, do not.
+        let projected_key = |prep: &str| {
+            let rules = opts.rules();
+            let switches = rules.normalize && !rules.normalize_off.is_empty();
+            if !switches && !b.text.contains('<') { return None; }
+            let draft = crate::text::prep::prepare_compiled(&b.text, &rules, &self.compiled);
+            let has_substitutions = b.text.contains('<')
+                && draft.prepared.steps.iter().any(|step| step.layer == "dictionary");
+            if !has_substitutions {
+                if !switches || draft.lang != "ru" { return None; }
+                let defaults = crate::text::prep::Opts { normalize_off: &[], ..rules };
+                if draft.prepared.text == crate::text::prep::prepare_compiled(&b.text, &defaults, &self.compiled).prepared.text {
+                    return None;
+                }
+            }
+            let digest = blake3::hash(draft.prepared.text.as_bytes());
+            Some(indexed(&format!("{prep}|spoken-v1:{digest}")))
+        };
         let compute = |candidates| {
             #[cfg(test)]
             batch_tests::COMPUTATIONS.set(batch_tests::COMPUTATIONS.get() + 1);
@@ -469,6 +491,7 @@ impl<'a> KeyBatch<'a> {
                 candidates,
                 drama_output: output,
                 current,
+                projected: projected_key(&prep),
                 fingerprint: prep,
                 projection,
                 drama_silent: drama.as_deref().is_some_and(sp::says_nothing),
@@ -476,12 +499,20 @@ impl<'a> KeyBatch<'a> {
         };
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let identity = |prepared: &PreparedKey| {
-            let render_only = || KeyIdentity { render: prepared.current.clone(), legacy: None };
+            let render = prepared.projected.as_ref().unwrap_or(&prepared.current);
+            let render_only = || KeyIdentity { render: render.clone(), legacy: None };
             if own == speech_engines::catalog::MAT3 || own == VOXCPM || b.match_previous.is_some() || project.params_of(b).model_profile.is_some() {
                 return render_only();
             }
             let Some(take) = active else { return render_only() };
-            if take.key == prepared.current || take.key.len() != 20 { return render_only() }
+            if &take.key == render || take.key.len() != 20 { return render_only() }
+            // Unversioned recordings predate synthesis metadata. Keep their recorded
+            // selection for manual review, never reuse that identity for new renders.
+            if take.key == prepared.current && take.engine.is_empty() && take.origin.is_none()
+                && take.source.is_empty() && take.text == b.text && !take.file.is_empty()
+            {
+                return KeyIdentity { render: render.clone(), legacy: Some(take.key.clone()) };
+            }
             let recorded = take.key_recording.as_ref().or(take.metadata_recording.as_ref()).or_else(|| match &take.origin {
                 Some(sp::TakeOrigin::Rendered { voice: sp::VoiceOrigin::Library { audio_revision, .. }, .. }) => Some(audio_revision),
                 _ => None,
@@ -493,7 +524,7 @@ impl<'a> KeyBatch<'a> {
                 let historical = sp::indexed_key(project, b, previous, engine, self.limit, &prepared.fingerprint, source);
                 if take.key == historical && legacy_take_matches(project, b, take, engine, voice.as_deref())
                 {
-                    return KeyIdentity { render: prepared.current.clone(), legacy: Some(historical) };
+                    return KeyIdentity { render: render.clone(), legacy: Some(historical) };
                 }
             }
             let own_ref = b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty());
@@ -520,7 +551,7 @@ impl<'a> KeyBatch<'a> {
                     return render_only();
                 }
             }
-            KeyIdentity { render: prepared.current.clone(), legacy: Some(legacy) }
+            KeyIdentity { render: render.clone(), legacy: Some(legacy) }
         };
         let Some((known, stored)) = cache else {
             let prepared = compute(None);
@@ -557,7 +588,8 @@ impl<'a> KeyBatch<'a> {
                     }
                     PreparedKey {
                         dictionary, candidates, drama_output: cached.drama_output,
-                        current: cached.current.clone(), fingerprint: cached.fingerprint.clone(),
+                        current: cached.current.clone(), projected: projected_key(&cached.fingerprint),
+                        fingerprint: cached.fingerprint.clone(),
                         projection, drama_silent: cached.drama_silent,
                     }
                 }
@@ -2558,6 +2590,81 @@ mod batch_tests {
             assert_eq!(all[&target.id], expected);
             assert_eq!(counted(if model.is_none() { 2 } else { 1 }, || keys_cached_in(&p, &edited, &lru)), all);
         }
+    }
+
+    #[test]
+    fn projected_keys_survive_reopen_and_only_invalidate_changed_readings() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut book = sp::from_text("t", "В доме 42 окна.\n\nТекст.\n\nКот.", "N");
+        book.settings.lang = "ru".into();
+        book.settings.auto_stress = false;
+        book.settings.normalize = true;
+        book.chapters[0].blocks[2].text = r#"<sub alias="кот">слон</sub>"#.into();
+        let names: Vec<_> = book.blocks().map(|b| b.id.clone()).collect();
+        let lru = KeyLru::default();
+        let keys = |book: &SpeechProject| {
+            let direct = keys_checked(&p, book).unwrap();
+            assert_eq!(direct, keys_cached_in(&p, book, &lru));
+            direct
+        };
+        let initial = keys(&book);
+        let first = &mut book.chapters[0].blocks[0];
+        first.active = Some(1);
+        first.takes.push(Take {
+            n: 1, key: initial[&first.id].clone(), file: "saved.wav".into(),
+            engine: "higgs".into(), text: first.text.clone(), ..Default::default()
+        });
+        book.settings.normalize_off.push("numbers".into());
+        let disabled = keys(&book);
+        assert_ne!(disabled[&names[0]], initial[&names[0]]);
+        assert_eq!(disabled[&names[1]], initial[&names[1]]);
+        assert_eq!(disabled[&names[2]], initial[&names[2]]);
+        book.dictionary.push(Entry { kind: "regex".into(), ..rule("animal", "^кот$", "тигр") });
+        let alias = keys(&book);
+        book.dictionary[0].say = "лев".into();
+        let replaced = keys(&book);
+        assert_ne!(disabled[&names[2]], alias[&names[2]]);
+        assert_ne!(alias[&names[2]], replaced[&names[2]]);
+        assert_eq!(disabled[&names[1]], replaced[&names[1]]);
+        assert_eq!(disabled[&names[0]], replaced[&names[0]]);
+        crate::speech::save(&p.workspace, "project", &book).unwrap();
+        let loaded = crate::speech::load(&p.workspace, "project").unwrap();
+        assert_eq!(keys_cached_in(&p, &loaded, &KeyLru::default()), replaced);
+        book.dictionary.clear();
+        book.settings.normalize_off.clear();
+        assert_eq!(keys(&book), initial);
+    }
+
+    #[test]
+    fn higgs_yo_dictionary_changes_invalidate_russian_reading_but_not_plain_blocks() {
+        let root = tempfile::tempdir().unwrap();
+        let p = paths(root.path());
+        let mut project = sp::from_text("t", "Ученый.\n\nЗамок.\n\nHello.", "Narrator");
+        project.settings.engine = crate::engines::acpp::HIGGS.into();
+        project.settings.auto_stress = true;
+        project.chapters[0].blocks[2].lang = "en".into();
+        let blocks = &project.chapters[0].blocks;
+        let base = p.models_root.join("ruaccent");
+        let tiny = base.join("nn/nn_omograph/tiny2");
+        fs::create_dir_all(&tiny).unwrap();
+        fs::write(tiny.join("model.onnx"), b"").unwrap();
+        fs::write(tiny.join("tokenizer.json"), b"").unwrap();
+        fs::create_dir_all(base.join("user")).unwrap();
+        let overlay = base.join("user/yo_words.json.gz");
+        let lru = KeyLru::default();
+        let initial = keys_cached_in(&p, &project, &lru);
+        fs::write(&overlay, b"first").unwrap();
+        let edited = keys_cached_in(&p, &project, &lru);
+        fs::write(&overlay, b"other").unwrap();
+        let replaced = keys_cached_in(&p, &project, &lru);
+        assert_ne!(initial[&blocks[0].id], edited[&blocks[0].id]);
+        assert_ne!(edited[&blocks[0].id], replaced[&blocks[0].id]);
+        for b in &blocks[1..] {
+            assert_eq!(initial[&b.id], replaced[&b.id]);
+        }
+        fs::remove_file(overlay).unwrap();
+        assert_eq!(keys_cached_in(&p, &project, &lru), initial);
     }
 
     #[test]

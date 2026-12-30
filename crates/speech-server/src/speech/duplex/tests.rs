@@ -174,6 +174,132 @@ fn yield_cuts_only_unconfirmed_then_resumes() {
 }
 
 #[test]
+fn stream_resumes_two_yields_before_eof() {
+    use crate::engines::duplex::{self, Client};
+    use acpp_server::AcppError;
+    use std::collections::VecDeque;
+
+    struct Peer<'a> {
+        events: Mutex<VecDeque<LiveSpeechEvent>>,
+        commands: &'a Mutex<Vec<(DuplexReply, DuplexCommand)>>,
+    }
+
+    impl Client for Peer<'_> {
+        fn feed(&self, _: &[i16]) -> Result<bool, AcppError> { Ok(true) }
+        fn finish(&self) -> Result<(), AcppError> {
+            let mut events = self.events.lock().unwrap();
+            assert!(events.is_empty());
+            events.push_back(LiveSpeechEvent::AudioDone { timing: None });
+            events.push_back(LiveSpeechEvent::Done);
+            Ok(())
+        }
+        fn cancel(&self) {}
+        fn next(&self, _: Duration) -> Result<Option<LiveSpeechEvent>, AcppError> {
+            Ok(self.events.lock().unwrap().pop_front())
+        }
+        fn control(&self, target: &DuplexReply, command: DuplexCommand) -> Result<ControlAck, AcppError> {
+            let mut commands = self.commands.lock().unwrap();
+            commands.push((target.clone(), command.clone()));
+            let mut next = target.clone();
+            let op = match command {
+                DuplexCommand::InterruptOutput(0) => "interrupt_output",
+                DuplexCommand::ResumeOutput => {
+                    next.reply_id = format!("turn{}", commands.len() / 2);
+                    "resume_output"
+                }
+                _ => panic!("unexpected command"),
+            };
+            Ok(ControlAck { reply: next, op: op.into(), seq: commands.len() as u64,
+                played_frames: 0, call_id: None })
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let native = Native::default();
+    let (source, from) = channel();
+    let mut source = Some(source);
+    let commands = Mutex::new(Vec::new());
+    let mut current = reply("talk", 8);
+    let mut events = VecDeque::from([LiveSpeechEvent::Duplex(DuplexEvent::SessionStarted(current.session.clone()))]);
+    let mut expected = Vec::new();
+    for index in 0..3 {
+        current.reply_id = format!("turn{index}");
+        let mut push = |event| events.push_back(LiveSpeechEvent::Duplex(DuplexEvent::Reply {
+            reply: current.clone(), seq: 1, input_frame: 0, opening: false, sample_rate: 48000, event,
+        }));
+        push(ReplyEvent::ReplyStarted);
+        if index < 2 {
+            push(ReplyEvent::Yield { reason: None });
+            push(ReplyEvent::AudioEnd { frames: 0 });
+            push(ReplyEvent::ReplyDone(ReplyReason::Interrupted));
+            expected.push((current.clone(), DuplexCommand::InterruptOutput(0)));
+            expected.push((current.clone(), DuplexCommand::ResumeOutput));
+        } else {
+            push(ReplyEvent::TextDelta("answer".into()));
+            push(ReplyEvent::AudioEnd { frames: 0 });
+            push(ReplyEvent::ReplyDone(ReplyReason::Final));
+        }
+    }
+    duplex::drive(&native.stop, || Ok(Peer { events: Mutex::new(events), commands: &commands }),
+        |tx, rx| native.stream(root.path(), from, 16000, tx, rx, || {
+            if source.is_some() && !native.history().is_empty() {
+                native.finish_input();
+                source.take();
+            }
+            Ok(())
+        })).unwrap();
+    assert_eq!(commands.into_inner().unwrap(), expected);
+    assert_eq!(native.history()[0].0.reply, current);
+    assert_eq!(native.history()[0].1, "answer");
+}
+
+#[test]
+fn yield_requires_valid_ack_and_open_input() {
+    for case in ["bad_interrupt", "finish", "cancel", "closed", "bad_resume"] {
+        let current = reply("talk", 8);
+        let (native, block) = started(&current);
+        pcm(&native, &current, 0, vec![7; 480]);
+        native.next_output().unwrap().unwrap();
+        native.control(&block, DuplexCommand::PlayedFrames(37)).unwrap();
+        emit(&native, &current, ReplyEvent::Yield { reason: None }).unwrap();
+        let mut state = native.active().unwrap();
+        let (_, interrupt) = state.command().unwrap();
+        assert_eq!(interrupt, DuplexCommand::InterruptOutput(37));
+        let ack = ControlAck { reply: current.clone(), seq: 2, op: "interrupt_output".into(),
+            played_frames: if case == "bad_interrupt" { 0 } else { 37 }, call_id: None };
+        assert_eq!(state.acknowledge(interrupt, ack).is_err(), case == "bad_interrupt");
+        assert!(state.command().is_none());
+        drop(state);
+        emit(&native, &current, ReplyEvent::AudioEnd { frames: 37 }).unwrap();
+        assert!(native.active().unwrap().command().is_none());
+        emit(&native, &current, ReplyEvent::ReplyDone(ReplyReason::Interrupted)).unwrap();
+        match case {
+            "finish" => native.finish_input(),
+            "cancel" => {
+                native.cancel();
+                assert!(native.active().is_err());
+                continue;
+            }
+            "closed" => native.active().unwrap().closed = true,
+            "bad_resume" => {
+                let (_, resume) = native.active().unwrap().command().unwrap();
+                assert_eq!(resume, DuplexCommand::ResumeOutput);
+                assert!(native.control(&block, DuplexCommand::ResumeOutput).is_err());
+                let mut stale = reply("talk", 7);
+                stale.reply_id = "second".into();
+                let ack = ControlAck { reply: stale, seq: 3, op: "resume_output".into(),
+                    played_frames: 0, call_id: None };
+                assert!(native.active().unwrap().acknowledge(resume, ack).is_err());
+                assert!(native.active().unwrap().expected.is_none());
+            }
+            "bad_interrupt" => {}
+            _ => unreachable!(),
+        }
+        assert!(native.active().unwrap().command().is_none());
+    }
+}
+
+#[test]
 fn retry_and_timeout() {
     let native = Native::default();
     let mut input = Input::new(16000).unwrap();

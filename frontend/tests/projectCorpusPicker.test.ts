@@ -6,6 +6,7 @@ import type {} from "../src/i18next";
 import type {} from "../src/locales/additions/fk008";
 import { bundles, LANGS, type LocaleAdditions } from "../src/locales/additions";
 import fk008 from "../src/locales/additions/fk008.json";
+import fk054 from "../src/locales/additions/fk054.json";
 import type { BookPreview } from "../src/lib/speech";
 
 vi.mock("../src/lib/engines", async importOriginal => ({
@@ -38,7 +39,9 @@ const paths = [
   "speech.corpusProsodyHint", "speech.corpusMandarinHint", "speech.corpusMandarinHoldout",
   "speech.corpusMandarinHoldoutHint", "speech.corpusMandarinAsrHint",
 ] as const;
-const existing = ["speech.corpus", "speech.corpusHint", "prefs.title", "prefs.sections.models", "settings.roleAsr"] as const;
+const dramaKeys = ["speech.corpusSets.ru_drama_ipa", "fk054.mode", "fk054.plain", "fk054.ipa",
+  "fk054.compat", "fk054.platform", "fk054.invalid"] as const;
+const existing = ["speech.corpus", "speech.corpusHint", "prefs.title", "prefs.sections.models", "settings.roleAsr", ...dramaKeys] as const;
 
 describe("corpus translations", () => {
   it("extends the strict translation keys with the English tree", () => {
@@ -46,8 +49,9 @@ describe("corpus translations", () => {
     expectTypeOf<TypeOptions["strictKeyChecks"]>().toEqualTypeOf<true>();
     expectTypeOf<(typeof paths)[number]>().toExtend<ParseKeys>();
     expectTypeOf<"speech.corpusSets.unknown">().not.toExtend<ParseKeys>();
-    expect(Object.keys(fk008).sort()).toEqual(["en", "es", "fr", "pt", "ru", "zh"]);
-    expect(LANGS).toHaveLength(6);
+    expect(LANGS).toEqual(["en", "ru", "zh", "es", "pt", "fr", "tr"]);
+    expect(Object.keys(fk008).sort()).toEqual([...LANGS].sort());
+    expect(Object.keys(fk054).sort()).toEqual([...LANGS].sort());
   });
 
   it.each(LANGS)("resolves all labels and the recognition path locally in %s", (lang) => {
@@ -60,6 +64,8 @@ describe("corpus translations", () => {
     expect(Object.keys(fk008[lang])).toEqual(["speech"]);
     expect(entries.map(([key]) => key).sort()).toEqual([...paths].sort());
     const values = new Map<string, string>(entries);
+    values.set("speech.corpusSets.ru_drama_ipa", fk054[lang].speech.corpusSets.ru_drama_ipa);
+    for (const [key, value] of Object.entries(fk054[lang].fk054)) values.set("fk054." + key, value);
     const settings = t("prefs.title");
     const models = t("prefs.sections.models");
     const asr = t("settings.roleAsr");
@@ -176,8 +182,10 @@ describe("ProjectsHome phrase sets", () => {
     const picker = select();
     expect(picker.closest("label")!.textContent).toContain(t("speech.corpusSet"));
     expect(picker.value).toBe("ru_hard");
-    expect([...picker.options].map(option => option.value)).toEqual(["ru_hard", "ru_acting", "zh_acting", "ru_prosody"]);
-    expect([...picker.options].map(option => option.textContent)).toEqual(Object.values(fk008.ru.speech.corpusSets));
+    expect([...picker.options].map(option => option.value)).toEqual(["ru_hard", "ru_acting", "zh_acting", "ru_prosody", "ru_drama_ipa"]);
+    expect([...picker.options].map(option => option.textContent)).toEqual([
+      ...Object.values(fk008.ru.speech.corpusSets), fk054.ru.speech.corpusSets.ru_drama_ipa,
+    ]);
     expect(description(picker)).toContain(t("speech.corpusHint"));
     expect(description(create())).toContain(t("speech.corpusCheckHint"));
     expect(checkbox()).toBeNull();
@@ -207,6 +215,54 @@ describe("ProjectsHome phrase sets", () => {
     expect(i18n.language).toBe("ru");
     expect(request).not.toHaveBeenCalled();
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it.each(["plain", "ipa", "compat"] as const)("checks Drama availability and submits only one %s trial", async mode => {
+    await click(button(t("speech.way_more")));
+    const status = () => Response.json({ components: [{ id: "drama3", dramaRuntime: {
+      state: "confirmed", currentVersion: "1", expectedVersion: "1", ruIpa: true,
+    } }] });
+    // StrictMode runs the mount effect twice; confirmation must recheck the runtime once.
+    request.mockResolvedValueOnce(status()).mockResolvedValueOnce(status());
+    await act(async () => { choose("ru_drama_ipa"); });
+    expect(select().value).toBe("ru_drama_ipa");
+    expect(checkbox()).toBeNull();
+    expect(container.textContent).not.toContain(t("speech.corpusCheckHint"));
+    const modes = container.querySelectorAll<HTMLSelectElement>('[role="tabpanel"] select')[1];
+    expect(modes.closest("label")!.textContent).toContain(t("fk054.mode"));
+    expect(modes.value).toBe("plain");
+    expect([...modes.options].map(option => [option.value, option.textContent])).toEqual([
+      ["plain", t("fk054.plain")], ["ipa", t("fk054.ipa")], ["compat", t("fk054.compat")],
+    ]);
+    expect(description(modes)).toContain(t("fk054.platform"));
+    expect(description(create())).toBe(description(modes));
+    if (mode !== "plain") choose(mode, modes);
+    expect(modes.value).toBe(mode);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(alert()).toBeNull();
+    expect(create().disabled).toBe(false);
+    const pending = deferred<Response>();
+    request.mockResolvedValueOnce(status()).mockReturnValueOnce(pending.promise);
+    await act(async () => { create().click(); create().click(); });
+    expect(request).toHaveBeenCalledTimes(4);
+    for (const [url, init] of request.mock.calls.slice(0, 3)) {
+      expect(url).toBe(`${BASE}/setup/status?summary=1`);
+      expect(init.method ?? "GET").toBe("GET");
+    }
+    expect(projectBody(3)).toEqual({
+      corpus: "ru_drama_ipa", drama_ipa_mode: mode, name: fk054.ru.speech.corpusSets.ru_drama_ipa,
+      key: expect.stringMatching(/\S/),
+    });
+    expect(select().disabled).toBe(true);
+    expect(modes.disabled).toBe(true);
+    expect(create().getAttribute("aria-disabled")).toBe("true");
+    expect(onOpen).not.toHaveBeenCalled();
+    await act(async () => { pending.resolve(Response.json({
+      project_id: "trial", project: { settings: { drama_ipa_mode: mode } },
+    })); });
+    expect(alert()).toBeNull();
+    expect(onOpen).toHaveBeenCalledExactlyOnceWith("trial");
+    expect(request).toHaveBeenCalledTimes(4);
   });
 
   it.each(["ru_hard", "ru_acting", "zh_acting", "zh_acting_holdout", "ru_prosody"] as const)(

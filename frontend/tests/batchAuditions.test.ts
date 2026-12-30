@@ -1,19 +1,19 @@
 import { act, createElement } from "react";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
+import { project } from "./support/factories";
 import { connectActing, type ActingAdapter } from "../src/acting-editor";
 import { ActingContext } from "../src/lib/performance/editor";
 import { useActingSession } from "../src/lib/performance/session";
 import { currentWindow, ownerFor } from "../src/lib/performance/transport";
 import BatchAuditions from "../src/components/performance/BatchAuditions";
-import type { Block, SpeechProject } from "../src/lib/speech";
+import type { Block } from "../src/lib/speech";
 import strings from "../src/locales/additions/fk043.json";
 
 vi.mock("../src/store", () => ({ useStore: {
   subscribe: vi.fn(), getState: () => ({ stage: "ready", mode: "speech" }),
 } }));
-vi.mock("../src/lib/mcpBridge", () => ({ PROJECT_CHANGED: "project-changed" }));
-vi.mock("../src/lib/speech", () => ({}));
+vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key, language: "en" } }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     i18n: { language: "en" },
@@ -44,7 +44,7 @@ beforeEach(() => {
 });
 
 function screen(revision = 1, pid = "book", ids = selected, content = chapters) {
-  const installed = { revision, project: { chapters: content } as SpeechProject, current: () => true, sending: () => false };
+  const installed = { revision, project: project([], { chapters: content }), current: () => true, sending: () => false };
   return createElement(Editor, { installed, pid, ids, key: pid });
 }
 function Editor({ installed, pid, ids }: {

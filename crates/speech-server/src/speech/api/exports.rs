@@ -1150,27 +1150,26 @@ mod epub_publication_tests {
     use std::io::Read;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Condvar};
-    use std::time::Duration;
     use tower::ServiceExt;
-
-    #[derive(Clone)]
-    struct GateState {
-        arrived: bool,
-        released: bool,
-    }
 
     struct Gate {
         stage: &'static str,
-        state: Arc<(std::sync::Mutex<GateState>, Condvar)>,
+        arrived: Arc<tokio::sync::Notify>,
+        state: Arc<(std::sync::Mutex<bool>, Condvar)>,
     }
 
     impl Gate {
         fn new(stage: &'static str) -> Self {
-            Self { stage, state: Arc::new((std::sync::Mutex::new(GateState { arrived: false, released: false }), Condvar::new())) }
+            Self {
+                stage,
+                arrived: Arc::new(tokio::sync::Notify::new()),
+                state: Arc::new((std::sync::Mutex::new(false), Condvar::new())),
+            }
         }
 
         fn hook(&self) -> speech_jobs::epub_overlay::PublicationHook {
             let state = self.state.clone();
+            let arrived = self.arrived.clone();
             let stage = self.stage;
             Arc::new(move |called| {
                 if called != stage {
@@ -1178,30 +1177,18 @@ mod epub_publication_tests {
                 }
                 let (lock, cv) = &*state;
                 let mut guard = lock.lock().unwrap();
-                guard.arrived = true;
-                cv.notify_all();
-                while !guard.released {
+                arrived.notify_one();
+                while !*guard {
                     guard = cv.wait(guard).unwrap();
                 }
                 Ok(())
             })
         }
 
-        async fn arrived(&self) {
-            let state = self.state.clone();
-            let reached = tokio::task::spawn_blocking(move || {
-                let (lock, cv) = &*state;
-                let guard = lock.lock().unwrap();
-                let (guard, timed_out) = cv.wait_timeout_while(guard, Duration::from_secs(10), |state| !state.arrived).unwrap();
-                guard.arrived && !timed_out.timed_out()
-            }).await.unwrap();
-            assert!(reached, "EPUB publication did not reach the test barrier");
-        }
-
         fn release(&self) {
             let (lock, cv) = &*self.state;
             let mut guard = lock.lock().unwrap();
-            guard.released = true;
+            *guard = true;
             cv.notify_all();
         }
     }
@@ -1247,13 +1234,16 @@ mod epub_publication_tests {
         done
     }
 
-    async fn start_export_with_gate(app: &Router, pid: &str, gate: &Gate) -> String {
+    async fn start_export_with_gate(state: &AppState, app: &Router, pid: &str, gate: &Gate) -> String {
         let response = EPUB_PUBLICATION_BARRIER.scope(gate.hook(), app.clone().oneshot(export_request(pid, "epub"))).await.unwrap();
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
         let body: Value = serde_json::from_slice(&bytes).unwrap();
         let id = body["job_id"].as_str().unwrap().to_string();
-        gate.arrived().await;
+        tokio::select! {
+            () = gate.arrived.notified() => {}
+            snapshot = state.jobs.wait(&id, 10) => panic!("export did not reach {}: {snapshot:?}", gate.stage),
+        }
         id
     }
 
@@ -1338,7 +1328,7 @@ mod epub_publication_tests {
 
         for stage in ["before", "between", "before_commit"] {
             let gate = Gate::new(stage);
-            let job = start_export_with_gate(&app, &pid, &gate).await;
+            let job = start_export_with_gate(&state, &app, &pid, &gate).await;
             assert_pair_hidden(&app, &state, &pid, file, manifest, &copies, &old).await;
             assert_eq!(state.jobs.cancel(&job).await.unwrap()["status"], "cancelling");
             gate.release();
@@ -1429,7 +1419,7 @@ mod epub_publication_tests {
         let file = "Broken.epub";
         let manifest = "Broken.sha256";
         let gate = Gate::new("between");
-        let job = start_export_with_gate(&app, &pid, &gate).await;
+        let job = start_export_with_gate(&state, &app, &pid, &gate).await;
         assert_pair_hidden(&app, &state, &pid, file, manifest, &copies, &old).await;
         let sentinel = b"foreign second-name file";
         fs::write(exports.join(manifest), sentinel).unwrap();

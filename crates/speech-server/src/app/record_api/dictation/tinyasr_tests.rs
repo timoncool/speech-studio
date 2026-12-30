@@ -1,7 +1,7 @@
 use super::*;
 
-#[test]
-fn explicit_tinyasr_never_prepares_parakeet_or_opens_the_mic_without_a_pack() {
+#[tokio::test]
+async fn explicit_tinyasr_never_prepares_parakeet_or_opens_the_mic_without_a_pack() {
     let temp = tempfile::tempdir().unwrap();
     let state = AppState::new(temp.path());
     let sessions = Sessions::default();

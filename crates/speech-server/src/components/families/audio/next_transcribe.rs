@@ -95,7 +95,7 @@ mod tests {
             let selection = json!({"asr_engine":engine, "asr":variant, "asr_backend":"cpu"});
             let choice = models::resolve_asr_choice(root, &library, &selection);
             if id == "parakeet-ultra" {
-                assert!(matches!(choice, models::AsrChoice::Ggml { model, build: Transcribe::Cpu, .. } if model.id == id));
+                assert!(matches!(choice, models::AsrChoice::Server { model, choice: "cpu", build: Transcribe::Cpu, .. } if model.id == id));
                 assert!(!routes.iter().any(|row| row.0 == id));
             } else {
                 assert!(matches!(choice, models::AsrChoice::Server { model, .. } if model.id == id));

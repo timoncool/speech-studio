@@ -33,6 +33,8 @@ struct State {
     session: Option<DuplexSession>,
     current: Option<Response>,
     expected: Option<DuplexReply>,
+    reply_ids: std::collections::HashSet<String>,
+    finishing: bool,
     output: NativeQueue,
     history: Vec<(NativeBlock, String)>,
     echo: Echo,
@@ -49,6 +51,9 @@ struct Response {
     pending: Option<tools::Pending>,
     command: Option<DuplexCommand>,
     cut: bool,
+    yielded: bool,
+    interrupt_confirmed: bool,
+    resume_sent: bool,
     ended: bool,
     done: bool,
 }
@@ -78,12 +83,14 @@ impl State {
             if self.current.is_some() && self.expected.as_ref() != Some(&reply) {
                 return Err("stale_reply".into());
             }
+            self.reply_ids.insert(reply.reply_id.clone());
             self.expected = None;
             let block = NativeBlock::start(reply);
             self.output.push(&block, NativeOutput::Start)?;
             self.current = Some(Response {
                 block, text: String::new(), frames: NativeFrames::default(), published: 0,
                 call: None, command: None, cut: false, ended: false, done: false,
+                yielded: false, interrupt_confirmed: false, resume_sent: false,
                 seen: Default::default(), pending: None,
             });
             return Ok(());
@@ -134,7 +141,10 @@ impl State {
                     r.pending = Some(tools.start(&name, &arguments));
                 }
             }
-            ReplyEvent::Yield { .. } => self.interrupt()?,
+            ReplyEvent::Yield { .. } => {
+                r.yielded = true;
+                self.interrupt()?;
+            }
             ReplyEvent::ReplyStarted => unreachable!(),
         }
         Ok(())
@@ -154,11 +164,11 @@ impl State {
     fn command(&mut self) -> Option<(DuplexReply, DuplexCommand)> {
         if self.closed { return None; }
         let r = self.current.as_mut()?;
-        if let Some(turn) = &self.haru {
-            if turn.waiting.is_some() { return None; }
-            if r.cut && r.done && turn.quiet >= 20 && self.expected.is_none() && r.command.is_none() {
-                return Some((r.block.reply.clone(), DuplexCommand::ResumeOutput));
-            }
+        if self.haru.as_ref().is_some_and(|turn| turn.waiting.is_some()) { return None; }
+        let ready = self.haru.as_ref().map_or(r.yielded, |turn| turn.quiet >= 20);
+        if ready && r.interrupt_confirmed && r.cut && r.done && !r.resume_sent
+            && !self.finishing && self.expected.is_none() && r.command.is_none() {
+            r.command = Some(DuplexCommand::ResumeOutput);
         }
         if let Some(result) = r.pending.as_mut().and_then(tools::Pending::poll) {
             r.pending = None;
@@ -169,15 +179,21 @@ impl State {
             (!r.cut && !r.ended && r.frames.played > r.frames.reported)
                 .then_some(DuplexCommand::PlayedFrames(r.frames.played))
         })?;
+        if command == DuplexCommand::ResumeOutput {
+            if self.finishing || r.resume_sent { return None; }
+            r.resume_sent = true;
+        }
         Some((r.block.reply.clone(), command))
     }
 
     fn acknowledge(&mut self, command: DuplexCommand, ack: ControlAck) -> Result<(), String> {
+        if self.closed { return Err("session_closed".into()); }
         let r = self.current.as_mut().ok_or("missing_reply")?;
         // Resume acknowledges the new reply, before its ReplyStarted reaches this reader.
         if command == DuplexCommand::ResumeOutput {
-            if ack.reply.session != r.block.reply.session || ack.reply == r.block.reply
-                || ack.played_frames != 0 || ack.op != "resume_output" {
+            if !r.resume_sent || self.expected.is_some() || ack.reply.session != r.block.reply.session
+                || ack.reply.reply_id.trim().is_empty() || self.reply_ids.contains(&ack.reply.reply_id)
+                || ack.played_frames != 0 || ack.op != "resume_output" || ack.call_id.is_some() {
                 return Err("stale_reply".into());
             }
             self.expected = Some(ack.reply);
@@ -185,7 +201,12 @@ impl State {
             if ack.reply != r.block.reply { return Err("stale_reply".into()); }
             match command {
                 DuplexCommand::PlayedFrames(n) if n == ack.played_frames && ack.op == "played_frames" => r.frames.reported = n,
-                DuplexCommand::InterruptOutput(n) if n == ack.played_frames && ack.op == "interrupt_output" => r.frames.reported = n,
+                DuplexCommand::InterruptOutput(n) if r.cut && !r.interrupt_confirmed && r.command.is_none()
+                    && n == r.frames.played && n == ack.played_frames && ack.op == "interrupt_output"
+                    && ack.call_id.is_none() => {
+                        r.frames.reported = n;
+                        r.interrupt_confirmed = true;
+                    }
                 DuplexCommand::ToolResult { call_id, .. } if ack.op == "tool_result" && ack.call_id.as_ref() == Some(&call_id) => {}
                 _ => return Err("invalid_control_ack".into()),
             }
@@ -214,6 +235,7 @@ impl Native {
     pub(crate) fn finish_input(&self) {
         self.finish.store(true, Ordering::Release);
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.finishing = true;
         state.tools = None;
         if let Some(r) = &mut state.current {
             r.pending = None;
@@ -273,7 +295,7 @@ impl Native {
                 r.frames.confirm(*n)?;
                 return state.interrupt();
             }
-            DuplexCommand::ResumeOutput if r.cut && r.done && !resuming && r.command.is_none() => {}
+            DuplexCommand::ResumeOutput if r.cut && r.done && !resuming && !r.resume_sent && r.command.is_none() => {}
             DuplexCommand::ToolResult { call_id, result } if r.pending.is_none() && r.call.as_ref() == Some(call_id)
                 && result.len() <= 4096 && r.command.is_none() => r.call = None,
             _ => return Err("stale_reply".into()),
@@ -344,6 +366,13 @@ impl Native {
                             }
                             control.join().map_err(|_| "tool_control_failed")?
                         })?
+                    } else if command == DuplexCommand::ResumeOutput {
+                        // Detect a disconnected microphone before reopening Amphion output.
+                        if !reader.haru && !self.finish.load(Ordering::Acquire) {
+                            input.pump(self, &from, |pcm| upload.feed(pcm))?;
+                        }
+                        if self.finish.load(Ordering::Acquire) { None }
+                        else { Some(reader.control(&reply, command.clone())?) }
                     } else {
                         Some(reader.control(&reply, command.clone())?)
                     };
@@ -372,9 +401,9 @@ impl Native {
                 None => {}
                 _ => return Err("missing_contract".into()),
             }
-            if reader.haru && !draining {
+            if !draining {
                 let state = self.active()?;
-                if state.current.is_none() || state.expected.is_some()
+                if (reader.haru && state.current.is_none()) || state.expected.is_some()
                     || state.current.as_ref().is_some_and(|reply| reply.cut && !reply.done) {
                     if waiting_for_reply.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10) {
                         return Err("duplex_timeout".into());

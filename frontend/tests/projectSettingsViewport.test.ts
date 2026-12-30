@@ -1,19 +1,26 @@
 import { act, createElement, type ComponentType } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { SpeechProject } from "../src/lib/speech";
+import { MAT3, type SpeechProject } from "../src/lib/speech";
+import { api, BASE } from "../src/lib/api";
+import { block, project as makeProject } from "./support/factories";
 
 const engine = {
   id: "higgs", name: "Higgs".repeat(80), unavailable: "unavailable".repeat(50),
   languages: ["ru"], presets: [], seed_modes: ["fixed", "random"],
   params: [{ key: "temperature", min: 0, max: 2, step: 0.1, default: 1, kind: "float" }],
 };
-vi.mock("../src/lib/api", () => ({ api: {} }));
+const matEngine = {
+  ...engine, id: MAT3, name: "Mat", unavailable: null, clone: "timbre", streaming: true, max_chars: 6,
+};
 // VoicePicker needs language metadata, not application startup and its PUT /settings/ui-lang.
 vi.mock("../src/lib/i18n", () => ({ DUB_LANGS: [{ code: "ru", name: "Русский" }, { code: "en", name: "English" }] }));
-vi.mock("../src/lib/engines", () => ({ CLOUD_ENGINES: [], useEngines: () => [engine] }));
+vi.mock("../src/lib/engines", async importOriginal => ({
+  ...await importOriginal<typeof import("../src/lib/engines")>(),
+  useEngines: () => [engine, matEngine],
+}));
 vi.mock("../src/lib/voices", () => ({
-  useVoices: () => ({ listing: { voices: [] } }),
+  useVoices: () => ({ listing: { voices: [], broken: [] } }),
   recentVoices: () => [],
   prettyVoice: (name: string) => name,
 }));
@@ -27,6 +34,7 @@ vi.mock("../src/components/cloud/CloudForm", () => ({ default: () => null }));
 vi.mock("../src/components/GoogleTts", () => ({ default: () => null }));
 
 type Props = {
+  pid?: string;
   project: SpeechProject;
   onChange: (edit: (project: SpeechProject) => SpeechProject) => void;
   onClose: () => void;
@@ -46,6 +54,7 @@ describe("project settings in a constrained window", () => {
   const onChange = vi.fn<Props["onChange"]>((edit) => { project = edit(structuredClone(project)); });
 
   beforeEach(async () => {
+    vi.stubGlobal("fetch", vi.fn());
     onClose.mockClear();
     onChange.mockClear();
     project = {
@@ -70,6 +79,8 @@ describe("project settings in a constrained window", () => {
   afterEach(async () => {
     await act(async () => { root.unmount(); });
     container.remove();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("bounds the single scroll area by the fixed backdrop, from the title through loudness", () => {
@@ -91,6 +102,45 @@ describe("project settings in a constrained window", () => {
     expect(seed.closest(".flex-wrap")!.querySelector('[aria-label="speech.seedNew"]')).not.toBeNull();
     expect(scroll!.lastElementChild!.textContent).toContain("speech.loudness");
     expect(scroll!.lastElementChild!.querySelector("select")!.value).toBe("video");
+  });
+
+  it("waits for the project's saved voice before previewing inside the constrained dialog", async () => {
+    project = makeProject([block("hidden", "skip", [], { hidden: true }), block("visible", " Привет мир ")]);
+    project.settings.engine = MAT3;
+    project.settings.params.mat3 = { gender: "female" };
+    let saved = structuredClone(project);
+    saved.settings.voice = "previous";
+    const previewRequest = vi.fn();
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      if (url === BASE + "/projects/book") {
+        return Response.json(saved, { headers: { "x-project-rev": saved.settings.voice ? "1" : "2" } });
+      }
+      if (url === BASE + "/engines") return Response.json({ engines: [matEngine] });
+      if (url === BASE + "/projects/book/dictionary/try") {
+        previewRequest(init!.method, JSON.parse(String(init!.body)));
+        return Response.json({ job_id: "preview" });
+      }
+      throw Error(String(url));
+    });
+    const watch = vi.spyOn(api, "watchJob").mockResolvedValue({ before: { file: "sample.wav" } });
+    await act(async () => root.render(createElement(ProjectSettings, { pid: "book", project, onChange, onClose })));
+    const preview = Array.from(dialog.querySelectorAll("button")).find(b => b.textContent === "voice.preview")!;
+    expect(preview.closest(".overflow-y-auto")).toBe(dialog);
+    expect(preview.closest("fieldset")!.querySelector('[role="combobox"]')).not.toBeNull();
+    await act(async () => preview.click());
+    expect(dialog.querySelector('[role="alert"]')!.textContent).toContain("mat3.wait");
+    expect(previewRequest).not.toHaveBeenCalled();
+    expect(watch).not.toHaveBeenCalled();
+    saved = structuredClone(project);
+    await act(async () => preview.click());
+    expect(previewRequest).toHaveBeenCalledExactlyOnceWith("POST", expect.objectContaining({ phrase: "Привет", voice: null }));
+    expect(watch).toHaveBeenCalledExactlyOnceWith("preview", expect.any(Function));
+    expect(dialog.querySelector('[role="alert"]')).toBeNull();
+    const audio = dialog.querySelector("audio")!;
+    expect(audio.getAttribute("src")).toBe(BASE + "/projects/book/tries/sample.wav");
+    expect(audio.classList.contains("w-full")).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
   });
 
   it("passes edits at the bottom to onChange without closing", async () => {

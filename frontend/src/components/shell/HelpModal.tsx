@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Copy, HelpCircle, Star, X } from "lucide-react";
 import { DONATE } from "../../lib/links";
@@ -33,7 +33,8 @@ function CryptoRow({ coin, addr }: { coin: string; addr: string }) {
 
 export default function HelpModal({ onClose }: { onClose: () => void }) {
   const { t } = useTranslation();
-  useEscapeLayer(onClose);
+  const dialog = useRef<HTMLDivElement>(null);
+  useEscapeLayer(onClose, true, true, dialog);
   const how = t("help.how", { returnObjects: true }) as unknown as string[];
   const features = t("help.features", { returnObjects: true }) as unknown as string[];
   const sections = t("help.sections", { returnObjects: true }) as unknown as string[];
@@ -41,18 +42,9 @@ export default function HelpModal({ onClose }: { onClose: () => void }) {
   const chip = "inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[var(--color-surface-2)] border border-[var(--color-border)] text-[11px] text-[var(--color-muted)] hover:border-[var(--color-accent)] hover:text-[var(--color-text)] transition-colors";
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center glass-scrim anim-fade" onClick={onClose}>
-      <div role="dialog" aria-modal="true" aria-labelledby="help-title"
+      <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby="help-title"
         className="[container-type:size] w-[94%] max-w-[760px] h-[92%] min-w-0 min-h-0 flex flex-col rounded-xl glass-panel anim-pop wrap-anywhere [&_:focus-visible]:outline-2 [&_:focus-visible]:outline-[var(--color-accent)]"
-        onClick={(e) => e.stopPropagation()}
-        onKeyDown={(e) => {
-          if (e.key !== "Tab") return;
-          const controls = e.currentTarget.querySelectorAll<HTMLElement>('button, a[href], [tabindex="0"]');
-          const first = controls[0];
-          const last = controls[controls.length - 1];
-          if (e.target !== (e.shiftKey ? first : last)) return;
-          e.preventDefault();
-          (e.shiftKey ? last : first).focus();
-        }}>
+        onClick={(e) => e.stopPropagation()}>
         <div className="flex shrink-0 items-center justify-between gap-2 px-2 py-1 @[420px]:px-4 @[420px]:py-2 border-b border-[var(--color-border)]">
           <span id="help-title" className="flex min-w-0 items-start gap-2 font-semibold max-h-[35cqh] overflow-y-auto overscroll-contain">
             <HelpCircle size={17} className="mt-1 shrink-0 text-[var(--color-accent)]" />{t("help.title")}

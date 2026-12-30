@@ -9,7 +9,7 @@ import { Languages, Loader2, Save, X } from "lucide-react";
 import samples from "../../data/voiceTransferSamples.json";
 import { named } from "../../lib/a11y";
 import { api, ApiError, JobCancelledError, jobFailure, journalApi, type TransferChoice, type VoiceEntry } from "../../lib/api";
-import { useEscapeLayer } from "../../lib/escape";
+import { overlayOpen, useEscapeLayer } from "../../lib/escape";
 import { openSettings } from "../../lib/settingsNav";
 import { playSfx } from "../../lib/sfx";
 import { runningProgress, useStore } from "../../store";
@@ -184,19 +184,24 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
   const [confirm, setConfirm] = useState(false);
   const dialog = useRef<HTMLDivElement>(null);
   const resetButton = useRef<HTMLButtonElement>(null);
+  const close = () => {
+    if (busy === "save" || confirm) return;
+    setComparing(false);
+    onClose();
+  };
+  useEscapeLayer(close, true, true, dialog);
+
   const returning = useRef(false);
   useLayoutEffect(() => {
-    if (!confirm && returning.current) resetButton.current?.focus();
+    if (!confirm && returning.current && !overlayOpen()) resetButton.current?.focus();
     returning.current = confirm;
   }, [confirm]);
   useLayoutEffect(() => {
-    const previous = document.activeElement;
-    dialog.current?.querySelector("button")?.focus();
-    return () => { if (previous instanceof HTMLElement) previous.focus(); };
+    if (!overlayOpen()) dialog.current?.querySelector("button")?.focus();
   }, []);
   useLayoutEffect(() => {
-    if (!confirm && document.activeElement === document.body) {
-      dialog.current?.querySelector<HTMLButtonElement>("button:enabled")?.focus();
+    if (!confirm && !overlayOpen() && document.activeElement === document.body) {
+      dialog.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
     }
   }, [busy, confirm, blind, restoring, comparing]);
   const initialLang = source.card.lang === "zh" ? "en" : "zh";
@@ -208,13 +213,6 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
     if (dirty) drafts.set(identity, { lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions });
     else drafts.delete(identity);
   }, [conversion, dirty, drafts, identity, restoring, lang, text, name, linked, variant, fragment, editingClip, trials, selected, positions]);
-  const close = () => {
-    if (busy === "save" || confirm) return;
-    setComparing(false);
-    onClose();
-  };
-  useEscapeLayer(close);
-
   const clearTrials = useCallback(() => {
     setComparing(false);
     setTrials([]);
@@ -437,18 +435,7 @@ function TransferSession({ source, onClose, onKept, drafts, identity, reset, con
   return (
     <div className="fixed inset-0 z-[70] grid place-items-center glass-scrim anim-fade"
         onMouseDown={e => { if (e.target === e.currentTarget) e.preventDefault(); }}
-        onClick={e => { e.stopPropagation(); if (!edited && !busy) close(); }}
-        onKeyDown={e => {
-          if (e.key !== "Tab") return;
-          const layer = confirm ? e.currentTarget.querySelector('[role="alertdialog"]') : dialog.current;
-          if (!layer) return;
-          const controls = layer.querySelectorAll<HTMLElement>("button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), audio");
-          const first = controls[0], last = controls[controls.length - 1];
-          if (!first || !layer.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
-            e.preventDefault();
-            (e.shiftKey ? last : first)?.focus();
-          }
-        }}>
+        onClick={e => { e.stopPropagation(); if (!edited && !busy) close(); }}>
       <div ref={dialog} inert={confirm} role="dialog" aria-modal="true" aria-labelledby="voice-transfer-title" className="w-[min(94vw,500px)] max-h-[90vh] space-y-4 overflow-y-auto rounded-xl glass-panel anim-pop p-5" onClick={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between gap-3">
           <h2 id="voice-transfer-title" className="flex items-center gap-2 font-semibold"><Languages size={17} className="text-[var(--color-accent)]" />{t("voices.transfer")}</h2>

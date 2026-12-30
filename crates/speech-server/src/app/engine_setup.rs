@@ -23,7 +23,7 @@ fn replacement(build: dub_tcpp::Build) -> Build {
     }
 }
 
-fn migration_ids(ids: &[String]) -> Vec<String> {
+pub(super) fn migration_ids(ids: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     for id in ids {
         if let Some(old) = dub_tcpp::Build::ALL.into_iter().find(|b| b.dir() == id) {
@@ -325,16 +325,16 @@ pub fn download_components(repo_root: &Path, ids: &[String], cancel: &dyn Fn() -
 /// проверка похожести голоса — WeSpeaker, GPU-стадия без CUDA-стека — cuFFT, onnxruntime-GPU, cuDNN.
 /// Докачать в задаче недостающие компоненты из списка (отмена задачи прерывает закачку).
 pub(crate) fn ensure_components(repo_root: &Path, ids: &[&str], progress: &setup::ProgressCb) -> Result<(), String> {
-    ensure_components_with(repo_root, ids, progress, &dependencies)
+    let selected = migration_ids(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>());
+    let ids: Vec<_> = selected.iter().map(String::as_str).collect();
+    ensure_components_with(repo_root, &setup::manifest(), &ids, progress, &dependencies)
 }
 
 type Download<'a> = dyn Fn(&Path, &[String], &dyn Fn() -> bool, &ProgressCb) -> Result<Value, DlError> + 'a;
 
-fn ensure_components_with(repo_root: &Path, ids: &[&str], progress: &ProgressCb, download: &Download<'_>) -> Result<(), String> {
-    let manifest = setup::manifest();
+fn ensure_components_with(repo_root: &Path, manifest: &[Component], ids: &[&str], progress: &ProgressCb, download: &Download<'_>) -> Result<(), String> {
     let models = crate::app::models_root(repo_root);
-    let ids = migration_ids(&ids.iter().map(|id| id.to_string()).collect::<Vec<_>>());
-    for id in &ids {
+    for &id in ids {
         if id.starts_with("audiocpp-") && !manifest.iter().any(|c| c.id == id) {
             return Err(format!("unsupported audio.cpp build: {id}"));
         }
@@ -505,7 +505,7 @@ mod eng_setup {
         assert!(!super::manifest().iter().flat_map(|c| c.files).any(|f| f.url.contains("/transcribe.cpp/")));
     }
 
-    fn fixture(id: &'static str, path: &'static str, bytes: &[u8], extract: Extract) -> Component {
+    pub(super) fn fixture(id: &'static str, path: &'static str, bytes: &[u8], extract: Extract) -> Component {
         let size = bytes.len() as u64;
         let file = FileSpec {
             url: "https://example.invalid/offline", dest_rel: path, size, extract,

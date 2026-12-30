@@ -1,6 +1,7 @@
 import { act, createElement } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mount } from "./support/mounted";
+import { block as makeBlock, project as makeProject, settings, take } from "./support/factories";
 import StyleEditor from "../src/components/performance/StyleEditor";
 import { ActingContext } from "../src/lib/performance/editor";
 import { useActingSession } from "../src/lib/performance/session";
@@ -25,13 +26,13 @@ const ipc: PerformanceIPC = {
 };
 connectPerformance(ipc, () => true);
 
-const original = { n: 1, file: "old.flac", key: "old", created: 5 };
-const block = { id: "b", text: "Hello", active: 1, takes: [original] };
-const project = {
-  chapters: [{ blocks: [block] }], reading_revisions: { "b@1": "Hello" },
+const original = take(1, { file: "old.flac", key: "old", created: 5, text: "Hello" });
+const project = makeProject([makeBlock("b", "Hello", [original], { speaker: "actor" })], {
+  settings: settings({ lang: "en" }), reading_revisions: { "b@1": "Hello" },
   performance: { bindings: [{ blockId: "b", mode: "inherit", reading: { approved: true, selected: { id: "b", rev: 1 } },
-    languagePlan: { speechLang: { effective: "en" } } }] },
-} as unknown as SpeechProject;
+    languagePlan: { speechLang: { effective: "en" } } }] } as SpeechProject["performance"],
+});
+const block = project.chapters[0].blocks[0];
 const installed = { project, revision: 4, current: () => true, sending: () => false };
 const close = vi.fn();
 function Editor({ pid, snapshot = installed }: { pid: string; snapshot?: typeof installed }) {
@@ -79,14 +80,16 @@ beforeEach(() => {
     if (operation === "accept") return { accepted: true };
     throw Error(operation);
   });
-  vi.spyOn(speechApi, "peek").mockImplementation(async () => ({
-    chapters: [{ blocks: [{ ...block, takes: [original, {
-      n: 2, key: "render", source: "managed", duration: 1, qc: { passed: true, text_checked: true },
-    }] }] }],
-    performance: { takes: [{ blockId: "b", take: 2, planId: request, renderKey: "render", targetKey: "target",
-      recipeHash: "hash", qc: "passed" }] },
+  vi.spyOn(speechApi, "peek").mockImplementation(async () => makeProject([{ ...block, takes: [original, take(2, {
+    key: "render", source: "managed", duration: 1, text: block.text,
+    qc: { passed: true, text_checked: true, heard: block.text, wer: 0, words: 1, inserted: 0, deleted: 0,
+      substituted: 0, similarity: null, similar: null, issues: [] },
+  })] }], {
+    settings: project.settings, reading_revisions: project.reading_revisions,
+    performance: { ...project.performance, takes: [{ blockId: "b", take: 2, planId: request, renderKey: "render", targetKey: "target",
+      recipeHash: "hash", qc: "passed" }] } as SpeechProject["performance"],
     _managed_takes: [{ block_id: "b", take: 2, plan_id: request, recipe_hash: "hash", managed: true }],
-  } as unknown as SpeechProject));
+  }));
   vi.stubGlobal("Audio", class {
     currentTime = 1;
     constructor() { audio = this as unknown as HTMLAudioElement; }
@@ -160,18 +163,20 @@ it("retains the ticket, not the approval, when the publication notice installs t
   await listen();
   await click("fk040.check");
   const fresh = await speechApi.peek("book");
-  fresh.performance!.bindings = project.performance!.bindings;
-  fresh.reading_revisions = project.reading_revisions;
   const snapshot = { ...installed, revision: 5, project: fresh };
   await view.rerender(createElement(Editor, { pid: "book", snapshot }));
   await click("fk040.title");
   await click("fk040.status");
   expect(send.mock.calls.at(-1)?.slice(2)).toEqual([4, "status", { request_id: request }]);
   expect(buttons("fk040.accept")[0].disabled).toBe(true);
+  expect(buttons("fk040.check")[0].disabled).toBe(true);
+  expect(send.mock.calls.some(call => call[3] === "accept")).toBe(false);
   await listen();
+  const renewed = crypto.randomUUID();
+  send.mockResolvedValueOnce({ confirmation: renewed });
   await click("fk040.check");
   await click("fk040.accept");
-  expect(send.mock.calls.at(-1)?.slice(2)).toEqual([5, "accept", { request_id: request, confirmation }]);
+  expect(send.mock.calls.at(-1)?.slice(2)).toEqual([5, "accept", { request_id: request, confirmation: renewed }]);
 });
 
 it.each(["tab", "project", "window", "blur"])("drops delayed recheck after changing %s", async change => {

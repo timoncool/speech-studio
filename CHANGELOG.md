@@ -6,13 +6,6 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
-### Fixed
-
-- **Turkish help.** The complete voice transfer guide is available offline in Help and through the local agent guide.
-- **Book quality.** Recheck a recorded take that failed its quality review after changing strictness, without synthesizing it again. Missing audio, stale edits and synthesis failures are excluded.
-- **Transcription.** Applying selected words from a second recognition pass preserves the original punctuation, line breaks and untouched timings.
-- **Assistant and Live.** The chat model and next Live profile have separate labels. A pending profile no longer lets an ordinary turn or a second microphone request interrupt a duplex session.
-
 ### Added
 
 - **Agent proposals.** Review or decline suggestions in the current speech editor. Opening a suggestion does not start recording, render audio or approve a take.
@@ -36,6 +29,16 @@ release notes on GitHub are taken from the release's section.
 
 ### Fixed
 
+- **Turkish help.** The complete voice transfer guide is available offline in Help and through the local agent guide.
+- **Book quality.** Recheck a recorded take that failed its quality review after changing strictness, without synthesizing it again. Missing audio, stale edits and synthesis failures are excluded.
+- **Transcription.** Applying selected words from a second recognition pass preserves the original punctuation, line breaks and untouched timings.
+- **Assistant and Live.** The chat model and next Live profile have separate labels. A pending profile no longer lets an ordinary turn or a second microphone request interrupt a duplex session.
+
+- **Project creation.** Set a separate paragraph block limit for pasted text. Roles from the cast are available even before their first line.
+- **Keyboard navigation.** Hub notices keep focus and keyboard priority when the editor underneath changes. Help restores focus when closed.
+- **Model setup.** Checking VoxCPM2 no longer requests engine status when the model is absent. Explicit CPU and Vulkan builds no longer depend on CUDA detection.
+- **Recordings and pronunciation.** Extract FLAC samples while protecting the recording against replacement. Check rendered speech against changes to Russian ё, pronunciation and the spoken form of markup.
+- **Live playback.** Use played audio rather than queued audio for Haru acknowledgements. Resume Amphion after an acknowledged interruption and the end of the user’s turn.
 - **Expression favourites.** Open blocks share the same favourites. An unreadable list or a storage error no longer prevents editing the text.
 - **Role styles.** The style editor offers the most recent undo operation with a separate confirmation. A change of role or revision clears that confirmation.
 - **Windows packaging.** Verify the six bundled runtime libraries in staging and reject missing, skipped or mismatched setup checks.

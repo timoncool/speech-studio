@@ -13,6 +13,8 @@ function Live() {
 }
 
 afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
   proposeProfile(null);
@@ -39,6 +41,7 @@ async function fixture(sampleRate: number, failure = "") {
   const calls: string[] = [];
   const starts: unknown[] = [];
   const receipts: unknown[] = [];
+  const acknowledge = vi.fn(async (frames: number) => Response.json({ played_frames: frames }));
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url, location.href).pathname;
     if (path === "/setup/status") return Response.json({ engine_capabilities: { schema: 1, routes: [route] } });
@@ -53,7 +56,7 @@ async function fixture(sampleRate: number, failure = "") {
     if (path === "/speech/listen/playback") {
       const body = JSON.parse(String(init.body));
       receipts.push(body);
-      return Response.json({ played_frames: body.played_frames });
+      return acknowledge(body.played_frames);
     }
     return Response.json({ running: false, lines: [] });
   });
@@ -118,8 +121,86 @@ async function fixture(sampleRate: number, failure = "") {
     emit("reply_start", id);
     emit("pcm", id, { sample_rate: 24000, frame_index: 0, samples: Array(3200).fill(sample) });
   }
-  return { ui, view, select, choose, click, emit, play, session, nodes, clock, starts, calls, streams, mic, receipts };
+  return { ui, view, select, choose, click, emit, play, session, nodes, clock, starts, calls, streams, mic, receipts, acknowledge };
 }
+
+it.each([44100, 48000])("reports a continuous 12 second Haru reply from the output clock at %i Hz", async rate => {
+  const f = await fixture(rate);
+  await f.choose(HARU);
+  await f.click();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let output = 0;
+  f.clock.getOutputTimestamp = () => ({ contextTime: output });
+  f.emit("reply_start", "long");
+  const samples = Array(24000).fill(100);
+  for (let second = 0; second < 13; second++) {
+    f.emit("pcm", "long", { sample_rate: 24000, frame_index: second * 24000, samples });
+  }
+  f.clock.currentTime = 0.5;
+  await vi.advanceTimersByTimeAsync(100);
+  expect(f.receipts).toEqual([]);
+  for (let tick = 1; tick <= 48; tick++) {
+    output = f.nodes[0].at + tick / 4 + 0.1 / rate;
+    f.clock.currentTime = output + 0.1;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(f.receipts).toHaveLength(tick);
+    expect(f.receipts.at(-1)).toEqual({ ...f.session, reply_id: "long", played_frames: tick * 6000, interrupted: false });
+  }
+  f.emit("reply_end", "long");
+  output += 0.25;
+  await vi.advanceTimersByTimeAsync(250);
+  expect(f.receipts).toHaveLength(48);
+  await f.click();
+  await f.ui.unmount();
+});
+
+it.each([200, 409])("serializes a single cut behind late progress (%i) and drops queued progress", async status => {
+  const f = await fixture(48000);
+  await f.choose(HARU);
+  await f.click();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
+  let settle!: (response: Response) => void;
+  f.acknowledge.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
+  f.play("old", 10);
+  f.clock.currentTime = 0.1;
+  await vi.advanceTimersByTimeAsync(50);
+  f.clock.currentTime = 0.125;
+  await vi.advanceTimersByTimeAsync(50);
+  f.clock.currentTime = 0.15;
+  f.emit("yield", "old", { receipt_required: true });
+  f.emit("yield", "old", { receipt_required: true });
+  f.play("new", 20);
+  expect(f.receipts).toEqual([{ ...f.session, reply_id: "old", played_frames: 1200, interrupted: false }]);
+  settle(Response.json(status === 200 ? { played_frames: 1200 } : { error: "stale_reply" }, { status }));
+  await act(async () => {});
+  expect(warning).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
+  expect(f.receipts[1]).toEqual({ ...f.session, reply_id: "old", played_frames: 2400, interrupted: true });
+  f.clock.currentTime = 0.25;
+  await vi.advanceTimersByTimeAsync(100);
+  expect(f.receipts).toHaveLength(3);
+  expect(f.receipts[2]).toEqual({ ...f.session, reply_id: "new", played_frames: 1200, interrupted: false });
+  await f.click();
+  await f.ui.unmount();
+});
+
+it("stops playback and surfaces rejection of active progress", async () => {
+  const f = await fixture(48000);
+  await f.choose(HARU);
+  await f.click();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const failed = vi.fn();
+  window.addEventListener("speech:aloud-error", failed, { once: true });
+  f.acknowledge.mockResolvedValueOnce(Response.json({ error: "invalid_frames" }, { status: 400 }));
+  f.play("bad", 10);
+  f.clock.currentTime = 0.1;
+  await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+  expect(failed).toHaveBeenCalledTimes(1);
+  expect(f.nodes[0].stop).toHaveBeenCalledTimes(1);
+  expect(f.receipts).toHaveLength(1);
+  await f.ui.unmount();
+});
 
 it.each([48000, 44100])("two corrections at %i Hz", async rate => {
   const f = await fixture(rate);

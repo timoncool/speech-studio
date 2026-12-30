@@ -75,7 +75,7 @@ beforeEach(() => {
   status = {
     active: a, ready: false, queue: { revision: 1, items: [a] }, freeBytes: 97000,
     gpu: { cards: [], cudaBuild: true },
-    components: ["audio8", "qwen3-tts", q8, "ruaccent", "gemma", "gemma-q5_0"].map(id => ({
+    components: ["audio8", "qwen3-tts", q8, "ruaccent", "gemma", "gemma-q5_0", MAT3].map(id => ({
       id, name: id, delivery: "download", requirement: "optional", installed: id === "qwen3-tts",
       fitsVram: id !== "gemma-q5_0", size: id === q8 ? 16000 : 9000, bytesOnDisk: 3000, spaceNeeded: 18000, vram: 32000,
     })),
@@ -226,7 +226,7 @@ it("refreshes stale pause and targets resume and retry by attempt", async () => 
 });
 
 it("adds B then C on first run without declaring readiness", async () => {
-  const fetch = vi.fn(async (_input: string, _init: RequestInit) => Response.json({ ok: true }));
+  const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ ok: true }));
   vi.stubGlobal("fetch", fetch);
   const stage = vi.spyOn(useStore.getState(), "setStage");
   const { container, rerender } = await mount(<FirstRun />);

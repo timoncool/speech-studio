@@ -416,8 +416,11 @@ export class LivePlayer {
       this.cancel((other) => other === take);
       this.playbackError(error);
     });
-    const earliest = Math.max(this.ctx.currentTime + 0.05, this.playing.at(-1)?.until ?? 0);
-    const at = take.duplex ? Math.ceil(earliest * rate) / rate : earliest;
+    const previous = this.playing.at(-1);
+    const earliest = Math.max(this.ctx.currentTime + 0.05, previous?.until ?? 0);
+    // The previous duplex boundary is already frame-aligned; rounding up again can insert a frame.
+    const aligned = previous?.take === take && earliest === previous.until;
+    const at = take.duplex && !aligned ? Math.ceil(earliest * rate) / rate : earliest;
     this.playing.push(this.schedule(take, from + skip, samples.subarray(skip), rate, at));
     take.next = from + samples.length;
   }

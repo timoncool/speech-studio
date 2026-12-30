@@ -1285,16 +1285,17 @@ pub(crate) fn test_ready_project(root: &Path, name: &str, script: &str) -> (Spee
     let keys = super::keys(&p, &project);
     let dir = super::takes_dir(&p, &pid);
     std::fs::create_dir_all(&dir).unwrap();
-    let samples: Vec<f32> = (0..SR).map(|i| 0.2 * (i as f32 * 0.08).sin()).collect();
-    for block in project.chapters.iter_mut().flat_map(|c| &mut c.blocks) {
+    let samples: Vec<f32> = (0..SR / 2).map(|i| 0.2 * (i as f32 * 0.08).sin()).collect();
+    for (index, block) in project.chapters.iter_mut().flat_map(|c| &mut c.blocks).enumerate() {
+        let samples = &samples[..if index % 2 == 0 { samples.len() / 2 } else { samples.len() }];
         let file = format!("{}.wav", block.id);
-        crate::audio::wavio::write_mono_f32(&dir.join(&file), &samples, SR).unwrap();
+        crate::audio::wavio::write_mono_f32(&dir.join(&file), samples, SR).unwrap();
         let bytes = std::fs::metadata(dir.join(&file)).unwrap().len();
         block.active = Some(1);
         block.review = "approved".into();
         block.approved_take = Some(1);
         block.takes.push(Take {
-            n: 1, file, duration: 1.0, text: block.text.clone(), key: keys[&block.id].clone(), bytes,
+            n: 1, file, duration: samples.len() as f64 / SR as f64, text: block.text.clone(), key: keys[&block.id].clone(), bytes,
             ..Default::default()
         });
     }

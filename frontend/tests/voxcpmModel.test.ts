@@ -7,7 +7,7 @@ import type { SetupComponent, SetupStatus, VoiceEntry, VoiceListing } from "../s
 import { refreshEngines } from "../src/lib/engines";
 import i18n, { LANGS } from "../src/lib/i18n";
 import { SETTINGS_CHANGED } from "../src/lib/mcpBridge";
-import type { EngineCaps } from "../src/lib/speech";
+import { MAT3, type EngineCaps } from "../src/lib/speech";
 import { mount } from "./support/mounted";
 
 vi.hoisted(() => {
@@ -19,6 +19,7 @@ vi.hoisted(() => {
 
 const initialLanguage = i18n.language;
 const id = "voxcpm2";
+const digest = "a".repeat(64);
 const selector = '[data-model="voxcpm2"]';
 const vox: EngineCaps = {
   id, name: "VoxCPM2", languages: ["en"], params: [], seed_modes: [], tag_format: "",
@@ -84,7 +85,7 @@ function server() {
         if (state.statusError) return new Response(state.statusError, { status: 503 });
         return Response.json(status);
       case "GET /setup/catalogue":
-        return Response.json({ revision: 1, status: "current", can_rollback: false });
+        return Response.json({ revision: 1, status: "current", can_rollback: false, digest: "packages" in status ? digest : undefined });
       case "GET /engine/capabilities":
         return Response.json({ selection: { tts_provider: "local", tts: "q6_k", drama_vram_gb: "8" } });
       case "GET /engines":
@@ -123,6 +124,33 @@ function click(parent: Element, label: string) {
   expect(button?.disabled, label).toBe(false);
   return act(async () => button!.click());
 }
+
+it("skips uninstalled VoxCPM2 but shares MAT's engine read on reopen", async () => {
+  const api = server();
+  const models = await mount(createElement(ModelsSection));
+  expect(message()).toBe(i18n.t("settings.notInstalled"));
+  await reload();
+  expect(api.reads).toBe(0);
+  Object.assign(api.status, { packages: [{
+    unitId: MAT3, releaseId: "mat-int8", variant: "int8", kind: "model", family: MAT3,
+    version: "3.0", backend: "cpu", label: { en: MAT3 }, digest,
+    installedReleaseId: null, selectedReleaseId: null, runningReleaseId: null, previousReleaseId: null,
+    held: false, busy: false, restartRequired: false, reason: null,
+    downloadBytes: 1024, dependencies: [], actions: ["install"],
+  }] });
+  await reload();
+  expect(models.container.textContent).toContain(i18n.t("mat3.title"));
+  expect(api.reads).toBe(1);
+  await models.unmount();
+  api.install();
+  await mount(createElement(ModelsSection));
+  expect(message()).toBe(i18n.t("settings.voxcpm2.ready"));
+  expect(api.reads).toBe(2);
+  expect(api.writes).toEqual([]);
+  Reflect.deleteProperty(api.status, "packages");
+  await reload();
+  expect(api.reads).toBe(2);
+});
 
 it("distinguishes a pending read, a missing engine and a missing component across refresh and reopen", async () => {
   const api = server();
@@ -281,6 +309,7 @@ it.each(["external", "download"])("checks engines once when installation finishe
   api.engines = [higgs, { ...vox, unavailable: "Missing GGUF" }];
   const first = await mount(createElement(ModelsSection));
   expect(message()).toBe(i18n.t("settings.notInstalled"));
+  expect(api.reads).toBe(0);
   const change = vi.fn();
   const picker = await mount(createElement(EngineSelect, {
     value: "higgs", onChange: change, voice: "Saved", lang: "en", label: "Engine",
@@ -354,6 +383,15 @@ it.each(["Missing GGUF", null])("rechecks external installations instead of reus
     onRender: () => { if (row()) commits.push(message()); },
   }, createElement(ModelsSection)));
   expect(message()).toBe(i18n.t("settings.notInstalled"));
+  expect(api.reads).toBe(0);
+  const change = vi.fn();
+  const picker = await mount(createElement(EngineSelect, {
+    value: "higgs", onChange: change, voice: "Saved", lang: "en", label: "Engine",
+    inherit: "Project", inheritEngine: "higgs", projectEngine: "higgs",
+  }));
+  const option = () => picker.container.querySelector<HTMLOptionElement>('option[value="voxcpm2"]')!;
+  expect(option().disabled).toBe(previous !== null);
+  expect(api.reads).toBe(1);
   commits.length = 0;
   const reads = api.reads;
   let finish!: (response: Response) => void;
@@ -366,6 +404,8 @@ it.each(["Missing GGUF", null])("rechecks external installations instead of reus
   expect(message()).toBe(i18n.t("settings.voxcpm2.checking"));
   const unavailable = previous === null ? "Service offline" : null;
   await act(async () => finish(Response.json({ engines: [higgs, { ...vox, unavailable }] })));
+  expect(option().disabled).toBe(unavailable !== null);
+  expect(change).not.toHaveBeenCalled();
   expect(message()).toBe(unavailable === null
     ? i18n.t("settings.voxcpm2.ready")
     : i18n.t("settings.voxcpm2.unavailable", { reason: unavailable }));
@@ -393,7 +433,8 @@ it("requires a fresh click when a component returns after disappearing during co
   expect(api.writes).toEqual([]);
 });
 
-it("localizes the visible row, availability and download controls in six languages", async () => {
+it("localizes the visible row, availability and download controls in seven languages", async () => {
+  expect(LANGS).toHaveLength(7);
   const api = server();
   await mount(createElement(ModelsSection));
   const reason = "Service offline";

@@ -61,10 +61,11 @@ pub(super) fn listen_process_tools() -> [Tool; 2] {
         }
         let pid = args["pid"].as_str().ok_or("invalid pid")?;
         if !crate::platform::workspace::is_pid(pid) { return Err("invalid pid".into()); }
-        let request: crate::listening::process::Request = serde_json::from_value(body_without(args, &["pid"]))
+        let body = body_without(args, &["pid"]);
+        let request: crate::listening::process::Request = serde_json::from_value(body.clone())
             .map_err(|e| format!("invalid preview arguments: {e}"))?;
         request.validate()?;
-        post(format!("/listen/{pid}/process"), json!(request))
+        post(format!("/listen/{pid}/process"), body)
     };
     [process, audio]
 }

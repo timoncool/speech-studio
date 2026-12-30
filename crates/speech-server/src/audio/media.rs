@@ -902,6 +902,16 @@ pub fn keep_audio_ranges(src: &Path, dst: &Path, keep: &[(f64, f64)]) -> Result<
     if keep.is_empty() {
         return Err("nothing to keep".into());
     }
+    if let [(start, end)] = keep {
+        let filter = format!("atrim=start={start:.3}:end={end:.3},asetpts=PTS-STARTPTS");
+        return dub_core::atomic::write_with(dst, |tmp| {
+            run_ff(&[
+                OsStr::new("-y"), OsStr::new("-i"), src.as_os_str(),
+                OsStr::new("-map"), OsStr::new("0:a:0"), OsStr::new("-af"), OsStr::new(&filter),
+                OsStr::new("-c:a"), OsStr::new("flac"), OsStr::new("-f"), OsStr::new("flac"), tmp.as_os_str(),
+            ])
+        });
+    }
     let mut graph = String::new();
     for (i, (a, b)) in keep.iter().enumerate() {
         graph.push_str(&format!("[0:a:0]atrim=start={a:.3}:end={b:.3},asetpts=PTS-STARTPTS[k{i}];"));
