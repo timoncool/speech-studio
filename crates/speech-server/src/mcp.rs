@@ -1129,6 +1129,8 @@ mod tests {
             let ok = StatusCode::OK;
             let prompts = profile_request(&path, "prompts/list", json!({}), false, ok).await;
             let resources = profile_request(&path, "resources/list", json!({}), true, ok).await;
+            let tools = profile_request(&path, "tools/list", json!({}), true, ok).await;
+            let has_guide = tools["result"]["tools"].as_array().unwrap().iter().any(|tool| tool["name"] == "studio_guide");
             let has_prompt = |name: &str| prompts["result"]["prompts"].as_array().unwrap().iter().any(|p| p["name"] == name);
             let has_resource = |uri: &str| resources["result"]["resources"].as_array().unwrap().iter().any(|r| r["uri"] == uri);
             assert!(has_prompt("studio"));
@@ -1144,7 +1146,7 @@ mod tests {
                 assert!(!text.trim().is_empty(), "{uri}");
                 if let Some(topic) = uri.strip_prefix(guides::GUIDE_URI) {
                     assert_eq!(text, guides::guide(topic).unwrap());
-                    if id == "full" {
+                    if has_guide {
                         let args = json!({"name":"studio_guide","arguments":{"topic":topic}});
                         let call = profile_request(&path, "tools/call", args, true, ok).await;
                         assert_eq!(call["result"]["content"][0]["text"], text, "{topic}");
@@ -1159,6 +1161,11 @@ mod tests {
             let unknown = json!({"uri":"studio://guide/voice-transfer-unknown"});
             let denied = profile_request(&path, "resources/read", unknown, true, ok).await;
             assert_eq!(denied["error"]["code"], -32002);
+            if has_guide {
+                let args = json!({"name":"studio_guide","arguments":{"topic":"voice-transfer-unknown"}});
+                let denied = profile_request(&path, "tools/call", args, true, ok).await;
+                assert_eq!(denied["result"]["isError"], true, "{id}: {denied}");
+            }
             assert_eq!(has_resource("studio://guide/tags"), matches!(id, "full" | "audiobook" | "podcast"));
             for (task, prompt) in [("podcast", "write_podcast"), ("audiobook", "make_audiobook")] {
                 let enabled = id == "full" || id == task;
