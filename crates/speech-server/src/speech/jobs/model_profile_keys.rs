@@ -15,6 +15,75 @@ fn fixture(root: &Path) -> (SpeechPaths, SpeechProject) {
 }
 
 #[test]
+fn mat3_host_book_options_and_manual_stress_are_local() {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, mut book) = fixture(root.path());
+    book.settings.engine = speech_engines::catalog::MAT3.into();
+    book.settings.lang = "ru".into();
+    book.settings.params.seed_mode = "fixed".into();
+    book.chapters[0].blocks[0].text = "З+амок.".into();
+    book.chapters[0].blocks[1].text = "Зам+ок.".into();
+    let cache = KeyLru::default();
+    let read = |book: &SpeechProject| {
+        let keys = keys_cached_in(&paths, book, &cache);
+        book.blocks().map(|b| {
+            let key = &keys[&b.id];
+            assert_eq!(key.len(), 20);
+            let options = prep_opts(&paths, book, "ru", book.engine_of(b), None, &[], false);
+            let prepared = preparation::prepare(&b.text, &options).unwrap();
+            assert_eq!(prepared.engine_text, b.text);
+            assert_eq!(local_phrases(&prepared.text, "ru", book.engine_of(b), 200).0[0].0, b.text);
+            key.clone()
+        }).collect::<Vec<_>>()
+    };
+    let baseline = read(&book);
+    for (key, value) in [("gender", "male"), ("emotion", "happy"), ("style", "calm"),
+        ("ref_mode", "auto"), ("prev_text", "Вчера."), ("seed", "12")]
+    {
+        let mut params = book.settings.params.clone();
+        if key == "seed" { params.seed = 12; } else { params.mat3.insert(key.into(), value.into()); }
+        book.chapters[0].blocks[0].params = Some(params);
+        let changed = read(&book);
+        assert_ne!(baseline[0], changed[0], "{key}");
+        assert_eq!(baseline[1], changed[1]);
+    }
+}
+
+#[test]
+#[ignore = "requires the verified Speech Mat-TTS release and installed generations"]
+fn mat3_host_real_book_two_scenes() -> Result<(), String> {
+    let root = PathBuf::from(std::env::var("MAT_ROOT").map_err(|e| e.to_string())?);
+    let (mut paths, mut book) = fixture(&root);
+    paths.models_root = crate::app::models_root(&root);
+    book.settings.engine = speech_engines::catalog::MAT3.into();
+    book.settings.lang = "ru".into();
+    book.settings.params.seed_mode = "fixed".into();
+    let mut first = book.settings.params.clone();
+    first.mat3.insert("prev_text".into(), "Вчера я уехал.".into());
+    first.mat3.insert("style".into(), "calm".into());
+    book.chapters[0].blocks[0].params = Some(first);
+    book.chapters[0].blocks[0].text = "За рекой стоял з+амок.".into();
+    book.chapters[0].blocks[1].text = "Наконец наступила весна.".into();
+    let pid = sp::new_id();
+    let render = |index: usize| -> Result<Vec<f32>, String> {
+        let block = &book.chapters[0].blocks[index];
+        let (key, captured) = attempt_key(&paths, &book, block)?;
+        let snapshot = captured?.ok_or("missing Mat-TTS snapshot")?;
+        assert_eq!(key, keys_checked(&paths, &book)?[&block.id]);
+        let (samples, _, take) = synth_local(&paths, &pid, &book, block, 1, &[], None, Some(&snapshot))?;
+        assert_eq!(take.engine, snapshot.tag());
+        assert!(samples.iter().all(|s| s.is_finite()));
+        assert!(samples.iter().any(|s| s.abs() > 0.01));
+        Ok(samples)
+    };
+    let independent = render(1)?;
+    assert_ne!(render(0)?, independent);
+    assert_eq!(render(1)?.len(), independent.len());
+    tts_host::unload();
+    Ok(())
+}
+
+#[test]
 fn cached_role_edit_reopen_and_undo() {
     let root = tempfile::tempdir().unwrap();
     let (p, mut book) = fixture(root.path());

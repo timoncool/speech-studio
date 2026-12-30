@@ -182,6 +182,11 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
     if model.get("backend").is_some_and(|b| b != &health["backend"]) {
         return Err("backend_conflict");
     }
+    if entry.family == "mat_tts_v3" && (model["family"] != entry.family || model["task"] != "tts"
+        || model["mode"] != "streaming" || health["status"] != "ok")
+    {
+        return Err("unsupported_mode");
+    }
     if model.get("mode").is_some_and(|mode| mode != &json!(entry.mode))
         || model.get("task").is_some_and(|task| task != entry.task.as_str())
         || model.get("family").is_some_and(|family| family != entry.family.as_str())
@@ -199,7 +204,8 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
             | ("parakeet_tdt", "parakeet_tdt.offline_mode") => &mut session,
             ("gigaam_asr", "endpoint_silence_ms") if entry.mode == Mode::Streaming => &mut request,
             ("gigaam_asr", "audio_chunk_mode" | "audio_chunk_duration_sec") if entry.mode == Mode::Offline => &mut request,
-            ("audio8_tts", "stream_chunk_frames" | "seed") | ("qwen3_tts", "text_conditioning_mode")
+            ("mat_tts_v3", "seed" | "gender" | "emotion" | "style" | "prev_text" | "ref_mode")
+            | ("audio8_tts", "stream_chunk_frames" | "seed") | ("qwen3_tts", "text_conditioning_mode")
             | ("crisperwhisper", "transcription_mode" | "return_timestamps")
             | ("gigaam_asr", "return_timestamps") => &mut request,
             _ => continue,
@@ -227,6 +233,13 @@ fn inspect(row: &mut Value, entry: &ModelEntry, build: Build, observation: Check
         return Err("unsupported_mode");
     }
     let (session, request) = parameters(entry, observation)?;
+    if entry.family == "mat_tts_v3" {
+        acpp::mat3::verify_build(build, entry, &observation.config.exe, &observation.health, &request)
+            .map_err(|error| {
+                tracing::warn!("Mat-TTS: {error}");
+                "unsupported_build"
+            })?;
+    }
     row["running"] = true.into();
     row["backend"] = json!(acpp::backend_key(build.backend()));
     row["actual_device"] = json!(observation.config.device);
@@ -336,6 +349,24 @@ fn planned_capabilities(root: &Path, library: &Path, entry: &ModelEntry) -> Resu
 pub(crate) fn check_speech(config: &ServerConfig, expected: &ModelEntry, row: &mut Value,
     build: Build, cancel: &std::sync::atomic::AtomicBool) -> Result<(), String>
 {
+    let observation = speech_observation(config, cancel)?;
+    inspect(row, expected, build, Ok(&observation))?;
+    row["reason"] = Value::Null;
+    row["usable"] = true.into();
+    Ok(())
+}
+
+pub(crate) fn check_mat3(server: &Arc<acpp_server::Server>, expected: &ModelEntry, build: Build,
+    cancel: &std::sync::atomic::AtomicBool) -> Result<(), String>
+{
+    let config = acpp::instance_config(server)?;
+    let observation = speech_observation(&config, cancel)?;
+    inspect(&mut json!({}), expected, build, Ok(&observation))?;
+    crate::app::hub::device::observe(server, &observation.health, &observation.models);
+    Ok(())
+}
+
+fn speech_observation(config: &ServerConfig, cancel: &std::sync::atomic::AtomicBool) -> Result<Observation, String> {
     let port = local_port(config)?;
     let read = |endpoint: &str| -> Result<Value, String> {
         let bytes = acpp::request_local(&format!("http://127.0.0.1:{port}/{endpoint}"), None,
@@ -343,12 +374,8 @@ pub(crate) fn check_speech(config: &ServerConfig, expected: &ModelEntry, row: &m
         if bytes.len() > LIMIT { return Err("probe_failed".into()); }
         serde_json::from_slice(&bytes).map_err(|e| e.to_string())
     };
-    let observation = Observation { config: config.clone(), health: read("health")?,
-        models: read("v1/models?include_spec=true&include_params=true")? };
-    inspect(row, expected, build, Ok(&observation))?;
-    row["reason"] = Value::Null;
-    row["usable"] = true.into();
-    Ok(())
+    Ok(Observation { config: config.clone(), health: read("health")?,
+        models: read("v1/models?include_spec=true&include_params=true")? })
 }
 
 fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option<&ModelEntry>) -> Value {

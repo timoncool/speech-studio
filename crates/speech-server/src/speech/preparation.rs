@@ -38,7 +38,7 @@ impl<'a> Opts<'a> {
             entries: self.entries,
             normalize: self.normalize,
             normalize_off: self.normalize_off,
-            stress: self.stress,
+            stress: self.stress && self.engine != speech_engines::catalog::MAT3,
         }
     }
 
@@ -47,7 +47,7 @@ impl<'a> Opts<'a> {
     }
 
     pub(super) fn uses_stress_model(&self, text: &str) -> bool {
-        self.stress && crate::engines::get(self.engine).is_some_and(|e| e.reads.stress) && prep::block_lang(text, self.lang) == "ru"
+        self.core().stress && crate::engines::get(self.engine).is_some_and(|e| e.reads.stress) && prep::block_lang(text, self.lang) == "ru"
     }
 }
 
@@ -76,8 +76,24 @@ pub(super) fn prepare(text: &str, o: &Opts) -> Result<prep::Prepared, String> {
     prepare_with(text, o, |text| stress_engine::shared(o.models_root)?.annotate(text))
 }
 
+pub(super) fn mat3_text(text: &str) -> (String, crate::text::adapter::Ignored) {
+    let (marked, ignored) = crate::text::adapter::for_plain(text, "ru", true, &[]);
+    let mut output = String::new();
+    let mut chars = marked.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if chars.next_if_eq(&'\u{301}').is_some() { output.push('+'); }
+        output.push(ch);
+    }
+    (output, ignored)
+}
+
 fn prepare_with(text: &str, o: &Opts, annotate: impl FnOnce(&str) -> Result<stress::Stressed, String>) -> Result<prep::Prepared, String> {
-    speech_engines::prepare::prepare(text, &o.core(), annotate)
+    let mut prepared = speech_engines::prepare::prepare(text, &o.core(), annotate)?;
+    if o.engine == speech_engines::catalog::MAT3 {
+        if !stress::is_russian(text, o.lang) { return Err("unsupported_language".into()); }
+        (prepared.engine_text, prepared.ignored) = mat3_text(&prepared.text);
+    }
+    Ok(prepared)
 }
 
 pub(super) fn fingerprint(text: &str, o: &Opts) -> String {
@@ -158,7 +174,7 @@ fn prepare_text_with(
     // The block's language, not the project's: a Russian block in an English project gets placed stress.
     let lang = block.map_or(project.settings.lang.as_str(), |b| project.lang_of(b));
     let russian = stress::is_russian(&request.text, lang);
-    let stress = project.settings.auto_stress && russian && stress_engine::installed(&p.repo_root);
+    let stress = engine != speech_engines::catalog::MAT3 && project.settings.auto_stress && russian && stress_engine::installed(&p.repo_root);
     let options = opts(p, &project, lang, &engine, voice.as_deref(), &entries, stress);
     let mut words = Vec::new();
     let prepared = prepare_with(&request.text, &options, |text| {
@@ -171,7 +187,7 @@ fn prepare_text_with(
         prepared,
         words,
         stress_applied: stress,
-        stress_missing: project.settings.auto_stress && russian && !stress,
+        stress_missing: engine != speech_engines::catalog::MAT3 && project.settings.auto_stress && russian && !stress,
     })
 }
 

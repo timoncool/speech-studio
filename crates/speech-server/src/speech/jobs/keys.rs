@@ -164,6 +164,9 @@ impl JobSnapshot {
         let own = project.engine_of(b);
         let params = project.checked_params(b)?;
         if own != VOXCPM {
+            if own == speech_engines::catalog::MAT3 && !crate::engines::stress::is_russian(&b.text, project.lang_of(b)) {
+                return Err("unsupported_language".into());
+            }
             let selected = tts_host::RenderSnapshot::capture_for_render(&p.models_root, own, render_preset(project, b))?;
             if let Some(profile) = &params.model_profile {
                 selected.as_ref().ok_or_else(|| t!("render-model-changed"))?.select_profile(profile)?;
@@ -474,7 +477,7 @@ impl<'a> KeyBatch<'a> {
         // Cache preparation, not the compatibility verdict: even a hit must check today's selected take and file time.
         let identity = |prepared: &PreparedKey| {
             let render_only = || KeyIdentity { render: prepared.current.clone(), legacy: None };
-            if own == VOXCPM || b.match_previous.is_some() || project.params_of(b).model_profile.is_some() {
+            if own == speech_engines::catalog::MAT3 || own == VOXCPM || b.match_previous.is_some() || project.params_of(b).model_profile.is_some() {
                 return render_only();
             }
             let Some(take) = active else { return render_only() };
@@ -2753,6 +2756,11 @@ pub(crate) fn engine_tag(p: &SpeechPaths, project: &SpeechProject, engine: &str)
         crate::engines::models::DRAMA_TTS.to_string()
     } else if engine == crate::engines::supertonic::ENGINE {
         format!("{}:int8", crate::engines::supertonic::ENGINE)
+    } else if engine == speech_engines::catalog::MAT3 {
+        match crate::engines::acpp::mat3::Identity::capture(&p.models_root) {
+            Ok(identity) => identity.tag,
+            Err(error) => format!("!{engine}: {error}"),
+        }
     } else if engine == crate::engines::audio8::ENGINE {
         format!("{}:q8_0", crate::engines::audio8::ENGINE)
     } else if engine == VOXCPM {

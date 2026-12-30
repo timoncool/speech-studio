@@ -872,13 +872,18 @@ pub(crate) fn defer_unload_one(server: Arc<Server>, id: impl AsRef<str> + Send +
 }
 
 fn defer_unload_owned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'static>) {
+    defer_unload_pinned(server, ids, ());
+}
+
+fn defer_unload_pinned(server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'static>, pin: impl Send + 'static) {
     if let Some(address) = placement::address(&server) {
-        placement::defer(address, server, ids);
+        placement::defer(address, server, ids, pin);
         return;
     }
     let backend = server.config().backend;
     let pid = server.pid();
     let unload = move || {
+        let _pin = pin;
         let _one = one_at_a_time(backend_key(backend));
         if !acpp_server::SERVERS.running(backend).is_some_and(|current| Arc::ptr_eq(&server, &current)) {
             return;

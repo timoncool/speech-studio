@@ -489,6 +489,8 @@ pub fn for_window(models_root: &std::path::Path) -> Vec<Engine> {
             e.unavailable = crate::engines::models::drama_unavailable(models_root).or_else(|| (!crate::engines::models::drama_installed(models_root)).then(|| t!("render-drama-missing")));
         } else if e.id == crate::engines::supertonic::ENGINE && !crate::engines::supertonic::installed(models_root) {
             e.unavailable = Some(t!("render-supertonic-missing"));
+        } else if e.id == speech_engines::catalog::MAT3 {
+            e.unavailable = acpp::mat3::Identity::capture(models_root).err();
         } else if e.id == crate::engines::audio8::ENGINE && !crate::engines::audio8::installed(models_root) {
             e.unavailable = Some(t!("render-audio8-missing"));
         } else if e.id == speech_engines::voxcpm::ENGINE && !speech_engines::voxcpm::installed(models_root) {

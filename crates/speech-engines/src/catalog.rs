@@ -125,6 +125,35 @@ pub fn higgs() -> Engine {
 }
 
 
+pub const MAT3: &str = "mat-tts-v3";
+
+pub fn mat3() -> Engine {
+    Engine {
+        id: MAT3,
+        name: "Mat-TTS v3",
+        languages: &["ru"],
+        params: Vec::new(),
+        seed_modes: &["random", "fixed", "inc", "dec"],
+        tag_format: "",
+        tags: Vec::new(),
+        sentence_tags: &[],
+        glued_tags: &[],
+        clone: "timbre",
+        continuation: false,
+        streaming: true,
+        deterministic_seed: true,
+        max_chars: 200,
+        reads: Reads { stress: true, yo: true, phonemes: false, accent: false },
+        direction: false,
+        direction_presets_only: false,
+        presets: Vec::new(),
+        needs_voice: false,
+        ref_text_required: false,
+        ref_max_secs: None,
+        unavailable: None,
+    }
+}
+
 /// Языки файнтюна Audio8 Realistic-Air (карточка Edge0/Audio8-TTS-Realistic-Air: 23 языка, русский есть); прочее — авто.
 const AUDIO8_LANGS: &[&str] = &["ru", "en", "zh", "ja", "ko", "de", "fr", "es", "it", "pt", "pl", "nl", "ar", "fi", "hi", "id", "ms", "no", "sv", "th", "tr", "vi", "yue"];
 
@@ -391,7 +420,7 @@ pub fn tag_texts(engine: &Engine) -> Vec<String> {
 }
 
 pub fn all() -> Vec<Engine> {
-    vec![higgs(), audio8(), voxcpm(), drama(), supertonic(), qwen(), qwen_stress(), openrouter(), catalog("google", "Google Gemini"), catalog("fal", "fal.ai"), catalog("runware", "Runware")]
+    vec![higgs(), audio8(), mat3(), voxcpm(), drama(), supertonic(), qwen(), qwen_stress(), openrouter(), catalog("google", "Google Gemini"), catalog("fal", "fal.ai"), catalog("runware", "Runware")]
 }
 
 /// Облачные движки: модель и голос у них — одна настройка на проект.

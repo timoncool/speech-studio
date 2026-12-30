@@ -83,7 +83,8 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
     -> Result<(String, Option<String>), String>
 {
     let model = if model.starts_with("higgs-custom-") { HIGGS } else { model };
-    let spec = capabilities::audio_specs().into_iter().find(|s| s.0 == model);
+    let spec = capabilities::audio_specs().into_iter().find(|s| s.0 == model)
+        .or_else(|| (model == mat3::MAT).then_some((mat3::MAT, "mat_tts_v3", "tts", acpp_server::Mode::Streaming)));
     let row = if let Some((id, family, task, mode)) = spec {
         json!({"engine":"audio.cpp", "family":family, "task":task, "mode":mode, "model":id,
             "planned_backend":backend_key(config.backend)})
@@ -623,9 +624,10 @@ fn release(address: Address, server: &Arc<Server>, ids: &[&str]) -> Result<(), S
     Ok(())
 }
 
-pub(super) fn defer(address: Address, server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'static>) {
+pub(super) fn defer(address: Address, server: Arc<Server>, ids: Vec<impl AsRef<str> + Send + 'static>, pin: impl Send + 'static) {
     let pool = address.slot.pending.clone();
     let work = move || {
+        let _pin = pin;
         let ids: Vec<_> = ids.iter().map(AsRef::as_ref).collect();
         if let Err(error) = release(address, &server, &ids) {
             tracing::error!("audio.cpp unload: {error}");

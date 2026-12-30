@@ -1,6 +1,10 @@
 //! Keep the verified package alive for the lifetime of the server session.
 //! Only the files actually opened by the native loader are exposed.
 use super::{JobSnapshot, Lease, ModelEntry, Server};
+use super::{Build, Flow, SpeechRequest, VoiceRef};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+pub(crate) use speech_engines::catalog::MAT3 as MAT;
 use anyhow::{ensure, Context, Result};
 use std::{fs, io::{self, Read, Write}, path::Path, sync::Arc};
 
@@ -69,7 +73,210 @@ fn stage(
     Ok(())
 }
 
-const MAT: &str = "mat-tts-v3";
+pub(crate) type Options = std::collections::BTreeMap<String, String>;
+
+pub(crate) fn validate(options: &Options) -> Result<(), String> {
+    for (key, value) in options {
+        let valid = match key.as_str() {
+            "gender" => matches!(value.as_str(), "any" | "male" | "female"),
+            "emotion" => matches!(value.as_str(), "neutral" | "happy" | "angry" | "sad" | "surprised" | "fear" | "ironic" | "disgust"),
+            "style" => matches!(value.as_str(), "normal" | "whisper" | "shout" | "cheerful" | "calm" | "tense" | "sarcastic" | "tender"),
+            "ref_mode" => matches!(value.as_str(), "auto" | "speaker_only" | "always_ref"),
+            "prev_text" => true,
+            _ => false,
+        };
+        if !valid { return Err(format!("invalid Mat-TTS option {key}")); }
+    }
+    Ok(())
+}
+
+fn request(text: &str, lang: &str, seed: u64, wav: Option<&Path>, options: &Options) -> Result<SpeechRequest, String> {
+    if !crate::engines::stress::is_russian(text, if lang.is_empty() { "auto" } else { lang }) {
+        return Err("unsupported_language".into());
+    }
+    validate(options)?;
+    let voice = wav.map(|path| fs::read(path).map(VoiceRef::Wav)).transpose().map_err(|e| e.to_string())?;
+    let mut request = SpeechRequest::mat_tts_v3(MAT, text, seed, voice, Duration::from_secs(90))
+        .map_err(|e| e.to_string())?;
+    for (name, value) in options {
+        request.options.insert(name.clone(), serde_json::Value::String(value.clone()));
+    }
+    Ok(request)
+}
+
+fn revision(build: Build) -> Result<&'static str, String> {
+    let asset = build.server().ok_or("missing_release")?;
+    let git = asset.url.split_once("/download/server-").and_then(|(_, tail)| tail.split_once('/'))
+        .map(|(git, _)| git).ok_or("missing Mat-TTS server revision")?;
+    ModelEntry::mat_tts_v3(MAT, Path::new(MAT), git).map_err(|e| e.to_string())?;
+    Ok(git)
+}
+
+pub(crate) fn verify_build(build: Build, entry: &ModelEntry, exe: &Path, health: &serde_json::Value,
+    request: &[String]) -> Result<()> {
+    let asset = build.server().context("missing_release")?;
+    let git = revision(build).map_err(anyhow::Error::msg)?;
+    let identify = |file: &Path| -> Result<_> {
+        Ok((file.metadata()?.len(), speech_setup::sha256_file(file, &crate::jobs::cancelled)?.context("cancelled")?))
+    };
+    let (size, digest) = identify(exe)?;
+    let folder = exe.parent().context("invalid server path")?;
+    let mut hashes = Vec::new();
+    for member in fs::read_dir(folder)? {
+        let member = member?;
+        let name = member.file_name().into_string().map_err(|_| anyhow::anyhow!("invalid server member"))?;
+        if !name.starts_with("onnxruntime") && !name.starts_with("libonnxruntime") { continue; }
+        ensure!(member.file_type()?.is_file(), "invalid Mat-TTS runtime: {name}");
+        let (bytes, hash) = identify(&member.path())?;
+        hashes.push((name, bytes, hash));
+    }
+    ensure!(!hashes.is_empty(), "missing Mat-TTS ONNX runtime");
+    hashes.sort_by(|a, b| a.0.cmp(&b.0));
+    let ort = hashes.iter().map(|(name, bytes, hash)| (name.as_str(), *bytes, hash.as_str())).collect::<Vec<_>>();
+    let params = ["seed", "gender", "emotion", "style", "prev_text", "ref_mode"];
+    ensure!(params.len() == request.len() && params.iter().all(|name| request.iter().any(|p| p == *name)),
+        "invalid Mat-TTS request parameters");
+    let observed = acpp_server::asset::MatServer {
+        url: asset.url, archive: (asset.size, asset.sha256), build,
+        os: std::env::consts::OS, arch: std::env::consts::ARCH, abi: "v1",
+        program: (size, &digest), ort: &ort, git,
+        version: health["version"].as_str().context("missing server version")?,
+        family: &entry.family, task: &entry.task, mode: entry.mode, request_params: &params,
+    };
+    observed.verify_speech(entry, health)?;
+    Ok(())
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Identity {
+    pub repo: std::path::PathBuf,
+    library: std::path::PathBuf,
+    pub placement: super::VoicePlacement,
+    pub tag: String,
+    cam: bool,
+}
+
+impl Identity {
+    pub(crate) fn capture(library: &Path) -> Result<Self, String> {
+        crate::jobs::check_cancelled()?;
+        if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_some() {
+            return Err("Mat-TTS requires a verified server".into());
+        }
+        let repo = super::tts_host::service_profile(library)?.or_else(|| library.parent().map(Path::to_owned))
+            .ok_or("invalid library")?;
+        let settings = crate::engines::models::try_load_selection(library).map_err(|e| e.to_string())?;
+        if settings.get("tts_backend").or_else(|| settings.get("local_backend"))
+            .is_some_and(|v| !matches!(v.as_str(), Some("auto" | "cpu" | "gpu" | "cuda" | "vulkan")))
+        {
+            return Err("backend_unavailable".into());
+        }
+        let build = super::build_for(crate::engines::models::server_choice(library, "tts_backend"))?;
+        let placement = super::VoicePlacement::capture(library, build, MAT, MAT)?;
+        let git = revision(placement.build)?;
+        if !settings.get("mat3_openrail").is_some_and(|v| v == "1") {
+            return Err("Mat-TTS requires OpenRAIL acceptance".into());
+        }
+        let job = super::audio_snapshot(&repo)?;
+        if !job.belongs_to(&repo, library) { return Err("generation_changed".into()); }
+        let mut tag = format!("{MAT}:int8:{git}");
+        for unit in [MAT, STRESS, super::server_unit(placement.build)] {
+            let lease = job.acquire(unit).map_err(|e| format!("{unit}: {e:#}"))?;
+            tag.push_str(&format!(":{}", lease.generation()));
+        }
+        let cam = super::selected(&job, SPEAKER)?;
+        if let Some(lease) = &cam { tag.push_str(&format!(":{}", lease.generation())); }
+        Ok(Self { repo, library: library.into(), placement, tag, cam: cam.is_some() })
+    }
+
+    pub(crate) fn verify(&self) -> Result<(), String> {
+        if Self::capture(&self.library)? != *self { return Err("generation_changed".into()); }
+        Ok(())
+    }
+}
+
+pub(crate) struct Model {
+    identity: Identity,
+    session: Session,
+    cancel: AtomicBool,
+}
+
+impl Model {
+    pub(crate) fn load(identity: &Identity) -> Result<Self, String> {
+        let root = &identity.repo;
+        let build = identity.placement.build;
+        let job = super::audio_snapshot(root)?;
+        let stop = AtomicBool::new(false);
+        let current = crate::jobs::current();
+        let cancel = current.as_ref().and_then(|job| job.probe_stop()).unwrap_or(&stop);
+        let stopped = || crate::jobs::cancelled() || cancel.load(Ordering::SeqCst);
+        identity.verify()?;
+        let settings = crate::engines::models::try_load_selection(&identity.library).map_err(|e| e.to_string())?;
+        let accepted = settings.get("mat3_openrail").is_some_and(|v| v == "1");
+        let package = prepare(root, &job, identity.cam, accepted, &stopped).map_err(|e| format!("{e:#}"))?;
+        let _gate = super::one_at_a_time_or_cancel(super::backend_key(build.backend()), cancel)?;
+        let session = package.load(revision(build)?, &stopped, |entry| {
+            let config = super::config(root, vec![entry], build);
+            super::launch_bound(root, config, build, MAT, &job, None, Some(&super::placement::Call::backend(cancel)))
+                .map_err(anyhow::Error::msg)
+        }).map_err(|e| format!("{e:#}"))?;
+        let model = Self { identity: identity.clone(), session, cancel: AtomicBool::new(false) };
+        model.check_server(cancel)?;
+        Ok(model)
+    }
+
+    fn check_server(&self, cancel: &AtomicBool) -> Result<(), String> {
+        let server = &self.session.server;
+        let entry = server.config().models.iter().find(|m| m.id == MAT).ok_or("model_missing")?;
+        let expected = ModelEntry::mat_tts_v3(MAT, self.session._package.view.path(), revision(self.identity.placement.build)?)
+            .map_err(|e| e.to_string())?;
+        if entry != &expected || server.speech_rate(MAT).map_err(|e| e.to_string())? != 24_000 {
+            return Err("generation_changed".into());
+        }
+        crate::components::capabilities::check_mat3(server, &expected, self.identity.placement.build, cancel)
+    }
+
+    pub(crate) fn checked_tag(&self) -> Result<String, String> {
+        self.identity.verify()?;
+        self.session._package.confirm(&crate::jobs::cancelled).map_err(|e| format!("{e:#}"))?;
+        super::instance_config(&self.session.server)?;
+        Ok(self.identity.tag.clone())
+    }
+
+    pub(crate) fn cancel(&self) { self.cancel.store(true, Ordering::SeqCst); }
+
+    pub(crate) fn speak(&self, text: &str, lang: &str, seed: u64, wav: Option<&Path>, options: &Options,
+        mut emit: impl FnMut(&[f32])) -> Result<Vec<f32>, String> {
+        self.cancel.store(false, Ordering::SeqCst);
+        crate::jobs::check_cancelled()?;
+        if wav.is_some() && !self.identity.cam { return Err("Mat-TTS cloning requires verified CAM++".into()); }
+        let req = request(text, lang, seed, wav, options)?;
+        let _gate = super::one_at_a_time_or_cancel(super::backend_key(self.identity.placement.build.backend()), &self.cancel)?;
+        self.checked_tag()?;
+        self.check_server(&self.cancel)?;
+        let server = &self.session.server;
+        super::speech_session(server, MAT)?;
+        let mut samples = Vec::new();
+        let result = server.speech_stream(&req, &self.cancel, &mut |chunk| {
+            if self.cancel.load(Ordering::SeqCst) { return Flow::Stop; }
+            samples.extend_from_slice(chunk);
+            emit(chunk);
+            if self.cancel.load(Ordering::SeqCst) { Flow::Stop } else { Flow::Continue }
+        });
+        if self.cancel.swap(false, Ordering::SeqCst) { return Err(crate::jobs::CANCELLED.into()); }
+        let done = result.map_err(|e| super::localize(&e))?;
+        if samples.is_empty() || samples.len() != done.samples || samples.iter().any(|sample| !sample.is_finite()) {
+            return Err("invalid Mat-TTS stream".into());
+        }
+        self.checked_tag()?;
+        Ok(samples)
+    }
+}
+
+impl Drop for Model {
+    fn drop(&mut self) {
+        super::defer_unload_pinned(self.session.server.clone(), vec![MAT], self.session._package.clone());
+    }
+}
 const STRESS: &str = "ruaccent2-small";
 const SPEAKER: &str = "mat-tts-v3-campplus";
 
@@ -93,15 +300,15 @@ impl Package {
         Ok(())
     }
 
-    pub(crate) fn load(
+    pub(crate) fn load<S: Into<Arc<Server>>>(
         self,
         revision: &str,
         stop: &dyn Fn() -> bool,
-        start: impl FnOnce(ModelEntry) -> Result<Server>,
+        start: impl FnOnce(ModelEntry) -> Result<S>,
     ) -> Result<Session> {
         ensure!(!stop(), "cancelled");
         let entry = ModelEntry::mat_tts_v3(MAT, self.view.path(), revision)?;
-        let server = start(entry)?;
+        let server = start(entry)?.into();
         let directory = self.view.path().canonicalize()?;
         ensure!(directory.parent() == Some(self.root.canonicalize()?.as_path()), "unsafe_generation");
         for spec in &self.pins {
@@ -114,16 +321,17 @@ impl Package {
             ensure!(actual == spec.sha256, "Mat-TTS SHA256: {rel}");
         }
         self.confirm(stop)?;
-        Ok(Session { server, _package: self })
+        Ok(Session { server, _package: Arc::new(self) })
     }
 }
 
-// Field order keeps the files and leases alive until the server has stopped.
+// The host transfers a package pin to the deferred unload before dropping its session.
 pub(crate) struct Session {
-    server: Server,
-    _package: Package,
+    server: Arc<Server>,
+    _package: Arc<Package>,
 }
 
+#[cfg(test)]
 impl Session {
     pub(crate) fn server(&self) -> &Server {
         &self.server
@@ -189,6 +397,24 @@ fn assemble(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mat3_host_preview_two_scenes_and_retry() {
+        let preview = request("З+амок.", "ru", 42, None, &Options::new()).unwrap();
+        assert_eq!(preview.input, "З+амок.");
+        let first = Options::from([("gender".into(), "female".into()), ("style".into(), "calm".into()),
+            ("emotion".into(), "happy".into()), ("ref_mode".into(), "auto".into()),
+            ("prev_text".into(), "Вчера.".into())]);
+        let scene = request("Привет.", "ru", 1, None, &first).unwrap();
+        assert_eq!(scene.options["prev_text"], "Вчера.");
+        let second = request("Пока.", "ru", 2, None, &Options::new()).unwrap();
+        assert_eq!(second.options.len(), 1);
+        assert_eq!(second.options["seed"], 2);
+        assert!(second.voice_ref.is_none());
+        assert!(request("Hello", "en", 2, None, &first).is_err());
+        assert!(request("Привет", "ru", 2, None, &Options::from([("style".into(), "happy".into())])).is_err());
+        assert!(ModelEntry::mat_tts_v3(MAT, Path::new(MAT), "b257ecbf").is_err());
+    }
     #[test]
     #[ignore = "needs a CUDA audio.cpp binary, installed original weights and reference WAV"]
     fn mat3_host_real_split_install() -> Result<(), Box<dyn std::error::Error>> {

@@ -131,6 +131,10 @@ fn load(p: &SpeechPaths, engine: &str, voice: Option<&str>, lang: &str) -> Resul
         if let Some(binding) = &mut binding {
             binding.bound(&loaded.checked_tag(None)?)?;
         }
+    } else if engine == speech_engines::catalog::MAT3 {
+        if !matches!(lang, "ru" | "auto" | "") { return Err("unsupported_language".into()); }
+        tts_host::mat3(&p.models_root)?;
+        return Ok(());
     } else if engine == crate::engines::audio8::ENGINE {
         tts_host::audio8(&p.repo_root, &p.models_root)?;
     } else if engine == "higgs" {

@@ -12,7 +12,11 @@ fn projected_words(prepared: &str, lang: &str, engine: &str) -> String {
 }
 
 fn local_phrases(text: &str, lang: &str, engine: &str, max_chars: usize) -> (Vec<(String, u32)>, stx::Ignored) {
-    let (say, ignored) = stx::for_engine(text, lang, engine);
+    let (say, ignored) = if engine == speech_engines::catalog::MAT3 {
+        crate::speech::preparation::mat3_text(text)
+    } else {
+        stx::for_engine(text, lang, engine)
+    };
     let phrases = if say.is_empty() { Vec::new() } else { stx::phrases(&say, max_chars) };
     (phrases, ignored)
 }
@@ -209,6 +213,8 @@ fn synth_captured_bound(
             tts_host::drama(&p.models_root)
         } else if own == crate::engines::supertonic::ENGINE {
             tts_host::supertonic(&p.repo_root, &p.models_root)
+        } else if own == speech_engines::catalog::MAT3 {
+            tts_host::mat3(&p.models_root)
         } else if own == crate::engines::audio8::ENGINE {
             tts_host::audio8(&p.repo_root, &p.models_root)
         } else {
@@ -355,7 +361,7 @@ fn synth_with_permit<E>(
         (None, None, Some(v)) => {
             // Prepare from the same immutable bundle as the card, not a name/mtime cache shared with older audio.
             let vp = crate::voices::VoicePaths { repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone() };
-            if own != VOXCPM && permit.is_none() {
+            if own != VOXCPM && own != speech_engines::catalog::MAT3 && permit.is_none() {
                 crate::voices::RenderVoice::ensure_inputs(&vp, v, project.lang_of(b), limit)?;
             }
             if generation.is_none() {
@@ -406,6 +412,7 @@ fn synth_with_permit<E>(
     let instruct = Some(b.direction.trim()).filter(|d| !d.is_empty() && (drama || crate::engines::qwen_tts::is_engine(own)));
     let spoken_lang = take_language(project, b);
     let lang = match project.lang_of(b) {
+        "auto" if own == speech_engines::catalog::MAT3 => "ru",
         "auto" => "",
         own => own,
     };
@@ -951,7 +958,9 @@ pub fn try_rule(p: &SpeechPaths, pid: &str, phrase: &str, rule: crate::text::pro
             repo_root: p.repo_root.clone(), models_root: p.models_root.clone(), voices_dir: p.voices_dir.clone(),
         };
         // Automatic transcription and alignment can themselves change the cache inputs.
-        let _access = crate::voices::RenderVoice::ensure_inputs(&paths, &voice_of, lang, limit)?;
+        if engine != speech_engines::catalog::MAT3 {
+            let _access = crate::voices::RenderVoice::ensure_inputs(&paths, &voice_of, lang, limit)?;
+        }
         let voice = crate::voices::VoiceGeneration::read(&p.voices_dir, &voice_of)?
             .ok_or_else(|| t!("voice-missing", name = voice_of.clone()))?;
         Some(std::rc::Rc::new(voice))

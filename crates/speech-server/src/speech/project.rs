@@ -2291,7 +2291,8 @@ pub(super) fn continuation_index(project: &SpeechProject) -> HashMap<&str, (&Blo
 /// own language makes the text Russian. Keys and preparation must use the same effective value: a block whose language
 /// keeps stress off must not look as though stress had shaped its sound.
 pub fn stress_applies(project: &SpeechProject, b: &Block, text: &str) -> bool {
-    project.settings.auto_stress && crate::text::stress::is_russian(text, project.lang_of(b))
+    project.engine_of(b) != speech_engines::catalog::MAT3 &&
+        project.settings.auto_stress && crate::text::stress::is_russian(text, project.lang_of(b))
 }
 
 /// Ключ синтеза блока: всё, от чего зависит звук. `engine` — движок и его модель с квантом.
@@ -2338,7 +2339,9 @@ fn key_parameters(project: &SpeechProject, b: &Block, own: &str, ref_limit: f64)
             "random" => "random".to_string(),
             mode => format!("{mode}:{}", p.seed),
         };
-        if own == supertonic::ENGINE {
+        if own == speech_engines::catalog::MAT3 {
+            format!("{seed}|{ref_limit}|{}", serde_json::to_string(&p.mat3).expect("Mat-TTS options"))
+        } else if own == supertonic::ENGINE {
             format!("{}|{}|{seed}", supertonic::inference_steps(p.steps), p.speed)
         } else {
             format!("{}|{}|{}|{}|{seed}|{ref_limit}", p.temperature, p.top_k, p.top_p, p.max_tokens)
@@ -2354,7 +2357,7 @@ fn key_parameters(project: &SpeechProject, b: &Block, own: &str, ref_limit: f64)
 }
 
 fn reference_key(project: &SpeechProject, b: &Block, source: Option<(&Block, &Take)>, ref_limit: f64) -> Option<String> {
-    let profile = project.params_of(b).model_profile.is_some();
+    let profile = project.engine_of(b) == speech_engines::catalog::MAT3 || project.params_of(b).model_profile.is_some();
     if let Some(r) = b.own_ref.as_ref().filter(|r| !profile || !r.file.is_empty()) {
         Some(format!("own-ref:{}:{}:{}", r.file, r.text.trim(), r.whole))
     } else if profile {
@@ -2385,7 +2388,7 @@ pub(super) fn indexed_key(
     let key = |tag: &str| hash_key(project, b, KEY_VERSION, tag, engine, &parameters, prep, reference.as_deref());
     let name = project.voice_of(b);
     let (label, evidence) = voice_evidence(voice_tag, own, name.as_deref().unwrap_or_default());
-    if profile {
+    if profile || own == speech_engines::catalog::MAT3 {
         return key(voice_tag);
     }
     let Some(name) = name else { return key(label) };

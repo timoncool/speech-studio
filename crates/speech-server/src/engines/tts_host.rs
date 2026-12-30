@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 
 use crate::engines::acpp::{PendingUnloads, UnloadPool, Unloading, PENDING_UNLOADS};
 use crate::engines::{acpp, drama_abi, models, qwen_tts};
+use acpp::mat3;
 pub(crate) use super::prepared_host::*;
 use crate::jobs::ENGINE_STUCK;
 
@@ -69,6 +70,7 @@ enum Voice {
     Supertonic(crate::engines::supertonic::Model),
     Qwen(crate::engines::qwen_tts::Engine),
     Audio8(crate::engines::audio8::Model),
+    Mat3(mat3::Model),
     Voxcpm(crate::engines::voxcpm::Model),
 }
 
@@ -82,6 +84,7 @@ impl Tts {
             Voice::Supertonic(e) => e.cancel(),
             Voice::Qwen(e) => e.cancel(),
             Voice::Audio8(e) => e.cancel(),
+            Voice::Mat3(e) => e.cancel(),
             Voice::Voxcpm(e) => e.cancel(),
         }
     }
@@ -93,6 +96,7 @@ impl Tts {
             Voice::Supertonic(_) => "Supertonic 3",
             Voice::Qwen(_) => "Qwen3-TTS",
             Voice::Audio8(_) => "Audio8 TTS",
+            Voice::Mat3(_) => "Mat-TTS v3",
             Voice::Voxcpm(_) => "VoxCPM2",
         }
     }
@@ -477,6 +481,7 @@ impl Model {
 #[derive(Clone, Debug)]
 pub(crate) enum HostSnapshot {
     Versioned(VersionedSnapshot),
+    Mat3(mat3::Identity),
     Fixed { root: PathBuf, engine: &'static str, preset: Option<String>, profile: OnceLock<String>,
         selection: OnceLock<super::profiles::ProfileSelection>, session: OnceLock<super::profiles::synthesis::Session> },
 }
@@ -499,6 +504,10 @@ impl HostSnapshot {
     }
 
     pub(crate) fn capture(root: &Path, id: &str, preset: Option<String>) -> Result<Option<Self>, String> {
+        if id == mat3::MAT {
+            if preset.is_some() { return Err("unsupported_mode".into()); }
+            return mat3::Identity::capture(root).map(Self::Mat3).map(Some);
+        }
         let engine = match id {
             crate::engines::supertonic::ENGINE => crate::engines::supertonic::ENGINE,
             crate::engines::audio8::ENGINE => crate::engines::audio8::ENGINE,
@@ -533,6 +542,7 @@ impl HostSnapshot {
     pub(crate) fn tag(&self) -> String {
         match self {
             Self::Versioned(snapshot) => snapshot.tag(),
+            Self::Mat3(identity) => identity.tag.clone(),
             Self::Fixed { engine, .. } => fixed_tag(engine),
         }
     }
@@ -540,6 +550,10 @@ impl HostSnapshot {
     pub(crate) fn verify(&self, id: &str, preset: Option<String>, tag: &str) -> Result<(), String> {
         match self {
             Self::Versioned(snapshot) => snapshot.verify(id, preset, tag),
+            Self::Mat3(identity) => {
+                if id != mat3::MAT || preset.is_some() || tag != identity.tag { return Err("generation_changed".into()); }
+                identity.verify()
+            }
             Self::Fixed { engine, preset: selected, session, .. } => {
                 crate::jobs::check_cancelled()?;
                 if let Some(bound) = session.get() { bound.verify()?; }
@@ -554,6 +568,12 @@ impl HostSnapshot {
     pub(crate) fn bind(&self, repo_root: &Path, id: &str, preset: Option<&str>) -> Result<Tts, String> {
         match self {
             Self::Versioned(snapshot) => snapshot.bind(repo_root, id, preset),
+
+            Self::Mat3(identity) => {
+                self.verify(id, preset.map(str::to_owned), &identity.tag)?;
+                if identity.repo != repo_root { return Err("generation_changed".into()); }
+                load_mat3(identity)
+            }
             Self::Fixed { root, selection, session, .. } => {
                 self.verify(id, preset.map(str::to_owned), &self.tag())?;
                 if let Some(profile) = selection.get().filter(|_| session.get().is_none()) {
@@ -650,6 +670,7 @@ enum HostKey {
     Drama(drama_abi::Identity, NativeDevice),
     Supertonic { repo: PathBuf, root: PathBuf, build: Build, placement: acpp::VoicePlacement },
     Model(Model),
+    Mat3(mat3::Identity),
     Audio8 { repo: PathBuf, root: PathBuf, build: Build, weights: speech_setup::FileIdentity,
         profile: Option<super::profiles::synthesis::Session>, placement: acpp::VoicePlacement },
     Other(String),
@@ -1287,6 +1308,18 @@ pub(super) fn load_supertonic(repo_root: &Path, models_root: &Path) -> Result<Tt
 }
 
 
+pub(crate) fn mat3(root: &Path) -> Result<Tts, String> {
+    load_mat3(&mat3::Identity::capture(root)?)
+}
+
+fn load_mat3(identity: &mat3::Identity) -> Result<Tts, String> {
+    let key = HostKey::Mat3(identity.clone());
+    let engine = load_or_reuse(&HOST, key, identity.placement.build.backend(), &PENDING_UNLOADS,
+        || identity.verify(), || mat3::Model::load(identity).map(Voice::Mat3))?;
+    touch();
+    Ok(Tts(engine, None))
+}
+
 /// Audio8 TTS на сервере audio.cpp, на сборке устройства озвучки (`tts_backend`); другая модель озвучки выгружается.
 pub fn audio8(repo_root: &Path, models_root: &Path) -> Result<Tts, String> {
     audio8_selected(repo_root, models_root, None)
@@ -1349,6 +1382,7 @@ impl HostKey {
         match self {
             Self::Model(Model { destination: Destination::Server(server), .. }) |
             Self::Supertonic { placement: server, .. } | Self::Audio8 { placement: server, .. } => Some(server),
+            Self::Mat3(identity) => Some(&identity.placement),
             _ => None,
         }
     }
@@ -1482,6 +1516,7 @@ impl Tts {
     pub(crate) fn checked_tag(&self, preset: Option<&str>) -> Result<String, String> {
         match &self.0.engine {
             Voice::Supertonic(_) => Ok(fixed_tag(crate::engines::supertonic::ENGINE)),
+            Voice::Mat3(model) => model.checked_tag(),
             Voice::Audio8(_) => {
                 self.0.key.check_audio8()?;
                 Ok(fixed_tag(crate::engines::audio8::ENGINE))
@@ -1513,6 +1548,8 @@ pub struct Params {
     pub(crate) voxcpm_adapter: crate::voices::voxcpm_apply::Choice,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) model_profile: Option<super::profiles::ProfileSelection>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub(crate) mat3: mat3::Options,
     pub temperature: f64,
     pub top_k: u32,
     pub top_p: f64,
@@ -1532,6 +1569,7 @@ impl Default for Params {
             voxcpm_adapter: Default::default(),
             inherit_sampling: false,
             model_profile: None,
+            mat3: Default::default(),
             temperature: 1.0,
             top_k: 50,
             top_p: 0.95,
@@ -1551,6 +1589,10 @@ impl Params {
 
     pub(crate) fn checked_for(&self, engine: Option<&str>) -> Result<(), String> {
         self.voxcpm_adapter.check()?;
+        if !self.mat3.is_empty() {
+            if engine.is_some_and(|id| id != mat3::MAT) { return Err("unsupported_mode".into()); }
+            mat3::validate(&self.mat3)?;
+        }
         if let Some(profile) = &self.model_profile {
             profile.checked(engine)?;
         }
@@ -1801,6 +1843,7 @@ pub struct Request<'a> {
 /// One attempt at a phrase, owned by the guarded synthesis thread.
 struct Call {
     fixture: Option<(FixtureBuild, String)>,
+    mat3: mat3::Options,
     profile: Option<super::profiles::ProfileSelection>,
     text: String,
     lang: String,
@@ -1983,6 +2026,7 @@ fn validate_admission(backend: Option<Backend>) -> Result<(), String> {
         }
         match &resident.key {
             HostKey::Audio8 { .. } => resident.key.check_audio8(),
+            HostKey::Mat3(identity) => identity.verify(),
             HostKey::Supertonic { .. } => resident.key.check_supertonic(),
             HostKey::Model(model) if model.talker == Talker::Higgs => model.check_selection(),
             HostKey::Model(model) => model.admit(&resident),
@@ -2144,7 +2188,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     let drama = matches!(engine.0.engine, Voice::Drama(_));
     let gate = match &engine.0.engine {
         Voice::Drama(_) => Some(&DRAMA_GATE),
-        Voice::Higgs(_) | Voice::Qwen(_) | Voice::Audio8(_) | Voice::Voxcpm(_) => Some(&engine.0.gate),
+        Voice::Higgs(_) | Voice::Qwen(_) | Voice::Mat3(_) | Voice::Audio8(_) | Voice::Voxcpm(_) => Some(&engine.0.gate),
         _ => None,
     };
     let guard = Guard {
@@ -2156,7 +2200,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     let output = live.clone();
     let eng = engine.clone();
     let retire = || retire_if_current(&HOST, &engine.0);
-    if !matches!(engine.0.engine, Voice::Audio8(_) | Voice::Higgs(_) | Voice::Voxcpm(_))
+    if !matches!(engine.0.engine, Voice::Mat3(_) | Voice::Audio8(_) | Voice::Higgs(_) | Voice::Voxcpm(_))
         && !matches!(&engine.0.key, HostKey::Model(Model { talker: Talker::Qwen { clone: true, .. }, .. }))
     {
         attempt.begin();
@@ -2165,7 +2209,7 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
         .and_then(|phrase| phrase.conversion.as_ref()).is_some_and(|vc| vc.stopped());
     guard.run_attempt(attempt, live, cancelled, || engine.cancel(), retire, move |live| {
         remaining(Duration::MAX)?;
-        let Call { fixture, profile, text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
+        let Call { mat3, fixture, profile, text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
         let t = native_text(t, instruct.as_deref(), drama);
         // an engine that does not stream gives the window the whole take once it is done
         let mut streamed = false;
@@ -2196,6 +2240,12 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                     }
                     result
                 })
+            }
+            (Voice::Mat3(model), wav) => {
+                streamed = live.is_some();
+                model.speak(&t, &lang, seed, wav.as_deref(), &mat3, |piece| {
+                    if let Some(phrase) = &live { phrase.chunk(piece, 24_000); }
+                }).map(|samples| (samples, 24_000, None))
             }
             (Voice::Audio8(e), rw) => {
                 eng.0.key.check_audio8()?;
@@ -2560,6 +2610,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         .to_string();
         let call = Call {
             fixture: fixture.map(|permit| (permit.build().clone(), req.text.to_owned())),
+            mat3: req.params.mat3.clone(),
             profile: profile.cloned(),
             text: req.text.to_string(),
             lang: req.lang.to_string(),
@@ -2597,6 +2648,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
                 Voice::Drama(_) => Model::Drama,
                 Voice::Supertonic(_) => Model::Supertonic,
                 Voice::Audio8(_) => Model::Audio8,
+                Voice::Mat3(_) => Model::Mat3,
                 Voice::Voxcpm(_) => Model::Voxcpm,
                 Voice::Qwen(_) if matches!(&engine.0.key,
                     HostKey::Model(self::Model { talker: Talker::Qwen { stress: true, .. }, .. })) => Model::QwenStress,
@@ -2697,6 +2749,49 @@ pub(crate) mod tests {
     use super::HostSnapshot as RenderSnapshot;
 
     include!("tts_host/guard_tests.rs");
+
+    #[test]
+    #[ignore = "requires the verified Speech Mat-TTS release, installed generations and MAT_WAV"]
+    fn mat3_host_real_preview_cancel_retry_and_unload() -> Result<(), String> {
+        let root = PathBuf::from(std::env::var("MAT_ROOT").map_err(|e| e.to_string())?);
+        let wav = PathBuf::from(std::env::var("MAT_WAV").map_err(|e| e.to_string())?);
+        let library = crate::app::models_root(&root);
+        let snapshot = RenderSnapshot::capture(&library, mat3::MAT, None)?.ok_or("missing Mat-TTS")?;
+        let params = Params { seed_mode: "fixed".into(), seed: 42, ..Default::default() };
+        let mut request = Request {
+            text: "На воротах висел зам+ок. За рекой начинался лес.", lang: "ru", pace: 1.0,
+            ref_wav: None, ref_text: None, preset: None, instruct: None, params: &params,
+            recommended: &params, fresh_seed: 42, live: None,
+        };
+        let preview = |host: &Tts, request: &Request| -> Result<Vec<f32>, String> {
+            snapshot.verify(mat3::MAT, None, &host.checked_tag(None)?)?;
+            let made = synth(host, request)?;
+            assert_eq!((made.seed, made.sr), (42, 24_000));
+            assert!(made.samples.iter().all(|s| s.is_finite()));
+            assert!(made.samples.iter().any(|s| s.abs() > 0.01));
+            Ok(made.samples)
+        };
+        let host = snapshot.bind(&root, mat3::MAT, None)?;
+        let original = preview(&host, &request)?;
+        let Voice::Mat3(model) = &host.0.engine else { panic!("wrong engine") };
+        let mut deltas = 0;
+        let cancelled = model.speak(request.text, "ru", 42, Some(&wav), &params.mat3, |_| {
+            deltas += 1;
+            host.cancel();
+        });
+        assert_eq!(deltas, 1);
+        assert_eq!(cancelled.unwrap_err(), crate::jobs::CANCELLED);
+        request.ref_wav = Some(&wav);
+        assert_ne!(preview(&host, &request)?, original);
+        drop(host);
+        unload();
+        request.ref_wav = None;
+        let host = snapshot.bind(&root, mat3::MAT, None)?;
+        assert_eq!(preview(&host, &request)?.len(), original.len());
+        drop(host);
+        unload();
+        Ok(())
+    }
 
     #[test]
     fn drama_slot_only_publishes_configured_handles_and_isolates_modes() {
