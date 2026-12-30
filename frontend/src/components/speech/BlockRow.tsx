@@ -16,7 +16,7 @@ import OwnParams from "./OwnParams";
 import { type VoxParent } from "../../lib/voxAdapterChoice";
 import { referenceProblem } from "../../lib/speech";
 import { openSettings } from "../../lib/settingsNav";
-import { LANG_CHOICES } from "./langs";
+import { engineLanguages } from "./langs";
 import EngineSelect from "./EngineSelect";
 import DeliveryDialog from "./DeliveryDialog";
 import ActingHelp from "../performance/ActingHelp";
@@ -387,11 +387,16 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
   const dialog = useRef<HTMLDialogElement>(null);
   const caps = useEngines()?.find((e) => e.id === engine);
   const lang = block.lang || projectLang;
+  const languages = useMemo(() => engineLanguages(caps, lang), [caps, lang]);
   const stressLanguage = !lang || lang === "ru" || lang === "auto";
   const canStress = stressLanguage && !!caps?.reads?.stress;
   const stressLimit = stressLanguage && caps && !caps.reads?.stress
     ? t("ru2a.unsupported", { engine: caps.name }) : null;
   const profile = engine === "audio8" && (block.params ?? inheritedParams).model_profile;
+  const profileConflict = profile && profile.request.language && lang && lang !== "auto" && profile.request.language !== lang;
+  const languageError = languages.unsupported
+    ? t("engineLanguage.unsupported", { lang: lang.toUpperCase(), engine: caps?.name })
+    : profileConflict ? t("engineLanguage.conflict") : null;
   const [refusal, setRefusal] = useState("");
   const probe = useRef<symbol | null>(null);
   useLayoutEffect(() => () => { probe.current = null; }, [pid, block, lang, voice, profile, rendering]);
@@ -402,7 +407,7 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
     probe.current = ticket;
     try {
       const reason = !caps || caps.unavailable ? "modelSpeech.unsupported"
-        : lang !== "auto" && !caps.languages.includes(lang) ? "speech.langNotByEngine"
+        : lang && lang !== "auto" && !languages.known ? "engineLanguage.unknown"
         : block.own_ref?.file ? block.own_ref.text.trim() ? null : "speech.voiceTranscriptRequired"
         : referenceProblem(await api.voices(), voice);
       if (ticket !== probe.current) return;
@@ -449,12 +454,13 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]" />
         </label>
         <label className="text-[11px] text-[var(--color-muted)]">{t("speech.blockLang")} <Hint text={t("hint.blockLang")} />
-          <select value={block.lang ?? ""} onChange={(e) => a.patch({ lang: e.target.value })} aria-label={t("speech.blockLang")}
+          <select value={block.lang ?? ""} onChange={(e) => a.patch({ lang: e.target.value })} aria-label={t("speech.blockLang")} aria-invalid={!!languageError}
             className="mt-1 w-full bg-[var(--color-surface)] border border-[var(--color-border)] rounded-md px-2 py-1 text-[12px]">
-            <option value="">{t("speech.blockLangProject")}</option>
-            {block.lang && !LANG_CHOICES.some((l) => l === block.lang) && <option value={block.lang}>{block.lang.toUpperCase()}</option>}
-            {LANG_CHOICES.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
+            <option value="">{t("speech.blockLangProject")} · {projectLang && projectLang !== "auto" ? projectLang.toUpperCase() : t("speech.langAuto")}</option>
+            {block.lang && languages.extra && <option value={block.lang} disabled={languages.unsupported}>{block.lang.toUpperCase()}</option>}
+            {languages.choices.map((l) => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
           </select>
+          {!languages.known && <span role="status">{t("engineLanguage.unknown")}</span>}
         </label>
         <button type="button" ref={opener} aria-haspopup="dialog" disabled={block.review === "approved" && !request}
           onMouseDown={e => e.preventDefault()} onClick={() => {
@@ -710,7 +716,8 @@ export default function BlockRow({ pid, dramaMode, dramaRevision, engine, projec
           {profile && refusal && <p role="alert" className="max-w-52 text-xs wrap-anywhere text-warn">{refusal}{" "}
             <button type="button" className="underline" onClick={() => openSettings("models")}>{t("modelSpeech.install")}</button>
           </p>}
-          <button onClick={() => void trial()} disabled={!rendering && (a.locked || state === "skipped")}
+          {languageError && <p role="alert" className="max-w-52 text-xs wrap-anywhere text-warn">{languageError}</p>}
+          <button onClick={() => void trial()} disabled={!rendering && (a.locked || state === "skipped" || !!languageError)}
             className={`${icon} ${rendering ? "text-[var(--color-warn)]" : ""}`}
             {...named(rendering ? t("speech.stopVoice") : state === "ready" ? t("speech.newTake") : t("speech.voiceBlock"))}>
             {rendering ? <Square size={14} /> : <RefreshCw size={14} />}

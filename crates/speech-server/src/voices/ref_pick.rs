@@ -33,10 +33,12 @@ const NOISY_SNR_DB: f64 = 20.0;
 const CLIP_LEVEL: f32 = 0.995;
 const CLIPPED_SHARE: f64 = 0.001;
 const FRAME_SECS: f64 = 0.020;
+pub(super) const TIME_EPS: f64 = 1e-9;
 const CJK_ENDS: [char; 7] = ['。', '！', '？', '；', '：', '｡', '．'];
 
 fn without_closers(text: &str) -> &str {
-    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c, '”' | '’' | '»' | '」' | '』' | '）' | '】' | '"'))
+    text.trim_end_matches(|c: char| c.is_whitespace() || matches!(c,
+        '”' | '’' | '»' | '」' | '』' | '）' | '】' | '〉' | '》' | '〕' | '〗' | '｣' | '"'))
 }
 
 pub(super) fn cjk_timed_reference(words: &[Word]) -> bool {
@@ -52,10 +54,10 @@ pub(super) fn join_reference_words<'a>(words: impl IntoIterator<Item = &'a str>)
         .join(" ")
 }
 
-fn timed_words(words: &[Word], total: f64, reject_invalid: bool) -> Option<Vec<&Word>> {
+fn timed_words(words: &[Word], total: f64, reject_invalid: bool, eps: f64) -> Option<Vec<&Word>> {
     let mut sorted = Vec::new();
     for word in words.iter().filter(|w| !w.word.trim().is_empty()) {
-        if word.start >= 0.0 && word.start < word.end && word.end <= total {
+        if word.start >= 0.0 && word.start < word.end.min(total) && word.end <= total + eps {
             sorted.push(word);
         } else if reject_invalid {
             return None;
@@ -73,11 +75,12 @@ pub(super) fn words_on_grid(words: &[Word], total: f64, start: f64, end: f64, ta
     if !(total.is_finite() && 0.0 <= start && start < end && end <= total) {
         return None;
     }
-    let mut inside = timed_words(words, total, true)?;
-    inside.retain(|w| w.start < end && w.end > start);
+    let eps = if cjk_timed_reference(words) { TIME_EPS } else { 0.0 };
+    let mut inside = timed_words(words, total, true, eps)?;
+    inside.retain(|w| w.start < end - eps && w.end > start + eps);
     let (last, preceding) = inside.split_last()?;
-    if last.start < start || last.end > end + tail
-        || preceding.iter().any(|w| w.start < start || w.end > end)
+    if last.start < start - eps || last.end > end + tail + eps
+        || preceding.iter().any(|w| w.start < start - eps || w.end > end + eps)
     {
         return None;
     }
@@ -118,14 +121,15 @@ fn clipping(samples: &[f32], sr: u32, start: f64, end: f64) -> f64 {
 
 /// Для обычной речи лимит относится к словам, для CJK — ко всему куску вместе с тишиной.
 pub fn candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
-    pick_candidates(words, samples, sr, min_len, max_len, limit, false)
+    pick_candidates(words, samples, sr, min_len, max_len, limit, false, None)
 }
 
 pub(super) fn bounded_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize) -> Vec<Candidate> {
-    pick_candidates(words, samples, sr, min_len, max_len, limit, true)
+    pick_candidates(words, samples, sr, min_len, max_len, limit, true, None)
 }
 
-fn pick_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64, limit: usize, bounded: bool) -> Vec<Candidate> {
+pub(super) fn pick_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_len: f64,
+    limit: usize, bounded: bool, render_rate: Option<u32>) -> Vec<Candidate> {
     if words.is_empty() || samples.is_empty() || sr == 0 || limit == 0
         || !min_len.is_finite() || !max_len.is_finite() || min_len < 0.0 || max_len <= 0.0 || min_len > max_len
     {
@@ -133,48 +137,83 @@ fn pick_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
     }
     let total = samples.len() as f64 / sr as f64;
     let cjk = cjk_timed_reference(words);
-    let Some(words) = timed_words(words, total, cjk) else { return Vec::new() };
+    if cjk && samples.iter().any(|x| !x.is_finite()) {
+        return Vec::new();
+    }
+    let eps = if cjk { TIME_EPS } else { 0.0 };
+    let Some(words) = timed_words(words, total, cjk, eps) else { return Vec::new() };
     let n = words.len();
     // Короткая вложенная единица не завершает речь, начавшуюся раньше неё.
     let mut last_end = 0.0_f64;
+    let mut terminal = false;
+    let mut stops = Vec::with_capacity(n);
     let ends: Vec<_> = words.iter().map(|w| {
-        last_end = last_end.max(w.end);
+        let text = without_closers(&w.word);
+        let stop = text.ends_with(CJK_ENDS) || text.ends_with(['.', '!', '?', '…', ';', ':']);
+        terminal = (cjk && terminal && w.end <= last_end + eps)
+            || (stop && w.end + eps >= last_end);
+        stops.push(terminal);
+        last_end = last_end.max(w.end.min(total));
         last_end
     }).collect();
     let gap_after = |j: usize| if j + 1 == n { total - ends[j] } else { words[j + 1].start - ends[j] };
     let boundary_after = |j: usize| {
-        if j + 1 == n || words[j + 1].start >= ends[j] + BOUNDARY_GAP {
+        if j + 1 == n || words[j + 1].start + eps >= ends[j] + BOUNDARY_GAP {
             return true;
         }
-        let text = without_closers(&words[j].word);
-        words[j].end == ends[j] && gap_after(j) >= 0.0 && (text.ends_with(CJK_ENDS) || text.ends_with(['.', '!', '?', '…', ';', ':']))
+        stops[j] && gap_after(j) >= -eps
     };
     let mut all = Vec::new();
-    for i in (0..n).filter(|&i| i == 0 || boundary_after(i - 1)) {
-        let best_end = (i..n)
-            .take_while(|&j| ends[j] - words[i].start <= max_len)
-            .filter(|&j| boundary_after(j))
-            .filter(|&j| ends[j] - words[i].start >= min_len)
-            .last();
-        let Some(j) = best_end else { continue };
-        let gap_before = if i == 0 { words[i].start } else { gap_after(i - 1) };
-        let mut start = words[i].start - (gap_before / 2.0).min(0.15);
-        let mut end = ends[j] + (gap_after(j) / 2.0).min(0.20);
-        if bounded || cjk {
-            // При округлении внутрь сдвигаем только тишину, сначала оставляя место для речи.
-            start = start.max((ends[j] - max_len).min(words[i].start));
-            if ends[j] - start > max_len {
-                start = start.next_up();
-            }
-            end = end.min((start + max_len).max(ends[j]));
-            if end - start > max_len {
-                end = end.next_down();
-            }
+    let boundaries: Vec<_> = (0..n).filter(|&j| boundary_after(j)).collect();
+    for (index, &first) in boundaries.iter().enumerate() {
+        let i = if index == 0 { 0 } else { boundaries[index - 1] + 1 };
+        if ends[first] - words[i].start > max_len + eps {
+            continue;
         }
+        let gap_before = if i == 0 { words[i].start } else { gap_after(i - 1) };
+        let lead = words[i].start - (gap_before.max(0.0) / 2.0).min(0.15);
+        let upper = boundaries.partition_point(|&j| ends[j] - words[i].start <= max_len + eps);
+        let best = boundaries[index..upper].iter().rev()
+            .take_while(|&&j| ends[j] - words[i].start + eps >= min_len)
+            .find_map(|&j| {
+                let mut start = lead;
+                let mut end = ends[j] + (gap_after(j).max(0.0) / 2.0).min(0.20);
+                if bounded || cjk {
+                    start = start.max((ends[j] - max_len).min(words[i].start));
+                    if ends[j] - start > max_len {
+                        start = start.next_up();
+                    }
+                    end = end.min((start + max_len).max(ends[j]));
+                    if end - start > max_len {
+                        end = end.next_down();
+                    }
+                }
+                if cjk {
+                    let rate = sr as f64;
+                    let frames = ((ends[j] - eps) * rate).ceil() - ((words[i].start + eps) * rate).floor();
+                    if frames / rate > max_len {
+                        return None;
+                    }
+                }
+                let Some(rate) = render_rate else { return Some((j, start, end, end - start, None)) };
+                let previous = if i == 0 { 0.0 } else { ends[i - 1] };
+                let next = if j + 1 == n { total } else { words[j + 1].start };
+                let preceding = if j == i { 0.0 } else { ends[j - 1] };
+                let (start, end, duration, source) = super::ref_selection::realizable(
+                    samples, sr, rate, min_len..=max_len, start..end, previous..next,
+                    words[i].start, preceding, words[j], j + 1 == n,
+                )?;
+                Some((j, start, end, duration, Some(source)))
+            });
+        let Some((j, start, end, duration, source)) = best else { continue };
         let max_pause = (i..j).map(gap_after).fold(0.0, f64::max);
-        let snr = snr_db(samples, sr, start, end);
-        let clip = clipping(samples, sr, start, end);
-        let duration = end - start;
+        let (snr, clip) = if let Some(span) = source {
+            let pcm = &samples[span];
+            let length = pcm.len() as f64 / sr as f64;
+            (snr_db(pcm, sr, 0.0, length), clipping(pcm, sr, 0.0, length))
+        } else {
+            (snr_db(samples, sr, start, end), clipping(samples, sr, start, end))
+        };
         let mut issues = Vec::new();
         if max_pause >= LONG_PAUSE {
             issues.push("long_pause");
@@ -190,7 +229,11 @@ fn pick_candidates(words: &[Word], samples: &[f32], sr: u32, min_len: f64, max_l
         }
         let score = duration / max_len * 40.0 + snr.min(40.0) - max_pause * 10.0 - clip * 2000.0;
         let text = join_reference_words(words[i..=j].iter().map(|w| w.word.as_str()));
-        all.push(Candidate { selection: None, start, end, duration, max_pause, snr_db: snr, clipping: clip, text, score, issues });
+        let selection = render_rate.map(|rate| {
+            let source_rate = if rate > 48_000 { rate } else { sr };
+            (source_rate, words[i..=j].iter().copied().cloned().collect())
+        });
+        all.push(Candidate { selection, start, end, duration, max_pause, snr_db: snr, clipping: clip, text, score, issues });
     }
     all.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
     let mut picked: Vec<Candidate> = Vec::new();
@@ -373,6 +416,49 @@ mod tests {
             let whole = candidates(&words, &samples, 1000, 0.5, 4.0, 3);
             assert_eq!(whole.len(), 1);
             assert_eq!(whole[0].max_pause, 0.0);
+        }
+    }
+
+    #[test]
+    fn overlapping_units_keep_only_the_stop_at_the_outer_edge() {
+        let samples = vec![0.2; 14 * 16_000];
+        for (outer, inner, next, count) in [
+            ("长句。」", "内句", 6.08, 2),
+            ("长句", "内句。", 6.08, 0),
+            ("长句", "内句。", 6.2, 2),
+        ] {
+            let words = [w(outer, 0.2, 6.0), w(inner, 1.0, 2.0), w("后句。", next, 13.5)];
+            for pieces in [
+                candidates(&words, &samples, 16_000, 4.8, 12.0, 5),
+                crate::voices::ref_selection::windows(&words, &samples, 16_000, 16_000, 12.0),
+            ] {
+                assert_eq!(pieces.len(), count);
+                if count != 0 {
+                    assert!(pieces.iter().any(|c| c.end >= 6.0 && c.end <= next && c.text.contains(inner)));
+                    assert!(pieces.iter().any(|c| c.start >= 6.0 && c.text == "后句。"));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_numerical_overlap_and_eof_noise_are_ignored() {
+        let samples = vec![0.2; 14 * 16_000];
+        for (seam, end, count) in [
+            (6.000000000000001, 14.000000000000002, 2),
+            (6.0000625, 14.0, 0),
+            (6.0, 14.0000625, 0),
+            (6.0, f64::INFINITY, 0),
+            (6.0, f64::NAN, 0),
+        ] {
+            let words = [w("甲.", 0.2, seam), w("乙。", 6.0, end)];
+            let pieces = candidates(&words, &samples, 16_000, 4.8, 12.0, 5);
+            assert_eq!(pieces.len(), count);
+            let found = crate::voices::ref_selection::windows(&words, &samples, 16_000, 16_000, 12.0);
+            assert_eq!(found.len(), count);
+            for c in found {
+                assert!(whole_words_in(&words, 14.0, c.start, c.end).is_some());
+            }
         }
     }
 

@@ -48,7 +48,7 @@ for (const file of ['docs/USER-GUIDE.md', 'docs/PORT-CONTRACT.md', 'docs/mcp-ski
 
 const markers = {
   en: 'experimental', ru: 'экспериментальные', es: 'experimentales',
-  fr: 'expérimentales', pt: 'experimentais', zh: '实验',
+  fr: 'expérimentales', pt: 'experimentais', zh: '实验', tr: 'deneysel',
 };
 const languages = Object.keys(markers).sort();
 const parity = obj => assert.deepEqual(Object.keys(obj).sort(), languages);
@@ -68,6 +68,11 @@ assert.equal(history[0].release, `${repo}/releases/tag/v${version}`);
 for (const item of news) {
   parity(item.title);
   parity(item.body);
+  for (const field of ['title', 'body']) {
+    assert.notEqual(item[field].tr.trim(), item[field].en.trim(), `${item.id}: untranslated ${field}`);
+  }
+  const urls = body => Array.from(body.matchAll(/https?:\/\/[^\s)]+/g), match => match[0]).sort();
+  assert.deepEqual(urls(item.body.tr), urls(item.body.en), `${item.id}: Turkish news links`);
   for (const lang of ORDER) {
     assert.ok(item.title[lang].trim() && item.body[lang].trim(), `${item.id}:${lang}`);
     for (const [link] of item.body[lang].matchAll(/https?:\/\/[^\s)]+\/releases\/[^\s)]+/g)) {
@@ -103,6 +108,7 @@ const pages = localPages();
 const sitemap = pages.get('sitemap.xml');
 for (const lang of ORDER) {
   const { availability, platforms } = STRINGS[lang];
+  parity(STRINGS[lang].langNames);
   assert.match(availability.windows, /^Windows 10\/11 x64/);
   assert.ok(!availability.windows.includes(markers[lang]));
   for (const text of [availability.experimental, notice.body[lang]]) {
@@ -113,6 +119,7 @@ for (const lang of ORDER) {
   assert.deepEqual(pack[lang].availability, { title: notice.title[lang], body: notice.body[lang] });
   const html = pages.get(lang === 'en' ? 'index.html' : lang + '.html');
   assert.ok(html.includes(`<html lang="${lang}">`));
+  assert.ok(html.includes(`href="${pageUrl(lang)}" aria-current="page">${STUDIO.name}</a>`));
   assert.ok(html.includes(`rel="canonical" href="${pageUrl(lang)}"`));
   assert.ok(sitemap.includes(`<loc>${pageUrl(lang)}</loc>`));
   for (const code of [...ORDER, 'x-default']) {

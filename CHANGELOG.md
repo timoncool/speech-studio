@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Project and line language menus follow the selected speech engine. Existing unsupported choices stay visible with a warning.
+- Chinese, Japanese and Korean reference clips keep complete phrases even when word timestamps overlap or the last phrase falls just outside the sample grid.
+- Turkish readers can use the localized website, examples and in-app news.
+
 ### Added
 
 - **Live agent setup.** Live shows how to connect and verify Claude Code on the port in use. Agents can request a separate draft cursor without losing final phrases.

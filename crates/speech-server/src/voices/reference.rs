@@ -10,8 +10,13 @@ type Piece = (PathBuf, Option<String>);
 
 fn request_key(voice: &snapshot::VoiceSnapshot, limit: f64, turn: usize) -> Result<String, String> {
     // Bundle revisions cover the names and byte digests of all sidecars and the recording.
+    let version = if voice.words.as_deref().is_some_and(ref_pick::cjk_timed_reference) {
+        "reference-cjk-v3"
+    } else {
+        "reference-v2"
+    };
     let bytes = serde_json::to_vec(&(
-        "reference-v2", voice.source, &voice.name, &voice.revision, &voice.audio_revision,
+        version, voice.source, &voice.name, &voice.revision, &voice.audio_revision,
         voice.parent.as_ref().map(|p| (&p.name, &p.revision)), limit.to_bits(), turn,
     )).map_err(|e| e.to_string())?;
     Ok(blake3::hash(&bytes).to_hex().to_string())
@@ -199,7 +204,7 @@ pub(super) fn prepare_snapshot(
             }
             let candidate = pieces.swap_remove(turn % pieces.len());
             let cut = (candidate.start, candidate.end, Some(candidate.text.clone()));
-            strict = Some((words, candidate, samples.len() as f64 / sr as f64, rate));
+            strict = Some((words, candidate, samples.len() as f64 / sr as f64, rate.min(48_000)));
             cut
         } else {
             let pieces = ref_pick::candidates(words, &samples, sr, (limit * 0.4).min(5.0), limit,
@@ -219,10 +224,11 @@ pub(super) fn prepare_snapshot(
         } else {
             media::trim_ref(audio, dst, start, end)?;
             if cjk {
-                let reader = hound::WavReader::open(dst).map_err(|e| e.to_string())?;
-                let total = reader.duration() as f64 / reader.spec().sample_rate as f64;
+                let (samples, rate) = wavio::read_mono_f32(dst)?;
+                let total = samples.len() as f64 / rate as f64;
                 let words = voice.words.as_deref().ok_or(library::CHANGED)?;
-                if total > limit || ref_pick::whole_words_in(words, total, 0.0, total).is_none() {
+                if total > limit || samples.iter().any(|x| !x.is_finite()) || !ref_selection::usable_audio(&samples)
+                    || ref_pick::whole_words_in(words, total, 0.0, total).is_none() {
                     return Err(t!("voice-ref-invalid"));
                 }
             }

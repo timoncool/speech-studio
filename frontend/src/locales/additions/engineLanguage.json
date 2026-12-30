@@ -1,0 +1,51 @@
+{
+  "en": {
+    "engineLanguage": {
+      "unsupported": "{{engine}} does not support {{lang}}. Choose another language or engine.",
+      "unknown": "The engine’s language list is unavailable. Common languages are shown.",
+      "conflict": "The line’s language differs from the language in the speech profile."
+    }
+  },
+  "ru": {
+    "engineLanguage": {
+      "unsupported": "{{engine}} не поддерживает язык {{lang}}. Выберите другой язык или движок.",
+      "unknown": "Список языков движка недоступен. Показаны распространённые языки.",
+      "conflict": "Язык реплики отличается от языка в профиле синтеза."
+    }
+  },
+  "zh": {
+    "engineLanguage": {
+      "unsupported": "{{engine}} 不支持 {{lang}}。请选择其他语言或引擎。",
+      "unknown": "无法获取引擎的语言列表。当前显示常用语言。",
+      "conflict": "台词语言与语音合成配置中的语言不一致。"
+    }
+  },
+  "es": {
+    "engineLanguage": {
+      "unsupported": "{{engine}} no admite el idioma {{lang}}. Elige otro idioma o motor.",
+      "unknown": "La lista de idiomas del motor no está disponible. Se muestran los idiomas más comunes.",
+      "conflict": "El idioma de la línea no coincide con el del perfil de síntesis."
+    }
+  },
+  "pt": {
+    "engineLanguage": {
+      "unsupported": "{{engine}} não aceita o idioma {{lang}}. Escolha outro idioma ou mecanismo.",
+      "unknown": "A lista de idiomas do mecanismo não está disponível. São exibidos os idiomas mais comuns.",
+      "conflict": "O idioma da fala difere do idioma do perfil de síntese."
+    }
+  },
+  "fr": {
+    "engineLanguage": {
+      "unsupported": "{{engine}} ne prend pas en charge la langue {{lang}}. Choisissez une autre langue ou un autre moteur.",
+      "unknown": "La liste des langues du moteur est indisponible. Les langues courantes sont affichées.",
+      "conflict": "La langue de la réplique diffère de celle du profil de synthèse."
+    }
+  },
+  "tr": {
+    "engineLanguage": {
+      "unsupported": "{{engine}}, {{lang}} dilini desteklemiyor. Başka bir dil veya motor seçin.",
+      "unknown": "Motorun dil listesine erişilemiyor. Yaygın diller gösteriliyor.",
+      "conflict": "Repliğin dili sentez profilindeki dilden farklı."
+    }
+  }
+}

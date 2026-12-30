@@ -39,7 +39,8 @@ const NAMES = {
     "es": "voz propia del modelo",
     "fr": "voix propre du modèle",
     "pt": "voz própria do modelo",
-    "zh": "模型自带声音"
+    "zh": "模型自带声音",
+    "tr": "modelin kendi sesi"
   }
 };
 

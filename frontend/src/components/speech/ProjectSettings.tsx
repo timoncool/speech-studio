@@ -7,7 +7,7 @@ import { COSTLY_SOUND_CHECKS, SOUND_CHECKS, type Loudness, type SeedMode, type S
 import { MAT3, matChoices, matReady, newEntry, speechApi, type MatOptions, type SpeechSettings } from "../../lib/speech";
 import { named } from "../../lib/a11y";
 import { useEscapeLayer } from "../../lib/escape";
-import { LANG_CHOICES } from "./langs";
+import { engineLanguages } from "./langs";
 import VoicePicker from "./VoicePicker";
 import VoxAdapterPicker from "./VoxAdapterPicker";
 import ModelSpeechProfile from "./ModelSpeechProfile";
@@ -94,6 +94,7 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
   const s = project.settings;
   const engines = useEngines();
   const engine = engines?.find((e) => e.id === s.engine) ?? null;
+  const languages = engineLanguages(engine, s.lang);
   const mat = s.engine === MAT3;
   const russian = !s.lang || s.lang === "auto" || s.lang === "ru";
   const matOptions = s.params.mat3;
@@ -223,13 +224,16 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
             else delete p.settings.params.model_profile;
           })} />}
         <label className={label}>{t("speech.lang")} <Hint text={t("hint.lang")} />
-          <select value={s.lang} onChange={(e) => set((p) => { p.settings.lang = e.target.value; })} className={field}>
-            {LANG_CHOICES.map((l) => {
-              const off = !!engine && engine.languages.length > 0 && l !== "auto" && !engine.languages.includes(l);
-              return <option key={l} value={l} disabled={off}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}{off ? ` — ${t("speech.langNotByEngine", { engine: engine.name })}` : ""}</option>;
-            })}
+          <select value={s.lang || "auto"} aria-label={t("speech.lang")} aria-invalid={languages.unsupported}
+            onChange={(e) => { const lang = e.target.value; set((p) => { p.settings.lang = lang; }); }} className={field}>
+            {languages.extra && <option value={languages.extra} disabled={languages.unsupported}>{languages.extra.toUpperCase()}</option>}
+            {languages.choices.map(l => <option key={l} value={l}>{l === "auto" ? t("speech.langAuto") : l.toUpperCase()}</option>)}
           </select>
         </label>
+        {languages.unsupported && <p role="alert" className="text-xs text-warn">
+          {t("engineLanguage.unsupported", { lang: s.lang.toUpperCase(), engine: engine?.name })}
+        </p>}
+        {!languages.known && <p role="status" className="text-xs text-muted">{t("engineLanguage.unknown")}</p>}
         <fieldset className="space-y-1.5">
           <legend className={label}>{t("speech.langVoices")} <Hint text={t("speech.langVoicesHint")} /></legend>
           {Object.entries(s.lang_voices ?? {}).map(([lang, voice]) => (
@@ -241,7 +245,7 @@ export default function ProjectSettings({ project, onChange, onClose, pid = "" }
           ))}
           <select value="" onChange={(e) => { const lang = e.target.value; if (lang) set((p) => { p.settings.lang_voices = { ...(p.settings.lang_voices ?? {}), [lang]: "" }; }); }} aria-label={t("speech.langVoiceAdd")} className={`${field} w-auto`}>
             <option value="">{t("speech.langVoiceAdd")}</option>
-            {LANG_CHOICES.filter((l) => l !== "auto" && l !== s.lang && !(l in (s.lang_voices ?? {}))).map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
+            {languages.choices.filter((l) => l !== "auto" && l !== s.lang && !(l in (s.lang_voices ?? {}))).map((l) => <option key={l} value={l}>{l.toUpperCase()}</option>)}
           </select>
         </fieldset>
         <label className="flex items-start gap-2 text-[13px] cursor-pointer">

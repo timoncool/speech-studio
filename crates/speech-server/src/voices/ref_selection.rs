@@ -5,14 +5,17 @@ use serde_json::{json, Value};
 use super::jobs::{ReferenceAsr, VoicePaths};
 use super::library::{self as lib, Reference};
 use super::read_lock;
-use super::ref_pick::{bounded_candidates, cjk_timed_reference, join_reference_words, whole_words_in, words_on_grid, Candidate, Word};
+use super::ref_pick::{
+    bounded_candidates, cjk_timed_reference, join_reference_words, pick_candidates, whole_words_in,
+    words_on_grid, Candidate, Word, TIME_EPS,
+};
 use crate::audio::{media, wavio};
 
 pub(super) type Convert = fn(&Path, &Path) -> Result<u32, String>;
 
 pub(super) fn convert(audio: &Path, wav: &Path) -> Result<u32, String> {
     media::to_16k_mono(audio, wav)?;
-    Ok(media::audio_rate(audio)?.min(48_000))
+    media::audio_rate(audio)
 }
 
 struct Selection {
@@ -29,7 +32,7 @@ fn has_signal(samples: &[f32]) -> bool {
     samples.iter().any(|x| x.abs() > 1e-4)
 }
 
-fn usable_audio(samples: &[f32]) -> bool {
+pub(super) fn usable_audio(samples: &[f32]) -> bool {
     has_signal(samples) && samples.iter().filter(|x| x.abs() >= 0.995).count() * 1000 < samples.len()
 }
 
@@ -85,6 +88,51 @@ pub(super) fn sample_window(start: f64, end: f64, rate: u32) -> std::ops::Range<
     first..first + samples(end_ms - start_ms)
 }
 
+// At a component boundary the prefix maximum and next start bound all neighbours.
+// Only the final timed unit may lose a single terminal sample.
+pub(super) fn realizable(
+    samples: &[f32], sr: u32, native_rate: u32, lengths: std::ops::RangeInclusive<f64>,
+    padded: std::ops::Range<f64>, available: std::ops::Range<f64>,
+    first: f64, preceding: f64, last: &Word, final_group: bool,
+) -> Option<(f64, f64, f64, std::ops::Range<usize>)> {
+    let total = samples.len() as f64 / sr as f64;
+    let start = (padded.start * 1000.0).round() / 1000.0;
+    let rounded = (padded.end * 1000.0).round() / 1000.0;
+    let eof = final_group && (rounded > total || (padded.end + TIME_EPS >= total && rounded < total));
+    let end = if eof { total } else { rounded };
+    if end <= start || end > start + *lengths.end() {
+        return None;
+    }
+    let span = |rate: u32| {
+        let mut span = sample_window(start, end, rate);
+        let hz = rate as f64;
+        if eof {
+            span.end = (total * hz).round() as usize;
+        }
+        let left = span.start as f64 / hz;
+        let right = span.end as f64 / hz;
+        let duration = span.len() as f64 / hz;
+        if left + TIME_EPS < available.start || left > first + TIME_EPS
+            || right <= last.start + TIME_EPS || right + TIME_EPS < preceding
+            || right + 1.0 / hz + TIME_EPS < last.end || right > available.end + TIME_EPS
+            || !lengths.contains(&duration)
+        {
+            return None;
+        }
+        Some(span)
+    };
+    let source = span(sr)?;
+    if native_rate > 48_000 {
+        span(native_rate)?;
+    }
+    let output_rate = native_rate.min(48_000);
+    let output = span(output_rate)?;
+    if !usable_audio(samples.get(source.clone())?) {
+        return None;
+    }
+    Some((start, end, output.len() as f64 / output_rate as f64, source))
+}
+
 pub(super) fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32, max_len: f64) -> Vec<Candidate> {
     let total = samples.len() as f64 / sr as f64;
     let min_len = (max_len * 0.4).min(5.0);
@@ -92,7 +140,10 @@ pub(super) fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32
         return Vec::new();
     }
 
-    let cjk = cjk_timed_reference(words);
+    if cjk_timed_reference(words) {
+        return pick_candidates(words, samples, sr, min_len, max_len, 5, true, Some(output_rate));
+    }
+    let output_rate = output_rate.min(48_000);
     let mut picked = Vec::new();
     for mut candidate in bounded_candidates(words, samples, sr, min_len, max_len, words.len()) {
         if candidate.issues.contains(&"clipped") || !candidate.score.is_finite() {
@@ -110,9 +161,9 @@ pub(super) fn windows(words: &[Word], samples: &[f32], sr: u32, output_rate: u32
         let source = sample_window(start, end, sr);
         let source_rate = sr as f64;
         let Some(original) = words_on_grid(words, total, source.start as f64 / source_rate,
-            source.end as f64 / source_rate, if cjk { 1.0 / source_rate } else { 0.0 }) else { continue };
+            source.end as f64 / source_rate, 0.0) else { continue };
         let Some(inside) = words_on_grid(words, total, span.start as f64 / rate,
-            span.end as f64 / rate, if cjk { 1.0 / rate } else { 0.0 }) else { continue };
+            span.end as f64 / rate, 0.0) else { continue };
         // Equal text does not identify an occurrence when a syllable repeats.
         if original != intended || inside != intended || join_reference_words(inside.iter().map(|w| w.word.as_str())) != candidate.text {
             continue;
@@ -190,7 +241,7 @@ fn prepare(
     let _guard = read_lock(dir, name)?;
     versions.verify(dir, name, source == "original")?;
     Ok(Preparation::Ready(Selection {
-        reference, revision, target_revision: versions.current, duration, max_len, output_rate, candidates,
+        reference, revision, target_revision: versions.current, duration, max_len, output_rate: output_rate.min(48_000), candidates,
     }))
 }
 
@@ -467,7 +518,7 @@ pub(super) fn analyze(
         let (words, receipt) = match (request, stored) {
             (None, Some(words)) => (words, None),
             _ => {
-                if may_switch && !possible_window(&samples, output_rate, max_len) {
+                if may_switch && !possible_window(&samples, output_rate.min(48_000), max_len) {
                     actual = "original";
                     continue;
                 }
@@ -514,7 +565,7 @@ pub(super) fn analyze(
             result["asr"] = receipt;
         }
         return Ok((result, SelectionPlan {
-            versions, source: actual, revision, audio_revision, duration, output_rate, candidates, words,
+            versions, source: actual, revision, audio_revision, duration, output_rate: output_rate.min(48_000), candidates, words,
         }));
     }
 }
@@ -780,17 +831,35 @@ pub(super) fn render_candidate(
     let invalid = || t!("voice-ref-invalid");
     let (start, end) = (candidate.start, candidate.end);
     let (source_rate, expected) = candidate.selection.as_ref().ok_or_else(invalid)?;
-    if candidate.duration > max_len || end > start + max_len {
+    if !max_len.is_finite() || !candidate.duration.is_finite() || !start.is_finite() || !end.is_finite()
+        || start < 0.0 || start >= end || end > total || candidate.duration > max_len || end > start + max_len
+        || *source_rate == 0 || output_rate == 0
+    {
         return Err(invalid());
     }
-    cut(audio, dst, start, end)?;
+    let cjk = cjk_timed_reference(words);
+    let eof = cjk && end == total && (end * 1000.0).round() / 1000.0 != end;
+    let seek_end = if eof { (end * 1000.0).ceil() / 1000.0 } else { end };
+    let mut source = sample_window(start, seek_end, *source_rate);
+    if eof {
+        source.end = (total * *source_rate as f64).round() as usize;
+    }
+    let hz = *source_rate as f64;
+    let original = words_on_grid(words, total, source.start as f64 / hz, source.end as f64 / hz,
+        if cjk { 1.0 / hz } else { 0.0 }).ok_or_else(invalid)?;
+    if !original.iter().copied().eq(expected.iter()) {
+        return Err(invalid());
+    }
+    cut(audio, dst, start, seek_end)?;
     let (samples, sr) = wavio::read_mono_f32(dst)?;
     if sr != output_rate || samples.iter().any(|x| !x.is_finite()) || !usable_audio(&samples) {
         return Err(invalid());
     }
-    let span = sample_window(start, end, sr);
+    let mut span = sample_window(start, seek_end, sr);
+    if eof {
+        span.end = (total * sr as f64).round() as usize;
+    }
     let duration = samples.len() as f64 / sr as f64;
-    let cjk = cjk_timed_reference(words);
     let tolerance = usize::from(cjk && *source_rate > sr);
     if samples.len().abs_diff(span.len()) > tolerance || duration > max_len {
         return Err(invalid());
@@ -805,7 +874,7 @@ pub(super) fn render_candidate(
         return Err(invalid());
     }
     let shifted = inside.into_iter().map(|w| Word {
-        word: w.word.clone(), start: w.start - offset, end: (w.end - offset).min(duration),
+        word: w.word.clone(), start: (w.start - offset).max(0.0), end: (w.end - offset).min(duration),
     }).collect();
     Ok((shifted, duration))
 }
@@ -1405,6 +1474,56 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn unrepresentable_longest_phrase_keeps_the_earlier_boundary() {
+        let samples = vec![0.2; 14 * 16_000];
+        for start in [0.20001, 0.20068359375] {
+            let words = [word("甲。", start, 9.0), word("乙。", 9.08, start + 12.0)];
+            for found in [
+                bounded_candidates(&words, &samples, 16_000, 4.8, 12.0, 5),
+                windows(&words, &samples, 16_000, 16_000, 12.0),
+            ] {
+                assert_eq!(found.len(), 1);
+                assert_eq!(found[0].text, "甲。");
+                assert!(found[0].start <= start && (found[0].end - 9.04).abs() < TIME_EPS);
+            }
+        }
+    }
+
+    #[test]
+    fn actual_pcm_keeps_eof_and_capped_rate_seams() {
+        let tmp = tempfile::tempdir().unwrap();
+        let audio = tmp.path().join("source.wav");
+        let dst = tmp.path().join("cut.wav");
+        for (sr, frames, words, expected) in [
+            (16_000, 287_138, vec![
+                word("今天早上,", 0.4, 5.04), word("天气很好,", 5.12, 8.72),
+                word("我们去公园。", 8.8, 11.84), word("公园里有很多人。", 11.92, 17.946125),
+            ], "公园里有很多人。"),
+            (96_000, 14 * 96_000, vec![
+                word("甲。", 0.2000625, 9.0), word("乙。", 9.0, 13.6),
+            ], "甲。"),
+        ] {
+            let mut samples = vec![0.2; frames];
+            if sr == 96_000 {
+                samples[9 * 96_000..].fill(-0.4);
+            }
+            wavio::write_mono_f32(&audio, &samples, sr).unwrap();
+            let rate = sr.min(48_000);
+            let found = windows(&words, &samples, sr, rate, 12.0);
+            let piece = found.iter().find(|c| c.text == expected).unwrap();
+            let total = frames as f64 / sr as f64;
+            let (kept, duration) = render_candidate(&audio, &dst, &words, piece, total, rate, 12.0, media::trim_ref).unwrap();
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].word, expected);
+            assert!(kept[0].end <= duration && duration <= 12.0);
+            let (pcm, actual_rate) = wavio::read_mono_f32(&dst).unwrap();
+            assert_eq!(actual_rate, rate);
+            assert_eq!(pcm.len(), if sr == 16_000 { 287_138 - 190_080 } else { 427_200 });
+            assert!(pcm.iter().all(|&x| x > -0.01));
+        }
+    }
+
+    #[test]
     fn cjk_rounding_allows_only_one_terminal_sample_and_checks_the_source_grid() {
         let samples = vec![0.2; 3 * 16_000];
         for (delta, count) in [(1, 1), (2, 0)] {
@@ -1416,6 +1535,38 @@ pub(super) mod tests {
         let words = [word("甲。", 0.210, 2.21099), word("乙", 2.21101, 2.330)];
         let samples = vec![0.2; 3 * 44_100];
         assert!(windows(&words, &samples, 44_100, 24_000, 2.107).is_empty());
+    }
+
+    #[test]
+    fn rounded_seams_backtrack_before_ranking_on_both_pcm_grids() {
+        for (sr, rate) in [(44_100, 24_000), (48_000, 16_000)] {
+            let mut samples = vec![0.2; 14 * sr as usize];
+            samples[10 * sr as usize..].fill(-0.4);
+            let words = [
+                word("甲。", 0.2, 6.0), word("乙。", 6.08, 10.000375),
+                word("丙。", 10.000375, 13.5),
+            ];
+            let found = windows(&words, &samples, sr, rate, 12.0);
+            let prefix = found.iter().find(|c| c.text == "甲。").unwrap();
+            assert_eq!((prefix.start, prefix.end), (0.1, 6.04));
+            assert!(found.iter().all(|c| c.duration <= 12.0 && !c.text.ends_with("乙。")));
+            let tmp = tempfile::tempdir().unwrap();
+            let audio = tmp.path().join("source.wav");
+            let dst = tmp.path().join("cut.wav");
+            wavio::write_mono_f32(&audio, &samples, sr).unwrap();
+            let (kept, _) = render_candidate(&audio, &dst, &words, prefix, 14.0, rate, 12.0, |src, dst, start, end| {
+                let (pcm, hz) = wavio::read_mono_f32(src)?;
+                let slice = &pcm[sample_window(start, end, hz)];
+                let output: Vec<_> = (0..sample_window(start, end, rate).len())
+                    .map(|i| slice[i * hz as usize / rate as usize]).collect();
+                wavio::write_mono_f32(dst, &output, rate)
+            }).unwrap();
+            assert_eq!(kept, [word("甲。", 0.1, 5.9)]);
+            let mut changed = words.clone();
+            changed[1].start = 6.039;
+            assert!(render_candidate(&audio, &dst, &changed, prefix, 14.0, rate, 12.0,
+                |_, _, _, _| panic!("changed seam")).is_err());
+        }
     }
 
     #[test]

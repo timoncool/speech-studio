@@ -6,7 +6,7 @@ import { existsSync, openSync, readFileSync, readSync, closeSync, writeFileSync 
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ORDER, STRINGS } from '../docs/site/strings.mjs';
-import { ENGINES, GROUPS, STRESS, voiceName } from '../docs/site/samples.mjs';
+import { ENGINES as engineNames, GROUPS, STRESS, voiceName } from '../docs/site/samples.mjs';
 import { STUDIO } from '../docs/site/studio.mjs';
 import { ASR_BENCH, ENGINE_BENCH, LIVE_BENCH } from '../docs/site/engines.mjs';
 // the studio's version, from the one place it is written
@@ -31,6 +31,7 @@ const FAMILY = [
   ['yue2', 'Ultimate Music Studio', 'https://timoncool.github.io/YuE2-Studio/'],
 ];
 function studioPath(id, lang) {
+  if (id === STUDIO.id) return lang === 'en' ? '' : file(lang);
   const common = ['en', 'ru', 'zh', 'es', 'pt', 'fr'];
   if (id === 'dub') return '?lang=' + (common.includes(lang) ? lang : 'en');
   const supported = id === 'yue2' ? ['en', 'ru', 'zh', 'ja', 'ko', 'pt', 'hu'] : common;
@@ -68,6 +69,7 @@ function firstSentence(text) {
 }
 
 function page(lang) {
+  const ENGINES = lang === 'tr' ? { ...engineNames, 'qwen3-tts-ru': 'Qwen3-TTS + Rusça vurgu LoRA’sı' } : engineNames;
   const { windows, experimental, models } = STRINGS[lang].availability;
   const ctaNote = lang === 'zh' ? `${windows}；${experimental}${models}`
     : `${windows}${lang === 'fr' ? ' ; ' : '; '}${experimental} ${models}`;
@@ -133,7 +135,7 @@ ${clipCard({ ...pair, file: pair.after }, ' after').replace(`<b>${escape(ENGINES
     <h2>${escape(s.samplesTitle)}</h2>
     <p class="sub">${escape(s.samplesSub)}</p>
 ${own.map((g, at, all) => group(g, at, all)).join('\n')}
-${lang === 'ru' ? '' : `    <details class="more"><summary>${escape(s.samplesMore)} (${others.length})</summary>
+${!own.length ? others.map(group).join('\n') : lang === 'ru' ? '' : `    <details class="more"><summary>${escape(s.samplesMore)} (${others.length})</summary>
 ${others.map((g, at, all) => group(g, at, all)).join('\n')}
     </details>
 `}    <p class="disclaimer">${escape(s.disclaimer)}</p>
@@ -241,10 +243,10 @@ ${css.trimEnd()}
 <body>
 <header>
   <div class="utility"><div class="wrap utility-bar">
-    <nav class="family" aria-label="Studios">
+    <nav class="family" aria-label="${escape(s.navStudios)}">
 ${family}
     </nav>
-    <nav class="langs" aria-label="Language">
+    <nav class="langs" aria-label="${escape(s.navLanguage)}">
 ${nav}
     </nav>
   </div></div>
@@ -296,7 +298,7 @@ ${steps}
   </section>
 
   <section id="faq">
-    <h2>FAQ</h2>
+    <h2>${escape(s.faqTitle)}</h2>
 ${faq.map(({ q, html }) => `    <details><summary>${escape(q)}</summary><div class="answer">${html}</div></details>`).join('\n')}
   </section>
 
@@ -320,7 +322,7 @@ ${faq.map(({ q, html }) => `    <details><summary>${escape(q)}</summary><div cla
 </main>
 
 <div class="viewer" id="viewer" aria-hidden="true">
-  <button type="button" aria-label="Close">×</button>
+  <button type="button" aria-label="${escape(s.close)}">×</button>
   <img id="viewer-image" alt="" />
 </div>
 <script>
@@ -409,7 +411,7 @@ ${links}
 export function localPages() {
   const outputs = new Map();
   for (const lang of ORDER) {
-    if (!/^(en|ru|es|fr|pt|zh)$/.test(lang)) throw new Error(`Unapproved page: ${lang}`);
+    if (!/^(en|ru|es|fr|pt|zh|tr)$/.test(lang)) throw new Error(`Unapproved page: ${lang}`);
     const html = page(lang);
     for (const [, asset] of html.matchAll(/src="(samples\/[^"]+)"/g)) {
       if (!existsSync(join(docs, asset))) throw new Error(`Missing sample: ${asset}`);

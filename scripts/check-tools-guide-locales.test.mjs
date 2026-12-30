@@ -1,9 +1,56 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, validate } from './check-tools-guide-locales.mjs';
+import { ORDER, STRINGS } from '../docs/site/strings.mjs';
+import { voiceName } from '../docs/site/samples.mjs';
 
 test('the local guide indexes agree', () => {
   assert.deepEqual(validate(load()), []);
+});
+
+test('all seven pages have matching keys, nonempty text and the same screenshot IDs', () => {
+  assert.deepEqual([...ORDER].sort(), ['en', 'es', 'fr', 'pt', 'ru', 'tr', 'zh']);
+  function check(value, reference, path) {
+    if (typeof reference === 'string') {
+      assert.equal(typeof value, 'string', path);
+      assert.ok(value.trim(), path);
+      return;
+    }
+    assert.equal(Array.isArray(value), Array.isArray(reference), path);
+    assert.deepEqual(Object.keys(value).sort(), Object.keys(reference).sort(), path);
+    for (const key of Object.keys(reference)) check(value[key], reference[key], path + '.' + key);
+  }
+  for (const lang of ORDER) {
+    check(STRINGS[lang], STRINGS.en, lang);
+    assert.deepEqual(STRINGS[lang].shots.map(([id]) => id), STRINGS.en.shots.map(([id]) => id));
+    assert.deepEqual(Object.keys(STRINGS[lang].langNames).sort(), [...ORDER].sort());
+  }
+  assert.equal(voiceName('', 'tr'), 'modelin kendi sesi');
+});
+
+test('Turkish guide registration and incoming index links are required', () => {
+  assert.equal(load().pages['index-tr'].file, 'docs/tools/INDEX-tr.md');
+  assert.match(altered(data => { delete data.pages['index-tr']; }), /missing page index-tr/);
+  assert.match(altered(data => {
+    data.indexes.en.text = data.indexes.en.text.replace('studio://guide/index-tr', 'studio://guide/index-fr');
+  }), /missing guide studio:\/\/guide\/index-tr/);
+});
+
+test('bundled news covers every guide language and matches the platform notice', () => {
+  const { read } = load();
+  const news = JSON.parse(read('frontend/src/data/news.json'));
+  const pack = JSON.parse(read('frontend/src/locales/additions/fk067.json'));
+  for (const lang of ORDER) {
+    assert.deepEqual(pack[lang].availability, { title: news[0].title[lang], body: news[0].body[lang] });
+  }
+  for (const item of news) {
+    for (const field of [item.title, item.body]) {
+      assert.deepEqual(Object.keys(field).sort(), [...ORDER].sort(), item.id);
+      assert.ok(ORDER.every(lang => field[lang].trim()), item.id);
+      assert.notEqual(field.tr, field.en, item.id);
+    }
+    assert.deepEqual(item.body.tr.match(/https?:\/\/[^\s)]+/g), item.body.en.match(/https?:\/\/[^\s)]+/g), item.id);
+  }
 });
 
 function altered(change) {
@@ -45,6 +92,10 @@ test('rejects the same label pointing at a different topic', () => {
 });
 
 test('rejects a missing explicit FAQ restriction', () => {
-  const errors = altered((data) => { data.indexes.pt.text = data.indexes.pt.text.replace('RU-only; fallback: RU', 'all platforms'); });
-  assert.match(errors, /missing RU-only FAQ restriction/);
+  for (const lang of ORDER) {
+    const errors = altered((data) => {
+      data.indexes[lang].text = data.indexes[lang].text.replaceAll('RU-only; fallback: RU', 'all platforms');
+    });
+    assert.ok(errors.includes(`INDEX-${lang}.md [${lang}]: missing RU-only FAQ restriction`), lang);
+  }
 });
