@@ -482,7 +482,21 @@ async fn route_answer(
         Payload::Transfer { owner, .. } if name == "voice_transfer" => Some(*owner),
         _ => None,
     };
-    let response = respond_with(api, call).await?;
+    let read_tool = match name {
+        "project_get" | "project_update" => Some("project_get"),
+        "listen_get" => Some("listen_get"),
+        "dictionary_get" | "dictionary_set" => Some("dictionary_get"),
+        "project_dictionary_get" | "project_dictionary_set" => Some("project_dictionary_get"),
+        _ => None,
+    };
+    let snapshot_error = |error: String| match read_tool {
+        Some(read) if name != read => {
+            format!("{name}: {error}. The write may have succeeded; read again with {read} before making further changes.")
+        }
+        Some(_) => format!("{name}: {error}"),
+        None => error,
+    };
+    let response = respond_with(api, call).await.map_err(snapshot_error)?;
     if !response.status().is_success() {
         if name == "models_select" {
             let reply = reply_of(response).await?;
@@ -496,23 +510,10 @@ async fn route_answer(
         }
         return Err(agent_text(reply_text(&reply_of(response).await?)));
     }
-    let read_tool = match name {
-        "project_get" | "project_update" => Some("project_get"),
-        "listen_get" => Some("listen_get"),
-        "dictionary_get" | "dictionary_set" => Some("dictionary_get"),
-        "project_dictionary_get" | "project_dictionary_set" => Some("project_dictionary_get"),
-        _ => None,
-    };
     let value = if let Some(read) = read_tool {
         let writing = name != read;
         let snapshot_kind = if read == "listen_get" { "project_get" } else { read };
-        speech_tools::snapshot(response, snapshot_kind, writing).await.map_err(|error| {
-            if writing {
-                format!("{name}: {error}. The write may have succeeded; read again with {read} before making further changes.")
-            } else {
-                format!("{name}: {error}")
-            }
-        })?
+        speech_tools::snapshot(response, snapshot_kind, writing).await.map_err(snapshot_error)?
     } else if is_file_answer(&mime_of(&response)) {
         let file = keep_file(name, &asked, response).await?;
         journal(None);

@@ -186,8 +186,9 @@ pub(super) async fn snapshot(response: Response, read: &str, writing: bool) -> R
     let key = if read == "project_get" {
         "_studio_rev"
     } else {
-        if !fields.get("entries").is_some_and(Value::is_array) {
-            return Err("expected dictionary entries".into());
+        let entries = fields.get("entries").and_then(Value::as_array).ok_or("expected dictionary entries")?;
+        if !entries.iter().all(Value::is_object) {
+            return Err("expected dictionary entry objects".into());
         }
         if !writing && !fields.contains_key("rev") {
             return Err("missing dictionary page revision".into());
@@ -233,7 +234,9 @@ pub(super) fn tools() -> Vec<Tool> {
             description: "Save the whole Speech project from project_get with your edits. Keep project._studio_rev or pass it as base_rev to reject intervening saves; omitting both disables this check. On project_changed read again and reapply your edits. Returns the saved project with its new _studio_rev. Changed blocks go stale automatically. Only project_dictionary_set changes the project's pronunciation dictionary.",
             schema: || object(json!({
                 "pid": pid(),
-                "project": { "type": "object" },
+                "project": { "type": "object", "properties": {
+                    "_studio_rev": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER }
+                } },
                 "base_rev": { "type": "integer", "minimum": 0, "maximum": MAX_SAFE_INTEGER,
                     "description": "Revision of the snapshot you edited. Must match project._studio_rev if both are supplied." }
             }), &["pid", "project"]),
@@ -683,6 +686,10 @@ mod tests {
         assert_eq!(base["type"], "integer");
         assert_eq!(base["minimum"], 0);
         assert_eq!(base["maximum"], MAX_SAFE_INTEGER);
+        let embedded = &schema["properties"]["project"]["properties"]["_studio_rev"];
+        for field in ["type", "minimum", "maximum"] {
+            assert_eq!(embedded[field], base[field]);
+        }
         for (args, expected) in [
             (json!({"pid":"p", "project":{}}), "/projects/p"),
             (json!({"pid":"p", "project":{"_studio_rev":0}}), "/projects/p?rev=0"),
@@ -789,6 +796,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dictionary_snapshots_require_typed_page_revisions_and_entry_objects() {
+        let digest = "ab".repeat(32);
+        for (read, write, header, token, wrong_type) in [
+            ("dictionary_get", "dictionary_set", DICTIONARY_REV_HEADER, digest.as_str(), json!(0)),
+            ("project_dictionary_get", "project_dictionary_set", REV_HEADER, "0", json!("0")),
+        ] {
+            let args = json!({"pid":"p", "entries":[]});
+            for page in [
+                json!({"entries":[], "total":0, "next":0, "more":false}),
+                json!({"entries":[], "total":0, "next":0, "more":false, "rev":wrong_type}),
+            ] {
+                let token = token.to_owned();
+                let api = Router::new().fallback(move || async move { ([(header, token)], Json(page)) });
+                assert!(invoke(&api, read, &args).await.unwrap_err().contains("rev"));
+            }
+            let token = token.to_owned();
+            let api = Router::new().fallback(move || async move {
+                ([(header, token)], Json(json!({"entries":[null]})))
+            });
+            let error = invoke(&api, write, &args).await.unwrap_err();
+            assert!(error.contains("may have succeeded") && error.contains(read), "{error}");
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_puts_send_one_base_and_never_retry_or_refresh_on_error() {
+        use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+
+        let digest = "ab".repeat(32);
+        for (read, write, args, base) in [
+            ("project_get", "project_update", json!({"pid":"p", "project":{"name":"edit"}, "base_rev":0}), "0"),
+            ("project_dictionary_get", "project_dictionary_set", json!({"pid":"p", "entries":[], "rev":0}), "0"),
+            ("dictionary_get", "dictionary_set", json!({"entries":[], "rev":digest}), digest.as_str()),
+        ] {
+            let conflict = if write == "dictionary_set" { "dictionary_changed" } else { "project_changed" };
+            for status in [StatusCode::CONFLICT, StatusCode::OK] {
+                let requests = Arc::new(AtomicUsize::new(0));
+                let count = requests.clone();
+                let expected = format!("rev={base}");
+                let api = Router::new().fallback(move |request: Request<Body>| async move {
+                    count.fetch_add(1, Ordering::Relaxed);
+                    assert_eq!(request.method(), Method::PUT);
+                    assert_eq!(request.uri().query(), Some(expected.as_str()));
+                    assert!(!request.headers().contains_key(REV_HEADER));
+                    assert!(!request.headers().contains_key(DICTIONARY_REV_HEADER));
+                    if status == StatusCode::CONFLICT {
+                        (status, Json(json!({"error":conflict}))).into_response()
+                    } else {
+                        axum::response::Html("not a snapshot").into_response()
+                    }
+                });
+                let error = invoke(&api, write, &args).await.unwrap_err();
+                assert_eq!(requests.load(Ordering::Relaxed), 1);
+                if status == StatusCode::CONFLICT {
+                    assert_eq!(serde_json::from_str::<Value>(&error).unwrap(), json!({"error":conflict}));
+                } else {
+                    assert!(error.contains("may have succeeded") && error.contains(read), "{error}");
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn project_snapshots_are_exact_across_agents_and_window_edits() {
         let root = tempfile::tempdir().unwrap();
         let dir = root.path().join("mcpsnapshot");
@@ -819,6 +889,7 @@ mod tests {
         a["name"] = json!("A");
         let saved = invoke(&api, "project_update", &json!({"pid":"mcpsnapshot", "project":a})).await.unwrap();
         assert_eq!(saved["_studio_rev"], 1);
+        assert_eq!(invoke(&api, "project_get", &args).await.unwrap(), saved);
         let before = std::fs::read(&file).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&before).unwrap(), json!({"name":"A", "settings":{"or_key_set":true}}));
         let error = invoke(&api, "project_update", &json!({"pid":"mcpsnapshot", "project":b})).await.unwrap_err();
@@ -843,6 +914,12 @@ mod tests {
         assert_eq!(invoke(&api, "project_get", &args).await.unwrap(), json!({"name":"window", "_studio_rev":3}));
         let legacy = json!({"pid":"mcpsnapshot", "project":{"name":"legacy"}});
         assert_eq!(invoke(&api, "project_update", &legacy).await.unwrap(), json!({"name":"legacy", "_studio_rev":4}));
+        let mut explicit = json!({"pid":"mcpsnapshot", "project":{"name":"explicit"}, "base_rev":3});
+        assert!(invoke(&api, "project_update", &explicit).await.unwrap_err().contains("project_changed"));
+        assert_eq!(revision_at(&dir).unwrap(), 4);
+        explicit["base_rev"] = json!(4);
+        assert_eq!(invoke(&api, "project_update", &explicit).await.unwrap(), json!({"name":"explicit", "_studio_rev":5}));
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&file).unwrap()).unwrap(), explicit["project"]);
     }
 
     #[test]
