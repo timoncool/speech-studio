@@ -6,6 +6,12 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+### Fixed
+
+- **Book quality.** Recheck a recorded take that failed its quality review after changing strictness, without synthesizing it again. Missing audio, stale edits and synthesis failures are excluded.
+- **Transcription.** Applying selected words from a second recognition pass preserves the original punctuation, line breaks and untouched timings.
+- **Assistant and Live.** The chat model and next Live profile have separate labels. A pending profile no longer lets an ordinary turn or a second microphone request interrupt a duplex session.
+
 ### Added
 
 - **Agent proposals.** Review or decline suggestions in the current speech editor. Opening a suggestion does not start recording, render audio or approve a take.

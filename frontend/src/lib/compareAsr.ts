@@ -33,7 +33,7 @@ export function validPreview(value: unknown, pid: string, request: RangeRequest)
         && typeof word.text === "string" && !!word.text.trim() && word.cut === false));
 }
 
-type Term = ListenWord & { line: number; word: number; before: string; approx: boolean; hidden: boolean; speaker: string };
+type Term = ListenWord & { line: number; word: number; before: string; aligned: boolean; approx: boolean; hidden: boolean; speaker: string };
 export type Difference = {
   original: Term[]; repeat: Term[]; blocked: boolean; changed: boolean; speakerChange: boolean;
   insertBefore?: Term;
@@ -44,14 +44,31 @@ export function phrase(terms: Term[]) {
     ? separator(terms[i - 1].text, term.text) : term.before) + term.text).join("").trim();
 }
 
+function exactParts(line: ListenLine) {
+  const parts = transcriptParts(line);
+  // transcriptParts normalizes whitespace-only seams for display, not for editing.
+  let cursor = 0;
+  return parts.map((part, index) => {
+    const offset = index ? cursor : line.text.length - line.text.trimStart().length;
+    const start = part.before.trim() ? offset + (index ? part.before : part.before.trimStart()).length
+      : line.text.indexOf(part.text, offset);
+    if (start < cursor || !line.text.startsWith(part.text, start)) throw new Error("invalid_alignment");
+    const before = line.text.slice(cursor, start);
+    cursor = start + part.text.length;
+    const after = index === parts.length - 1 ? line.text.slice(cursor) : part.after;
+    cursor += after.length;
+    return { ...part, before, after };
+  });
+}
+
 function terms(lines: ListenLine[], speakers: Record<string, string>, selected?: Token[], hidden?: Set<string>) {
   const result: Term[] = [];
   const indices = selected && new Set(selected.map(token => token.line + ":" + token.word));
   lines.forEach((line, index) => {
-    const parts = transcriptParts(line);
+    const parts = exactParts(line);
     line.words.forEach((item, word) => {
       if (!indices || indices.has(index + ":" + word)) result.push({
-        ...item, ...parts[word], line: index, word, speaker: speakers[line.speaker],
+        ...item, ...(parts[word] || { before: "", aligned: false }), line: index, word, speaker: speakers[line.speaker],
         approx: line.approx, hidden: line.hidden || !!hidden?.has(line.speaker),
       });
     });
@@ -93,21 +110,23 @@ export function compareTerms(project: ListenProject, selected: Token[], hidden: 
     const repeat = right.slice(to, j);
     const speakerChange = !!a && from > 0 && project.lines[left[from - 1].line].speaker !== project.lines[a.line].speaker;
     const insertBefore = !original.length && a && from > 0 && a.line === left[from - 1].line
+      && left[from - 1].word + 1 === a.word && a.aligned && left[from - 1].aligned
       && left[from - 1].end <= b.start && b.end <= a.start && !a.hidden && !a.cut && !left[from - 1].cut
       && !project.speaker_marks?.some(mark => mark.line_id === project.lines[a.line].id && mark.word_index >= a.word)
       ? a : undefined;
-    const blocked = (!original.length && !insertBefore) || original.some(term => term.hidden || term.cut
+    const blocked = (!original.length && !insertBefore) || original.some(term => !term.aligned || term.hidden || term.cut
+      || (original.length !== repeat.length && term.line !== a.line)
       || project.lines[term.line].speaker !== project.lines[a.line].speaker
       || project.speaker_marks?.some(mark => mark.line_id === project.lines[term.line].id
         && (mark.word_index === term.word || (mark.word_index > term.word && original.length !== repeat.length))))
-      || repeat.some(term => term.hidden || term.cut || excluded.some(line => term.start < line.end && term.end > line.start));
+      || repeat.some(term => !term.aligned || term.hidden || term.cut || excluded.some(line => term.start < line.end && term.end > line.start));
     rows.push({ original, repeat, blocked, speakerChange, insertBefore,
       changed: phrase(original) !== phrase(repeat) || original.length !== repeat.length });
   }
   return rows;
 }
 
-type Replacement = { terms: Term[]; end: number; insert: Term[] };
+type Replacement = { terms?: Term[]; end: number; last: number; joined?: boolean; insert: Term[] };
 
 export function applyTerms(lines: ListenLine[], rows: Difference[], choices: Set<number>) {
   const changes = new Map<number, Map<number, Replacement>>();
@@ -116,13 +135,15 @@ export function applyTerms(lines: ListenLine[], rows: Difference[], choices: Set
     (insertBefore ? [insertBefore] : original).forEach((term, position) => {
       let replacements = changes.get(term.line);
       if (!replacements) changes.set(term.line, replacements = new Map());
-      const change: Replacement = replacements.get(term.word) || { terms: [term], end: term.end, insert: [] };
+      const change: Replacement = replacements.get(term.word) || { end: term.end, last: term.word, insert: [] };
       if (insertBefore) change.insert.push(...repeat);
       else if (original.length === repeat.length) change.terms = [repeat[position]];
       else {
         change.terms = position ? [] : repeat;
+        change.joined = position > 0 && repeat.length > 0;
         const last = original[original.length - 1];
-        if (last.line === term.line) change.end = last.end;
+        change.end = last.end;
+        change.last = last.word;
       }
       replacements.set(term.word, change);
     });
@@ -130,43 +151,66 @@ export function applyTerms(lines: ListenLine[], rows: Difference[], choices: Set
   return lines.map((line, index) => {
     const replacements = changes.get(index);
     if (!replacements) return line;
-    const parts = transcriptParts(line);
+    const parts = exactParts(line);
     const words: ListenWord[] = [];
     let text = "";
-    let previous = "";
+    let pending = "";
     let removed = false;
     let approx = line.approx;
     line.words.forEach((word, position) => {
       const change = replacements.get(position);
+      const part = parts[position];
+      let before = part.before;
+      if (removed) {
+        if (!before.trim() && !/[\r\n]/.test(before)) before = pending;
+        else if (pending.trim() || /[\r\n]/.test(pending)) before = pending.replace(/[ \t]+$/, "") + before;
+      }
       const replacement = change?.terms;
       if (change) for (const inserted of change.insert) {
-        text += separator(previous, inserted.text) + inserted.text;
-        previous = inserted.text;
+        text += (before || separator(text, inserted.text)) + inserted.text;
+        before = separator(inserted.text, part.text);
         words.push({ text: inserted.text, start: inserted.start, end: inserted.end, cut: false });
         approx ||= inserted.approx;
-        removed = true;
       }
-      if (replacement && replacement.length !== 1) approx = true;
-      if (replacement?.length === 0) {
+      if (!change || !replacement) {
+        text += before + part.text + part.after;
+        words.push(word);
+        removed = false;
+        return;
+      }
+      if (replacement.length !== 1) approx = true;
+      if (replacement.length === 0) {
+        if (change.joined) {
+          text += (before.trim() || /[\r\n]/.test(before) ? before : "") + part.after;
+          removed = false;
+          return;
+        }
+        if (position === parts.length - 1) {
+          text += before.replace(/[ \t]+$/, "") + part.after;
+          removed = false;
+          return;
+        }
+        pending = before + part.after;
         removed = true;
         return;
       }
-      const items = replacement || [parts[position]];
-      items.forEach((item, offset) => {
-        const before = removed ? separator(previous, item.text) : offset ? item.before
-          : separator(previous, item.text, !!parts[position].before);
-        text += before + item.text;
-        previous = item.text;
-        removed = false;
-        if (!change) words.push(word);
-        else {
-          const end = change.end;
-          const step = (end - word.start) / items.length;
-          words.push({ ...word, text: item.text, start: word.start + offset * step,
-            end: offset === items.length - 1 ? end : word.start + (offset + 1) * step });
-        }
+      removed = false;
+      const step = (change.end - word.start) / replacement.length;
+      replacement.forEach((item, offset) => {
+        const previous = replacement[offset - 1];
+        const gap = !previous ? before : item.line === previous.line ? item.before : separator(previous.text, item.text);
+        const following = replacement[offset + 1]?.before ?? (parts[change.last].after || parts[change.last + 1]?.before || "");
+        let value = item.text;
+        const prefix = value.match(/^\p{P}+/u)?.[0];
+        const suffix = value.match(/\p{P}+$/u)?.[0];
+        if (prefix && gap.endsWith(prefix) && value !== prefix) value = value.slice(prefix.length);
+        if (suffix && following.startsWith(suffix) && value !== suffix) value = value.slice(0, -suffix.length);
+        text += gap + value;
+        words.push({ ...word, text: value, start: word.start + offset * step,
+          end: offset === replacement.length - 1 ? change.end : word.start + (offset + 1) * step });
       });
+      text += part.after;
     });
-    return { ...line, words, text: text.trim(), approx };
+    return { ...line, words, text, approx };
   });
 }

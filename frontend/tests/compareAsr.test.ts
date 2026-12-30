@@ -285,6 +285,61 @@ it("rechecks the exact server revision even without a change notice", async () =
   expect(writes).toEqual([]);
 });
 
+it("confirms one word with untimed punctuation and restores the original project on undo", async () => {
+  saved.lines[0] = { ...line("first", 0, ["Привет", "друг"]), text: "Привет, друг!" };
+  const original = structuredClone(saved);
+  vi.mocked(api.watchJob).mockResolvedValueOnce({ ...answer, lines: [line("a", 0, ["Здравствуй,", "мир", "friend"])] });
+  const { root, dialog, run, apply } = await open();
+  await run();
+  await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+  vi.useFakeTimers();
+  await apply();
+  await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+  const expected = structuredClone(original);
+  expected.lines[0].words[0].text = "Здравствуй";
+  expected.lines[0].text = "Здравствуй, друг!";
+  expect(writes).toEqual([expected]);
+  await click(button(root, i18n.t("speech.undo")));
+  expect(writes).toEqual([expected, original]);
+});
+
+it("keeps exact outer and internal separators around several accepted words", () => {
+  const base = project();
+  base.lines[0] = { ...line("first", 0, ["你", "好", "world"]), text: "  «你好！»\r\n🙂  world…\t" };
+  const rows = compareTerms(base, tokensOf(base.lines).slice(0, 3), new Set(),
+    { ...answer, lines: [line("a", 0, ["您", "坏", "friend"])] });
+  const result = applyTerms(base.lines, rows, new Set([0, 2]));
+  expect(result[0].text).toBe("  «您好！»\r\n🙂  friend…\t");
+  expect(result[0].words[1]).toEqual(base.lines[0].words[1]);
+  expect(result[1]).toBe(base.lines[1]);
+});
+
+it("removes and inserts a word without losing the neighboring comma or tail", () => {
+  const base = project();
+  base.lines = [{ ...line("first", 0, ["Hello", "dear", "friend"]), text: "“Hello, dear friend!”" }];
+  const shorter = { ...base.lines[0], words: base.lines[0].words.filter((_, index) => index !== 1),
+    text: "“Hello, friend!”" };
+  const rows = compareTerms(base, tokensOf(base.lines), new Set(), { ...answer, lines: [shorter] });
+  const result = applyTerms(base.lines, rows, new Set([1]));
+  expect(result).toEqual([{ ...shorter, approx: true }]);
+  const reverse = compareTerms({ ...base, lines: result }, tokensOf(result), new Set(), { ...answer, lines: base.lines });
+  expect(applyTerms(result, reverse, new Set([1]))).toEqual([{ ...base.lines[0], approx: true }]);
+});
+
+it("does not accept ambiguous preview positions or relocate words across lines", () => {
+  const base = project();
+  base.lines = [line("a", 0, ["ice"]), line("b", 1, ["cream"])];
+  const joined = line("c", 0, ["icecream"]);
+  joined.words[0].end = joined.end = 2;
+  const rows = compareTerms(base, tokensOf(base.lines), new Set(), { ...answer, lines: [joined] });
+  expect(rows[0].blocked).toBe(true);
+  const ambiguous = { ...joined, text: "icecream icecream" };
+  base.lines = [line("d", 0, ["gelato"])];
+  const uncertain = compareTerms(base, tokensOf(base.lines), new Set(), { ...answer, lines: [ambiguous] });
+  expect(uncertain[0].blocked).toBe(true);
+  expect(applyTerms(base.lines, uncertain, new Set([0]))).toEqual(base.lines);
+});
+
 it("matches split and joined terms across different segmentation and protects cuts", () => {
   const base = project();
   base.lines = [line("a", 0, ["ice", "cream", "cannot", "tail"])];

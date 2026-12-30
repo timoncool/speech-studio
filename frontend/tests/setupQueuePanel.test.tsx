@@ -1,9 +1,10 @@
 import { act } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { mount } from "./support/mounted";
 import ModelsSection from "../src/components/setup/ModelsSection";
 import FirstRun from "../src/components/setup/FirstRun";
-import { api, type DownloadJob, type QueueJob, type SetupStatus } from "../src/lib/api";
+import { api, BASE, type DownloadJob, type QueueJob, type SetupStatus } from "../src/lib/api";
+import { MAT3 } from "../src/lib/speech";
 import i18n from "../src/lib/i18n";
 import { fmtBytes } from "../src/lib/format";
 import { setUiScale } from "../src/lib/uiScale";
@@ -25,7 +26,6 @@ vi.mock("../src/components/OpenRouterKey", () => ({ default: () => null }));
 vi.mock("../src/components/ModelsFolder", () => ({ default: () => null }));
 vi.mock("../src/components/GpuNotice", () => ({ default: () => null }));
 vi.mock("../src/components/settings/PrivacySection", () => ({ HubPrivacyChoices: () => null }));
-vi.mock("../src/lib/engines", () => ({ refreshEngines: vi.fn(), subscribeEngines: vi.fn() }));
 vi.mock("../src/lib/useSetupStatus", () => ({
   cachedStatus: () => null,
   useSetupStatus: (callback: typeof settle) => {
@@ -45,8 +45,32 @@ const refresh = vi.fn(async () => status);
 const zoom = document.documentElement.style.zoom;
 const scale = localStorage.getItem("speech-studio:uiScale");
 
+const unavailable = "MAT package missing";
+function catalogueReads(engineCount: number, voxCount: number) {
+  const engines = BASE + "/engines";
+  const vox = BASE + "/voices/voxcpm/status";
+  const requests: string[] = [];
+  let reads = 0;
+  vi.stubGlobal("fetch", async (input: string, init: RequestInit = {}) => {
+    const method = init.method ?? "GET";
+    if (method !== "GET" || init.body !== undefined || (input !== engines && input !== vox)) {
+      requests.push(method + " " + input + " unexpected");
+      throw new Error("Unexpected request: " + input);
+    }
+    requests.push(input);
+    if (input === vox) return Response.json({ profiles: [], devices: [], datasets: [] });
+    reads++;
+    return Response.json({ engines: [{
+      id: MAT3, unavailable: reads === 1 ? unavailable : null, languages: ["ru"],
+      clone: "timbre", streaming: true, presets: [], seed_modes: ["fixed"],
+    }] });
+  });
+  onTestFinished(() => {
+    expect(requests.sort()).toEqual([...Array(engineCount).fill(engines), ...Array(voxCount).fill(vox)].sort());
+  });
+}
+
 beforeEach(() => {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response("{}")));
   refresh.mockClear();
   status = {
     active: a, ready: false, queue: { revision: 1, items: [a] }, freeBytes: 97000,
@@ -74,7 +98,11 @@ afterEach(() => {
 });
 
 it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation", async () => {
+  catalogueReads(2, 1);
   const { container, rerender } = await mount(<ModelsSection />);
+  const mat = Array.from(container.querySelectorAll("h4"))
+    .find(heading => heading.textContent === i18n.t("mat3.title"))!.closest("section")!;
+  expect(mat.querySelector('[role="status"]')?.textContent).toBe(unavailable);
   const select = container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts"] select')!;
   expect(select.disabled).toBe(false);
   expect(select.getAttribute("aria-label")).toContain("Qwen");
@@ -117,9 +145,12 @@ it("keeps Qwen selection and focus through zoom, resize, Escape and confirmation
   expect(api.setupRequirement).not.toHaveBeenCalled();
   await choose("qwen3-tts");
   expect(vi.mocked(api.selectModel).mock.calls).toEqual([["qwen3-tts"]]);
+  expect(mat.isConnected).toBe(true);
+  expect(mat.querySelector('[role="status"]')).toBeNull();
 });
 
 it("blocks confirmation when free space drops and restores focus on cancel", async () => {
+  catalogueReads(1, 1);
   const { container, rerender } = await mount(<ModelsSection />);
   const open = action(container, i18n.t("queue84.add"), "ruaccent");
   await act(async () => open.click());
@@ -133,6 +164,7 @@ it("blocks confirmation when free space drops and restores focus on cancel", asy
 });
 
 it("stops the current download without deleting files", async () => {
+  catalogueReads(1, 1);
   const remove = vi.spyOn(api, "setupRemove");
   const { container } = await mount(<ModelsSection />);
   await act(async () => action(container, i18n.t("queue84.stop"), "audio8").click());
@@ -147,6 +179,7 @@ function action(container: HTMLElement, label: string, id: string) {
 }
 
 it("orders A/B/C, removes only B and restores C without replay", async () => {
+  catalogueReads(2, 3);
   status.queue!.items = [a, b, c];
   const { container, rerender, unmount } = await mount(<ModelsSection />);
   const panel = container.querySelector("section[tabindex]")!;
@@ -170,6 +203,7 @@ it("orders A/B/C, removes only B and restores C without replay", async () => {
 });
 
 it("refreshes stale pause and targets resume and retry by attempt", async () => {
+  catalogueReads(1, 3);
   const { container, rerender } = await mount(<ModelsSection />);
   vi.mocked(api.setupQueueAction).mockRejectedValueOnce(new Error("stale attempt"));
   await act(async () => action(container, i18n.t("downloads.pause"), "audio8").click());
@@ -192,6 +226,8 @@ it("refreshes stale pause and targets resume and retry by attempt", async () => 
 });
 
 it("adds B then C on first run without declaring readiness", async () => {
+  const fetch = vi.fn(async (_input: string, _init: RequestInit) => Response.json({ ok: true }));
+  vi.stubGlobal("fetch", fetch);
   const stage = vi.spyOn(useStore.getState(), "setStage");
   const { container, rerender } = await mount(<FirstRun />);
   const choice = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="radio"]')).find(input => input.parentElement!.textContent!.includes(q8))!;
@@ -204,11 +240,17 @@ it("adds B then C on first run without declaring readiness", async () => {
   expect(choice.disabled).toBe(true);
   await act(async () => action(container, i18n.t("queue84.add"), "ruaccent").click());
   expect(vi.mocked(api.setupDownload).mock.calls).toEqual([[[q8]], [["ruaccent"]]]);
+  expect(fetch).not.toHaveBeenCalled();
   await act(async () => settle({ ...a, status: "completed" }, status));
+  expect(fetch).toHaveBeenCalledExactlyOnceWith(BASE + "/journal", expect.objectContaining({
+    method: "POST",
+    body: JSON.stringify({ source: "studio", tone: "done", text: i18n.t("setup.owed", { list: "" }).trim() }),
+  }));
   expect(stage).not.toHaveBeenCalled();
 });
 
 it("keeps legacy pause and blocks concurrent requests", async () => {
+  catalogueReads(1, 1);
   delete status.queue;
   const { container } = await mount(<ModelsSection />);
   expect(container.querySelector<HTMLSelectElement>('[data-model="qwen3-tts"] select')!.disabled).toBe(true);

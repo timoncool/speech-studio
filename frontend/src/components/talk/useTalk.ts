@@ -118,7 +118,7 @@ export function useTalk({ fed }: { fed: boolean }) {
         }
         return;
       }
-      if (ev.kind !== "start") return;
+      if (ev.kind !== "start" || duplex.current) return;
       const key = phraseKey(ev.project, ev.block);
       const previous = starts.get(key);
       if (previous && (previous.loading || timeline[previous.index])) return;
@@ -226,7 +226,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     });
   }, [running, active]);
   const listen = useCallback(async () => {
-    if (stopping.current || starting.current) return;
+    if (stopping.current || starting.current || native.current) return;
     const { lang, device, asr, profile: saved } = talkPrefs();
     const candidate = pendingProfile();
     const selected = candidate ? candidate.profile : saved;
@@ -260,6 +260,7 @@ export function useTalk({ fed }: { fed: boolean }) {
         const session = r as NativeSession;
         const close = subscribeDuplex(session, confirm, error => {
           if (revision.current !== request) return;
+          revision.current++;
           native.current = null;
           duplex.current = false;
           setRunning(false);
@@ -300,7 +301,7 @@ export function useTalk({ fed }: { fed: boolean }) {
     try {
       // ending the conversation ends what the agent is saying too, as hanging up a call does
       if (duplex.current) aloudPlayback()?.stopDuplex();
-      await Promise.all([talkApi.listenStop(native.current?.session), duplex.current ? undefined : talkApi.silence()]);
+      await Promise.all([duplex.current ? undefined : talkApi.silence(), talkApi.listenStop(native.current?.session)]);
       native.current?.close();
       native.current = null;
       duplex.current = false;
@@ -354,6 +355,7 @@ export function useTalk({ fed }: { fed: boolean }) {
   }, []);
 
   const type = useCallback(async (text: string) => {
+    if (duplex.current) return false;
     setError(null);
     try {
       await talkApi.type(text);

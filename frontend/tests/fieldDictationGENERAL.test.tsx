@@ -7,6 +7,8 @@ import { useStore } from "../src/store";
 import FormFields from "../src/components/cloud/FormFields";
 import ProblemReportDialog from "../src/components/settings/ProblemReportDialog";
 import * as chat from "../src/lib/chat";
+import { BASE } from "../src/lib/api";
+import { HARU } from "../src/lib/talkPrefs";
 import * as person from "../src/lib/person";
 import { mount } from "./support/mounted";
 
@@ -14,20 +16,59 @@ vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key, language
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "ru" } }) }));
 
 const reply = (body: unknown) => new Response(JSON.stringify(body), { headers: { "Content-Type": "application/json" } });
-const network = vi.fn(async (url: string, init: RequestInit) => {
-  if (!url.endsWith("/record/dictation")) throw new Error(url);
-  switch (JSON.parse(String(init.body)).op) {
+const reads = new Map<string, Response | Promise<Response>>();
+const dictation = vi.fn(async (op: string) => {
+  switch (op) {
     case "start": return reply({ session: "local" });
     case "finish": return reply({ final: true, text: "новый текст" });
     case "cancel": return reply({ ok: true });
-    default: throw new Error(String(init.body));
+    default: throw new Error(op);
   }
 });
 
+function expectAgent() {
+  reads.set("/setup/status", reply({ engine_capabilities: { schema: 1, routes: [
+    { route_id: "haru", model: HARU, task: "duplex", engine: "audio.cpp", mode: "duplex", packages: [] },
+  ] } }));
+  reads.set("/chat/models", reply({ assistant: "agent", agent_connected: true, agent_polling: true,
+    models: [], has_key: false, default: null }));
+}
+
+function assistantComposer(container: HTMLElement) {
+  expect(container.textContent).toContain("haru.install");
+  expect(chat.useChatStore.getState().recipient).toBe("agent");
+  return container.querySelector<HTMLTextAreaElement>('form textarea[aria-label="chat.placeholder"]')!;
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
-  network.mockReset();
-  vi.stubGlobal("fetch", network);
+  reads.clear();
+  dictation.mockReset();
+  const unexpected: string[] = [];
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+    const method = init.method ?? "GET";
+    const path = url.slice(BASE.length);
+    if (url.startsWith(BASE) && method === "GET" && init.body == null && reads.has(path)) {
+      const response = reads.get(path)!;
+      reads.delete(path);
+      return response;
+    }
+    unexpected.push(method + " " + url);
+    if (url === BASE + "/record/dictation" && method === "POST" && typeof init.body === "string") {
+      const body = JSON.parse(init.body);
+      expect.soft(["start", "finish", "cancel"]).toContain(body.op);
+      expect.soft(body).toEqual(body.op === "start"
+        ? { op: "start", lang: "auto", names: [] }
+        : { op: body.op, session: "local" });
+      unexpected.pop();
+      return dictation(body.op);
+    }
+    throw new Error(method + " " + url);
+  });
+  onTestFinished(() => {
+    expect(unexpected).toEqual([]);
+    expect([...reads.keys()]).toEqual([]);
+  });
   vi.stubGlobal("__APP_VERSION__", "1.0.0");
   vi.stubGlobal("visualViewport", null);
   vi.spyOn(person, "byPerson").mockReturnValue(true);
@@ -70,32 +111,31 @@ async function dictate(container: HTMLElement, area: HTMLTextAreaElement) {
   expect(cancel.closest("[data-person-only]")).not.toBeNull();
   vi.mocked(person.byPerson).mockReturnValueOnce(false);
   await click(cancel);
-  expect(network).toHaveBeenCalledTimes(1);
+  expect(dictation).toHaveBeenCalledTimes(1);
   await click(mic);
-  expect(network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish"]);
+  expect(dictation.mock.calls).toEqual([["start"], ["finish"]]);
   expect(insert, container.textContent!).toHaveBeenCalledTimes(1);
 }
 
 it("discards a delayed finish when the assistant switches recipient with an empty draft", async () => {
-  const models = vi.fn()
-    .mockResolvedValueOnce(reply({ assistant: "agent", agent_connected: true, agent_polling: true, models: [], has_key: false, default: null }))
-    .mockResolvedValueOnce(reply({ assistant: "openrouter", models: [{ id: "m", name: "M" }], default: "m", has_key: true }));
-  vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
-    url.endsWith("/chat/models") ? models() : network(url, init));
+  expectAgent();
   const { container } = await mount(<AssistantPanel onClose={vi.fn()} />);
-  expect(chat.useChatStore.getState().recipient).toBe("agent");
-  container.querySelector("textarea")!.focus();
-  const mic = microphones(container)[0];
+  const area = assistantComposer(container);
+  const insert = mockNativeInsertion(area);
+  area.focus();
+  const mic = microphones(area.form!)[0];
   await click(mic);
   expect(mic.getAttribute("aria-label")).toBe("fieldDictation.finish");
   let finish!: (response: Response) => void;
-  network.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  dictation.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await click(mic);
+  reads.set("/chat/models", reply({ assistant: "openrouter", models: [{ id: "m", name: "M" }], default: "m", has_key: true }));
   await act(async () => chat.assistantChanged());
   expect(chat.useChatStore.getState().recipient).toBe("openrouter");
   await act(async () => finish(reply({ final: true, text: "старое" })));
-  expect(container.querySelector("textarea")!.value).toBe("");
-  expect(network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish", "cancel"]);
+  expect(insert).not.toHaveBeenCalled();
+  expect(container.querySelector<HTMLTextAreaElement>('form textarea[aria-label="chat.placeholder"]')!.value).toBe("");
+  expect(dictation.mock.calls).toEqual([["start"], ["finish"], ["cancel"]]);
 });
 
 it.each(["setter", "linked setter", "linked editor_open", "linked Back", "reopen", "linked reopen"])("checks delayed assistant dictation on project navigation: %s", async transition => {
@@ -123,28 +163,28 @@ it.each(["setter", "linked setter", "linked editor_open", "linked Back", "reopen
     open = setProject;
     return pid ? <main key="editor">{pid}</main> : <main key="home">Home</main>;
   }
-  network.mockResolvedValueOnce(reply({ assistant: "agent", agent_connected: true, agent_polling: true,
-    models: [], has_key: false, default: null }));
+  expectAgent();
   const { container } = await mount(<><Page /><AssistantPanel onClose={vi.fn()} /></>);
   if (!transition.startsWith("linked")) await act(async () => open("first"));
   expect(container.querySelector("main")!.textContent).toBe("first");
-  const area = container.querySelector("textarea")!;
-  mockNativeInsertion(area);
+  const area = assistantComposer(container);
+  const insert = mockNativeInsertion(area);
   area.focus();
-  const mic = microphones(container)[0];
+  const mic = microphones(area.form!)[0];
   await click(mic);
   if (transition.endsWith("reopen")) {
     await act(async () => requestOpen(pageMode, "first"));
     expect(mic.getAttribute("aria-label")).toBe("fieldDictation.finish");
   }
   let finish!: (response: Response) => void;
-  network.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  dictation.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
   await click(mic);
   if (transition.endsWith("reopen")) {
     await act(async () => requestOpen(pageMode, "first"));
     await act(async () => finish(reply({ final: true, text: "retained" })));
     expect(area.value).toBe("retained");
-    expect(network.mock.calls.slice(1).map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish"]);
+    expect(insert).toHaveBeenCalledTimes(1);
+    expect(dictation.mock.calls).toEqual([["start"], ["finish"]]);
     return;
   }
   await act(async () => {
@@ -152,8 +192,10 @@ it.each(["setter", "linked setter", "linked editor_open", "linked Back", "reopen
     else open(closing ? null : "second");
   });
   expect(container.querySelector("main")!.textContent).toBe(closing ? "Home" : "second");
-  expect(JSON.parse(String(network.mock.calls.at(-1)![1].body)).op).toBe("cancel");
+  expect(dictation.mock.calls).toEqual([["start"], ["finish"], ["cancel"]]);
   await act(async () => finish(reply({ final: true, text: "late" })));
+  expect(insert).not.toHaveBeenCalled();
+  expect(assistantComposer(container)).toBe(area);
   expect(area.value).toBe("");
 });
 
@@ -172,20 +214,18 @@ it.each(["speech", "listening"] as const)("dictates without storage and cancels 
     const [pid] = useOpenProject(PROJECT_KEY[mode]);
     return <main key={pid}>{pid ?? "Home"}</main>;
   }
-  network.mockResolvedValueOnce(reply({ assistant: "agent", agent_connected: true, agent_polling: true,
-    models: [], has_key: false, default: null }));
+  expectAgent();
   const { container } = await mount(<><Page /><AssistantPanel onClose={vi.fn()} /></>);
   expect(denied).toHaveBeenCalled();
   expect(container.querySelector("main")!.textContent).toBe(mode === "speech" ? "Home" : "first");
-  network.mockClear();
-  const area = container.querySelector("textarea")!;
+  const area = assistantComposer(container);
   area.focus();
-  await dictate(container, area);
+  await dictate(area.form!, area);
   expect(area.value).toBe("новый текст");
-  await click(microphones(container)[0]);
+  await click(microphones(area.form!)[0]);
   await act(async () => requestOpen(mode, "second"));
   expect(container.querySelector("main")!.textContent).toBe("second");
-  expect(network.mock.calls.map(([, init]) => JSON.parse(String(init.body)).op)).toEqual(["start", "finish", "start", "cancel"]);
+  expect(dictation.mock.calls).toEqual([["start"], ["finish"], ["start"], ["cancel"]]);
   expect(area.value).toBe("новый текст");
 });
 
@@ -249,21 +289,20 @@ it("dictates MCP instructions without saving and blocks recording on reload and 
   const snapshot = (revision: string, instructions: string) => reply({
     revision, default: "mine", available: base.tools, profiles: [base, { ...base, id: "mine", base: "live", instructions }],
   });
-  network.mockResolvedValueOnce(snapshot("r1", "Before"));
+  reads.set("/mcp/profiles", snapshot("r1", "Before"));
   const { container } = await mount(<McpProfiles />);
   const button = (action: string) => Array.from(container.querySelectorAll("button"))
     .find(item => item.textContent === "mcpProfiles." + action)!;
   expect(microphones(container)).toHaveLength(0);
   await click(button("edit"));
-  const area = container.querySelector("textarea")!;
+  const area = container.querySelector<HTMLTextAreaElement>('label textarea[aria-describedby]')!;
   area.focus();
   const start = area.value.indexOf("Before");
   area.setSelectionRange(start, start + 6);
-  network.mockClear();
   await dictate(container, area);
   expect(JSON.parse(area.value).instructions).toBe("новый текст");
   let reload!: (response: Response) => void;
-  network.mockReturnValueOnce(new Promise(resolve => { reload = resolve; }));
+  reads.set("/mcp/profiles", new Promise(resolve => { reload = resolve; }));
   await click(button("reload"));
   const mic = microphones(container)[0];
   expect(area.readOnly).toBe(true);
@@ -275,7 +314,7 @@ it("dictates MCP instructions without saving and blocks recording on reload and 
   expect(area.closest("[inert]")).not.toBeNull();
   expect(mic.disabled).toBe(true);
   await click(mic);
-  expect(network).toHaveBeenCalledTimes(3);
+  expect(dictation.mock.calls).toEqual([["start"], ["finish"]]);
 });
 
 it.each([["prompt", "Prompt"], ["key_changes", "Key changes"], ["token_instructions", "Token instructions"],
@@ -294,7 +333,7 @@ it.each([["prompt", "Prompt"], ["key_changes", "Key changes"], ["token_instructi
   const field = { key, label, type: "textarea", advanced: false, required: true, max_length: 25 } as const;
   const fields = [field, { ...field, key: "api_key" }];
   function Form() {
-    const [values, setValues] = useState<Record<string, unknown>>({ [key]: "A\n\u{1f600}old!", other: 2 });
+    const [values, setValues] = useState<Record<string, unknown>>({ [key]: "A\n\u{1f600}old!", api_key: "unchanged", other: 2 });
     return <FormFields fields={fields} values={values} onChange={next => {
       change(next);
       setValues(next);
@@ -302,27 +341,33 @@ it.each([["prompt", "Prompt"], ["key_changes", "Key changes"], ["token_instructi
   }
   const { container } = await mount(<Form />);
   expect(microphones(container)).toHaveLength(1);
-  const area = container.querySelector("textarea")!;
+  const areas = Array.from(container.querySelectorAll<HTMLTextAreaElement>("label textarea"));
+  expect(areas).toHaveLength(2);
+  const area = areas.find(input => input.value === "A\n\u{1f600}old!")!;
+  expect(area.labels![0].querySelector("span")!.textContent).toBe(label + " *");
+  const protectedArea = areas.find(input => input.value === "unchanged")!;
   expect(area.maxLength).toBe(25);
   area.focus();
   area.setSelectionRange(4, 7);
   await dictate(container, area);
-  expect(change.mock.calls).toEqual([[{ [key]: "A\n\u{1f600}новый текст!", other: 2 }]]);
+  expect(change.mock.calls).toEqual([[{ [key]: "A\n\u{1f600}новый текст!", api_key: "unchanged", other: 2 }]]);
+  expect(protectedArea.value).toBe("unchanged");
   expect(area.value).toBe("A\n\u{1f600}новый текст!");
 });
 
 it("dictates a report as a normal edit without prefilling GitHub or submitting", async () => {
   const { container } = await mount(<ProblemReportDialog open onClose={vi.fn()} />);
-  const prefill = container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')[1];
+  const prefill = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]'))
+    .find(input => input.closest("label")?.textContent === "report.githubPrefill")!;
   await act(async () => prefill.click());
   expect(prefill.checked).toBe(true);
-  const area = container.querySelector("textarea")!;
+  const area = container.querySelector<HTMLTextAreaElement>('textarea[placeholder="report.whatPlaceholder"]')!;
   area.focus();
   area.setSelectionRange(0, 0);
   expect(microphones(container)).toHaveLength(3);
-  await dictate(container, area);
-  expect(container.querySelector("textarea")!.value).toBe("новый текст");
+  await dictate(area.labels![0].parentElement!, area);
+  expect(area.value).toBe("новый текст");
   expect(prefill.checked).toBe(false);
   expect(container.querySelector<HTMLButtonElement>('button[type="submit"]')!.disabled).toBe(false);
-  expect(network).toHaveBeenCalledTimes(2);
+  expect(dictation.mock.calls).toEqual([["start"], ["finish"]]);
 });

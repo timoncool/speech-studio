@@ -38,7 +38,7 @@ const voiceListing: VoiceListing = {
 };
 const neighbors = { tts_provider: "local", tts: "q6_k", drama_vram_gb: "6", tts_backend: "cpu" };
 
-function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["cudaBuild"] = "cuda12") {
+function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["cudaBuild"] = "cuda12", engineReads = 1) {
   const ids = ["higgs", "higgs-q6_k", "drama3"];
   if (installed !== null) ids.push("fish-audio");
   const status: SetupStatus = {
@@ -75,6 +75,7 @@ function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["c
     const body = init.body ? JSON.parse(String(init.body)) : undefined;
     requests.push({ route, input, init, body });
     switch (route) {
+      case "GET /engines": return Response.json({ engines: [] });
       case "GET /voices/voxcpm/status": return Response.json({ profiles: [], devices: [], datasets: [] });
       case "GET /setup/status": return Response.json(status);
       case "GET /setup/catalogue": return Response.json({
@@ -98,13 +99,14 @@ function http(installed: boolean | null = true, cudaBuild: SetupStatus["gpu"]["c
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     expect(unexpected).toEqual([]);
+    expect(server.calls("GET /engines")).toHaveLength(engineReads);
     for (const { route, input, init } of requests) {
       const headers = new Headers(init.headers);
       expect(input, route).toBe(BASE + route.split(" ")[1]);
       expect(headers.get("x-speech-window"), route).toMatch(/\S/);
       expect(headers.has("x-dictionary-rev"), route).toBe(false);
       expect(headers.has("x-project-rev"), route).toBe(false);
-      if (route === "GET /voices") expect(init.body).toBeUndefined();
+      if (route.startsWith("GET ")) expect(init.body, route).toBeUndefined();
       if (route === select || route === batch) expect(headers.get("content-type")).toBe("application/json");
       if (route === batch) expect(init.signal).toBeInstanceOf(AbortSignal);
     }
@@ -260,13 +262,14 @@ describe("Settings → Models → Fish S2 Pro", () => {
     expect(ui.container.querySelector<HTMLSelectElement>("#drama-vram")?.value).toBe("6");
   });
 
-  it("translates the mounted labels and an existing validation alert in all six languages", async () => {
+  it("translates the mounted labels and an existing validation alert in all seven languages", async () => {
     http();
     const ui = await models();
     const previous = i18n.language;
     try {
       await ui.click("title");
       await ui.click("start");
+      expect(LANGS).toContain("tr");
       for (const lang of LANGS) {
         await act(async () => { await i18n.changeLanguage(lang); });
         const strings = pr070[lang].settings.fishBatch;
@@ -551,7 +554,7 @@ describe("Fish batch through the real HTTP client", () => {
   });
 
   it.each(["cancel", "title", "unmount"] as const)("aborts and releases partial results on %s, then starts cleanly", async (action) => {
-    const server = http();
+    const server = http(true, "cuda12", action === "unmount" ? 2 : 1);
     const first = stream();
     server.run = first.response;
     let ui = await models();

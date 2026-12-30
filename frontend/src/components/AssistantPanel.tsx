@@ -375,15 +375,18 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
           {t("assistantProvider.destination", { address: who.address })}{" "}
           <button className="underline" onClick={() => openSettings("agent")}>{t("assistantProvider.settings")}</button>
         </div>}
-        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--color-border)] px-3 py-2">
           {byAgent ? (
             <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[12px] text-[var(--color-muted)]"><Bot size={13} className="shrink-0 text-[var(--color-accent)]" aria-hidden />{t("chat.byAgent")}</span>
           ) : (
             <>
-              <select value={model} disabled={busy || pending || !!problem} onChange={e => void chooseModel(e.target.value)} aria-label={t("chat.model")} className={`${box} min-w-0 flex-1`}>
-                {!model && <option value="" disabled>{t("chat.model")}</option>}
-                {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
-              </select>
+              <label className="min-w-0 grow basis-32 text-[12px]">
+                {t("chat.model")}
+                <select value={model} disabled={busy || pending || !!problem} onChange={e => void chooseModel(e.target.value)} aria-label={t("chat.model")} className={`${box} block w-full min-w-0`}>
+                  {!model && <option value="" disabled>{t("chat.model")}</option>}
+                  {models.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+              </label>
               {byCloud && <Tip text={t("chat.costHint")} className="shrink-0 inline-flex"><span className="mono text-[11px] tabnum text-[var(--color-muted)]">{usd(cost)}</span></Tip>}
             </>
           )}
@@ -448,7 +451,8 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
         <button onClick={onClose} {...named(t("a11y.close"))} className="grid size-9 shrink-0 place-items-center rounded text-[var(--color-muted)] hover:text-[var(--color-text)]"><X size={15} /></button>
       </div>
       {actionState && <p role="alert" className="shrink-0 p-2 text-[11px] text-[var(--color-warn)]">{t(`assistantProvider.${actionState}`)}</p>}
-      <div className="shrink-0 space-y-1 border-b border-[var(--color-border)] p-3 text-[12px]">
+      {body()}
+      <div className="shrink-0 space-y-1 border-t border-[var(--color-border)] p-3 text-[12px]">
         <label className="block">{t("amphion.profile")}
           <select name="liveProfile" className={`${box} w-full`} value={profile ?? ""}
             onChange={e => {
@@ -474,7 +478,6 @@ export default function AssistantPanel({ onClose }: { onClose: () => void }) {
           {t(ready ? "amphion.start" : "amphion.blocked")}
         </div>}
       </div>
-      {body()}
     </aside>
   );
 }

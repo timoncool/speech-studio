@@ -68,6 +68,7 @@ let keyFailed: boolean;
 let consents: number;
 let targets: string[];
 const warning = () => vi.spyOn(console, "warn").mockImplementation(() => {});
+const unexpected: string[] = [];
 
 function failure(error: string, status = 502) {
   return Response.json({ error, detail }, { status });
@@ -86,6 +87,9 @@ const transport = vi.fn<typeof fetch>(async (input, init) => {
   if (url.origin !== origin) throw new Error("Unexpected origin");
   switch (url.pathname) {
     case "/settings/ui-lang": return Response.json({});
+    case "/setup/status":
+      expect(url.search).toBe("");
+      return Response.json({ engine_capabilities: { schema: 1, routes: [] } });
     case "/speech/say/voice": return Response.json({ engine: "", voice: null, params: null });
     case "/engines": return Response.json({ engines: [] });
     case "/engine/capabilities": return capabilities();
@@ -102,7 +106,9 @@ const transport = vi.fn<typeof fetch>(async (input, init) => {
     case "/engine/server/models": return listFailed ? failure("server_unreachable") : Response.json({ models: ["first", "second"] });
     case "/chat/models": return models();
     case "/chat": return post();
-    default: throw new Error(`Unexpected request: ${url.pathname}`);
+    default:
+      unexpected.push(url.pathname);
+      throw new Error(`Unexpected request: ${url.pathname}`);
   }
 });
 
@@ -121,6 +127,7 @@ beforeEach(async () => {
   vi.stubGlobal("fetch", transport);
   await i18n.changeLanguage("ru");
   transport.mockClear();
+  unexpected.length = 0;
   selection = { assistant: "server", srv_url: addressA, llm_provider: "local", srv_llm: "director", assistant_model: "cloud" };
   catalog = server;
   failSave = missingProfiles = statusFailed = listFailed = keyFailed = false;
@@ -144,6 +151,7 @@ beforeEach(async () => {
     try {
       expect(liveSources.size).toBe(0);
       expect(globalThis.fetch).toBe(transport);
+      expect(unexpected).toEqual([]);
       expect(transport.mock.calls.every(([url]) => new URL(String(url), origin).origin === origin)).toBe(true);
     } finally {
       vi.unstubAllGlobals();
@@ -152,6 +160,7 @@ beforeEach(async () => {
 });
 
 const panel = () => mount(createElement(AssistantPanel, { onClose: vi.fn() }));
+const chatModel = (root: Element) => root.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("chat.model")}"]`)!;
 function button(root: Element, label: string) {
   return [...root.querySelectorAll("button")].find(b => (b.getAttribute("aria-label") || b.textContent) === label)!;
 }
@@ -328,7 +337,7 @@ describe("Assistant catalog", () => {
     expect(retry.type).toBe("button");
     await click(retry);
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector("select")!.value).toBe(next.default);
+    expect(chatModel(container).value).toBe(next.default);
     expect(warn).toHaveBeenCalledOnce();
     expect(calls("/chat/models")).toHaveLength(next.assistant === "server" ? 3 : 2);
     expect(transport.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(true);
@@ -344,7 +353,7 @@ describe("Assistant catalog", () => {
     expect(warn.mock.calls).toEqual([["chat.models", "server", "unknown"]]);
     checkPrivate(container, warn.mock.calls);
     await click(button(container, ui.retry));
-    expect(container.querySelector("select")!.value).toBe("first");
+    expect(chatModel(container).value).toBe("first");
     expect(post).not.toHaveBeenCalled();
     expect(consents).toBe(0);
   });
@@ -361,7 +370,7 @@ describe("Assistant catalog", () => {
     await act(async () => { reject(new Error(detail)); resolve(Response.json(agent)); });
     expect(warn).not.toHaveBeenCalled();
     expect(calls("/chat/models").slice(0, 2).every(([, init]) => init?.signal?.aborted)).toBe(true);
-    expect(container.querySelector("select")!.value).toBe("cloud");
+    expect(chatModel(container).value).toBe("cloud");
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(post).not.toHaveBeenCalled();
   });
@@ -469,16 +478,16 @@ describe("Assistant recipient boundaries", () => {
     catalog = { ...server, has_key };
     await click(button(container, ui.retry));
     expect(container.textContent).toContain(ui.choose);
-    expect(container.querySelector("select")!.value).toBe("");
+    expect(chatModel(container).value).toBe("");
     await enter(container, "Still blocked");
     failSave = true;
-    await select(container.querySelector("select")!, "second");
+    await select(chatModel(container), "second");
     expect(container.textContent).toContain(ui.saveFailed);
     expect(container.outerHTML).not.toContain(marker);
     expect(button(container, i18n.t("chat.send")).disabled).toBe(true);
     expect(post).not.toHaveBeenCalled();
     failSave = false;
-    await select(container.querySelector("select")!, "second");
+    await select(chatModel(container), "second");
     expect(selection).toMatchObject({ assistant_server_model: "second", assistant_model: "cloud", srv_llm: "director", llm_provider: "local" });
     expect(bodies("/engine/select")).toEqual(Array(2).fill({ key: "assistant_server_model", value: "second" }));
     const beforeSend = calls("/engine/capabilities").length;
@@ -610,7 +619,7 @@ describe("Assistant recipient boundaries", () => {
     await switchTo(cloud);
     expect(calls("/chat/models")[1]![1]!.signal?.aborted).toBe(true);
     await act(async () => deliver(Response.json(server)));
-    expect(container.querySelector("select")!.value).toBe("cloud");
+    expect(chatModel(container).value).toBe("cloud");
     expect(container.textContent).not.toContain(addressA);
     expect(useChatStore.getState().recipient).toBe("openrouter");
     expect(warn).not.toHaveBeenCalled();

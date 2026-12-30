@@ -5,15 +5,23 @@ import { useTalk } from "../src/components/talk/useTalk";
 import { onLiveEvents, type LiveEvent } from "../src/lib/livePlayback";
 import { talkApi, type LiveHeard } from "../src/lib/talk";
 import { receiveTalkFeed } from "../src/lib/talkFeed";
-import { setTalkPrefs } from "../src/lib/talkPrefs";
+import { AMPHION, AmphionSupport, pendingProfile, proposeProfile, setTalkPrefs, talkPrefs } from "../src/lib/talkPrefs";
+import { subscribeDuplex } from "../src/lib/duplexPlayback";
 
-const player = vi.hoisted(() => ({ speaking: false, level: () => 0.7, bands: (n: number) => Array<number>(n).fill(0.6) }));
+const player = vi.hoisted(() => ({ speaking: false, stopDuplex: vi.fn(), level: () => 0.7, bands: (n: number) => Array<number>(n).fill(0.6) }));
 vi.mock("../src/lib/livePlayback", () => ({ onLiveEvents: vi.fn(), aloudPlayback: () => player }));
 vi.mock("../src/lib/talkFeed", () => ({ receiveTalkFeed: vi.fn() }));
-vi.mock("../src/lib/talkPrefs", () => ({ setTalkPrefs: vi.fn() }));
+vi.mock("../src/lib/talkPrefs", async (importOriginal) => {
+  const prefs = await importOriginal<typeof import("../src/lib/talkPrefs")>();
+  return { ...prefs, setTalkPrefs: vi.fn(prefs.setTalkPrefs) };
+});
+vi.mock("../src/lib/duplexPlayback", () => ({ subscribeDuplex: vi.fn() }));
 vi.mock("../src/lib/api", () => ({ api: { mcpStatus: async () => ({ agent_connected: true }) } }));
 vi.mock("../src/lib/talk", () => ({
-  talkApi: { session: vi.fn(), heard: vi.fn(), level: async () => ({ level: 0.3 }) },
+  talkApi: {
+    session: vi.fn(), heard: vi.fn(), level: async () => ({ level: 0.3 }),
+    listenStart: vi.fn(), listenStop: vi.fn(), toggleMute: vi.fn(), type: vi.fn(), silence: vi.fn(),
+  },
 }));
 vi.mock("../src/lib/useAfterDownload", () => ({ useAfterDownload: () => ({ waiting: null }) }));
 vi.mock("../src/lib/voices", () => ({ errorText: (error: Error) => error.message }));
@@ -41,6 +49,10 @@ let feed: Parameters<typeof receiveTalkFeed>[0];
 const unsubscribe = vi.fn();
 const disconnect = vi.fn();
 const listening: LiveHeard = { running: true, muted: false, lines: [], partial: null, error: null };
+const native = {
+  pid: "a", profile: AMPHION, session_id: "native", epoch: 1, starting: true, live: false, muted: false,
+  input: "pcm16", output: "pcm16", input_rate: 16000, output_rate: 48000,
+} as const;
 
 function Probe({ fed }: { fed: boolean }) {
   const value = useTalk({ fed });
@@ -60,12 +72,15 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => { root.unmount(); });
+  proposeProfile(null);
+  localStorage.removeItem("speech.talk.chosen");
   vi.useRealTimers();
 });
 
 async function mount(fed = false) {
   root = createRoot(document.createElement("div"));
-  await act(async () => { root.render(createElement(Probe, { fed })); });
+  const value = { compatible: true, installed: true, memory: true, language: true };
+  await act(async () => { root.render(createElement(AmphionSupport.Provider, { value }, createElement(Probe, { fed }))); });
 }
 
 const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
@@ -74,6 +89,71 @@ const stop = (project: string): LiveEvent => ({ kind: "stop", project, aloud: tr
 const send = (...events: LiveEvent[]) => act(async () => { for (const event of events) emit(event); });
 
 describe("Live conversation turns", () => {
+  it("does not let a stale mic action or late confirmation replace the next choice", async () => {
+    await mount();
+    const startMic = talk.toggleMic;
+    vi.mocked(subscribeDuplex).mockReturnValueOnce(vi.fn());
+    vi.mocked(talkApi.listenStart).mockResolvedValueOnce(native);
+    proposeProfile({ profile: AMPHION });
+    await act(async () => { await startMic(); });
+    const [, confirm, ended] = vi.mocked(subscribeDuplex).mock.calls[0];
+    const next = {};
+    proposeProfile(next);
+    await act(async () => { await startMic(); confirm(); });
+    expect(talkApi.listenStart).toHaveBeenCalledOnce();
+    expect(setTalkPrefs).not.toHaveBeenCalled();
+    await act(async () => { ended(); });
+    expect(talk.running).toBe(false);
+    expect(pendingProfile()).toBe(next);
+  });
+
+  it("keeps the confirmed duplex session until stop and applies the pending ordinary profile only on next start", async () => {
+    await mount();
+    const close = vi.fn();
+    vi.mocked(subscribeDuplex).mockReturnValueOnce(close);
+    vi.mocked(talkApi.listenStart).mockResolvedValueOnce(native).mockResolvedValueOnce({ pid: "b" });
+    vi.mocked(talkApi.toggleMute).mockResolvedValueOnce({ muted: true });
+    proposeProfile({ profile: AMPHION });
+    await act(async () => { await talk.toggleMic(); });
+    expect(talkPrefs().profile).toBeUndefined();
+    const [, confirm] = vi.mocked(subscribeDuplex).mock.calls[0];
+    await act(async () => { confirm(); });
+    expect(talkPrefs().profile).toBe(AMPHION);
+    expect(pendingProfile()).toBeNull();
+
+    const ordinary = {};
+    proposeProfile(ordinary);
+    await act(async () => { await talk.relisten(); await talk.toggleMute(); });
+    await advance(500);
+    expect(talkApi.heard).not.toHaveBeenCalled();
+    expect(talkApi.toggleMute).toHaveBeenCalledWith(native);
+    expect(talkApi.silence).not.toHaveBeenCalled();
+    expect(talkApi.listenStop).not.toHaveBeenCalled();
+    expect(talkApi.listenStart).toHaveBeenCalledOnce();
+    expect(talk.running).toBe(true);
+    expect(talk.muted).toBe(true);
+    expect(talkPrefs().profile).toBe(AMPHION);
+    await act(async () => { expect(await talk.type("Вопрос")).toBe(false); });
+    expect(talkApi.type).not.toHaveBeenCalled();
+    await send(start("other", "1"));
+    expect(talkApi.session).not.toHaveBeenCalled();
+    expect(talk.turns).toEqual([]);
+
+    await act(async () => { await talk.toggleMic(); });
+    expect(talkApi.listenStop).toHaveBeenCalledWith(native);
+    expect(close).toHaveBeenCalledOnce();
+    expect(pendingProfile()).toBe(ordinary);
+    await act(async () => { await talk.toggleMic(); });
+    expect(talkApi.listenStart).toHaveBeenLastCalledWith(talkPrefs().lang, undefined, undefined);
+    expect(talkPrefs().profile).toBeUndefined();
+    expect(pendingProfile()).toBeNull();
+    await act(async () => { expect(await talk.type("Вопрос")).toBe(true); });
+    expect(talkApi.type).toHaveBeenCalledOnce();
+    vi.mocked(talkApi.session).mockResolvedValueOnce(session("b", ["1", "Ответ"]));
+    await send(start("b", "1"));
+    expect(talk.lastAgent?.text).toBe("Ответ");
+  });
+
   it("keeps equal words from distinct blocks and projects, not replays even a minute later", async () => {
     await mount();
     vi.mocked(talkApi.session)

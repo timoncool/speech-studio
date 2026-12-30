@@ -6,15 +6,24 @@ import { stopChat, useChatStore, type ChatModels } from "../src/lib/chat";
 import i18n from "../src/lib/i18n";
 import { OPEN_SETTINGS_EVENT } from "../src/lib/settingsNav";
 import { setUiScale } from "../src/lib/uiScale";
+import { AMPHION, AmphionSupport, pendingProfile, proposeProfile } from "../src/lib/talkPrefs";
 import { useStore } from "../src/store";
 import { mount } from "./support/mounted";
 
-const { transport, models, chat } = vi.hoisted(() => {
+const { transport, models, chat, unexpected } = vi.hoisted(() => {
+  const unexpected: string[] = [];
   const models = vi.fn<() => Promise<Response>>();
   const chat = vi.fn<typeof fetch>();
   const transport = vi.fn<typeof fetch>(async (url, init) => {
     const path = new URL(String(url), location.href).pathname;
     if (path === "/settings/ui-lang") return Response.json({});
+    if (path === "/setup/status" && !new URL(String(url), location.href).search) {
+      return Response.json({ engine_capabilities: { schema: 1, routes: [{
+        route_id: "r1-" + "a".repeat(64), model: "haru_4b_q8_0", task: "duplex", mode: "streaming",
+        engine: "audio.cpp", packages: [{ unitId: "haru", release_id: "579922bb7e8135b6343edf9c66fc33747d59e7da",
+          variant: "q8_0", selected: true, installed: false }],
+      }] } });
+    }
     if (path === "/journal") return Response.json([]);
     if (path === "/mic/state") return Response.json({ on: false });
     if (path === "/v1/hub/state") return Response.json({ items: [] });
@@ -23,10 +32,11 @@ const { transport, models, chat } = vi.hoisted(() => {
     if (path === "/engines") return Response.json({ engines: [] });
     if (path === "/chat/models") return models();
     if (path === "/chat") return chat(url, init);
+    unexpected.push(path);
     throw new Error(`Unexpected request: ${path}`);
   });
   vi.stubGlobal("fetch", transport);
-  return { transport, models, chat };
+  return { transport, models, chat, unexpected };
 });
 
 const root = document.documentElement;
@@ -80,6 +90,7 @@ beforeEach(async () => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     vi.useRealTimers();
+    expect(unexpected.splice(0)).toEqual([]);
   });
 });
 
@@ -135,7 +146,8 @@ describe("Assistant viewport", () => {
     window.addEventListener(OPEN_SETTINGS_EVENT, opened);
     onTestFinished(() => window.removeEventListener(OPEN_SETTINGS_EVENT, opened));
     const { container } = await mount(<AssistantPanel onClose={vi.fn()} />);
-    expect(container.querySelector("p")!.textContent).toBe(i18n.t("chat.needsKey"));
+    expect(container.querySelector("p.leading-relaxed")!.textContent).toBe(i18n.t("chat.needsKey"));
+    expect(container.textContent).toContain(i18n.t("haru.install"));
     expect(container.querySelector("textarea")).toBeNull();
     for (const label of [i18n.t("chat.openKeys"), i18n.t("chat.useAgent")]) {
       const button = Array.from(container.querySelectorAll("button")).find((item) => item.textContent === label)!;
@@ -155,14 +167,41 @@ describe("Assistant viewport", () => {
       entries: [{ id: "1", role: "assistant", text: "", tools: [], error: "Ошибка".repeat(100) }],
     });
     const close = vi.fn();
-    const { container } = await mount(<AssistantPanel onClose={close} />);
-    const select = container.querySelector("select")!;
+    const previous = pendingProfile();
+    onTestFinished(() => proposeProfile(previous));
+    const { container } = await mount(
+      <AmphionSupport.Provider value={{ compatible: true, installed: true, memory: true, language: true }}>
+        <AssistantPanel onClose={close} />
+      </AmphionSupport.Provider>
+    );
+    const select = container.querySelector<HTMLSelectElement>(`select[aria-label="${i18n.t("chat.model")}"]`)!;
+    const live = container.querySelector<HTMLSelectElement>('select[name="liveProfile"]')!;
+    expect(live.labels![0]!.firstChild!.textContent).toBe(i18n.t("amphion.profile"));
+    expect(container.querySelector("aside")!.style.width).toBe("250px");
+    expect(container.textContent).toContain(i18n.t("haru.install"));
+    await act(async () => {
+      live.value = AMPHION;
+      live.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(pendingProfile()).toEqual({ profile: AMPHION });
     expect(select.value).toBe("one");
+    expect(select.disabled).toBe(false);
+    select.focus();
+    expect(document.activeElement).toBe(select);
     await act(async () => {
       select.value = "two";
       select.dispatchEvent(new Event("change", { bubbles: true }));
     });
     expect(useChatStore.getState().model).toBe("two");
+    expect(live.value).toBe(AMPHION);
+    await act(async () => {
+      live.value = "";
+      live.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(pendingProfile()).toEqual({});
+    expect(select.value).toBe("two");
+    expect(models).toHaveBeenCalledOnce();
+    expect(chat).not.toHaveBeenCalled();
     expect(container.querySelector('[role="alert"]')!.textContent).toBe("Ошибка".repeat(100));
     const cost = Array.from(container.querySelectorAll("span")).find((item) => item.textContent === "$0.25")!;
     await act(async () => { cost.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });

@@ -42,9 +42,9 @@ function deferred<T>() {
 }
 const button = (prefix = "Recheck voiced") => [...host.querySelectorAll("button")].find(b => b.textContent.startsWith(prefix))!;
 const click = (prefix?: string) => act(async () => { button(prefix).click(); });
-const render = (pid = "p", strict = false) => act(async () => {
+const render = (pid = "p", strict = false, strictness: SpeechProject["settings"]["qc"]["strictness"] = "strict") => act(async () => {
   const dialog = createElement(Report, { pid, blocks, diagnosticStatus: status, isDiagnosticCurrent,
-    strictness: "strict", flushStrict, onJump, onChanged, onClose: vi.fn() });
+    strictness, flushStrict, onJump, onChanged, onClose: vi.fn() });
   root.render(strict ? createElement(StrictMode, null, dialog) : dialog);
 });
 
@@ -114,6 +114,52 @@ it("rechecks all eligible takes once, preserves approval and trim and reports on
   expect(request.mock.calls.some(([url]) => url.endsWith("/synth"))).toBe(false);
   await act(async () => host.querySelector<HTMLButtonElement>("[data-mcp-row]")!.click());
   expect(onJump).toHaveBeenCalledWith("a");
+});
+
+it("rechecks a failed approved take alongside ready takes after relaxing strictness without voicing again", async () => {
+  const rejected = { ...qc, passed: false };
+  const recorded = take(1, { qc: rejected });
+  blocks = [
+    block("ready", "one", [take(1)]),
+    block("a", "one", [recorded], { review: "approved", approved_take: 1, pinned: 1 }),
+    block("synth-error", "one", [take(1), take(2, { qc: rejected })]),
+    block("hidden", "one", [recorded], { hidden: true }),
+    block("empty", " ", [take(1, { text: " ", qc: rejected })]),
+    block("edited", "two", [recorded]),
+    block("old", "one", [take(1, { key: "old", qc: rejected })]),
+    block("missing", "one", [take(1, { file: " ", qc: rejected })]),
+    block("inactive", "one", [recorded], { active: null }),
+    block("ambiguous", "one", [recorded, recorded]),
+    block("stale", "one", [recorded]),
+    block("unconfirmed", "one", [recorded]),
+  ];
+  status = Object.fromEntries(blocks.map(b => [b.id, { state: "failed", key: "k1" }]));
+  status.ready.state = "ready";
+  status.stale.state = "stale";
+  delete status.unconfirmed;
+  const before = structuredClone(blocks);
+  report = { ...updated, ready: 2, checked: 1, passed: 0, unchecked: ["ready"] };
+  await render();
+  report = { ...updated, ready: 2, checked: 2, passed: 1 };
+  await click();
+  expect(host.textContent).toContain("Checked: 2. Failed: 1.");
+  await render("p", false, "lenient");
+  expect(host.textContent).toContain(i18n.t("speech.strictness_lenient"));
+  expect(button().textContent).toContain("(2)");
+  expect(checks()).toHaveLength(1);
+  report = { ...initial, ready: 2, checked: 2, passed: 2 };
+  vi.mocked(followJob).mockResolvedValueOnce({ checked: 2, failed: [] });
+  await click();
+  expect(flushStrict).toHaveBeenCalledTimes(2);
+  expect(checks()).toHaveLength(2);
+  for (const [, init] of checks()) {
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual({ ids: ["ready", "a"] });
+  }
+  expect(request.mock.calls.some(([url]) => /\/(synth|fix)$/.test(url))).toBe(false);
+  expect(host.textContent).toContain("Checked: 2. Failed: 0.");
+  expect(host.textContent).toContain("2 of 2 passed");
+  expect(blocks).toEqual(before);
 });
 
 it("keeps the unchecked path without ids, including listen-only takes", async () => {
