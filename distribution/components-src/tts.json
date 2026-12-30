@@ -15,32 +15,6 @@
       "mirrors": []
     },
     {
-      "file_id": "qwen3-tts-vulkan-windows",
-      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-vulkan-windows-x64.dll",
-      "bytes": 41529856,
-      "sha256": "a9440ef91097312a1a87826bad0fd7f5f1fa8efefc2bca5f68c9274cd629f611",
-      "marker": "qwen3-tts/ggml-vulkan.dll",
-      "contents": [],
-      "role": "module",
-      "root": "models",
-      "path": "qwen3-tts/ggml-vulkan.dll",
-      "extract": "none",
-      "mirrors": []
-    },
-    {
-      "file_id": "qwen3-tts-vulkan-linux",
-      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-vulkan-linux-x64.so",
-      "bytes": 42242640,
-      "sha256": "efce535b0ba4a3d7803ab2ec75f0a1a06693fb44699baebbdd61dbc032c2177d",
-      "marker": "qwen3-tts/libggml-vulkan.so",
-      "contents": [],
-      "role": "module",
-      "root": "models",
-      "path": "qwen3-tts/libggml-vulkan.so",
-      "extract": "none",
-      "mirrors": []
-    },
-    {
       "file_id": "qwen3-tts-base",
       "url": "https://huggingface.co/Serveurperso/Qwen3-TTS-GGUF/resolve/b7ee2e8c7459c3bea99da23e3d178125a7d1713c/qwen-talker-1.7b-base-Q4_K_M.gguf",
       "bytes": 1219245248,
@@ -1610,6 +1584,336 @@
       "root": "models",
       "path": "ruaccent2/stress_small/model.onnx",
       "extract": "none"
+    },
+    {
+      "file_id": "qwen3-tts-engine-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/qwen-windows-x64.zip",
+      "bytes": 3565914,
+      "sha256": "2ed5d533f3a55ddefd694c28bcb9ffb752ce69986eaa97b0ed78a4735ff9f719",
+      "marker": "qwen3-tts/qwen.dll",
+      "contents": [
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 692224,
+          "sha256": "66af25b6306bfdc28fafe82371528b9233df00ff49d6ebaaeb53d00e95ba3956"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 982016,
+          "sha256": "50311dbc416bff95ce4d69f5113a5bb7954f46f5897e8843ad5e0600260fec97"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1022976,
+          "sha256": "ba0616e0d8b3363a8aa694bd430abc040aeb6de20b3cfd733620750d624c76e2"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1034240,
+          "sha256": "83e2d633716b9d2e6f94fc89c4cf5ccf54cd7b4e668f28abf4e011c126d5f6f5"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 983040,
+          "sha256": "62c7088c1b03905b9e6827404fe6b536f37979533c9b3b379731d0b58ca9db11"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1034240,
+          "sha256": "45eae27fbd5f03152ff4d841e941d0ba491497c41c5dd5a32056bdb39b902aff"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1029120,
+          "sha256": "52c40fb180216f455ca968cea50f37eb04a2f1b8679c1f7633754bc5dc5b5b9c"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1022976,
+          "sha256": "7f3b6864ffdb34287812038d173f5f085f8c11066c0a3aaf608742e15e011bb6"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "ca083e004f23078833f064ac30ccd0826d5c0a2abf59361e779b5d9e86d6d163"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 869888,
+          "sha256": "b57fc20b096d73bd15533935d8a361e1c18a6803cf08e036aa20b505ef73908f"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 61440,
+          "sha256": "86b236a363b3405558b24944cf5a47e95f41044982e9613985363eced20e8448"
+        },
+        {
+          "path": "qwen.dll",
+          "role": "native",
+          "bytes": 451072,
+          "sha256": "b1449e9f20b918241bee55ba3f7e39adf12d51f67c826f002bd2707f70817a69"
+        }
+      ],
+      "role": "engine",
+      "root": "models",
+      "path": "qwen3-tts/_engine.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "qwen3-tts-engine-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/qwen-linux-x64.tar.gz",
+      "bytes": 6934040,
+      "sha256": "8565d19cfc5076e36f1a2de4e64f663c05ac60d1272a60a53d75b0a91766e6d6",
+      "marker": "qwen3-tts/libqwen.so",
+      "contents": [
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 897792,
+          "sha256": "ee20b4f4eac40df72ceb0fd97e7ade6900606153cccca6d4674716bdba5b6566"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1272208,
+          "sha256": "488a04f8f1aeb48c7be64e23eacedaac5888a14c4d4ce749abfe665fdb108b78"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1354232,
+          "sha256": "a25cf45f1a44d77f8821d289acdbfe854be65adc8e5a2d2a15237619aaff69da"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1362128,
+          "sha256": "957abcd5daac279132859991ab61bf8de2641edd2bba30fe305b300652259a05"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1362128,
+          "sha256": "6f6148793dfa11e0545a177fa73589e17ec882f3fea252f21c5d1e6ef750fd98"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1272208,
+          "sha256": "03fe3540f1a33dcb9903c2bce06e6da6b786bf7998011a46c0294bc9e5bc96b1"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1362128,
+          "sha256": "9a4e70f2ce946340793645157c5961414c0dbcb54b03cdea76c2c0ce7704a12e"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1200920,
+          "sha256": "b2d3c2d3d9182e02abe216cbd44002cd199c7d2d6784738208a624364fb8ae74"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1196824,
+          "sha256": "7495b81570adf72fc5535f7acdfa1ed9c6872e29226f05951a3ad80bee256b2e"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1217432,
+          "sha256": "9ee9e00635fd7e5a2e640d22ee5abbde2c537da67a2bab74752ad2f7d8ac83c7"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1628456,
+          "sha256": "0391130ce85528a719b74ef96642ba72893882d86dd1646401f66200f5110ee6"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1354232,
+          "sha256": "9e3294a1a8661b426ad3ec6966f364209b8764592289bb5b4b094ae1d5a08d65"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 954504,
+          "sha256": "1cab7800a7fb86595ccad6dff864c9e634cb06f9844375e7dfb0cc9a06c87df5"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 946456,
+          "sha256": "ac7c202fe6d825f78f9310618148526c6455ab71ec3da09fe42e2ed9c5be2e83"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1362128,
+          "sha256": "2a8458a0f577960fd45b66f7a33e8312b22e9dc45a4ccde91a200dff2efd16f7"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 51040,
+          "sha256": "7d03377b0d5e865ad90dabceabca193a0badfa6a5144a142327294ad5fa70ef2"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 317432,
+          "sha256": "98c2816a23475b7d1ef067876f0889713a0ceb9d554fbf1bce9f797594cd996f"
+        },
+        {
+          "path": "libqwen.so",
+          "role": "native",
+          "bytes": 685368,
+          "sha256": "08b394f4b65825f7b3c45d082a7cea15f6c3758679e004817e93eb25ada79109"
+        }
+      ],
+      "role": "engine",
+      "root": "models",
+      "path": "qwen3-tts/_engine.tar.gz",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "qwen3-tts-engine-macos",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.1/qwen-macos-arm64.tar.gz",
+      "bytes": 1953301,
+      "sha256": "116a8ff3686375974fe9a0f8d39970b36aa86e12e65e02dd4b7b3ee502afa9e7",
+      "marker": "qwen3-tts/libqwen.dylib",
+      "contents": [
+        {
+          "path": "libggml-base.0.dylib",
+          "role": "libggml-base.0.dylib",
+          "bytes": 791496,
+          "sha256": "b351c9b0592b787b5193d962b059c155ce36b6a370063a90b8994f9212daa63d"
+        },
+        {
+          "path": "libggml-cpu.0.dylib",
+          "role": "libggml-cpu.0.dylib",
+          "bytes": 883848,
+          "sha256": "11f0fae25b191e23cb06f8b9a4416be3639d8c3d021008fe688f32481258d82e"
+        },
+        {
+          "path": "libggml-metal.0.dylib",
+          "role": "libggml-metal.0.dylib",
+          "bytes": 5569384,
+          "sha256": "20de65e4beb0a47e897ad39d1f702456338eb8965261e9774b7d786ecdfcd59f"
+        },
+        {
+          "path": "libggml.0.dylib",
+          "role": "libggml.0.dylib",
+          "bytes": 59992,
+          "sha256": "9b902129a92b1190c86d766541145b64b077681db049e20ed10c01dce78e268f"
+        },
+        {
+          "path": "libqwen.dylib",
+          "role": "native",
+          "bytes": 594416,
+          "sha256": "94dcb85d86f4c764dc8993d210c85b76f7eb4d122003dc7b77c745eccaa7382d"
+        }
+      ],
+      "role": "engine",
+      "root": "models",
+      "path": "qwen3-tts/_engine.tar.gz",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "qwen3-tts-cuda12-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-cuda12-windows-x64.dll",
+      "bytes": 170425344,
+      "sha256": "c3f90817bdf1ae6ec5c8b83a0721981acec2a9c7332d92cee92fc8200c6de0bc",
+      "marker": "qwen3-tts/cuda12/ggml-cuda.dll",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/cuda12/ggml-cuda.dll",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "qwen3-tts-cuda13-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-cuda13-windows-x64.dll",
+      "bytes": 142189568,
+      "sha256": "cacab903a89fce91fb3189be458126d81e14bac547c8d39a4bc0099b45ba5251",
+      "marker": "qwen3-tts/cuda13/ggml-cuda.dll",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/cuda13/ggml-cuda.dll",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "qwen3-tts-vulkan-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-vulkan-windows-x64.dll",
+      "bytes": 41529856,
+      "sha256": "a9440ef91097312a1a87826bad0fd7f5f1fa8efefc2bca5f68c9274cd629f611",
+      "marker": "qwen3-tts/ggml-vulkan.dll",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/ggml-vulkan.dll",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "qwen3-tts-cuda12-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-cuda12-linux-x64.so",
+      "bytes": 181033752,
+      "sha256": "465d69496b499be2d7926eb05a50832e943fde8fe9824bfbdb2eecf166716eaf",
+      "marker": "qwen3-tts/cuda12/libggml-cuda.so",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/cuda12/libggml-cuda.so",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "qwen3-tts-cuda13-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-cuda13-linux-x64.so",
+      "bytes": 157457144,
+      "sha256": "fbb56ca5d92d84228bf64888c82bc056f332ffc1c316007247e74e00fda3fb5c",
+      "marker": "qwen3-tts/cuda13/libggml-cuda.so",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/cuda13/libggml-cuda.so",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "qwen3-tts-vulkan-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-vulkan-linux-x64.so",
+      "bytes": 42242640,
+      "sha256": "efce535b0ba4a3d7803ab2ec75f0a1a06693fb44699baebbdd61dbc032c2177d",
+      "marker": "qwen3-tts/libggml-vulkan.so",
+      "contents": [],
+      "role": "module",
+      "root": "models",
+      "path": "qwen3-tts/libggml-vulkan.so",
+      "mirrors": [],
+      "extract": "none"
     }
   ],
   "proofs": [
@@ -1654,22 +1958,6 @@
       "bytes": 291150624,
       "sha256": "1883beeed99348fc35e23dd225e9082f93f6f8c109330a33d935baa8acdbfd94",
       "marker": "qwen3-tts/qwen-tokenizer-12hz-Q8_0.gguf",
-      "contents": []
-    },
-    {
-      "file_id": "qwen3-tts-vulkan-windows",
-      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-vulkan-windows-x64.dll",
-      "bytes": 41529856,
-      "sha256": "a9440ef91097312a1a87826bad0fd7f5f1fa8efefc2bca5f68c9274cd629f611",
-      "marker": "qwen3-tts/ggml-vulkan.dll",
-      "contents": []
-    },
-    {
-      "file_id": "qwen3-tts-vulkan-linux",
-      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-vulkan-linux-x64.so",
-      "bytes": 42242640,
-      "sha256": "efce535b0ba4a3d7803ab2ec75f0a1a06693fb44699baebbdd61dbc032c2177d",
-      "marker": "qwen3-tts/libggml-vulkan.so",
       "contents": []
     },
     {
@@ -2611,6 +2899,291 @@
       "bytes": 3317254,
       "sha256": "67a939706e70c976d978a7b442fa27afb6915da45cd5c35a72cfb9c488cd41ea",
       "marker": "ruaccent2/stress_small/model.onnx"
+    },
+    {
+      "file_id": "qwen3-tts-engine-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/qwen-windows-x64.zip",
+      "bytes": 3565914,
+      "sha256": "2ed5d533f3a55ddefd694c28bcb9ffb752ce69986eaa97b0ed78a4735ff9f719",
+      "marker": "qwen3-tts/qwen.dll",
+      "contents": [
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 692224,
+          "sha256": "66af25b6306bfdc28fafe82371528b9233df00ff49d6ebaaeb53d00e95ba3956"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 982016,
+          "sha256": "50311dbc416bff95ce4d69f5113a5bb7954f46f5897e8843ad5e0600260fec97"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 1022976,
+          "sha256": "ba0616e0d8b3363a8aa694bd430abc040aeb6de20b3cfd733620750d624c76e2"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 1034240,
+          "sha256": "83e2d633716b9d2e6f94fc89c4cf5ccf54cd7b4e668f28abf4e011c126d5f6f5"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 983040,
+          "sha256": "62c7088c1b03905b9e6827404fe6b536f37979533c9b3b379731d0b58ca9db11"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 1034240,
+          "sha256": "45eae27fbd5f03152ff4d841e941d0ba491497c41c5dd5a32056bdb39b902aff"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 1029120,
+          "sha256": "52c40fb180216f455ca968cea50f37eb04a2f1b8679c1f7633754bc5dc5b5b9c"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 1022976,
+          "sha256": "7f3b6864ffdb34287812038d173f5f085f8c11066c0a3aaf608742e15e011bb6"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 865280,
+          "sha256": "ca083e004f23078833f064ac30ccd0826d5c0a2abf59361e779b5d9e86d6d163"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 869888,
+          "sha256": "b57fc20b096d73bd15533935d8a361e1c18a6803cf08e036aa20b505ef73908f"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 61440,
+          "sha256": "86b236a363b3405558b24944cf5a47e95f41044982e9613985363eced20e8448"
+        },
+        {
+          "path": "qwen.dll",
+          "role": "native",
+          "bytes": 451072,
+          "sha256": "b1449e9f20b918241bee55ba3f7e39adf12d51f67c826f002bd2707f70817a69"
+        }
+      ]
+    },
+    {
+      "file_id": "qwen3-tts-engine-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/qwen-linux-x64.tar.gz",
+      "bytes": 6934040,
+      "sha256": "8565d19cfc5076e36f1a2de4e64f663c05ac60d1272a60a53d75b0a91766e6d6",
+      "marker": "qwen3-tts/libqwen.so",
+      "contents": [
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 897792,
+          "sha256": "ee20b4f4eac40df72ceb0fd97e7ade6900606153cccca6d4674716bdba5b6566"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1272208,
+          "sha256": "488a04f8f1aeb48c7be64e23eacedaac5888a14c4d4ce749abfe665fdb108b78"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1354232,
+          "sha256": "a25cf45f1a44d77f8821d289acdbfe854be65adc8e5a2d2a15237619aaff69da"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1362128,
+          "sha256": "957abcd5daac279132859991ab61bf8de2641edd2bba30fe305b300652259a05"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1362128,
+          "sha256": "6f6148793dfa11e0545a177fa73589e17ec882f3fea252f21c5d1e6ef750fd98"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1272208,
+          "sha256": "03fe3540f1a33dcb9903c2bce06e6da6b786bf7998011a46c0294bc9e5bc96b1"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1362128,
+          "sha256": "9a4e70f2ce946340793645157c5961414c0dbcb54b03cdea76c2c0ce7704a12e"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 1200920,
+          "sha256": "b2d3c2d3d9182e02abe216cbd44002cd199c7d2d6784738208a624364fb8ae74"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 1196824,
+          "sha256": "7495b81570adf72fc5535f7acdfa1ed9c6872e29226f05951a3ad80bee256b2e"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 1217432,
+          "sha256": "9ee9e00635fd7e5a2e640d22ee5abbde2c537da67a2bab74752ad2f7d8ac83c7"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1628456,
+          "sha256": "0391130ce85528a719b74ef96642ba72893882d86dd1646401f66200f5110ee6"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1354232,
+          "sha256": "9e3294a1a8661b426ad3ec6966f364209b8764592289bb5b4b094ae1d5a08d65"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 954504,
+          "sha256": "1cab7800a7fb86595ccad6dff864c9e634cb06f9844375e7dfb0cc9a06c87df5"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 946456,
+          "sha256": "ac7c202fe6d825f78f9310618148526c6455ab71ec3da09fe42e2ed9c5be2e83"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1362128,
+          "sha256": "2a8458a0f577960fd45b66f7a33e8312b22e9dc45a4ccde91a200dff2efd16f7"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 51040,
+          "sha256": "7d03377b0d5e865ad90dabceabca193a0badfa6a5144a142327294ad5fa70ef2"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 317432,
+          "sha256": "98c2816a23475b7d1ef067876f0889713a0ceb9d554fbf1bce9f797594cd996f"
+        },
+        {
+          "path": "libqwen.so",
+          "role": "native",
+          "bytes": 685368,
+          "sha256": "08b394f4b65825f7b3c45d082a7cea15f6c3758679e004817e93eb25ada79109"
+        }
+      ]
+    },
+    {
+      "file_id": "qwen3-tts-engine-macos",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.1/qwen-macos-arm64.tar.gz",
+      "bytes": 1953301,
+      "sha256": "116a8ff3686375974fe9a0f8d39970b36aa86e12e65e02dd4b7b3ee502afa9e7",
+      "marker": "qwen3-tts/libqwen.dylib",
+      "contents": [
+        {
+          "path": "libggml-base.0.dylib",
+          "role": "libggml-base.0.dylib",
+          "bytes": 791496,
+          "sha256": "b351c9b0592b787b5193d962b059c155ce36b6a370063a90b8994f9212daa63d"
+        },
+        {
+          "path": "libggml-cpu.0.dylib",
+          "role": "libggml-cpu.0.dylib",
+          "bytes": 883848,
+          "sha256": "11f0fae25b191e23cb06f8b9a4416be3639d8c3d021008fe688f32481258d82e"
+        },
+        {
+          "path": "libggml-metal.0.dylib",
+          "role": "libggml-metal.0.dylib",
+          "bytes": 5569384,
+          "sha256": "20de65e4beb0a47e897ad39d1f702456338eb8965261e9774b7d786ecdfcd59f"
+        },
+        {
+          "path": "libggml.0.dylib",
+          "role": "libggml.0.dylib",
+          "bytes": 59992,
+          "sha256": "9b902129a92b1190c86d766541145b64b077681db049e20ed10c01dce78e268f"
+        },
+        {
+          "path": "libqwen.dylib",
+          "role": "native",
+          "bytes": 594416,
+          "sha256": "94dcb85d86f4c764dc8993d210c85b76f7eb4d122003dc7b77c745eccaa7382d"
+        }
+      ]
+    },
+    {
+      "file_id": "qwen3-tts-cuda12-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-cuda12-windows-x64.dll",
+      "bytes": 170425344,
+      "sha256": "c3f90817bdf1ae6ec5c8b83a0721981acec2a9c7332d92cee92fc8200c6de0bc",
+      "marker": "qwen3-tts/cuda12/ggml-cuda.dll",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-cuda13-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-cuda13-windows-x64.dll",
+      "bytes": 142189568,
+      "sha256": "cacab903a89fce91fb3189be458126d81e14bac547c8d39a4bc0099b45ba5251",
+      "marker": "qwen3-tts/cuda13/ggml-cuda.dll",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-vulkan-windows",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/ggml-vulkan-windows-x64.dll",
+      "bytes": 41529856,
+      "sha256": "a9440ef91097312a1a87826bad0fd7f5f1fa8efefc2bca5f68c9274cd629f611",
+      "marker": "qwen3-tts/ggml-vulkan.dll",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-cuda12-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-cuda12-linux-x64.so",
+      "bytes": 181033752,
+      "sha256": "465d69496b499be2d7926eb05a50832e943fde8fe9824bfbdb2eecf166716eaf",
+      "marker": "qwen3-tts/cuda12/libggml-cuda.so",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-cuda13-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-cuda13-linux-x64.so",
+      "bytes": 157457144,
+      "sha256": "fbb56ca5d92d84228bf64888c82bc056f332ffc1c316007247e74e00fda3fb5c",
+      "marker": "qwen3-tts/cuda13/libggml-cuda.so",
+      "contents": []
+    },
+    {
+      "file_id": "qwen3-tts-vulkan-linux",
+      "url": "https://github.com/timoncool/qwentts.cpp/releases/download/engine-0.2.2/libggml-vulkan-linux-x64.so",
+      "bytes": 42242640,
+      "sha256": "efce535b0ba4a3d7803ab2ec75f0a1a06693fb44699baebbdd61dbc032c2177d",
+      "marker": "qwen3-tts/libggml-vulkan.so",
+      "contents": []
     }
   ],
   "units": [
@@ -2669,56 +3242,6 @@
                 {
                   "role": "codec",
                   "file_id": "qwen3-tts-codec-codec"
-                }
-              ],
-              "needs": []
-            }
-          ]
-        }
-      ]
-    },
-    {
-      "unit_id": "qwen3-tts-vulkan",
-      "kind": "engine",
-      "family": "tts",
-      "label": {
-        "en": "Qwen3-TTS · Vulkan module",
-        "ru": "Qwen3-TTS · Модуль Vulkan",
-        "zh": "Qwen3-TTS · Vulkan 模块",
-        "fr": "Qwen3-TTS · Module Vulkan",
-        "es": "Qwen3-TTS · Módulo Vulkan",
-        "pt": "Qwen3-TTS · Módulo para Vulkan"
-      },
-      "releases": [
-        {
-          "release_id": "engine-0.2.2",
-          "version": "0.2.2",
-          "order": 1,
-          "protocol": "qwen3-tts",
-          "abi": "ggml",
-          "builds": [
-            {
-              "variant": "vulkan",
-              "os": "windows",
-              "arch": "x86_64",
-              "backend": "vulkan",
-              "roles": [
-                {
-                  "role": "module",
-                  "file_id": "qwen3-tts-vulkan-windows"
-                }
-              ],
-              "needs": []
-            },
-            {
-              "variant": "vulkan",
-              "os": "linux",
-              "arch": "x86_64",
-              "backend": "vulkan",
-              "roles": [
-                {
-                  "role": "module",
-                  "file_id": "qwen3-tts-vulkan-linux"
                 }
               ],
               "needs": []
@@ -5392,6 +5915,422 @@
           ]
         }
       ]
+    },
+    {
+      "unit_id": "qwen3-tts-engine",
+      "kind": "engine",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS · Voice engine",
+        "ru": "Qwen3-TTS · Речевой движок",
+        "zh": "Qwen3-TTS · 语音引擎",
+        "fr": "Qwen3-TTS · Moteur vocal",
+        "es": "Qwen3-TTS · Motor de voz",
+        "pt": "Qwen3-TTS · Motor de voz"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.2.2",
+          "version": "0.2.2",
+          "order": 2,
+          "protocol": "qwentts-native",
+          "abi": "7",
+          "builds": [
+            {
+              "variant": "bundle-cpu",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-windows"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "bundle-cuda12",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-windows"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-windows"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            },
+            {
+              "variant": "bundle-vulkan",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-windows"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "bundle-cpu",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda12",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ],
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            },
+            {
+              "variant": "bundle-vulkan",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "release_id": "engine-0.2.1",
+          "version": "0.2.1",
+          "order": 1,
+          "protocol": "qwentts-native",
+          "abi": "7",
+          "builds": [
+            {
+              "variant": "bundle-metal",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "metal",
+              "roles": [
+                {
+                  "role": "engine",
+                  "file_id": "qwen3-tts-engine-macos"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-cuda12",
+      "kind": "engine",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS · CUDA 12",
+        "ru": "Qwen3-TTS · CUDA 12",
+        "zh": "Qwen3-TTS · CUDA 12",
+        "fr": "Qwen3-TTS · CUDA 12",
+        "es": "Qwen3-TTS · CUDA 12",
+        "pt": "Qwen3-TTS · CUDA 12"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.2.2",
+          "version": "0.2.2",
+          "order": 1,
+          "protocol": "qwen3-tts",
+          "abi": "ggml",
+          "builds": [
+            {
+              "variant": "bundle-cuda12",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-cuda12-windows"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-engine",
+                  "release_id": "engine-0.2.2",
+                  "abi": "7",
+                  "optional": false
+                }
+              ],
+              "requirements": {
+                "min_driver": [
+                  525
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda12",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-cuda12-linux"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-engine",
+                  "release_id": "engine-0.2.2",
+                  "abi": "7",
+                  "optional": false
+                }
+              ],
+              "requirements": {
+                "min_driver": [
+                  525
+                ],
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-cuda13",
+      "kind": "engine",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS · CUDA 13",
+        "ru": "Qwen3-TTS · CUDA 13",
+        "zh": "Qwen3-TTS · CUDA 13",
+        "fr": "Qwen3-TTS · CUDA 13",
+        "es": "Qwen3-TTS · CUDA 13",
+        "pt": "Qwen3-TTS · CUDA 13"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.2.2",
+          "version": "0.2.2",
+          "order": 1,
+          "protocol": "qwen3-tts",
+          "abi": "ggml",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-cuda13-windows"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-engine",
+                  "release_id": "engine-0.2.2",
+                  "abi": "7",
+                  "optional": false
+                }
+              ],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            },
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-cuda13-linux"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-engine",
+                  "release_id": "engine-0.2.2",
+                  "abi": "7",
+                  "optional": false
+                }
+              ],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "qwen3-tts-vulkan",
+      "kind": "engine",
+      "family": "tts",
+      "label": {
+        "en": "Qwen3-TTS · Vulkan",
+        "ru": "Qwen3-TTS · Vulkan",
+        "zh": "Qwen3-TTS · Vulkan",
+        "fr": "Qwen3-TTS · Vulkan",
+        "es": "Qwen3-TTS · Vulkan",
+        "pt": "Qwen3-TTS · Vulkan"
+      },
+      "releases": [
+        {
+          "release_id": "engine-0.2.2",
+          "version": "0.2.2",
+          "order": 1,
+          "protocol": "qwen3-tts",
+          "abi": "ggml",
+          "builds": [
+            {
+              "variant": "bundle-vulkan",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-vulkan-windows"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-engine",
+                  "release_id": "engine-0.2.2",
+                  "abi": "7",
+                  "optional": false
+                }
+              ]
+            },
+            {
+              "variant": "bundle-vulkan",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "module",
+                  "file_id": "qwen3-tts-vulkan-linux"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "qwen3-tts-engine",
+                  "release_id": "engine-0.2.2",
+                  "abi": "7",
+                  "optional": false
+                }
+              ],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "bindings": [
@@ -5426,28 +6365,6 @@
       "release_id": "b7ee2e8c7459c3bea99da23e3d178125a7d1713c",
       "variant": "codec",
       "file_id": "qwen3-tts-codec-codec",
-      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
-    },
-    {
-      "platform": "windows",
-      "id": "qwen3-tts-vulkan",
-      "dest_rel": "models/qwen3-tts/ggml-vulkan.dll",
-      "alias": "qwen3-tts-vulkan@windows",
-      "unit_id": "qwen3-tts-vulkan",
-      "release_id": "engine-0.2.2",
-      "variant": "vulkan",
-      "file_id": "qwen3-tts-vulkan-windows",
-      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
-    },
-    {
-      "platform": "linux",
-      "id": "qwen3-tts-vulkan",
-      "dest_rel": "models/qwen3-tts/libggml-vulkan.so",
-      "alias": "qwen3-tts-vulkan@linux",
-      "unit_id": "qwen3-tts-vulkan",
-      "release_id": "engine-0.2.2",
-      "variant": "vulkan",
-      "file_id": "qwen3-tts-vulkan-linux",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
@@ -6922,6 +7839,105 @@
       "release_id": "engine-0.1.3",
       "variant": "cuda133",
       "file_id": "drama-engine-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "qwen3-tts-engine",
+      "dest_rel": "models/qwen3-tts/_engine.zip",
+      "alias": "qwen3-tts-engine@windows",
+      "unit_id": "qwen3-tts-engine",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-cpu",
+      "file_id": "qwen3-tts-engine-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "qwen3-tts-engine",
+      "dest_rel": "models/qwen3-tts/_engine.tar.gz",
+      "alias": "qwen3-tts-engine@linux",
+      "unit_id": "qwen3-tts-engine",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-cpu",
+      "file_id": "qwen3-tts-engine-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "qwen3-tts-engine",
+      "dest_rel": "models/qwen3-tts/_engine.tar.gz",
+      "alias": "qwen3-tts-engine@macos",
+      "unit_id": "qwen3-tts-engine",
+      "release_id": "engine-0.2.1",
+      "variant": "bundle-metal",
+      "file_id": "qwen3-tts-engine-macos",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "qwen3-tts-cuda12",
+      "dest_rel": "models/qwen3-tts/cuda12/ggml-cuda.dll",
+      "alias": "qwen3-tts-cuda12@windows",
+      "unit_id": "qwen3-tts-cuda12",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-cuda12",
+      "file_id": "qwen3-tts-cuda12-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "qwen3-tts-cuda13",
+      "dest_rel": "models/qwen3-tts/cuda13/ggml-cuda.dll",
+      "alias": "qwen3-tts-cuda13@windows",
+      "unit_id": "qwen3-tts-cuda13",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-cuda13",
+      "file_id": "qwen3-tts-cuda13-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "qwen3-tts-vulkan",
+      "dest_rel": "models/qwen3-tts/ggml-vulkan.dll",
+      "alias": "qwen3-tts-vulkan@windows",
+      "unit_id": "qwen3-tts-vulkan",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-vulkan",
+      "file_id": "qwen3-tts-vulkan-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "qwen3-tts-cuda12",
+      "dest_rel": "models/qwen3-tts/cuda12/libggml-cuda.so",
+      "alias": "qwen3-tts-cuda12@linux",
+      "unit_id": "qwen3-tts-cuda12",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-cuda12",
+      "file_id": "qwen3-tts-cuda12-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "qwen3-tts-cuda13",
+      "dest_rel": "models/qwen3-tts/cuda13/libggml-cuda.so",
+      "alias": "qwen3-tts-cuda13@linux",
+      "unit_id": "qwen3-tts-cuda13",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-cuda13",
+      "file_id": "qwen3-tts-cuda13-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "qwen3-tts-vulkan",
+      "dest_rel": "models/qwen3-tts/libggml-vulkan.so",
+      "alias": "qwen3-tts-vulkan@linux",
+      "unit_id": "qwen3-tts-vulkan",
+      "release_id": "engine-0.2.2",
+      "variant": "bundle-vulkan",
+      "file_id": "qwen3-tts-vulkan-linux",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ],

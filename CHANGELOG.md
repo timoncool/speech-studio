@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Use the selected BS-Roformer CLI and matching CUDA runtime for the whole separation job, including every window of a long recording. Keep the legacy installation when no package is selected.
+- Resolve CustomVoice and VoiceDesign against a verified Qwen ABI 7 library and its device module. Isolate CUDA 12 and 13 in separate generations, verify archive layouts and the shared codec, and keep library lookup local instead of modifying the process PATH.
+
 - Cover reopening a report from About: a dismissed report keeps the unsent text, returns keyboard focus to the launcher and focuses the dialog on reopen.
 
 - Resolve Gemma Vision with either a single verified pair or a separately selected compatible projector. Keep text-only use independent of optional vision assets.

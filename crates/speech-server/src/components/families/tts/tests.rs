@@ -350,10 +350,20 @@ fn big_omograph_requires_matching_dictionaries() {
 #[cfg(all(target_arch = "x86_64", any(windows, target_os = "linux")))]
 #[test]
 fn vulkan_module_is_bound_to_its_device_and_platform() {
-    let doc = source();
+    let mut doc = source();
+    let unit = doc["units"].as_array_mut().unwrap().iter_mut()
+        .find(|u| u["unit_id"] == "qwen3-tts-vulkan").unwrap();
+    let builds = unit["releases"][0]["builds"].as_array_mut().unwrap();
+    if !builds.iter().any(|b| b["variant"] == "vulkan") {
+        for build in builds {
+            assert_eq!(build["variant"], "bundle-vulkan");
+            build["variant"] = json!("vulkan");
+            build["needs"] = json!([]);
+        }
+    }
     let snapshot = Snapshot::fixture(serde_json::from_value(doc).unwrap());
     let resolve_module = |build| snapshot.resolve(build, &["qwen3-tts-vulkan".into()],
-        &Default::default(), Default::default());
+        &Default::default(), [("qwen3-tts-vulkan".into(), "vulkan".into())].into());
     let selected = resolve_module(Build::Vulkan).unwrap();
     let [file] = selected.files() else { panic!("expected one Vulkan module") };
     assert_eq!(file.marker_bytes(), Some(if cfg!(windows) { 41_529_856 } else { 42_242_640 }));

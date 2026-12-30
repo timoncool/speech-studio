@@ -12,10 +12,13 @@ use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod proof_tests;
+mod managed;
 
 pub(crate) struct Bundle {
     pub(crate) cli: PathBuf,
     pub(crate) files: Vec<(String, speech_setup::FileIdentity)>,
+    pub(crate) managed: Vec<managed::Members>,
+    pub(crate) runtime_dirs: Vec<PathBuf>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -213,7 +216,7 @@ impl Separation {
         let route = assignment.map(|a| a.request.route_id.clone());
         let inventory = hw::refresh_local_inventory();
         let (target, placement) = Placement::select(&sel, &inventory, assignment.map(|a| a.candidate.target_id.as_str()))?;
-        let bundle = Bundle::installed(root, models, placement.address().0, legacy)
+        let bundle = Bundle::capture(&snapshot, root, models, placement.address().0, legacy)
             .map_err(|e| format!("BS-Roformer: {e:#}"))?;
         let bytes = if let Some(id) = unit {
             let manifest = crate::setup::manifest();
@@ -229,7 +232,9 @@ impl Separation {
 
     pub(crate) fn check(&self, root: &Path, models: &Path) -> Result<(), String> {
         crate::jobs::check_cancelled()?;
-        if let Some(unit) = self.unit {
+        if !self.snapshot.belongs_to(root, models) { return Err("selection_changed".into()); }
+        let build = self.placement.address().0;
+        for unit in std::iter::once(build.component()).chain(build.runtime_component()).chain(self.unit) {
             self.snapshot.check_separation_generation(unit).map_err(|e| e.to_string())?;
         }
         if models::LAUNCH.get().is_some_and(|l| l.library == models && !l.unchanged()) {
@@ -239,12 +244,7 @@ impl Separation {
         if speech_setup::opened_identity(&file).map_err(|e| e.to_string())? != self.identity {
             return Err("generation_changed".into());
         }
-        for (rel, expected) in &self.bundle.files {
-            if &speech_setup::file_identity(root, models, rel).map_err(|e| e.to_string())? != expected {
-                return Err("generation_changed".into());
-            }
-        }
-        Ok(())
+        self.bundle.check(root, models).map_err(|e| e.to_string())
     }
 
     pub(crate) fn run<T>(&self, root: &Path, models: &Path, input: &Path, progress: &dyn Fn(Value),
@@ -255,9 +255,8 @@ impl Separation {
         let _files = {
             use std::os::windows::fs::OpenOptionsExt;
             let mut paths = vec![self.model.clone()];
-            for (rel, _) in &self.bundle.files {
-                paths.push(speech_setup::MoveWriter::generation_source(root, models, rel).map_err(|e| e.to_string())?);
-            }
+            paths.extend(self.bundle.paths(root, models).map_err(|e| e.to_string())?
+                .into_iter().map(|(path, _)| path));
             paths.into_iter().map(|path| std::fs::File::options().read(true).share_mode(1).open(path))
                 .collect::<std::io::Result<Vec<_>>>().map_err(|e| e.to_string())?
         };
@@ -278,7 +277,9 @@ impl Separation {
             Ok(())
         };
         let (result, event) = self.placement.invoke(input, &self.bundle.cli, &self.model,
-            &self.target, lease.as_ref(), dub_sep::separate_observed, check, consume)?;
+            &self.target, lease.as_ref(), |wav, out, cli, model, target| {
+                dub_sep::separate_observed_with_runtime(wav, out, cli, model, target, &self.bundle.runtime_dirs)
+            }, check, consume)?;
         progress(event);
         check()?;
         Ok(result)

@@ -1,0 +1,55 @@
+{
+  "windows": {
+    "baseline": "engine-0.2.2",
+    "archive": "qwen3-tts/_engine.zip",
+    "native": "qwen.dll",
+    "libraries": [
+      "ggml-base.dll",
+      "ggml-cpu-alderlake.dll",
+      "ggml-cpu-cannonlake.dll",
+      "ggml-cpu-cascadelake.dll",
+      "ggml-cpu-haswell.dll",
+      "ggml-cpu-icelake.dll",
+      "ggml-cpu-sandybridge.dll",
+      "ggml-cpu-skylakex.dll",
+      "ggml-cpu-sse42.dll",
+      "ggml-cpu-x64.dll",
+      "ggml.dll"
+    ]
+  },
+  "linux": {
+    "baseline": "engine-0.2.2",
+    "archive": "qwen3-tts/_engine.tar.gz",
+    "native": "libqwen.so",
+    "libraries": [
+      "libggml-cpu-zen4.so",
+      "libggml-cpu-x64.so",
+      "libggml-cpu-sse42.so",
+      "libggml-cpu-skylakex.so",
+      "libggml-cpu-sapphirerapids.so",
+      "libggml-cpu-sandybridge.so",
+      "libggml-cpu-piledriver.so",
+      "libggml-cpu-ivybridge.so",
+      "libggml-cpu-icelake.so",
+      "libggml-cpu-haswell.so",
+      "libggml-cpu-cooperlake.so",
+      "libggml-cpu-cascadelake.so",
+      "libggml-cpu-cannonlake.so",
+      "libggml-cpu-alderlake.so",
+      "libgomp.so.1",
+      "libggml-base.so.0",
+      "libggml.so.0"
+    ]
+  },
+  "macos": {
+    "baseline": "engine-0.2.1",
+    "archive": "qwen3-tts/_engine.tar.gz",
+    "native": "libqwen.dylib",
+    "libraries": [
+      "libggml-base.0.dylib",
+      "libggml-cpu.0.dylib",
+      "libggml-metal.0.dylib",
+      "libggml.0.dylib"
+    ]
+  }
+}

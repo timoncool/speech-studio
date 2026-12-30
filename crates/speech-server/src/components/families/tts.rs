@@ -4,6 +4,7 @@ use crate::components::packages::Snapshot;
 
 mod release_drama;
 mod release_qwen;
+mod qwen_native;
 
 #[cfg(test)]
 mod tests;
@@ -211,6 +212,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
     }
     registry.register_profiles("tts");
     release_qwen::register_module(registry, build);
+    qwen_native::register(registry);
     if build == Build::Vulkan && release_qwen::native_supported(&registry.host, build) {
         let path = if cfg!(windows) { "qwen3-tts/ggml-vulkan.dll" } else { "qwen3-tts/libggml-vulkan.so" };
         registry.register(Some("qwen3-tts-vulkan"), Kind::Engine, "tts", "qwen3-tts", "ggml", "vulkan",

@@ -25,6 +25,41 @@ pub(crate) mod packages;
 pub(crate) use channel::ChannelState;
 use channel::STORE;
 
+// The legacy component slot and the loader use one basename. Keep package
+// destinations disjoint until the validated files enter a generation directory.
+const QWEN_CUDA_PATHS: &[(&str, &str, &str, &str)] = &[
+    ("qwen3-tts-cuda12", "windows", "models/qwen3-tts/cuda12/ggml-cuda.dll", "models/qwen3-tts/ggml-cuda.dll"),
+    ("qwen3-tts-cuda13", "windows", "models/qwen3-tts/cuda13/ggml-cuda.dll", "models/qwen3-tts/ggml-cuda.dll"),
+    ("qwen3-tts-cuda12", "linux", "models/qwen3-tts/cuda12/libggml-cuda.so", "models/qwen3-tts/libggml-cuda.so"),
+    ("qwen3-tts-cuda13", "linux", "models/qwen3-tts/cuda13/libggml-cuda.so", "models/qwen3-tts/libggml-cuda.so"),
+];
+
+pub(crate) fn qwen_flat_module(unit: &str, path: &str) -> Option<&'static str> {
+    QWEN_CUDA_PATHS.iter().find_map(|&(id, _, source, flat)|
+        (unit == id && path == source).then_some(flat))
+}
+
+#[cfg(test)]
+fn qwen_module_path(unit: &str, platform: &str, path: &str) -> Option<&'static str> {
+    QWEN_CUDA_PATHS.iter().find_map(|&(id, os, source, flat)|
+        (unit == id && platform == os && path == flat).then_some(source))
+}
+
+#[test]
+fn qwen_module_paths_are_specific_to_the_selected_bundle() {
+    for &(id, os, source, flat) in QWEN_CUDA_PATHS {
+        assert_eq!(qwen_module_path(id, os, flat), Some(source));
+        assert_eq!(qwen_flat_module(id, source), Some(flat));
+        assert_eq!(qwen_flat_module(id, flat), None);
+        assert_eq!(qwen_flat_module("qwen3-tts-engine", source), None);
+        assert_eq!(qwen_module_path(id, "macos", flat), None);
+        assert_eq!(qwen_module_path(id, os, source), None);
+        let other = if id.ends_with("12") { "qwen3-tts-cuda13" } else { "qwen3-tts-cuda12" };
+        assert_eq!(qwen_flat_module(other, source), None);
+        assert_ne!(qwen_module_path(other, os, flat), Some(source));
+    }
+}
+
 /// The minisign public key of Speech Studio (`desktop/src-tauri/tauri.conf.json`).
 const PUBLIC_KEYS: &[&str] = &["RWSVxyAPjmHy43VYzW3RW/rNaiL1uzg1ZiCt5lpRCBpUAWGYlUMQpGOw"];
 const PRODUCT: &str = "speech-studio";

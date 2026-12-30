@@ -21,6 +21,8 @@ use crate::components::capabilities::targets::{visible_cards, target_device, Vis
 #[cfg(test)]
 #[path = "qwen_tts/device_tests.rs"]
 pub(super) mod device_tests;
+#[path = "qwen_tts/native_generation.rs"]
+mod native_generation;
 pub use speech_engines::qwen::*;
 
 #[cfg(windows)]
@@ -127,24 +129,32 @@ struct Api {
 struct LoadedLibrary {
     _library: Library,
     api: Result<Api, String>,
-    path: PathBuf,
-    identity: speech_setup::FileIdentity,
+    resident: native_generation::Resident,
 }
 
 static LOADED: Mutex<Option<LoadedLibrary>> = Mutex::new(None);
 
-fn library(dir: &Path) -> Result<Api, String> {
+fn library(selection: native_generation::Selection) -> Result<Api, String> {
     let mut loaded = LOADED.lock().unwrap_or_else(|e| e.into_inner());
-    let path = dir.join(LIBRARY);
-    let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let identity = speech_setup::opened_identity(&file).map_err(|e| e.to_string())?;
-    if let Some(prior) = loaded.as_ref() {
-        if prior.path != path || prior.identity != identity {
-            return Err("qwen3-tts: restart required to switch the native library".into());
-        }
+    let resident = selection.inspect()?;
+    if let Some(prior) = loaded.as_mut() {
+        resident.check(&prior.resident)?;
+        selection.confirm()?;
+        prior.resident.remember(resident);
         return prior.api.clone();
     }
-    let lib = super::library_retry::native(&path, || unsafe { Library::new(&path) }, std::thread::sleep)?;
+    let path = std::path::absolute(&selection.path).map_err(|e| e.to_string())?;
+    selection.confirm()?;
+    // Search beside this particular library, never prepend a generation to
+    // the process PATH where other jobs and child processes could inherit it.
+    #[cfg(windows)]
+    let open = || unsafe {
+        use libloading::os::windows::{Library as WinLibrary, LOAD_WITH_ALTERED_SEARCH_PATH};
+        WinLibrary::load_with_flags(&path, LOAD_WITH_ALTERED_SEARCH_PATH).map(Library::from)
+    };
+    #[cfg(not(windows))]
+    let open = || unsafe { Library::new(&path) };
+    let lib = super::library_retry::native(&path, open, std::thread::sleep)?;
     let api = (|| unsafe {
         macro_rules! sym {
             ($name:literal) => {
@@ -166,7 +176,7 @@ fn library(dir: &Path) -> Result<Api, String> {
         })
     })();
     // Even an incomplete ABI can have installed ggml's global terminate handler.
-    *loaded = Some(LoadedLibrary { _library: lib, api: api.clone(), path, identity });
+    *loaded = Some(LoadedLibrary { _library: lib, api: api.clone(), resident });
     api
 }
 
@@ -443,8 +453,7 @@ pub fn build(models_root: &Path) -> Result<Build, String> {
 
 /// The library and the backend module of the voicing device are on disk.
 fn library_installed(models_root: &Path) -> bool {
-    let d = dir(models_root);
-    d.join(LIBRARY).is_file() && build(models_root).is_ok_and(|b| module(b).is_none_or(|m| d.join(m).is_file()))
+    build(models_root).and_then(|b| native_generation::resolve(models_root, b)).is_ok()
 }
 
 pub fn is_engine(id: &str) -> bool {
@@ -453,16 +462,27 @@ pub fn is_engine(id: &str) -> bool {
 
 /// The engine, its codec and the VoiceDesign talker of the quantisation are on disk.
 pub fn design_installed(models_root: &Path, quant: &str) -> bool {
-    library_installed(models_root) && dir(models_root).join(CODEC).is_file() && design_talker(models_root, quant).is_file()
+    library_installed(models_root)
+        && native_weights_installed(quant, &design_talker(models_root, quant), "voice_design")
 }
 
 pub fn installed(models_root: &Path, quant: &str, clone: bool, stress: bool) -> bool {
+    if !clone {
+        return !stress && library_installed(models_root) && talker(models_root, quant, false)
+            .is_some_and(|path| native_weights_installed(quant, &path, "custom_voice"));
+    }
     let d = dir(models_root);
-    (!stress || clone)
-        && (clone || library_installed(models_root))
-        && d.join(CODEC).is_file()
+    d.join(CODEC).is_file()
         && talker(models_root, quant, clone).is_some_and(|t| t.is_file())
         && (!stress || d.join(STRESS_LORA).is_file())
+}
+
+fn native_weights_installed(quant: &str, path: &Path, role: &str) -> bool {
+    match talker_generation(quant, path, role) {
+        Ok(Some((root, _))) => path.file_name().is_some_and(|name| dir(&root).join(name).is_file()),
+        Ok(None) => path.is_file() && path.with_file_name(CODEC).is_file(),
+        Err(_) => false,
+    }
 }
 
 fn cstring(s: &str, what: &str) -> Result<CString, String> {
@@ -686,35 +706,10 @@ impl Engine {
         let generation = talker_generation(quant, talker, expected)?;
         let d = dir(generation.as_ref().map_or(models_root, |(root, _)| root.as_path()));
         let talker = d.join(talker.file_name().ok_or("invalid Qwen talker path")?);
-        let lib = dir(models_root);
-        let mut modules = Vec::new();
-        if let (Some(unit), Some(module)) = (module_component(build), module(build)) {
-            let alias = match build {
-                Build::Cuda12 => Some("qwen3-tts-cuda12"),
-                Build::Cuda13 => Some("qwen3-tts-cuda13"),
-                _ => None,
-            };
-            for id in std::iter::once(unit).chain(alias) {
-                if let Some((root, lease)) = super::models::tts_generation(id, &format!("{DIR}/{module}"))? {
-                    let digest = |path: PathBuf| speech_setup::sha256_file(&path, &|| false)
-                        .map_err(|e| format!("qwen3-tts: {}: {e}", path.display()))?
-                        .ok_or_else(|| format!("qwen3-tts: module verification cancelled: {id}"));
-                    if digest(lib.join(module))? != digest(dir(&root).join(module))? {
-                        return Err("qwen3-tts: native module requires a matching projected library and restart".into());
-                    }
-                    modules.push(lease);
-                }
-            }
-        }
-        // its ggml libraries sit beside it under names other engines' libraries could share: this folder comes first
-        let path = std::env::var("PATH").unwrap_or_default();
-        if !std::env::split_paths(&path).any(|p| p == lib) {
-            let joined = std::env::join_paths(std::iter::once(lib.clone()).chain(std::env::split_paths(&path))).map_err(|e| e.to_string())?;
-            std::env::set_var("PATH", joined);
-        }
-        let api = library(&lib)?;
+        let selection = native_generation::resolve(models_root, build)?;
         let (t, c) = (cstring(&talker.to_string_lossy(), "talker path")?, cstring(&d.join(CODEC).to_string_lossy(), "codec path")?);
         let lora = if stress { Some(cstring(&d.join(STRESS_LORA).to_string_lossy(), "adapter path")?) } else { None };
+        let api = library(selection)?;
         if NativeDevice::capture(models_root, build)? != device { return Err("device_changed".into()); }
         let raw = init_native(
             &device, &t, &c, lora.as_deref(),
@@ -731,9 +726,6 @@ impl Engine {
             }),
             stop: AtomicBool::new(false),
         };
-        for lease in modules {
-            lease.confirm(lease.generation(), false).map_err(|e| format!("qwen3-tts module: {e:#}"))?;
-        }
         let Inner::Native(native) = &engine.inner else { unreachable!("built above") };
         let kind = unsafe { CStr::from_ptr((native.api.model_type)(native.raw)) }.to_string_lossy().into_owned();
         if kind != expected {

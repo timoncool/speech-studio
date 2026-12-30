@@ -55,7 +55,12 @@ fn check_overrides(catalogue: &Catalogue, files: &[FileEntry], units: &[Unit]) -
         };
         let ComponentOverride::Files { files } = entry else { bail!("ungrouped override") };
         for (path, pin) in files {
-            let mut matches = paths.get(path).with_context(|| format!("unknown override: {key} {path}"))?.iter()
+            let logical = match key.split_once('@') {
+                Some((unit, platform)) => super::qwen_module_path(unit, platform, path),
+                None => None,
+            };
+            let target = logical.unwrap_or(path);
+            let mut matches = paths.get(target).with_context(|| format!("unknown override: {key} {path}"))?.iter()
                 .filter(|(_, systems)| os.is_none_or(|os| systems.contains(os) || systems.contains("any")));
             let (file, _) = matches.next().context("override platform mismatch")?;
             ensure!(matches.next().is_none(), "ambiguous override: {key} {path}");

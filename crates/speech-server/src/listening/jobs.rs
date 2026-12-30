@@ -282,6 +282,12 @@ fn publish_tracks(stage: tempfile::TempDir, out: &Path, names: &[&str],
 /// Голос и остальное файла отдельно (Roformer) — FLAC в `out`: vocals.flac и instrumental.flac.
 pub fn separate_to(repo_root: &Path, models_root: &Path, src: &Path, out: &Path, progress: &dyn Fn(Value)) -> Result<Value, String> {
     let plan = Separation::capture(repo_root, models_root)?;
+    separate_with(&plan, repo_root, models_root, src, out, progress)
+}
+
+pub(super) fn separate_with(plan: &Separation, repo_root: &Path, models_root: &Path, src: &Path, out: &Path,
+    progress: &dyn Fn(Value)) -> Result<Value, String>
+{
     step(progress, t!("listen-step-separate"), 10);
     std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
     let work = tempfile::Builder::new().prefix("separate-").tempdir_in(out).map_err(|e| e.to_string())?;

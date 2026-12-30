@@ -21,6 +21,10 @@ mod trainer_tests;
 mod device_flow_tests;
 pub(crate) mod devices;
 mod gemma_pair;
+mod separation;
+#[cfg(all(test, target_arch = "x86_64", any(windows, target_os = "linux")))]
+#[path = "../engines/separation_target/managed_tests.rs"]
+mod managed_tests;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -78,6 +82,10 @@ impl Receipt {
             acpp_server::asset::Build::Cuda13
         } else if variant.starts_with("bundle-") {
             compatible::backend(variant)?
+        } else if unit.starts_with("qwen3-tts") && matches!(variant, "codec" | "q4_k_m" | "q8_0") {
+            // The shared codec is a CPU inventory slot (Metal on macOS),
+            // independent of the accelerator that will execute inference.
+            if cfg!(target_os = "macos") { acpp_server::asset::Build::Metal } else { acpp_server::asset::Build::Cpu }
         } else if matches!(variant, "cpu" | "q8_0" | "portable-q8_0") {
             acpp_server::asset::Build::Cpu
         } else {
@@ -120,7 +128,8 @@ impl Receipt {
         }
         // Native server libraries live in the isolated child process and in a
         // per-generation directory. Only in-process DLLs require restarting Speech.
-        restart |= binding.is_none() && files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll"));
+        restart |= binding.is_none() && (units.contains_key("qwen3-tts-engine")
+            || files.iter().any(|f| f.path.to_ascii_lowercase().ends_with(".dll")));
         let key = hash((unit, &units))?;
         let receipt = Self { unit: unit.into(), binding, release: release.into(), variant: variant.into(), key, units, files, restart };
         if let Some(approved) = tinyasr::approval(&receipt)? {
@@ -141,6 +150,7 @@ impl Receipt {
     fn repairable_module(&self) -> bool {
         use speech_setup::voxcpm_runner::{MODEL_ID, RUNNER};
         self.binding.is_some() || matches!(self.unit.as_str(), RUNNER | MODEL_ID)
+            || self.units.contains_key("qwen3-tts-engine")
     }
 
     fn shares_members(&self) -> bool {
@@ -148,6 +158,11 @@ impl Receipt {
     }
 
     fn destination(&self, member: &Member) -> String {
+        // Qwen opens CUDA beside the library. Keep the two transport names
+        // distinct; only project the matching module inside its own generation.
+        if let Some(path) = crate::components::qwen_flat_module(&self.unit, &member.path) {
+            return format!("{}/{}", self.key, path);
+        }
         if tinyasr::is_pack(&self.unit) {
             format!("tinyasr/{}/{}", member.sha256, member.path)
         } else if self.unit == amphion::UNIT {
@@ -366,7 +381,7 @@ impl Sessions {
                 verify_file(&path, file)?;
             }
             #[cfg(unix)]
-            if receipt.binding.as_ref().is_some_and(|b| b.member == file.path && b.logical.starts_with("tools/")) {
+            if receipt.program() == Some(file.path.as_str()) {
                 use std::os::unix::fs::PermissionsExt;
                 ensure!(std::fs::metadata(&path)?.permissions().mode() & 0o100 != 0, "program_not_executable");
             }
@@ -855,9 +870,9 @@ impl Plan {
             // Normalize only the already digest-checked private entry point,
             // inside the publication transaction, never the original file.
             #[cfg(unix)]
-            if let Some(binding) = receipt.binding.as_ref().filter(|b| b.logical.starts_with("tools/")) {
+            if let Some(program) = receipt.program() {
                 use std::os::unix::fs::PermissionsExt;
-                let member = receipt.files.iter().find(|m| m.path == binding.member)
+                let member = receipt.files.iter().find(|m| m.path == program)
                     .ok_or(std::io::ErrorKind::InvalidData)?;
                 let file = receipt.member_path(&sessions.root, member).map_err(std::io::Error::other)?;
                 std::fs::File::open(file)?.set_permissions(std::fs::Permissions::from_mode(0o755))?;

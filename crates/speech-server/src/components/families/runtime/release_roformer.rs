@@ -38,27 +38,44 @@ impl Bundle {
     pub(crate) fn installed(root: &Path, models: &Path, build: Engine, unit: Option<&str>)
         -> anyhow::Result<Self>
     {
+        Self::legacy_subset(root, models, build, unit, None, build.runtime_component())
+    }
+
+    pub(crate) fn legacy_subset(root: &Path, models: &Path, build: Engine, unit: Option<&str>,
+        program: Option<std::path::PathBuf>, runtime: Option<&str>) -> anyhow::Result<Self>
+    {
         use anyhow::{ensure, Context};
         let asset = build.engine().context("backend_unavailable")?;
-        let cli = dub_sep::engine_cli_of(root, build.name());
-        ensure!(cli == root.join(asset.archive).with_file_name(dub_sep::ENGINE_CLI_FILE), "unverified_cli");
-        let ids: Vec<_> = std::iter::once(build.component()).chain(build.runtime_component())
+        let legacy_cli = program.is_none();
+        let cli = program.unwrap_or_else(|| dub_sep::engine_cli_of(root, build.name()));
+        if legacy_cli {
+            ensure!(cli == root.join(asset.archive).with_file_name(dub_sep::ENGINE_CLI_FILE), "unverified_cli");
+        }
+        let ids: Vec<_> = legacy_cli.then_some(build.component()).into_iter().chain(runtime)
             .chain(unit).map(str::to_owned).collect();
+        let mut bundle = Self { cli, files: Vec::new(), managed: Vec::new(), runtime_dirs: Vec::new() };
+        if ids.is_empty() { return Ok(bundle); }
         let transfer = speech_setup::TransferPlan::full(root, models, Self::manifest(build)?, &ids)?;
         // Speech ships a newer Windows release than dub-sep's download catalogue.
-        ensure!(transfer.pins().iter().any(|pin| pin.dest_rel == asset.archive), "pin_mismatch");
-        let mut files = Vec::new();
+        ensure!(!legacy_cli || transfer.pins().iter().any(|pin| pin.dest_rel == asset.archive), "pin_mismatch");
         for pin in transfer.pins() {
             if pin.extract != speech_setup::Extract::None {
                 let path = speech_setup::MoveWriter::generation_source(root, models, &format!("{}.json", pin.dest_rel))?;
                 let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
                 ensure!(receipt["digests"].as_object().is_some_and(|d| !d.is_empty()), "missing_member_digests");
             }
-            files.extend(transfer.identities(pin.dest_rel)?);
+            bundle.files.extend(transfer.identities(pin.dest_rel)?);
         }
-        ensure!(files.iter().any(|(rel, _)| root.join(rel) == cli), "unverified_cli");
+        ensure!(!legacy_cli || bundle.files.iter().any(|(rel, _)| root.join(rel) == bundle.cli), "unverified_cli");
         ensure!(transfer.intact(&crate::jobs::cancelled)?, "invalid_installation");
-        Ok(Self { cli, files })
+        if runtime.is_some() {
+            let directory = Self::runtime_directory(build, |member| {
+                ensure!(bundle.files.iter().any(|(rel, _)| rel == member), "missing_runtime");
+                Ok(speech_setup::MoveWriter::generation_source(root, models, member)?)
+            })?;
+            bundle.runtime_dirs.push(directory);
+        }
+        Ok(bundle)
     }
 }
 

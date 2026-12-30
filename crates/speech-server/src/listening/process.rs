@@ -243,19 +243,16 @@ impl Request {
             separator(&selected, &track)?;
             return preview::publish(source, info, output, 1);
         }
-        use crate::engines::models;
-        let cli = models::sep_cli(&paths.repo_root, &paths.models_root)?;
-        let model = models::resolve_sep(&paths.models_root, &models::load_selection(&paths.models_root));
-        if !cli.is_file() || !model.is_file() {
-            return Err("separator unavailable".into());
-        }
+        // Resolve once before decoding. A separately installed CLI or weight must
+        // not be rejected by probing the retired installation directory.
+        let separation = crate::engines::separation_target::Separation::capture(&paths.repo_root, &paths.models_root)?;
         let rate = media::audio_rate(&input)?;
         media::extract_audio(&input, &decoded, rate, 2)?;
         jobs::check_cancelled()?;
         let info = self.select(&pid, &decoded, &selected)?;
         jobs::check_cancelled()?;
         let stems = work.path().join("stems");
-        super::jobs::separate_to(&paths.repo_root, &paths.models_root, &selected, &stems, &|event| {
+        super::jobs::separate_with(&separation, &paths.repo_root, &paths.models_root, &selected, &stems, &|event| {
             progress(json!({"stage":"isolate_speech","pct":event["pct"]}));
         })?;
         jobs::check_cancelled()?;

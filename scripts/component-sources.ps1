@@ -594,8 +594,46 @@ function Test-ModelExtension($Unit, $Release, $Build, $File) {
     }
 }
 
+function Test-QwenLayout($Unit, $Release, $Build, $File) {
+    if (!$script:qwenLayouts) {
+        $path = Join-Path (Split-Path -Parent $PSScriptRoot) 'crates/speech-server/src/components/families/tts/qwen_native/layout.json'
+        $script:qwenLayouts = Read-Document (Get-LocalPath $path) ''
+    }
+    $layout = $script:qwenLayouts[$Build.os]
+    $backend = $Build.backend
+    if (!$layout -or $Unit.family -cne 'tts' -or $Unit.kind -cne 'engine' -or $File.root -cne 'models' -or
+        $Build.roles.Count -ne 1 -or $Build.variant -cne "bundle-$backend") { return $false }
+    if ($Build.os -ceq 'macos') {
+        if ($Build.arch -cne 'aarch64' -or $backend -cne 'metal') { return $false }
+    } elseif ($Build.arch -cne 'x86_64' -or $backend -cnotin 'cpu','cuda12','cuda13','vulkan') { return $false }
+    if ($Unit.unit_id -ceq 'qwen3-tts-engine') {
+        if ($Release.protocol -cne 'qwentts-native' -or $Release.abi -cne '7' -or $Build.needs.Count -or
+            $File.role -cne 'engine' -or $File.extract -cne 'flat' -or $File.path -cne $layout.archive -or
+            $File.marker -cne "qwen3-tts/$($layout.native)" -or $File.contents.Count -ne (1 + $layout.libraries.Count)) { return $false }
+        $native = $false
+        foreach ($member in $File.contents) {
+            if ($member.path -ceq $layout.native -and $member.role -ceq 'native') { $native = $true }
+            elseif ($member.path -cnotin $layout.libraries -or $member.role -cne $member.path) { return $false }
+        }
+        return $native
+    }
+    if ($backend -cnotin 'cuda12','cuda13','vulkan' -or $Unit.unit_id -cne "qwen3-tts-$backend" -or
+        $Release.protocol -cne 'qwen3-tts' -or $Release.abi -cne 'ggml' -or
+        $File.role -cne 'module' -or $File.extract -cne 'none' -or $File.contents.Count -or
+        $Build.needs.Count -ne 1) { return $false }
+    $need = $Build.needs[0]
+    if ($need.optional -or $need.unit_id -cne 'qwen3-tts-engine' -or $need.abi -cne '7' -or
+        $need.release_id -cne $Release.release_id) { return $false }
+    $api = if ($backend -ceq 'vulkan') { 'vulkan' } else { 'cuda' }
+    $leaf = if ($Build.os -ceq 'windows') { "ggml-$api.dll" } else { "libggml-$api.so" }
+    $path = if ($api -ceq 'vulkan') { "qwen3-tts/$leaf" } else { "qwen3-tts/$backend/$leaf" }
+    return $File.path -ceq $path -and $File.marker -ceq $path
+}
+
 function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
     if ($Provider -cne "$($Unit.family).json") { return $false }
+    if ($Unit.unit_id -cin 'qwen3-tts-engine','qwen3-tts-cuda12','qwen3-tts-cuda13','qwen3-tts-vulkan' -or
+        $Release.protocol -ceq 'qwentts-native') { return Test-QwenLayout $Unit $Release $Build $File }
     $contract = "$($Unit.kind):$($Unit.family):$($Release.protocol):$($Release.abi):$($Build.variant)"
     $layout = "$($File.role):$($File.root):$($File.path):$($File.extract)"
     $members = @(foreach ($member in $File.contents) { "$($member.role):$($member.path)" }) -join ','
@@ -866,6 +904,8 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                     }
                 }
                 if ($Extension -or $Unit.unit_id -ceq 'voxcpm-runner' -or $pin.path -match '^voxcpm-runner/' -or
+                    $Unit.unit_id -cin 'qwen3-tts-engine','qwen3-tts-cuda12','qwen3-tts-cuda13','qwen3-tts-vulkan' -or
+                    $release.protocol -ceq 'qwentts-native' -or
                     ($Unit.family -ceq 'audio' -and ($build.variant -ceq 'portable-q8_0' -or $build.variant -clike 'bundle-*')) -or
                 $Unit.unit_id -clike 'bsroformer-engine*' -or $release.protocol -cin 'bsroformer-cli','llama-server' -or
                 ($Unit.family -ceq 'runtime' -and $release.protocol -cin 'cuda','cudnn') -or
@@ -1117,6 +1157,18 @@ function Connect-Bindings($Catalogue) {
             $release.consumers["$target/$($binding.file_id)"] = $true
         }
         if (!$link.build) { throw 'binding_role_or_platform_mismatch' }
+        # One native engine archive serves all backends of this OS. The
+        # codec and the optional backend modules have their own bindings.
+        if ($binding.id -ceq 'qwen3-tts-engine' -and $binding.unit_id -ceq $binding.id -and
+            $file.data.role -ceq 'engine' -and $link.build.backend -cin 'cpu','metal') {
+            foreach ($target in $release.builds.Keys) {
+                $other = $release.builds[$target]
+                if ($other.os -ceq $os -and $other.arch -ceq $link.build.arch -and
+                    $other.variant -ceq "bundle-$($other.backend)" -and $binding.file_id -cin $other.roles.file_id) {
+                    $release.consumers["$target/$($binding.file_id)"] = $true
+                }
+            }
+        }
         $expected = Get-LegacyAlias $binding.id $binding.platform $link.build.backend
         if ($expected -cne $binding.alias) { throw 'alias_mismatch' }
         $link.file = $file
@@ -1222,6 +1274,18 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
         $row = $Audit.rows[$rowKey]
         $path = $binding.dest_rel
         $pin = $link.file.data
+        # The old installer reserves one CUDA basename for either major.
+        # Validate the new disjoint source before mapping that one legacy row.
+        if ($binding.id -cin 'qwen3-tts-cuda12','qwen3-tts-cuda13') {
+            $backend = $binding.id.Substring('qwen3-tts-'.Length)
+            $leaf = if ($binding.platform -ceq 'windows') { 'ggml-cuda.dll' } else { 'libggml-cuda.so' }
+            if ($binding.unit_id -cne $binding.id -or $binding.platform -cnotin 'windows','linux' -or
+                $link.provider -cne 'tts.json' -or $link.file.provider -cne 'tts.json' -or
+                $pin.root -cne 'models' -or $pin.role -cne 'module' -or $pin.extract -cne 'none' -or
+                $pin.marker -cne $pin.path -or $binding.variant -cne "bundle-$backend" -or
+                $path -cne "models/qwen3-tts/$backend/$leaf") { throw 'binding_path_mismatch' }
+            $path = "models/qwen3-tts/$leaf"
+        }
         # The package parser canonicalizes this transport path before reserving destinations.
         if ($pin.file_id -ceq 'drama3-gitattributes' -and $pin.role -ceq 'gitattributes' -and
             $pin.root -ceq 'models' -and $pin.extract -ceq 'none' -and $pin.path.Equals('drama3/gitattributes')) {
@@ -1306,7 +1370,9 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
                 if ($row.markers.ContainsKey($target)) { $hasMarker = $true }
             }
             if ($hasMarker -and $null -eq $file.marker) { [void]$errors.Add('missing_marker') }
-            if ($null -ne $file.marker -and !$row.markers.ContainsKey("$($roots[$file.root])/$($file.marker)")) {
+            if ($null -ne $file.marker -and !$row.markers.ContainsKey("$($roots[$file.root])/$($file.marker)") -and
+                !($mapped -and $hasMarker -and $file.marker -ceq $file.path -and
+                    $binding.id -cin 'qwen3-tts-cuda12','qwen3-tts-cuda13')) {
                 [void]$errors.Add('undeclared_marker')
             }
         }

@@ -523,8 +523,8 @@ pub fn build_name(build: acpp_server::asset::Build) -> &'static str {
     }
 }
 
-/// The separation engine's program for the separation device (`sep_backend`, see `acpp::build_for`): the card's CUDA
-/// build, Vulkan or the processor's.
+/// Legacy layout regression only. Actual jobs select the model, program and runtime together.
+#[cfg(test)]
 pub fn sep_cli(repo_root: &Path, mroot: &Path) -> Result<PathBuf, String> {
     let selection = try_load_selection(mroot).map_err(|error| error.to_string())?;
     let choice = backend(&selection, "sep_backend");
