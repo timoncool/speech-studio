@@ -18,6 +18,13 @@ export type BridgeArgs = Record<string, unknown>;
 type Handler = (args: BridgeArgs) => unknown;
 
 const handlers = new Map<string, Handler>();
+let streamWindow: number | undefined;
+export const bridgeWindow = () => streamWindow;
+const streamListeners = new Set<() => void>();
+export function subscribeWindow(listener: () => void) {
+  streamListeners.add(listener);
+  return () => { streamListeners.delete(listener); };
+}
 
 /** Answers a command while the calling component is mounted. */
 export function useBridgeCommand(command: string, handler: Handler): void {
@@ -736,6 +743,8 @@ export function startBridge(): void {
         const first = ours === null;
         ours = data.window;
         current = ours;
+        streamWindow = ours;
+        for (const listener of streamListeners) listener();
         reportFocus();
         // what changed while the stream was down is read now
         if (reconnecting && first) {
@@ -747,6 +756,11 @@ export function startBridge(): void {
       if (data.window !== ours || !data.command) return;
       const { id, command } = data;
       const handler = handlers.get(command) ?? (Object.hasOwn(builtIn, command) ? builtIn[command] : undefined);
+      if (command === "performance_review") {
+        // Delivery and decisions go only over the native editor lease, never window/result.
+        if (streamWindow === ours && handler && data.args) await handler(data.args);
+        return;
+      }
       let body: { id: string; result?: unknown; error?: string };
       if (!handler) {
         body = { id, error: bridgeError("no_screen", { command }).message };
@@ -767,6 +781,8 @@ export function startBridge(): void {
     // the service restarting closes the stream; the page subscribes again
     events.onerror = () => {
       events.close();
+      streamWindow = undefined;
+      for (const listener of streamListeners) listener();
       setTimeout(() => connect(true), 2000);
     };
   };

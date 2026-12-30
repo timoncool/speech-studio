@@ -42,7 +42,7 @@ export type PerformanceIPC = {
   line?(pid: string, editor: string, revision: number, bid: string, operation: LineOperation, body: unknown): Promise<unknown>;
   batch?(pid: string, editor: string, revision: number, operation: BatchOperation, body: BatchBody): Promise<unknown>;
   audition?(pid: string, editor: string, revision: number, operation: AuditionOperation | "prosody", body: unknown): Promise<unknown>;
-  stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest): Promise<unknown>;
+  stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest | ProposalRequest): Promise<unknown>;
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
   commitReading?(pid: string, editor: string, bid: string, body: Commit): Promise<unknown>;
   capture?(pid: string, editor: string, revision: number, action: CaptureAction, body: Record<string, unknown>): Promise<unknown>;
@@ -101,6 +101,13 @@ export function historyChannel(pid: string, revision: number, audition: Audition
     && Number.isSafeInteger(revision) && revision >= 0 && channel.current()) return channel;
 }
 
+type ProposalRequest = {
+  window: number;
+  expected_revision: number;
+  proposal: { bind: { style_blocks: string[]; reading_blocks: string[]; prosody_blocks: string[]; batch: boolean } }
+    | { deliver: { proposal_id: string } } | { reject: { proposal_id: string } } | { open: { proposal_id: string } };
+};
+
 export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   const editor = crypto.randomUUID();
   let closed = false;
@@ -128,6 +135,20 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   };
   return {
     current,
+    proposals(stream: number, revision: number, valid: () => boolean) {
+      const send = window.ipc.stylePlan?.bind(window.ipc);
+      if (!send) return;
+      const serial = discovery;
+      const live = () => current() && opened && discovery === serial && revisionAtOpen === revision
+        && Date.now() < expires && valid();
+      return async (proposal: ProposalRequest["proposal"]) => {
+        if (!live()) throw Error("stale_source");
+        const reply = await send(pid, editor, { window: stream, expected_revision: revision, proposal });
+        if (!live()) throw Error("stale_source");
+        if (!reply || typeof reply !== "object" || !("rev" in reply) || reply.rev !== revision) throw Error("acting_response");
+        return reply;
+      };
+    },
     pending: () => pending,
     remember(trial: PendingTrial | undefined) { pending = trial; },
     async open(revision: number) {

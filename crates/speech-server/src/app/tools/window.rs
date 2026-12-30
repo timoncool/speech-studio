@@ -23,6 +23,7 @@ use tokio::sync::broadcast::error::RecvError;
 use super::*;
 use crate::app::{context::RequestContext, events, joined, refuse, revisions::{parse_revision, Workspace, PROJECT_CHANGED}};
 use events::publish as tell_windows;
+use crate::speech::acting_api;
 
 /// The header the page marks every request of its window with.
 const WINDOW_HEADER: &str = "x-speech-window";
@@ -72,7 +73,11 @@ struct Listening(u64);
 
 impl Drop for Listening {
     fn drop(&mut self) {
-        open_windows().retain(|window| *window != self.0);
+        {
+            let mut windows = open_windows();
+            windows.retain(|window| *window != self.0);
+            performance_focus(&windows);
+        }
         // a window that went away answers nothing: its commands fail now, not at their timeout
         let mut pending = bridge().pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let gone: Vec<String> = pending.iter().filter(|(_, (window, _))| *window == self.0).map(|(id, _)| id.clone()).collect();
@@ -116,7 +121,11 @@ fn redact_window_event(mut event: Value) -> Value {
 pub async fn window_events() -> Response {
     let receiver = events::subscribe();
     let window = bridge().sequence.fetch_add(1, Ordering::Relaxed);
-    open_windows().push(window);
+    {
+        let mut windows = open_windows();
+        windows.push(window);
+        performance_focus(&windows);
+    }
     let hello = futures_util::stream::once(async move { Ok::<Event, Infallible>(Event::default().data(json!({ "window": window }).to_string())) });
     let commands = futures_util::stream::unfold((receiver, Listening(window)), |(mut receiver, listening)| async move {
         loop {
@@ -175,6 +184,7 @@ fn focus_window(window: u64) -> bool {
     let Some(place) = windows.iter().position(|open| *open == window) else { return false };
     windows.remove(place);
     windows.push(window);
+    performance_focus(&windows);
     true
 }
 
@@ -225,8 +235,26 @@ pub(super) fn drop_command(args: &Value) -> Result<Value, String> {
     Ok(json!({ "dropped": id }))
 }
 
+fn performance_notice(window: u64, proposal_id: uuid::Uuid, withdrawn: bool) -> bool {
+    events::publish(json!({
+        "command":"performance_review", "window":window, "id":format!("p{}", bridge().sequence.fetch_add(1, Ordering::Relaxed)),
+        "args":{"proposal_id":proposal_id.to_string(),"withdrawn":withdrawn}
+    }))
+}
+
+fn performance_focus(windows: &[u64]) {
+    for (window, id) in acting_api::bridge_focus(windows) {
+        if !performance_notice(window, id, true) {
+            tracing::warn!("performance withdrawal has no listener");
+        }
+    }
+}
+
 /// Asks the window the person turned to last to run a command, and waits for its answer.
 pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Result<Value, String> {
+    if matches!(command, "project_performance_status" | "project_performance_request") {
+        return acting_api::agent_tool(command, args, performance_notice).await;
+    }
     let Some(window) = open_windows().last().copied() else {
         return Err(NO_WINDOW.into());
     };
@@ -306,6 +334,13 @@ pub(super) async fn ask_window(command: &str, args: Value, seconds: u64) -> Resu
 }
 
 /// A tool that the window answers.
+pub(super) fn performance(command: &'static str, args: &Value) -> Result<Call, String> {
+    if !args["pid"].is_string() || !args["expected_revision"].is_u64() {
+        return Err("pid and expected_revision required".into());
+    }
+    window(command, args, 15)
+}
+
 pub(super) fn window(command: &'static str, args: &Value, seconds: u64) -> Result<Call, String> {
     Ok(Call { method: Method::GET, path: String::new(), payload: Payload::Window { command, args: args.clone(), seconds } })
 }

@@ -141,6 +141,8 @@ pub(crate) mod capture {
     }
 }
 mod lease;
+mod agent;
+pub(crate) use agent::{agent_tool, bridge_focus, CLIENT};
 pub(crate) mod audition {
     include!("acting_api/audition.rs");
 
@@ -341,6 +343,7 @@ pub(crate) async fn discover(
     body["batchEnabled"] = json!(batch.is_some() && available);
     body["linePrivateAuditionEnabled"] = json!(private.is_some() && available);
     let id = leases.open(owner, nonce)?;
+    leases.discovery(id, rev, batch.is_some() && available, private.is_some() && available)?;
     let mut response = Json(body).into_response();
     let mut token = HeaderValue::from_str(&id.to_string()).expect("UUID header");
     token.set_sensitive(true);

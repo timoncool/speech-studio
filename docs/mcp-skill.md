@@ -145,6 +145,13 @@ connected and the address to paste.
   `editor_state` says what is open (its blocks or lines, what is selected and playing), `editor_select` shows the user a
   block or a line. With several windows open: `windows_watch` (the windows and what the studio tells them),
   `window_focus` (which one the ui_* tools work in), `window_command_drop` (give up a command no window answered).
+- **Performance review** (full profile): `project_performance_status` takes pid and expected_revision
+  from project_get. For `project_performance_request` keep a private random UUID v4 in the
+  X-Speech-Client HTTP header across calls, including studio_batch. Never put credentials in arguments.
+  Add action caps, preview (target), submit (same target and a fresh UUID v4 request_id), or
+  status/cancel (proposal_id). Target example: `{"mode":"style","bid":"b1"}`. Only use available
+  modes. A null capability has a reason. A submitted or delivered proposal is not opened or approved.
+  Leave opening and all decisions to the person. Cancel only withdraws an unopened proposal, never a job.
 - **Speech edit review**: `editor_propose_edits` only opens a plan for manual review. Read fresh `editor_state`,
   check the open Speech pid and use its `editor_token` and `base_rev`. Read the full `project_get` for that pid;
   require matching `_studio_rev`. Stop if coordinates are missing, revisions differ or text is truncated.

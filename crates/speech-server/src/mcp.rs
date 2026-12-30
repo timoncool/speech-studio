@@ -281,6 +281,7 @@ async fn handle_request(root: Option<profiles::Root>, query: Option<&str>, heade
             None,
         );
     };
+    let performance_root = root.as_ref().map(|root| root.0.clone());
     let snapshot = match profiles::load(root).await {
         Ok(snapshot) => snapshot,
         Err(problem) => return rpc_error(id.unwrap_or(Value::Null), -32603, problem.into()),
@@ -388,7 +389,14 @@ async fn handle_request(root: Option<profiles::Root>, query: Option<&str>, heade
             let Some(tool) = tools().iter().find(|tool| tool.name == name && profile.includes(name)) else {
                 return rpc_error(id, -32602, format!("Unknown tool: {name}; tools/list names them all."));
             };
-            let answer = run_for_agent(tool, args).await;
+            let mut clients = headers.get_all("x-speech-client").iter();
+            let client = clients.next().and_then(|v| v.to_str().ok())
+                .and_then(|raw| uuid::Uuid::parse_str(raw).ok().filter(|id|
+                    id.to_string() == raw && id.get_version_num() == 4 && id.get_variant() == uuid::Variant::RFC4122))
+                .filter(|_| clients.next().is_none());
+            let answer = crate::speech::acting_api::CLIENT.scope(
+                (performance_root, client), run_for_agent(tool, args)
+            ).await;
             drop(message);
             match answer {
                 Ok(Answer::Json(value)) => tool_json(id, value),

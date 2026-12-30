@@ -742,6 +742,39 @@ pub(super) fn tools() -> &'static [Tool] {
         all.extend(listen_process::tools());
         all.extend(director::tools());
         all.extend(atomic::tools());
+        for name in ["project_performance_status", "project_performance_request"] {
+            let status = name == "project_performance_status";
+            all.push(Tool {
+                name,
+                description: if status {
+                    "Read limited availability in the active Speech editor. No editor credentials or media."
+                } else {
+                    "Check caps, preview a target, submit for manual review, inspect status or cancel before opening. Requires a private UUID v4 X-Speech-Client header. Delivery is not consent."
+                },
+                schema: if status {
+                    || json!({"type":"object","additionalProperties":false,"required":["pid","expected_revision"],
+                        "properties":{"pid":{"type":"string"},"expected_revision":{"type":"integer","minimum":0,"maximum":9007199254740991u64}}})
+                } else {
+                    || json!({"type":"object","additionalProperties":false,"required":["pid","expected_revision","action"],
+                        "properties":{
+                        "pid":{"type":"string"}, "expected_revision":{"type":"integer","minimum":0,"maximum":9007199254740991u64},
+                        "action":{"enum":["caps","preview","submit","status","cancel"]},
+                        "request_id":{"type":"string","format":"uuid"}, "proposal_id":{"type":"string","format":"uuid"},
+                        "target":{"type":"object","properties":{
+                            "mode":{"enum":["style","role","paired_style","reading","scenes","cue","batch","line","line_private","blind","restored_history","evidence","prosody"]},
+                            "bid":{"type":"string"},"chapter":{"type":"string"},"take":{"type":"integer","minimum":1},
+                            "language":{"enum":["ru@1","zh@1"]},
+                            "selected_ids":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32,"uniqueItems":true}
+                        },"required":["mode"],"additionalProperties":false}
+                    }})
+                },
+                call: if status {
+                    |args| window::performance("project_performance_status", args)
+                } else {
+                    |args| window::performance("project_performance_request", args)
+                },
+            });
+        }
         all.extend(window::tools());
         all.extend(studio_tools::tools());
         all.extend(guides::tools());

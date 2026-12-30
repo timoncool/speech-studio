@@ -10,6 +10,15 @@ import { playSfx } from "../lib/sfx";
 import { speechApi } from "../lib/speech";
 import { requestOpen } from "../lib/openProject";
 import { openEditor, publicEditorState } from "../lib/editorBridge";
+import { dismissReview, usePerformanceReview, type PerformanceReview } from "../lib/performance/session";
+import { ActingContext } from "../lib/performance/editor";
+import { pairChannel } from "../lib/performance/transport";
+import { validateReviewReport } from "../lib/directorAnnotations";
+import { review, type Observation } from "../lib/directorReview";
+import StyleEditor from "./performance/StyleEditor";
+import ReadingEditor from "./performance/ReadingEditor";
+import BatchAuditions from "./performance/BatchAuditions";
+import DirectorProsody from "./speech/DirectorProsody";
 import { AGENT_ACTION, JOBS_CHANGED, bridgeError, isMine, boolArg, numberArg, settle, takeArgs, textArg, useBridgeCommand, type BridgeArgs, type ChangeNotice } from "../lib/mcpBridge";
 
 let voiceSample: { name: string; audio: HTMLAudioElement } | null = null;
@@ -288,6 +297,8 @@ export default function BridgeHost() {
     return { shown: true };
   });
 
+  const proposal = usePerformanceReview();
+  if (proposal) return <Proposal key={proposal.id} row={proposal} />;
   if (!shown) return null;
   const ring = shown.tone === "error" ? "border-[var(--color-warn)]" : "border-[var(--color-accent)]";
   return (
@@ -298,4 +309,76 @@ export default function BridgeHost() {
       <span className="truncate">{shown.text}</span>
     </div>
   );
+}
+
+function Proposal({ row }: { row: PerformanceReview }) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [report, setReport] = useState<{ snapshot: string; observation: Observation }>();
+  const { session, target, id } = row;
+  const { context, installed, reading } = session;
+  const { pid, revision } = context;
+  const close = () => dismissReview(id);
+  const bid = target.mode === "batch" ? undefined : target.bid;
+  const scope = bid ? context.scopes.get(bid) : undefined;
+  const channel = scope?.audition && pairChannel(pid, revision, scope.audition);
+  const blocks = installed.project.chapters.flatMap(chapter => chapter.blocks);
+  const source = blocks.find(block => block.id === bid)?.text;
+  const label = target.mode === "batch" ? t("fk043.title") : target.mode === "reading" ? t("readingMode.open")
+    : target.mode === "prosody" ? t("fk048.open") : target.mode === "role" ? t("fk038.role") : t("fk038.block");
+  const decide = async (open: boolean) => {
+    const editor = openEditor();
+    if (busy || !session.current() || editor?.kind !== "speech" || editor.pid !== pid) return;
+    setBusy(true);
+    await row.decide(open);
+    setBusy(false);
+  };
+  const inspect = async () => {
+    if (!bid || !channel?.current() || busy) return;
+    setBusy(true);
+    try {
+      const result = await review(pid, { ids: [bid] }, 20);
+      validateReviewReport(result);
+      const block = result.blocks.find(item => item.id === bid);
+      const observation = block?.prosody;
+      if (!block || result.revision !== revision || !channel.current() || !observation || !("kind" in observation)
+        || observation.kind !== "observation" || observation.start !== block.start || observation.end !== block.end) {
+        throw Error("stale_source");
+      }
+      setReport({ snapshot: result.snapshot, observation });
+    } catch {
+      setFailed(true);
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (row.opened && (target.mode === "style" || target.mode === "role") && scope?.role) {
+    return <ActingContext.Provider value={context}>
+      <StyleEditor target={{ character_id: scope.role, target: target.mode === "role"
+        ? "default" : { block: { block_id: target.bid } } }} onClose={close} />
+    </ActingContext.Provider>;
+  }
+  return <ActingContext.Provider value={context}>
+    <section role="dialog" aria-label={label}
+      className="fixed bottom-16 right-4 z-[80] max-w-[min(92vw,600px)] max-h-[80vh] overflow-auto grid gap-3 rounded-xl border bg-[var(--color-surface)] p-4 shadow-xl">
+      <strong>{t("bridge.agent")} · {label}</strong>
+      <p className="truncate">{target.mode === "batch" ? target.selected_ids.join(", ") : source}</p>
+      {!row.opened ? <div className="flex gap-4">
+        <button disabled={busy} onClick={event => { if (event.isTrusted) void decide(true); }}>{t("common.check")}</button>
+        <button disabled={busy} onClick={event => { if (event.isTrusted) void decide(false); }}>{t("common.cancel")}</button>
+      </div> : <>
+        {target.mode === "batch" && <BatchAuditions pid={pid} chapters={installed.project.chapters} selected={target.selected_ids} />}
+        {target.mode === "reading" && reading && source && reading.targets.has(target.bid) &&
+          <ReadingEditor context={context} session={reading} bid={target.bid} target={reading.targets.get(target.bid)}
+            source={source} blocked={!reading.current()} visible saving={busy} setSaving={setBusy} />}
+        {target.mode === "prosody" && (report && channel
+          ? <DirectorProsody channel={channel} block={target.bid} snapshot={report.snapshot} observation={report.observation}
+              label={key => blocks.find(block => block.id === key)?.text || key} onClose={close} />
+          : <button disabled={busy || !channel} onClick={event => { if (event.isTrusted) void inspect(); }}>{label}</button>)}
+        {failed && <p role="alert">{t("common.error")}</p>}
+        <button disabled={busy} onClick={close}>{t("common.cancel")}</button>
+      </>}
+    </section>
+  </ActingContext.Provider>;
 }

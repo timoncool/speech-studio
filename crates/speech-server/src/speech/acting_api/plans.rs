@@ -1048,6 +1048,15 @@ pub(crate) async fn style_plan(
         .is_some_and(|s| s.trim().eq_ignore_ascii_case("application/json")) { return Err(bad()); }
     let bytes = axum::body::to_bytes(body, 256 * 1024).await.map_err(|_| bad())?;
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') { return Err(bad()); }
+    if serde_json::from_slice::<Value>(&bytes).map_err(|_| bad())?.get("proposal").is_some() {
+        let command: super::agent::EditorRequest = serde_json::from_slice(&bytes).map_err(|_| bad())?;
+        if Some(command.expected_revision) != expected { return Err(bad()); }
+        let nonce = nonce.ok_or_else(super::denied)?;
+        let value = app::joined(tokio::task::spawn_blocking(move || {
+            super::agent::editor(&state, owner, nonce, command)
+        }).await)?.map_err(|_| super::denied())?;
+        return Ok(([("cache-control", "no-store")], axum::Json(value)).into_response());
+    }
     let action: StyleRequest = serde_json::from_slice(&bytes).map_err(|_| bad())?;
     if Some(action.expected_revision) != expected { return Err(bad()); }
     let value = app::joined(tokio::task::spawn_blocking(app::carry(move || {

@@ -12,6 +12,7 @@ use uuid::Uuid;
 pub(super) const TTL: Duration = Duration::from_secs(600);
 
 struct Session {
+    discovery: Option<(u64, bool, bool)>,
     owner: Owner,
     expires: Instant,
     active: Option<watch::Sender<()>>,
@@ -59,6 +60,20 @@ impl Registry {
 pub(crate) struct Leases(Arc<Mutex<Registry>>);
 
 impl Leases {
+    pub(super) fn discovery(&self, nonce: Uuid, rev: u64, batch: bool, private: bool) -> Result<(), Response> {
+        let mut registry = self.0.lock().map_err(|_| denied())?;
+        registry.sessions.get_mut(&nonce).ok_or_else(denied)?.discovery = Some((rev, batch, private));
+        Ok(())
+    }
+
+    pub(super) fn with_editor<T>(&self, owner: &Owner, nonce: Uuid, revision: u64,
+        run: impl FnOnce(bool, bool) -> Result<T, String>) -> Result<T, String> {
+        let registry = self.0.lock().map_err(|_| "acting_unavailable")?;
+        let (_, batch, private) = registry.active(owner, nonce).and_then(|session| session.discovery)
+            .filter(|(rev, _, _)| *rev == revision).ok_or("expired")?;
+        run(batch, private)
+    }
+
     pub(super) fn verify_replay(
         &self, owner: &Owner, nonce: Uuid, operation: &'static str, request_id: Uuid,
     ) -> Result<(), String> {
@@ -94,7 +109,7 @@ impl Leases {
         }
         let nonce = Uuid::new_v4();
         registry.sessions.insert(nonce, Session {
-            owner, expires: now + TTL, active: Some(watch::channel(()).0),
+            owner, expires: now + TTL, active: Some(watch::channel(()).0), discovery: None,
         });
         Ok(nonce)
     }

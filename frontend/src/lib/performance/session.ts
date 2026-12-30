@@ -2,8 +2,9 @@ import { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { managedTakeState, type UnlinkTransport } from "../speech";
 import type { useSpeechProject } from "../useSpeechProject";
 import type { ActingEditor, ActingScope } from "./editor";
-import { currentWindow, ownerFor, subscribe } from "./transport";
-import { PROJECT_CHANGED } from "../mcpBridge";
+import { currentWindow, ownerFor, pairChannel, subscribe } from "./transport";
+import { bridgeWindow, PROJECT_CHANGED, subscribeWindow, useBridgeCommand } from "../mcpBridge";
+import type { ReadingSession } from "./readingEditor";
 import { createAudition } from "./managedTake";
 
 type Installed = NonNullable<ReturnType<typeof useSpeechProject>["installed"]>;
@@ -44,7 +45,97 @@ function projectScopes(pid: string, { project, revision }: Installed, response: 
 }
 
 type Owner = ReturnType<typeof ownerFor>;
-type Session = { owner: Owner; installed: Installed; context: ActingEditor; unlink: UnlinkTransport };
+type Session = {
+  owner: Owner; installed: Installed; context: ActingEditor; unlink: UnlinkTransport;
+  current: () => boolean; reading?: ReadingSession;
+};
+
+type ReviewTarget = { mode: "style" | "role" | "prosody" | "reading"; bid: string }
+  | { mode: "batch"; chapter: string; selected_ids: string[] };
+export type PerformanceReview = {
+  id: string; session: Session; target: ReviewTarget; opened: boolean;
+  decide: (open: boolean) => Promise<void>;
+};
+const reviews = new Map<string, PerformanceReview>();
+const deliveries = new Set<string>();
+const listeners = new Set<() => void>();
+const subscribeReview = (listener: () => void) => {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+};
+const first = () => reviews.values().next().value;
+export const usePerformanceReview = () => useSyncExternalStore(subscribeReview, first);
+export function dismissReview(id: string) {
+  deliveries.delete(id);
+  reviews.delete(id);
+  for (const listener of listeners) listener();
+}
+
+function useProposals(session?: Session) {
+  const stream = useSyncExternalStore(subscribeWindow, bridgeWindow);
+  useLayoutEffect(() => {
+    if (stream === undefined || !session?.current()) return;
+    const { owner, context, current, reading, installed } = session;
+    const send = owner.proposals(stream, context.revision, current);
+    if (!send) return;
+    const style_blocks: string[] = [];
+    const prosody_blocks: string[] = [];
+    const audible = new Set(installed.project.chapters.flatMap(chapter => chapter.blocks
+      .filter(block => block.active && block.takes.some(take => take.n === block.active)).map(block => block.id)));
+    for (const [bid, scope] of context.scopes) {
+      if (!context.style?.current() || !scope.role || scope.source === "off") continue;
+      style_blocks.push(bid);
+      if (audible.has(bid) && scope.audition && pairChannel(context.pid, context.revision, scope.audition)) {
+        prosody_blocks.push(bid);
+      }
+    }
+    const reading_blocks = reading?.current() ? Array.from(reading.targets.keys()) : [];
+    const batch = context.scopes.values().next().value?.batch?.current() === true;
+    void send({ bind: { style_blocks, reading_blocks, prosody_blocks, batch } }).then(reply => {
+      if (!reply || typeof reply !== "object" || !("bound" in reply) || reply.bound !== true) throw Error("acting_response");
+    }).catch(() => { if (current()) console.error("proposal_bind_failed"); });
+    return () => {
+      for (const [id, row] of reviews) if (row.session === session) dismissReview(id);
+    };
+  }, [stream, session]);
+
+  useBridgeCommand("performance_review", async args => {
+    const id = args.proposal_id;
+    if (typeof id !== "string" || typeof args.withdrawn !== "boolean") return;
+    if (args.withdrawn) return dismissReview(id);
+    if (stream === undefined || !session?.current() || reviews.has(id) || deliveries.has(id)) return;
+    const valid = () => session.current() && stream === bridgeWindow();
+    const send = session.owner.proposals(stream, session.context.revision, valid);
+    if (!send) return;
+    const proposal_id = id;
+    const decide = async (open: boolean) => {
+      try {
+        const reply = await send(open ? { open: { proposal_id } } : { reject: { proposal_id } });
+        if (!reply || typeof reply !== "object" || !("status" in reply)
+          || reply.status !== (open ? "opened" : "rejected")) throw Error("acting_response");
+        const row = reviews.get(id);
+        if (!open || !row || !valid()) return dismissReview(id);
+        reviews.set(id, { ...row, opened: true });
+        for (const listener of listeners) listener();
+      } catch {
+        dismissReview(id);
+        console.error("proposal_decision_failed");
+      }
+    };
+    try {
+      deliveries.add(id);
+      const reply = await send({ deliver: { proposal_id } }) as { status: string; target: ReviewTarget };
+      if (reply.status !== "delivered" || !reply.target) throw Error("acting_response");
+      if (!valid() || !deliveries.has(id)) return;
+      reviews.set(id, { id, session, target: reply.target, opened: false, decide });
+      for (const listener of listeners) listener();
+    } catch {
+      console.error("proposal_delivery_failed");
+    } finally {
+      deliveries.delete(id);
+    }
+  });
+}
 
 export function useActingSession(pid: string, installed: Installed | undefined) {
   const window = useSyncExternalStore(subscribe, currentWindow);
@@ -136,7 +227,9 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
           live = false;
           return owner.unlink(book, bid, body);
         };
-        setSession({ owner, installed, context, unlink });
+        const reading = owner.reading(installed.project, installed.revision, new Map(),
+          JSON.stringify([pid, installed.revision]), current, refresh);
+        setSession({ owner, installed, context, unlink, current, reading });
       } catch (problem) {
         if (live) {
           invalidate();
@@ -150,5 +243,7 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
       clearTimeout(timer);
     };
   }, [owner, installed, pid]);
-  return session && owner === session.owner && installed === session.installed && owner.current() ? session : undefined;
+  const active = session && owner === session.owner && installed === session.installed && owner.current() ? session : undefined;
+  useProposals(active);
+  return active;
 }
