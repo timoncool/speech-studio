@@ -50,10 +50,16 @@ function Invoke-Importer([switch]$CheckStrict, [switch]$CheckProviders, [string]
         Connect-Bindings $real
         Test-DependencyGraph $real
         foreach ($node in $real.files.Values) {
-            Assert-Condition (!$node.errors.Count) 'provider file blocked'
+            Assert-Condition (!$node.errors.Count) "provider file blocked: $($node.path): $($node.errors -join ', ')"
         }
         foreach ($node in $real.releases.Values) {
-            Assert-Condition (!$node.errors.Count) 'provider release blocked'
+            # A withdrawn declaration with no builds is a tombstone, not a
+            # publishable release. It must be blocked for exactly that reason.
+            if ($node.data.withdrawn -and !$node.data.builds.Count) {
+                Assert-Condition ($node.errors.Count -eq 1 -and $node.errors.Contains('withdrawn')) "invalid withdrawal: $($node.key): $($node.errors -join ', ')"
+                continue
+            }
+            Assert-Condition (!$node.errors.Count) "provider release blocked: $($node.key): $($node.errors -join ', ')"
         }
         Write-Output "Provider declarations checked: $($real.providers.Count)"
     }
