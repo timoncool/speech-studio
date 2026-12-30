@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::component_sessions::tinyasr as packs;
 
+mod next_transcribe;
 mod release_acpp;
 mod release_transcribe;
 mod voice_extras;
@@ -27,6 +28,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             }
         }
     }
+    release_transcribe::register(registry, build);
     let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
     if matches!(build, Build::Cuda12 | Build::Cuda13) {
         use crate::components::amphion;
@@ -35,7 +37,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             registry.host.adapters.push(approval.adapter());
         }
     }
-    release_transcribe::register(registry, build);
+    next_transcribe::register_weights(registry);
     register_models(registry);
     registry.register_profiles("audio");
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
@@ -47,16 +49,6 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
 fn register_models(registry: &mut Registry) {
     registry.register(Some("audio8"), Kind::Model, "audio", "audio8", "gguf", "q8_0",
         file("weights", Root::Models, &format!("audio8/{}", speech_engines::audio8::GGUF), Extract::None, &[]));
-    for model in dub_tcpp::MODELS {
-        let quant = match model.id {
-            "parakeet-ultra" | "nemotron" => "q8_0",
-            "gigaam-v4" => "q6_k",
-            "gigaam-multilingual" => "q4_k_m",
-            _ => continue,
-        };
-        registry.register(Some(model.component), Kind::Model, "audio", model.id, "gguf", quant,
-            file("weights", Root::Models, &format!("{}/{}", model.dir, model.file), Extract::None, &[]));
-    }
     for (unit, quant) in [("higgs", "q8_0"), ("higgs-q6_k", "q6_k"), ("higgs-q4_k_m", "q4_k_m")] {
         bundle(registry, unit, "higgs", "gguf", quant, &format!("higgs-{quant}"), &[
             ("weights", &format!("{quant}.gguf")),
