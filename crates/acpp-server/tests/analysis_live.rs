@@ -578,6 +578,13 @@ fn real_giga_file_and_stream_with_and_without_vad() {
             });
             eprintln!("{name} stream vad={}: {} ({} words)", vad.is_some(), result.text, result.words.len());
             assert!(result.text.chars().any(|c| ('а'..='я').contains(&c)));
+            assert!(!result.words.is_empty(), "{name}: no final word times");
+            let mut previous = 0.0;
+            for word in &result.words {
+                assert!(word.start >= previous && word.end > word.start && word.end <= pcm.len() as f64 / 16_000.0,
+                    "{name}: invalid word {word:?} after {previous}");
+                previous = word.start;
+            }
             server.unload(&[&id]).unwrap();
         }
     }

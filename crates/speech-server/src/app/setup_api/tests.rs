@@ -263,10 +263,10 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     fs::write(data.join(format!("{CODEC}.part")), b"abc").unwrap();
     let mode = |status: &Value| status["requirements"].as_array().unwrap().iter()
         .find(|r| r["key"] == KEY).unwrap().clone();
-    let summary = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status?summary=1")).await).await;
+    let summary = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status?summary=1"), Default::default()).await).await;
     assert!(summary.get("requirements").is_none());
     assert_eq!(summary["queue"], json!({"revision":0,"items":[]}));
-    let before = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status")).await).await;
+    let before = response_json(setup_status(State(st.clone()), axum::http::Uri::from_static("/setup/status"), Default::default()).await).await;
     assert_eq!(mode(&before)["downloadBytes"], 3);
     assert_eq!(mode(&before)["state"], "missing");
     let reply = response_json(post_download(&st, r#"{"requirement":"qwen-base:Q8_0"}"#).await).await;
@@ -286,7 +286,7 @@ async fn q8_base_post_repairs_the_codec_and_reopens_without_selecting_q8() {
     }).await.unwrap();
     let mut reopened = AppState::new(&data);
     reopened.downloads.catalog = st.downloads.catalog;
-    let status = response_json(setup_status(State(reopened), axum::http::Uri::from_static("/setup/status")).await).await;
+    let status = response_json(setup_status(State(reopened), axum::http::Uri::from_static("/setup/status"), Default::default()).await).await;
     assert_eq!(status["active"]["id"], job["id"]);
     assert_eq!(status["active"]["requirement"], KEY);
     assert_eq!(status["active"]["status"], "completed");
@@ -375,7 +375,7 @@ async fn fifo_controls_preserve_files_attempts_and_storage_exclusion() {
     release.send(()).unwrap();
     started();
     let uri = axum::http::Uri::from_static("/setup/status?summary=1");
-    let status = response_json(setup_status(State(st.clone()), uri.clone()).await).await;
+    let status = response_json(setup_status(State(st.clone()), uri.clone(), Default::default()).await).await;
     assert_eq!(status["active"]["id"], c["download"]["id"]);
     assert_eq!(status["active"]["status"], "downloading");
     assert_eq!(status["queue"]["items"][2], status["active"]);
@@ -389,7 +389,7 @@ async fn fifo_controls_preserve_files_attempts_and_storage_exclusion() {
         }
     }).await.unwrap();
     *GATE.lock().unwrap() = None;
-    let status = response_json(setup_status(State(st.clone()), uri).await).await;
+    let status = response_json(setup_status(State(st.clone()), uri, Default::default()).await).await;
     let items = &status["queue"]["items"];
     assert_eq!(items[0]["status"], "paused");
     assert_eq!(items[1], cancelled["download"]);
@@ -430,7 +430,7 @@ async fn setup_refuses_unreadable_queue_and_oversized_repair() {
     std::fs::write(&path, b"{broken").unwrap();
     let reopened = AppState::new(&data);
     let uri = axum::http::Uri::from_static("/setup/status");
-    assert_eq!(setup_status(State(reopened.clone()), uri).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(setup_status(State(reopened.clone()), uri, Default::default()).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(post_cancel(&reopened, "{}").await.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(post_download(&reopened, r#"{"ids":["langid"]}"#).await.status(), StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(std::fs::read(path).unwrap(), b"{broken");

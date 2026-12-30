@@ -170,9 +170,11 @@ pub(super) fn internal_error(detail: String) -> Response {
 
 /// GET /setup/status — статус каждого компонента (installed/missing/размер/место), папка моделей и свободное
 /// место, видеокарта против CUDA 13 и фоновая закачка (active). Читает только диск — безопасно до закачки.
-pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri) -> Response {
+pub(super) async fn setup_status(State(st): State<AppState>, uri: axum::http::Uri, headers: axum::http::HeaderMap) -> Response {
+    let participant = subscriber(&headers).unwrap_or_default();
     match read_status(st.repo_root.clone(), &st.downloads, uri.query() != Some("summary=1")).await {
         Ok(mut v) => {
+            st.downloads.decorate_subscriptions(&mut v, participant);
             let selection = crate::engines::models::public_selection(&st.models_root);
             v["engine_capabilities"] = super::capabilities_api::engine_capabilities(&st, selection).await;
             Json(v).into_response()
@@ -253,14 +255,34 @@ pub(super) fn window(headers: &axum::http::HeaderMap) -> Result<(), setup::DlErr
     Ok(())
 }
 
+/// This identifier distinguishes simultaneous subscribers; it is never an authorization token.
+/// Older windows without it can keep using the legacy single-consumer path.
+fn subscriber(headers: &axum::http::HeaderMap) -> Result<Option<uuid::Uuid>, setup::DlError> {
+    let mut ids = headers.get_all("x-speech-window").iter();
+    let Some(raw) = ids.next() else { return Ok(None) };
+    let id = raw.to_str().ok().and_then(crate::speech::book_operations::full_uuid);
+    match id {
+        Some(id) if !id.is_nil() && ids.next().is_none() => Ok(Some(id)),
+        _ => Err(setup::DlError::new("invalid_request", "invalid_window")),
+    }
+}
+
 async fn package_action(st: AppState, headers: axum::http::HeaderMap, target: packages::Target,
     folder: Option<std::path::PathBuf>) -> Response {
     if let Err(e) = window(&headers) { return dl_error_response(e); }
     let dl = st.downloads.clone();
-    match tokio::task::spawn_blocking(move || dl.package(target, folder.as_deref())).await {
-        Ok(Ok(Some(job))) => Json(json!({"download":job})).into_response(),
+    let participant = match subscriber(&headers) { Ok(id) => id, Err(e) => return dl_error_response(e) };
+    match tokio::task::spawn_blocking(move || dl.package_for(target, folder.as_deref(), participant)).await {
+        Ok(Ok(Some(job))) => {
+            let mut value = json!({"download":job});
+            st.downloads.decorate_subscriptions(&mut value, participant);
+            Json(value).into_response()
+        }
         Ok(Ok(None)) => match full_setup_status(st.repo_root, &st.downloads).await {
-            Ok(status) => Json(json!({"status":status})).into_response(),
+            Ok(mut status) => {
+                st.downloads.decorate_subscriptions(&mut status, participant);
+                Json(json!({"status":status})).into_response()
+            }
             Err(e) => internal_error(e),
         },
         Ok(Err(e)) => dl_error_response(e),
@@ -280,6 +302,8 @@ pub(super) async fn setup_download(
     if let DownloadRequest::Package(package) = request {
         return package_action(st, headers, package, None).await;
     }
+    let participant = subscriber(&headers);
+    let caller = participant.as_ref().ok().copied().flatten();
     let target = headers.get("x-setup-target").map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
     match tokio::task::spawn_blocking(move || match request {
         DownloadRequest::Package(_) => unreachable!(),
@@ -289,12 +313,18 @@ pub(super) async fn setup_download(
             if id.trim().is_empty() || attempt == 0 || !matches!(action.as_str(), "resume" | "retry") {
                 return Err(setup::DlError::new("invalid_request", "Invalid download action"));
             }
-            if dl.package_job(&id)? { window(&headers)?; }
-            dl.control(&id, attempt, &action)
+            if dl.package_job(&id)? {
+                window(&headers)?;
+                dl.control_for(&id, attempt, &action, participant?)
+            } else { dl.control(&id, attempt, &action) }
         }
         _ => Err(setup::DlError::new("no_ids", t!("setup-no-ids"))),
     }).await {
-        Ok(Ok(job)) => Json(json!({ "download": job })).into_response(),
+        Ok(Ok(job)) => {
+            let mut value = json!({"download":job});
+            st.downloads.decorate_subscriptions(&mut value, caller);
+            Json(value).into_response()
+        }
         Ok(Err(e)) => dl_error_response(e),
         Err(e) => join_failure(e),
     }
@@ -310,7 +340,7 @@ enum CancelRequest {
 pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extract::Request) -> Response {
     use axum::extract::FromRequest;
     let (parts, body) = request.into_parts();
-    let local = window(&parts.headers);
+    let local = window(&parts.headers).and_then(|()| subscriber(&parts.headers));
     let invalid = || dl_error_response(setup::DlError::new("invalid_request", "Invalid download control"));
     let Ok(bytes) = axum::body::to_bytes(body, 64 * 1024).await else { return invalid() };
     let request = if bytes.is_empty() {
@@ -336,8 +366,8 @@ pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extr
                 let Some(job) = dl.snapshot()?.active.filter(|j| j.status == app::downloads::DownloadStatus::Downloading) else {
                     return Ok(json!({"paused":false}));
                 };
-                if dl.package_job(&job.id)? { local?; }
-                dl.control(&job.id, job.attempt, "pause")?;
+                let caller = if dl.package_job(&job.id)? { local? } else { None };
+                dl.control_for(&job.id, job.attempt, "pause", caller)?;
                 return Ok(json!({"paused":true}));
             }
             CancelRequest::Control { id, attempt, action }
@@ -345,9 +375,12 @@ pub(super) async fn setup_cancel(State(st): State<AppState>, request: axum::extr
                 (id, attempt, action),
             _ => return Err(setup::DlError::new("invalid_request", "Invalid download action")),
         };
-        if dl.package_job(&id)? { local?; }
-        let job = if author { dl.author_stop(&id, attempt, &action)? } else { dl.control(&id, attempt, &action)? };
-        Ok(json!({"paused":job.status == app::downloads::DownloadStatus::Paused, "download":job}))
+        let caller = if dl.package_job(&id)? { local? } else { None };
+        let job = if author { dl.author_stop(&id, attempt, &action)? } else { dl.control_for(&id, attempt, &action, caller)? };
+        let mut result = json!({"paused":job.status == app::downloads::DownloadStatus::Paused, "download":job});
+        dl.decorate_subscriptions(&mut result, caller);
+        if result["download"]["subscription"] == "paused" { result["paused"] = true.into(); }
+        Ok(result)
     }).await {
         Ok(Ok(value)) => Json(value).into_response(),
         Ok(Err(e)) => dl_error_response(e),

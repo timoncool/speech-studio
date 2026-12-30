@@ -239,3 +239,112 @@ fn new_provider_does_not_authorize_another_layout_abi_or_platform() {
         assert!(prepare(&sessions, "example-tts", "initial", Action::Install).is_err(), "{case}");
     }
 }
+
+/// An actual compatible CPU provider installed into a fresh library. The fixture
+/// substitutes only the catalogue trust root; the installer, executable, weights,
+/// hardware enumeration, route discovery and both HTTP calls are production code.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires a local audio.cpp CPU executable + its flat archive and Nemotron 3 Diarization GGUF"]
+async fn installed_analysis_cold_select_and_probe() {
+    use axum::{body::{Body, to_bytes}, http::Request as HttpRequest};
+    use tower::ServiceExt;
+    let input = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path();
+    let state = crate::AppState::new(repo);
+    let sessions = crate::model_storage::sessions(repo);
+    assert!(std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none());
+    struct StopServers;
+    impl Drop for StopServers {
+        fn drop(&mut self) { acpp_server::SERVERS.stop_all(); }
+    }
+    let _cleanup = StopServers;
+    let local = |name| PathBuf::from(std::env::var_os(name).unwrap());
+    let cpu = local("SPEECH_TEST_ACPP_CPU");
+    let archive = local("SPEECH_TEST_ACPP_ARCHIVE");
+    let model = local("SPEECH_TEST_DIAR_GGUF");
+    let mut doc = catalogue();
+    doc["units"].as_array_mut().unwrap().truncate(1);
+    doc["units"][0]["releases"].as_array_mut().unwrap().truncate(1);
+    doc["files"].as_array_mut().unwrap().truncate(1);
+    let provider = &mut doc["files"][0];
+    provider["bytes"] = json!(archive.metadata().unwrap().len());
+    provider["sha256"] = json!(digest(&fs::read(&archive).unwrap()));
+    provider["contents"].as_array_mut().unwrap().truncate(1);
+    let program = &mut provider["contents"][0];
+    program["bytes"] = json!(cpu.metadata().unwrap().len());
+    program["sha256"] = json!(digest(&fs::read(&cpu).unwrap()));
+    let source: Value = serde_json::from_str(include_str!(
+        "../../../../../distribution/components-src/profiles/analysis/delta_nemo_diar.json"
+    )).unwrap();
+    doc["units"].as_array_mut().unwrap().push(source["units"][0].clone());
+    doc["files"].as_array_mut().unwrap().push(source["files"][0].clone());
+    sessions.set_fixture(fixture(&doc));
+    let add = |plan: Plan, file: &std::path::Path| {
+        assert_eq!(plan.receipt.files.len(), 1);
+        let to = input.path().join(&plan.receipt.files[0].path);
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(file, &to).unwrap();
+        plan.import_from_dir(input.path()).unwrap();
+        assert!(plan.status().unwrap().verified);
+    };
+    add(prepare(&sessions, "example-tts", "initial", Action::Update).unwrap(), &cpu);
+    let name = "nemotron_3_diar_q8_0";
+    let release = &source["units"][0]["releases"][0]["release_id"];
+    add(sessions.prepare(Request {
+        unit_id: name.into(), release_id: release.as_str().unwrap().into(), variant: "q8_0".into(),
+        action: Action::Update, digest: sessions.catalogue().digest(), offline: true,
+    }).unwrap(), &model);
+    let program = acpp::program(repo, Build::Cpu).unwrap();
+    assert!(program.managed && !program.external && program.ready(repo, Build::Cpu));
+    let library = &state.models_root;
+    fs::write(library.join("active.json"), br#"{"local_backend":"cpu","diar_backend":"cpu"}"#).unwrap();
+    let settings = crate::engines::models::try_load_selection(library).unwrap();
+    let _hardware = crate::engines::hw::refresh_local_inventory();
+    let inspect = || async {
+        let caps = crate::app::capabilities_api::engine_capabilities(&state, settings.clone()).await;
+        let candidates: Vec<_> = caps["routes"].as_array().unwrap().iter()
+            .filter(|row| row["model"] == name).collect();
+        assert_eq!(candidates.len(), 1, "discovery: {}", caps["reason"]);
+        candidates[0].clone()
+    };
+    let row = inspect().await;
+    assert_eq!(row["canActivate"], true, "{row}");
+    assert_eq!(row["reason"], "not_running");
+    assert_ne!(row["usable"], true);
+    assert_eq!(row["packages"][0]["unitSelected"], true);
+    assert_eq!(row["packages"][0]["selected"], false);
+    let router = crate::build_router(state.clone());
+    let post = |body: Value| {
+        let app = router.clone();
+        async move {
+            let response = app.oneshot(HttpRequest::post("/engine/select").header("host", "127.0.0.1:8797")
+                .header("content-type", "application/json").body(Body::from(body.to_string())).unwrap()).await.unwrap();
+            let status = response.status();
+            let bytes = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+            assert!(status.is_success(), "{body} -> {status}: {}", String::from_utf8_lossy(&bytes));
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let mut choice = json!({"route_id":row["route_id"],"targetId":row["requestedTargetId"],
+        "release_id":release,"session":{},"request":{}});
+    let mut plan = choice.clone();
+    plan["mode"] = "plan".into();
+    let receipt = post(plan).await;
+    assert!(receipt["planId"].is_string(), "{receipt}");
+    assert_eq!(receipt["generation"], row["generation"]);
+    assert_eq!(receipt["revision"], row["revision"]);
+    assert_eq!(receipt["plannedTargetId"], row["plannedTargetId"]);
+    choice["planId"] = receipt["planId"].clone();
+    choice["revision"] = receipt["revision"].clone();
+    let applied = post(choice).await;
+    assert_eq!(applied["selected"], true, "{applied}");
+    let ready = inspect().await;
+    assert_eq!(ready["profile_slug"], "delta_nemo_diar", "{ready}");
+    assert_eq!(ready["selectable"], true);
+    assert_eq!(ready["packages"][0]["selected"], true);
+    assert_eq!(ready["runningReleaseId"], release.clone());
+    assert_eq!(ready["profile_params"]["session"]["latency_profile"]["enum"][0], "very_high");
+    assert_eq!(ready["profile_params"]["request"]["speaker_threshold"]["type"], "number");
+    acpp_server::SERVERS.stop_all();
+}

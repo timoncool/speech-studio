@@ -199,6 +199,8 @@ pub(crate) struct Status {
     pending: Option<String>,
     held: bool,
     in_use: Vec<String>,
+    #[serde(skip)]
+    pub(crate) profile_busy: bool,
     restart_required: bool,
 }
 
@@ -699,6 +701,12 @@ impl Plan {
                 selected: index.selected.get(id).cloned(), previous: index.previous.get(id).cloned(),
                 restart_required: pending.as_ref().is_some_and(|key| index.installed[key].restart ||
                     live.resident.iter().any(|old| index.installed[old].conflicts(&index.installed[key]))),
+                // An idle, out-of-process engine still pins its files against
+                // repair/removal. It must not veto binding a route to them.
+                profile_busy: pending.is_some() || live.users.keys().chain(&live.resident).any(|key| {
+                    let running = &index.installed[key];
+                    running.slot() == id || running.units.contains_key(id)
+                }),
                 pending, held: index.held.contains(id),
                 in_use: live.users.keys().chain(&live.resident).chain(live.children.keys()).filter(|key| {
                     let running = &index.installed[*key];
@@ -719,6 +727,12 @@ impl Plan {
     }
 
     pub(crate) fn execute(&self, downloads: &super::Downloads) -> Result<Option<super::downloads::DownloadJob>> {
+        self.execute_for(downloads, None)
+    }
+
+    pub(crate) fn execute_for(&self, downloads: &super::Downloads, window: Option<uuid::Uuid>)
+        -> Result<Option<super::downloads::DownloadJob>>
+    {
         let action = self.intent.request.action;
         let installed = self.owner.access(|l| Ok(l.index.installed.contains_key(&self.receipt.key)))?;
         if !installed || action == Action::Repair {
@@ -728,7 +742,7 @@ impl Plan {
                 let sources = self.reusable()?;
                 if sources.len() != self.receipt.files.len() {
                     ensure!(!self.intent.request.offline, "offline_missing");
-                    return downloads.enqueue_generation(self).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
+                    return downloads.enqueue_generation_for(self, window).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
                 }
                 self.install_sources("", None, &sources)?;
                 self.owner.apply(&self.receipt, Some(&self.intent), false)?;
@@ -744,7 +758,7 @@ impl Plan {
             }
             if !available {
                 ensure!(!self.intent.request.offline, "offline_missing");
-                return downloads.enqueue_generation(self).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
+                return downloads.enqueue_generation_for(self, window).map(Some).map_err(|e| anyhow::anyhow!("{}", e.code));
             }
             self.install("", None)?;
         }
@@ -928,9 +942,13 @@ impl JobSnapshot {
     /// a broken selection never does. Starting a process still requires acquire.
     pub(crate) fn inspect(&self, root: &Path, slot: &str, logical: &str) -> Result<Option<PathBuf>> {
         ensure!(self.0.owner.root == root, "selection_changed");
+        Ok(self.inspect_member(slot, logical)?.map(|(_, path)| path))
+    }
+
+    pub(crate) fn inspect_member(&self, slot: &str, logical: &str) -> Result<Option<(String, PathBuf)>> {
         let Some(receipt) = self.0.selected.get(slot) else { return Ok(None); };
         self.0.owner.verify_members(receipt, true)?;
-        receipt.lookup(root, logical).map(Some)
+        Ok(Some((receipt.key.clone(), receipt.lookup(&self.0.owner.root, logical)?)))
     }
 
     pub(crate) fn studio_root(&self) -> &Path { &self.0.owner.root }
@@ -989,7 +1007,10 @@ impl Drop for ChildPin {
 
 impl Lease {
     pub(crate) fn isolated_audio(&self) -> bool {
-        self.receipt.binding.is_some() && !self.receipt.restart
+        // GGUF weights opened in the child are no more resident in Speech
+        // than the server executable itself. Keep both until the child exits.
+        !self.receipt.restart && (self.receipt.binding.is_some() ||
+            matches!(self.receipt.files.as_slice(), [f] if f.path.starts_with("models/") && f.path.ends_with(".gguf")))
     }
 
     pub(crate) fn child_pin(&self) -> Result<ChildPin> {

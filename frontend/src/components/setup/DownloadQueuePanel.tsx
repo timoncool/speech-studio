@@ -50,19 +50,31 @@ export default function DownloadQueuePanel({ status, refresh, onResume, onResume
         className="rounded-md border border-[var(--color-border)] px-2 py-1 text-[12px] text-[var(--color-accent-2)] disabled:opacity-40"
         onClick={() => actOn(() => api.setupQueueAction(job, action))}>{label}</button>
     );
+    const { subscribers, subscription } = job;
+    const shared = subscribers !== undefined && subscribers > 1;
+    const ownOnly = shared && subscription === "joined";
+    const readOnly = subscription === "cancelled" || (subscription === "other" && shared);
     return <li key={JSON.stringify([job.id, job.attempt])} className="space-y-1">
       <div className="font-medium">{name} · {t("queue84.attempt", { n: job.attempt.toLocaleString(i18n.language) })}</div>
+      {subscribers !== undefined && <div>
+        {t("packageSubscribers.count", { n: subscribers.toLocaleString(i18n.language) })}
+        {subscription === "paused" && <> · {t("packageSubscribers.paused")}</>}
+        {subscription === "cancelled" && <> · {t("packageSubscribers.cancelled")}</>}
+        {subscription !== "joined" && subscribers > 0 && job.status === "downloading" &&
+          <> · {t("packageSubscribers.other")}</>}
+      </div>}
       {job.position !== null ? (
         <div className="flex flex-wrap items-center gap-2">
           <span>{t("queue84.position", { n: job.position.toLocaleString(i18n.language) })}</span>
           <span>{job.total > 0 ? fmtBytes(job.total) : t("queue84.unknown")}</span>
-          {button("cancel", t("queue84.remove"))}
+          {!readOnly && subscription !== "paused" && button("cancel", ownOnly ? t("packageSubscribers.cancel") : t("queue84.remove"))}
         </div>
       ) : <DownloadProgress job={job} name={name} actions={<>
-        {job.status === "downloading" ? <>
-          {button("pause", t("downloads.pause"))}
-          {button("cancel", t("queue84.stop"))}
-        </> : job.status === "failed" ? button("retry", t("url.retry")) : button("resume", t("downloads.resume"))}
+        {!readOnly && (subscription === "paused" ? button("resume", t("packageSubscribers.resume"))
+        : job.status === "downloading" ? <>
+          {button("pause", ownOnly ? t("packageSubscribers.pause") : t("downloads.pause"))}
+          {button("cancel", ownOnly ? t("packageSubscribers.cancel") : t("queue84.stop"))}
+        </> : job.status === "failed" ? button("retry", t("url.retry")) : button("resume", t("downloads.resume")))}
       </>} />}
     </li>;
   }

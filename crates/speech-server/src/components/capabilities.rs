@@ -445,19 +445,21 @@ fn speech_observation(config: &ServerConfig, cancel: &std::sync::atomic::AtomicB
 
 fn inspect_analysis(row: &mut Value, root: &Path, library: &Path, build: Build, id: &'static str,
     expected: Option<&ModelEntry>) -> Check<()> {
-    use engines::{asr::ServerPlan, profiles::analysis};
     let snapshot = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
-    let (mut entry, lease) = analysis::registered_weights(id, &snapshot).map_err(|error|
-        if error == "package_not_selected" { "artifact_missing" } else { error })?;
+    if !snapshot.belongs_to(root, library) { return Err("selection_changed"); }
+    let (mut entry, generation) = engines::profiles::analysis::inspect_weights(id, &snapshot)?;
     if expected.is_some_and(|planned| *planned != entry) { return Err("generation_changed"); }
     let program = acpp::program_in(&snapshot, build).map_err(|_| "verification_failed")?;
     if !program.ready(root, build) { return Err("artifact_missing"); }
     row["installed"] = true.into();
     row["available"] = true.into();
-    row["generation"] = lease.generation().into();
-    let plan = ServerPlan::new(root, library, build, id, snapshot.clone()).map_err(|_| "selection_changed")?;
-    let _guard = acpp::try_one_at_a_time(plan.key()).ok_or("busy")?;
-    let server = acpp::DeviceSession::current(&plan).map_err(|_| "busy")?
+    row["generation"] = generation.into();
+    let target = acpp::recognition_target(root, build, id, &snapshot).map_err(|_| "selection_changed")?;
+    let lane = target.as_deref().unwrap_or(acpp::backend_key(build.backend()));
+    let turn = acpp::detector_gate(id, lane);
+    let _guard = acpp::try_one_at_a_time(turn.as_deref().unwrap_or(lane)).ok_or("busy")?;
+    let resident = || acpp::DeviceSession::current(build, target.as_deref(), turn.as_deref());
+    let server = resident().map_err(|_| "busy")?
         .filter(|s| s.alive()).ok_or("not_running")?;
     let config = server.config();
     let Some(current) = config.models.iter().find(|m| m.id == id) else { return Err("not_running") };
@@ -472,12 +474,12 @@ fn inspect_analysis(row: &mut Value, root: &Path, library: &Path, build: Build, 
         }
         let key = "gigaam_asr.vad_model_path";
         if current.session_options.contains_key(key) {
-            let vad = snapshot.acquire("silero-vad").map_err(|_| "resource_unverified")?;
-            row["silero_generation"] = json!(vad.generation());
-            let path = vad.lookup(acpp::SILERO_MEMBER).map_err(|_| "resource_unverified")?;
+            let (generation, path) = snapshot.inspect_member("silero-vad", acpp::SILERO_MEMBER)
+                .ok().flatten().ok_or("resource_unverified")?;
+            row["silero_generation"] = json!(generation);
             entry.session_options.insert(key.into(), json!(path));
         }
-    } else if id == analysis::UNIFIED_LIVE || entry.family == "nemotron_3_diar" {
+    } else if id == engines::profiles::analysis::UNIFIED_LIVE || entry.family == "nemotron_3_diar" {
         // Session overrides are rechecked against the chosen preset on every open.
         entry.session_options.clone_from(&current.session_options);
     }
@@ -485,13 +487,12 @@ fn inspect_analysis(row: &mut Value, root: &Path, library: &Path, build: Build, 
     let config = acpp::instance_config(&server).map_err(|_| "generation_changed")?;
     let observed = speech_observation(&config, &std::sync::atomic::AtomicBool::new(false))
         .map_err(|_| "probe_failed")?;
-    if !server.alive() || !acpp::DeviceSession::current(&plan).ok().flatten()
+    if !server.alive() || !resident().ok().flatten()
         .is_some_and(|same| Arc::ptr_eq(&same, &server)) {
         return Err("generation_changed");
     }
     inspect(row, &entry, build, Ok(&observed))?;
-    lease.confirm(lease.generation(), true).map_err(|_| "generation_changed")?;
-    row["runningTargetId"] = json!(plan.target());
+    row["runningTargetId"] = json!(target);
     crate::app::hub::device::observe(&server, &observed.health, &observed.models);
     Ok(())
 }
@@ -624,6 +625,9 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         let (_, build, package) = stage(row["task"].as_str().expect("audio task"));
         devices.publish(row, build, package, external, snapshot.digest());
         if row["analysisProfile"] == true && row["usable"] == true {
+            if let Some(proposed) = row["route_id"].as_str().and_then(acpp::probe_target) {
+                row["plannedTargetId"] = json!(proposed);
+            }
             let target = row["targets"].as_array().and_then(|targets| targets.iter()
                 .find(|target| target["targetId"] == row["plannedTargetId"]));
             if let Some(target) = target.filter(|t| t["backend"] == row["backend"]

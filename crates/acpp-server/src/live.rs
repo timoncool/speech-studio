@@ -131,6 +131,27 @@ pub struct LiveAsr {
     worker: Option<JoinHandle<()>>,
 }
 
+fn live_url(base: &str, model: &str, family: &str, language: &str, silence_ms: Option<u32>)
+    -> Result<reqwest::Url, AcppError>
+{
+    let mut url = reqwest::Url::parse(&format!("{base}/v1/audio/transcriptions/live/details"))
+        .map_err(|e| AcppError::Io(e.to_string()))?;
+    {
+        let mut q = url.query_pairs_mut();
+        q.append_pair("model", model).append_pair("sample_rate", "16000");
+        if family == "gigaam_asr" {
+            q.append_pair("options", &json!({"return_timestamps":"true"}).to_string());
+        }
+        if !language.is_empty() && !(family == "parakeet_tdt" && language == "auto") {
+            q.append_pair("language", language);
+        }
+        if let Some(ms) = silence_ms {
+            q.append_pair("chunking_strategy", &json!({ "type": "server_vad", "silence_duration_ms": ms }).to_string());
+        }
+    }
+    Ok(url)
+}
+
 impl Server {
     /// Opens a live request to `model` (a `Mode::Streaming` ASR entry). `language` empty lets the model choose;
     /// `silence_ms` closes a segment after that much silence when the model has a streaming VAD.
@@ -140,18 +161,7 @@ impl Server {
             return Err(AcppError::Protocol("unsupported_mode".into()));
         }
         let ultra = entry.requires_ultra();
-        let mut url = reqwest::Url::parse(&format!("{}/v1/audio/transcriptions/live/details", self.base))
-            .map_err(|e| AcppError::Io(e.to_string()))?;
-        {
-            let mut q = url.query_pairs_mut();
-            q.append_pair("model", model).append_pair("sample_rate", "16000");
-            if !language.is_empty() && !(entry.family == "parakeet_tdt" && language == "auto") {
-                q.append_pair("language", language);
-            }
-            if let Some(ms) = silence_ms {
-                q.append_pair("chunking_strategy", &json!({ "type": "server_vad", "silence_duration_ms": ms }).to_string());
-            }
-        }
+        let url = live_url(&self.base, model, &entry.family, language, silence_ms)?;
         let (to, from) = unbounded_channel::<Vec<u8>>();
         let shared = Arc::new(Mutex::new(Shared::default()));
         let s = shared.clone();
@@ -245,6 +255,41 @@ mod tests {
 
     fn live(state: Shared) -> LiveAsr {
         LiveAsr { to: None, shared: Arc::new(Mutex::new(state)), worker: None }
+    }
+
+    #[test]
+    fn only_giga_requests_final_word_times_once() {
+        let base = "http://127.0.0.1:1234";
+        for (model, lang) in [("v4", "ru"), ("multilingual-v2", "ru-en")] {
+            let url = live_url(base, model, "gigaam_asr", lang, Some(700)).unwrap();
+            assert_eq!(url.path(), "/v1/audio/transcriptions/live/details");
+            let pairs: Vec<_> = url.query_pairs().collect();
+            assert_eq!(pairs.len(), 5);
+            assert_eq!(pairs[0].1, model);
+            assert_eq!(pairs[1].1, "16000");
+            assert_eq!(pairs[2].0, "options");
+            assert_eq!(pairs[2].1, r#"{"return_timestamps":"true"}"#);
+            assert_eq!(pairs[3].1, lang);
+            assert_eq!(serde_json::from_str::<Value>(&pairs[4].1).unwrap(),
+                json!({"type":"server_vad","silence_duration_ms":700}));
+        }
+        let other = live_url(base, "other", "parakeet_tdt", "auto", None).unwrap();
+        assert_eq!(other.query(), Some("model=other&sample_rate=16000"));
+    }
+
+    #[test]
+    fn unfinished_or_superseded_words_never_become_final() {
+        let mut state = Shared { samples: 1600, ..Shared::default() };
+        state.event(&json!({"type":"transcript.words.delta","index":0,"sample_rate":16000,
+            "words":[{"word":"draft","start_sample":0,"end_sample":1600}]}), false).unwrap();
+        let mut interrupted = live(state);
+        assert_eq!(interrupted.feed(&[]).unwrap().words.len(), 1);
+        assert!(interrupted.finish_details().is_err());
+        let mut state = Shared { samples: 1600, ..Shared::default() };
+        state.event(&json!({"type":"transcript.words.delta","index":0,"sample_rate":16000,
+            "words":[{"word":"draft","start_sample":0,"end_sample":1600}]}), false).unwrap();
+        state.event(&json!({"type":"transcript.text.done","text":"final"}), false).unwrap();
+        assert!(live(state).finish_details().unwrap().words.is_empty());
     }
 
     #[test]

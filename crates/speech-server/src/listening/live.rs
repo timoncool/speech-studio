@@ -26,6 +26,8 @@ mod move_tests;
 mod profile_tests;
 #[cfg(test)]
 mod slot_tests;
+#[cfg(test)]
+mod word_tests;
 
 use crate::engines::profiles::slots::{self, LiveFrame, LiveResult};
 use crate::engines::{models::AsrChoice, profiles::{LiveInput, LiveProfile}};
@@ -1284,7 +1286,7 @@ trait LiveRequests {
     fn resolve(&self, held: &MutexGuard<'_, ()>, stop: &LiveStop) -> Result<Arc<Self::Server>, String>;
     fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String>;
     fn feed(&self, live: &mut Self::Request, pcm: &[f32]) -> Result<StreamText, String>;
-    fn finish(&self, live: Self::Request) -> Result<String, String>;
+    fn finish(&self, live: Self::Request) -> Result<acpp_server::Transcript, String>;
     fn defer_unload(&self, server: Arc<Self::Server>);
 }
 
@@ -1330,8 +1332,8 @@ impl LiveRequests for ServerRequests {
         live.feed(pcm).map(|h| (h.text, h.segments)).map_err(|e| acpp::localize(&e))
     }
 
-    fn finish(&self, live: Self::Request) -> Result<String, String> {
-        live.finish().map_err(|e| acpp::localize(&e))
+    fn finish(&self, live: Self::Request) -> Result<acpp_server::Transcript, String> {
+        live.finish_details().map_err(|e| acpp::localize(&e))
     }
 
     fn defer_unload(&self, server: Arc<Self::Server>) {
@@ -1374,10 +1376,10 @@ impl<R: LiveRequests> ServerStream<R> {
         Ok(heard)
     }
 
-    fn finish(&mut self) -> Result<String, String> {
+    fn finish(&mut self) -> Result<acpp_server::Transcript, String> {
         match self.active.take() {
             Some((live, _held)) => self.requests.finish(live),
-            None => Ok(String::new()),
+            None => Ok(Default::default()),
         }
     }
 }
@@ -1389,6 +1391,58 @@ impl<R: LiveRequests> Drop for ServerStream<R> {
             self.requests.defer_unload(server);
         }
     }
+}
+
+fn server_phrase(result: acpp_server::Transcript, offset: f64, start: usize, cut: usize, sent: usize)
+    -> Result<(Heard, Vec<HeardWord>), String>
+{
+    if !offset.is_finite() || offset < 0.0 || start >= cut || cut > sent {
+        return Err("invalid_timestamps".into());
+    }
+    let at = offset + start as f64 / 16_000.0;
+    let duration = (cut - start) as f64 / 16_000.0;
+    let request = (sent - start) as f64 / 16_000.0;
+    let mut words = Vec::new();
+    let mut previous_start = 0.0;
+    let mut cut_words = false;
+    for word in result.words {
+        if !word.start.is_finite() || !word.end.is_finite() || word.start < previous_start ||
+            word.end <= word.start || word.end > request || word.text.trim().is_empty() {
+            return Err("invalid_timestamps".into());
+        }
+        previous_start = word.start;
+        // A late VAD cut can return already streamed samples to the next phrase.
+        if word.end <= duration {
+            words.push((word.text, at + word.start, at + word.end));
+        } else {
+            cut_words = true;
+        }
+    }
+    let text = if cut_words {
+        dub_asr::join_text(words.iter().map(|word| word.0.as_str()))
+    } else {
+        result.text
+    };
+    Ok(((at, at + duration, text), words))
+}
+
+fn publish_line(stop: &Arc<LiveStop>, line: Heard, words: Vec<HeardWord>, owner: Option<bool>) -> bool {
+    with(|l| {
+        if !Arc::ptr_eq(stop, &l.stop) || stop.switched() { return false; }
+        let n = l.lines.len();
+        let (from, to) = (l.zero + Duration::from_secs_f64(line.0.max(0.0)), l.zero + Duration::from_secs_f64(line.1.max(0.0)));
+        if crate::speech::is_echo(&line.2, from, to) {
+            l.echo.insert(n);
+        }
+        if !words.is_empty() {
+            l.words.insert(n, words);
+        }
+        l.lines.push(line);
+        if owner == Some(false) {
+            l.foreign.insert(n);
+        }
+        true
+    }) == Some(true)
 }
 
 impl PhraseStream {
@@ -1420,11 +1474,14 @@ impl PhraseStream {
         }
     }
 
-    /// Ends the phrase: its whole text, and the stream ready for the next one.
     fn finish(&mut self) -> Result<String, String> {
+        Ok(self.finish_details()?.text)
+    }
+
+    fn finish_details(&mut self) -> Result<acpp_server::Transcript, String> {
         match self {
             PhraseStream::Profile(session, _, stop) | PhraseStream::TinyAsr(session, _, stop) => match session.process(LiveFrame::Flush, stop)? {
-                LiveResult::Text(text, _) => Ok(text),
+                LiveResult::Text(text, _) => Ok(acpp_server::Transcript { text, ..Default::default() }),
                 _ => Err("invalid_frame".into()),
             },
             PhraseStream::Server(stream) => stream.finish(),
@@ -1488,6 +1545,7 @@ fn listen(
     let tiny = matches!(stream, Some(PhraseStream::TinyAsr(..)));
     // samples of `audio` the stream already has
     let mut streamed = 0usize;
+    let mut server_start = None;
     let mut asr = choice.filter(|_| !giga_profile && (devices.stream.is_none() || lang.is_empty())).map(|choice|
         crate::engines::asr::build_engine_live(choice, stop.clone(), devices.snapshot.clone(),
             devices.file.clone(), lang.is_empty())).transpose()?;
@@ -1495,7 +1553,7 @@ fn listen(
     let mut offset = *position;
     let mut ended = false;
     let mut interim_at = 0.0f64;
-    // a recogniser that times its words needs a WAV file; a streaming model never does, and its folder is made only
+    // A file recogniser needs a WAV; a streaming model never does, and its folder is made only
     // when Auto hears the language of the first speech too late for the stream
     let work = std::cell::RefCell::new(None::<tempfile::TempDir>);
     let mut hear = |piece: &[f32]| -> Result<(String, Vec<HeardWord>), String> {
@@ -1625,6 +1683,11 @@ fn listen(
             idle = !speech_started;
             // silence: keep only its last half second, where speech may be starting
             if secs > 5.0 {
+                if let Some(PhraseStream::Server(server)) = stream.as_mut() {
+                    server.finish()?;
+                    server_start = None;
+                    streamed = 0;
+                }
                 let keep = (0.5 * sr as f64) as usize;
                 let drop = pending.len().saturating_sub(keep);
                 pending.drain(..drop);
@@ -1708,8 +1771,8 @@ fn listen(
         } else {
             None
         };
-        let a = (first - EDGE_SECS).max(0.0);
-        let from_a = (a * 16_000.0) as usize;
+        let mut a = (first - EDGE_SECS).max(0.0);
+        let mut from_a = (a * 16_000.0) as usize;
         if let (Some((root, selected_language_device, model, _)), true) = (&streaming, stream.is_none()) {
             if crate::engines::models::server_choice(root, "langid_backend") != *selected_language_device {
                 return Err("selection_changed".into());
@@ -1725,6 +1788,11 @@ fn listen(
             } else {
                 continue;
             }
+        }
+        // VAD can revise the onset, but request sample zero is fixed by the first feed.
+        if matches!(stream, Some(PhraseStream::Server(_))) {
+            from_a = *server_start.get_or_insert(from_a);
+            a = from_a as f64 / 16_000.0;
         }
         let Some(z) = cut else {
             // the phrase goes on: show what it says so far, and once its speech paused for a moment give it as a draft
@@ -1752,26 +1820,35 @@ fn listen(
         };
         let to_z = ((z * 16_000.0) as usize).min(audio.len());
         let recognising = std::time::Instant::now();
-        // the stream answers text only: its phrases carry no word timings
-        let (text, words) = match stream.as_mut() {
+        let rounded_line = |text| (((offset + a) * 100.0).round() / 100.0, ((offset + z) * 100.0).round() / 100.0, text);
+        let (line, words) = match stream.as_mut() {
             Some(s) => {
                 s.feed(&audio[streamed.max(from_a).min(to_z)..to_z], stop)?;
+                let sent = streamed.max(to_z);
                 // TinyASR keeps the samples past a retroactive cut in its native context.
                 streamed = if tiny { streamed.saturating_sub(to_z) } else { 0 };
-                let text = if tiny && !ended {
+                if let Some(start) = server_start.take() {
+                    server_phrase(s.finish_details()?, offset, start, to_z, sent)?
+                } else if tiny && !ended {
                     let PhraseStream::TinyAsr(session, lang, _) = s else { return Err("missing_contract".into()) };
                     match session.process_frame(LiveFrame::Recognize { pcm16k: Vec::new(), lang: lang.clone() }, stop, true)? {
-                        LiveResult::Text(text, _) => text,
+                        LiveResult::Text(text, _) => (rounded_line(text), Vec::new()),
                         _ => return Err("invalid_frame".into()),
                     }
                 } else {
                     finished = ended;
-                    s.finish()?
-                };
-                (text, Vec::new())
+                    (rounded_line(s.finish()?), Vec::new())
+                }
             }
-            None => hear(&audio[from_a..to_z])?,
+            None => {
+                let (text, words) = hear(&audio[from_a..to_z])?;
+                let at = offset + a;
+                let words = words.into_iter().map(|(w, s, e)|
+                    (w, ((at + s) * 1000.0).round() / 1000.0, ((at + e) * 1000.0).round() / 1000.0)).collect();
+                (rounded_line(text), words)
+            }
         };
+        let text = &line.2;
         with(|l| {
             l.partial = None;
             l.draft = None;
@@ -1796,7 +1873,6 @@ fn listen(
         }
         crate::app::note("asr", metrics);
         if !text.is_empty() {
-            let line = (((offset + a) * 100.0).round() / 100.0, ((offset + z) * 100.0).round() / 100.0, text);
             // under an armed voice gate, judge whether this phrase reaches the agent (owner's voice and, if a wake
             // word is set, that it has woken the conversation), from the phrase's own 16 kHz audio
             if stop.switched() { return Ok(()); }
@@ -1806,24 +1882,7 @@ fn listen(
                 &unprocessed
             };
             let owner = crate::voice_gate::gate_line(models_root, &intake.borrow().heard_part(&original[from_a.min(to_z)..to_z], offset + from_a.min(to_z) as f64 / 16_000.0));
-            let accepted = with(|l| {
-                if !Arc::ptr_eq(stop, &l.stop) || stop.switched() { return false; }
-                let n = l.lines.len();
-                let (from, to) = (l.zero + Duration::from_secs_f64(line.0.max(0.0)), l.zero + Duration::from_secs_f64(line.1.max(0.0)));
-                if crate::speech::is_echo(&line.2, from, to) {
-                    l.echo.insert(n);
-                }
-                if !words.is_empty() {
-                    let at = offset + a;
-                    l.words.insert(n, words.iter().map(|(w, s, e)| (w.clone(), ((at + s) * 1000.0).round() / 1000.0, ((at + e) * 1000.0).round() / 1000.0)).collect());
-                }
-                l.lines.push(line);
-                if owner == Some(false) {
-                    l.foreign.insert(n);
-                }
-                true
-            });
-            if accepted != Some(true) { return Ok(()); }
+            if !publish_line(stop, line, words, owner) { return Ok(()); }
         }
         let used = ((z * sr as f64) as usize).min(pending.len());
         pending.drain(..used);
@@ -2120,12 +2179,12 @@ mod tests {
             Ok((live.clone(), Vec::new()))
         }
 
-        fn finish(&self, live: String) -> Result<String, String> {
+        fn finish(&self, live: String) -> Result<acpp_server::Transcript, String> {
             assert!(acpp::try_one_at_a_time(self.key).is_none());
             if self.fail == Some("finish") {
                 return Err("finish failed".into());
             }
-            Ok(live)
+            Ok(acpp_server::Transcript { text: live, ..Default::default() })
         }
 
         fn defer_unload(&self, server: Arc<u32>) {
@@ -2181,9 +2240,9 @@ mod tests {
                 Ok((live.clone(), Vec::new()))
             }
 
-            fn finish(&self, live: String) -> Result<String, String> {
+            fn finish(&self, live: String) -> Result<acpp_server::Transcript, String> {
                 assert!(acpp::try_one_at_a_time(self.key()).is_none());
-                Ok(live)
+                Ok(acpp_server::Transcript { text: live, ..Default::default() })
             }
 
             fn defer_unload(&self, server: Arc<Process>) { drop(server); }
@@ -2224,16 +2283,16 @@ mod tests {
             let mut stream = ServerStream::new(requests, false, &stop).unwrap();
             assert_eq!(stream.feed(&[], &stop).unwrap().0, "1.");
             assert_eq!(stream.feed(&[], &stop).unwrap().0, "1..");
-            assert_eq!(stream.finish().unwrap(), "1..");
+            assert_eq!(stream.finish().unwrap().text, "1..");
             assert_eq!(stream.requests.resolutions.get(), 2);
             assert!(acpp::try_one_at_a_time(key).is_some());
             stream.requests.running.alive.store(false, Ordering::Release);
             config.data_dir.push("replacement");
             stream.requests.running = process(2, config.clone());
             assert_eq!(stream.feed(&[], &stop).unwrap().0, "2.");
-            assert_eq!(stream.finish().unwrap(), "2.");
+            assert_eq!(stream.finish().unwrap().text, "2.");
             assert_eq!(stream.feed(&[], &stop).unwrap().0, "2.");
-            assert_eq!(stream.finish().unwrap(), "2.");
+            assert_eq!(stream.finish().unwrap().text, "2.");
             assert!(received.try_recv().is_err());
 
             let mut moved = selection.clone();
@@ -2286,7 +2345,7 @@ mod tests {
             assert_eq!(stream.feed(&[], &stop).unwrap().0, "2.");
             assert!(acpp::try_one_at_a_time(KEY).is_none());
             assert_eq!(stream.feed(&[], &stop).unwrap().0, "2..");
-            assert_eq!(stream.finish().unwrap(), "2..");
+            assert_eq!(stream.finish().unwrap().text, "2..");
             assert!(acpp::try_one_at_a_time(KEY).is_some());
             assert_eq!(stream.requests.resolutions.get(), 2);
             assert_eq!(stream.requests.opens.get(), 1);
@@ -2339,7 +2398,7 @@ mod tests {
         let (requests, unloaded) = test_requests(KEY);
         let mut stream = ServerStream::new(requests, false, &restart).unwrap();
         stream.feed(&[], &restart).unwrap();
-        assert_eq!(stream.finish().unwrap(), "1.");
+        assert_eq!(stream.finish().unwrap().text, "1.");
         drop(stream);
         assert_eq!(*unloaded.try_recv().unwrap(), 1);
     }
@@ -2370,7 +2429,7 @@ mod tests {
         let mut stream = ServerStream::new(requests, true, &stop).unwrap();
         assert_eq!(stream.requests.resolutions.get(), 0);
         stream.feed(&[], &stop).unwrap();
-        assert_eq!(stream.finish().unwrap(), "1.");
+        assert_eq!(stream.finish().unwrap().text, "1.");
         assert_eq!(stream.requests.resolutions.get(), 1);
         assert_eq!(stream.requests.opens.get(), 1);
         assert!(acpp::try_one_at_a_time(KEY).is_some());
@@ -2404,15 +2463,15 @@ mod tests {
         let frame = [0.25; 320];
         assert_eq!(stream.feed(&frame, &stop).unwrap().0, "1.");
         assert_eq!(stream.feed(&frame, &stop).unwrap().0, "1..");
-        assert_eq!(stream.finish().unwrap(), "1..");
-        assert_eq!(stream.finish().unwrap(), "");
+        assert_eq!(stream.finish().unwrap().text, "1..");
+        assert_eq!(stream.finish().unwrap().text, "");
         stream.requests.fail = Some("feed");
         assert_eq!(stream.feed(&frame, &stop).unwrap_err(), "connection closed");
-        assert_eq!(stream.finish().unwrap(), "");
+        assert_eq!(stream.finish().unwrap().text, "");
         stream.requests.fail = None;
         stream.requests.running = Arc::new(2);
         assert_eq!(stream.feed(&frame, &stop).unwrap().0, "2.");
-        assert_eq!(stream.finish().unwrap(), "2.");
+        assert_eq!(stream.finish().unwrap().text, "2.");
         assert_eq!(stream.requests.opens.get(), 3);
         drop(stream);
         assert_eq!(*unloaded.try_recv().unwrap(), 2);

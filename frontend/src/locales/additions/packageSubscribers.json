@@ -1,0 +1,79 @@
+{
+  "en": {
+    "packageSubscribers": {
+      "count": "Shared download · Active windows: {{n}}",
+      "paused": "Paused only in this window",
+      "cancelled": "This window has disconnected",
+      "other": "Download continues in another window",
+      "pause": "Pause for this window",
+      "cancel": "Disconnect this window",
+      "resume": "Resume for this window"
+    }
+  },
+  "ru": {
+    "packageSubscribers": {
+      "count": "Общая загрузка · Активных окон: {{n}}",
+      "paused": "Пауза только для этого окна",
+      "cancelled": "Это окно отключено",
+      "other": "Загрузка продолжается в другом окне",
+      "pause": "Пауза для этого окна",
+      "cancel": "Отключить это окно",
+      "resume": "Продолжить в этом окне"
+    }
+  },
+  "zh": {
+    "packageSubscribers": {
+      "count": "共享下载 · 活跃窗口数：{{n}}",
+      "paused": "仅在此窗口暂停",
+      "cancelled": "此窗口已断开连接",
+      "other": "其他窗口仍在下载",
+      "pause": "仅暂停此窗口",
+      "cancel": "断开此窗口",
+      "resume": "在此窗口恢复下载"
+    }
+  },
+  "es": {
+    "packageSubscribers": {
+      "count": "Descarga compartida · Ventanas activas: {{n}}",
+      "paused": "En pausa solo en esta ventana",
+      "cancelled": "Esta ventana se ha desconectado",
+      "other": "La descarga continúa en otra ventana",
+      "pause": "Pausar en esta ventana",
+      "cancel": "Desconectar esta ventana",
+      "resume": "Reanudar en esta ventana"
+    }
+  },
+  "pt": {
+    "packageSubscribers": {
+      "count": "Download compartilhado · Janelas ativas: {{n}}",
+      "paused": "Em pausa apenas nesta janela",
+      "cancelled": "Esta janela foi desconectada",
+      "other": "O download continua em outra janela",
+      "pause": "Pausar nesta janela",
+      "cancel": "Desconectar esta janela",
+      "resume": "Retomar nesta janela"
+    }
+  },
+  "fr": {
+    "packageSubscribers": {
+      "count": "Téléchargement partagé · Fenêtres actives : {{n}}",
+      "paused": "En pause uniquement dans cette fenêtre",
+      "cancelled": "Cette fenêtre est déconnectée",
+      "other": "Le téléchargement continue dans une autre fenêtre",
+      "pause": "Suspendre dans cette fenêtre",
+      "cancel": "Déconnecter cette fenêtre",
+      "resume": "Reprendre dans cette fenêtre"
+    }
+  },
+  "tr": {
+    "packageSubscribers": {
+      "count": "Paylaşılan indirme · Etkin pencere sayısı: {{n}}",
+      "paused": "Yalnızca bu pencerede duraklatıldı",
+      "cancelled": "Bu pencerenin bağlantısı kesildi",
+      "other": "İndirme başka bir pencerede devam ediyor",
+      "pause": "Bu pencerede duraklat",
+      "cancel": "Bu pencerenin bağlantısını kes",
+      "resume": "Bu pencerede sürdür"
+    }
+  }
+}

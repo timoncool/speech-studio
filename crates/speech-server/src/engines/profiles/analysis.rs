@@ -49,21 +49,41 @@ pub(crate) fn describe_languages(row: &mut Value) {
     }
 }
 
-pub(crate) fn registered_weights(id: &'static str, job: &JobSnapshot) -> Check<(ModelEntry, Arc<Lease>)> {
-    if let Some(asset) = asset(id) { return asset.leased(job); }
-    let (unit, member) = if id == acpp::SMART_TURN {
+fn weight_member(id: &'static str) -> Check<(&'static str, String)> {
+    if let Some(asset) = asset(id) {
+        return Ok((asset.unit, format!("models/{}", asset.member)));
+    }
+    let pair = if id == acpp::SMART_TURN {
         ("smart-turn", String::from("models/smart-turn/smart-turn-v3.2-f32.gguf"))
     } else {
         let base = acpp::SERVER_ASR.iter().find(|&&base| id == base || acpp::live_id(base) == Some(id))
             .ok_or("unsupported_model")?;
         super::super::recognition::recognition_member(base).map_err(|_| "unsupported_model")?
     };
+    Ok(pair)
+}
+
+fn weight_entry(id: &'static str, path: &Path) -> Check<ModelEntry> {
+    if let Some(asset) = asset(id) { return Ok(asset.entry(path)); }
+    let library = path.parent().and_then(Path::parent).ok_or("invalid_layout")?;
+    speech_engines::acpp::server_models(library, None, None).into_iter()
+        .find(|entry| entry.id == id && entry.path == path).ok_or("model_missing")
+}
+
+/// Discovery may poll all installed profiles. Never acquire a launch lease or
+/// re-hash gigabytes of unchanged model data for every route in that poll.
+pub(crate) fn inspect_weights(id: &'static str, job: &JobSnapshot) -> Check<(ModelEntry, String)> {
+    let (unit, member) = weight_member(id)?;
+    let (generation, path) = job.inspect_member(unit, &member).map_err(|_| "verification_failed")?
+        .ok_or("artifact_missing")?;
+    Ok((weight_entry(id, &path)?, generation))
+}
+
+pub(crate) fn registered_weights(id: &'static str, job: &JobSnapshot) -> Check<(ModelEntry, Arc<Lease>)> {
+    let (unit, member) = weight_member(id)?;
     let lease = job.acquire(unit).map_err(|_| "package_not_selected")?;
     let path = lease.lookup(&member).map_err(|_| "artifact_missing")?;
-    let library = path.parent().and_then(Path::parent).ok_or("invalid_layout")?;
-    let entry = speech_engines::acpp::server_models(library, None, None).into_iter()
-        .find(|entry| entry.id == id && entry.path == path).ok_or("model_missing")?;
-    Ok((entry, lease))
+    Ok((weight_entry(id, &path)?, lease))
 }
 
 /// Only explicit activation and execution can start the local engine. The server

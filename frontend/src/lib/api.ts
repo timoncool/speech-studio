@@ -402,6 +402,8 @@ export type SetupComponent = {
 export type DownloadStatus = "downloading" | "completed" | "paused" | "interrupted" | "failed" | "queued" | "cancelled";
 export type DownloadPhase = "" | "waiting" | "verify" | "download" | "extract";
 export type DownloadJob = {
+  subscribers?: number;
+  subscription?: "joined" | "paused" | "cancelled" | "other";
   requirement?: string | null;
   id: string; ids: string[]; status: DownloadStatus; phase: DownloadPhase;
   downloaded: number; total: number; speedBps: number; waitingS: number;

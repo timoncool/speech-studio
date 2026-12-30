@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Share the same component transfer across Speech windows. One window can pause or leave while another continues, and sees its own progress state.
+- Keep final word timings from the live recognizer, including overlapping GigaAM token intervals, without assigning times to typed text.
+- Activate a newly installed recognition or diarization profile on the chosen device without first starting a job. Routine discovery no longer opens a launch lease on every installed GGUF.
+
 - Add offline Cohere Transcribe 2 and Nano, Parakeet Unified file and streaming transcription, Nemotron 3 GGUF speaker detection and SAVA turn detection to the package catalog sources. Bind analysis requests to their installed generation and keep recognition vocabulary scoped to the recording.
 - Choose the Live end-of-turn confidence independently of the pause timer. Keep turn detection and recognition on separate server sessions and expose the selected GigaAM and diarization parameters only when the server advertises support.
 

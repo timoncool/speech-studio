@@ -100,7 +100,7 @@ impl PersistentState {
     }
 }
 
-fn busy() -> DlError {
+pub(super) fn busy() -> DlError {
     DlError::new("busy", t!("downloads-busy"))
 }
 
@@ -207,28 +207,37 @@ impl Downloads {
     }
 
     pub fn control(&self, id: &str, attempt: u64, action: &str) -> Result<DownloadJob, DlError> {
-        self.control_checked(id, attempt, action, false)
+        self.control_for(id, attempt, action, None)
+    }
+
+    pub(crate) fn control_for(&self, id: &str, attempt: u64, action: &str, window: Option<uuid::Uuid>) -> Result<DownloadJob, DlError> {
+        self.control_checked(id, attempt, action, false, window)
     }
 
     pub(crate) fn author_stop(&self, id: &str, attempt: u64, action: &str) -> Result<DownloadJob, DlError> {
         if !matches!(action, "pause" | "cancel") { return Err(busy()); }
-        self.control_checked(id, attempt, action, true)
+        self.control_checked(id, attempt, action, true, None)
     }
 
-    fn control_checked(&self, id: &str, attempt: u64, action: &str, author: bool) -> Result<DownloadJob, DlError> {
+    fn control_checked(&self, id: &str, attempt: u64, action: &str, author: bool, window: Option<uuid::Uuid>) -> Result<DownloadJob, DlError> {
         self.readable()?;
         if id.is_empty() || attempt == 0 || !matches!(action, "resume" | "retry" | "cancel" | "pause") {
             return Err(DlError::new("invalid_request", "Invalid download control"));
         }
         if matches!(action, "resume" | "retry") {
-            let job = lock(&self.inner.state).latest(id, attempt)?.clone();
+            let state = lock(&self.inner.state);
+            let job = state.latest(id, attempt)?.clone();
             if job.dictionary() { return Err(DlError::new("window_required", "dictionary_consent_required")); }
-            if !matches!((action, job.status),
+            if job.live() {
+                if action != "resume" || !state.paused_subscription(&job, window) { return Err(busy()); }
+            } else if !matches!((action, job.status),
                 ("resume", DownloadStatus::Paused | DownloadStatus::Interrupted) | ("retry", DownloadStatus::Failed)) {
                 return Err(busy());
             }
+            drop(state);
             let generation = job.resume_target.clone().filter(|s| s.starts_with("generation:"));
-            return self.enqueue(job.ids, job.requirement, job.resume_target, Some((id, attempt)), generation, |run| {
+            let requested = Some((id, attempt, job.live()));
+            return self.enqueue_for(job.ids, job.requirement, job.resume_target, requested, generation, window, |run| {
                 std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
             });
         }
@@ -241,6 +250,11 @@ impl Downloads {
         let active = job.running(id, attempt);
         if !active && !(job.status == DownloadStatus::Queued && action == "cancel") {
             return Err(busy());
+        }
+        if state.detach(&job, window, action)? {
+            state.queue.record(None);
+            self.publish(state)?;
+            return Ok(job);
         }
         job.status = if action == "pause" { DownloadStatus::Paused } else { DownloadStatus::Cancelled };
         let draining = active && job.dictionary();
@@ -329,6 +343,19 @@ impl Downloads {
         generation: Option<String>,
         spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
     ) -> Result<DownloadJob, DlError> {
+        self.enqueue_for(ids, requirement, confirmed, requested.map(|(id, attempt)| (id, attempt, false)), generation, None, spawn)
+    }
+
+    pub(super) fn enqueue_for(
+        &self,
+        ids: Vec<String>,
+        requirement: Option<String>,
+        confirmed: Option<String>,
+        requested: Option<(&str, u64, bool)>,
+        generation: Option<String>,
+        window: Option<uuid::Uuid>,
+        spawn: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+    ) -> Result<DownloadJob, DlError> {
         let _turn = self.inner.starting.enter();
         self.readable()?;
         let permit = Arc::new(crate::model_storage::writer(&self.inner.repo_root)?);
@@ -359,7 +386,11 @@ impl Downloads {
         let same = |j: &DownloadJob| j.requirement == requirement && (requirement.is_some() || j.ids == ids)
             && j.resume_target.as_ref().filter(|s| s.starts_with("generation:") || s.starts_with("ipa:")) == prepared.generation.as_ref();
         let previous = match requested {
-            Some((id, attempt)) => Some(state.latest(id, attempt)?),
+            Some((id, attempt, live)) => {
+                let job = state.latest(id, attempt)?;
+                if job.live() != live { return Err(busy()); }
+                Some(job)
+            }
             None => state.queue.items.iter().rev().find(|j| same(j))
                 .map(|j| state.active.as_ref().filter(|a| a.id == j.id && a.attempt == j.attempt).unwrap_or(j)),
         };
@@ -372,7 +403,14 @@ impl Downloads {
                 return Err(changed());
             }
             if old.live() {
-                return Ok(old.clone());
+                let _publish = self.inner.publishing.enter();
+                let mut next = lock(&self.inner.state).clone();
+                let current = next.latest(&old.id, old.attempt)?.clone();
+                if next.join(&current, window, requested.is_some())? {
+                    next.queue.record(None);
+                    self.publish(next)?;
+                }
+                return Ok(current);
             }
             id = old.id.clone();
             attempt = old.attempt.checked_add(1).ok_or_else(busy)?;
@@ -395,6 +433,7 @@ impl Downloads {
             next.active = Some(job.clone());
         }
         next.queue.record(Some(&job));
+        next.join(&job, window, false)?;
         self.publish(next)?;
         lock(&self.inner.pending).jobs.push_back(Work {
             id: id.clone(), attempt, prepared: Arc::new(prepared),
@@ -468,6 +507,7 @@ impl Downloads {
             if let Err(error) = self.publish(state.clone()) {
                 self.finish(&mut state, &id, attempt, Err(error), false);
                 state.interrupt_waiters();
+                state.subscriptions.clear();
                 self.publish_terminal(state);
                 let remaining = std::mem::take(&mut lock(&self.inner.pending).jobs);
                 drop(remaining);

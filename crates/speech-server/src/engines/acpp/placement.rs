@@ -8,20 +8,43 @@ use serde_json::json;
 use std::num::NonZeroU64;
 use std::sync::atomic::AtomicU64;
 
+// During a proposal we must probe the physical lane that will receive
+// the binding. A backend-only child cannot attest a per-device launch.
+// This temporary address is scoped to one synchronous probe, never a job.
+struct ProbeLane {
+    route: String,
+    target: String,
+    inventory: Arc<hw::LocalInventory>,
+}
+
+tokio::task_local! {
+    static PROBE: ProbeLane;
+}
+
+pub(crate) fn probe_target(route: &str) -> Option<String> {
+    PROBE.try_with(|p| (p.route == route).then(|| p.target.clone())).ok().flatten()
+}
+
+pub(crate) fn probe_lane<T>(route: &str, target: &str, inventory: &Arc<hw::LocalInventory>,
+    work: impl FnOnce() -> Result<T, &'static str>) -> Result<T, &'static str> {
+    if !Arc::ptr_eq(inventory, &hw::local_inventory()) { return Err("selection_changed"); }
+    PROBE.sync_scope(ProbeLane { route: route.into(), target: target.into(), inventory: inventory.clone() }, work)
+}
+
 pub(crate) struct DeviceSession {
     pub server: Arc<Server>,
     _gate: MutexGuard<'static, ()>,
 }
 
 impl DeviceSession {
-    pub(crate) fn current(plan: &crate::engines::asr::ServerPlan) -> Result<Option<Arc<Server>>, String> {
-        let backend = plan.build.backend();
-        if plan.target().is_none() {
-            return Ok(if detector_gate(plan.id, backend_key(backend)).is_some() {
+    pub(crate) fn current(build: Build, target: Option<&str>, turn: Option<&str>) -> Result<Option<Arc<Server>>, String> {
+        let backend = build.backend();
+        let Some(target) = target else {
+            return Ok(if turn.is_some() {
                 acpp_server::SERVERS.running_turn(backend)
             } else { acpp_server::SERVERS.running(backend) });
-        }
-        let Some(slot) = addresses().into_iter().find(|s| s.target == plan.key()) else { return Ok(None) };
+        };
+        let Some(slot) = addresses().into_iter().find(|s| s.target == turn.unwrap_or(target)) else { return Ok(None) };
         let current = slot.current.try_lock().map_err(|_| "busy")?;
         let Some(r) = current.as_ref() else { return Ok(None) };
         let server = running(r.key, &r.config)?;
@@ -117,7 +140,9 @@ fn destination(config: &ServerConfig, model: &str, snapshot: &JobSnapshot)
     };
     let route = profiles::route_id(&row);
     let plan = snapshot.audio_assignment(&route).map_err(|e| e.to_string())?;
-    let target = if let Some(plan) = plan {
+    let target = if let Some(proposed) = probe_target(&route) {
+        Some(proposed)
+    } else if let Some(plan) = plan {
         Some(plan.candidate.target_id.clone())
     } else {
         let stage = settings::audio_stage(row["task"].as_str().ok_or("unsupported_mode")?);
@@ -249,7 +274,11 @@ fn resolve_target(target: &str, backend: Backend)
     -> Result<(Build, MemoryGroup, Resources, Option<hw::cards::ChildMask>), String>
 {
     if settings::LAUNCH.get().is_some_and(|l| !l.unchanged()) { return Err("visibility_changed".into()); }
-    let inventory = hw::refresh_local_inventory();
+    let inventory = match PROBE.try_with(|p| p.inventory.clone()) {
+        Ok(current) if Arc::ptr_eq(&current, &hw::local_inventory()) => current,
+        Ok(_) => return Err("selection_changed".into()),
+        Err(_) => hw::refresh_local_inventory(),
+    };
     let resources = Resources::read(&inventory, target, None)
         .map_err(|e| e.to_string())?;
     let device = resources.device.as_ref().ok_or("identity_unknown")?;
@@ -473,7 +502,10 @@ impl Placement {
         let _held = if call.is_some_and(|c| c.addressed) { None } else { Some(one_at_a_time_or_cancel(&slot.target, stop)?) };
         checked(stop)?;
         if !slot.pending.is_idle() { return Err("busy".into()); }
-        let plan = snapshot.audio_assignment(&self.route).map_err(|e| e.to_string())?;
+        let assignment = snapshot.audio_assignment(&self.route).map_err(|e| e.to_string())?;
+        // A preview reserves physical resources, not the previous device
+        // assignment: no published change before the confirmation POST.
+        let plan = assignment.filter(|_| probe_target(&self.route).is_none());
         let executable = speech_setup::opened_identity(&std::fs::File::open(&config.exe).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         let mut current = slot.current.lock().map_err(|_| "device_registry_failed")?;

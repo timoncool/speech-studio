@@ -34,6 +34,13 @@ export function validateQueue(status: SetupStatus): void {
         !Array.isArray(job.parts) || !job.parts.every(part => part && typeof part.id === "string" && Number.isFinite(part.done) && Number.isFinite(part.total))) {
       throw new ApiError("invalid_response", "queue.items");
     }
+    if (job.subscribers !== undefined || job.subscription !== undefined) {
+      if (typeof job.subscribers !== "number" || !Number.isSafeInteger(job.subscribers)
+        || job.subscribers < (job.subscription === "joined" ? 1 : 0)
+        || !job.subscription || !["joined", "paused", "cancelled", "other"].includes(job.subscription)) {
+        throw new ApiError("invalid_response", "queue.items.subscription");
+      }
+    }
     const key = JSON.stringify([job.id, job.attempt]);
     if (seen.has(key)) throw new ApiError("invalid_response", "queue.items");
     seen.add(key);

@@ -452,7 +452,7 @@ impl Sessions {
         revision: u64, candidate: Candidate, requested: Option<Request>,
         probe: impl FnOnce(&str) -> Result<Resources>) -> Result<Assignment>
     {
-        let profile = profiles::resolve(routes, selection, None).map_err(|e| anyhow::anyhow!("{e}"))?;
+        let profile = profiles::resolve_activation(routes, selection).map_err(|e| anyhow::anyhow!("{e}"))?;
         let row = routes.iter().find(|r| r["route_id"] == selection.route_id).context("route_missing")?;
         ensure!(row["plannedTargetId"] == candidate.target_id, "device_changed");
         ensure!(row["release_id"] == candidate.release_id && row["abi"] == candidate.abi, "incompatible_abi");

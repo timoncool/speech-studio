@@ -274,7 +274,9 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
         let id = plan.provider();
         let selection = plan.selection();
         let choice = selection.choices().iter().find(|c| c.unit_id == id).ok_or("missing_unit")?;
-        let status = json!(plan.status().map_err(|_| "verification_failed")?);
+        let status = plan.status().map_err(|_| "verification_failed")?;
+        let busy = status.profile_busy;
+        let status = json!(status);
         let installed = status["verified"] == true;
         let local = if installed { selection.bytes() } else { plan.local_bytes().map_err(|_| "verification_failed")? };
         let route = row["route_id"].as_str().ok_or("route_missing")?;
@@ -310,7 +312,7 @@ fn describe(row: &Value, sessions: &Arc<Sessions>, snapshot: &Snapshot, models_r
             "protocol":choice.protocol,"abi":choice.abi,"generation":status["available"],
             "files":files,"dependencies":dependencies,"localBytes":local,"downloadBytes":selection.bytes()-local,
             "installed":installed,"selected":selected,"held":status["held"],"restartRequired":status["restart_required"],
-            "busy":status["in_use"].as_array().is_some_and(|keys| !keys.is_empty()) || !status["pending"].is_null(),
+            "busy":busy,
             "package":(!installed).then(|| json!({"unitId":id,"releaseId":choice.release_id,
                 "variant":choice.variant,"digest":digest,"action":"install","offline":local == selection.bytes()}))
         });
@@ -472,6 +474,40 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
     }
 }
 
+/// Only an explicit selection POST may launch a cold analysis process.
+/// The weight and program come from the same immutable job snapshot.
+pub(crate) fn probe_for_selection(root: &Path, library: &Path, settings: &Value, row: &Value, release: &str)
+    -> Check<Option<Value>>
+{
+    if row["canActivate"] != true { return Ok(None); }
+    let target = row["route_id"].as_str().and_then(acpp::probe_target);
+    if row["reason"] != "not_running" && target.as_deref().is_none_or(|id| row["runningTargetId"] == id) {
+        return Ok(None);
+    }
+    let id = super::analysis::registered_id(row).ok_or("unsupported_model")?;
+    if row["release_id"] != release || !row["generation"].is_string() { return Err("selection_changed"); }
+    let job = crate::model_storage::sessions(root).pin().map_err(|_| "selection_changed")?;
+    let (entry, lease) = super::analysis::registered_weights(id, &job)?;
+    if row["generation"] != lease.generation() { return Err("generation_changed"); }
+    let build = route_build(row)?.ok_or("backend_unavailable")?;
+    drop(lease);
+    super::analysis::prepare(root, library, id, build, &entry.path, job)?;
+    let caps = crate::components::capabilities::refresh_analysis(root, library, settings, &entry);
+    let mut rows = caps["routes"].as_array().ok_or("route_missing")?.iter()
+        .filter(|r| r["route_id"] == row["route_id"]);
+    let probed = rows.next().ok_or("route_missing")?;
+    if rows.next().is_some() { return Err("ambiguous_route"); }
+    if ["generation", "release_id", "protocol", "abi", "revision"]
+        .iter().any(|&field| probed[field] != row[field]) { return Err("generation_changed"); }
+    if probed["plannedTargetId"].as_str() != target.as_deref().or_else(|| row["plannedTargetId"].as_str()) {
+        return Err("target_conflict");
+    }
+    if probed["runningReleaseId"] != release || probed["usable"] != true || probed["running"] != true {
+        return Err("probe_failed");
+    }
+    Ok(Some(probed.clone()))
+}
+
 fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_root: &Path, routes: &[Value], request: &Route,
     settings: &Value, snapshot: &Snapshot, inventory: Option<Arc<hw::LocalInventory>>) -> Check<Value>
 {
@@ -506,19 +542,7 @@ fn activate(sessions: &Arc<Sessions>, downloads: &crate::app::Downloads, models_
         route_id: request.route_id.clone(), session: request.session.clone(), request: request.request.clone(),
         resource: None, target_id,
     };
-    let first_selection = (row["family"] == "gigaam_asr" || row["analysisProfile"] == true)
-        && selection.session.is_empty() && selection.request.is_empty() && row["profile_slug"].is_null()
-        && (row["selectable"] == true || (row["canActivate"] == true && row["usable"] == true
-            && row["runningReleaseId"] == plan.selection().choices().iter()
-                .find(|choice| choice.unit_id == id).ok_or("missing_unit")?.release_id))
-        && row["packages"].as_array().is_some_and(|pkgs| pkgs.iter().any(|p| p["unitSelected"] == true
-            && p["generation"] == plan.generation() && p["selected"] == false));
-    let profile = if first_selection {
-        super::resolve_with(routes, &selection, None, |route|
-            super::registered(route) || super::analysis::registered_id(route).is_some())
-    } else {
-        super::resolve(routes, &selection, None)
-    }.map_err(|reason| match reason {
+    let profile = super::resolve_activation(routes, &selection).map_err(|reason| match reason {
         "missing_contract" => "missing_contract",
         "target_missing" => "target_missing",
         "target_conflict" => "target_conflict",
@@ -628,29 +652,18 @@ pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> 
     let inventory = tokio::task::spawn_blocking(hw::refresh_local_inventory).await.map_err(|_| "device_unknown")?;
     let mut caps = crate::components::capabilities::snapshot(&st, settings.clone()).await;
     tokio::task::spawn_blocking(move || {
-        if let Some(row) = caps["routes"].as_array().and_then(|rows| rows.iter().find(|r|
+        if caps["routes"].as_array().is_some_and(|rows| rows.iter().any(|r|
             r["route_id"] == request.route_id && (r["analysisProfile"] == true || r["family"] == "gigaam_asr"))) {
-            let model = super::analysis::registered_id(row);
             publish(&st.repo_root, &st.models_root, &mut caps);
-            if let Some(model) = model {
-                let row = caps["routes"].as_array().and_then(|rows| rows.iter().find(|r|
-                    r["route_id"] == request.route_id)).ok_or("route_missing")?;
-                if row["canActivate"] == true && row["reason"] == "not_running" {
-                    if row["release_id"] != request.release_id ||
-                        request.revision.as_ref().is_some_and(|revision| row["revision"] != *revision) ||
-                        request.target.as_ref().is_some_and(|target| row["requestedTargetId"] != *target &&
-                            row["plannedTargetId"] != *target) {
-                        return Err("selection_changed");
-                    }
-                    let job = sessions.pin().map_err(|_| "selection_changed")?;
-                    let (entry, lease) = super::analysis::registered_weights(model, &job)?;
-                    if row["generation"] != lease.generation() { return Err("generation_changed"); }
-                    let build = route_build(row)?.ok_or("backend_unavailable")?;
-                    drop(lease);
-                    super::analysis::prepare(&st.repo_root, &st.models_root, model, build, &entry.path, job)?;
-                    caps = crate::components::capabilities::refresh_analysis(&st.repo_root,
-                        &st.models_root, &settings, &entry);
-                }
+            let rows = caps["routes"].as_array_mut().ok_or("route_missing")?;
+            let mut matches = rows.iter_mut().filter(|r| r["route_id"] == request.route_id);
+            let row = matches.next().ok_or("route_missing")?;
+            if matches.next().is_some() { return Err("ambiguous_route"); }
+            if request.revision.as_ref().is_some_and(|revision| row["revision"] != *revision) ||
+                request.target.as_ref().is_some_and(|target| row["requestedTargetId"] != *target &&
+                    row["plannedTargetId"] != *target) { return Err("selection_changed"); }
+            if let Some(ready) = probe_for_selection(&st.repo_root, &st.models_root, &settings, row, &request.release_id)? {
+                *row = ready;
             }
         }
         activate(&sessions, &st.downloads, &st.models_root, caps["routes"].as_array().ok_or("route_missing")?,

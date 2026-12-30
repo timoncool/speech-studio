@@ -656,6 +656,48 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
 }
 
 /// Only server-owned routes are evidence. A previous snapshot requires a fresh live probe.
+/// Validate the proposed binding privately. Normal discovery and execution
+/// must keep rejecting an installed unit with no route bound to it yet.
+pub(crate) fn resolve_activation<'a>(
+    routes: &'a [Value], selection: &ProfileSelection,
+) -> Result<ProfileSnapshot, &'a str> {
+    let mut rows = routes.iter().filter(|r| r["route_id"] == selection.route_id);
+    let row = rows.next().ok_or("route_missing")?;
+    if rows.next().is_some() { return Err("ambiguous_route"); }
+    if row["analysisProfile"] != true || row["canActivate"] != true || row["usable"] != true
+        || row["running"] != true || row["runningReleaseId"] != row["release_id"]
+        || row["runningTargetId"] != row["plannedTargetId"] || analysis::registered_id(row).is_none() {
+        return resolve(routes, selection, None);
+    }
+    let packages = row["packages"].as_array().ok_or("packages_absent")?;
+    if packages.iter().any(|p| p["selected"] == true) {
+        return resolve(routes, selection, None);
+    }
+    let mut candidates = packages.iter().enumerate().filter(|(_, p)| p["unitSelected"] == true);
+    let (index, candidate) = candidates.next().ok_or("package_not_selected")?;
+    if candidates.next().is_some() || candidate["selected"] != false || candidate["installed"] != true
+        || candidate["restartRequired"] != false || candidate["targetId"] != row["plannedTargetId"]
+        || ["generation", "route_id", "revision", "release_id", "protocol", "abi", "files"]
+            .iter().any(|&field| row[field].is_null() || candidate[field] != row[field]) {
+        return Err("generation_changed");
+    }
+    // Run the same registration, file, parameter and device checks as a job.
+    // This copy is never published or passed to commit_profile.
+    let mut proposal = row.clone();
+    proposal["packages"][index]["selected"] = true.into();
+    resolve(&[proposal], selection, None).map_err(|code| match code {
+        "missing_contract" => "missing_contract",
+        "invalid_parameter" => "invalid_parameter",
+        "target_conflict" => "target_conflict",
+        "unknown_request_parameter" => "unknown_request_parameter",
+        "unknown_session_parameter" => "unknown_session_parameter",
+        "package_conflict" => "package_conflict",
+        "device_changed" => "device_changed",
+        "unsupported_abi" => "unsupported_abi",
+        _ => "route_unavailable",
+    })
+}
+
 pub(crate) fn resolve<'a>(
     routes: &'a [Value], selection: &ProfileSelection, previous: Option<&ProfileSnapshot>,
 ) -> Result<ProfileSnapshot, &'a str> {

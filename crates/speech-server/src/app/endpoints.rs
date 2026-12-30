@@ -480,6 +480,17 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
             snapshot.total_ram.checked_sub(snapshot.used_ram)
         } else { None };
         let resources = devices::Resources::read(&inventory, &planned, ram).map_err(device_error)?;
+        let preview = crate::engines::acpp::probe_lane(&route, &planned, &inventory, ||
+            profiles::packages::probe_for_selection(&st.repo_root, &st.models_root, &settings, &row, &release))?;
+        if let Some(mut ready) = preview {
+            if row.get("deviceRevision").is_some() {
+                super::capabilities_api::device_state(&mut ready, &sessions.device_status(&route).map_err(device_error)?);
+                if ready["deviceRevision"] != row["deviceRevision"] { return Err("selection_changed"); }
+            }
+            let (_, addressed) = resolve_card(&ready, &target)?;
+            if addressed["targetId"] != planned { return Err("target_conflict"); }
+            row = ready;
+        }
         row["plannedTargetId"] = json!(planned);
         row["requestedTargetId"] = json!(target);
         for field in ["release_id", "protocol", "abi", "generation"] {
@@ -488,7 +499,7 @@ async fn device_selection(st: AppState, selection: profiles::ProfileSelection, r
         }
         result["session"] = json!(selection.session);
         result["request"] = json!(selection.request);
-        let profile = profiles::resolve(std::slice::from_ref(&row), &selection, None)
+        let profile = profiles::resolve_activation(std::slice::from_ref(&row), &selection)
             .map_err(|_| "route_unavailable")?;
         let _mutation = st.downloads.begin_mutation(None).map_err(|_| "busy")?;
         let _gate = crate::engines::acpp::try_one_at_a_time(row["planned_backend"].as_str().ok_or("backend_unavailable")?)

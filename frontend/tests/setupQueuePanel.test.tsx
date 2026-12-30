@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { mount } from "./support/mounted";
 import ModelsSection from "../src/components/setup/ModelsSection";
 import FirstRun from "../src/components/setup/FirstRun";
+import DownloadQueuePanel from "../src/components/setup/DownloadQueuePanel";
 import { api, BASE, type DownloadJob, type QueueJob, type SetupStatus } from "../src/lib/api";
 import { MAT3 } from "../src/lib/speech";
 import i18n from "../src/lib/i18n";
@@ -177,6 +178,48 @@ function action(container: HTMLElement, label: string, id: string) {
   if (!button) throw new Error(label + ": " + id);
   return button;
 }
+
+it("refreshes window participation without replacing the physical attempt or its progress", async () => {
+  const joined: QueueJob = { ...a, subscribers: 2, subscription: "joined" };
+  const paused: QueueJob = { ...joined, subscribers: 1, subscription: "paused", downloaded: 43 };
+  const panel = (revision: number, job: QueueJob) => {
+    status = { ...status, active: job, queue: { revision, items: [job] } };
+    return <DownloadQueuePanel status={status} refresh={refresh} onResume={vi.fn()} />;
+  };
+  const { container, rerender } = await mount(panel(1, joined));
+  expect(container.textContent).toContain(i18n.t("packageSubscribers.count", { n: "2" }));
+  const pause = action(container, i18n.t("packageSubscribers.pause"), "audio8");
+  await act(async () => { pause.click(); pause.click(); });
+  await rerender(panel(2, paused));
+  expect(container.textContent).toContain(i18n.t("packageSubscribers.paused"));
+  expect(container.textContent).toContain(i18n.t("packageSubscribers.other"));
+  expect(container.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow")).toBe("43");
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  await act(async () => action(container, i18n.t("packageSubscribers.resume"), "audio8").click());
+  await rerender(panel(3, joined));
+  await act(async () => action(container, i18n.t("packageSubscribers.cancel"), "audio8").click());
+  await rerender(panel(4, { ...paused, subscription: "cancelled" }));
+  expect(container.textContent).toContain(i18n.t("packageSubscribers.cancelled"));
+  expect(container.querySelector("button")).toBeNull();
+  expect(container.querySelector('[role="progressbar"]')).not.toBeNull();
+  expect(refresh).toHaveBeenCalledTimes(3);
+  expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([[joined, "pause"], [paused, "resume"], [joined, "cancel"]]);
+});
+
+it("protects other windows and only offers cancellation in the queue", async () => {
+  const viewer: QueueJob = { ...a, subscribers: 2, subscription: "other" };
+  const queued: QueueJob = { ...b, subscribers: 2, subscription: "joined" };
+  status = { ...status, active: viewer, queue: { revision: 1, items: [viewer, queued] } };
+  const { container, rerender } = await mount(<DownloadQueuePanel status={status} refresh={refresh} onResume={vi.fn()} />);
+  expect(container.querySelectorAll("button")).toHaveLength(1);
+  await act(async () => action(container, i18n.t("packageSubscribers.cancel"), q8).click());
+  const single = { ...viewer, subscribers: 1 };
+  status = { ...status, active: single, queue: { revision: 2, items: [single, { ...queued, subscription: "cancelled" }] } };
+  await rerender(<DownloadQueuePanel status={status} refresh={refresh} onResume={vi.fn()} />);
+  expect(container.querySelectorAll("li")[1].querySelector("button")).toBeNull();
+  await act(async () => action(container, i18n.t("downloads.pause"), "audio8").click());
+  expect(vi.mocked(api.setupQueueAction).mock.calls).toEqual([[queued, "cancel"], [single, "pause"]]);
+});
 
 it("orders A/B/C, removes only B and restores C without replay", async () => {
   catalogueReads(2, 3);

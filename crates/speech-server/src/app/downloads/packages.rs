@@ -58,6 +58,12 @@ impl Downloads {
     }
 
     pub(crate) fn package(&self, target: Target, folder: Option<&Path>) -> Result<Option<DownloadJob>, DlError> {
+        self.package_for(target, folder, None)
+    }
+
+    pub(crate) fn package_for(&self, target: Target, folder: Option<&Path>, window: Option<uuid::Uuid>)
+        -> Result<Option<DownloadJob>, DlError>
+    {
         if target.digest.len() != 64 || !target.digest.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
             || [&target.unit_id, &target.release_id, &target.variant].iter().any(|s| s.trim().is_empty())
             || folder.is_some() && (!target.offline || !matches!(target.action, Action::Install | Action::Repair | Action::Update)) {
@@ -88,7 +94,7 @@ impl Downloads {
             plan.import_from_dir(stage.path()).map_err(failure)?;
             Ok(None)
         } else {
-            plan.execute(self).map_err(failure)
+            plan.execute_for(self, window).map_err(failure)
         }
     }
 }

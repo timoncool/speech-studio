@@ -21,7 +21,7 @@ pub(super) use placement::{VoicePlacement, voice_stage_target};
 pub(super) use placement::stage_target;
 #[cfg(test)]
 mod device_tests;
-pub(crate) use placement::{instance_config, open_device, DeviceSession};
+pub(crate) use placement::{instance_config, open_device, probe_lane, probe_target, DeviceSession};
 pub(crate) use super::prepared_server::{server_root, server_under_gate};
 
 /// How long a start may take before the server answers `/health` (it loads no model at start).
@@ -391,7 +391,7 @@ fn smart_turn_under_gate(
     Ok((p as f32 > threshold as f32, p))
 }
 
-pub(super) fn recognition_target(repo: &Path, build: Build, model: &str, snapshot: &JobSnapshot)
+pub(crate) fn recognition_target(repo: &Path, build: Build, model: &str, snapshot: &JobSnapshot)
     -> Result<Option<String>, String>
 {
     // Placement plans before the catalogue is loaded. Use the same route identity

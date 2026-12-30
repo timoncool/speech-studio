@@ -17,6 +17,9 @@ use super::engine_setup::repair::Prepared;
 use crate::speech::dictionary_download::{self, Consent, Dictionary};
 
 mod queue;
+mod subscriptions;
+#[cfg(test)]
+mod subscription_tests;
 mod model_events;
 #[cfg(test)]
 pub(super) mod model_tests;
@@ -89,6 +92,8 @@ struct PersistentState {
     active: Option<DownloadJob>,
     #[serde(default)]
     queue: QueueSnapshot,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subscriptions: Vec<subscriptions::Subscription>,
 }
 
 const RUNNING: u8 = 0;
@@ -213,7 +218,7 @@ impl Downloads {
                 .map_err(|e| e.to_string())
                 .and_then(|value| {
                     let valid = value.as_object().is_some_and(|object| {
-                        object.contains_key("active") && object.keys().all(|key| key == "active" || key == "queue")
+                        object.contains_key("active") && object.keys().all(|key| matches!(key.as_str(), "active" | "queue" | "subscriptions"))
                     });
                     if !valid {
                         return Err("unknown download state format".to_owned());
@@ -236,7 +241,8 @@ impl Downloads {
         let interrupted = recover_interrupted(&mut state);
         let migrate = state.queue.items.is_empty() && state.active.is_some();
         let waiting = state.interrupt_waiters();
-        if interrupted || migrate || waiting {
+        if interrupted || migrate || waiting || !state.subscriptions.is_empty() {
+            state.subscriptions.clear();
             state.queue.record(state.active.as_ref());
             let saved = crate::model_storage::writer(repo_root)
                 .and_then(|_permit| persist(&state_path, &state).map_err(DlError::from));
@@ -309,7 +315,11 @@ impl Downloads {
     }
 
     pub(super) fn enqueue_generation(&self, plan: &super::component_sessions::Plan) -> Result<DownloadJob, DlError> {
-        self.enqueue(Vec::new(), None, None, None, Some(plan.token()?), |run| {
+        self.enqueue_generation_for(plan, None)
+    }
+
+    pub(crate) fn enqueue_generation_for(&self, plan: &super::component_sessions::Plan, window: Option<uuid::Uuid>) -> Result<DownloadJob, DlError> {
+        self.enqueue_for(Vec::new(), None, None, None, Some(plan.token()?), window, |run| {
             std::thread::Builder::new().name("setup-download".into()).spawn(run).map(|_| ())
         })
     }
@@ -444,6 +454,7 @@ impl Downloads {
             if model && job.status == DownloadStatus::Completed && !job.dictionary() {
                 crate::app::hub::setup_ready();
             }
+            state.clear_subscriptions(id, attempt);
             state.queue.record(state.active.as_ref());
         }
     }
