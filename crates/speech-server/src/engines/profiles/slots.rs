@@ -111,7 +111,25 @@ tasks! {
     Duplex: "duplex", Vec<f32> => Vec<f32>;
 }
 
+// Each decoder returns a whole hypothesis, never a space-joined delta. The
+// stable offset counts UTF-8 bytes in this hypothesis, not tokenizer pieces.
+pub(crate) struct ConfuciusHypothesis {
+    pub text: String,
+    pub stable_bytes: usize,
+}
+
+pub(crate) trait ConfuciusDecoder: Send {
+    fn open(&mut self, session: &super::Fields, request: &super::Fields, cancelled: Cancel<'_>) -> Check<()>;
+    fn feed(&mut self, pcm16k: &[f32], language: &str, cancelled: Cancel<'_>) -> Check<ConfuciusHypothesis>;
+    fn finish(self: Box<Self>, cancelled: Cancel<'_>) -> Check<String>;
+}
+
 pub(crate) enum LiveFrame {
+    #[cfg(speech_profile = "confucius")]
+    OpenConfucius {
+        profile: ProfileSnapshot,
+        decoder: Box<dyn ConfuciusDecoder>,
+    },
     OpenConversion { target: Recording, seed: u64, stop: std::sync::Arc<std::sync::atomic::AtomicBool> },
     Convert { pcm16k: Vec<f32> },
     OpenGiga { server: std::sync::Arc<acpp_server::Server>, model: &'static str, lang: String },
@@ -336,6 +354,10 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 return Err("unsupported_stage");
             }
             match registration.unit {
+                #[cfg(speech_profile = "confucius")]
+                Unit::Unavailable if slug == "confucius" && route.engine == "audio.cpp"
+                    && route.family == super::confucius::FAMILY && route.task == "asr"
+                    && super::confucius::MODELS.contains(&route.model) => {}
                 Unit::Unavailable if slug == "gradium" && stage == "tts" && route.task == "tts"
                     && route.engine == "audio.cpp" && route.family == "gradium_phonon"
                     && route.mode == Mode::Streaming => {}
@@ -389,13 +411,15 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let sidon_variants = slug == "sidon" && prior.route.model != route.model;
                 let mean_variants = slug == "meanvc2" && prior.route.model != route.model;
                 let fluid_variants = slug == "fluid" && prior.route.model != route.model;
+                let confucius_variants = slug == "confucius" && prior.route.model != route.model
+                    && route.family == "confucius4_r2t2" && prior.route.family == route.family;
                 let instrument_variants = slug == "deformer" && prior.route.model != route.model;
                 let giga_variants = slug == "delta_giga_asr" && prior.route.model != route.model
                     && route.family == "gigaam_asr" && prior.route.family == route.family;
                 let small_variants = slug == "zonos_small" && prior.route.model != route.model
                     && route.family == "zonos3_small" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
-                    && !beat_variants && !mean_variants && !giga_variants && !fluid_variants
+                    && !beat_variants && !mean_variants && !giga_variants && !fluid_variants && !confucius_variants
                     && !sidon_variants && !instrument_variants && !small_variants && !(slug == "gradium" && prior.route.model != route.model)
                     && !(slug == "neutts" && route.mode != prior.route.mode))
                 {
@@ -432,7 +456,7 @@ pub(super) fn listening_routes() -> impl Iterator<Item = &'static Route> {
 pub(super) fn add_unavailable_listening(rows: &mut Vec<Value>) {
     for slot in SLOTS.iter() {
         let registration = &slot.registration;
-        if registration.unit != Unit::Unavailable || (registration.handler.window() != "asr" && slot.slug != "fluid")
+        if registration.unit != Unit::Unavailable || (registration.handler.window() != "asr" && !matches!(slot.slug, "fluid" | "confucius"))
             || rows.iter().any(|row| matches(registration, row))
         {
             continue;
@@ -521,14 +545,18 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
             (r.verify)(row)?;
         }
         if matches!(slot.slug, "meanvc2" | "rvc" | "neutts") { return Err("missing_release"); }
-        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid" | "voxtream" | "drama_nv") {
+        if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid" | "confucius" | "voxtream" | "drama_nv") {
             let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
             let row = matching.next().ok_or("route_missing")?;
             if !matches(r, row) || super::route_id(row) != selection.route_id {
                 return Err("route_changed");
             }
-            if matches!(slot.slug, "drama_nv" | "fluid") && matching.next().is_some() {
+            if matches!(slot.slug, "drama_nv" | "fluid" | "confucius") && matching.next().is_some() {
                 return Err("ambiguous_route");
+            }
+            #[cfg(speech_profile = "confucius")]
+            if slot.slug == "confucius" {
+                super::confucius::validate(selection, row)?;
             }
             #[cfg(speech_profile = "fluid")]
             if slot.slug == "fluid" {
@@ -596,11 +624,16 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                         routes[index]["profile_slug"] = Value::Null;
                         routes[index]["profile_stage"] = Value::Null;
                     }
-                    if matches!(slot.slug, "fluid" | "gradium") || (slot.slug == "voxtream" && reason == "missing_release") {
+                    if matches!(slot.slug, "fluid" | "gradium" | "confucius") || (slot.slug == "voxtream" && reason == "missing_release") {
                         routes[index]["profile_slug"] = slot.slug.into();
                         routes[index]["profile_stage"] = window.into();
                     }
-                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium" | "voxtream" | "deformer" | "drama_nv" | "neutts") {
+                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "confucius" | "gradium" | "voxtream" | "deformer" | "drama_nv" | "neutts") {
+                        if slot.slug == "confucius" {
+                            routes[index]["runningReleaseId"] = Value::Null;
+                            routes[index]["runningTargetId"] = Value::Null;
+                            routes[index]["languages"] = Value::Null;
+                        }
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }
@@ -676,7 +709,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
         T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug,
-            "sidon" | "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium" | "deformer" | "zonos_small" | "neutts")
+            "sidon" | "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "confucius" | "gradium" | "deformer" | "zonos_small" | "neutts")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };

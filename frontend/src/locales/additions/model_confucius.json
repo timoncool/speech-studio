@@ -1,0 +1,44 @@
+{
+  "en": {
+    "modelConfucius": {
+      "offline": "File recognition · Confucius4-R2T2 {{variant}}",
+      "live": "Live recognition · Confucius4-R2T2 {{variant}}",
+      "missing": "No verified release pairs these weights with a compatible recognition engine."
+    }
+  },
+  "ru": {
+    "modelConfucius": {
+      "offline": "Распознавание файла · Confucius4-R2T2 {{variant}}",
+      "live": "Распознавание в реальном времени · Confucius4-R2T2 {{variant}}",
+      "missing": "Нет проверенной поставки этих весов с совместимым движком распознавания."
+    }
+  },
+  "es": {
+    "modelConfucius": {
+      "offline": "Reconocimiento de archivos · Confucius4-R2T2 {{variant}}",
+      "live": "Reconocimiento en directo · Confucius4-R2T2 {{variant}}",
+      "missing": "No hay una versión verificada que combine estos pesos con un motor de reconocimiento compatible."
+    }
+  },
+  "fr": {
+    "modelConfucius": {
+      "offline": "Reconnaissance de fichiers · Confucius4-R2T2 {{variant}}",
+      "live": "Reconnaissance en direct · Confucius4-R2T2 {{variant}}",
+      "missing": "Aucune version vérifiée ne réunit ces poids et un moteur de reconnaissance compatible."
+    }
+  },
+  "pt": {
+    "modelConfucius": {
+      "offline": "Reconhecimento de arquivos · Confucius4-R2T2 {{variant}}",
+      "live": "Reconhecimento ao vivo · Confucius4-R2T2 {{variant}}",
+      "missing": "Nenhuma versão verificada combina estes pesos com um mecanismo de reconhecimento compatível."
+    }
+  },
+  "zh": {
+    "modelConfucius": {
+      "offline": "文件识别 · Confucius4-R2T2 {{variant}}",
+      "live": "实时识别 · Confucius4-R2T2 {{variant}}",
+      "missing": "尚无经过验证且包含这些权重和兼容识别引擎的版本。"
+    }
+  }
+}

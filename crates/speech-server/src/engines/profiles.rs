@@ -258,7 +258,7 @@ fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> 
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
                 | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"
                 | "temperature" | "top_p" | "guidance_scale" | "acoustic_guidance_scale"
-                | "mog_guidance_scale" | "speaking_rate" | "audio_chunk_overlap_sec"),
+                | "mog_guidance_scale" | "speaking_rate" | "audio_chunk_overlap_sec" | "chunk_size_ms"),
             Parameter::Signed(_) => matches!(key.as_str(), "semitone_shift" | "frames_after_eos"),
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
@@ -345,6 +345,10 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "confucius")]
+    if confucius::matches(row) {
+        return confucius::rules(row, has);
+    }
     #[cfg(speech_profile = "deformer")]
     if deformer::matches(row) && has("request_params", "audio_chunk_overlap_sec") {
         return deformer::rules();
@@ -513,6 +517,8 @@ impl ProfileSelection {
             return Err("route_changed");
         }
         if let Some((_, slots::Unit::Unavailable)) = slots::listening(row) {
+            #[cfg(speech_profile = "confucius")]
+            if confucius::matches(row) { confucius::validate(self, row)?; }
             return Err("missing_release");
         }
         if self.resource.is_some() {
@@ -857,7 +863,8 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
             Some("asr") if row["mode"] == "streaming" => "asr",
             _ => continue,
         };
-        let reason = if stage == "conversion" && row["selection_reason"] == "missing_release" {
+        let reason = if (stage == "conversion" || row["profile_slug"] == "confucius")
+            && row["selection_reason"] == "missing_release" {
             Some("missing_release")
         } else if row["profile_stage"] != "live" && LiveProfile::builtin(row).is_none() {
             Some("missing_contract")
