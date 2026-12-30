@@ -1,4 +1,17 @@
 {
+  "tr": {
+    "fk019": {
+      "take": "Çekim {{n}}",
+      "managed": "Performansa bağlı. Yalnızca dinleyebilirsiniz.",
+      "historical": "Geçmiş bir performansa ait çekim. Yalnızca dinleyebilirsiniz.",
+      "unknown": "Bu çekimi kontrol etmek için projeyi yenileyin.",
+      "detach": "Performanstan ayır",
+      "noLease": "Çekimi yalnızca etkin yazar ayırabilir.",
+      "confirm": "{{n}} numaralı çekim performanstan ayrılsın mı? Ses kaydı ve geçmişi korunacak. Ardından çekimi bağımsız olarak düzenleyebilirsiniz.",
+      "failed": "Ayırma işlemi doğrulanamadı. Projeyi yenileyip çekimi kontrol edin.",
+      "blocked": "Seçimde korumalı çekimler var. Yalnızca düzenlenebilir blokları seçin."
+    }
+  },
   "en": {
     "fk019": {
       "take": "Take {{n}}",

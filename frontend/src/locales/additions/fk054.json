@@ -1,4 +1,23 @@
 {
+  "tr": {
+    "speech": {
+      "corpusSets": {
+        "ru_drama_ipa": "Drama: Rusça telaffuz denemesi"
+      }
+    },
+    "fk054": {
+      "mode": "Deneme modu",
+      "plain": "Fonemsiz kontrol (plain)",
+      "ipa": "IPA fonemleri",
+      "compat": "IPA uyumluluğu (compat)",
+      "platform": "Drama için doğrulanmış bir Windows DLL dosyası gerekir.",
+      "unavailable": "Mod kullanılamıyor: {{reason}}",
+      "invalid": "Deneme verileri doğrulanamıyor (missing_contract).",
+      "wire": "Motor girdisi",
+      "forecast": "Tahmini metin, ölçülmüş bir sonuç değil",
+      "sent": "DLL {{version}} sürümüne gönderildi. Telaffuz değerlendirilmedi."
+    }
+  },
   "en": {
     "speech": {
       "corpusSets": {

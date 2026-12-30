@@ -1,4 +1,11 @@
 {
+  "tr": {
+    "modelConfucius": {
+      "offline": "Dosyadan konuşma tanıma · Confucius4-R2T2 {{variant}}",
+      "live": "Canlı konuşma tanıma · Confucius4-R2T2 {{variant}}",
+      "missing": "Bu ağırlıkları uyumlu bir konuşma tanıma motoruyla eşleştiren doğrulanmış bir sürüm yok."
+    }
+  },
   "en": {
     "modelConfucius": {
       "offline": "File recognition · Confucius4-R2T2 {{variant}}",

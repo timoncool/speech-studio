@@ -1,4 +1,30 @@
 {
+  "tr": {
+    "idea01": {
+      "title": "Seslendirme kadrosunu dinle",
+      "hint": "Her sahne için art arda gelen replikleri seçin, ardından bir veya daha fazla rolün sesini değiştirin. Uyguladığınızda kadro kitabın tamamında değişir, mevcut çekimler korunur.",
+      "scenes": "Sahne seçimi",
+      "hidden": "Gizli",
+      "cloud": "Bulut motoru hariç tutuldu",
+      "override": "Bloğa veya dile atanan ses önceliklidir",
+      "keep": "Mevcut sesi koru",
+      "plan": "Önizleme planını kontrol et",
+      "render": "Önizlemeleri hazırla",
+      "summary": "Gereken yeni örnek sayısı: {{n}}. Tahmini süre: {{seconds}} saniye. Yerel ve ücretsiz.",
+      "unknown": "bilinmiyor",
+      "scene": "Sahne {{n}}",
+      "original": "A · Mevcut",
+      "draft": "B · Deneme",
+      "apply": "B kadrosunu uygula",
+      "stale": "Girdiler değişti. Planı yeniden kontrol edin.",
+      "audioError": "Örnek oynatılamadı.",
+      "unavailable": "Kullanılamıyor: {{reason}}",
+      "voice": "Ses eksik veya uyumsuz",
+      "model": "Motor veya model kullanılamıyor",
+      "silent": "Seslendirilecek metin yok",
+      "reference": "Referans veya devam kaydı kullanılamıyor"
+    }
+  },
   "en": {
     "idea01": {
       "title": "Audition cast",

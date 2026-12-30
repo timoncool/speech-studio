@@ -1,4 +1,10 @@
 {
+  "tr": {
+    "fk051": {
+      "source": "IPA notları içeren özgün metin (notlar seslendirilmez)",
+      "stale": "Bazı IPA notları için Anlatım bölümünde metni yeniden seçin."
+    }
+  },
   "en": { "fk051": { "source": "Original with IPA notes (not spoken)", "stale": "Some IPA notes need a new selection in Delivery." } },
   "ru": { "fk051": { "source": "Исходник с заметками МФА (не озвучиваются)", "stale": "Для некоторых заметок МФА заново выделите текст в окне подачи." } },
   "zh": { "fk051": { "source": "带国际音标注释的原文（注释不朗读）", "stale": "部分音标注释需要在朗读设置中重新选择文字。" } },

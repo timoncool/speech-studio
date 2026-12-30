@@ -1,4 +1,35 @@
 {
+  "tr": {
+    "directorReviewUi": {
+      "open": "Yönetmen raporunu aç",
+      "report": "Yönetmen raporu",
+      "wholeBook": "Kitabın tamamı",
+      "selection": "Seçili bloklar",
+      "thresholdPercent": "Eşik (%)",
+      "run": "İncelemeyi başlat",
+      "recalculate": "Yeniden hesapla",
+      "invalidSelection": "Geçerli bir bölüm veya blok grubu seçin.",
+      "invalidThreshold": "Sıfırdan büyük bir eşik değeri girin.",
+      "loading": "Kontrol ediliyor…",
+      "noAudio": "Ses yok",
+      "noTimings": "Sözcük zamanlamaları yok",
+      "tooFewWords": "Sözcük sayısı yetersiz",
+      "noPeers": "Karşılaştırılabilir blok yok",
+      "staleReport": "Rapor güncel değil. Devam etmek için yeniden hesaplayın.",
+      "requestFailed": "İstek başarısız oldu. Tekrar deneyin.",
+      "playbackFailed": "Önizleme kullanılamıyor. Yeniden hesaplayıp tekrar deneyin.",
+      "coverage": "Ölçülen blok sayısı: {{checked}} / {{total}}",
+      "tempoWithPauses": "Duraklamalarla: {{wpm}} sözcük/dk",
+      "tempoWithoutLongPauses": "Uzun duraklamalar hariç: {{wpm}} sözcük/dk",
+      "neighborDelta": "Komşu bloğa göre: %{{percent}}",
+      "approvedDelta": "Onaylı bloklara göre: %{{percent}}",
+      "jumpToBlock": "{{block}} bloğuna git",
+      "signalAt": "Sinyal zamanı: {{time}}",
+      "listenJoin": "{{from}} ile {{to}} arasındaki geçişi dinle",
+      "seekJoin": "Geçiş içinde bir konuma git",
+      "morePreviews": "Önizlemeleri yükle (kalan: {{remaining}})"
+    }
+  },
   "en": {
     "directorReviewUi": {
       "open": "Open director’s report",

@@ -1,4 +1,27 @@
 {
+  "tr": {
+    "clipCompare": {
+      "add": "Kliple kör karşılaştırma",
+      "remove": "Karşılaştırmayı kaldır",
+      "scope": "Klibi yalnızca dinleyebilirsiniz. Hızlı aktarımda seçili aralık veya taslak değil, mevcut ses kullanılmaya devam eder.",
+      "source": "Kaynak klip",
+      "current": "Mevcut kayıt",
+      "original": "Özgün kayıt",
+      "start": "Başlangıç (örnek)",
+      "end": "Bitiş (örnek)",
+      "draft": "Klip dökümü taslağı",
+      "prepare": "Klibi kontrol et",
+      "modes": "Uyumlu modlar (yalnızca bilgi amaçlı)",
+      "timbre": "Yalnızca ses rengi",
+      "refText": "Dökümle birlikte",
+      "none": "Uyumlu mod yok",
+      "use": "Karşılaştırma için kullan",
+      "side": "Kayıt {{n}}",
+      "generated": "Hızlı aktarım · Qwen3-TTS Base · yalnızca ses rengi",
+      "reveal": "Kayıtların kimliğini göster",
+      "limits": "WeSpeaker aksanı veya doğallığı değil, ses benzerliğini ölçer. Hızlı aktarım için puan verilmez."
+    }
+  },
   "en": {
     "clipCompare": {
       "add": "Blind comparison with a clip",

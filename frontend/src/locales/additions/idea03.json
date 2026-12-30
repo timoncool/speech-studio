@@ -1,4 +1,16 @@
 {
+  "tr": {
+    "idea03": {
+      "title": "Konuşma süresi tahminleri",
+      "forecast": "Tahmin: {{seconds}} sn · {{source}} · {{samples}} örnek",
+      "voice": "ses",
+      "table": "yaklaşık değerler tablosu",
+      "window": "Zaman aralığı: {{seconds}} sn",
+      "unknownWindow": "Zaman aralığı bilinmiyor",
+      "overflow": "Zaman aralığını aşıyor",
+      "spread": "Tahminler arasındaki fark: {{seconds}} sn"
+    }
+  },
   "en": { "idea03": { "title": "Speech forecasts", "forecast": "Estimate: {{seconds}} s · {{source}} · {{samples}} samples", "voice": "voice", "table": "approximate table", "window": "Window: {{seconds}} s", "unknownWindow": "Window unknown", "overflow": "Exceeds window", "spread": "Spread: {{seconds}} s" } },
   "ru": { "idea03": { "title": "Прогнозы речи", "forecast": "Прогноз: {{seconds}} с · {{source}} · опор: {{samples}}", "voice": "голос", "table": "приблизительная таблица", "window": "Окно: {{seconds}} с", "unknownWindow": "Окно неизвестно", "overflow": "Не помещается в окно", "spread": "Разброс: {{seconds}} с" } },
   "zh": { "idea03": { "title": "语音时长预测", "forecast": "预测：{{seconds}} 秒 · {{source}} · {{samples}} 个样本", "voice": "声音", "table": "近似表格", "window": "时间窗口：{{seconds}} 秒", "unknownWindow": "时间窗口未知", "overflow": "超出时间窗口", "spread": "偏差：{{seconds}} 秒" } },

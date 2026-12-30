@@ -1,4 +1,25 @@
 {
+  "tr": {
+    "idea07": {
+      "title": "Seçili kısmın konuşma tanıma sonuçlarını karşılaştır",
+      "engine": "Yerel motor",
+      "language": "Dil kodu (auto, en, …)",
+      "run": "Karşılaştırmayı başlat",
+      "wait": "Lütfen bekleyin…",
+      "stale": "Döküm değişti. Her iki sürümü gözden geçirip karşılaştırmayı yeniden başlatın.",
+      "invalid": "Sonuç bu istekle eşleşmiyor.",
+      "current": "Mevcut sürüm",
+      "hint": "Yalnızca işaretli değişiklikler uygulanacak. Konuşmacı adları düzenlendiği gibi kalacak. Önceki elle düzenlemeler işaretlenmemiş olabilir.",
+      "original": "Düzenlenmiş hâli",
+      "repeat": "Yeni tanıma sonucu",
+      "speaker": "Konuşmacı değişikliği",
+      "manual": "Elle düzenleme",
+      "protected": "Korumalı veya belirsiz",
+      "omitted": "Atlanmış — kaldır",
+      "keep": "Olduğu gibi bırak",
+      "apply": "Seçilenleri uygula ({{n}})"
+    }
+  },
   "en": {
     "idea07": {
       "title": "Compare recognition of selection",

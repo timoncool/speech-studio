@@ -1,4 +1,22 @@
 {
+  "tr": {
+    "speech": {
+      "epubModeGroup": "Dışa aktarma türü",
+      "epubAudioMode": "Ses dosyası",
+      "epubBookMode": "Eşzamanlı EPUB 3",
+      "epubModeHint": "EPUB, bölüm metinlerini, ses kayıtlarını ve sözcük ya da ifade vurgularını tek bir çevrimdışı kitapta birleştirir. Yalnızca kitabın tamamını veya tek bir bölümü içerir. Toplu işlem, bölme, ayrı ses kanalları ve ses kalitesi ayarları dikkate alınmaz.",
+      "epubNeedsVoiced": "EPUB için tüm görünür blokların seslendirilmesi gerekir. Eksik blokları onarın veya seslendirin. Bu blokları atlamak için ses dosyası seçeneğine geri dönün.",
+      "epubDone": "EPUB kitabı: {{file}}",
+      "epubDuration": "Ses süresi: {{time}}",
+      "epubSync": "Vurgulama hassasiyeti: {{sync}}",
+      "epubSync_word": "sözcük",
+      "epubSync_phrase": "ifade",
+      "epubSync_mixed": "karma (sözcük ve ifade)",
+      "epubPhraseLimit": "Bazı bloklarda sözcüklerin zamanlaması duyulan sözcüklerle karşılaştırılarak doğrulanmadığından vurgulama ifade düzeyinde yapılır. Kitap ifade düzeyinde eşzamanlı kalır.",
+      "epubManifest": "SHA-256 dosyası: {{file}}",
+      "epubInvalidResult": "Sunucu geçersiz bir EPUB sonucu döndürdü."
+    }
+  },
   "en": {
     "speech": {
       "epubModeGroup": "Export type",

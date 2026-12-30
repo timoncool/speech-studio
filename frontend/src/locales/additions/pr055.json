@@ -1,4 +1,24 @@
 {
+  "tr": {
+    "enginePairUi": {
+      "waitingBoth": "Her iki kayıt da bekleniyor…",
+      "incompletePair": "Karşılaştırma için her iki kayıt da gerekli.",
+      "qualityFailed": "Kayıtlardan biri kalite kontrolünden geçemedi.",
+      "sourceChanged": "Ses kaynağı değişti.",
+      "expiredPair": "Bu karşılaştırmanın süresi doldu.",
+      "refreshPair": "Karşılaştırmayı yenile",
+      "playbackFailed": "Bu kayıt oynatılamadı.",
+      "voteFailed": "Seçiminiz doğrulanamadı.",
+      "pairFailed": "Karşılaştırma hazırlanamadı.",
+      "linkedSource": "Bağlı kayıt",
+      "actualTake": "Varyant {{n}}: çekim {{take}}",
+      "actualReference": "Referans: {{name}}",
+      "noReference": "Referans yok",
+      "unavailableHistory": "Referans bilgileri kullanılamıyor",
+      "playVariant": "{{n}} numaralı varyantı oynat",
+      "pauseVariant": "{{n}} numaralı varyantı duraklat"
+    }
+  },
   "en": {
     "enginePairUi": {
       "waitingBoth": "Waiting for both recordings…",

@@ -1,4 +1,13 @@
 {
+  "tr": {
+    "modelReuse": {
+      "layer": "Çıkış katmanı",
+      "frames": "İleriye bakılacak kare sayısı",
+      "delay": "Kare sayısı: {{n}} ({{ms}} ms)",
+      "session": "RE-USE F32 · giriş sesini temizleme",
+      "hint": "İki ayardan birini değiştirdiğinizde yeni bir oturum başlar. İleriye bakılan her kare gecikmeyi 20 ms artırır. RE-USE, DPDFNet'ten bağımsız çalışır."
+    }
+  },
   "en": {
     "modelReuse": {
       "layer": "Exit layer",

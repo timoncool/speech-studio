@@ -1,4 +1,15 @@
 {
+  "tr": {
+    "speech": {
+      "exportScope": "Dışa aktarılacak kısım",
+      "exportCheckAgain": "Kaydet ve yeniden kontrol et",
+      "exportSkippedResult": "Dışa aktarma sırasında atlanan blok sayısı: {{n}}",
+      "exportWholeBook": "Kitabın tamamı",
+      "exportChapterOption": "Bölüm {{n}}: {{title}}",
+      "exportChapterGone": "Seçili bölüm artık yok. Başka bir bölüm seçin.",
+      "exportScopeEmpty": "Dışa aktarılacak görünür blok yok."
+    }
+  },
   "en": {
     "speech": {
       "exportScope": "Export selection",

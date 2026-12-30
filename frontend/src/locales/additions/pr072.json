@@ -1,4 +1,15 @@
 {
+  "tr": {
+    "settings": {
+      "voxcpm2": {
+        "hint": "VoxCPM2, 48 kHz hızında ses üretir. Ses klonlama için WAV biçiminde bir örnek gerekir. Döküm isteğe bağlıdır.",
+        "checking": "Motorun kullanılabilirliği kontrol ediliyor…",
+        "notRegistered": "Dosyalar indirilmiş olsa bile motor kayıtlı değil.",
+        "unavailable": "Motor geçici olarak kullanılamıyor: {{reason}}",
+        "ready": "VoxCPM2 konuşma sentezine hazır."
+      }
+    }
+  },
   "en": {
     "settings": {
       "voxcpm2": {

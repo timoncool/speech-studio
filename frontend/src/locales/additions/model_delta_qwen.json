@@ -1,4 +1,9 @@
 {
+  "tr": {
+    "modelDeltaQwen": {
+      "missingContract": "Bu sürümde, ses örneğinin dökümü yoksa metnin Qwen3 Base modeline nasıl iletileceğini seçemezsiniz."
+    }
+  },
   "en": {
     "modelDeltaQwen": {
       "missingContract": "This version cannot select how Qwen3 Base receives text when the voice sample has no transcript."

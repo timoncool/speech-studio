@@ -1,4 +1,11 @@
 {
+  "tr": {
+    "audio8Session": {
+      "latency": "Düşük gecikme varsayılan olarak kapalıdır. Bu ayarı değiştirdiğinizde yeni bir oturum başlar.",
+      "hint": "Audio8, metin bölümü bitmeden ses gönderebilir. Parça boyutu ayrı ayarlanır. Bu ayar tam WAV çıktısını değiştirmez.",
+      "unavailable": "Bu oturumda düşük gecikme seçeneği yok."
+    }
+  },
   "en": {
     "audio8Session": {
       "latency": "Low latency is off by default. Changing it starts a new session.",

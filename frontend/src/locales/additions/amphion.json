@@ -1,4 +1,20 @@
 {
+  "tr": {
+    "amphion": {
+      "profile": "Sonraki arama için Live profili",
+      "classic": "Klasik Live",
+      "model": "Tam çift yönlü · AmphionLive 9B FP8",
+      "blocked": "Tam çift yönlü mod kullanılamıyor. Klasik Live profilini seçin.",
+      "start": "Aramayı Live düğmesiyle başlatın.",
+      "compatible": "Uyumlu:",
+      "installed": "Yerel paket eksiksiz:",
+      "memory": "Bellek yeterli:",
+      "language": "Dil destekleniyor:",
+      "yes": "Evet",
+      "no": "Hayır",
+      "unknown": "Doğrulanmadı"
+    }
+  },
   "en": {
     "amphion": {
       "profile": "Live profile for the next call",

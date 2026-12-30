@@ -1,4 +1,9 @@
 {
+  "tr": {
+    "dramaNv": {
+      "unavailable": "Drama-3 RU/EN NVFP4 kullanılamıyor. Kullanım ve dağıtım hakları, güvenli bir kodek ve uyumlu bir GPU derlemesi henüz doğrulanmadı."
+    }
+  },
   "en": {
     "dramaNv": {
       "unavailable": "Drama-3 RU/EN NVFP4 is unavailable. Usage and distribution rights, a safe codec and a compatible GPU build have not been verified."

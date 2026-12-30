@@ -1,4 +1,10 @@
 {
+  "tr": {
+    "voices": {
+      "transferMissingModel": "Ses aktarım modelini Ayarlar bölümünden yükleyin.",
+      "transferExpired": "Bu önizleme artık kullanılamıyor. Yeni bir önizleme oluşturun."
+    }
+  },
   "en": { "voices": {
     "transferMissingModel": "Install the voice transfer model in Settings.",
     "transferExpired": "This preview is no longer available. Generate a new one."
