@@ -262,13 +262,27 @@ pub fn turn_finished(repo_root: &Path, models_root: &Path, piece: &[f32], thresh
     let build = build_for(crate::engines::models::server_choice(models_root, "tts_backend"))?;
     smart_turn_under_gate(build.backend(), live_backend, stop, threshold, |held| {
         let server = server_under_gate(repo_root, models_root, build, SMART_TURN, held)?;
-        let encoded = base64::engine::general_purpose::STANDARD.encode(crate::audio::wavio::encode_wav(piece, 16_000, 1));
-        let answer = server
-            .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), stop)
-            .map_err(|e| localize(&e))?;
-        let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
-        data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))
+        turn_probability(&server, piece, threshold, stop)
     })
+}
+
+pub(crate) fn live_turn(plan: &super::asr::ServerPlan, piece: &[f32], threshold: f64,
+    stop: &AtomicBool, held: Option<&str>) -> Result<bool, String> {
+    if held == Some(plan.key()) {
+        return Err(format!("Live ASR ↔ Smart Turn · audio.cpp/{}", plan.key()));
+    }
+    let _guard = one_at_a_time_or_cancel(plan.key(), stop)?;
+    let server = plan.instance()?;
+    Ok(turn_probability(&server, piece, threshold, stop)? > threshold)
+}
+
+fn turn_probability(server: &Arc<Server>, piece: &[f32], threshold: f64, stop: &AtomicBool) -> Result<f64, String> {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(crate::audio::wavio::encode_wav(piece, 16_000, 1));
+    let answer = server
+        .run_task(SMART_TURN, serde_json::json!({ "audio_base64": encoded, "options": { "threshold": threshold.to_string() } }), stop)
+        .map_err(|e| localize(&e))?;
+    let data = answer.get("custom_schema_output").or_else(|| answer.get("result").and_then(|r| r.get("custom_schema_output"))).and_then(|o| o.get("data"));
+    data.and_then(|d| d.get("probability")).and_then(Value::as_f64).ok_or_else(|| format!("Smart Turn answered without a probability: {answer}"))
 }
 
 #[cfg(test)]

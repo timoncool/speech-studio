@@ -58,6 +58,10 @@ impl HelperPlan {
 
     pub(crate) fn new(root: &Path, task: &str, helper: &dub_asr::tcpp::Helper) -> Result<Self, String> {
         let snapshot = acpp::audio_snapshot(root.parent().ok_or("transcribe: missing studio root")?)?;
+        Self::pinned(root, task, helper, snapshot)
+    }
+
+    pub(crate) fn pinned(root: &Path, task: &str, helper: &dub_asr::tcpp::Helper, snapshot: JobSnapshot) -> Result<Self, String> {
         let build = super::models::helper_build(root, task);
         TcppRoute::new(task, helper.id, build).check(&snapshot, task, build)?;
         let root = if helper.id == dub_tcpp::LANGID.id {
@@ -124,6 +128,37 @@ fn server_device(choice: &str) -> &'static str {
 }
 
 impl AsrChoice {
+    pub(crate) fn live_choice(&self, selection: &serde_json::Value, snapshot: &JobSnapshot,
+        auto: bool) -> Result<Self, String> {
+        let mut next = self.clone();
+        let asr = super::models::tcpp_stage(selection, "asr_backend");
+        let language = super::models::tcpp_stage(selection, "langid_backend");
+        if let Self::Server { model, models_root, .. } = self {
+            if model.id == acpp::NEMOTRON {
+                next = Self::Ggml { model, models_root: models_root.clone(), build: asr };
+            }
+        }
+        match &mut next {
+            Self::Ggml { build, model, models_root } => {
+                *build = asr;
+                TcppRoute::new("asr", model.id, asr).check(snapshot, "asr", asr)?;
+                *models_root = tcpp_asr::common_root(snapshot, models_root, asr, Some(model))?;
+                if auto && dub_asr::tcpp::told_the_language(model) && language != asr {
+                    return Err("unverified_route".into());
+                }
+            }
+            Self::CrisperWhisper { choice, build, .. } | Self::Server { choice, build, .. } => {
+                *choice = super::models::backend(selection, "asr_backend");
+                *build = language;
+            }
+        }
+        if auto && !matches!(&next, Self::Server { model, .. } | Self::Ggml { model, .. }
+            if !dub_asr::tcpp::told_the_language(model)) {
+            TcppRoute::new("langid", "langid", language).check(snapshot, "langid", language)?;
+        }
+        Ok(next)
+    }
+
     pub(crate) fn for_profile(repo: &Path, root: &Path, selection: &super::profiles::ProfileSelection, lang: &str)
         -> Result<Self, String>
     {
@@ -237,6 +272,18 @@ pub(crate) struct ServerPlan {
     snapshot: JobSnapshot,
     target: Option<String>,
     binding: serde_json::Value,
+    live: Option<Arc<LiveInstance>>,
+}
+
+struct LiveInstance {
+    server: Arc<acpp_server::Server>,
+    id: &'static str,
+}
+
+impl Drop for LiveInstance {
+    fn drop(&mut self) {
+        acpp::defer_unload_one(self.server.clone(), self.id);
+    }
 }
 
 impl ServerPlan {
@@ -254,10 +301,42 @@ impl ServerPlan {
     pub(crate) fn new(repo: &Path, root: &Path, build: acpp_server::asset::Build, id: &'static str,
         snapshot: JobSnapshot) -> Result<Self, String>
     {
-        let stage = if id == acpp::DIAR { "diar_backend" } else { "asr_backend" };
+        let stage = match id {
+            acpp::DIAR => "diar_backend",
+            acpp::SMART_TURN => "tts_backend",
+            _ => "asr_backend",
+        };
         let binding = snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())?;
         let target = acpp::DeviceSession::recognition_target(repo, build, id, &snapshot)?;
-        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding })
+        Ok(Self { repo_root: repo.into(), models_root: root.into(), build, id, snapshot, target, binding, live: None })
+    }
+
+    pub(crate) fn activate_live(mut self, stop: &LiveStop, current: Option<&Self>) -> Result<Self, String> {
+        if let Some(old) = current.filter(|old| old.id == self.id && old.key() == self.key() && old.build == self.build) {
+            let same = self.snapshot.same_live_plan(&old.snapshot, self.id, acpp::backend_key(self.build.backend()))
+                .map_err(|e| e.to_string())?;
+            if same {
+                self.live = old.live.clone();
+                self.instance()?;
+                return Ok(self);
+            }
+            return Err("busy".into());
+        }
+        if stop.stopped.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
+        let held = acpp::try_one_at_a_time(self.key()).ok_or("busy")?;
+        let server = self.open(&held, Some(stop))?;
+        self.live = Some(Arc::new(LiveInstance { server, id: self.id }));
+        Ok(self)
+    }
+
+    pub(crate) fn instance(&self) -> Result<Arc<acpp_server::Server>, String> {
+        let instance = self.live.as_ref().ok_or("missing_contract")?;
+        if !instance.server.alive() { return Err("generation_changed".into()); }
+        Ok(instance.server.clone())
+    }
+
+    pub(crate) fn target(&self) -> Option<&str> {
+        self.target.as_deref()
     }
 
     pub(crate) fn key(&self) -> &str {
@@ -290,7 +369,11 @@ impl ServerPlan {
 
     pub(crate) fn dispatch<T>(&self, receive: impl FnOnce(&Self) -> Result<T, String>) -> Result<T, String> {
         crate::jobs::check_cancelled()?;
-        let stage = if self.id == acpp::DIAR { "diar_backend" } else { "asr_backend" };
+        let stage = match self.id {
+            acpp::DIAR => "diar_backend",
+            acpp::SMART_TURN => "tts_backend",
+            _ => "asr_backend",
+        };
         if self.snapshot.audio_stage_binding(stage).map_err(|e| e.to_string())? != self.binding ||
             acpp::DeviceSession::recognition_target(&self.repo_root, self.build, self.id, &self.snapshot)? != self.target {
             return Err("selection_changed".into());
@@ -302,6 +385,7 @@ impl ServerPlan {
         -> Result<Arc<acpp_server::Server>, String>
     {
         let running = AtomicBool::new(false);
+        if self.live.is_some() { return self.instance(); }
         let cancel = stop.filter(|s| !s.finishing.load(Ordering::Acquire)).map_or(&running, |s| &s.stopped);
         self.dispatch(|plan| acpp::DeviceSession::recognition(&plan.repo_root, &plan.models_root, plan.build, plan.id,
             &plan.snapshot, &plan.target, cancel, held))
@@ -319,6 +403,7 @@ struct ServerUnloading {
 
 impl Drop for ServerUnloading {
     fn drop(&mut self) {
+        if self.plan.live.is_some() { return; }
         let Some(server) = self.last.take() else { return };
         if self.stop.is_some() || self.plan.target.is_some() {
             // Stop and switch join the listener. Even before stop, an error drops this Live file recogniser
@@ -411,7 +496,7 @@ fn server_recognition<S, T>(
             return Err(dub_asr::AsrError::Parakeet(crate::jobs::CANCELLED.to_string()));
         }
         match request(server) {
-            Err(e) if !retried && dropped(&e) && !cancelled() => {
+            Err(e) if !retried && dropped(&e) && !cancelled() && stop.is_none() => {
                 tracing::warn!("audiocpp_server dropped the recognition ({e}); asking once more");
                 retried = true;
             }
@@ -489,23 +574,24 @@ fn dropped(e: &dub_asr::AsrError) -> bool {
 }
 
 pub fn build_engine(choice: &AsrChoice, prompt: Option<String>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
-    build(choice, prompt, None, ServerPlan::for_choice(choice)?, true)
+    build(choice, prompt, None, ServerPlan::for_choice(choice)?, true, None)
 }
 
 pub(crate) fn planned_engine(choice: &AsrChoice, prompt: Option<String>, plan: Option<ServerPlan>, lang: &str)
     -> Result<Box<dyn dub_asr::AsrEngine>, String>
 {
-    build(choice, prompt, None, plan, matches!(lang.trim(), "" | "auto"))
+    build(choice, prompt, None, plan, matches!(lang.trim(), "" | "auto"), None)
 }
 
 /// The Live conversation's recogniser: `stop` is the conversation's stop flag, so a recogniser let go on Stop recording
 /// or on a change of the recogniser does not wait for the gate another stage may hold (see `ServerUnloading::drop`).
-pub fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
-    build(choice, None, Some(stop), ServerPlan::for_choice(choice)?, true)
+pub(crate) fn build_engine_live(choice: &AsrChoice, stop: Arc<LiveStop>, snapshot: JobSnapshot,
+    plan: Option<ServerPlan>, auto: bool) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+    build(choice, None, Some(stop), plan, auto, Some(snapshot))
 }
 
 fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>, plan: Option<ServerPlan>,
-    auto: bool) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
+    auto: bool, pinned: Option<JobSnapshot>) -> Result<Box<dyn dub_asr::AsrEngine>, String> {
     tracing::info!("recognition: {} [{}]", choice.label(), choice.describe());
     let repo = match choice {
         AsrChoice::Ggml { models_root, .. } => models_root.parent().ok_or("transcribe: missing studio root")?,
@@ -513,7 +599,10 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
     };
     let snapshot = match &plan {
         Some(plan) => plan.snapshot.clone(),
-        None => acpp::audio_snapshot(repo)?,
+        None => match pinned {
+            Some(snapshot) => snapshot,
+            None => acpp::audio_snapshot(repo)?,
+        },
     };
     let engine: Box<dyn dub_asr::AsrEngine> = match choice {
         AsrChoice::Ggml { models_root, build, model } => {
@@ -546,8 +635,12 @@ fn build(choice: &AsrChoice, prompt: Option<String>, stop: Option<Arc<LiveStop>>
             if stop.is_none() {
                 plan.wait()?;
             }
-            let held = recognition_gate(plan.key(), stop.as_deref())?;
-            let server = plan.open(&held, stop.as_deref())?;
+            let server = if plan.live.is_some() {
+                plan.instance()?
+            } else {
+                let held = recognition_gate(plan.key(), stop.as_deref())?;
+                plan.open(&held, stop.as_deref())?
+            };
             Box::new(ServerUnloading {
                 plan,
                 whisper,

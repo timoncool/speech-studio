@@ -538,6 +538,31 @@ impl JobSnapshot {
         })
     }
 
+    pub(crate) fn same_live_plan(&self, previous: &Self, model: &str, backend: &str) -> Result<bool> {
+        let (id, family, task, mode) = crate::components::capabilities::audio_specs().into_iter()
+            .find(|spec| spec.0 == model).context("model_missing")?;
+        let route = profiles::route_id(&serde_json::json!({"engine":"audio.cpp", "family":family,
+            "task":task, "mode":mode, "model":id, "planned_backend":backend}));
+        Ok(self.audio_assignment(&route)?.map(Assignment::plan_id)
+            == previous.0.devices.get(&route).map(Assignment::plan_id))
+    }
+
+    // Compare at admission, never while a confirmed instance is processing PCM.
+    pub(crate) fn live_devices(&self) -> Result<serde_json::Value> {
+        let _held = models::selection_writes();
+        let stages = ["asr_backend", "vad_backend", "langid_backend", "tts_backend"]
+            .map(|key| self.audio_stage_binding(key)).into_iter().collect::<Result<Vec<_>>>()?;
+        self.0.owner.access(|live| {
+            let mut routes = std::collections::BTreeMap::new();
+            for (route, intent) in &live.index.devices {
+                let token = live.devices.plans.get(route).map(Assignment::plan_id);
+                ensure!(token == self.0.devices.get(route).map(Assignment::plan_id), "selection_changed");
+                routes.insert(route, (intent.revision, token.map(|id| id.to_string())));
+            }
+            Ok(serde_json::json!([stages, routes]))
+        })
+    }
+
     pub(crate) fn audio_stage_binding(&self, stage: &str) -> Result<serde_json::Value> {
         Ok(models::stage_binding(&self.0.owner.models, stage)?)
     }

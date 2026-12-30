@@ -3,7 +3,7 @@
 //! loaded once for the whole recording. The phrases become the recording's first transcript when it stops; full
 //! recognition (speakers, exact words) runs as for any recording.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -15,6 +15,10 @@ use crate::app::Localize;
 use crate::app::component_sessions::{JobSnapshot, Sessions};
 use crate::audio::wavio::to_16k;
 use crate::engines::{acpp, asr::LiveStop};
+use crate::engines::asr::{HelperPlan, ServerPlan};
+
+#[cfg(test)]
+mod device_tests;
 
 #[cfg(test)]
 mod move_tests;
@@ -77,6 +81,8 @@ impl Drop for StageSession {
 
 #[derive(Clone, Default)]
 struct Binding {
+    devices: Option<Arc<LiveDevices>>,
+    choice: Option<AsrChoice>,
     cleanup: Option<Arc<StageSession>>,
     cleanup_route: Option<Value>,
     recognizer: Option<Arc<StageSession>>,
@@ -91,7 +97,6 @@ struct Binding {
     asr_route: Option<Value>,
     turn_route: Option<Value>,
     backend: String,
-    device_plan: Value,
     turn_plan: Option<Value>,
 }
 
@@ -115,6 +120,7 @@ impl Binding {
     }
 
     fn recognize(&mut self, choice: &AsrChoice, backend: &str) {
+        self.choice = Some(choice.clone());
         let (engine, model) = match choice {
             AsrChoice::Server { model, .. } if model.id != acpp::NEMOTRON =>
                 ("audio.cpp", acpp::live_id(model.id).unwrap_or(model.id)),
@@ -150,6 +156,9 @@ impl Audio {
 }
 
 struct Worker {
+    in_phrase: bool,
+    pending: bool,
+    device_error: Option<String>,
     turn_stop: Arc<AtomicBool>,
     guard: Guard,
     binding: Binding,
@@ -163,6 +172,55 @@ struct Worker {
 }
 
 static JOINED: std::sync::Condvar = std::sync::Condvar::new();
+
+struct Change(Arc<LiveStop>);
+
+impl Change {
+    fn reserve(stop: &Arc<LiveStop>, generation: u64) -> Result<Self, String> {
+        let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
+        let l = slot.as_mut().filter(|l| Arc::ptr_eq(stop, &l.stop)).ok_or("generation_changed")?;
+        let worker = l.worker.as_mut().filter(|w| w.generation == generation).ok_or("generation_changed")?;
+        if worker.pending { return Err("busy".into()); }
+        worker.pending = true;
+        let change = Self(stop.clone());
+        loop {
+            let available = slot.as_ref().filter(|l| Arc::ptr_eq(stop, &l.stop) && l.error.is_none())
+                .and_then(|l| l.worker.as_ref()).filter(|w| w.generation == generation);
+            if stop.stopped.load(Ordering::Acquire) || available.is_none() {
+                drop(slot);
+                return Err("generation_changed".into());
+            }
+            if !available.unwrap().in_phrase { return Ok(change); }
+            slot = JOINED.wait(slot).unwrap_or_else(|p| p.into_inner());
+        }
+    }
+}
+
+impl Drop for Change {
+    fn drop(&mut self) {
+        with(|l| {
+            if Arc::ptr_eq(&self.0, &l.stop) {
+                if let Some(w) = &mut l.worker { w.pending = false; }
+            }
+        });
+        JOINED.notify_all();
+    }
+}
+
+fn boundary(stop: &Arc<LiveStop>) -> Option<Binding> {
+    let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
+    loop {
+        let l = slot.as_mut().filter(|l| Arc::ptr_eq(stop, &l.stop))?;
+        let worker = l.worker.as_mut()?;
+        worker.in_phrase = false;
+        JOINED.notify_all();
+        if !worker.pending || stop.stopped.load(Ordering::Acquire) {
+            worker.in_phrase = true;
+            return Some(worker.binding.clone());
+        }
+        slot = JOINED.wait(slot).unwrap_or_else(|p| p.into_inner());
+    }
+}
 
 /// A pause this long after speech ends the utterance.
 const PAUSE_SECS: f64 = 0.7;
@@ -241,16 +299,15 @@ fn publish_partial(stop: &Arc<LiveStop>, start: f64, text: String, segments: Vec
 /// Starts recognising the recording that has just started, in `lang`.
 pub fn start(repo_root: &Path, models_root: &Path, lang: &str, engine: &str) -> Result<(), String> {
     start_with(repo_root, models_root, lang, || {
+        if with(|_| ()).is_some() { return Err("busy".into()); }
         let choice = crate::app::recognition::choice_of(repo_root, models_root, lang, &t!("listen-live-name"), engine)?;
         if !crate::engines::vad::installed(models_root) {
             return Err(t!("listen-live-no-vad"));
         }
-        let lease = live_lease(models_root)?;
         let mut binding = Binding::default();
-        binding.device_plan = crate::engines::models::stage_binding(models_root, "asr_backend")
-            .map_err(|_| "invalid_selection")?;
-        binding.recognize(&choice, &lease.0);
-        Ok((binding, move |stop| run(choice, repo_root, models_root, lang, stop, lease)))
+        binding.recognize(&choice, crate::engines::models::stage_backend(models_root, "asr_backend"));
+        binding.activate(repo_root, models_root, lang, &LiveStop::default())?;
+        Ok((binding, move |stop| run(repo_root, models_root, lang, stop)))
     })
 }
 
@@ -286,6 +343,7 @@ where F: FnOnce(Arc<LiveStop>) -> Started {
         lang: lang.to_string(),
         stop,
         worker: Some(Worker { handle: Some(handle), snapshot, audio, binding, switching: false,
+            in_phrase: false, pending: false, device_error: None,
             turn_stop: Arc::new(AtomicBool::new(false)),
             guard: crate::speech::floor_settings::guard(models),
             generation: next_generation(), active_turn: crate::speech::floor_settings::turn(models), reason: None }),
@@ -350,22 +408,19 @@ pub(crate) fn validate_profile(root: &Path, models: &Path, lang: &str, profile: 
 
 pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected: Option<u64>, engine: Option<&str>,
     profile: LiveProfile, routes: &[Value]) -> Result<String, String> {
-    let (previous, generation, lang, mut binding) = with(|l| {
+    let (previous, generation, lang, mut binding, _barrier) = with(|l| {
         let worker = l.worker.as_ref()?;
         worker.handle.as_ref()?;
         if l.error.is_some() || !worker.snapshot.belongs_to(root, models) || l.stop.stopped.load(Ordering::Acquire)
             || pid.is_some_and(|p| super::recording().as_deref() != Some(p)) { return None; }
-        Some((l.stop.clone(), worker.generation, l.lang.clone(), worker.binding.clone()))
+        Some((l.stop.clone(), worker.generation, l.lang.clone(), worker.binding.clone(), worker.snapshot.clone()))
     }).flatten().ok_or_else(|| t!("listen-live-not-running"))?;
     if expected.is_some_and(|v| v != generation) { return Err("generation_changed".into()); }
-    let plan = if profile.asr.is_some() || engine.is_some() {
-        let plan = crate::engines::models::stage_binding(models, "asr_backend").map_err(|_| "invalid_selection")?;
-        if (!binding.device_plan.is_null() && binding.device_plan != plan)
-            || (!binding.backend.is_empty() && binding.backend != crate::engines::models::stage_backend(models, "asr_backend")) {
-            return Err("backend_conflict".into());
-        }
-        Some(plan)
-    } else { None };
+    let _change = Change::reserve(&previous, generation)?;
+    if engine.is_some() && binding.asr_route.is_some()
+        && binding.backend != crate::engines::models::stage_backend(models, "asr_backend") {
+        return Err("backend_conflict".into());
+    }
     let choice = validate_profile(root, models, &lang, &profile, routes)?;
     let open = |id: &str, task: &str| -> Result<_, String> {
         let (row, snapshot, plan) = profile.handler(routes, id, task)?;
@@ -431,6 +486,9 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
         && r["model"] == binding.model && r["engine"] == binding.engine
         && binding.asr_route.as_ref().is_none_or(|old| old == r)) {
         if route.is_some() { binding.asr_route = route; }
+        if binding.devices.is_some() && (profile.turn.is_some() || profile.asr.is_some()) {
+            binding.activate(root, models, &lang, &previous)?;
+        }
         return with(|l| {
             if !Arc::ptr_eq(&previous, &l.stop) || previous.stopped.load(Ordering::Acquire) { return None; }
             let worker = l.worker.as_mut()?;
@@ -444,6 +502,7 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
                 l.turn_error = None;
             }
             let retired = std::mem::replace(&mut worker.binding, binding);
+            worker.device_error = None;
             worker.generation = next_generation();
             Some((l.engine.clone(), retired))
         }).flatten().map(|(label, _)| label).ok_or_else(|| t!("listen-live-not-running"));
@@ -452,13 +511,12 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
         if !with(|l| Arc::ptr_eq(&previous, &l.stop) && l.worker.as_ref().is_some_and(|w| w.generation == generation)).unwrap_or(false) {
             return Err(t!("listen-live-not-running"));
         }
-        let lease = live_lease(models)?;
-        binding.device_plan = plan.ok_or("invalid_selection")?;
+        let backend = crate::engines::models::stage_backend(models, "asr_backend");
         let choice = if let Some(session) = recognizer {
             let row = route.as_ref().ok_or("route_missing")?;
             binding.model = row["model"].as_str().ok_or("unsupported_model")?.into();
             binding.label = binding.model.clone();
-            binding.backend = lease.0.clone();
+            binding.backend = backend.into();
             binding.recognizer = Some(session);
             None
         } else {
@@ -466,11 +524,13 @@ pub(crate) fn configure(root: &Path, models: &Path, pid: Option<&str>, expected:
                 Some(choice) => choice,
                 None => crate::app::recognition::choice_of(root, models, &lang, &t!("listen-live-name"), engine.ok_or("bad_engine")?)?,
             };
-            binding.recognize(&choice, &lease.0);
+            binding.recognize(&choice, backend);
             Some(choice)
         };
         binding.asr_route = route;
-        Ok((binding, move |stop| run(choice, root, models, &lang, stop, lease)))
+        binding.choice = choice;
+        binding.activate(root, models, &lang, &previous)?;
+        Ok((binding, move |stop| run(root, models, &lang, stop)))
     })
 }
 
@@ -487,10 +547,20 @@ where F: FnOnce(Arc<LiveStop>) -> Started {
         worker.snapshot.belongs_to(root, models).then(|| (l.stop.clone(), l.lang.clone(), worker.generation, worker.snapshot.clone()))
     }).flatten().ok_or_else(|| t!("listen-live-not-running"))?;
     let (binding, spawn) = prepare(lang)?;
-    let handle = with(|l| {
+    let stop = Arc::new(LiveStop::default());
+    let mut spawn = Some(spawn);
+    let (handle, ready) = with(|l| {
         if !Arc::ptr_eq(&previous, &l.stop) || previous.stopped.load(Ordering::Acquire) { return None; }
         let worker = l.worker.as_mut()?;
         if worker.generation != generation || l.error.is_some() { return None; }
+        worker.handle.as_ref()?;
+        // A prepared runtime can start parked before the old owner releases the tap.
+        let ready = if binding.devices.is_some() {
+            match spawn.take().unwrap()(stop.clone()) {
+                Ok(handle) => Some(handle),
+                Err(error) => return Some(Err(error)),
+            }
+        } else { None };
         let handle = worker.handle.take()?;
         worker.binding.cancel_replaced(&binding);
         worker.switching = true;
@@ -498,8 +568,9 @@ where F: FnOnce(Arc<LiveStop>) -> Started {
         l.partial = None;
         l.draft = None;
         previous.stopped.store(true, Ordering::Release);
-        Some(handle)
-    }).flatten().ok_or_else(|| t!("listen-live-not-running"))?;
+        JOINED.notify_all();
+        Some(Ok((handle, ready)))
+    }).flatten().ok_or_else(|| t!("listen-live-not-running"))??;
     let joined = handle.join();
     let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
     let l = slot.as_mut().filter(|l| Arc::ptr_eq(&previous, &l.stop)).ok_or_else(|| t!("listen-live-not-running"))?;
@@ -509,8 +580,10 @@ where F: FnOnce(Arc<LiveStop>) -> Started {
         l.worker = None;
         return Err(t!("listen-live-not-running"));
     }
-    let stop = Arc::new(LiveStop::default());
-    let restarted = joined.and_then(|_| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| spawn(stop.clone()))));
+    let restarted = joined.and_then(|_| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match ready {
+        Some(handle) => Ok(handle),
+        None => spawn.unwrap()(stop.clone()),
+    })));
     let handle = match restarted.map_err(|_| t!("listen-live-broke")).and_then(|result| result) {
         Ok(handle) => handle,
         Err(error) => {
@@ -528,6 +601,9 @@ where F: FnOnce(Arc<LiveStop>) -> Started {
     worker.handle = Some(handle);
     worker.turn_stop = Arc::new(AtomicBool::new(false));
     worker.switching = false;
+    worker.pending = false;
+    worker.in_phrase = false;
+    worker.device_error = None;
     if worker.binding.turn != binding.turn || worker.binding.turn_route != binding.turn_route {
         worker.active_turn = binding.turn.unwrap_or_else(|| crate::speech::floor_settings::turn(models));
         worker.reason = None;
@@ -547,29 +623,42 @@ pub fn engine() -> Option<(String, String)> {
 }
 
 /// Recognises what the recorder hears from now on, its phrases placed `at` seconds into the recording.
-fn run(choice: impl Into<Option<AsrChoice>>, repo_root: &Path, models_root: &Path, lang: &str,
-    stop: Arc<LiveStop>, lease: (String, Option<PhysicalLease>)) -> Started {
-    let choice = choice.into();
+fn run(repo_root: &Path, models_root: &Path, lang: &str, stop: Arc<LiveStop>) -> Started {
     let repo_root = repo_root.to_path_buf();
     let models_root = models_root.to_path_buf();
-    let (backend, physical) = lease;
-    std::env::set_var("DUB_ASR_BACKEND", backend);
     let lang = if lang == "auto" { String::new() } else { lang.to_string() };
     let worker = std::thread::Builder::new().spawn(move || {
-        let _physical = physical;
-        let Some(audio) = with(|l| l.worker.as_ref().map(|w| w.audio.clone())).flatten() else { return };
+        let audio = {
+            let slot = live().lock().unwrap_or_else(|p| p.into_inner());
+            let slot = JOINED.wait_while(slot, |slot| slot.as_ref().is_some_and(|l|
+                !Arc::ptr_eq(&stop, &l.stop) && l.worker.as_ref().is_some_and(|w| w.switching)
+            )).unwrap_or_else(|p| p.into_inner());
+            let Some(l) = slot.as_ref().filter(|l| Arc::ptr_eq(&stop, &l.stop)) else { return };
+            let Some(worker) = &l.worker else { return };
+            worker.audio.clone()
+        };
         let mut audio = audio.lock().unwrap_or_else(|p| p.into_inner());
-        if let Err(e) = listen(choice, &repo_root, &models_root, &lang, &mut audio, &stop, &crate::voices::record::rate) {
-            if e == crate::jobs::CANCELLED && stop.stopped.load(Ordering::Relaxed) {
-                return;
-            }
-            tracing::error!("[ERROR] live recognition: {e}");
-            with(|l| {
-                if Arc::ptr_eq(&l.stop, &stop) && !stop.switched() {
-                    crate::voices::record::tap(None);
-                    l.error = Some(e);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            loop {
+                let devices = with(|l| l.worker.as_ref()?.binding.devices.clone()).flatten().ok_or("missing_contract")?;
+                listen(&devices, &repo_root, &models_root, &lang, &mut audio, &stop, &crate::voices::record::rate, LiveDevices::speech)?;
+                if stop.stopped.load(Ordering::Acquire) { return Ok(()); }
+                if with(|l| l.worker.as_ref()?.binding.devices.as_ref().map(|d| Arc::ptr_eq(d, &devices))) != Some(Some(false)) {
+                    return Err("disconnected".to_string());
                 }
+            }
+        })).unwrap_or_else(|_| Err(t!("listen-live-broke")));
+        if let Err(e) = result {
+            if e == crate::jobs::CANCELLED && stop.stopped.load(Ordering::Acquire) { return; }
+            tracing::error!("[ERROR] live recognition: {e}");
+            let retired = with(|l| {
+                if !Arc::ptr_eq(&l.stop, &stop) || stop.switched() { return None; }
+                crate::voices::record::tap(None);
+                l.error = Some(e);
+                l.worker.take()
             });
+            JOINED.notify_all();
+            drop(retired);
         }
     }).map_err(|e| e.to_string())?;
     Ok(worker)
@@ -577,10 +666,123 @@ fn run(choice: impl Into<Option<AsrChoice>>, repo_root: &Path, models_root: &Pat
 
 use crate::app::component_sessions::devices::PhysicalLease;
 
-fn live_lease(models: &Path) -> Result<(String, Option<PhysicalLease>), String> {
-    let backend = crate::engines::models::stage_backend(models, "asr_backend").to_string();
-    let lease = (backend != "cpu").then(PhysicalLease::live).transpose().map_err(|e| e.to_string())?;
-    Ok((backend, lease))
+struct LiveDevices {
+    snapshot: JobSnapshot,
+    key: Value,
+    choice: Option<AsrChoice>,
+    vad: HelperPlan,
+    file: Option<ServerPlan>,
+    stream: Option<ServerPlan>,
+    turn: Option<ServerPlan>,
+    mode: Turn,
+    _physical: Option<PhysicalLease>,
+}
+
+impl LiveDevices {
+    fn speech(&self, audio: &[f32]) -> Result<Vec<(f64, f64)>, String> {
+        let probs = self.vad.probabilities(audio)?;
+        Ok(crate::engines::vad::speech(&probs, audio.len(), &crate::engines::vad::VadConfig::default()))
+    }
+}
+
+impl Binding {
+    fn activate(&mut self, root: &Path, models: &Path, lang: &str, stop: &LiveStop) -> Result<(), String> {
+        let snapshot = Sessions::pin_live(root, models).map_err(|e| e.to_string())?;
+        let key = snapshot.live_devices().map_err(|e| e.to_string())?;
+        let mode = self.turn.unwrap_or_else(|| crate::speech::floor_settings::turn(models));
+        let old = self.devices.as_deref();
+        if old.is_some() && crate::speech::stream::Phrase::holds_devices(root, models) {
+            return Err("busy".into());
+        }
+        let selection = crate::engines::models::try_load_selection(models).map_err(|_| "invalid_selection")?;
+        let auto = matches!(lang, "" | "auto");
+        let choice = self.choice.as_ref().map(|c| c.live_choice(&selection, &snapshot, auto)).transpose()?;
+        let vad = HelperPlan::pinned(models, "vad", &dub_asr::tcpp::VAD, snapshot.clone())?;
+        let dll = |choice: &Option<AsrChoice>| match choice {
+            Some(AsrChoice::Ggml { build, .. }) => Some(*build),
+            Some(AsrChoice::Server { build, model, .. }) if auto && dub_asr::tcpp::told_the_language(model) => Some(*build),
+            Some(AsrChoice::CrisperWhisper { build, .. }) if auto => Some(*build),
+            _ => None,
+        };
+        if old.is_some_and(|d| d.vad.build != vad.build
+            || dll(&d.choice).zip(dll(&choice)).is_some_and(|(before, after)| before != after)) {
+            return Err("restart_required".into());
+        }
+        let open = |id, backend: &str, previous: Option<&ServerPlan>, task: &str| -> Result<ServerPlan, String> {
+            let build = acpp::build_for(backend)?;
+            let plan = ServerPlan::new(root, models, build, id, snapshot.clone())?;
+            if let Some(profile) = self.settings.get(task) { plan.check_profile(profile)?; }
+            let route = if task == "turn" { &self.turn_route } else { &self.asr_route };
+            if route.as_ref().is_some_and(|row| row["backend"] != acpp::backend_key(build.backend())) {
+                return Err("backend_conflict".into());
+            }
+            plan.activate_live(stop, previous)
+        };
+        let mut file = None;
+        let mut stream = None;
+        match &choice {
+            Some(AsrChoice::Server { choice, model, .. }) => {
+                if let Some(id) = acpp::live_id(model.id) {
+                    stream = Some(open(id, choice, old.and_then(|d| d.stream.as_ref()), "asr")?);
+                }
+                if stream.is_none() || auto {
+                    file = Some(open(model.id, choice, old.and_then(|d| d.file.as_ref()), "asr")?);
+                    if let (Some(stream), Some(file)) = (&stream, &file) {
+                        if stream.key() != file.key() { return Err("backend_conflict".into()); }
+                    }
+                }
+            }
+            Some(AsrChoice::CrisperWhisper { choice, .. }) => {
+                file = Some(open(acpp::CRISPERWHISPER, choice, old.and_then(|d| d.file.as_ref()), "asr")?);
+            }
+            _ => {}
+        }
+        let turn = if mode == Turn::SmartTurn && (self.detector.is_none() || self.turn_plan.is_some())
+            && acpp::smart_turn_gguf(models).is_file() {
+            let backend = crate::engines::models::backend(&selection, "tts_backend");
+            Some(open(acpp::SMART_TURN, backend, old.and_then(|d| d.turn.as_ref()), "turn")?)
+        } else { None };
+        let backend = crate::engines::models::stage_backend(models, "asr_backend");
+        let legacy = vad.build != crate::engines::tcpp_asr::Build::Cpu
+            || (auto && choice.is_some() && crate::engines::models::tcpp_stage(&selection, "langid_backend")
+                != crate::engines::tcpp_asr::Build::Cpu)
+            || (backend != "cpu" && choice.is_some()
+                && stream.as_ref().or(file.as_ref()).and_then(ServerPlan::target).is_none());
+        let physical = legacy.then(PhysicalLease::live).transpose().map_err(|e| e.to_string())?;
+        if stop.stopped.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
+        if snapshot.live_devices().map_err(|e| e.to_string())? != key { return Err("selection_changed".into()); }
+        if old.is_some() && crate::speech::stream::Phrase::holds_devices(root, models) {
+            return Err("busy".into());
+        }
+        if let Some(choice) = &choice {
+            self.backend = backend.into();
+            self.label = choice.label();
+        }
+        self.devices = Some(Arc::new(LiveDevices { snapshot, key, choice, vad, file, stream, turn, mode, _physical: physical }));
+        Ok(())
+    }
+}
+
+fn refresh(root: &Path, models: &Path, lang: &str, stop: &Arc<LiveStop>, mut binding: Binding)
+    -> Result<bool, String> {
+    let Some(current) = binding.devices.as_ref() else { return Err("missing_contract".into()) };
+    let mode = binding.turn.unwrap_or_else(|| crate::speech::floor_settings::turn(models));
+    let snapshot = Sessions::pin_live(root, models).map_err(|e| e.to_string())?;
+    if snapshot.live_devices().map_err(|e| e.to_string())? == current.key && mode == current.mode {
+        return Ok(false);
+    }
+    binding.activate(root, models, lang, stop)?;
+    let retired = with(|l| {
+        let worker = l.worker.as_mut()?;
+        if worker.pending || !Arc::ptr_eq(&l.stop, stop) || stop.stopped.load(Ordering::Acquire) { return None; }
+        l.engine = binding.label.clone();
+        worker.active_turn = mode;
+        worker.reason = None;
+        l.turn_error = None;
+        worker.generation = next_generation();
+        Some(std::mem::replace(&mut worker.binding, binding))
+    }).flatten();
+    Ok(retired.is_some())
 }
 
 /// A piece of the microphone as recognition takes it: silence while the person has it muted.
@@ -781,10 +983,15 @@ pub(crate) fn active_profile() -> Value {
 fn profile_state(l: &Live) -> Option<Value> {
     let worker = l.worker.as_ref()?;
     let b = &worker.binding;
+    let asr_target = b.devices.as_ref().and_then(|d| d.stream.as_ref().or(d.file.as_ref())).and_then(ServerPlan::target);
+    let turn_target = b.devices.as_ref().and_then(|d| d.turn.as_ref()).and_then(ServerPlan::target);
     let asr = b.asr_route.clone().unwrap_or_else(|| json!({"engine": b.engine, "model": b.model,
         "route_id": null, "generation": null, "reason": "builtin", "backend": b.backend}));
     let input_id = if b.input == LiveInput::HalfDuplex || worker.guard != Guard::Text { "half_duplex" } else { "text" };
     Some(json!({"generation":worker.generation, "lang":l.lang, "input":b.input, "input_id":input_id, "asr":asr,
+        "pending":worker.pending || worker.device_error.is_some(), "device_error":worker.device_error,
+        "asr_target":asr_target, "turn_target":turn_target,
+        "tts":null, "tts_reason":"missing_contract",
         "cleanup":b.cleanup_route, "settings":b.settings,
         "turn_selection": b.turn.map(|turn| turn.as_str()),
         "label":b.label, "turn":worker.active_turn.as_str(), "turn_route":b.turn_route, "reason":worker.reason}))
@@ -793,8 +1000,8 @@ fn profile_state(l: &Live) -> Option<Value> {
 fn state_of(words: bool) -> Value {
     match live().lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
         Some(l) => json!({
-            "running": !l.stop.stopped.load(Ordering::Relaxed)
-                || (l.stop.switched() && l.worker.as_ref().is_some_and(|w| w.switching)),
+            "running": l.error.is_none() && (!l.stop.stopped.load(Ordering::Relaxed)
+                || (l.stop.switched() && l.worker.as_ref().is_some_and(|w| w.switching))),
             "live_profile": profile_state(l),
             "lines": l.lines.iter().enumerate().map(|(n, (a, z, text))| {
                 let mut line = json!({ "start": a, "end": z, "text": text, "typed": l.typed.contains(&n), "owner": !l.foreign.contains(&n), "echo": l.echo.contains(&n), "words_source": if l.typed.contains(&n) { "typed" } else if l.words.contains_key(&n) { "asr" } else { "none" } });
@@ -868,6 +1075,7 @@ pub fn finish() -> Result<Vec<Heard>, String> {
     }
     let stop = l.stop.clone();
     stop.finish();
+    JOINED.notify_all();
     if let Some(worker) = &l.worker { worker.turn_stop.store(true, Ordering::Release); }
     crate::voices::record::tap(None);
     // A switch may already own the join. It hands the transcript back instead of restarting.
@@ -917,7 +1125,7 @@ trait LiveRequests {
     type Server;
     type Request;
 
-    fn key(&self) -> &'static str;
+    fn key(&self) -> &str;
     fn resolve(&self, held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String>;
     fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String>;
     fn feed(&self, live: &mut Self::Request, pcm: &[f32]) -> Result<StreamText, String>;
@@ -926,9 +1134,7 @@ trait LiveRequests {
 }
 
 struct GigaAm {
-    repo_root: PathBuf,
-    models_root: PathBuf,
-    build: acpp_server::asset::Build,
+    plan: ServerPlan,
     model: &'static str,
     lang: String,
 }
@@ -937,12 +1143,12 @@ impl LiveRequests for GigaAm {
     type Server = acpp_server::Server;
     type Request = acpp_server::LiveAsr;
 
-    fn key(&self) -> &'static str {
-        acpp::backend_key(self.build.backend())
+    fn key(&self) -> &str {
+        self.plan.key()
     }
 
-    fn resolve(&self, held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String> {
-        acpp::server_under_gate(&self.repo_root, &self.models_root, self.build, self.model, held)
+    fn resolve(&self, _held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String> {
+        self.plan.instance()
     }
 
     fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String> {
@@ -968,7 +1174,8 @@ impl LiveRequests for GigaAm {
     }
 
     fn defer_unload(&self, server: Arc<Self::Server>) {
-        acpp::defer_unload_one(server, self.model);
+        // The plan owns the unload, including when the next turn reuses it.
+        drop(server);
     }
 }
 
@@ -1066,11 +1273,11 @@ impl PhraseStream {
 }
 
 fn listen(
-    choice: impl Into<Option<AsrChoice>>,
+    devices: &Arc<LiveDevices>,
     repo_root: &Path,
-    models_root: &Path, lang: &str, buffer: &mut Audio, stop: &Arc<LiveStop>, rate: &dyn Fn() -> u32) -> Result<(), String> {
-    let choice = choice.into();
-    let choice = choice.as_ref();
+    models_root: &Path, lang: &str, buffer: &mut Audio, stop: &Arc<LiveStop>, rate: &dyn Fn() -> u32,
+    speech: impl Fn(&LiveDevices, &[f32]) -> Result<Vec<(f64, f64)>, String>) -> Result<(), String> {
+    let choice = devices.choice.as_ref();
     let label = match choice {
         Some(choice) => choice.label(),
         None => with(|l| l.engine.clone()).ok_or("unavailable")?,
@@ -1089,11 +1296,9 @@ fn listen(
     let open_stream = |told: &str| -> Result<PhraseStream, String> {
         let (root, build, model) = streaming.as_ref().expect("a stream is opened for a streaming model");
         match (choice.ok_or("missing_contract")?, crate::engines::acpp::live_id(model.id)) {
-            (crate::engines::models::AsrChoice::Server { repo_root, choice: device, .. }, Some(id)) => {
+            (crate::engines::models::AsrChoice::Server { .. }, Some(id)) => {
                 let requests = GigaAm {
-                    repo_root: repo_root.clone(),
-                    models_root: root.clone(),
-                    build: acpp::build_for(device)?,
+                    plan: devices.stream.clone().ok_or("missing_contract")?,
                     model: id,
                     // GigaAM v4 hears Russian only and is told nothing, as for a file
                     lang: if model.id == acpp::GIGAAM_MULTILINGUAL { told.to_string() } else { String::new() },
@@ -1115,7 +1320,9 @@ fn listen(
     };
     // samples of `audio` the stream already has
     let mut streamed = 0usize;
-    let mut asr = choice.map(|choice| crate::engines::asr::build_engine_live(choice, stop.clone())).transpose()?;
+    let mut asr = choice.filter(|_| devices.stream.is_none() || lang.is_empty()).map(|choice|
+        crate::engines::asr::build_engine_live(choice, stop.clone(), devices.snapshot.clone(),
+            devices.file.clone(), lang.is_empty())).transpose()?;
     let Audio { from, pending, guarded, awaiting_cleanup, intake, offset: position, drafted } = buffer;
     let mut offset = *position;
     let mut ended = false;
@@ -1196,13 +1403,29 @@ fn listen(
     if !carried.is_empty() { append(carried, pending, guarded)?; }
     let mut turn_end = TurnEnd::default();
     let mut turn_epoch = None::<Arc<AtomicBool>>;
-    let mut turn_mode = crate::speech::floor_settings::turn(models_root);
-    let mut turn_read = std::time::Instant::now();
+    let turn_mode = devices.mode;
+    let mut idle = true;
+    let mut next_refresh = std::time::Instant::now();
+    let mut speech_started = false;
     while !ended {
-        if turn_read.elapsed() >= Duration::from_secs(1) {
-            turn_mode = crate::speech::floor_settings::turn(models_root);
-            turn_read = std::time::Instant::now();
+        if idle && !stop.stopped.load(Ordering::Acquire) {
+            if let Some(binding) = boundary(stop) {
+                if stop.switched() || binding.devices.as_ref().is_none_or(|d| !Arc::ptr_eq(d, devices)) {
+                    return Ok(());
+                }
+                if !stop.stopped.load(Ordering::Acquire) && std::time::Instant::now() >= next_refresh {
+                    next_refresh = std::time::Instant::now() + Duration::from_secs(1);
+                    let result = refresh(repo_root, models_root, lang, stop, binding);
+                    let changed = matches!(result, Ok(true));
+                    with(|l| {
+                        if let Some(worker) = &mut l.worker { worker.device_error = result.err(); }
+                    });
+                    if changed { return Ok(()); }
+                }
+            }
         }
+        if stop.switched() { return Ok(()); }
+        let buffered = pending.len();
         match from.recv_timeout(Duration::from_millis(300)) {
             Ok(chunk) => append(take(chunk), pending, guarded)?,
             Err(RecvTimeoutError::Timeout) => {}
@@ -1220,11 +1443,12 @@ fn listen(
         let audio = to_16k(pending, sr);
         let secs = audio.len() as f64 / 16_000.0;
         if secs < 1.0 && !ended {
+            if pending.len() > buffered { idle = false; }
             continue;
         }
-        let probs = crate::engines::vad::probabilities(models_root, &audio)?;
-        let spans = crate::engines::vad::speech(&probs, audio.len(), &crate::engines::vad::VadConfig::default());
+        let spans = speech(devices, &audio)?;
         let Some(&(first, _)) = spans.first() else {
+            idle = !speech_started;
             // silence: keep only its last half second, where speech may be starting
             if secs > 5.0 {
                 let keep = (0.5 * sr as f64) as usize;
@@ -1238,13 +1462,15 @@ fn listen(
             }
             continue;
         };
+        idle = false;
+        speech_started = true;
         let last = spans.last().map(|s| s.1).unwrap_or(first);
         let paused = secs - last >= PAUSE_SECS;
         let (active_turn, detector, signal, turn_plan) = with(|l| {
             let worker = l.worker.as_mut()?;
             let selected = worker.binding.turn.unwrap_or(turn_mode);
             let missing = selected == Turn::SmartTurn && (worker.binding.detector.is_none() || worker.binding.turn_plan.is_some())
-                && !acpp::smart_turn_gguf(models_root).is_file();
+                && devices.turn.is_none();
             worker.active_turn = if missing { Turn::Timer } else { selected };
             if missing { worker.reason = Some("artifact_missing"); }
             else if worker.reason == Some("artifact_missing") { worker.reason = None; }
@@ -1260,15 +1486,14 @@ fn listen(
         let ends = !turn_said || {
             let mut failed = None;
             let hear = || -> Result<bool, String> {
-                if let Some(plan) = turn_plan {
-                    if crate::engines::models::stage_binding(models_root, "tts_backend")
-                        .map_err(|_| "invalid_selection")? != plan {
-                        return Err("backend_conflict".into());
-                    }
-                }
                 let z = ((last + EDGE_SECS).min(secs) * 16_000.0) as usize;
                 let piece = &audio[z.saturating_sub((TURN_HEARS_SECS * 16_000.0) as usize)..z.min(audio.len())];
                 let live_backend = stream.as_ref().and_then(PhraseStream::held_backend);
+                if detector.is_none() || turn_plan.is_some() {
+                    let held = live_backend.and_then(|_| devices.stream.as_ref().map(ServerPlan::key));
+                    return acpp::live_turn(devices.turn.as_ref().ok_or("artifact_missing")?,
+                        piece, TURN_THRESHOLD, &signal, held);
+                }
                 if let Some(detector) = &detector {
                     return match detector.process(LiveFrame::Turn {
                         pcm16k: piece.to_vec(), root: repo_root.into(), models: models_root.into(),
@@ -1278,7 +1503,7 @@ fn listen(
                         _ => Err("invalid_frame".into()),
                     };
                 }
-                crate::engines::acpp::turn_finished(repo_root, models_root, piece, TURN_THRESHOLD, &signal, live_backend).map(|(finished, _)| finished)
+                Err("missing_contract".into())
             };
             let ends = turn_end.ends(secs, last, hear, &signal, &mut failed);
             if signal.load(Ordering::Acquire) { continue; }
@@ -1399,6 +1624,9 @@ fn listen(
         offset += used as f64 / sr as f64;
         *position = offset;
         intake.borrow_mut().forget_before(offset);
+        idle = true;
+        speech_started = false;
+        next_refresh = std::time::Instant::now();
     }
     if let Some((cleanup, detector, giga)) = with(|l| {
         let binding = &l.worker.as_ref()?.binding;
@@ -1434,7 +1662,6 @@ mod tests {
         let lang = std::env::var("LIVE_LANG").unwrap_or_else(|_| "ru".into());
         let choice = crate::app::recognition::choice(&root, &models, &lang, "test").unwrap();
         let streams = matches!(&choice, crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } if model.id == "nemotron" || crate::engines::acpp::live_id(model.id).is_some());
-        std::env::set_var("DUB_ASR_BACKEND", crate::engines::models::stage_backend(&models, "asr_backend"));
         *live().lock().unwrap() = Some(Live { lines: Vec::new(), partial: None, draft: None, drafts: 0, error: None, muted: false, typed: Default::default(), foreign: Default::default(), echo: Default::default(), words: Default::default(), duplex_secs: 0.0, turn_error: None, zero: std::time::Instant::now(), engine: String::new(), lang: lang.clone(), stop: Arc::new(LiveStop::default()), worker: None });
         let (to, from) = channel::<Vec<f32>>();
         // LIVE_SPEED: how many times faster than it was recorded the recording is fed (1 when not set)
@@ -1459,7 +1686,10 @@ mod tests {
         });
         let stop = with(|l| l.stop.clone()).unwrap();
         let mut buffer = Audio::new(from, heard_at(0.0).unwrap());
-        listen(choice, &root, &models, &lang, &mut buffer, &stop, &move || sr).unwrap();
+        let mut binding = Binding::default();
+        binding.recognize(&choice, crate::engines::models::stage_backend(&models, "asr_backend"));
+        binding.activate(&root, &models, &lang, &stop).unwrap();
+        listen(binding.devices.as_ref().unwrap(), &root, &models, &lang, &mut buffer, &stop, &move || sr, LiveDevices::speech).unwrap();
         feeder.join().unwrap();
         let seen = partials.join().unwrap();
         for p in &seen {

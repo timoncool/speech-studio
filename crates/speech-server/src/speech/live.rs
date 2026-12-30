@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 use tokio::sync::broadcast;
 
 use super::say::{archive, played::Playback};
+use crate::app::component_sessions::JobSnapshot;
+
+static ALOUD_COMPONENTS: Mutex<Vec<std::sync::Weak<JobSnapshot>>> = Mutex::new(Vec::new());
 
 fn channel() -> &'static broadcast::Sender<Value> {
     static TX: OnceLock<broadcast::Sender<Value>> = OnceLock::new();
@@ -279,6 +282,7 @@ pub(crate) struct Mark {
 
 #[derive(Default)]
 struct Stream {
+    components: Option<Arc<JobSnapshot>>,
     attempt: u64,
     playback: Option<Arc<Mutex<Playback>>>,
     ended: bool,
@@ -309,14 +313,25 @@ impl Phrase {
         phrase
     }
 
+    pub(crate) fn holds_devices(root: &Path, models: &Path) -> bool {
+        ALOUD_COMPONENTS.lock().unwrap_or_else(|p| p.into_inner()).iter()
+            .filter_map(std::sync::Weak::upgrade).any(|snapshot| snapshot.belongs_to(root, models))
+    }
+
     pub fn begin(project: &str, block: &str) -> Self {
         let attempt = next_attempt();
+        let components = crate::jobs::current_components().map(Arc::new);
+        if let Some(snapshot) = components.as_ref().filter(|_| is_aloud(project)) {
+            let mut active = ALOUD_COMPONENTS.lock().unwrap_or_else(|p| p.into_inner());
+            active.retain(|entry| entry.strong_count() != 0);
+            active.push(Arc::downgrade(snapshot));
+        }
         let phrase = Self {
             conversion: None,
             project: project.into(),
             block: block.into(),
             started: Instant::now(),
-            stream: Mutex::new(Stream { attempt, ..Default::default() }),
+            stream: Mutex::new(Stream { attempt, components, ..Default::default() }),
             voice: Mutex::new(None),
             gain_db: Mutex::new(0.0),
         };
@@ -441,7 +456,8 @@ impl Phrase {
         let mut stream = self.stream();
         if !stream.ended {
             let playback = stream.playback.take();
-            *stream = Stream { attempt: next_attempt(), playback, ..Default::default() };
+            let components = stream.components.take();
+            *stream = Stream { attempt: next_attempt(), playback, components, ..Default::default() };
             if let Some(track) = &stream.playback {
                 let current = player();
                 track.lock().unwrap_or_else(|p| p.into_inner()).begin(stream.attempt, current);
@@ -477,6 +493,7 @@ impl Phrase {
             return;
         }
         stream.ended = true;
+        let _components = stream.components.take();
         if let Some(track) = &stream.playback {
             track.lock().unwrap_or_else(|p| p.into_inner()).finish(stream.attempt, stream.from, ok);
         }
