@@ -55,6 +55,11 @@ pub(in crate::speech) fn recognize(
     observations(heard, &sample.audio)
 }
 
+pub(in crate::speech) fn dictionary(paths: &SpeechPaths, book: &SpeechProject) -> Result<String, String> {
+    let compiled = crate::text::pron_dict::compiled_with_global(&paths.repo_root, &book.dictionary)?;
+    hash(&(&book.dictionary, compiled.content_key()))
+}
+
 pub(in crate::speech) fn fingerprint(
     paths: &SpeechPaths, book: &SpeechProject, bid: &str,
 ) -> Result<String, String> {
@@ -130,6 +135,7 @@ impl Target {
         let ctx = context(book, block, &self.rows)?;
         let binding = ctx.binding;
         if candidate.performance.route != Route::TtsLine || candidate.expected_revision != current.language_plan_rev
+            || candidate.performance.variant != "line" || candidate.performance.budget != 1
             || book.performance.iter().flat_map(|d| d.plans.iter().flatten()).any(|p| p.id == candidate.performance.plan_id)
             || binding.sample.as_ref().is_some_and(|s| s.id != sample.id || s.purpose != Purpose::Line)
             || binding.axes.as_ref().is_some_and(|axes| !axes.is_empty()) || binding.intent.is_some()

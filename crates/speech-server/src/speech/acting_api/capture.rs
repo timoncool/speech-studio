@@ -395,7 +395,34 @@ impl Recording {
     }
 }
 
-fn save_project_sample(
+pub(super) fn project_line(
+    state: &AppState, headers: &HeaderMap, access: &Access, book: &speech::SpeechProject,
+    sample: &PerformanceSample,
+) -> Result<Vec<f32>, String> {
+    let doc = book.performance.as_ref().ok_or("request_conflict")?;
+    if sample.storage != Storage::Project || sample.availability != Availability::Available
+        || sample.purpose != Purpose::Line || !sample.consent
+        || !doc.samples.iter().flatten().any(|s| s == sample)
+        || !doc.bindings.iter().flatten().any(|b| b.block_id == access.block
+            && b.reading.as_ref().is_some_and(|r| r.approved && Some(&r.selected) == sample.reading.as_ref())
+            && b.sample.as_ref().is_some_and(|s| s.id == sample.id && s.purpose == Purpose::Line))
+    {
+        return Err("request_conflict".into());
+    }
+    let dir = state.workspace.join(&access.owner.pid);
+    let op = storage::operation_id(&dir, sample)?;
+    let path = dir.join(format!("performance-{op}.wav"));
+    if !std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        return Err("request_conflict".into());
+    }
+    let file = std::fs::File::open(path).map_err(|_| "request_conflict")?;
+    let pcm = storage::verify_sample_pcm(sample, std::io::BufReader::new(file),
+        || access.verify(state, headers), true)
+        .map_err(|e| if e == "acting_forbidden" { e } else { "request_conflict".into() })?;
+    Ok(pcm.into_iter().map(|v| v as f32 / 32767.0).collect())
+}
+
+pub(crate) fn save_project_sample(
     state: &AppState, pid: &str, book: &speech::SpeechProject, block: &str,
     selected: &PerformanceSample, pcm: &[f32], rate: u32,
 ) -> Result<(), String> {

@@ -24,6 +24,26 @@ pub(crate) mod capture {
             &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid,
             operation: impl FnOnce(&PerformanceSample, &[f32]) -> Result<T, String>,
         ) -> Result<T, String> {
+            self.with_source(state, headers, access, id, false, |_, sample, pcm| operation(sample, pcm))
+        }
+
+        pub(super) fn with_source<T>(
+            &self, state: &AppState, headers: &HeaderMap, access: &Access, id: Uuid, reopened: bool,
+            operation: impl FnOnce(&speech::SpeechProject, &PerformanceSample, &[f32]) -> Result<T, String>,
+        ) -> Result<T, String> {
+            let pid = &access.owner.pid;
+            if reopened {
+                access.check_block(state, headers, None)?;
+                return storage::with_writer(&state.workspace, pid, access.revision, |book| {
+                    let sample = book.performance.iter().flat_map(|doc| doc.samples.iter().flatten())
+                        .find(|s| s.id == id.to_string()).ok_or("request_conflict")?;
+                    if !sample.transcript.as_ref().is_some_and(|t| t.confirmed) {
+                        return Err("request_conflict".into());
+                    }
+                    let selected = project_line(state, headers, access, book, sample)?;
+                    operation(book, sample, &selected)
+                });
+            }
             let entry = self.entry(id)?;
             let recording = entry.lock().map_err(|_| "acting_unavailable")?;
             recording.verify(state, headers, &access.owner)?;
@@ -37,24 +57,10 @@ pub(crate) mod capture {
                 return Err("request_conflict".into());
             }
             access.check_target(state, headers, Purpose::Line, sample.reading.as_ref())?;
-            let pid = &access.owner.pid;
             storage::with_writer(&state.workspace, pid, access.revision, |book| {
                 let selected;
                 let pcm = if project {
-                    let doc = book.performance.as_ref().ok_or("request_conflict")?;
-                    if !doc.samples.iter().flatten().any(|s| s == sample)
-                        || !doc.bindings.iter().flatten().any(|b| b.block_id == access.block
-                            && b.sample.as_ref().is_some_and(|s| s.id == sample.id && s.purpose == Purpose::Line))
-                    {
-                        return Err("request_conflict".into());
-                    }
-                    let dir = state.workspace.join(pid);
-                    let op = storage::operation_id(&dir, sample)?;
-                    let file = std::fs::File::open(dir.join(format!("performance-{op}.wav")))
-                        .map_err(|_| "acting_unavailable")?;
-                    selected = storage::verify_sample_pcm(sample, std::io::BufReader::new(file),
-                        || access.verify(state, headers), true)?.into_iter()
-                        .map(|v| v as f32 / 32767.0).collect::<Vec<_>>();
+                    selected = project_line(state, headers, access, book, sample)?;
                     selected.as_slice()
                 } else {
                     recording.signal.as_deref().ok_or("request_conflict")?
@@ -62,7 +68,7 @@ pub(crate) mod capture {
                 if sample.audio.from >= sample.audio.to || pcm.len() != (sample.audio.to - sample.audio.from) as usize {
                     return Err("request_conflict".into());
                 }
-                operation(sample, pcm)
+                operation(book, sample, pcm)
             })
         }
 

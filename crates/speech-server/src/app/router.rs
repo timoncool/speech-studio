@@ -331,7 +331,7 @@ impl AppState {
         port: u16, pid: &str, editor: &str, nonce: &str, revision: u64, bid: &str,
         line_enabled: bool, operation: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
-        if !matches!(operation, "analyze" | "listen" | "recheck" | "preview"
+        if !matches!(operation, "analyze" | "listen" | "recheck" | "preview" | "retain" | "reopen"
             | "audition/plan" | "audition/start" | "audition/listen")
             || bid.trim().is_empty() || matches!(bid, "." | "..") || bid.contains(['/', '\\', ':'])
             || bid.chars().any(char::is_control)
@@ -963,6 +963,20 @@ pub fn build_router(state: AppState) -> Router {
             "/projects/{pid}/performance/style-plan",
             post(acting_api::style_plan)
                 .layer(axum::extract::DefaultBodyLimit::max(256 * 1024))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/retain",
+            post(acting_api::line::handle)
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only))
+                .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/performance/line/reopen",
+            post(acting_api::line::handle)
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only))
                 .route_layer(axum::middleware::from_fn_with_state(state.clone(), acting_api::enabled)),

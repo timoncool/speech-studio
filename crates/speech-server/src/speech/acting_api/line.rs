@@ -4,6 +4,9 @@ use serde::Deserialize;
 
 mod style_measure;
 mod private;
+#[path = "../acting/line_storage.rs"]
+mod line_storage;
+use line_storage::Retain;
 pub(crate) use private::{audition, PrivateEnabled};
 
 use crate::performance::types::{
@@ -18,11 +21,15 @@ use std::sync::{Arc, Mutex};
 pub(crate) struct LineEnabled;
 
 #[derive(Clone, Default)]
-pub(super) struct History(Arc<Mutex<HashMap<(Uuid, String), Review>>>);
+pub(super) struct History(
+    Arc<Mutex<HashMap<(Uuid, String), Review>>>,
+    Arc<Mutex<HashMap<(Uuid, Uuid), line_storage::Receipt>>>,
+);
 
 impl History {
     pub(super) fn forget(&self, nonce: Uuid) -> Result<(), Response> {
         self.0.lock().map_err(|_| denied())?.retain(|(id, _), _| *id != nonce);
+        self.1.lock().map_err(|_| denied())?.retain(|(id, _), _| *id != nonce);
         Ok(())
     }
 }
@@ -33,12 +40,15 @@ struct Review {
     sample: Uuid,
     context: LineReviewContext,
     voice: String,
+    dictionary: String,
+    cut_hash: String,
+    reopened: bool,
     transcript: Transcript,
     words: Vec<engine::Word>,
     units: Vec<LineLexicalUnit>,
     anchors: Vec<LineAnchor>,
     focus: Option<Click>,
-    plan: Option<PerformancePlan>,
+    plan: Option<(String, PerformancePlan)>,
     audition: Option<Arc<private::Slot>>,
 }
 
@@ -91,6 +101,8 @@ struct Preview {
 
 enum Action {
     Analyze(Analyze),
+    Reopen(Analyze),
+    Retain(Retain),
     Listen(Listen),
     Recheck(Recheck),
     Preview(Preview),
@@ -136,25 +148,44 @@ pub(crate) async fn handle(
     if bytes.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') { return Err(bad()); }
     let action = match route.as_str().rsplit('/').next() {
         Some("analyze") => Action::Analyze(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        Some("reopen") => Action::Reopen(serde_json::from_slice(&bytes).map_err(|_| bad())?),
+        Some("retain") => Action::Retain(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         Some("listen") => Action::Listen(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         Some("recheck") => Action::Recheck(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         Some("preview") => Action::Preview(serde_json::from_slice(&bytes).map_err(|_| bad())?),
         _ => return Err(bad()),
     };
     let request_id = match &action {
-        Action::Analyze(a) => &a.request_id,
+        Action::Analyze(a) | Action::Reopen(a) => &a.request_id,
+        Action::Retain(a) => &a.request_id,
         Action::Listen(a) => &a.request_id,
         Action::Recheck(a) => &a.request_id,
         Action::Preview(a) => &a.candidate.request_id,
         Action::Audition(_) => return Err(bad()),
     };
+    let request_id = uuid(request_id).map_err(|_| bad())?;
+    let identity = [route.as_str().as_bytes(), b"\0", block.as_bytes(), b"\0", &bytes].concat();
     let ticket = Ticket::begin(&state, owner.clone(), nonce, revision, "performance/line",
-        uuid(request_id).map_err(|_| bad())?, &bytes)
-        .map_err(line_error)?.ok_or_else(|| line_error("request_conflict"))?;
+        request_id, &identity).map_err(line_error)?;
+    if matches!(action, Action::Retain(_)) || ticket.is_none() {
+        let (sender, _receiver) = tokio::sync::oneshot::channel::<()>();
+        return app::joined(tokio::task::spawn_blocking(app::carry(move || {
+            if ticket.is_none() {
+                state.acting_leases.verify_replay(&owner, nonce, "performance/line", request_id)?;
+                if matches!(action, Action::Retain(_)) {
+                    return line_storage::replay(&state, &headers, &owner, nonce, revision, &block, request_id);
+                }
+                if !matches!(action, Action::Preview(_)) { return Err("request_conflict".into()); }
+            }
+            execute(&state, &headers, &pid, &block, nonce, revision, ticket.as_ref(), action,
+                || sender.is_closed(), engine::recognize)
+        })).await)?.map_err(|e| line_error(&e));
+    }
+    let ticket = ticket.ok_or_else(|| line_error("request_conflict"))?;
     let work = state.clone();
     // The public queue and SSE only see null. The private channel never carries a lease.
     let (send, receive) = tokio::sync::oneshot::channel();
-    let analyze = matches!(&action, Action::Analyze(_));
+    let analyze = matches!(&action, Action::Analyze(_) | Action::Reopen(_));
     let job = ticket.enqueue(&state, crate::jobs::JobKind::Analyze, move |mut ticket, _| {
         let result = execute(&work, &headers, &pid, &block, nonce, revision, Some(&ticket), action,
             || send.is_closed(), engine::recognize);
@@ -257,7 +288,8 @@ fn execute(
     let history = &state.acting_leases.lines;
     let key = (nonce, block.to_string());
     let previous = match &action {
-        Action::Analyze(_) => None,
+        Action::Analyze(_) | Action::Reopen(_) => None,
+        Action::Retain(a) => Some(&a.review_id),
         Action::Listen(a) => Some(&a.review_id),
         Action::Recheck(a) => Some(&a.review_id),
         Action::Preview(a) => Some(&a.review_id),
@@ -269,22 +301,34 @@ fn execute(
             .filter(|r| r.id == id && r.context.language_plan_rev == revision)
             .cloned().ok_or_else(|| String::from("request_conflict"))
     }).transpose()?;
+    if let Action::Preview(preview) = &action {
+        if ticket.is_none() && !old.as_ref().and_then(|r| r.plan.as_ref())
+            .is_some_and(|(request, _)| request == &preview.candidate.request_id)
+        {
+            return Err("request_conflict".into());
+        }
+    }
     let id = match &action {
-        Action::Analyze(a) => uuid(&a.sample_id)?,
+        Action::Analyze(a) | Action::Reopen(a) => uuid(&a.sample_id)?,
         _ => old.as_ref().ok_or("request_conflict")?.sample,
     };
     let captures = &state.acting_leases.captures;
     if matches!(action, Action::Audition(_)) && !captures.live_line(id, nonce) {
         return Err("line_mismatch".into());
     }
-    let (sample, pcm) = captures.with_line(state, headers, &access, id, |sample, signal| {
+    let reopened = matches!(action, Action::Reopen(_)) || old.as_ref().is_some_and(|r| r.reopened);
+    let (sample, pcm) = captures.with_source(state, headers, &access, id, reopened, |_, sample, signal| {
         Ok((sample.clone(), signal.to_vec()))
     })?;
+    let dictionary = engine::dictionary(&paths, &book).map_err(|_| "request_conflict")?;
+    let cut_hash = line_storage::cut_hash(&pcm, sample.audio.sample_rate);
+    if old.as_ref().is_some_and(|r| r.dictionary != dictionary) { return Err("request_conflict".into()); }
     let (preview, rows, permitted) = plans::line_inputs(&paths, &book, block, revision).map_err(|_| "line_mismatch")?;
     let language = acting::context(&book, line, &rows)?.binding.language_plan.clone().ok_or("line_mismatch")?;
     let target = engine::Target { original: line.text.clone(), language, preview, rows, permitted };
     target.language(&sample)?;
-    let voice = engine::fingerprint(&paths, &book, block)?;
+    let voice = engine::fingerprint(&paths, &book, block)
+        .map_err(|e| if old.is_some() { "request_conflict".into() } else { e })?;
     let editable = sample.storage != Storage::Project && sample.transcript.is_none();
     let reading = &target.preview.reading;
     let context = |transcript: &Transcript| -> Result<LineReviewContext, String> {
@@ -300,12 +344,14 @@ fn execute(
     let prior = old.as_ref().map(|r| r.id);
     let mut review = match (old, &action) {
         (Some(review), _) => {
-            if review.context != context(&review.transcript)? || review.voice != voice {
+            if review.context != context(&review.transcript)? || review.voice != voice || review.cut_hash != cut_hash
+                || reopened && sample.transcript.as_ref() != Some(&review.transcript)
+            {
                 return Err("request_conflict".into());
             }
             review
         }
-        (None, Action::Analyze(a)) => {
+        (None, Action::Analyze(a) | Action::Reopen(a)) => {
             if !a.pronunciation_confirmed || a.rev != sample.rev || a.reading != reading.selected
                 || a.language != sample.sample_lang
             {
@@ -313,8 +359,14 @@ fn execute(
             }
             let model = a.asr.as_ref().map(|s| json!(s));
             let requested = app::recognition::parse_reference_asr(model.as_ref()).map_err(|_| "bad_request")?;
-            let (transcript, words) = recognize(&paths, &sample, &pcm, requested.as_deref())?;
+            let (mut transcript, words) = recognize(&paths, &sample, &pcm, requested.as_deref())?;
+            if reopened {
+                let saved = sample.transcript.as_ref().ok_or("request_conflict")?;
+                target.review(&context(&transcript)?, &transcript, &words, &pcm, &[], None)?;
+                transcript = saved.clone();
+            }
             Review {
+                dictionary, reopened, cut_hash,
                 id: Uuid::new_v4(), sample: id, context: context(&transcript)?, voice,
                 transcript, words, units: Vec::new(), anchors: Vec::new(), focus: None, plan: None, audition: None,
             }
@@ -323,9 +375,14 @@ fn execute(
     };
     let mut listen = None;
     let mut candidate = None;
+    let mut retain = None;
     let mut audition = None;
     match action {
-        Action::Analyze(_) => (),
+        Action::Analyze(_) | Action::Reopen(_) => (),
+        Action::Retain(a) => {
+            a.check(&review, &sample)?;
+            retain = Some(uuid(&a.request_id)?);
+        }
         Action::Listen(a) => listen = Some(a.frames),
         Action::Recheck(a) => review.update(a, editable)?,
         Action::Audition(a) => {
@@ -339,6 +396,7 @@ fn execute(
             {
                 return Err("confirmation_required".into());
             }
+            if !reopened { return Err("line_mismatch".into()); }
             candidate = Some(a.candidate);
         }
     }
@@ -366,16 +424,12 @@ fn execute(
             if let Some(frames) = listen {
                 clip(&review.units, &sample.audio, &pcm, frames)?
             } else if let Some(candidate) = candidate {
-                // Session audio is available only under the live capture lock, never persisted.
-                let mut available = sample.clone();
-                available.availability = Availability::Available;
-                available.asset_id = Some(sample.id.clone());
-                available.transcript = Some(review.transcript.clone());
-                let (plan, _, _) = target.plan(&paths, &book, &candidate, &review.voice, &available, &review.context,
+                let (plan, _, _) = target.plan(&paths, &book, &candidate, &review.voice, &sample, &review.context,
                     &evidence, review.focus.as_ref().map(|c| &c.focus))?;
                 let reply = json!({"review_id":review.id.to_string(),"plan_id":plan.id,"route":plan.route,
+                    "variant":"line","budget":1,"candidate":null,"reason_code":"missing_contract",
                     "constraints":plan.constraints,"losses":plan.losses,"saved":false});
-                review.plan = Some(plan);
+                review.plan = Some((candidate.request_id, plan));
                 review.audition = None;
                 Json(reply).into_response()
             } else {
@@ -385,11 +439,24 @@ fn execute(
             }
         }
     };
-    captures.with_line(state, headers, &access, id, |current, signal| {
-        if current != &sample || signal != pcm.as_slice() || engine::fingerprint(&paths, &book, block)? != review.voice {
+    captures.with_source(state, headers, &access, id, reopened, |locked, current, signal| {
+        if current != &sample || signal != pcm.as_slice()
+            || engine::fingerprint(&paths, locked, block).map_err(|_| "request_conflict")? != review.voice
+            || engine::dictionary(&paths, locked).map_err(|_| "request_conflict")? != review.dictionary
+        {
             return Err("request_conflict".into());
         }
-        ticket.ok_or("request_conflict")?.commit_locked(state, || {
+        let Some(ticket) = ticket else {
+            let entries = history.0.lock().map_err(|_| "acting_unavailable")?;
+            if review.plan.is_none() || !entries.get(&key).is_some_and(|active|
+                active.id == review.id && active.plan == review.plan)
+            {
+                return Err("request_conflict".into());
+            }
+            return Ok(response);
+        };
+        let mut reply = response;
+        ticket.commit_locked(state, || {
             if disconnected() { return Err(crate::jobs::CANCELLED.into()); }
             let mut entries = history.0.lock().map_err(|_| "acting_unavailable")?;
             if let Some(expected) = prior {
@@ -399,12 +466,17 @@ fn execute(
                     active.audition = None;
                     return Ok(());
                 }
+                if let Some(request) = retain {
+                    reply = line_storage::publish(state, locked, &review, current, signal, nonce, request, disconnected)?;
+                    entries.remove(&key);
+                    return Ok(());
+                }
             }
             if listen.is_none() { entries.insert(key, review); }
             Ok(())
-        })
-    })?;
-    Ok(response)
+        })?;
+        Ok(reply)
+    })
 }
 
 
@@ -632,7 +704,8 @@ mod tests {
             capture::open_test(&state, &mut headers);
             let (owner, nonce) = credentials(&headers, "book".into()).unwrap();
             let nonce = nonce.unwrap();
-            let access = Access::bind(&state, &headers, "book".into(), 1, block.id.clone(), Some("reader".into())).unwrap();
+            let base = revision - u64::from(storage == Storage::Project);
+            let access = Access::bind(&state, &headers, "book".into(), base, block.id.clone(), Some("reader".into())).unwrap();
             let sample = state.acting_leases.captures.test_signal(&state, &headers, access, storage, Some(selected.clone()));
             let request = Uuid::new_v4();
             let ticket = Ticket::begin(&state, owner, nonce, revision, "performance/line", request, b"fixture").unwrap().unwrap();
@@ -899,7 +972,132 @@ mod tests {
         let stale = AppState::author_line_request(8797, "book", "one", &new_nonce, 1,
             &block.id, true, "listen", json!({"request_id":Uuid::new_v4().to_string(),
                 "review_id":updated["review_id"],"frames":frames})).unwrap();
-        assert_eq!(router.oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(router.clone().oneshot(stale).await.unwrap().status(), StatusCode::CONFLICT);
+
+        let (token, response) = app::RequestContext::new("window:main".into(), None)
+            .run(async { prepare(Storage::Session, 2, "main", "retain") }).await;
+        let source = read_json(response).await;
+        let body = json!({
+            "request_id":Uuid::new_v4().to_string(),"review_id":source["review_id"],
+            "sample_id":source["context"]["sampleId"],"reading":selected,"storage":"project",
+            "consent":true,"transcript":source["transcript"],"units":source["units"],
+            "pronunciation_confirmed":true
+        });
+        let retain = |value: Value| AppState::author_line_request(8797, "book", "retain", &token, 2,
+            &block.id, true, "retain", value).unwrap();
+        for field in ["result_id", "path"] {
+            let mut invalid = body.clone();
+            invalid[field] = json!("neighbor.wav");
+            assert_eq!(router.clone().oneshot(retain(invalid)).await.unwrap().status(), StatusCode::BAD_REQUEST);
+        }
+        for field in ["consent", "units", "transcript"] {
+            let mut invalid = body.clone();
+            invalid["request_id"] = json!(Uuid::new_v4().to_string());
+            invalid[field] = match field {
+                "consent" => json!(false),
+                "units" => json!([source["units"][0]]),
+                _ => json!("other"),
+            };
+            assert_eq!(router.clone().oneshot(retain(invalid)).await.unwrap().status(),
+                StatusCode::UNPROCESSABLE_ENTITY);
+        }
+        let before = std::fs::read(&project).unwrap();
+        app::RequestContext::new("window:main".into(), None).run(async {
+            let headers = retain(body.clone()).headers().clone();
+            let (owner, nonce) = credentials(&headers, "book".into()).unwrap();
+            let nonce = nonce.unwrap();
+            let ticket = Ticket::begin(&state, owner, nonce, 2, "performance/line", Uuid::new_v4(), b"abort")
+                .unwrap().unwrap();
+            let calls = std::cell::Cell::new(0);
+            let cancelled = execute(&state, &headers, "book", &block.id, nonce, 2, Some(&ticket),
+                Action::Retain(serde_json::from_value(body.clone()).unwrap()), || {
+                    calls.set(calls.get() + 1);
+                    calls.get() == 3
+                }, |_, _, _, _| panic!("retain cannot run ASR"));
+            assert_eq!(cancelled.unwrap_err(), crate::jobs::CANCELLED);
+        }).await;
+        assert_eq!(std::fs::read(&project).unwrap(), before);
+        let kept = read_json(router.clone().oneshot(retain(body.clone())).await.unwrap()).await;
+        assert_eq!(kept["revision"], 3);
+        assert_ne!(kept["sample_id"], body["sample_id"]);
+        assert_eq!(read_json(router.clone().oneshot(retain(body.clone())).await.unwrap()).await, kept);
+        assert!(!state.acting_leases.lines.0.lock().unwrap().contains_key(&(uuid(&token).unwrap(), block.id.clone())));
+        assert_eq!(voices(), library);
+        let stored = speech::load(&workspace, "book").unwrap();
+        let samples = stored.performance.as_ref().unwrap().samples.as_ref().unwrap();
+        assert_eq!(samples.len(), 2);
+        let sample = samples.iter().find(|s| kept["sample_id"] == s.id).unwrap();
+        assert_eq!((sample.audio.from, sample.audio.to), (0, 15800));
+        assert_eq!(sample.transcript.as_ref().unwrap().text, block.text);
+        let dir = workspace.join("book");
+        let op = speech::storage::operation_id(&dir, sample).unwrap();
+        let file = dir.join(format!("performance-{op}.wav"));
+        let mut restarted = AppState::new(root.path());
+        restarted.voices_dir = state.voices_dir.clone();
+        app::RequestContext::new("window:main".into(), None).run(async {
+            let mut headers = retain(body.clone()).headers().clone();
+            capture::open_test(&restarted, &mut headers);
+            let (owner, nonce) = credentials(&headers, "book".into()).unwrap();
+            let nonce = nonce.unwrap();
+            let id = Uuid::new_v4();
+            let ticket = Ticket::begin(&restarted, owner, nonce, 3, "performance/line", id, b"reopen")
+                .unwrap().unwrap();
+            let action = Action::Reopen(Analyze {
+                request_id:id.to_string(), sample_id:sample.id.clone(), rev:sample.rev, reading:selected.clone(),
+                language:"ru".into(), asr:None, pronunciation_confirmed:true,
+            });
+            let fresh = execute(&restarted, &headers, "book", &block.id, nonce, 3, Some(&ticket), action,
+                || false, |_, current, pcm, _| {
+                    assert_eq!(pcm.len(), 15800);
+                    let rate = f64::from(current.audio.sample_rate);
+                    let words = block.text.split_whitespace().zip([(500.0, 2000.0), (4000.0, 7200.0)])
+                        .map(|(word, (start, end))| crate::voices::ref_pick::Word {
+                            word:word.into(), start:start/rate, end:end/rate,
+                        }).collect();
+                    engine::observations(app::recognition::Heard { text:block.text.clone(), words }, &current.audio)
+                }).unwrap();
+            let fresh = read_json(fresh).await;
+            assert_ne!(fresh["review_id"], source["review_id"]);
+            assert_eq!(fresh["units"].as_array().unwrap().len(), 2);
+            assert_eq!(fresh["canEditTranscript"], false);
+            for (review, variant, budget, error) in [
+                (&source, "line", 1, "request_conflict"),
+                (&fresh, "pair", 1, "line_mismatch"),
+                (&fresh, "line", 2, "line_mismatch"),
+            ] {
+                let request_id = Uuid::new_v4();
+                let preview = json!({
+                    "review_id":review["review_id"],
+                    "candidate":{"request_id":request_id.to_string(),"expected_revision":3,
+                        "performance":{"plan_id":"separate","route":"tts_line","variant":variant,"budget":budget}},
+                    "confirmed":{"language":true,"reading":true,"protected":false}
+                });
+                let (owner, _) = credentials(&headers, "book".into()).unwrap();
+                let ticket = Ticket::begin(&restarted, owner, nonce, 3, "performance/line", request_id,
+                    preview.to_string().as_bytes()).unwrap().unwrap();
+                let result = execute(&restarted, &headers, "book", &block.id, nonce, 3, Some(&ticket),
+                    Action::Preview(serde_json::from_value(preview).unwrap()), || false,
+                    |_, _, _, _| panic!("preview cannot run ASR"));
+                assert_eq!(result.unwrap_err(), error);
+            }
+        }).await;
+        let rule = crate::text::pron_dict::Entry {
+            id:"changed".into(), find:"замок".into(), say:"з+амок".into(), ..Default::default()
+        };
+        crate::text::pron_dict::save_global(root.path(), &[rule]).unwrap();
+        assert_eq!(router.clone().oneshot(retain(body.clone())).await.unwrap().status(), StatusCode::CONFLICT);
+        crate::text::pron_dict::save_global(root.path(), &[]).unwrap();
+        assert_eq!(read_json(router.clone().oneshot(retain(body.clone())).await.unwrap()).await, kept);
+        let mut bytes = std::fs::read(&file).unwrap();
+        std::fs::write(dir.join("neighbor.wav"), &bytes).unwrap();
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(&file, &bytes).unwrap();
+        assert_eq!(router.clone().oneshot(retain(body.clone())).await.unwrap().status(), StatusCode::CONFLICT);
+        *bytes.last_mut().unwrap() ^= 1;
+        std::fs::write(file, bytes).unwrap();
+        state.acting_leases.lines.1.lock().unwrap().clear();
+        assert_eq!(router.oneshot(retain(body)).await.unwrap().status(), StatusCode::CONFLICT);
+        assert_eq!(app::project_revision_at(&dir).unwrap(), 3);
     }
 
     #[tokio::test]

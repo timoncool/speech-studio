@@ -113,6 +113,35 @@ The plan and its audio share a 120-second lifetime capped by the lease.
 Replacement, recheck, revocation, close, project changes and restart invalidate
 access. No project recording, saved take, library voice, archive or agent tool.
 
+# Retaining a line source
+
+Native line editor only: POST JSON (64 KiB, no query, no-store) under
+`/projects/{pid}/blocks/{bid}/performance/line/` with the current author window,
+editor, lease and X-Project-Rev. Use fresh canonical non-nil UUID request IDs.
+
+- `retain`: send `{request_id,review_id,sample_id,storage:"project",consent:true,
+  reading,transcript,units,pronunciation_confirmed:true}` for the current reviewed
+  session capture. Echo context.selected, the exact text and **all** ordered units,
+  not a display group or a subset. No path, audition result or audio input.
+  Saves only the consented microphone interval (rebased to frame zero), confirmed
+  transcript and reading binding. Returns `{sample_id,rev,storage:"project",revision,
+  reopen_required:true}` with a new sample ID and project revision. The old
+  review and rehearsal can no longer be used. No take or voice is created.
+  Replay the identical body and original revision in the same lease to recover
+  the reply. Changed source, voice, dictionary or missing receipt conflicts (409).
+- `reopen`: at the new revision (also after restart with a fresh lease), send
+  `{request_id,sample_id,rev,reading,language,asr?,pronunciation_confirmed:true}`
+  for the bound project sample. Checks the stored PCM and runs fresh recognition
+  against the approved reading and transcript. Returns the analyze review shape
+  with new review_id and units, canEditTranscript false. No old approval transfers.
+- `preview`: only a reopened review can propose a separate candidate. Send
+  `{review_id,candidate,confirmed}` with current expected_revision, fresh candidate
+  request_id, performance route `tts_line`, variant `line`, budget 1 and the
+  language, reading and applicable protection confirmations. An exact retry
+  requires the same live plan and verified inputs. Preview does not render:
+  `candidate:null,reason_code:"missing_contract"` until the candidate executor
+  supports project lines. Session rehearsal uses only the private routes above.
+
 # Private audition history
 
 Use the existing author-only POST methods under `/projects/{pid}/performance/audition/`
