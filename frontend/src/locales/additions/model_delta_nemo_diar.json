@@ -1,0 +1,32 @@
+{
+  "en": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF: this version cannot change the block size, working memory, latency or speaker activity threshold. The ONNX settings remain unchanged."
+    }
+  },
+  "ru": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF: в этой версии нельзя изменить размер блока, объём рабочей памяти, задержку или порог активности спикера. Настройки ONNX не изменились."
+    }
+  },
+  "es": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF: esta versión no permite ajustar el tamaño del bloque, la memoria de trabajo, la latencia ni el umbral de actividad del hablante. Los ajustes de ONNX no han cambiado."
+    }
+  },
+  "fr": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF : cette version ne permet pas de régler la taille des blocs, la mémoire de travail, la latence ni le seuil d’activité des locuteurs. Les réglages ONNX restent inchangés."
+    }
+  },
+  "pt": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF: esta versão não permite ajustar o tamanho do bloco, a memória de trabalho, a latência nem o limite de atividade do falante. As configurações do ONNX não mudaram."
+    }
+  },
+  "zh": {
+    "nemoDiar": {
+      "missingContract": "Nemotron 3 Diar GGUF：此版本无法调整分块大小、工作内存、延迟或说话人活动阈值。ONNX 设置保持不变。"
+    }
+  }
+}
