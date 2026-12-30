@@ -293,7 +293,8 @@ impl AppState {
     pub fn author_stress_audition_request(
         port: u16, pid: &str, bid: &str, revision: u64, operation: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
-        if !matches!(operation, "words" | "preview") || matches!(bid, "." | "..")
+        if !matches!(operation, "words" | "preview" | "render" | "status" | "audio" | "cancel" | "adopt")
+            || matches!(bid, "." | "..")
             || bid.contains(['/', '\\']) || bid.chars().any(char::is_control)
         {
             return Err("bad_request");
@@ -557,6 +558,7 @@ async fn acting_window(mut request: axum::extract::Request, next: axum::middlewa
 }
 
 pub fn build_router(state: AppState) -> Router {
+    let stress_plans = speech_api::Plans::default();
     crate::voices::voxcpm_apply::register(&state);
     crate::components::load_downloaded(&state.repo_root);
     journal::open(&state.repo_root);
@@ -889,7 +891,47 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/blocks/{bid}/stress-audition/preview",
             post(speech_api::stress_preview)
-                .layer::<_, std::convert::Infallible>(axum::Extension(speech_api::Plans::default()))
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/render",
+            post(speech_api::stress_action)
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/status",
+            post(speech_api::stress_action)
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/audio",
+            post(speech_api::stress_action)
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/cancel",
+            post(speech_api::stress_action)
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/adopt",
+            post(speech_api::stress_action)
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
                 .layer(axum::extract::DefaultBodyLimit::max(16384))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only)),

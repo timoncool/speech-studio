@@ -1,6 +1,223 @@
 use super::*;
 use axum::body::to_bytes;
 use tower::ServiceExt;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use uuid::Uuid;
+
+struct Boundary {
+    calls: AtomicUsize,
+    mode: &'static str,
+    entered: tokio::sync::Notify,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Boundary {
+    fn pause(&self) {
+        self.entered.notify_one();
+        self.release.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+}
+
+impl render::Host for Boundary {
+    fn build(&self, _: &jobs::SpeechPaths, _: &project::SpeechProject, _: &project::Block) -> Result<Value, String> {
+        Ok(json!({"test":"installed"}))
+    }
+
+    fn synth(&self, _: &jobs::SpeechPaths, _: &str, _: &project::SpeechProject, _: &project::Block,
+        request: &tts_host::Request, guard: &dyn Fn() -> Result<(), String>) -> Result<tts_host::Synth, String> {
+        guard()?;
+        assert!(crate::jobs::current().unwrap().probe);
+        assert_eq!(request.text, "замо́к");
+        assert_eq!(request.preset, Some("F1"));
+        assert_eq!(request.params.seed_mode, "fixed");
+        assert_eq!(request.params.seed, 42);
+        assert!(request.instruct.is_none() && request.ref_wav.is_none() && request.live.is_none());
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        if self.mode == "synth" { self.pause(); }
+        if self.mode == "failure" { return Err("host failed".into()); }
+        Ok(tts_host::Synth {
+            seed: request.fresh_seed, temperature: 0.5, seconds: 0.2, sr: jobs::SR as i32,
+            samples: (0..4800).map(|i| (i as f32 * 0.1).sin() * 0.25).collect(),
+            defects: Vec::new(), flawed: None, reference_digest: None,
+        })
+    }
+
+    fn encode(&self, samples: &[f32], guard: &dyn Fn() -> Result<(), String>)
+        -> Result<crate::audio::media::acting_process::TemporaryFlac, String>
+    {
+        if self.mode == "encode" { return Err("codec failed".into()); }
+        let flac = render::Host::encode(&render::Native, samples, guard)?;
+        if matches!(self.mode, "encoded" | "changed") { self.pause(); }
+        Ok(flac)
+    }
+}
+
+async fn audition_token(state: &AppState, plans: &Plans) -> Uuid {
+    let body = json!({"take":3,"selection":{"start":0,"end":5,"literal":"замок","vowel":1}});
+    let preview = app::RequestContext::new("window:main".into(), None).run(run(
+        state.clone(), ("book".into(), "line".into()), Some(1), HeaderMap::new(),
+        Ok(body.to_string().into()), Some(plans.clone()),
+    )).await;
+    let value = response_json(preview).await;
+    Uuid::parse_str(value["preview_token"].as_str().unwrap()).unwrap()
+}
+
+async fn response_json(response: Response) -> Value {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let value: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(status, StatusCode::OK, "{value}");
+    value
+}
+
+#[tokio::test]
+async fn one_private_job_and_explicit_adoption() {
+    if !crate::mcp::isolated_test("speech::stress_audition::tests::one_private_job_and_explicit_adoption") { return; }
+    for mode in ["success", "synth", "encoded", "changed", "failure", "encode", "stale", "before", "queued"] {
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let paths = api::paths(&state);
+        let book = fixture(&paths, "замок");
+        storage::save(&paths.workspace, "book", &book).unwrap();
+        let document = crate::speech::project_path(&paths.workspace, "book");
+        let before = std::fs::read(&document).unwrap();
+        let dir = jobs::takes_dir(&paths, "book");
+        let source = dir.join("line-3.wav");
+        let original = std::fs::read(&source).unwrap();
+        let (release, wait) = std::sync::mpsc::channel();
+        let host = Arc::new(Boundary {
+            calls: AtomicUsize::new(0), mode, entered: Default::default(), release: Mutex::new(wait),
+        });
+        let plans = Plans(Default::default(), host.clone());
+        let queue = crate::jobs::JobQueue::new();
+        let token = audition_token(&state, &plans).await;
+        let other = audition_token(&state, &plans).await;
+        let call = |token, operation| render::action(paths.clone(), queue.clone(), plans.clone(), "window:main",
+            "book".into(), "line".into(), 1, token, operation);
+        assert!(render::action(paths.clone(), queue.clone(), plans.clone(), "window:foreign",
+            "book".into(), "line".into(), 1, token, "render").await.is_err());
+        if mode == "before" {
+            call(token, "cancel").await.unwrap();
+            assert_eq!(response_json(call(token, "render").await.unwrap()).await["status"], "cancelled");
+            plans.0.lock().unwrap()[1].expires = Instant::now();
+            assert!(call(other, "render").await.is_err());
+            assert!(queue.list(None).await.is_empty());
+            assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+            continue;
+        }
+        if mode == "stale" {
+            let mut changed = original.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            std::fs::write(&source, changed).unwrap();
+        }
+        if mode == "queued" {
+            let (go, gate) = std::sync::mpsc::channel();
+            let (_, done) = queue.enqueue_awaitable(crate::jobs::JobMeta::probe(None), Box::new(move |_| {
+                gate.recv_timeout(Duration::from_secs(5)).unwrap();
+                Ok(Value::Null)
+            })).await.unwrap();
+            let issued = response_json(call(token, "render").await.unwrap()).await;
+            let id = issued["job_id"].as_str().unwrap();
+            assert_eq!(issued["status"], "queued");
+            call(token, "cancel").await.unwrap();
+            assert_eq!(queue.snapshot(id).await.unwrap()["status"], "cancelled");
+            go.send(()).unwrap();
+            done.await.unwrap().unwrap();
+            assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(std::fs::read(&document).unwrap(), before);
+            continue;
+        }
+        let (first, repeat) = tokio::join!(call(token, "render"), call(token, "render"));
+        let first = response_json(first.unwrap()).await;
+        if mode == "stale" {
+            assert_eq!(first["status"], "stale");
+            assert_eq!(response_json(repeat.unwrap()).await["status"], "stale");
+            assert!(queue.list(None).await.is_empty());
+            assert_eq!(host.calls.load(Ordering::SeqCst), 0);
+            assert_eq!(std::fs::read(&document).unwrap(), before);
+            continue;
+        }
+        let id = first["job_id"].as_str().unwrap().to_owned();
+        assert_eq!(response_json(repeat.unwrap()).await["job_id"], id);
+        assert_eq!(response_json(call(token, "status").await.unwrap()).await["job_id"], id);
+        if matches!(mode, "synth" | "encoded") {
+            tokio::time::timeout(Duration::from_secs(15), host.entered.notified()).await.unwrap();
+            assert_eq!(call(other, "render").await.unwrap_err(), "audition_busy");
+            call(token, "cancel").await.unwrap();
+            assert_eq!(call(other, "render").await.unwrap_err(), "audition_busy");
+            release.send(()).unwrap();
+        } else if mode == "changed" {
+            tokio::time::timeout(Duration::from_secs(15), host.entered.notified()).await.unwrap();
+            let mut changed = original.clone();
+            *changed.last_mut().unwrap() ^= 1;
+            std::fs::write(&source, changed).unwrap();
+            release.send(()).unwrap();
+        }
+        let terminal = queue.wait(&id, 20).await.unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let value = response_json(call(token, "status").await.unwrap()).await;
+                if !matches!(value["status"].as_str(), Some("queued" | "running" | "cancelling")) { break value; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1, "{mode}: {terminal}");
+        assert_eq!(queue.list(None).await.len(), 1);
+        assert!(terminal["result"].is_null());
+        assert_eq!(std::fs::read(&document).unwrap(), before);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        if mode != "success" {
+            let expected = match mode {
+                "synth" | "encoded" => "cancelled",
+                "changed" => "stale",
+                _ => "failed",
+            };
+            assert_eq!(status["status"], expected, "{mode}: {terminal}");
+            assert!(call(token, "audio").await.is_err());
+            assert!(call(token, "adopt").await.is_err());
+            continue;
+        }
+        assert_eq!(status["status"], "ready", "{terminal}");
+        assert_eq!(status["candidate"]["engine_text"], "замо́к");
+        assert_eq!(status["candidate"]["qc"]["text_checked"], false);
+        assert_eq!(status["candidate"]["params"]["seed"], 42);
+        let audio = to_bytes(call(token, "audio").await.unwrap().into_body(), usize::MAX).await.unwrap();
+        assert!(audio.starts_with(b"fLaC"));
+        let published = dir.join("line-4.flac");
+        std::fs::write(&published, b"foreign").unwrap();
+        assert!(call(token, "adopt").await.is_err());
+        assert_eq!(std::fs::read(&published).unwrap(), b"foreign");
+        assert_eq!(std::fs::read(&document).unwrap(), before);
+        std::fs::remove_file(&published).unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let locked = std::fs::OpenOptions::new().read(true).share_mode(1).open(&document).unwrap();
+            assert!(call(token, "adopt").await.is_err());
+            drop(locked);
+            assert!(!published.exists());
+            assert_eq!(std::fs::read(&document).unwrap(), before);
+        }
+        for _ in 0..2 {
+            assert_eq!(response_json(call(token, "adopt").await.unwrap()).await["take"], 4);
+        }
+        call(token, "cancel").await.unwrap();
+        assert_eq!(std::fs::read(&published).unwrap().as_slice(), audio.as_ref());
+        assert_eq!(std::fs::read(&source).unwrap(), original);
+        let adopted = storage::load(&paths.workspace, "book").unwrap();
+        let block = &adopted.chapters[0].blocks[0];
+        assert_eq!(block.active, Some(4));
+        assert!(!project::active_approved(block));
+        assert_eq!(block.takes.len(), 2);
+        assert_eq!(block.takes[1].spoken_text.as_deref(), Some("замо́к"));
+        assert_eq!(block.takes[1].seed, 42);
+        assert_eq!(block.takes[0].file, "line-3.wav");
+        assert!(adopted.dictionary.is_empty());
+        storage::edit(&paths.workspace, "book", |book| book.chapters[0].blocks[0].active = Some(3)).unwrap();
+        assert_eq!(storage::load(&paths.workspace, "book").unwrap().chapters[0].blocks[0].active, Some(3));
+        assert_eq!(host.calls.load(Ordering::SeqCst), 1);
+    }
+}
 
 #[test]
 fn private_snapshot_is_scoped_expiring_and_single_use() {

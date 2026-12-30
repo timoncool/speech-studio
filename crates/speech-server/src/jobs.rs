@@ -177,6 +177,7 @@ impl JobKind {
 /// Что ставим: вид, проект и (для персистентных) каталог проекта + аргументы для повтора.
 pub struct JobMeta {
     training: Option<(String, String, TrainingObserver)>,
+    audition: Option<uuid::Uuid>,
     probe: bool,
     pub kind: JobKind,
     pub pid: Option<String>,
@@ -185,7 +186,7 @@ pub struct JobMeta {
 
 impl JobMeta {
     pub fn new(kind: JobKind, pid: Option<&str>) -> Self {
-        JobMeta { training: None, probe: false, kind, pid: pid.map(str::to_string), store: None }
+        JobMeta { training: None, audition: None, probe: false, kind, pid: pid.map(str::to_string), store: None }
     }
 
     pub(crate) fn training(id: String, run: String, observer: TrainingObserver) -> Self {
@@ -196,9 +197,13 @@ impl JobMeta {
         Self { probe: true, ..Self::new(JobKind::Synth, pid) }
     }
 
+    pub(crate) fn audition(pid: &str, token: uuid::Uuid) -> Self {
+        Self { audition: Some(token), ..Self::probe(Some(pid)) }
+    }
+
     /// Джоба проекта с записью workspace/<pid>/job.json (переживает рестарт, её можно продолжить).
     pub fn persistent(kind: JobKind, pid: &str, dir: PathBuf, args: Value) -> Self {
-        JobMeta { training: None, probe: false, kind, pid: Some(pid.to_string()), store: Some((dir, args)) }
+        JobMeta { store: Some((dir, args)), ..Self::new(kind, Some(pid)) }
     }
 }
 
@@ -642,6 +647,7 @@ struct VoiceSelection {
 }
 
 struct Job {
+    audition: Option<uuid::Uuid>,
     voice_selection: Option<VoiceSelection>,
     kind: JobKind,
     pid: Option<String>,
@@ -1011,6 +1017,7 @@ impl JobQueue {
         g.jobs.insert(
             job_id.clone(),
             Job {
+                audition: meta.audition,
                 voice_selection,
                 kind: meta.kind,
                 pid: meta.pid,
@@ -1056,6 +1063,7 @@ impl JobQueue {
     ) -> Result<(String, oneshot::Receiver<Result<Value, String>>), EnqueueError> {
         let (res_tx, res_rx) = oneshot::channel();
         let probe = meta.probe;
+        let audition = meta.audition;
         let job_id = self.insert(meta, Some(res_tx), None).await?;
         let res_rx = if probe {
             let queue = self.clone();
@@ -1066,7 +1074,7 @@ impl JobQueue {
                     biased;
                     _ = reply.closed() => {
                         // Completion can win the queue lock before we observe the disconnect.
-                        if let Err(reason) = queue.cancel(&id).await {
+                        if let Err(reason) = queue.cancel_owned(&id, None, audition).await {
                             tracing::debug!(job_id = %id, ?reason, "disconnected probe no longer active");
                         }
                     }
@@ -1082,7 +1090,13 @@ impl JobQueue {
         } else {
             res_rx
         };
-        let _ = self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_))));
+        if self.submit_tx.send((job_id.clone(), Box::new(crate::app::carry_job(fn_)))).is_err() {
+            let mut inner = self.inner.lock().await;
+            inner.jobs.remove(&job_id);
+            inner.queue.retain(|id| id != &job_id);
+            inner.announce_positions();
+            return Err(EnqueueError::Store("queue_closed".into()));
+        }
         Ok((job_id, res_rx))
     }
 
@@ -1190,17 +1204,21 @@ impl JobQueue {
     /// Отменить: в очереди — сразу cancelled; выполняется — кооперативная отмена + kill дочерних
     /// процессов (терминал cancelled придёт от воркера).
     pub async fn cancel(&self, job_id: &str) -> Result<Value, CancelError> {
-        self.cancel_owned(job_id, None).await
+        self.cancel_owned(job_id, None, None).await
+    }
+
+    pub(crate) async fn cancel_audition(&self, job_id: &str, token: uuid::Uuid) -> Result<Value, CancelError> {
+        self.cancel_owned(job_id, None, Some(token)).await
     }
 
     pub(crate) async fn cancel_training(&self, job_id: &str, run_id: &str) -> Result<Value, CancelError> {
-        self.cancel_owned(job_id, Some(run_id)).await
+        self.cancel_owned(job_id, Some(run_id), None).await
     }
 
-    async fn cancel_owned(&self, job_id: &str, run_id: Option<&str>) -> Result<Value, CancelError> {
+    async fn cancel_owned(&self, job_id: &str, run_id: Option<&str>, audition: Option<uuid::Uuid>) -> Result<Value, CancelError> {
         let mut g = self.inner.lock().await;
         let j = g.jobs.get_mut(job_id).ok_or(CancelError::NotFound)?;
-        if run_id.is_some() && j.ctl.run_id.as_deref() != run_id {
+        if j.audition != audition || (run_id.is_some() && j.ctl.run_id.as_deref() != run_id) {
             return Err(CancelError::NotFound);
         }
         match j.status {
@@ -1386,6 +1404,28 @@ mod tests {
         assert!(!ran.load(Ordering::SeqCst));
         assert_eq!(q.snapshot(&second).await.unwrap()["status"], "cancelled");
         assert_eq!(q.cancel(&second).await, Err(CancelError::Finished));
+    }
+
+    #[tokio::test]
+    async fn published_probe_refuses_late_cancel_and_retains_no_private_audio() {
+        let queue = JobQueue::new();
+        let (sent, published) = oneshot::channel();
+        let (release, wait) = mpsc::channel();
+        let token = uuid::Uuid::new_v4();
+        let (id, result) = queue.enqueue_awaitable(JobMeta::audition("book", token), Box::new(move |_| {
+            current().unwrap().commit_preview(|| sent.send(()).unwrap())?;
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+            Ok(Value::Null)
+        })).await.unwrap();
+        published.await.unwrap();
+        assert_eq!(queue.cancel(&id).await, Err(CancelError::NotFound));
+        assert_eq!(queue.cancel_audition(&id, uuid::Uuid::new_v4()).await, Err(CancelError::NotFound));
+        assert_eq!(queue.cancel_audition(&id, token).await, Err(CancelError::Finished));
+        assert!(matches!(queue.enqueue(JobMeta::probe(Some("book")), Box::new(|_| panic!())).await,
+            Err(EnqueueError::Conflict { .. })));
+        release.send(()).unwrap();
+        assert_eq!(result.await.unwrap().unwrap(), Value::Null);
+        assert_eq!(queue.snapshot(&id).await.unwrap()["status"], "done");
     }
 
     #[tokio::test]

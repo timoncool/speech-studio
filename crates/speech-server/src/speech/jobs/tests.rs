@@ -125,6 +125,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn stress_response_must_match_the_requested_seed_and_have_clean_audio() {
+        let mut response = tts_host::Synth {
+            samples: vec![0.1; 2400], sr: SR as i32, seed: 9, temperature: 0.5, seconds: 1.0,
+            defects: Vec::new(), flawed: None, reference_digest: None,
+        };
+        assert!(stress_pcm(&mut response, 10).is_err());
+        response.flawed = Some("cut");
+        assert!(stress_pcm(&mut response, 9).is_err());
+        response.flawed = None;
+        response.samples[0] = f32::NAN;
+        assert!(stress_pcm(&mut response, 9).is_err());
+        response.samples[0] = 0.1;
+        assert_eq!(stress_pcm(&mut response, 9).unwrap().len(), 2400);
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn ordinary_drama_bind_after_rejected_probe_uses_plain_admission() {

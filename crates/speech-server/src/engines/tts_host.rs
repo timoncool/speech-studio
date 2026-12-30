@@ -2712,6 +2712,9 @@ pub(crate) mod tests {
         assert!(acquire(Some(false), 1).is_err());
         assert!(host.lock().unwrap().is_none());
         assert_eq!(log.take(), ["probe", "load", "set:0", "free"]);
+        assert!(acquire(Some(true), 1).is_err());
+        assert!(host.lock().unwrap().is_none());
+        assert_eq!(log.take(), ["probe", "load", "set:1", "free"]);
         for ipa in [None, Some(false), Some(false), Some(true), None] {
             assert_eq!(acquire(ipa, 0).unwrap().engine.speak(), ipa);
         }

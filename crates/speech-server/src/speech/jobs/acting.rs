@@ -232,7 +232,7 @@ fn seed(block: &Block, params: &tts_host::Params, turn: u32, requested: Option<&
     Ok(n)
 }
 
-fn artifacts(paths: &SpeechPaths, engine: &str, preset: bool) -> Result<BTreeMap<String, String>, String> {
+pub(in crate::speech) fn artifacts(paths: &SpeechPaths, engine: &str, preset: bool) -> Result<BTreeMap<String, String>, String> {
     use crate::engines::qwen_tts;
     let root = &paths.models_root;
     let mut files = Vec::new();

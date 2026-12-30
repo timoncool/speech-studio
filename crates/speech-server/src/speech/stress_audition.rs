@@ -1,4 +1,6 @@
 mod words;
+mod render;
+pub(crate) use render::stress_action;
 #[cfg(test)]
 mod tests;
 
@@ -25,31 +27,51 @@ struct Request {
     selection: Option<words::Selection>,
 }
 
-#[derive(Clone, Default)]
-pub(crate) struct Plans(Arc<Mutex<Vec<Plan>>>);
+#[derive(Clone)]
+pub(crate) struct Plans(Arc<Mutex<Vec<Plan>>>, Arc<dyn render::Host>);
+
+impl Default for Plans {
+    fn default() -> Self {
+        Self(Default::default(), Arc::new(render::Native))
+    }
+}
 
 struct Plan {
     token: uuid::Uuid,
     expires: Instant,
     window: String,
     snapshot: Value,
+    attempt: render::Attempt,
 }
 
 impl Plans {
     fn issue(&self, window: String, snapshot: Value) -> Result<uuid::Uuid, &'static str> {
         let mut plans = self.0.lock().map_err(|_| "plans_unavailable")?;
         let now = Instant::now();
-        plans.retain(|plan| plan.expires > now);
+        plans.retain(|plan| plan.expires > now || plan.attempt.busy());
         if plans.len() >= 64 { return Err("plans_full"); }
         let token = uuid::Uuid::new_v4();
-        plans.push(Plan { token, expires: now + Duration::from_secs(120), window, snapshot });
+        let expires = now + Duration::from_secs(120);
+        plans.push(Plan { token, expires, window, snapshot, attempt: Default::default() });
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            let weak = Arc::downgrade(&self.0);
+            runtime.spawn(async move {
+                tokio::time::sleep_until(expires.into()).await;
+                if let Some(plans) = weak.upgrade() {
+                    if let Ok(mut plans) = plans.lock() {
+                        plans.retain(|plan| plan.token != token || plan.attempt.busy());
+                    }
+                }
+            });
+        }
         Ok(token)
     }
 
+    #[cfg(test)]
     pub(super) fn consume(&self, window: &str, token: uuid::Uuid, current: &Value) -> Result<Value, &'static str> {
         let mut plans = self.0.lock().map_err(|_| "plans_unavailable")?;
         let index = plans.iter().position(|plan| plan.token == token && plan.window == window
-            && plan.expires > Instant::now() && &plan.snapshot == current).ok_or("stale_preview")?;
+            && plan.expires > Instant::now() && plan.attempt.fresh() && &plan.snapshot == current).ok_or("stale_preview")?;
         Ok(plans.swap_remove(index).snapshot)
     }
 }
@@ -149,6 +171,13 @@ async fn run(
                 snapshot["method"] = json!("supertonic");
                 snapshot["lexical"] = json!(lexical);
                 snapshot["engine_text"] = json!(wire);
+                match plans.1.build(&paths, &book, block) {
+                    Ok(build) => snapshot["build"] = build,
+                    Err(_) => {
+                        snapshot["build"] = Value::Null;
+                        reply["reason"] = json!("missing_release");
+                    }
+                }
                 reply["lexical"] = json!(lexical);
                 reply["engine_text"] = json!(wire);
                 reply["method"] = json!("supertonic");
@@ -253,6 +282,7 @@ fn source(
     let preset = voice.as_deref().or_else(|| manifest.presets.first().map(|p| p.id)).ok_or("invalid_source")?;
     if preset != take.voice || !supertonic::VOICES.contains(&preset) { return Err("stale_take"); }
     let mut params = book.checked_params(block).map_err(|_| "invalid_source")?;
+    if params.model_profile.is_some() { return Err("missing_contract"); }
     params.seed_mode = "fixed".into();
     params.seed = take.seed;
     let entries = jobs::checked_dictionary(paths, book).map_err(|_| "preparation_failed")?;
@@ -300,7 +330,7 @@ fn source(
         "audio":digest.to_hex().to_string(), "language":"ru", "voice":preset, "reference":null,
         "seed":take.seed, "params":params, "dictionary":entries, "model":take.engine,
         "version":env!("CARGO_PKG_VERSION"), "preparation":preparation::fingerprint(&block.text, &opts),
-        "original_wire":wire
+        "original_wire":wire, "original_take":take, "direction":block.direction
     });
     Ok((prepared.text, snapshot))
 }

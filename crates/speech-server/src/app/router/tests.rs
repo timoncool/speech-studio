@@ -14,8 +14,11 @@ async fn stress_audition_is_native_author_only() {
     book.chapters[0].blocks[0].id = "line".into();
     crate::speech::save(&state.workspace, "book", &book).unwrap();
     let api = build_router(state);
-    for operation in ["words", "preview"] {
+    for operation in ["words", "preview", "render", "status", "audio", "cancel", "adopt"] {
         let mut body = json!({"take":1});
+        if !matches!(operation, "words" | "preview") {
+            body = json!({"preview_token":uuid::Uuid::new_v4().to_string()});
+        }
         if operation == "preview" {
             body["selection"] = json!({"start":0,"end":5,"literal":"замок","vowel":0});
         }
@@ -52,9 +55,30 @@ async fn stress_audition_is_native_author_only() {
         if operation == "words" {
             assert_eq!(status, StatusCode::OK);
             assert_eq!(reply["reason"], "missing_source");
-        } else {
+        } else if operation == "preview" {
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
             assert_eq!(reply["error"], "missing_source");
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT);
+            assert_eq!(reply["error"], "stale_preview");
+            let name = format!("stress_audition_{operation}");
+            for (tool, arguments) in [
+                (name.clone(), body.clone()),
+                ("studio_batch".into(), json!({"calls":[{"name":name,"arguments":body}]})),
+            ] {
+                let rpc = Request::post("/mcp").header(header::HOST, "localhost")
+                    .header(header::ORIGIN, "http://localhost")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
+                        "params":{"name":tool,"arguments":arguments}}).to_string())).unwrap();
+                let response = api.clone().oneshot(rpc).await.unwrap();
+                let answer: Value = serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap()).unwrap();
+                if tool == name {
+                    assert_eq!(answer["error"]["code"], -32602);
+                } else {
+                    assert!(answer["result"]["structuredContent"]["calls"][0]["error"].as_str().unwrap().contains(&name));
+                }
+            }
         }
     }
 }

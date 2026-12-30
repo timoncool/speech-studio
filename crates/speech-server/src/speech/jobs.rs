@@ -187,6 +187,73 @@ fn preset_of<'a>(engine: &str, voice: Option<&'a str>) -> Option<&'a str> {
 include!("jobs/keys.rs");
 include!("jobs/cloud.rs");
 include!("jobs/synthesis.rs");
+
+pub(super) fn stress_build(paths: &SpeechPaths, book: &SpeechProject, block: &Block) -> Result<Value, String> {
+    let blocks = [(0, block)];
+    let modes = crate::app::check_requirements(&paths.repo_root, &paths.models_root,
+        &mode_keys(paths, book, &blocks), crate::app::Readiness::Ready).map_err(|(_, e)| e)?;
+    let weights = acting::artifacts(paths, crate::engines::supertonic::ENGINE, true)?;
+    Ok(json!({"modes":modes,"weights":weights}))
+}
+
+pub(super) fn stress_synth(
+    paths: &SpeechPaths, pid: &str, book: &SpeechProject, block: &Block, request: &tts_host::Request,
+    guard: &dyn Fn() -> Result<(), String>,
+) -> Result<tts_host::Synth, String> {
+    let engine = crate::engines::supertonic::ENGINE;
+    if book.engine_of(block) != engine || !crate::jobs::current().is_some_and(|job| job.probe) {
+        return Err("missing_contract".into());
+    }
+    let selection = QueuedSelection::capture_scope(paths, book, &[(0, block)], &[])?;
+    let captured = JobSnapshot::capture(paths, book, block, &mut VoxInputs::default());
+    selection.check_attempt(paths, book, block, &captured)?;
+    let Some(JobSnapshot::Host(host)) = captured? else { return Err("missing_contract".into()) };
+    let scope = Scope {
+        ids: Some(vec![block.id.clone()]), force: true, seed: Some(request.fresh_seed),
+        selection: Some(std::sync::Arc::new(selection)), ..Default::default()
+    };
+    with_dispatch(paths, pid, Some(&scope), || {
+        let loaded = host.bind(&paths.repo_root, engine, request.preset)?;
+        let verify = || host.verify(engine, request.preset.map(str::to_owned), &loaded.checked_tag(request.preset)?);
+        verify()?;
+        guard()?;
+        SpeechPaths::check_dispatch()?;
+        let result = tts_host::synth_for(&loaded, request, tts_host::Operation::Block { phrase: 1, joined: false })?;
+        verify()?;
+        Ok(result)
+    })
+}
+
+pub(super) fn stress_pcm(result: &mut tts_host::Synth, seed: u64) -> Result<Vec<f32>, String> {
+    if result.seed != seed || result.sr <= 0 || result.samples.is_empty() || result.flawed.is_some()
+        || !result.defects.is_empty() || result.samples.iter().any(|s| !s.is_finite())
+        || !result.seconds.is_finite() || !result.temperature.is_finite()
+    {
+        return Err("invalid_candidate".into());
+    }
+    let mut samples = resample_to(std::mem::take(&mut result.samples), result.sr);
+    fade_edges(&mut samples, SR);
+    if samples.is_empty() || samples.iter().any(|s| !s.is_finite()) || !samples.iter().any(|s| s.abs() > 0.0001) {
+        return Err("invalid_candidate".into());
+    }
+    Ok(samples)
+}
+
+pub(super) fn stress_qc(book: &SpeechProject, block: &Block, take: &Take, decoded: PathBuf)
+    -> Result<crate::audio::qc::Check, String>
+{
+    let mut input = qc_shared::CheckInput::prepare(take, decoded, true, |path| {
+        crate::audio::wavio::read_mono_f32(path).map(|(samples, _)| samples)
+    })?;
+    input.asr = qc_shared::CheckAsr::Listen;
+    let spoken = take.spoken_text.as_deref().ok_or("missing_contract")?;
+    let spec = qc_shared::CheckSpec::for_take(book, block, take, spoken, "ru", voice_norm(book, Some(&take.voice)));
+    let mut check = qc_shared::judge_input::<String>(&input, spec, None,
+        |_| Err("unsupported_mode".into()), |_| Err("unsupported_mode".into()),
+        |_| Err("unsupported_mode".into()), |_| Ok(None))?;
+    check.passed &= check.issues.is_empty();
+    Ok(check)
+}
 include!("jobs/queue.rs");
 pub(crate) mod qc_shared;
 pub(crate) mod epub_overlay;
