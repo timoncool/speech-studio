@@ -226,14 +226,15 @@ fn local_path(args: &Value) -> Result<String, String> {
 pub(crate) const ENGINE_SETTINGS: &[&str] = &["temperature", "top_k", "top_p", "max_tokens", "steps", "loudness"];
 
 pub(super) fn reused_export(made: &Value, exports: &Value, format: &str) -> Option<Value> {
-    if made["existing"] != true {
+    if made["existing"] != true || made["done"] == false || !made["job_id"].is_null() {
         return None;
     }
+    let pid = made["project_id"].as_str()?;
     // The export job strips trailing dots from the title, so use the actual file name (#19).
     let dir = exports["dir"].as_str()?;
     let suffix = format!(".{format}");
     let file = exports["files"].as_array()?.iter().filter_map(|f| f["file"].as_str()).find(|name| name.ends_with(&suffix))?;
-    Some(json!({ "done": true, "reused": true, "project_id": made["project_id"], "file": std::path::Path::new(dir).join(file) }))
+    Some(json!({ "done": true, "reused": true, "project_id": pid, "file": std::path::Path::new(dir).join(file) }))
 }
 
 async fn snapshot(path: &str) -> Result<(Value, u64), String> {
@@ -545,6 +546,18 @@ mod tests {
                 let other = if task == "tts" { "asr" } else { "tts" };
                 assert!(local_model(&routes, id, other).is_err());
             }
+        }
+    }
+
+    #[test]
+    fn pending_creation_cannot_turn_a_matching_file_into_a_completed_export() {
+        let exports = json!({"dir": "exports", "files": [{"file": "chapter.flac"}]});
+        for made in [
+            json!({"existing": true, "project_id": "p42", "done": false}),
+            json!({"existing": true, "project_id": "p42", "job_id": "pending"}),
+            json!({"existing": true}),
+        ] {
+            assert!(reused_export(&made, &exports, "flac").is_none(), "{made}");
         }
     }
 

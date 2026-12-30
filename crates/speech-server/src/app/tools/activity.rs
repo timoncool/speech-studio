@@ -149,9 +149,6 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
     if answer.is_some_and(|a| a.get("done") == Some(&Value::Bool(false)) || a.get("reused") == Some(&Value::Bool(true))) {
         return None;
     }
-    if name == "listen_voices" && answer.and_then(|a| a.get("made")?.as_array()).is_none_or(Vec::is_empty) {
-        return None;
-    }
     Some(match name {
         name if DIRECTOR_WRITES.contains(&name) => {
             let reply = answer?;
@@ -181,7 +178,10 @@ pub(super) fn completed_target<'a>(name: &str, kind: &str, target: &'a str, answ
             ""
         }
         "project_restore" | "project_track_import" | "project_track_upload" | "block_ref_set" | "listen_voices" => {
-            if answer.is_some_and(|a| !a["job_id"].is_null()) {
+            if answer.is_some_and(|reply| !reply["job_id"].is_null() || !reply["error"].is_null() || reply["changed"] == false) {
+                return None;
+            }
+            if name == "listen_voices" && answer?["made"].as_array()?.is_empty() {
                 return None;
             }
             ""
@@ -308,6 +308,28 @@ mod tests {
         false
     }
 
+    #[test]
+    fn synchronous_changes_ignore_errors_no_ops_and_unfinished_jobs() {
+        for name in ["dictionary_import", "project_track_music", "project_block_fragment"] {
+            assert!(!JOURNAL.iter().any(|entry| entry.0 == name), "{name}");
+        }
+        for name in ["project_restore", "project_track_import", "project_track_upload", "block_ref_set", "listen_voices"] {
+            let mut entries = JOURNAL.iter().filter(|entry| entry.0 == name);
+            let (_, _, kind) = entries.next().unwrap();
+            assert!(entries.next().is_none(), "{name}");
+            for mut reply in [
+                json!({"error":"private-error"}),
+                json!({"changed":false}),
+                json!({"job_id":"pending"}),
+                json!({"done":false}),
+                json!({"reused":true}),
+            ] {
+                reply["made"] = json!([{"speaker":"private-speaker","voice":"private-voice"}]);
+                assert_eq!(completed_target(name, kind, "private-target", Some(&reply)), None, "{name}: {reply}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn only_completed_changes_write_one_safe_line_each() {
         if !in_journal_child("app::tools::activity::tests::only_completed_changes_write_one_safe_line_each") {
@@ -358,7 +380,7 @@ mod tests {
         for (name, _, _) in expected {
             journal_call(name, &target, Some(&json!({"made": [{"voice": marker}], "name": marker})));
         }
-        let disk = std::fs::read_to_string(path).unwrap();
+        let disk = std::fs::read_to_string(&path).unwrap();
         assert!(!disk.contains(marker));
         assert_eq!(disk.lines().count(), expected.len());
         for (row, (name, verb, kind)) in disk.lines().zip(expected) {
@@ -368,6 +390,14 @@ mod tests {
             assert_eq!(line["target"], "", "{name}");
             assert_eq!(line["text"], "", "{name}");
         }
+
+        let fresh = json!({"done": true, "project_id": "p42", "file": "chapter.flac", "duration": 1.0});
+        journal_call("speak_text", "", Some(&fresh));
+        let disk = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(disk.lines().count(), expected.len() + 1);
+        let line: Value = serde_json::from_str(disk.lines().last().unwrap()).unwrap();
+        assert_eq!(line["verb"], "synth");
+        assert_eq!(line["kind"], "file");
     }
 
     #[tokio::test]
