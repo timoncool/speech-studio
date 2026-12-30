@@ -26,6 +26,13 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
         }
     }
     let Some(asset) = release_acpp::descriptor(&registry.host, build) else { return };
+    if matches!(build, Build::Cuda12 | Build::Cuda13) {
+        use crate::components::amphion;
+        for approval in amphion::approvals() {
+            registry.owners.push(Some(amphion::UNIT));
+            registry.host.adapters.push(approval.adapter());
+        }
+    }
     if build == Build::Metal {
         registry.register(Some("transcribe-engine-cpu"), Kind::Engine, "audio", "transcribe", "0.1.4", "metal",
             file("library", Root::Models, "transcribe-engine-cpu/libtranscribe_engine.dylib", Extract::None, &[]));

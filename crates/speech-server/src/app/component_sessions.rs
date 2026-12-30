@@ -1,3 +1,4 @@
+use crate::components::amphion;
 use crate::{components::packages::{Selection, Snapshot}, model_storage, setup::DlError};
 use anyhow::{ensure, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -55,7 +56,9 @@ pub(crate) mod tinyasr;
 
 impl Receipt {
     fn resolve(snapshot: &Snapshot, unit: &str, release: &str, variant: &str) -> Result<(Self, Selection)> {
-        let backend = if variant == "cpu" || variant == "q8_0" {
+        let backend = if cfg!(test) && unit == amphion::UNIT {
+            acpp_server::asset::Build::Cuda13
+        } else if variant == "cpu" || variant == "q8_0" {
             acpp_server::asset::Build::Cpu
         } else {
             speech_setup::build::build()
@@ -105,9 +108,16 @@ impl Receipt {
         Ok((receipt, selection))
     }
 
+    fn shares_members(&self) -> bool {
+        self.unit == amphion::UNIT || tinyasr::is_pack(&self.unit)
+    }
+
     fn destination(&self, member: &Member) -> String {
         if tinyasr::is_pack(&self.unit) {
             format!("tinyasr/{}/{}", member.sha256, member.path)
+        } else if self.unit == amphion::UNIT {
+            // Keep the descriptor's relative layout; an existing member must match before reuse.
+            format!("{}/{}", amphion::UNIT, member.path)
         } else {
             format!("{}/{}", self.key, member.path)
         }
@@ -301,6 +311,10 @@ impl Sessions {
         for file in &receipt.files {
             verify_file(&receipt.member_path(&self.root, file)?, file)?;
         }
+        if receipt.unit == amphion::UNIT {
+            let descriptor = receipt.files.iter().find(|f| f.path == amphion::DESCRIPTOR).context("amphion_layout")?;
+            amphion::verify_descriptor(&receipt.release, &receipt.member_path(&self.root, descriptor)?)?;
+        }
         Ok(())
     }
 
@@ -366,7 +380,7 @@ impl Sessions {
     fn apply_bound(&self, receipt: &Receipt, intent: Option<&Intent>, startup: bool,
         profile: Option<&crate::engines::profiles::packages::Binding>) -> Result<()> {
         let _permit = self.permit()?;
-        let digest = if tinyasr::is_pack(&receipt.unit) {
+        let digest = if receipt.shares_members() {
             Some(match intent {
                 Some(intent) => intent.request.digest,
                 None => self.access(|live| live.index.tinyasr_pending.get(&receipt.unit).copied().context("digest_changed"))?,
@@ -542,12 +556,22 @@ impl Plan {
     }
 
     fn reusable(&self) -> Result<Map<String, PathBuf>> {
-        if tinyasr::is_pack(&self.receipt.unit) {
+        if self.receipt.shares_members() {
             let mut sources = Map::new();
             for file in &self.receipt.files {
                 let path = self.receipt.member_path(&self.owner.root, file)?;
                 if path.try_exists()? {
-                    verify_file(&path, file)?;
+                    if self.receipt.unit == amphion::UNIT && self.intent.request.action == Action::Repair {
+                        let meta = path.symlink_metadata()?;
+                        ensure!(meta.is_file(), "unsafe_generation");
+                        if meta.len() != file.bytes ||
+                            speech_setup::sha256_file(&path, &|| false)?.as_ref() != Some(&file.sha256)
+                        {
+                            continue;
+                        }
+                    } else {
+                        verify_file(&path, file)?;
+                    }
                     sources.insert(file.path.clone(), path);
                 }
             }
@@ -623,7 +647,7 @@ impl Plan {
         if !installed || action == Action::Repair {
             ensure!(matches!(action, Action::Install | Action::Update | Action::Repair), "not_installed");
             let _permit = self.owner.permit()?;
-            if tinyasr::is_pack(&self.receipt.unit) || self.receipt.unit == "drama3" || crate::engines::profiles::packages::base_unit(&self.receipt.unit) {
+            if self.receipt.shares_members() || self.receipt.unit == "drama3" || crate::engines::profiles::packages::base_unit(&self.receipt.unit) {
                 let sources = self.reusable()?;
                 if sources.len() != self.receipt.files.len() {
                     ensure!(!self.intent.request.offline, "offline_missing");
@@ -664,7 +688,7 @@ impl Plan {
     }
 
     fn install(&self, prefix: &str, import_root: Option<&Path>) -> Result<()> {
-        let sources = if import_root.is_none() || tinyasr::is_pack(&self.receipt.unit) { self.reusable()? } else { Map::new() };
+        let sources = if import_root.is_none() || self.receipt.shares_members() { self.reusable()? } else { Map::new() };
         self.install_sources(prefix, import_root, &sources)
     }
 
@@ -675,11 +699,20 @@ impl Plan {
         receipt.validate(&sessions.catalogue())?;
         let key = &receipt.key;
         let (mut index, expected) = sessions.access(|live| {
+            let repair = receipt.unit == amphion::UNIT && self.intent.request.action == Action::Repair;
+            if repair {
+                for (generation, installed) in &live.index.installed {
+                    if installed.unit != amphion::UNIT { continue; }
+                    ensure!(!live.users.contains_key(generation) && !live.resident.contains(generation), "busy");
+                    ensure!(installed.files.iter().all(|old| receipt.files.iter()
+                        .all(|new| new.path != old.path || new == old)), "amphion_pin_mismatch");
+                }
+            }
             ensure!(!live.users.contains_key(key) && !live.resident.contains(key)
-                && !live.index.selected.values().any(|v| v == key), "busy");
+                && (repair || !live.index.selected.values().any(|v| v == key)), "busy");
             Ok((live.index.clone(), live.bytes.clone()))
         })?;
-        let digest = tinyasr::is_pack(&receipt.unit).then_some(self.intent.request.digest);
+        let digest = receipt.shares_members().then_some(self.intent.request.digest);
         let mut receipts = vec![(Path::new(key).join("receipt.json"), serde_json::to_vec(receipt)?)];
         let mut copies = Vec::new();
         for file in &receipt.files {
@@ -695,8 +728,12 @@ impl Plan {
                     }
                     let path = checked(folder, &file.path)?;
                     ensure!(!model_storage::linked(&folder.join("models").symlink_metadata()?), "unsafe_import");
-                    receipts.push((PathBuf::from(receipt.destination(file)), tinyasr::read_member(&path, file)?));
-                    continue;
+                    if tinyasr::is_pack(&receipt.unit) {
+                        receipts.push((PathBuf::from(receipt.destination(file)), tinyasr::read_member(&path, file)?));
+                        continue;
+                    }
+                    let meta = path.symlink_metadata()?;
+                    ensure!(meta.is_file() && meta.len() == file.bytes, "pin_mismatch");
                 }
             }
             let source = if import_root.is_some() {
@@ -795,6 +832,23 @@ pub(crate) struct Lease {
 }
 
 impl Lease {
+    pub(crate) fn amphion_entry(&self) -> Result<acpp_server::ModelEntry> {
+        ensure!(self.receipt.unit == amphion::UNIT, "amphion_contract_mismatch");
+        self.owner.verify(&self.receipt)?;
+        Ok(acpp_server::ModelEntry {
+            id: self.receipt.key.clone(),
+            family: amphion::UNIT.into(),
+            path: self.lookup(amphion::DESCRIPTOR)?,
+            task: "s2s".into(),
+            mode: acpp_server::Mode::Streaming,
+            load_options: Default::default(),
+            session_options: Default::default(),
+            default_request_options: Default::default(),
+            busy_timeout_ms: None,
+            output_rate: Some(48_000),
+        })
+    }
+
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
 
     pub(crate) fn lookup(&self, relative: &str) -> Result<PathBuf> {

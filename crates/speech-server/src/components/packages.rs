@@ -105,6 +105,7 @@ fn resolve(doc: &pkg::Catalogue, backend: Build, ids: &[String], releases: &BTre
     registry.require_drama_runtime(ids)?;
     let plan = doc.resolve_scoped(&registry.host, ids, releases, |i, unit| registry.accepts(i, unit))?;
     registry.check_drama(&plan)?;
+    super::amphion::check(&plan)?;
     Ok(Selection::from_plan(plan, digest))
 }
 
@@ -163,7 +164,7 @@ impl Selection {
                 }
                 ensure!(build.roles.len() == 1 || matches!(choice.unit_id.as_str(),
                     "drama3" | "higgs" | "higgs-q6_k" | "higgs-q4_k_m" | "crisperwhisper-turbo"
-                    | "supertonic3" | "sortformer"), "missing_consumer");
+                    | "supertonic3" | "sortformer" | super::amphion::UNIT), "missing_consumer");
                 count += 1;
                 bytes += file.bytes;
                 let id: &str = if build.roles.len() == 1 { owner } else { &file.file_id };

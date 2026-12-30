@@ -17,6 +17,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+pub(crate) mod amphion;
 pub(crate) mod capabilities;
 mod channel;
 mod families;
