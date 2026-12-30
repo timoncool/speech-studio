@@ -1,0 +1,44 @@
+{
+  "en": {
+    "modelIndexTail": {
+      "trim": "Reduce noise at segment ends",
+      "hint": "IndexTTS2 reduces high-frequency noise before generating the waveform. Listen to the last sounds with this option on and off.",
+      "unavailable": "No verified IndexTTS2 release supports this option here."
+    }
+  },
+  "ru": {
+    "modelIndexTail": {
+      "trim": "Убрать шум в конце фрагментов",
+      "hint": "IndexTTS2 подавляет высокочастотный шум до формирования звуковой волны. Сравните на слух последние звуки с этой настройкой и без неё.",
+      "unavailable": "Нет проверенного выпуска IndexTTS2 с поддержкой этой настройки."
+    }
+  },
+  "fr": {
+    "modelIndexTail": {
+      "trim": "Réduire le bruit en fin de segment",
+      "hint": "IndexTTS2 atténue les hautes fréquences parasites avant de générer le signal audio. Écoutez les derniers sons avec et sans cette option.",
+      "unavailable": "Aucune version vérifiée d’IndexTTS2 ne prend en charge cette option ici."
+    }
+  },
+  "es": {
+    "modelIndexTail": {
+      "trim": "Reducir el ruido al final de cada segmento",
+      "hint": "IndexTTS2 atenúa el ruido de alta frecuencia antes de generar la señal de audio. Escucha los últimos sonidos con y sin esta opción.",
+      "unavailable": "No hay una versión verificada de IndexTTS2 que admita esta opción."
+    }
+  },
+  "pt": {
+    "modelIndexTail": {
+      "trim": "Reduzir o ruído no fim de cada segmento",
+      "hint": "O IndexTTS2 atenua o ruído de alta frequência antes de gerar o sinal de áudio. Ouça os últimos sons com e sem esta opção.",
+      "unavailable": "Não há uma versão verificada do IndexTTS2 compatível com esta opção."
+    }
+  },
+  "zh": {
+    "modelIndexTail": {
+      "trim": "减少片段末尾的噪声",
+      "hint": "IndexTTS2 会在生成波形前抑制高频噪声。请分别开启和关闭此选项，试听末尾的发音。",
+      "unavailable": "当前没有经验证且支持此选项的 IndexTTS2 版本。"
+    }
+  }
+}

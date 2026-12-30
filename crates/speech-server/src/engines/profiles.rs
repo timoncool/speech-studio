@@ -244,6 +244,10 @@ fn registered(row: &Value) -> bool {
     use acpp_server::Backend;
     let known_backend = [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan]
         .into_iter().any(|backend| row["planned_backend"] == super::acpp::backend_key(backend));
+    #[cfg(speech_profile = "index_tail")]
+    if known_backend && slots::speech_slug(row) == Ok("index_tail") {
+        return true;
+    }
     known_backend && row["engine"] == "audio.cpp" && crate::components::capabilities::audio_specs().into_iter()
         .any(|(model, family, task, mode)| row["model"] == model && row["family"] == family
             && row["task"] == task && row["mode"] == json!(mode))
@@ -268,6 +272,10 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
         return zonos_mini::rules(has);
     }
     let mut schema = json!({"session":{}, "request":{}});
+    #[cfg(speech_profile = "index_tail")]
+    if slots::speech_slug(row) == Ok("index_tail") && has("request_params", index_tail::TRIM) {
+        schema["request"][index_tail::TRIM] = json!({"type":"boolean"});
+    }
     let streaming = row["mode"] == json!(acpp_server::Mode::Streaming);
     if row["family"] == "audio8_tts" && row["model"] == super::acpp::AUDIO8 && row["task"] == "tts" && streaming {
         if has("session_params", "incremental_streaming") {
@@ -310,6 +318,13 @@ impl ProfileSelection {
                     row["profile_params"] = parameter_rules(&row, |_, _| true);
                     routes.insert(route_id(&row), row);
                 }
+            }
+            #[cfg(speech_profile = "index_tail")]
+            for backend in [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan] {
+                let mut row = index_tail::route();
+                row["planned_backend"] = super::acpp::backend_key(backend).into();
+                row["profile_params"] = parameter_rules(&row, |_, _| true);
+                routes.insert(route_id(&row), row);
             }
             for route in slots::listening_routes() {
                 for backend in [Backend::Cpu, Backend::Cuda, Backend::Metal, Backend::Vulkan] {

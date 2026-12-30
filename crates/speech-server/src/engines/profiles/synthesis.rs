@@ -44,7 +44,9 @@ impl Session {
     pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
         let route = selection.checked(Some(engine))?;
-        slots::speech_slug(route)?;
+        if slots::speech_slug(route)? == "index_tail" {
+            return Err(route["reason"].as_str().unwrap_or("missing_contract").into());
+        }
         #[cfg(speech_profile = "zonos_mini")]
         if engine == super::zonos_mini::MODEL {
             let unit = super::zonos_mini::required_unit(selection);
