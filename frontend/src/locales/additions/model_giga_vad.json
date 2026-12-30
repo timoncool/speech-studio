@@ -1,0 +1,50 @@
+{
+  "en": {
+    "gigaVad": {
+      "title": "GigaAM VAD · Offline speech detection",
+      "hint": "Finds speech in this recording without changing the recognizer or live detection.",
+      "thresholds": "Start at {{start}}, end below {{stop}}. Minimum speech and silence: {{ms}} ms each.",
+      "review": "Review the boundaries in samples. Play quiet passages before applying. Recognition replaces the transcript."
+    }
+  },
+  "ru": {
+    "gigaVad": {
+      "title": "GigaAM VAD · Поиск речи в записи",
+      "hint": "Находит речь в записи, не меняя распознаватель и потоковое обнаружение речи.",
+      "thresholds": "Начало от {{start}}, конец ниже {{stop}}. Минимальная длина речи и тишины — по {{ms}} мс.",
+      "review": "Проверьте границы в отсчётах и прослушайте тихие фрагменты. Распознавание заменит расшифровку."
+    }
+  },
+  "fr": {
+    "gigaVad": {
+      "title": "GigaAM VAD · Détection de parole hors ligne",
+      "hint": "Détecte la parole dans cet enregistrement sans modifier la reconnaissance ni la détection en direct.",
+      "thresholds": "Début à {{start}}, fin sous {{stop}}. Parole et silence : {{ms}} ms minimum chacun.",
+      "review": "Vérifiez les limites en échantillons et écoutez les passages faibles avant de valider. La reconnaissance remplacera la transcription."
+    }
+  },
+  "es": {
+    "gigaVad": {
+      "title": "GigaAM VAD · Detección de voz sin conexión",
+      "hint": "Detecta el habla en esta grabación sin cambiar el reconocedor ni la detección en directo.",
+      "thresholds": "Inicio a partir de {{start}}, fin por debajo de {{stop}}. Voz y silencio: mínimo de {{ms}} ms cada uno.",
+      "review": "Revisa los límites en muestras y escucha los pasajes de volumen bajo antes de aplicar los cambios. El reconocimiento sustituirá la transcripción."
+    }
+  },
+  "pt": {
+    "gigaVad": {
+      "title": "GigaAM VAD · Detecção de fala local",
+      "hint": "Detecta a fala nesta gravação sem mudar o reconhecedor nem a detecção ao vivo.",
+      "thresholds": "Início a partir de {{start}}, fim abaixo de {{stop}}. Fala e silêncio: mínimo de {{ms}} ms cada.",
+      "review": "Confira os limites em amostras e ouça os trechos de volume baixo antes de aplicar. O reconhecimento substituirá a transcrição."
+    }
+  },
+  "zh": {
+    "gigaVad": {
+      "title": "GigaAM VAD · 离线语音检测",
+      "hint": "检测录音中的语音，不会更改识别器或实时检测设置。",
+      "thresholds": "达到 {{start}} 时开始，低于 {{stop}} 时结束。语音和静音的最短时长均为 {{ms}} 毫秒。",
+      "review": "请按采样点核对边界，并在应用前试听音量较低的片段。识别将替换原有转写。"
+    }
+  }
+}
