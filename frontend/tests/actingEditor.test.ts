@@ -5,7 +5,7 @@ import { mount } from "./support/mounted";
 import { ActingContext } from "../src/lib/performance/editor";
 import type { StyleRequest } from "../src/lib/performance/roleStyles";
 
-vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }) }));
+vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }), initReactI18next: { type: "3rdParty", init: () => {} } }));
 vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
 
 function fixture() {

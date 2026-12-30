@@ -89,7 +89,8 @@ async function openDialog(lang: typeof languages[number]) {
   const onReload = vi.fn();
   const rootNode = document.body.appendChild(document.createElement("div"));
   const root = createRoot(rootNode);
-  const project = { settings: { lang: "en", engine: "first", one_voice: true, voice: "Project" },
+  const project = { settings: { lang: "en", engine: "first", one_voice: true, voice: "Project",
+    params: {} },
     cast: {}, chapters: [{ blocks: [] }] } as unknown as SpeechProject;
   let block = { id: "line", text: "Hello", active: 3, speaker: "Ann", voice: "Block",
     own_ref: { file: "hidden.wav", text: "abc", whole: true }, takes: [],
