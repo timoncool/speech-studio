@@ -2,7 +2,7 @@ use super::*;
 use crate::engines::models::{self, AsrChoice};
 
 #[test]
-fn automatic_and_known_language_use_the_same_model_and_independent_helper_build() {
+fn eng_stream_range_automatic_and_known_language_use_the_same_server_and_independent_helper() {
     let studio = tempfile::tempdir().unwrap();
     let repo = studio.path();
     let root = repo.join("models");
@@ -13,10 +13,16 @@ fn automatic_and_known_language_use_the_same_model_and_independent_helper_build(
         assert_eq!(picked_engine(&settings, &project, lang), ("nemotron".to_string(), false));
         let choice = models::resolve_asr_choice(repo, &root, &settings);
         assert!(choice.knows(lang));
-        let AsrChoice::Server { choice, build, model, .. } = choice else { panic!("unexpected engine") };
+        let initial = range_asr::route(&choice);
+        let AsrChoice::Server { choice, langid_choice, model, .. } = choice else { panic!("unexpected engine") };
         assert_eq!(model.id, acpp::NEMOTRON);
         assert_eq!(choice, "gpu");
-        assert_eq!(build, crate::engines::tcpp_asr::Build::Cpu);
+        assert_eq!(langid_choice, "cpu");
+        let mut changed = settings.clone();
+        changed["langid_backend"] = json!("vulkan");
+        let next = models::resolve_asr_choice(repo, &root, &changed);
+        assert_eq!(range_asr::route(&next), ("gpu", "vulkan", initial.2));
+        assert_ne!(range_asr::route(&next), initial);
     }
 }
 

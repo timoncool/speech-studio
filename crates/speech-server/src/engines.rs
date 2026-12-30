@@ -64,7 +64,7 @@ mod qwen_runtime;
 #[path = "engines/supertonic.rs"]
 mod supertonic_runtime;
 pub(crate) mod stress;
-pub(crate) mod tcpp_asr;
+pub(crate) mod recognition;
 pub(crate) mod tinyasr;
 pub(crate) mod tts_host;
 

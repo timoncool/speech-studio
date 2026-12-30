@@ -218,11 +218,25 @@ impl Program {
     }
 }
 
+fn external_program() -> Option<Program> {
+    std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER")
+        .map(|path| Program { path: path.into(), external: true, managed: false })
+}
+
 pub(crate) fn program(repo: &Path, build: Build) -> Result<Program, String> {
-    if let Some(path) = std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER") {
-        return Ok(Program { path: path.into(), external: true, managed: false });
-    }
-    let selected = audio_snapshot(repo)?.inspect(repo, server_unit(build), &server_member(build))
+    if let Some(program) = external_program() { return Ok(program); }
+    selected_program(&audio_snapshot(repo)?, build)
+}
+
+/// Never let a new catalogue change readiness under a queued job.
+pub(crate) fn program_in(snapshot: &JobSnapshot, build: Build) -> Result<Program, String> {
+    if let Some(program) = external_program() { return Ok(program); }
+    selected_program(snapshot, build)
+}
+
+fn selected_program(snapshot: &JobSnapshot, build: Build) -> Result<Program, String> {
+    let repo = snapshot.studio_root();
+    let selected = snapshot.inspect(repo, server_unit(build), &server_member(build))
         .map_err(|e| format!("{}: {e:#}", server_unit(build)))?;
     Ok(Program { managed: selected.is_some(), external: false, path: selected.unwrap_or_else(|| exe(repo, build)) })
 }
@@ -525,7 +539,7 @@ pub(crate) fn giga_entry(snapshot: &JobSnapshot, settings: &super::profiles::Gig
     let id = settings.model.as_str();
     let base = [GIGAAM, GIGAAM_MULTILINGUAL].into_iter()
         .find(|base| *base == id || live_id(base) == Some(id)).ok_or("unsupported_model")?;
-    let (unit, member) = super::tcpp_asr::recognition_member(base)?;
+    let (unit, member) = super::recognition::recognition_member(base)?;
     let lease = snapshot.acquire(unit).map_err(|e| e.to_string())?;
     if lease.generation() != settings.generation { return Err("generation_changed".into()); }
     let weights = lease.lookup(&member).map_err(|e| e.to_string())?;
@@ -592,13 +606,13 @@ fn launch_bound(repo: &Path, mut config: ServerConfig, build: Build, model: &str
                 _ => None,
             }
         }
-        "silero-vad" => Some(("silero-vad", format!("{}/{}", dub_tcpp::VAD.dir, dub_tcpp::VAD.file))),
-        "langid" => Some(("langid", format!("{}/{}", dub_tcpp::LANGID.dir, dub_tcpp::LANGID.file))),
+        "silero-vad" => Some(("silero-vad", format!("{}/{}", acpp_server::recognition::VAD.dir, acpp_server::recognition::VAD.file))),
+        "langid" => Some(("langid", format!("{}/{}", acpp_server::recognition::LANGID.dir, acpp_server::recognition::LANGID.file))),
         AUDIO8 => Some(("audio8", format!("audio8/{}", speech_engines::audio8::GGUF))),
         CRISPERWHISPER if std::env::var_os("SPEECH_STUDIO_CRISPERWHISPER").is_none() =>
             Some(("crisperwhisper-turbo", format!("{CRISPERWHISPER_DIR}/model.safetensors"))),
         _ => SERVER_ASR.iter().find(|&&id| id == model || live_id(id) == Some(model))
-            .and_then(|id| dub_tcpp::model(id)).map(|m| (m.component, format!("{}/{}", m.dir, m.file))),
+            .and_then(|id| acpp_server::recognition::model(id)).map(|m| (m.component, format!("{}/{}", m.dir, m.file))),
     };
     if let Some((unit, member)) = weights {
         if let Some(lease) = selected(snapshot, unit)? {

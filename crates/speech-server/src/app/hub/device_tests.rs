@@ -1,6 +1,7 @@
 use super::device::*;
 use crate::jobs::{self, JobKind, JobMeta, JobQueue};
 use serde_json::json;
+use speech_engines::acpp;
 use tokio::sync::watch;
 
 fn publish(local: bool, model: Model, backend: Option<&'static str>) {
@@ -18,6 +19,14 @@ async fn run(kind: JobKind, enabled: bool, work: impl FnOnce(watch::Sender<bool>
         let mut wrong = done.clone();
         wrong.job_id.push('!');
         assert!(take(&wrong).is_none());
+        if done.kind == JobKind::Analyze {
+            let mut wrong = done.clone();
+            wrong.kind = JobKind::Synth;
+            assert!(take(&wrong).is_none());
+            wrong.kind = JobKind::Analyze;
+            wrong.status = jobs::JobStatus::Running;
+            assert!(take(&wrong).is_none());
+        }
         tx.send(take(done)).unwrap();
         assert!(take(done).is_none());
     });
@@ -33,6 +42,115 @@ async fn run(kind: JobKind, enabled: bool, work: impl FnOnce(watch::Sender<bool>
     assert!(rx.try_recv().is_err());
     drop(policy);
     receipt
+}
+
+#[tokio::test]
+async fn hub_listen_deduplicates_recognition_across_job_threads() {
+    let receipt = run(JobKind::Analyze, true, |_| {
+        publish(true, Model::Drama, Some("cpu"));
+        recognized(acpp::DIAR, Some("cuda"));
+        let job = jobs::current().unwrap();
+        std::thread::spawn(move || {
+            let _entered = jobs::enter(job);
+            for id in acpp::SERVER_ASR {
+                recognized(id, Some("cuda"));
+            }
+            recognized(acpp::CRISPERWHISPER, Some("cuda"));
+        }).join().unwrap();
+        recognized(acpp::DIAR, Some("cuda"));
+        recognized("PrivatePath", Some("cpu"));
+        recognized("whisper", Some("cpu"));
+        Ok(())
+    }).await.unwrap();
+    assert_eq!(receipt.last, Some("cuda"));
+    assert!(receipt.speed().is_none());
+    assert_eq!(receipt.models.into_iter().collect::<Vec<_>>(), [
+        "asr:crisperwhisper-turbo", "asr:gigaam-multilingual-v2", "asr:gigaam-v4",
+        "asr:nemotron-3.5-int8", "asr:parakeet-int8", "asr:parakeet-ultra-int8", "diar:nemotron3",
+    ]);
+}
+
+#[tokio::test]
+async fn hub_listen_mixed_or_unknown_devices_stay_unattributed() {
+    for device in [None, Some("C:/PrivatePath"), Some("cpu")] {
+        let receipt = run(JobKind::Analyze, true, move |_| {
+            recognized(acpp::NEMOTRON, Some("cuda"));
+            recognized(acpp::NEMOTRON, device);
+            recognized(acpp::NEMOTRON, Some("cuda"));
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(receipt.last, None);
+        assert_eq!(receipt.models.into_iter().collect::<Vec<_>>(), ["asr:nemotron-3.5-int8"]);
+    }
+}
+
+#[tokio::test]
+async fn hub_listen_requires_success_and_uninterrupted_consent() {
+    for enabled in [false, true] {
+        assert!(run(JobKind::Analyze, enabled, |policy| {
+            recognized(acpp::ULTRA, Some("cuda"));
+            policy.send_replace(false);
+            policy.send_replace(true);
+            recognized(acpp::DIAR, Some("cpu"));
+            Ok(())
+        }).await.is_none());
+    }
+    let failed = run(JobKind::Analyze, true, |_| {
+        recognized(acpp::ULTRA, Some("cuda"));
+        Err("failed".into())
+    }).await.unwrap();
+    assert!(failed.models.is_empty());
+    assert_eq!(failed.last, None);
+}
+
+#[tokio::test]
+async fn hub_listen_cancelled_job_discards_earlier_recognition() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let queue = JobQueue::with_completion_observer(move |done| {
+        tx.send((done.status, take(done))).unwrap();
+    });
+    let (_policy, permit) = watch::channel(true);
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, gate) = std::sync::mpsc::channel();
+    let (id, result) = queue.enqueue_awaitable(JobMeta::new(JobKind::Analyze, None), Box::new(move |_| {
+        jobs::current().unwrap().accounting.permit(permit);
+        recognized(acpp::ULTRA, Some("cuda"));
+        started.send(()).unwrap();
+        gate.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+        jobs::check_cancelled()?;
+        Ok(json!({}))
+    })).await.unwrap();
+    ready.await.unwrap();
+    queue.cancel(&id).await.unwrap();
+    release.send(()).unwrap();
+    assert_eq!(result.await.unwrap().unwrap_err(), jobs::CANCELLED);
+    let (status, receipt) = rx.try_recv().unwrap();
+    assert_eq!(status, jobs::JobStatus::Cancelled);
+    let receipt = receipt.unwrap();
+    assert!(receipt.models.is_empty());
+    assert_eq!(receipt.last, None);
+}
+
+#[tokio::test]
+async fn hub_listen_does_not_claim_other_jobs_or_cached_results() {
+    for kind in [JobKind::Analyze, JobKind::VoiceTranscript, JobKind::Synth] {
+        let receipt = run(kind, true, move |_| {
+            if kind != JobKind::Analyze {
+                recognized(acpp::DIAR, Some("cuda"));
+            }
+            if kind == JobKind::Synth {
+                publish(true, Model::Higgs, Some("cpu"));
+            }
+            Ok(())
+        }).await.unwrap();
+        if kind == JobKind::Synth {
+            assert_eq!(receipt.last, Some("cpu"));
+            assert_eq!(receipt.models.into_iter().collect::<Vec<_>>(), ["higgs"]);
+        } else {
+            assert!(receipt.models.is_empty());
+            assert_eq!(receipt.last, None);
+        }
+    }
 }
 
 #[tokio::test]

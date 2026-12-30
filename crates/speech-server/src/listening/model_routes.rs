@@ -3,7 +3,7 @@ use crate::engines::{acpp, models::{self, AsrChoice}, profiles::{self, ProfileSe
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use crate::engines::{profiles::slots::{self, Interval, Score}, tcpp_asr};
+use crate::engines::{profiles::slots::{self, Interval, Score}, recognition};
 
 #[cfg(test)]
 mod slot_tests;
@@ -66,7 +66,7 @@ fn member(row: &Value) -> Result<(&'static str, String), String> {
     match row["model"].as_str().ok_or("model_missing")? {
         acpp::DIAR => Ok(("sortformer", format!("models/{}/{}", dub_asr::DIAR_MODEL_DIR, dub_asr::DIAR_MODEL_FILE))),
         acpp::CRISPERWHISPER => Ok(("crisperwhisper-turbo", format!("models/{}/model.safetensors", acpp::CRISPERWHISPER_DIR))),
-        id => tcpp_asr::recognition_member(id),
+        id => recognition::recognition_member(id),
     }
 }
 
@@ -152,7 +152,7 @@ pub(super) fn recognise(p: &ListenPaths, selection: &ProfileSelection, wav: &Pat
     -> Result<slots::Transcript, String>
 {
     let input = slots::Recognition { wav: wav.into(), language: language.into(), prompt };
-    execute::<slots::Asr>(p, selection, input, tcpp_asr::recognise)
+    execute::<slots::Asr>(p, selection, input, recognition::recognise)
 }
 
 pub(super) fn turns(p: &ListenPaths, selection: &ProfileSelection, wav: &Path, speakers: u8)
@@ -230,7 +230,6 @@ pub(super) fn asr(p: &ListenPaths, profile: &ProfileSelection, lang: &str) -> Re
             };
             (tag, model.component, format!("models/{}/{}", model.dir, model.file))
         }
-        AsrChoice::Ggml { .. } => return Err("unsupported_mode".into()),
     };
     bind(p, profile, "asr", unit, &member)?;
     Ok((spec, tag))
@@ -252,6 +251,31 @@ pub(super) fn verify(workspace: &Path, pid: &str, rev: u64, generation: u64, sou
         return Err(format!("{}: {}", crate::app::PROJECT_CHANGED, t!("listen-recognition-changed")));
     }
     crate::jobs::check_cancelled()
+}
+
+pub(super) fn range_binding(p: &ListenPaths, settings: &super::project::Settings) -> Result<Value, String> {
+    let stage = |key| models::stage_binding(&p.models_root, key).map_err(|e| e.to_string());
+    let devices = [stage("asr_backend")?, stage("langid_backend")?];
+    if let Some(profile) = settings.profiles.as_ref().and_then(|profiles| profiles.asr.as_ref()) {
+        return Ok(json!([devices, profile]));
+    }
+    let mut selection = models::try_load_selection(&p.models_root).map_err(|e| e.to_string())?;
+    if !settings.engine.is_empty() {
+        selection["asr_engine"] = json!(settings.engine);
+    }
+    let choice = models::resolve_asr_choice(&p.repo_root, &p.models_root, &selection);
+    let (unit, model_id) = match choice {
+        AsrChoice::Server { model, .. } => (model.component, model.id),
+        AsrChoice::CrisperWhisper { .. } => ("crisperwhisper-turbo", acpp::CRISPERWHISPER),
+    };
+    let pinned = acpp::audio_snapshot(&p.repo_root)?;
+    let current = crate::model_storage::sessions(&p.repo_root).pin().map_err(|e| e.to_string())?;
+    let generation = |snapshot| acpp::selected(snapshot, unit).map(|lease| lease.map(|l| l.generation().to_owned()));
+    let expected = generation(&pinned)?;
+    if generation(&current)? != expected {
+        return Err("generation_changed".into());
+    }
+    Ok(json!([devices, selection["asr_engine"], model_id, unit, expected]))
 }
 
 pub(super) fn verify_packages(p: &ListenPaths, project: &ListenProject, extra: Option<&ProfileSelection>) -> Result<(), String> {
@@ -474,12 +498,16 @@ impl Prepared {
                     return Err(format!("{}: source dimensions changed", crate::app::PROJECT_CHANGED));
                 }
                 let mut lines = Vec::new();
+                let binding = range_binding(p, &self.project.settings)?;
                 for segment in segments {
                     verify_source()?;
                     let piece = &samples[segment.start_sample..segment.end_sample];
                     let offset = segment.start_sample as f64 / rate as f64;
                     let length = piece.len() as f64 / rate as f64;
                     let heard = self.backend.recognise(p, &self.project, piece, rate)?;
+                    if range_binding(p, &self.project.settings)? != binding {
+                        return Err("route_changed".into());
+                    }
                     for mut line in heard {
                         if !self.project.speakers.contains_key(&line.speaker) {
                             if line.speaker != "0" || !self.project.speakers.is_empty() {

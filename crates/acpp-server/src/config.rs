@@ -371,7 +371,7 @@ impl ModelEntry {
         entry
     }
 
-    pub(crate) fn requires_ultra(&self) -> bool {
+    pub fn requires_ultra(&self) -> bool {
         self.family == "parakeet_tdt" && self.session_options.get("parakeet_tdt.require_ultra")
             .is_some_and(|value| value == "true" || value == true)
     }

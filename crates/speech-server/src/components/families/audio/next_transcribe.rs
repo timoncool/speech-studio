@@ -8,7 +8,7 @@ pub(super) fn register_weights(registry: &mut Registry) {
         ("gigaam-v4", "q6_k"),
         ("gigaam-multilingual", "q4_k_m"),
     ] {
-        let model = dub_tcpp::model(id).expect("pinned transcribe.cpp model");
+        let model = acpp_server::recognition::model(id).expect("pinned server ASR model");
         registry.register(Some(model.component), Kind::Model, "audio", model.id, "gguf", quant,
             file("weights", Root::Models, &format!("{}/{}", model.dir, model.file), Extract::None, &[]));
     }
@@ -18,18 +18,17 @@ pub(super) fn register_weights(registry: &mut Registry) {
 mod tests {
     use super::*;
     use crate::components::capabilities;
-    use crate::engines::{acpp, models, tcpp_asr};
-    use dub_tcpp::{metadata, Build as Transcribe};
+    use crate::engines::{acpp, models, recognition};
     use serde_json::{json, Value};
     use speech_setup::package_catalogue as pkg;
 
     const REVIEW: &str = "studio-engine-274d105e";
     const IDENTITY: &str = "739b7c9c9c8d18ab208f29a9bc7bb637b612b77a";
 
-    use super::super::release_transcribe::historical_source as source;
+    use super::super::release_transcribe::{historical_source as source, CPU};
 
     #[test]
-    fn a_higher_order_candidate_cannot_reuse_the_metal_adapter() {
+    fn eng_remove_higher_order_candidate_cannot_reuse_the_metal_adapter() {
         let mut registry = Registry {
             host: Host {
                 os: "macos".into(), arch: "aarch64".into(), backend: "metal".into(),
@@ -39,10 +38,8 @@ mod tests {
             owners: Vec::new(),
         };
         super::super::register(&mut registry, Build::Metal);
-        super::super::release_transcribe::register(&mut registry, Build::Metal);
-        let ids = [Transcribe::Cpu.dir().to_owned()];
+        let ids = [CPU.to_owned()];
         let pins = [(ids[0].clone(), REVIEW.to_owned())].into_iter().collect();
-        let previous = [(ids[0].clone(), "engine-0.1.4".to_owned())].into_iter().collect();
         let mut doc = source();
         let unit = doc["units"].as_array_mut().unwrap().iter_mut()
             .find(|unit| unit["unit_id"] == ids[0]).unwrap();
@@ -51,21 +48,36 @@ mod tests {
         assert_eq!(candidate["release_id"], REVIEW);
         candidate["order"] = json!(2);
         candidate["withdrawn"] = json!(false);
+        candidate["abi"] = json!("0.1.4");
         candidate["builds"] = builds;
+        let ultra = doc["units"].as_array_mut().unwrap().iter_mut()
+            .find(|unit| unit["unit_id"] == "parakeet-ultra").unwrap();
+        let original = ultra["releases"][0].clone();
+        let mut dependent = original.clone();
+        dependent["release_id"] = json!("requires-retired");
+        dependent["version"] = json!("requires-retired");
+        dependent["order"] = json!(original["order"].as_u64().unwrap() + 1);
+        for build in dependent["builds"].as_array_mut().unwrap() {
+            build["needs"] = json!([{"unit_id": CPU, "release_id": REVIEW, "abi": "0.1.4"}]);
+        }
+        ultra["releases"].as_array_mut().unwrap().push(dependent);
         let catalogue = pkg::parse(&serde_json::to_vec(&doc).unwrap()).unwrap();
         let host = &registry.host;
         let error = catalogue.resolve_scoped(host, &ids, &pins, |i, unit| registry.accepts(i, unit)).unwrap_err();
-        assert_eq!(error.code, "unsupported_abi");
-        let active = catalogue.resolve(host, &ids).unwrap();
-        assert_eq!(active.units[0].skipped[0].cause.code, "unsupported_abi");
-        assert!(active.same_execution(&catalogue.resolve_exact(host, &ids, &previous).unwrap()));
-        assert_eq!(active.bytes, 9_012_648);
-        assert_eq!(active.files[0].path, "transcribe-engine-cpu/libtranscribe_engine.dylib");
-        assert_eq!(active.units[0].release_id, "engine-0.1.4");
+        assert_eq!(error.code, "unsupported_family");
+        assert_eq!(catalogue.resolve_exact(host, &ids, &pins).unwrap_err().code, "unsupported_protocol");
+        assert!(catalogue.resolve(host, &ids).is_err());
+        let models = ["parakeet-ultra".to_owned()];
+        let previous = [(models[0].clone(), original["release_id"].as_str().unwrap().to_owned())]
+            .into_iter().collect();
+        let active = catalogue.resolve_scoped(host, &models, &Default::default(),
+            |i, unit| registry.accepts(i, unit)).unwrap();
+        assert_eq!(active.units[0].skipped[0].cause, error);
+        assert!(active.same_execution(&catalogue.resolve_exact(host, &models, &previous).unwrap()));
     }
 
     #[test]
-    fn shared_weights_do_not_move_gigaam_live_or_ultra() {
+    fn eng_remove_shared_weights_do_not_move_gigaam_live_or_ultra() {
         use acpp_server::Mode;
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
@@ -79,7 +91,7 @@ mod tests {
             ("gigaam", "multilingual", acpp::GIGAAM_MULTILINGUAL, "q4_k_m"),
             ("parakeet", "ultra-int8", "parakeet-ultra", "q8_0"),
         ] {
-            let model = tcpp_asr::model(id).unwrap();
+            let model = recognition::model(id).unwrap();
             let ids = [model.component.to_owned()];
             let plan = catalogue.resolve_scoped(&registry.host, &ids, &Default::default(),
                 |i, unit| registry.accepts(i, unit)).unwrap();
@@ -92,27 +104,25 @@ mod tests {
             assert_eq!(file.path, format!("{}/{}", model.dir, model.file));
             assert_eq!(file.sha256, model.download.sha256);
             assert_eq!(plan.bytes, model.download.size);
-            let selection = json!({"asr_engine":engine, "asr":variant, "asr_backend":"cpu"});
+            let selection = json!({"asr_engine":engine, "asr":variant, "asr_backend":"cpu", "langid_backend":"vulkan"});
             let choice = models::resolve_asr_choice(root, &library, &selection);
-            if id == "parakeet-ultra" {
-                assert!(matches!(choice, models::AsrChoice::Server { model, choice: "cpu", build: Transcribe::Cpu, .. } if model.id == id));
-                assert!(!routes.iter().any(|row| row.0 == id));
-            } else {
-                assert!(matches!(choice, models::AsrChoice::Server { model, .. } if model.id == id));
-                assert!(routes.contains(&(id, "gigaam_asr", "asr", Mode::Offline)));
-                assert!(routes.contains(&(acpp::live_id(id).unwrap(), "gigaam_asr", "asr", Mode::Streaming)));
-            }
+            assert!(matches!(choice, models::AsrChoice::Server {
+                model, choice: "cpu", langid_choice: "vulkan", ..
+            } if model.id == id));
+            let family = if id == acpp::ULTRA { "parakeet_tdt" } else { "gigaam_asr" };
+            assert!(routes.contains(&(id, family, "asr", Mode::Offline)));
+            assert!(routes.contains(&(acpp::live_id(id).unwrap(), family, "asr", Mode::Streaming)));
         }
     }
 
     #[test]
-    fn rejected_update_keeps_the_job_and_next_job_on_the_same_gigaam() {
+    fn eng_remove_rejected_update_keeps_the_job_and_next_job_on_the_same_gigaam() {
         use crate::app::component_sessions::{Action, Request, Sessions};
         use crate::components::packages::Snapshot;
         use sha2::{Digest, Sha256};
         use std::fs;
 
-        let model = tcpp_asr::model(acpp::GIGAAM).unwrap();
+        let model = recognition::model(acpp::GIGAAM).unwrap();
         let weights = b"GGUFdata";
         let mut doc = source();
         let file = doc["files"].as_array_mut().unwrap().iter_mut()
@@ -130,17 +140,17 @@ mod tests {
             unit_id: model.component.into(), release_id: choice.choices()[0].release_id.clone(),
             variant: "q6_k".into(), digest: catalogue.digest(), action: Action::Update, offline: true,
         }).unwrap();
-        let path = dub_tcpp::model_path(&import.path().join("models"), model);
+        let path = acpp_server::recognition::model_path(&import.path().join("models"), model);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"GGUFData").unwrap();
         assert_eq!(plan.import_from_dir(import.path()).unwrap_err().to_string(), "offline_import_failed");
         fs::write(path, weights).unwrap();
         plan.import_from_dir(import.path()).unwrap();
         let running = sessions.pin().unwrap();
-        let (unit, member) = tcpp_asr::recognition_member(model.id).unwrap();
+        let (unit, member) = recognition::recognition_member(model.id).unwrap();
         let before = running.acquire(unit).unwrap().lookup(&member).unwrap();
         let error = sessions.prepare(Request {
-            unit_id: Transcribe::Cpu.dir().into(), release_id: REVIEW.into(), variant: "cpu".into(),
+            unit_id: CPU.into(), release_id: REVIEW.into(), variant: "cpu".into(),
             digest: catalogue.digest(), action: Action::Update, offline: true,
         }).err().unwrap();
         assert_eq!(error.downcast_ref::<pkg::Error>().unwrap().code, "withdrawn");
@@ -149,13 +159,17 @@ mod tests {
             assert_eq!(lease.generation(), plan.generation());
             assert_eq!(lease.lookup(&member).unwrap(), before);
             assert_eq!(fs::read(&before).unwrap(), weights);
+            let mut config = acpp::config(root.path(), Vec::new(), backend);
+            acpp::bind_model(&mut config, acpp::live_id(model.id).unwrap(), &before).unwrap();
+            assert_eq!(config.models.len(), 2);
+            assert!(config.models.iter().all(|entry| entry.path == before));
         }
     }
 
     #[test]
-    fn measured_identity_is_not_a_release_descriptor() {
+    fn eng_remove_measured_identity_is_not_a_release_descriptor() {
         let catalogue = pkg::parse(&serde_json::to_vec(&source()).unwrap()).unwrap();
-        let unit = catalogue.units().iter().find(|u| u.unit_id == Transcribe::Cpu.dir()).unwrap();
+        let unit = catalogue.units().iter().find(|u| u.unit_id == CPU).unwrap();
         let review = unit.releases.iter().find(|r| r.release_id == REVIEW).unwrap();
         assert!(review.withdrawn && review.builds.is_empty());
         let reason: Value = serde_json::from_str(review.reason.as_deref().unwrap()).unwrap();
@@ -171,21 +185,9 @@ mod tests {
         for role in ["asr", "diar", "turn"] {
             for name in measured["added"][role].as_array().unwrap() {
                 let variant = name.as_str().unwrap();
-                assert!(tcpp_asr::model(variant).is_none(), "{variant}");
+                assert!(recognition::model(variant).is_none(), "{variant}");
                 assert!(!routes.iter().any(|route| route.0 == variant), "{variant}");
                 assert!(!catalogue.units().iter().any(|unit| unit.unit_id == variant), "{variant}");
-            }
-        }
-        let temp = tempfile::tempdir().unwrap();
-        for build in Transcribe::ALL {
-            let dir = dub_tcpp::engine_dir(temp.path(), build);
-            let engine = metadata::EngineRef { engine_dir: &dir, build, expected_sha: IDENTITY };
-            for error in [
-                dub_tcpp::probe_release(&dir, build, IDENTITY).err().unwrap(),
-                metadata::devices(&engine).err().unwrap(),
-                metadata::probe_model(&engine, &temp.path().join("absent.gguf")).err().unwrap(),
-            ] {
-                assert!(error.contains("unverified_release"), "{error}");
             }
         }
     }

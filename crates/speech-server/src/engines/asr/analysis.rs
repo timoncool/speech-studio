@@ -5,7 +5,7 @@ use super::*;
 
 pub(crate) struct HelperPlan {
     pub(super) plan: ServerPlan,
-    helper: &'static dub_tcpp::Helper,
+    helper: &'static acpp_server::recognition::Helper,
     live_vad: std::sync::OnceLock<LiveInstance>,
 }
 
@@ -13,7 +13,7 @@ impl HelperPlan {
     pub(crate) fn new(
         root: &Path,
         task: &str,
-        helper: &'static dub_tcpp::Helper,
+        helper: &'static acpp_server::recognition::Helper,
     ) -> Result<Self, String> {
         let repo = crate::engines::models::LAUNCH
             .get()
@@ -27,7 +27,7 @@ impl HelperPlan {
     pub(crate) fn pinned(
         root: &Path,
         task: &str,
-        helper: &'static dub_tcpp::Helper,
+        helper: &'static acpp_server::recognition::Helper,
         snapshot: JobSnapshot,
     ) -> Result<Self, String> {
         if !matches!(
@@ -60,11 +60,13 @@ impl HelperPlan {
             .snapshot
             .inspect(&plan.repo_root, h.id, &member)
             .map_err(|e| e.to_string())?;
-        if selected.is_none() && !dub_tcpp::helper_path(&plan.models_root, h).is_file() {
+        if selected.is_none() && !crate::setup::manifest().iter().find(|c| c.id == h.id)
+            .is_some_and(|c| crate::setup::status_at(&plan.repo_root, &plan.models_root, c).installed)
+        {
             missing.push(h.id.into());
         }
         let build = plan.build;
-        let program = acpp::program(&plan.repo_root, build)?;
+        let program = acpp::program_in(&plan.snapshot, build)?;
         if !program.path.is_file() {
             missing.push(acpp::component(build).into());
         }
@@ -103,7 +105,7 @@ impl HelperPlan {
         helper_request(check, || {
             // A live recognition stream owns the physical gate for a complete
             // phrase. Its pinned VAD instance must never re-enter that gate.
-            let live_vad = stop.is_some() && plan.id == dub_tcpp::VAD.id;
+            let live_vad = stop.is_some() && plan.id == acpp_server::recognition::VAD.id;
             if let Some(held) = self.live_vad.get() {
                 let server = held.server.lock().map_err(|_| "live_poisoned")?.clone();
                 if !server.alive() {
@@ -157,7 +159,7 @@ impl HelperPlan {
         samples: &[f32],
         stop: Option<&LiveStop>,
     ) -> Result<Vec<f32>, String> {
-        if self.helper.id != dub_tcpp::VAD.id {
+        if self.helper.id != acpp_server::recognition::VAD.id {
             return Err("missing_vad_plan".into());
         }
         if samples.is_empty() {
@@ -183,7 +185,7 @@ impl HelperPlan {
         total: usize,
         read: impl FnMut(usize, usize) -> Result<Vec<f32>, String>,
     ) -> Result<Vec<f32>, String> {
-        if self.helper.id != dub_tcpp::VAD.id {
+        if self.helper.id != acpp_server::recognition::VAD.id {
             return Err("missing_vad_plan".into());
         }
         if total == 0 {
@@ -201,7 +203,7 @@ impl HelperPlan {
         &self,
         pcm: &[f32],
         allowed: &[&str],
-    ) -> Result<dub_tcpp::LangGuess, String> {
+    ) -> Result<acpp_server::recognition::LangGuess, String> {
         self.detect_with_stop(pcm, allowed, None)
     }
 
@@ -210,8 +212,8 @@ impl HelperPlan {
         pcm: &[f32],
         allowed: &[&str],
         stop: Option<&LiveStop>,
-    ) -> Result<dub_tcpp::LangGuess, String> {
-        if self.helper.id != dub_tcpp::LANGID.id {
+    ) -> Result<acpp_server::recognition::LangGuess, String> {
+        if self.helper.id != acpp_server::recognition::LANGID.id {
             return Err("missing_language_plan".into());
         }
         let ranked = self.with_server(stop, |server, cancel| {
@@ -250,10 +252,10 @@ fn continuous(
 pub(super) fn restrict(
     mut ranked: Vec<(String, f32)>,
     allowed: &[&str],
-) -> Result<dub_tcpp::LangGuess, String> {
+) -> Result<acpp_server::recognition::LangGuess, String> {
     acpp_server::language::validate_ranking(&ranked).map_err(|e| e.to_string())?;
     if allowed.is_empty() {
-        return Ok(dub_tcpp::LangGuess {
+        return Ok(acpp_server::recognition::LangGuess {
             ranked,
             allowed_mass: 1.0,
         });
@@ -266,7 +268,7 @@ pub(super) fn restrict(
     for (_, score) in &mut ranked {
         *score = (f64::from(*score) / mass) as f32;
     }
-    Ok(dub_tcpp::LangGuess {
+    Ok(acpp_server::recognition::LangGuess {
         ranked,
         allowed_mass: mass.min(1.0) as f32,
     })

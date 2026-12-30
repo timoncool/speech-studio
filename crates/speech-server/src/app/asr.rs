@@ -8,7 +8,9 @@ use serde_json::{json, Value};
 
 use crate::app::localize::Localize;
 use crate::engines::models::{self, AsrChoice};
-use crate::engines::asr::{planned_engine, ServerPlan};
+use crate::engines::{acpp, recognition};
+use crate::engines::asr::{planned_engine, HelperPlan, ServerPlan};
+use acpp_server::recognition::{LANGID, LANGID_MIN_SAMPLES};
 use crate::voices::ref_pick::Word;
 
 pub struct Heard {
@@ -36,7 +38,7 @@ pub(crate) fn parse_reference_asr(raw: Option<&Value>) -> Result<Option<String>,
 
 fn reference_id(choice: &AsrChoice) -> &'static str {
     match choice {
-        AsrChoice::Ggml { model, .. } | AsrChoice::Server { model, .. } => model.id,
+        AsrChoice::Server { model, .. } => model.id,
         AsrChoice::CrisperWhisper { .. } => "crisperwhisper-turbo",
     }
 }
@@ -45,29 +47,20 @@ fn component_ready(repo: &Path, manifest: &[crate::setup::Component], id: &str) 
     manifest.iter().find(|c| c.id == id).is_some_and(|c| crate::setup::component_status(repo, c).installed)
 }
 
-fn tcpp_ready(repo: &Path, build: crate::engines::tcpp_asr::Build, weights: &str) -> bool {
-    use crate::engines::tcpp_asr::Build;
-    let manifest = crate::setup::manifest();
-    let ready = |id: &str| component_ready(repo, &manifest, id);
-    ready(weights) && ready(build.dir()) && match build {
-        Build::Cuda => ready("cuda-runtime"),
-        Build::Cuda12 => ready("cuda12-runtime"),
-        Build::Cpu | Build::Vulkan => true,
-    }
-}
-
 fn server_ready(exe: &Path, external: bool, managed_ready: impl FnOnce() -> bool) -> bool {
-    exe.is_file() && (external || managed_ready())
+    exe.is_file() && if external { exe.components().count() > 1 } else { managed_ready() }
 }
 
 fn server_weights_ready(
-    repo: &Path, manifest: &[crate::setup::Component], spec: &AsrChoice, external_whisper: Option<&Path>,
+    repo: &Path, root: &Path, manifest: &[crate::setup::Component], spec: &AsrChoice, external_whisper: Option<&Path>,
 ) -> bool {
+    let installed = |id: &str| manifest.iter().find(|c| c.id == id)
+        .is_some_and(|c| crate::setup::status_at(repo, root, c).installed);
     match spec {
-        AsrChoice::Server { model, .. } => component_ready(repo, manifest, model.component),
+        AsrChoice::Server { model, .. } => installed(model.component),
         AsrChoice::CrisperWhisper { .. } => {
             let id = reference_id(spec);
-            let Some(dir) = external_whisper else { return component_ready(repo, manifest, id) };
+            let Some(dir) = external_whisper else { return installed(id) };
             // The read-only override is not under setup's models root. Check the
             // same pinned files in the directory that audio.cpp will actually open.
             let prefix = Path::new("models").join(crate::engines::acpp::CRISPERWHISPER_DIR);
@@ -77,25 +70,11 @@ fn server_weights_ready(
                 })
             }))
         }
-        AsrChoice::Ggml { .. } => false,
     }
 }
 
 fn reference_installed(repo: &Path, root: &Path, spec: &AsrChoice) -> bool {
-    use crate::engines::acpp;
-    check_installed(root, spec).is_ok() && match spec {
-        AsrChoice::Ggml { build, model, .. } => tcpp_ready(repo, *build, model.component),
-        AsrChoice::Server { choice, .. } | AsrChoice::CrisperWhisper { choice, .. } => {
-            let manifest = crate::setup::manifest();
-            let whisper = acpp::crisperwhisper_dir(root);
-            let external = (whisper != root.join(acpp::CRISPERWHISPER_DIR)).then_some(whisper.as_path());
-            server_weights_ready(repo, &manifest, spec, external) && acpp::build_for(choice).is_ok_and(|build| {
-                acpp::program(repo, build).is_ok_and(|program| server_ready(&program.path, program.external,
-                    || (program.managed || component_ready(repo, &manifest, acpp::component(build)))
-                        && program.ready(repo, build)))
-            })
-        }
-    }
+    check_installed(repo, root, spec, false).is_ok()
 }
 
 struct ReferenceCatalog<'a> {
@@ -170,9 +149,11 @@ fn confident_language(ranked: &[(String, f32)]) -> Result<String, String> {
     Ok(first.clone())
 }
 
-fn detect_reference(_repo: &Path, root: &Path, audio: &Path) -> Result<Vec<(String, f32)>, String> {
-    let plan = crate::engines::asr::HelperPlan::new(root, "langid", &dub_asr::tcpp::LANGID)?;
-    if !plan.missing()?.is_empty() {
+fn detect_reference(repo: &Path, root: &Path, audio: &Path) -> Result<Vec<(String, f32)>, String> {
+    let plan = HelperPlan::new(root, "langid", &LANGID)?;
+    let mut missing = plan.missing()?;
+    missing_server(repo, &crate::setup::manifest(), models::server_choice(root, "langid_backend"), &mut missing)?;
+    if !missing.is_empty() {
         return Err(t!("voice-reference-language-needed"));
     }
     let work = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -216,11 +197,25 @@ fn reference_with(
     Ok((heard, json!({"id":reference_id(&spec),"label":(catalog.label)(&spec),"language":lang})))
 }
 
+fn validate_backends(selection: &Value) -> Result<(), String> {
+    for key in ["asr_backend", "langid_backend"] {
+        if selection.get(key).is_some_and(|v| !v.as_str().is_some_and(|s| models::is_selection_value(key, s))) {
+            return Err(format!("{key}: invalid_backend"));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) struct CheckModel(AsrChoice, Value);
 
 impl CheckModel {
     pub(crate) fn selected(repo: &Path, root: &Path) -> Result<Self, String> {
         let selection = models::try_load_selection(root).map_err(|e| format!("active.json: {e}"))?;
+        Self::from_selection(repo, root, selection)
+    }
+
+    fn from_selection(repo: &Path, root: &Path, selection: Value) -> Result<Self, String> {
+        validate_backends(&selection)?;
         let slot = |key: &str| selection.get(key).and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
         let engine = slot("asr_engine").unwrap_or("");
         let devices = json!([selection["device_selection"]["asr_backend"], selection["device_selection"]["langid_backend"]]);
@@ -228,14 +223,15 @@ impl CheckModel {
         if engine == "whisper" {
             return Ok(Self(AsrChoice::CrisperWhisper {
                 repo_root: repo.into(), models_root: root.into(),
-                choice: models::server_choice(root, "asr_backend"), build: models::helper_build(root, "langid"),
+                choice: models::backend(&selection, "asr_backend"),
+                langid_choice: models::backend(&selection, "langid_backend"),
             }, devices));
         }
-        let model = crate::engines::tcpp_asr::chosen(engine, slot("asr"))
+        let model = recognition::chosen(engine, slot("asr"))
             .ok_or_else(|| t!("listen-gguf-missing", engine = engine.to_string()))?;
         let choice = models::resolve_asr_choice(repo, root, &selection);
         match &choice {
-            AsrChoice::Server { model: actual, .. } | AsrChoice::Ggml { model: actual, .. } if actual.id == model.id => Ok(Self(choice, devices)),
+            AsrChoice::Server { model: actual, .. } if actual.id == model.id => Ok(Self(choice, devices)),
             _ => Err(t!("listen-gguf-missing", engine = model.name)),
         }
     }
@@ -253,19 +249,19 @@ impl CheckModel {
     pub(crate) fn verify(&self, repo: &Path, root: &Path, installed: bool) -> Result<(), String> {
         let current = Self::selected(repo, root)?;
         let same = match (&self.0, &current.0) {
-            (AsrChoice::Ggml { model, build, .. }, AsrChoice::Ggml { model: m, build: b, .. }) =>
-                model.id == m.id && model.file == m.file && build == b,
-            (AsrChoice::Server { model, choice, build, .. }, AsrChoice::Server { model: m, choice: c, build: b, .. }) =>
-                model.id == m.id && model.file == m.file && choice == c && build == b,
-            (AsrChoice::CrisperWhisper { choice, build, .. }, AsrChoice::CrisperWhisper { choice: c, build: b, .. }) =>
-                choice == c && build == b,
+            (AsrChoice::Server { model, choice, langid_choice, .. },
+             AsrChoice::Server { model: m, choice: c, langid_choice: l, .. }) =>
+                model.id == m.id && model.file == m.file && choice == c && langid_choice == l,
+            (AsrChoice::CrisperWhisper { choice, langid_choice, .. },
+             AsrChoice::CrisperWhisper { choice: c, langid_choice: l, .. }) =>
+                choice == c && langid_choice == l,
             _ => false,
         };
         if !same || self.1 != current.1 {
             return Err(format!("ASR changed: {} -> {}", self.0.label(), current.0.label()));
         }
         if installed {
-            check_installed(root, &current.0)?;
+            check_installed(repo, root, &current.0, true)?;
         }
         Ok(())
     }
@@ -321,23 +317,15 @@ fn ordered(
         };
         let plan = ServerPlan::for_choice(&choice);
         let mut engine = None;
-        let limit = if matches!(choice, AsrChoice::Ggml { .. }) { BATCH_FILES } else { 1 };
-        run_group(&group, &mut out, limit, guard,
+        run_group(&group, &mut out, 1, guard,
             |index, wav| crate::audio::media::to_16k_mono(&files[index].0, wav),
             |wavs| {
                 let engine = engine.get_or_insert_with(|| {
                     planned_engine(&choice, None, plan.clone()?, lang)
                 }).as_mut().map_err(|e| e.clone())?;
                 guard()?;
-                if !matches!(choice, AsrChoice::Ggml { .. }) {
-                    return Ok(wavs.iter().map(|wav| engine.transcribe(wav, lang)
-                        .map_err(|e| e.localize()).map(heard_segments)).collect());
-                }
-                let words = engine.transcribe_many_words(wavs, lang);
-                Ok(words.into_iter().map(|answer| answer.map_err(|e| e.localize()).map(|words| Heard {
-                    text: dub_asr::join_text(words.iter().map(|w| w.word.as_str())),
-                    words: words.into_iter().map(|w| Word { word: w.word, start: w.start, end: w.end }).collect(),
-                })).collect())
+                Ok(wavs.iter().map(|wav| engine.transcribe(wav, lang)
+                    .map_err(|e| e.localize()).map(heard_segments)).collect())
             },
         )?;
     }
@@ -449,7 +437,7 @@ fn tinyasr_unavailable(lang: &str) -> String {
 /// keeps it. A recogniser that was asked for but is not downloaded, or does not know the language, is an error, not
 /// another recogniser; only Parakeet, the default, gives way to Whisper for a language it lacks.
 pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, engine: &str) -> Result<crate::engines::models::AsrChoice, String> {
-    let mut sel = crate::engines::models::load_selection(models_root);
+    let mut sel = models::try_load_selection(models_root).map_err(|e| format!("active.json: {e}"))?;
     if tinyasr_requested(&sel, engine) {
         return Err(tinyasr_unavailable(lang));
     }
@@ -458,16 +446,13 @@ pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, e
             obj.insert("asr_engine".into(), json!(engine));
         }
     }
-    let asked = sel.get("asr_engine").and_then(serde_json::Value::as_str).unwrap_or_default().to_string();
-    let choice = crate::engines::models::resolve_asr_choice(repo_root, models_root, &sel);
-    if asked == "whisper" && !matches!(choice, crate::engines::models::AsrChoice::CrisperWhisper { .. }) {
-        return Err(t!("listen-whisper-missing"));
-    }
+    let asked = sel["asr_engine"].as_str().unwrap_or_default().trim().to_string();
+    let choice = CheckModel::from_selection(repo_root, models_root, sel.clone())?.0;
     let lang = if lang.is_empty() || lang == "auto" { "" } else { lang };
     if !choice.knows(lang) {
         if !matches!(asked.as_str(), "" | "parakeet") {
             let name = match &choice {
-                crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } => model.name,
+                AsrChoice::Server { model, .. } => model.name,
                 crate::engines::models::AsrChoice::CrisperWhisper { .. } => "CrisperWhisper",
             };
             return Err(t!("listen-gguf-lang", engine = name, lang = lang.to_string()));
@@ -479,24 +464,78 @@ pub fn choice_of(repo_root: &Path, models_root: &Path, lang: &str, what: &str, e
         if !matches!(whisper, crate::engines::models::AsrChoice::CrisperWhisper { .. }) {
             return Err(t!("voice-lang-needs-whisper", name = what.to_string(), lang = lang.to_string()));
         }
+        if !whisper.knows(lang) {
+            return Err(t!("listen-gguf-lang", engine = whisper.label(), lang = lang.to_string()));
+        }
+        check_installed(repo_root, models_root, &whisper, false)?;
         return Ok(whisper);
     }
-    check_installed(models_root, &choice)?;
+    check_installed(repo_root, models_root, &choice, lang.is_empty())?;
     Ok(choice)
 }
 
-fn check_installed(models_root: &Path, choice: &AsrChoice) -> Result<(), String> {
-    match choice {
-        AsrChoice::CrisperWhisper { .. } if !crate::engines::acpp::crisperwhisper_installed(models_root) => {
+fn check_installed(repo: &Path, root: &Path, spec: &AsrChoice, auto: bool) -> Result<(), String> {
+    let missing = missing_for_choice(repo, root, spec, auto)?;
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(match spec {
+        AsrChoice::CrisperWhisper { .. } => t!("listen-whisper-missing"),
+        AsrChoice::Server { model, .. } => t!("listen-gguf-missing", engine = model.name),
+    })
+}
+
+fn missing_for_choice(repo: &Path, root: &Path, spec: &AsrChoice, auto: bool) -> Result<Vec<String>, String> {
+    let plan = ServerPlan::for_choice(spec)?.ok_or("missing_contract")?;
+    let (weights, backend, language, needs_language) = match spec {
+        AsrChoice::Server { model, choice, langid_choice, .. } =>
+            (model.component, *choice, *langid_choice, dub_asr::recognition::told_the_language(model)),
+        AsrChoice::CrisperWhisper { choice, langid_choice, .. } =>
+            (reference_id(spec), *choice, *langid_choice, true),
+    };
+    let manifest = crate::setup::manifest();
+    let whisper = acpp::crisperwhisper_dir(root);
+    let external = (whisper != root.join(acpp::CRISPERWHISPER_DIR)).then_some(whisper.as_path());
+    let mut ids = Vec::new();
+    let ready = match spec {
+        AsrChoice::Server { .. } => plan.weights_present()?,
+        AsrChoice::CrisperWhisper { .. } => server_weights_ready(repo, root, &manifest, spec, external),
+    };
+    if !ready {
+        if external.is_some() && matches!(spec, AsrChoice::CrisperWhisper { .. }) {
             return Err(t!("listen-whisper-missing"));
         }
-        crate::engines::models::AsrChoice::Ggml { build, model, .. } if !crate::engines::tcpp_asr::installed(models_root, *build, model) => {
-            return Err(t!("listen-gguf-missing", engine = model.name));
+        ids.push(weights.to_owned());
+    }
+    let current = models::try_load_selection(root).map_err(|e| format!("active.json: {e}"))?;
+    validate_backends(&current)?;
+    if models::backend(&current, "asr_backend") != backend || models::backend(&current, "langid_backend") != language {
+        return Err("selection_changed".into());
+    }
+    if auto && needs_language {
+        ids.extend(HelperPlan::new(root, "langid", &LANGID)?.missing()?);
+    }
+    let helper = (auto && needs_language && language != backend).then_some(language);
+    for device in helper.into_iter().chain(std::iter::once(backend)) {
+        missing_server(repo, &manifest, device, &mut ids)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    ids.retain(|id| seen.insert(id.clone()));
+    Ok(ids)
+}
+
+fn missing_server(repo: &Path, manifest: &[crate::setup::Component], device: &str, ids: &mut Vec<String>) -> Result<(), String> {
+    let build = acpp::build_for(device)?;
+    let program = acpp::program(repo, build)?;
+    let component = acpp::component(build);
+    if !server_ready(&program.path, program.external, || program.managed || component_ready(repo, manifest, component)) {
+        if program.external || program.managed {
+            return Err(format!("{}: invalid server path", program.path.display()));
         }
-        crate::engines::models::AsrChoice::Server { model, .. } if !dub_asr::tcpp::model_path(models_root, model).is_file() => {
-            return Err(t!("listen-gguf-missing", engine = model.name));
-        }
-        _ => {}
+        ids.push(component.into());
+    }
+    if !program.external && !acpp::missing_beside(repo, build, &program.path).is_empty() {
+        ids.push(acpp::runtime_component(build).unwrap_or(component).into());
     }
     Ok(())
 }
@@ -504,75 +543,31 @@ fn check_installed(models_root: &Path, choice: &AsrChoice) -> Result<(), String>
 /// What the recogniser `engine` (parakeet, nemotron, whisper; empty: the settings' one) needs and this computer does
 /// not have yet: its model and its engine, with their CUDA libraries when recognition runs on the card.
 pub fn missing_parts(repo_root: &Path, models_root: &Path, engine: &str) -> Vec<String> {
-    missing_for_selection(repo_root, models_root, engine, models::load_selection(models_root))
+    let selection = models::try_load_selection(models_root).map_err(|e| format!("active.json: {e}"));
+    match selection.and_then(|sel| missing_for_selection(repo_root, models_root, engine, sel)) {
+        Ok(ids) => ids,
+        Err(error) => {
+            tracing::warn!("ASR: {error}");
+            Vec::new()
+        }
+    }
 }
 
-fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut sel: Value) -> Vec<String> {
+fn missing_for_selection(repo_root: &Path, models_root: &Path, engine: &str, mut sel: Value) -> Result<Vec<String>, String> {
     if tinyasr_requested(&sel, engine) {
-        let (_, units) = tinyasr_options("auto");
-        return if units.is_empty() { vec![super::component_sessions::tinyasr::ENGINE.into()] } else { units };
+        return Err(tinyasr_unavailable("auto"));
     }
     if !engine.is_empty() {
-        if let Some(obj) = sel.as_object_mut() {
-            obj.insert("asr_engine".into(), json!(engine));
-        }
+        sel["asr_engine"] = json!(engine);
     }
-    let mut ids: Vec<String> = Vec::new();
-    if sel.get("asr_engine").and_then(serde_json::Value::as_str) == Some("whisper") {
-        if !crate::engines::acpp::crisperwhisper_installed(models_root) {
-            ids.push("crisperwhisper-turbo".to_string());
-        }
-        ids.push("langid".to_string());
-        for stage in ["langid_backend", "asr_backend"] {
-            if let Ok(build) = crate::engines::acpp::build_for(models::backend(&sel, stage)) {
-                ids.push(crate::engines::acpp::component(build).to_string());
-                ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
-            }
-        }
-    } else {
-        match crate::engines::models::resolve_asr_choice(repo_root, models_root, &sel) {
-            crate::engines::models::AsrChoice::Ggml { build, model, .. } => {
-                ids.extend([build.dir().to_string(), model.component.to_string()]);
-                if matches!(build, crate::engines::tcpp_asr::Build::Cuda) {
-                    ids.push("cuda-runtime".to_string());
-                }
-            }
-            // the model, the server build of the recognition device and its CUDA runtime
-            crate::engines::models::AsrChoice::Server { model, choice, .. } => {
-                ids.push(model.component.to_string());
-                if dub_asr::tcpp::told_the_language(model) {
-                    ids.push("langid".into());
-                    if let Ok(build) = crate::engines::acpp::build_for(models::backend(&sel, "langid_backend")) {
-                        ids.push(crate::engines::acpp::component(build).into());
-                        ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
-                    }
-                }
-                if let Ok(build) = crate::engines::acpp::build_for(choice) {
-                    ids.push(crate::engines::acpp::component(build).to_string());
-                    ids.extend(crate::engines::acpp::runtime_component(build).map(str::to_string));
-                }
-            }
-            crate::engines::models::AsrChoice::CrisperWhisper { .. } => {}
-        }
-    }
-    let manifest = crate::setup::manifest();
-    let mut ids = super::engine_setup::migration_ids(&ids);
-    ids.retain(|id| {
-        manifest
-            .iter()
-            .find(|c| c.id == id.as_str())
-            .is_some_and(|c| !crate::setup::status_at(repo_root, models_root, c).installed)
-    });
-    ids
+    let spec = CheckModel::from_selection(repo_root, models_root, sel)?.0;
+    missing_for_choice(repo_root, models_root, &spec, true)
 }
 
 /// Downloads in the running job what the recogniser `engine` lacks (see `missing_parts`).
 pub fn ensure(repo_root: &Path, models_root: &Path, engine: &str, progress: &crate::setup::ProgressCb) -> Result<(), String> {
     let selection = models::try_load_selection(models_root).map_err(|error| format!("active.json: {error}"))?;
-    if tinyasr_requested(&selection, engine) {
-        return Err(tinyasr_unavailable("auto"));
-    }
-    let ids = missing_for_selection(repo_root, models_root, engine, selection);
+    let ids = missing_for_selection(repo_root, models_root, engine, selection)?;
     let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
     super::engine_setup::ensure_components(repo_root, &ids, progress)
 }
@@ -581,8 +576,8 @@ pub fn ensure(repo_root: &Path, models_root: &Path, engine: &str, progress: &cra
 /// and knows the language: a second opinion on a take its sound made suspect (Game Dub's checks heard a repeat one of
 /// them missed). `None` when there is no such model.
 pub fn second_opinion(repo_root: &Path, models_root: &Path, audio: &Path, lang: &str) -> Result<Option<Heard>, String> {
-    let mut sel = crate::engines::models::load_selection(models_root);
-    let first = crate::engines::models::resolve_asr_choice(repo_root, models_root, &sel);
+    let mut sel = models::try_load_selection(models_root).map_err(|e| format!("active.json: {e}"))?;
+    let first = CheckModel::from_selection(repo_root, models_root, sel.clone())?.0;
     let lang = if lang.is_empty() || lang == "auto" { "" } else { lang };
     let first_whisper = matches!(first, crate::engines::models::AsrChoice::CrisperWhisper { .. });
     if let Some(obj) = sel.as_object_mut() {
@@ -590,6 +585,9 @@ pub fn second_opinion(repo_root: &Path, models_root: &Path, audio: &Path, lang: 
     }
     let second = crate::engines::models::resolve_asr_choice(repo_root, models_root, &sel);
     if matches!(second, crate::engines::models::AsrChoice::CrisperWhisper { .. }) == first_whisper || !second.knows(lang) {
+        return Ok(None);
+    }
+    if !missing_for_choice(repo_root, models_root, &second, lang.is_empty())?.is_empty() {
         return Ok(None);
     }
     run(&second, audio, lang).map(Some)
@@ -605,12 +603,11 @@ const OWN_LANGUAGES_MIN: f32 = 0.1;
 /// too (`hinted_language`); else its likeliest own language while those hold a noticeable share, else
 /// `routed_language` of all the candidates, so «auto» never routes a recording to a model that cannot read it (a
 /// Chinese reference recognised by Parakeet, which does not know it, came back empty and was refused as silent) nor
-/// Russian heard as Belarusian away from it. None for a clip too short to hear. Needs the langid helper and the tcpp
-/// build on disk.
+/// Russian heard as Belarusian away from it. None for a clip too short to hear.
 pub(crate) fn spoken_language(models_root: &Path, wav: &Path, known: &[&str], hint: &str) -> Result<Option<String>, String> {
     let Some(pcm) = language_samples(wav)? else { return Ok(None) };
     let pcm = pcm.as_slice();
-    let plan = crate::engines::asr::HelperPlan::new(models_root, "langid", &dub_asr::tcpp::LANGID)?;
+    let plan = HelperPlan::new(models_root, "langid", &LANGID)?;
     let all = plan.detect(pcm, &[])?;
     if !hint.is_empty() && hint != "auto" {
         if let Some(lang) = hinted_language(&all.ranked, hint) { return Ok(Some(lang)); }
@@ -624,7 +621,7 @@ pub(crate) fn spoken_language(models_root: &Path, wav: &Path, known: &[&str], hi
 
 fn language_samples(wav: &Path) -> Result<Option<Vec<f32>>, String> {
     let (pcm, _) = crate::audio::wavio::read_mono_f32_head(wav, 30 * 16_000)?;
-    Ok((pcm.len() >= dub_asr::tcpp::LANGID_MIN_SAMPLES).then_some(pcm))
+    Ok((pcm.len() >= LANGID_MIN_SAMPLES).then_some(pcm))
 }
 
 /// `hint` when the detector holds it likely: it, or a close language it is taken for (`CLOSE`), is among the likeliest

@@ -29,37 +29,63 @@ mod tests {
         std::fs::File::create(path).unwrap().set_len(size).unwrap();
     }
 
-    /// The recognition models and their engine download the same files as dub_asr::tcpp names, so every program
-    /// that keeps them takes them from its neighbour.
     #[test]
-    fn transcribe_cpp_components_are_dub_asrs() {
-        for m in crate::engines::tcpp_asr::MODELS {
+    fn eng_remove_recognition_weights_match_the_shared_catalogue() {
+        use acpp_server::recognition::{LANGID, MODELS, VAD};
+        assert!(!MODELS.is_empty());
+        for m in MODELS {
             let c = comp(m.component);
+            assert_eq!(c.delivery, Delivery::Download);
             let [f] = c.files else { panic!("{}: one file", c.id) };
+            assert!(matches!(f.extract, Extract::None));
             assert_eq!((f.url, f.size, f.sha256), (m.download.url, m.download.size, m.download.sha256), "{}", c.id);
             assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(m.dir).join(m.file), "{}", c.id);
         }
-        for h in [&dub_asr::tcpp::VAD, &dub_asr::tcpp::LANGID] {
+        for h in [&VAD, &LANGID] {
             let c = comp(h.id);
+            assert_eq!(c.delivery, Delivery::Download);
             let [f] = c.files else { panic!("{}: one file", c.id) };
+            assert!(matches!(f.extract, Extract::None));
             assert_eq!((f.url, f.size, f.sha256), (h.download.url, h.download.size, h.download.sha256), "{}", c.id);
             assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(h.dir).join(h.file), "{}", c.id);
         }
-        // the builds this platform ships: CUDA 13, Vulkan and the processor (not yet CUDA 12.9), on a Mac the processor's
-        // slot alone
-        let shipped = dub_asr::tcpp::Build::ALL
-            .into_iter()
-            .filter(|b| *b != dub_asr::tcpp::Build::Cuda12 && !(cfg!(target_os = "macos") && *b != dub_asr::tcpp::Build::Cpu));
-        for b in shipped {
-            let d = b.download();
-            assert!(!manifest().iter().any(|c| c.id == b.dir()));
-            let legacy = legacy_asr_parts(b).unwrap();
-            let [f] = legacy.files else { panic!("{b:?}: one file") };
-            assert_eq!((f.url, f.size, f.sha256), (d.url, d.size, d.sha256), "{b:?}");
-            let file = dub_asr::tcpp::ARCHIVE.unwrap_or(dub_asr::tcpp::LIBRARY);
-            assert_eq!(std::path::Path::new(f.dest_rel), std::path::Path::new("models").join(b.dir()).join(file), "{b:?}");
-            let library = std::path::Path::new("models").join(b.dir()).join(dub_asr::tcpp::LIBRARY);
-            assert!(legacy.markers.iter().any(|m| std::path::Path::new(m.rel) == library && m.expect == b.library_size()), "{b:?}");
+    }
+
+    #[test]
+    fn eng_remove_eng_setup_migration_only_offers_pinned_servers() {
+        use acpp_server::asset::Build;
+        let all = manifest();
+        // Historical inventory names must not leak into the public catalogue under another id.
+        for c in &all {
+            assert!(!c.id.starts_with("transcribe-engine"));
+            for path in c.files.iter().flat_map(|f| [f.url, f.dest_rel]).chain(c.markers.iter().map(|m| m.rel)) {
+                assert!(!path.to_ascii_lowercase().contains("transcribe"), "{}: {path}", c.id);
+            }
+        }
+        let automatic = build::build();
+        let card = build::build_for("gpu").ok();
+        for b in [Build::Cuda13, Build::Cuda12, Build::Vulkan, Build::Cpu, Build::Metal] {
+            let id = build::component_for(b, automatic);
+            let component = all.iter().find(|c| c.id == id);
+            let Some(asset) = b.server() else {
+                assert!(component.is_none(), "{id}");
+                continue;
+            };
+            if matches!(b, Build::Cuda13 | Build::Cuda12) && Some(b) != card {
+                assert!(component.is_none(), "{id}");
+                continue;
+            }
+            let c = component.unwrap_or_else(|| panic!("missing {id}"));
+            assert_eq!(c.delivery, Delivery::Download);
+            assert_eq!(c.requirement, if b == automatic { Requirement::Required } else { Requirement::Optional });
+            let [f] = c.files else { panic!("{id}: one archive") };
+            assert_eq!((f.url, f.size, f.sha256), (asset.url, asset.size, asset.sha256), "{id}");
+            assert!(matches!(f.extract, Extract::Flat));
+            let dir = Path::new("tools").join(b.folder());
+            let archive = if cfg!(windows) { "_server.zip" } else { "_server.tar.gz" };
+            let program = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
+            assert_eq!(Path::new(f.dest_rel), dir.join(archive));
+            assert!(c.markers.iter().any(|m| Path::new(m.rel) == dir.join(program) && m.expect == 0), "{id}");
         }
     }
 

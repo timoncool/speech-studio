@@ -1379,16 +1379,22 @@ fn run_checks(
         }
     }
     let needs_similarity = !similarity_references.is_empty();
-    if needs_similarity || (count > 0 && !simulated) {
+    let needs_asr = count > 0 && !simulated;
+    let vad_parts = || crate::engines::vad::missing(&p.models_root).map_err(crate::engines::vad::resolution_error);
+    if needs_asr {
+        vad_parts()?;
+    }
+    if needs_similarity || needs_asr {
         tts_host::make_room(&p.models_root);
         crate::app::ensure_job_components(&p.repo_root, &p.models_root, needs_similarity, false, &|ev| progress(ev))?;
     }
-    let guard = || verify(count > 0 && !simulated);
-    if count > 0 && !simulated {
+    let guard = || verify(needs_asr);
+    if needs_asr {
         verify(false)?;
         crate::app::recognition::ensure(&p.repo_root, &p.models_root, "", &|ev| progress(ev))?;
         guard()?;
-        let vad = crate::engines::vad::missing(&p.models_root);
+        // ASR setup may have installed a shared server or changed the active generation.
+        let vad = vad_parts()?;
         crate::app::ensure_components(&p.repo_root, &vad.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?;
         progress(json!({ "type": "progress", "stage": "speech_qc", "msg": t!("render-qc-start", count = count as i64) }));
     }

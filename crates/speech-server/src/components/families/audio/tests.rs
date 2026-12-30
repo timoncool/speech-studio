@@ -1,6 +1,6 @@
 use super::*;
 use crate::components::packages::{Selection, Snapshot};
-use crate::engines::{acpp, asr};
+use crate::engines::{acpp, asr, recognition};
 use crate::app::component_sessions::Sessions;
 use serde_json::{json, Value};
 use std::{fs, path::Path, sync::Arc};
@@ -32,14 +32,20 @@ fn resolve(doc: Value, ids: &[&str]) -> anyhow::Result<Selection> {
 }
 
 #[test]
-fn eng_setup_source_has_only_shared_weights_for_legacy_asr() {
+fn eng_remove_source_has_only_shared_weights_for_server_asr() {
     let doc = catalogue();
-    for old in dub_tcpp::Build::ALL {
-        assert!(!doc["units"].as_array().unwrap().iter().any(|unit| unit["unit_id"] == old.dir()));
+    let manifest = crate::setup::manifest();
+    for old in release_transcribe::RETIRED {
+        assert!(!doc["units"].as_array().unwrap().iter().any(|unit| unit["unit_id"] == old));
+        assert!(!manifest.iter().any(|component| component.id == old));
+        assert!(resolve(doc.clone(), &[old]).is_err());
     }
     assert!(!doc["files"].as_array().unwrap().iter().any(|file|
         file["url"].as_str().unwrap().contains("/transcribe.cpp/")));
-    for model in crate::engines::tcpp_asr::MODELS {
+    assert!(!manifest.iter().flat_map(|component| component.files.iter())
+        .any(|file| file.url.contains("/transcribe.cpp/")));
+    for model in recognition::MODELS {
+        assert!(speech_engines::acpp::SERVER_ASR.contains(&model.id));
         let selection = resolve(doc.clone(), &[model.component]).unwrap();
         assert_eq!(selection.files().len(), 1, "{}", model.id);
         let file = &selection.files()[0];
@@ -58,9 +64,6 @@ fn published_models_have_one_owner_and_all_required_roles() {
     assert_eq!(selection.choices().len(), 11);
     assert_eq!(selection.files().len(), 38);
     assert!(selection.files().iter().all(|f| f.extract == Extract::None));
-    for build in dub_tcpp::Build::ALL {
-        assert!(resolve(catalogue(), &[build.dir()]).is_err());
-    }
 }
 
 #[test]
@@ -135,18 +138,25 @@ fn managed_process_requires_restart_before_destructive_replacement() {
 }
 
 #[test]
-fn original_layout_and_unmanaged_server_keep_the_selected_backend() {
+fn eng_remove_original_layout_and_unmanaged_server_keep_the_selected_backend() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let models = root.join("models");
     let snapshot = Sessions::open(root).pin().unwrap();
-    let model = dub_tcpp::model("parakeet-ultra").unwrap();
-    let (engine, gguf) = crate::engines::tcpp_asr::inputs(&snapshot, &models, dub_tcpp::Build::Cpu, Some(model)).unwrap();
-    assert_eq!(engine, models.join("transcribe-engine-cpu"));
-    assert_eq!(gguf, dub_tcpp::model_path(&models, model));
-    let config = acpp::config(root, Vec::new(), Build::Cpu);
-    assert_eq!(config.exe, acpp::exe(root, Build::Cpu));
-    assert_eq!(config.backend, Build::Cpu.backend());
+    let model = recognition::model("parakeet-ultra").unwrap();
+    let (unit, member) = recognition::recognition_member(model.id).unwrap();
+    assert!(acpp::selected(&snapshot, unit).unwrap().is_none());
+    let gguf = weights(root, unit);
+    assert_eq!(gguf, root.join(member));
+    assert_eq!(gguf, acpp_server::recognition::model_path(&models, model));
+    for build in [Build::Cpu, Build::Cuda12, Build::Cuda13, Build::Vulkan, Build::Metal] {
+        if build.server().is_none() { continue; }
+        let mut config = acpp::config(root, Vec::new(), build);
+        acpp::bind_model(&mut config, model.id, &gguf).unwrap();
+        assert_eq!(config.models.iter().find(|entry| entry.id == model.id).unwrap().path, gguf);
+        assert_eq!(config.exe, acpp::exe(root, build));
+        assert_eq!(config.backend, build.backend());
+    }
 }
 
 #[test]

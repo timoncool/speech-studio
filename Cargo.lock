@@ -24,7 +24,6 @@ version = "2.0.0"
 dependencies = [
  "base64 0.23.1",
  "dub-core",
- "dub-tcpp",
  "flate2",
  "hound",
  "libc",
@@ -1181,7 +1180,6 @@ dependencies = [
  "audioadapter",
  "audioadapter-buffers",
  "dub-core",
- "dub-tcpp",
  "hound",
  "ort",
  "parakeet-rs",
@@ -4970,7 +4968,6 @@ name = "speech-engines"
 version = "0.5.0"
 dependencies = [
  "acpp-server",
- "dub-tcpp",
  "serde",
  "serde_json",
  "speech-text",
@@ -5093,7 +5090,6 @@ dependencies = [
  "dub-asr",
  "dub-core",
  "dub-llm",
- "dub-tcpp",
  "flate2",
  "libc",
  "lzma-rust2",

@@ -7,8 +7,8 @@ fn eng_stream_file_and_microphone_share_weights_but_not_sessions() {
     let studio = tempfile::tempdir().unwrap();
     let root = studio.path().join("models");
     for id in [acpp::NEMOTRON, acpp::ULTRA, acpp::GIGAAM, acpp::GIGAAM_MULTILINGUAL] {
-        let model = tcpp_asr::model(id).unwrap();
-        let path = dub_tcpp::model_path(&root, model);
+        let model = recognition::model(id).unwrap();
+        let path = acpp_server::recognition::model_path(&root, model);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::File::create(&path).unwrap();
         let entries = acpp::server_models(&root, None, None);
@@ -47,9 +47,9 @@ fn eng_stream_saved_selection_keeps_server_and_card_on_reopen() {
         for _ in 0..2 {
             let snapshot = acpp::audio_snapshot(repo).unwrap();
             let live = file.live_choice(&selection, &snapshot, false).unwrap();
-            let AsrChoice::Server { model, build, .. } = live else { panic!("not a server route") };
+            let AsrChoice::Server { model, langid_choice, .. } = live else { panic!("not a server route") };
             assert_eq!(model.id, id);
-            assert_eq!(build, tcpp_asr::Build::Cpu);
+            assert_eq!(langid_choice, "cpu");
             for entry in [id, acpp::live_id(id).unwrap()] {
                 let plan = ServerPlan::new(repo, &root, Build::Cuda13, entry, snapshot.clone()).unwrap();
                 assert_eq!(plan.key(), "stream-card");
@@ -79,10 +79,10 @@ fn same_model_on_two_cards_keeps_the_helper_on_cpu_and_the_process_unchanged() {
         let root = repo.join("models");
         std::fs::create_dir(&root).unwrap();
         save(&root, card, "cpu");
-        let helper = HelperPlan::new(&root, "langid", &dub_tcpp::LANGID).unwrap();
+        let helper = HelperPlan::new(&root, "langid", &acpp_server::recognition::LANGID).unwrap();
         assert_eq!(helper.plan.build, Build::Cpu);
         assert_eq!(helper.plan.id, "langid");
-        let vad = HelperPlan::new(&root, "vad", &dub_tcpp::VAD).unwrap();
+        let vad = HelperPlan::new(&root, "vad", &acpp_server::recognition::VAD).unwrap();
         assert_eq!(vad.plan.build, Build::Cpu);
         assert_eq!(vad.plan.id, "silero-vad");
         ServerPlan::new(repo, &root, Build::Cuda13, acpp::NEMOTRON, acpp::audio_snapshot(repo).unwrap()).unwrap()
@@ -136,7 +136,7 @@ fn unverified_abi_never_binds_the_first_card() {
         let mut selection = super::super::models::load_selection(&root);
         selection["device_selection"]["vad_backend"] = json!({"backend":"gpu","target":"wrong","indexed":true});
         std::fs::write(root.join("active.json"), selection.to_string()).unwrap();
-        let err = HelperPlan::new(&root,"vad",&dub_tcpp::VAD).err().expect("no silent fallback");
+        let err = HelperPlan::new(&root,"vad",&acpp_server::recognition::VAD).err().expect("no silent fallback");
         assert_eq!(err, "selection_changed");
         selection["vad_backend"] = json!("gpu");
         selection["device_selection"]["vad_backend"] = json!({"backend":"gpu","indexed":true});

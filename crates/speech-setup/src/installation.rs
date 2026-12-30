@@ -8,6 +8,9 @@ use transaction::Transaction;
 #[path = "legacy_tcpp.rs"]
 mod legacy_tcpp;
 
+#[path = "parakeet_reuse.rs"]
+mod parakeet_reuse;
+
 pub(super) fn io_error(error: io::Error) -> DlError {
     if let Some(cause) = error.get_ref().and_then(|e| e.downcast_ref::<DlError>()) {
         return cause.clone();
@@ -274,6 +277,7 @@ pub(super) fn admission_space(roots: &Roots, f: &FileSpec, budget: &mut storage:
         && super::cached_digest(part.clone(), f.sha256, &|| false, || {
             super::opened_identity(&std::fs::File::open(&part)?)
         })?;
+    let ready = ready || parakeet_reuse::candidate(roots, f, &|| false, None)?.is_some();
     pending_file_space(roots, f, ready, budget)
 }
 
@@ -637,10 +641,10 @@ fn single_link(path: &Path) -> io::Result<bool> {
             directory: u8,
         }
         extern "system" {
-            fn GetFileInformationByHandleEx(handle: *mut std::ffi::c_void, class: i32, info: *mut FileStandardInfo, size: u32) -> i32;
+            fn GetFileInformationByHandleEx(handle: *mut std::ffi::c_void, class: i32, info: *mut std::ffi::c_void, size: u32) -> i32;
         }
         let mut info = FileStandardInfo::default();
-        let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 1, &mut info, std::mem::size_of_val(&info) as u32) };
+        let ok = unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), 1, std::ptr::from_mut(&mut info).cast(), std::mem::size_of_val(&info) as u32) };
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
@@ -683,7 +687,7 @@ fn ready_part(root: &Path, p: &Planned, cancel: &dyn Fn() -> bool, progress: &Pr
 enum Source {
     Active,
     Part,
-    Neighbor(PathBuf, String),
+    Neighbor { path: PathBuf, app: String, local: Option<File> },
 }
 
 fn executable_copy_needed(path: &Path, rel: &str) -> io::Result<bool> {
@@ -714,13 +718,22 @@ fn prepare_direct(
     let input = match source {
         Source::Active if !executable_copy_needed(&dest, f.dest_rel)? => None,
         Source::Active => Some(&dest),
-        Source::Neighbor(path, _) => Some(path),
+        Source::Neighbor { path, .. } => Some(path),
         Source::Part => Some(&p.part),
     };
     if let Some(input) = input {
         // Cache and neighbour inodes must remain independent of the published file, even on the same volume.
         let stage = tx.stage_path(&dest)?;
-        fs::copy(input, &stage)?;
+        if let Source::Neighbor { local: Some(file), .. } = source {
+            parakeet_reuse::check_source(roots, file, f.size)?;
+            io::copy(&mut file.take(f.size), &mut File::create_new(&stage)?)?;
+            parakeet_reuse::check_source(roots, file, f.size)?;
+            if !single_link(&stage)? {
+                return Err(invalid("shared staged model"));
+            }
+        } else {
+            fs::copy(input, &stage)?;
+        }
         verify_download(f, &stage, cancel, &|_| {}, 0, f.size)?;
         #[cfg(unix)]
         if f.dest_rel.starts_with("tools/") {
@@ -861,6 +874,12 @@ impl Installation<'_> {
 
     fn verify(&self, selected: &[&Component], addresses: &[(&str, &str)], files: &[Planned], markers: &[Marker]) -> Result<(), DlError> {
         let roots = self.roots;
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        for (path, expected) in &self.migrations {
+            if regular_below(&roots.data, path)?.is_none() || !single_link(path)? || fs::read(path)? != *expected {
+                return Err(invalid(format!("changed engine receipt: {}", path.display())));
+            }
+        }
         let mut members = HashMap::new();
         for p in files {
             checkpoint(self.cancel)?;
@@ -886,12 +905,6 @@ impl Installation<'_> {
             let path = roots.checked(m.rel)?;
             if !file_ok(&path, m.expect) || executable_copy_needed(&path, m.rel)? {
                 return Err(invalid(format!("invalid installed marker: {}", m.rel)));
-            }
-        }
-        #[cfg(all(windows, target_arch = "x86_64"))]
-        for (path, expected) in &self.migrations {
-            if regular_below(&roots.models, path)?.is_none() || !single_link(path)? || fs::read(path)? != *expected {
-                return Err(invalid(format!("changed engine receipt: {}", path.display())));
             }
         }
         Ok(())
@@ -1014,6 +1027,11 @@ pub(super) fn execute<'a, T, G>(
         let ready = ready_part(&roots.cache_base(f), p, cancel, progress)?;
         if !ready {
             if f.extract == Extract::None {
+                if let Some(source) = parakeet_reuse::candidate(roots, f, cancel, Some(progress))? {
+                    pending_file_space(roots, f, true, &mut budget)?;
+                    sources.push(source);
+                    continue;
+                }
                 if let Some((path, app)) = neighbor(&dest, f.size) {
                     checkpoint(cancel)?;
                     let candidate = verify_download(f, &path, cancel, progress, 0, f.size);
@@ -1021,7 +1039,7 @@ pub(super) fn execute<'a, T, G>(
                     match candidate {
                         Ok(()) => {
                             pending_file_space(roots, f, true, &mut budget)?;
-                            sources.push(Source::Neighbor(path, app));
+                            sources.push(Source::Neighbor { path, app, local: None });
                             continue;
                         }
                         Err(e) if e.code == CANCELLED => return Err(e),
@@ -1093,14 +1111,23 @@ pub(super) fn execute<'a, T, G>(
         verify().map_err(|e| {
             let kind = if e.code == CANCELLED { ErrorKind::Interrupted } else { ErrorKind::InvalidData };
             io::Error::new(kind, e)
-        })
+        })?;
+        for (p, source) in files.iter().zip(&sources) {
+            if let Source::Neighbor { local: Some(file), .. } = source {
+                parakeet_reuse::check_source(roots, file, p.f.size).map_err(io::Error::other)?;
+                if !single_link(&roots.checked(p.f.dest_rel)?)? {
+                    return Err(io::Error::other("shared migrated model"));
+                }
+            }
+        }
+        Ok(())
     })?;
     drop(guard);
     for (p, source) in files.iter().zip(sources) {
         match source {
             Source::Active => {}
             Source::Part => discard_part(&p.part),
-            Source::Neighbor(_, app) => {
+            Source::Neighbor { app, .. } => {
                 lock(taken()).insert(selected[p.ci].id.to_string(), app.clone());
                 progress(json!({ "stage": "download", "phase": "taken", "file": p.f.dest_rel, "from": app,
                     "msg": t!("setup-taken-from", file = p.f.dest_rel, app = program_name(&app).to_string()) }));

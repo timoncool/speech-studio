@@ -997,12 +997,38 @@ pub fn manifest() -> Vec<Component> {
         Some(f) => f(all),
         None => all,
     };
-    components.retain(|c| !dub_tcpp::Build::ALL.iter().any(|b| b.dir() == c.id));
+    components.retain(|c| !retired_engine(c.id)
+        && !c.files.iter().any(retired_file)
+        && !c.markers.iter().any(|m| retired_path(m.rel)));
     // This container is bound to the native profile, not a replaceable audio.cpp quant.
     if voxcpm_runner::SUPPORTED {
         components.push(voxcpm_runner::model());
     }
     components
+}
+
+fn retired_engine(id: &str) -> bool {
+    ["transcribe-engine", "transcribe-engine-cuda12", "transcribe-engine-vulkan", "transcribe-engine-cpu"]
+        .iter().any(|name| id.eq_ignore_ascii_case(name))
+}
+
+fn retired_path(rel: &str) -> bool {
+    let mut parts = rel.split('/');
+    if parts.next().is_some_and(|dir| dir.eq_ignore_ascii_case("models"))
+        && parts.next().is_some_and(retired_engine) {
+        return true;
+    }
+    matches!(leaf_of(rel).to_ascii_lowercase().as_str(),
+        "transcribe_engine.dll" | "transcribe_engine.dll.json" | "transcribe.dll" | "transcribe-ggml.dll"
+        | "libtranscribe.so" | "libtranscribe-ggml.so.0" | "libtranscribe_engine.dylib")
+}
+
+fn retired_source(url: &str) -> bool {
+    url.split('/').any(|part| part.eq_ignore_ascii_case("transcribe.cpp"))
+}
+
+fn retired_file(file: &FileSpec) -> bool {
+    retired_path(file.dest_rel) || retired_source(file.url)
 }
 
 /// A component as the README tables name it: its id, how much it is needed and its files.

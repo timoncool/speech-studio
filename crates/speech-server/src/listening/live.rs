@@ -140,7 +140,6 @@ impl Binding {
         self.choice = Some(choice.clone());
         let (engine, model) = match choice {
             AsrChoice::Server { model, .. } => ("audio.cpp", acpp::live_id(model.id).unwrap_or(model.id)),
-            AsrChoice::Ggml { model, .. } => ("transcribe.cpp", model.id),
             AsrChoice::CrisperWhisper { .. } => ("audio.cpp", acpp::CRISPERWHISPER),
         };
         self.label = choice.label();
@@ -508,13 +507,13 @@ pub(crate) fn validate_profile(root: &Path, models: &Path, lang: &str, profile: 
         return Ok(None);
     }
     let model = acpp::SERVER_ASR.iter().find(|base| acpp::live_id(base).is_some_and(|m| row["model"] == m))
-        .and_then(|base| crate::engines::tcpp_asr::model(base)).ok_or("unsupported_model")?;
+        .and_then(|base| crate::engines::recognition::model(base)).ok_or("unsupported_model")?;
     let device = crate::engines::models::server_choice(models, "asr_backend");
     if row["planned_backend"] != acpp::backend_key(acpp::build_for(device)?.backend()) {
         return Err("backend_conflict".into());
     }
     let choice = AsrChoice::Server { repo_root: root.into(), models_root: models.into(), choice: device,
-        build: crate::engines::models::tcpp_build(models), model };
+            langid_choice: crate::engines::models::server_choice(models, "langid_backend"), model };
     if row["profile_slug"] == "delta_giga_asr" {
         crate::engines::asr::giga_language(model.id, lang)?;
         let settings = crate::engines::profiles::GigaSettings::new(&snapshot, &|| false)?;
@@ -836,7 +835,7 @@ impl Binding {
         let selection = crate::engines::models::try_load_selection(models).map_err(|_| "invalid_selection")?;
         let auto = self.giga_settings.is_none() && matches!(lang, "" | "auto");
         let choice = self.choice.as_ref().map(|c| c.live_choice(&selection, &snapshot, auto)).transpose()?;
-        let vad = HelperPlan::pinned(models, "vad", &dub_asr::tcpp::VAD, snapshot.clone())?;
+        let vad = HelperPlan::pinned(models, "vad", &dub_asr::recognition::VAD, snapshot.clone())?;
         let open = |id, backend: &str, previous: Option<&ServerPlan>, task: &str| -> Result<ServerPlan, String> {
             let build = acpp::build_for(backend)?;
             let plan = ServerPlan::new(root, models, build, id, snapshot.clone())?;
@@ -1424,8 +1423,8 @@ fn listen(
     };
     let lang = if lang == "auto" { "" } else { lang };
     let streaming = match choice {
-        Some(AsrChoice::Server { models_root, build, model, .. }) =>
-            acpp::live_id(model.id).map(|id| (models_root, *build, *model, id)),
+        Some(AsrChoice::Server { models_root, langid_choice, model, .. }) =>
+            acpp::live_id(model.id).map(|id| (models_root, *langid_choice, *model, id)),
         _ => None,
     };
     let open_stream = |told: &str| -> Result<PhraseStream, String> {
@@ -1456,7 +1455,7 @@ fn listen(
             Some(if tiny { PhraseStream::TinyAsr(session, lang.into(), stop.clone()) }
                 else { PhraseStream::Profile(session, lang.into(), stop.clone()) })
         }
-        Some(_) if giga_profile || !lang.is_empty() => Some(open_stream(lang)?),
+        Some((_, _, model, _)) if giga_profile || !lang.is_empty() || !dub_asr::recognition::told_the_language(model) => Some(open_stream(lang)?),
         _ => None,
     };
     let tiny = matches!(stream, Some(PhraseStream::TinyAsr(..)));
@@ -1681,11 +1680,14 @@ fn listen(
         };
         let a = (first - EDGE_SECS).max(0.0);
         let from_a = (a * 16_000.0) as usize;
-        if let (Some((root, _, model, _)), true) = (&streaming, stream.is_none()) {
+        if let (Some((root, selected_language_device, model, _)), true) = (&streaming, stream.is_none()) {
+            if crate::engines::models::server_choice(root, "langid_backend") != *selected_language_device {
+                return Err("selection_changed".into());
+            }
             let speech = &audio[from_a.min(audio.len())..];
             if speech.len() >= HEAR_LANGUAGE_SAMPLES || cut.is_some() {
-                let detector = HelperPlan::pinned(root, "langid", &dub_tcpp::LANGID, devices.snapshot.clone())?;
-                match dub_asr::tcpp::hear(model, speech, |head, codes| detector.detect_with_stop(head,codes,Some(stop)))? {
+                let detector = HelperPlan::pinned(root, "langid", &acpp_server::recognition::LANGID, devices.snapshot.clone())?;
+                match dub_asr::recognition::hear(model, speech, |head, codes| detector.detect_with_stop(head,codes,Some(stop)))? {
                     Some(told) => stream = Some(open_stream(&told)?),
                     None if speech.len() >= HEAR_LANGUAGE_SAMPLES => stream = Some(open_stream("")?),
                     None => {}

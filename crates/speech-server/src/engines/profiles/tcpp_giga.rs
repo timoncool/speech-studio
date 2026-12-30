@@ -1,5 +1,5 @@
 use super::{slots::{self, Asr, Cancel, Check, Recognition, Session}, ProfileSnapshot};
-use crate::engines::{acpp, tcpp_asr};
+use crate::engines::{acpp, recognition};
 use dub_tcpp::{asr_options::{AsrOptions, Transcript}, metadata::{self, EngineRef, ModelProbe, Timing}, Build};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -25,8 +25,8 @@ const MULTILINGUAL: Variant = Variant {
 };
 
 impl Variant {
-    fn model(&self) -> &'static tcpp_asr::Model {
-        tcpp_asr::model(self.id).expect("pinned GigaAM model")
+    fn model(&self) -> &'static recognition::Model {
+        recognition::model(self.id).expect("pinned GigaAM model")
     }
 
     fn registration(&self) -> slots::Registration {
@@ -127,7 +127,7 @@ fn plan(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Box<dyn Sessi
     }))
 }
 
-fn check_weights(path: &Path, model: &tcpp_asr::Model, cancelled: Cancel<'_>) -> Check<()> {
+fn check_weights(path: &Path, model: &recognition::Model, cancelled: Cancel<'_>) -> Check<()> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).map_err(|_| "model_missing")?;
     if file.metadata().map_err(|_| "invalid_layout")?.len() != model.download.size {
@@ -150,7 +150,7 @@ impl FileSession {
     fn probe(&self, snapshot: &crate::app::component_sessions::JobSnapshot, engine: &EngineRef<'_>,
         cancelled: Cancel<'_>) -> Check<(std::path::PathBuf, ModelProbe)>
     {
-        let (unit, member) = tcpp_asr::recognition_member(self.model.id).map_err(|_| "unsupported_model")?;
+        let (unit, member) = recognition::recognition_member(self.model.id).map_err(|_| "unsupported_model")?;
         let weights = snapshot.acquire(unit).map_err(|_| "package_not_selected")?;
         if weights.generation() != self.generation { return Err("generation_changed"); }
         let path = weights.lookup(&member).map_err(|_| "invalid_layout")?;

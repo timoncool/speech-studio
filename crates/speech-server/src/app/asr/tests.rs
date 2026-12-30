@@ -23,14 +23,14 @@ fn reference_catalog<'a>(repo: &'a Path, root: &'a Path) -> ReferenceCatalog<'a>
                 return models::resolve_asr_choice(repo, root, &json!({"asr_engine":"parakeet","asr":"int8"}));
             }
             AsrChoice::CrisperWhisper {
-                repo_root: repo.into(), models_root: root.into(), choice: "cpu", build: crate::engines::tcpp_asr::Build::Cpu,
+                repo_root: repo.into(), models_root: root.into(), choice: "cpu", langid_choice: "cpu",
             }
         },
     }
 }
 
 #[test]
-fn reference_ids_are_strict_and_the_resolver_cannot_substitute() {
+fn eng_stream_selection_reference_ids_are_strict_and_the_resolver_cannot_substitute() {
     assert_eq!(parse_reference_asr(None), Ok(None));
     assert_eq!(parse_reference_asr(Some(&json!("auto"))), Ok(None));
     for bad in [json!(null), json!(1), json!({}), json!(""), json!(" Auto"), json!("whisper"),
@@ -115,7 +115,7 @@ fn reference_options_and_execution_require_complete_server_components() {
         ]),
     ];
     let installed = |_: &Path, _: &Path, spec: &AsrChoice| {
-        server_weights_ready(repo, &manifest, spec, Some(&whisper))
+        server_weights_ready(repo, &root, &manifest, spec, Some(&whisper))
             && server_ready(&exe, false, || component_ready(repo, &manifest, "audiocpp-cpu"))
     };
     let catalog = ReferenceCatalog { installed: &installed, ..reference_catalog(repo, &root) };
@@ -139,7 +139,7 @@ fn reference_options_and_execution_require_complete_server_components() {
     assert!(server_ready(&exe, true, || unreachable!()));
     std::fs::write(&weights, [0]).unwrap();
     let spec = (catalog.resolve)(repo, &root, &json!({"asr_engine":"whisper"}));
-    assert!(!server_weights_ready(repo, &manifest, &spec, Some(&whisper)));
+    assert!(!server_weights_ready(repo, &root, &manifest, &spec, Some(&whisper)));
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn selection(root: &Path, value: serde_json::Value) -> std::path::PathBuf {
 }
 
 #[test]
-fn qc_uses_the_chosen_model_before_installation_and_detects_a_switch() {
+fn eng_stream_selection_qc_uses_the_chosen_model_before_installation_and_detects_a_switch() {
     let root = tempfile::tempdir().unwrap();
     let models = selection(root.path(), json!({"asr_backend":"cpu","asr_engine":"gigaam","asr":"v4"}));
     let selected = CheckModel::selected(root.path(), &models).unwrap();
@@ -306,7 +306,7 @@ fn cancellation_or_owner_change_discards_in_flight_answers_and_wavs() {
 }
 
 #[test]
-fn asr_preparation_uses_its_stage_backend_instead_of_other_stages() {
+fn eng_stream_selection_preparation_uses_its_stage_backend_instead_of_other_stages() {
     let root = tempfile::tempdir().unwrap();
     let models = selection(
         root.path(),
@@ -320,20 +320,30 @@ fn asr_preparation_uses_its_stage_backend_instead_of_other_stages() {
         json!({"local_backend":"cpu", "asr_backend":"gpu", "langid_backend":"cpu", "sep_backend":"cpu", "diar_backend":"cpu"}),
     );
     let mut whisper = vec!["crisperwhisper-turbo".to_string(), "langid".to_string()];
-    if let Ok(build) = crate::engines::acpp::build_for("gpu") {
-        whisper.push(crate::engines::acpp::component(build).to_string());
-        whisper.extend(crate::engines::acpp::runtime_component(build).map(String::from));
+    let gpu = acpp::build_for("gpu");
+    if let Ok(build) = &gpu {
+        whisper.push(acpp::component(*build).to_string());
+        whisper.extend(acpp::runtime_component(*build).map(String::from));
     }
     let mut split = whisper.clone();
     if !split.contains(&cpu) {
         split.insert(2, cpu);
     }
-    assert_eq!(missing_parts(root.path(), &models, "whisper"), split);
+    let check = |expected: Vec<String>| {
+        let parts = missing_for_selection(root.path(), &models, "whisper", models::load_selection(&models));
+        if gpu.is_ok() {
+            assert_eq!(parts.unwrap(), expected);
+        } else {
+            assert!(parts.is_err());
+            assert!(missing_parts(root.path(), &models, "whisper").is_empty());
+        }
+    };
+    check(split);
     selection(
         root.path(),
         json!({"local_backend":"cpu", "asr_backend":"gpu", "sep_backend":"cpu", "diar_backend":"cpu"}),
     );
-    assert_eq!(missing_parts(root.path(), &models, "whisper"), whisper);
+    check(whisper);
 }
 
 /// Russian speech VoxLingua107 names Belarusian goes to the model that knows Russian, in Russian, and so does speech
@@ -378,27 +388,112 @@ fn an_explicit_missing_recognizer_returns_an_error_without_installing() {
 }
 
 #[test]
-fn each_request_resolves_current_selection_without_changing_previous_specification() {
-    let root = tempfile::tempdir().unwrap();
-    let models = selection(root.path(), json!({"local_backend":"cpu", "asr":"int8"}));
-    for id in ["parakeet", "parakeet-ultra"] {
-        // installed means the markers at their pinned size: the content is not read here
-        for m in crate::setup::manifest().iter().find(|c| c.id == id).unwrap().markers {
-            let path = root.path().join(m.rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::File::create(path).unwrap().set_len(m.expect).unwrap();
+fn eng_stream_selection_restart_preserves_the_original_on_rejected_device_changes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    for engine in ["nemotron", "whisper"] {
+        let original = json!({"asr_engine":engine, "asr_backend":"cpu", "langid_backend":"cpu"});
+        let root = selection(repo, original.clone());
+        let session = CheckModel::selected(repo, &root).unwrap();
+        for key in ["asr_backend", "langid_backend"] {
+            let mut changed = original.clone();
+            changed[key] = json!("auto");
+            selection(repo, changed);
+            assert!(session.verify(repo, &root, false).is_err());
+            let mut changed = original.clone();
+            changed["device_selection"][key] = json!({"backend":"gpu","target":"other","indexed":true});
+            selection(repo, changed);
+            assert!(session.verify(repo, &root, false).is_err());
+            let mut invalid = original.clone();
+            invalid[key] = json!("invalid");
+            selection(repo, invalid.clone());
+            assert!(missing_for_selection(repo, &root, "", invalid).is_err());
+            assert!(session.verify(repo, &root, false).is_err());
+            selection(repo, original.clone());
+            session.verify(repo, &root, false).unwrap();
         }
     }
-    let first = choice(root.path(), &models, "en", "voice").unwrap();
+}
+
+#[test]
+fn eng_remove_eng_stream_selection_auto_requires_language_helper_and_compatible_server() {
+    let tmp = tempfile::tempdir().unwrap();
+    let repo = tmp.path();
+    let root = selection(repo, json!({"asr_engine":"nemotron", "asr_backend":"cpu"}));
+    let build = acpp::build_for("cpu").unwrap();
+    let model = recognition::model("nemotron").unwrap();
+    let weights = acpp_server::recognition::model_path(&root, model);
+    let exe = acpp::exe(repo, build);
+    assert!(exe.starts_with(repo));
+    std::fs::create_dir_all(&exe).unwrap();
+    std::fs::create_dir_all(weights.parent().unwrap()).unwrap();
+    std::fs::write(&weights, b"truncated GGUF").unwrap();
+    assert_eq!(missing_parts(repo, &root, ""), [model.component, "langid", acpp::component(build)]);
+    assert!(choice(repo, &root, "ru", "voice").is_err());
+    std::fs::remove_dir(&exe).unwrap();
+    install_markers(repo, acpp::component(build));
+    assert!(acpp::program(repo, build).unwrap().ready(repo, build));
+    assert!(choice(repo, &root, "ru", "voice").is_err());
+    assert!(choice(repo, &root, "auto", "voice").is_err());
+    assert_eq!(missing_parts(repo, &root, ""), [model.component, "langid", acpp::component(build)]);
+    let helper = acpp_server::recognition::helper_path(&root, &LANGID);
+    std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+    std::fs::File::create(&helper).unwrap().set_len(LANGID.download.size).unwrap();
+    assert!(missing_parts(repo, &root, "").contains(&"langid".to_owned()));
+}
+
+fn install_markers(repo: &Path, id: &str) {
+    for marker in crate::setup::manifest().iter().find(|c| c.id == id).unwrap().markers {
+        let path = repo.join(marker.rel);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::File::create(path).unwrap().set_len(marker.expect).unwrap();
+    }
+}
+
+#[test]
+fn eng_stream_selection_each_request_resolves_current_selection_without_changing_previous_specification() {
+    let root = tempfile::tempdir().unwrap();
+    let models = selection(root.path(), json!({"local_backend":"cpu", "asr":"int8"}));
+    let first = CheckModel::selected(root.path(), &models).unwrap().0;
     selection(root.path(), json!({"local_backend":"cpu", "asr":"ultra-int8"}));
-    let second = choice(root.path(), &models, "en", "voice").unwrap();
+    let second = CheckModel::selected(root.path(), &models).unwrap().0;
     assert!(
         matches!(first, crate::engines::asr::AsrChoice::Server {model, choice: "cpu", ..} if model.id == "parakeet-v3")
     );
     assert!(
-        matches!(second, crate::engines::asr::AsrChoice::Server {model, choice: "cpu", build: crate::engines::tcpp_asr::Build::Cpu, ..} if model.id == "parakeet-ultra")
+        matches!(second, AsrChoice::Server {model, choice: "cpu", langid_choice: "cpu", ..} if model.id == "parakeet-ultra")
     );
     assert_ne!(first.label(), second.label());
+}
+
+#[test]
+#[ignore = "SPEECH_LEGACY_MODELS and SPEECH_STUDIO_AUDIOCPP_SERVER: installed GGUFs, no network"]
+fn eng_stream_selection_verified_models_and_server() {
+    let old = std::path::PathBuf::from(std::env::var_os("SPEECH_LEGACY_MODELS").unwrap());
+    let studio = tempfile::tempdir().unwrap();
+    let repo = studio.path();
+    let root = selection(repo, json!({"asr_engine":"nemotron", "local_backend":"cpu"}));
+    let copy = |source: std::path::PathBuf, target: std::path::PathBuf| {
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(source, target).unwrap();
+    };
+    for id in [acpp::NEMOTRON, acpp::PARAKEET, acpp::ULTRA] {
+        let model = recognition::model(id).unwrap();
+        let folder = if id == acpp::PARAKEET { "asr-gguf-parakeet" } else { model.dir };
+        copy(old.join(folder).join(model.file), acpp_server::recognition::model_path(&root, model));
+    }
+    assert!(choice(repo, &root, "ru", "voice").is_ok());
+    assert!(choice(repo, &root, "auto", "voice").is_err());
+    assert_eq!(missing_parts(repo, &root, ""), ["langid"]);
+    copy(acpp_server::recognition::helper_path(&old, &LANGID), acpp_server::recognition::helper_path(&root, &LANGID));
+    assert!(missing_parts(repo, &root, "").is_empty());
+    assert_eq!(reference_id(&choice(repo, &root, "auto", "voice").unwrap()), acpp::NEMOTRON);
+    selection(repo, json!({"local_backend":"cpu","asr":"int8"}));
+    let first = choice(repo, &root, "en", "voice").unwrap();
+    selection(repo, json!({"local_backend":"cpu","asr":"ultra-int8"}));
+    let second = choice(repo, &root, "en", "voice").unwrap();
+    assert_eq!(reference_id(&first), acpp::PARAKEET);
+    assert_eq!(reference_id(&second), acpp::ULTRA);
 }
 
 #[test]
@@ -411,7 +506,7 @@ fn an_explicit_engine_language_error_keeps_the_requested_engine() {
         err,
         t!(
             "listen-gguf-lang",
-            engine = crate::engines::tcpp_asr::model("nemotron").unwrap().name,
+            engine = recognition::model("nemotron").unwrap().name,
             lang = "zz".to_string()
         )
     );

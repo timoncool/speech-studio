@@ -1,5 +1,5 @@
 use super::{slots::*, Choice, Parameter, ProfileSnapshot};
-use crate::engines::{acpp, asr::ServerPlan, models, tcpp_asr};
+use crate::engines::{acpp, asr::ServerPlan, models, recognition};
 use acpp_server::Mode;
 use serde_json::{json, Value};
 
@@ -148,13 +148,13 @@ impl Session<Asr> for Offline {
         if stop() { return Err("cancelled"); }
         let request = self.request(input)?;
         let job = crate::jobs::current_components().ok_or("missing_contract")?;
-        let (unit, member) = tcpp_asr::recognition_member(&request.model).map_err(|_| "unsupported_model")?;
+        let (unit, member) = recognition::recognition_member(&request.model).map_err(|_| "unsupported_model")?;
         let lease = job.acquire(unit).map_err(|_| "resource_unverified")?;
         let path = lease.lookup(&member).map_err(|_| "resource_unverified")?;
         let root = path.ancestors().find(|p| job.belongs_to(p, &crate::app::models_root(p))).ok_or("generation_changed")?;
         let models = crate::app::models_root(root);
         let build = acpp::build_for(models::server_choice(&models, "asr_backend")).map_err(|_| "backend_conflict")?;
-        let model = tcpp_asr::model(&request.model).ok_or("unsupported_model")?;
+        let model = recognition::model(&request.model).ok_or("unsupported_model")?;
         let plan = ServerPlan::new(root, &models, build, model.id, job.clone()).map_err(|_| "selection_changed")?;
         plan.check_profile(&self.profile.selection).map_err(|_| "target_conflict")?;
         let plan = plan.with_giga(Some(&self.settings)).map_err(|_| "generation_changed")?;
@@ -302,7 +302,7 @@ mod tests {
     #[test]
     fn rebind_preserves_live_session_and_rejects_other_latency() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(tcpp_asr::recognition_member(acpp::GIGAAM).unwrap().1);
+        let path = dir.path().join(recognition::recognition_member(acpp::GIGAAM).unwrap().1);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, b"fixture").unwrap();
         let id = acpp::live_id(acpp::GIGAAM).unwrap();

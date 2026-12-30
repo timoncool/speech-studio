@@ -43,10 +43,10 @@ fn work_dir(voices: &Path, name: &str, what: &str) -> Result<tempfile::TempDir, 
 }
 
 fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, name: &str, progress: &dyn Fn(Value)) -> Result<crate::app::recognition::Heard, String> {
-    let lang = reference_language(p, audio, card_lang, hint, progress);
+    let lang = reference_language(p, audio, card_lang, hint, progress)?;
     let engine = match crate::app::recognition::choice_of(&p.repo_root, &p.models_root, &lang, name, "")? {
         crate::engines::models::AsrChoice::CrisperWhisper { .. } => "whisper",
-        _ => "",
+        crate::engines::models::AsrChoice::Server { .. } => "",
     };
     crate::app::recognition::ensure(&p.repo_root, &p.models_root, engine, progress)?;
     crate::app::recognition::transcribe(&p.repo_root, &p.models_root, audio, &lang, name)
@@ -56,33 +56,46 @@ fn recognise_reference(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str
 /// hears in it, `hint` (the language of the project the voice speaks in) when the detector holds it likely too: a
 /// voice of another language cloned into the project is still recognised in its own. «auto» when it cannot be heard,
 /// or when the selected recogniser (CrisperWhisper) reads every language itself and needs no language id.
-fn reference_language(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, progress: &dyn Fn(Value)) -> String {
+fn reference_language(p: &VoicePaths, audio: &Path, card_lang: &str, hint: &str, progress: &dyn Fn(Value)) -> Result<String, String> {
     let lang = card_lang.trim();
     if !lang.is_empty() && lang != "auto" {
-        return lang.to_string();
+        return Ok(lang.to_string());
     }
-    match heard_reference_language(p, audio, hint, progress) {
-        Ok(Some(code)) => code,
-        Ok(None) => "auto".to_string(),
-        Err(e) => {
-            tracing::warn!("voice reference language id: {e}");
-            "auto".to_string()
-        }
-    }
+    Ok(heard_reference_language(p, audio, hint, progress)?.unwrap_or_else(|| "auto".into()))
 }
 
 fn heard_reference_language(p: &VoicePaths, audio: &Path, hint: &str, progress: &dyn Fn(Value)) -> Result<Option<String>, String> {
-    let sel = crate::engines::models::load_selection(&p.models_root);
+    let sel = crate::engines::models::try_load_selection(&p.models_root).map_err(|e| e.to_string())?;
     // CrisperWhisper reads «auto» itself across its languages, so it needs no language id
+    if sel["asr_engine"] == "whisper" {
+        return Ok(None);
+    }
     let known: &[&str] = match crate::engines::models::resolve_asr_choice(&p.repo_root, &p.models_root, &sel) {
-        crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. } => model.languages,
+        crate::engines::models::AsrChoice::Server { model, .. } => model.languages,
         crate::engines::models::AsrChoice::CrisperWhisper { .. } => return Ok(None),
     };
-    crate::app::ensure_components(&p.repo_root, &[crate::engines::models::tcpp_build(&p.models_root).dir(), "langid"], progress)?;
+    let binding = || crate::engines::models::stage_binding(&p.models_root, "langid_backend").map_err(|e| e.to_string());
+    let selected = binding()?;
+    let plan = crate::engines::asr::HelperPlan::new(&p.models_root, "langid", &acpp_server::recognition::LANGID)?;
+    let missing = plan.missing()?;
+    if !missing.is_empty() {
+        if binding()? != selected {
+            return Err("route_changed".into());
+        }
+        let ids = missing.iter().map(String::as_str).collect::<Vec<_>>();
+        crate::app::ensure_components(&p.repo_root, &ids, progress)?;
+    }
     let work = work_dir(&p.voices_dir, "langid", "langid")?;
     let wav = work.path().join("ref16k.wav");
     crate::audio::media::to_16k_mono(audio, &wav)?;
-    crate::app::recognition::spoken_language(&p.models_root, &wav, known, hint)
+    if binding()? != selected {
+        return Err("route_changed".into());
+    }
+    let language = crate::app::recognition::spoken_language(&p.models_root, &wav, known, hint)?;
+    if binding()? != selected {
+        return Err("route_changed".into());
+    }
+    Ok(language)
 }
 
 /// Транскрипт рефа тем ASR, что выбран в настройках; пишет `<имя>.txt` и помечает транскрипт как распознанный.
@@ -567,11 +580,22 @@ mod tests {
         assert!(lib::read_transcript(dir, "A").is_none() && lib::read_words(dir, "A").is_none());
     }
 
+    #[test]
+    fn eng_remove_eng_stream_range_invalid_langid_never_requests_a_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
+        std::fs::create_dir(&p.models_root).unwrap();
+        std::fs::write(p.models_root.join("active.json"), r#"{"asr_engine":"nemotron","langid_backend":"invalid"}"#).unwrap();
+        let error = reference_language(&p, &dir.path().join("ref.wav"), "auto", "", &|_| panic!("unexpected download")).unwrap_err();
+        assert_eq!(error, "invalid_backend");
+        assert!(!p.voices_dir.exists());
+    }
+
     /// The language on a voice's card comes before its project's and before what is heard in it.
     #[test]
     fn a_voice_s_card_language_comes_first() {
         let dir = tempfile::tempdir().unwrap();
         let p = VoicePaths { repo_root: dir.path().into(), models_root: dir.path().join("models"), voices_dir: dir.path().join("voices") };
-        assert_eq!(reference_language(&p, &dir.path().join("ref.wav"), "en", "ru", &|_| {}), "en");
+        assert_eq!(reference_language(&p, &dir.path().join("ref.wav"), "en", "ru", &|_| {}).unwrap(), "en");
     }
 }

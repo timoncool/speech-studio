@@ -340,7 +340,7 @@ mod tests {
             switched[0]["generation"] = "second".into();
             assert!(matches!(bind().run(&switched, input(), &|| false), Err("generation_changed")));
             assert!(matches!(bind().run(&routes, input(), &|| true), Err("cancelled")));
-            let output = crate::engines::tcpp_asr::recognise(bind(), &routes, input()).unwrap();
+            let output = crate::engines::recognition::recognise(bind(), &routes, input()).unwrap();
             assert!(output.detected_language.is_none());
             let segment = &output.segments[0];
             assert_eq!(segment.text, "Ça !");

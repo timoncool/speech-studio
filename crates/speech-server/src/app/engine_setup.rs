@@ -13,21 +13,25 @@ use crate::{jobs, setup};
 use crate::engines::{acpp, models};
 use acpp_server::asset::Build;
 
-fn replacement(build: dub_tcpp::Build) -> Build {
-    match build {
-        dub_tcpp::Build::Cpu if cfg!(target_os = "macos") => Build::Metal,
-        dub_tcpp::Build::Cpu => Build::Cpu,
-        dub_tcpp::Build::Cuda => Build::Cuda13,
-        dub_tcpp::Build::Cuda12 => Build::Cuda12,
-        dub_tcpp::Build::Vulkan => Build::Vulkan,
-    }
-}
+// v0.6.0 identifiers are inventory keys only, never download or removal targets.
+const MIGRATION: &[(&str, Build)] = &[
+    ("transcribe-engine", Build::Cuda13),
+    ("transcribe-engine-cuda12", Build::Cuda12),
+    ("transcribe-engine-vulkan", Build::Vulkan),
+    ("transcribe-engine-cpu", if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu }),
+];
+
+#[cfg(windows)]
+const PRESENCE: &[&str] = &["transcribe.dll", "transcribe_engine.dll"];
+#[cfg(target_os = "macos")]
+const PRESENCE: &[&str] = &["libtranscribe_engine.dylib"];
+#[cfg(not(any(windows, target_os = "macos")))]
+const PRESENCE: &[&str] = &["libtranscribe.so"];
 
 pub(super) fn migration_ids(ids: &[String]) -> Vec<String> {
     let mut selected = Vec::new();
     for id in ids {
-        if let Some(old) = dub_tcpp::Build::ALL.into_iter().find(|b| b.dir() == id) {
-            let build = replacement(old);
+        if let Some(&(_, build)) = MIGRATION.iter().find(|(old, _)| *old == id.as_str()) {
             for part in std::iter::once(acpp::component(build)).chain(acpp::runtime_component(build)) {
                 if !selected.iter().any(|s| s == part) {
                     selected.push(part.to_owned());
@@ -40,11 +44,38 @@ pub(super) fn migration_ids(ids: &[String]) -> Vec<String> {
     selected
 }
 
+fn inventory_entry(path: &Path, directory: bool) -> bool {
+    let meta = match path.symlink_metadata() {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(error) => {
+            tracing::warn!(%error, path = %path.display(), "Cannot inspect previous ASR installation");
+            return false;
+        }
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return false;
+        }
+    }
+    if directory { meta.is_dir() } else { meta.is_file() }
+}
+
 fn previous_servers(models: &Path) -> Vec<&'static str> {
-    dub_tcpp::Build::ALL.into_iter().filter(|build| {
-        let dir = models.join(build.dir());
-        dir.join(dub_tcpp::LIBRARY).is_file() || (cfg!(windows) && dir.join("transcribe_engine.dll").is_file())
-    }).map(|build| acpp::component(replacement(build))).collect()
+    let mut previous = Vec::new();
+    if !inventory_entry(models, true) {
+        return previous;
+    }
+    for &(id, build) in MIGRATION {
+        let dir = models.join(id);
+        if inventory_entry(&dir, true) && PRESENCE.iter().any(|name| inventory_entry(&dir.join(name), false)) {
+            previous.push(acpp::component(build));
+        }
+    }
+    previous
 }
 
 pub(super) mod requirements;
@@ -474,21 +505,34 @@ mod eng_setup {
     use std::fs;
 
     #[test]
-    fn clean_catalogue_and_legacy_inventory() {
+    fn eng_setup_migration_clean_catalogue_and_legacy_inventory() {
         let root = tempfile::tempdir().unwrap();
         let models = root.path().join("models");
         assert!(previous_servers(&models).is_empty());
         let all = manifest();
-        for old in dub_tcpp::Build::ALL {
-            assert!(!all.iter().any(|c| c.id == old.dir()));
-            let dir = models.join(old.dir());
+        let cpu_build = if cfg!(target_os = "macos") { Build::Metal } else { Build::Cpu };
+        for (old, build, runtime) in [
+            ("transcribe-engine", Build::Cuda13, Some("cuda-runtime")),
+            ("transcribe-engine-cuda12", Build::Cuda12, Some("cuda12-runtime")),
+            ("transcribe-engine-vulkan", Build::Vulkan, None),
+            ("transcribe-engine-cpu", cpu_build, None),
+        ] {
+            assert!(!all.iter().any(|c| c.id == old));
+            let dir = models.join(old);
             fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join(dub_tcpp::LIBRARY), b"old").unwrap();
-            let mapped = migration_ids(&[old.dir().into(), old.dir().into(), "parakeet".into()]);
-            assert!(previous_servers(&models).contains(&mapped[0].as_str()));
-            assert_eq!(mapped.last().unwrap(), "parakeet");
-            assert_eq!(mapped.iter().filter(|id| **id == mapped[0]).count(), 1);
-            assert!(!mapped.iter().any(|id| id == old.dir()));
+            for name in PRESENCE {
+                let path = dir.join(name);
+                fs::write(&path, b"old").unwrap();
+                assert_eq!(previous_servers(&models), [acpp::component(build)]);
+                fs::remove_file(path).unwrap();
+            }
+            let server = acpp::component(build);
+            let mapped = migration_ids(&[old.into(), old.into(), server.into(), "parakeet".into()]);
+            let mut expected = vec![server];
+            expected.extend(runtime);
+            expected.push("parakeet");
+            assert_eq!(mapped, expected);
+            assert_eq!(migration_ids(&mapped), mapped);
         }
         let cpu = migration_ids(&["transcribe-engine-cpu".into()]);
         let server = all.iter().find(|c| c.id == cpu[0]).unwrap();
@@ -510,13 +554,48 @@ mod eng_setup {
     }
 
     #[test]
+    #[cfg(windows)]
+    fn eng_setup_migration_direct_pair_is_inventory_only() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        let dir = models.join("transcribe-engine-cpu");
+        fs::create_dir_all(&dir).unwrap();
+        let record = dir.join("transcribe_engine.dll.json");
+        let dll = dir.join("transcribe_engine.dll");
+        fs::write(&record, br#"{"files":[{"path":"../other.dll"}]}"#).unwrap();
+        let original = fs::read(&record).unwrap();
+        assert!(previous_servers(&models).is_empty());
+        fs::write(&dll, b"user").unwrap();
+        assert_eq!(previous_servers(&models), [acpp::component(Build::Cpu)]);
+        assert_eq!(fs::read(record).unwrap(), original);
+        assert_eq!(fs::read(dll).unwrap(), b"user");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn eng_setup_migration_ignores_linked_inventory() {
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        let outside = root.path().join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        let marker = outside.join(PRESENCE[0]);
+        fs::write(&marker, b"old").unwrap();
+        let dir = models.join("transcribe-engine-cpu");
+        fs::create_dir_all(&dir).unwrap();
+        symlink(marker, dir.join(PRESENCE[0])).unwrap();
+        symlink(outside, models.join("transcribe-engine")).unwrap();
+        assert!(previous_servers(&models).is_empty());
+    }
+
+    #[test]
     fn offline_update_is_atomic_and_restart_reuses_verified_weights() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path();
         let models = root.join("models");
         let legacy = models.join("transcribe-engine-cpu");
         fs::create_dir_all(&legacy).unwrap();
-        let old = legacy.join(dub_tcpp::LIBRARY);
+        let old = legacy.join(PRESENCE[0]);
         fs::write(&old, b"old").unwrap();
         let selection = models.join("active.json");
         fs::write(&selection, br#"{"asr_backend":"cpu"}"#).unwrap();
@@ -532,7 +611,7 @@ mod eng_setup {
         let bytes = b"PK\x03\x04\x14\x00\x00\x00\x00\x00\x00\x00!\x00ED\xe3k\x03\x00\x00\x00\x03\x00\x00\x00\x13\x00\x00\x00audiocpp_server.exenew\
             PK\x01\x02\x14\x00\x14\x00\x00\x00\x00\x00\x00\x00!\x00ED\xe3k\x03\x00\x00\x00\x03\x00\x00\x00\x13\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00audiocpp_server.exe\
             PK\x05\x06\x00\x00\x00\x00\x01\x00\x01\x00A\x00\x00\x004\x00\x00\x00\x00\x00";
-        let mut server = fixture(acpp::component(replacement(dub_tcpp::Build::Cpu)),
+        let mut server = fixture(acpp::component(acpp::build_for("cpu").unwrap()),
             "tools/audiocpp-cpu/_server.zip", bytes, Extract::Flat);
         let program = "tools/audiocpp-cpu/audiocpp_server.exe";
         server.markers = vec![Marker { rel: program, expect: 3 }].leak();

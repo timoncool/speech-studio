@@ -403,7 +403,7 @@ pub fn is_selection_key(key: &str) -> bool {
         "mat3_openrail" | "tts" | "higgs_model" | "asr" | "mt" | "sep" | "asr_engine"
             // Backend КАЖДОЙ локальной стадии независимо (auto|gpu|cpu): любой движок на любой инстанс.
             // gpu = CUDA, cpu = без NVIDIA. sep=сепарация(BSRoformer CUDA/CPU-сборка), diar=диаризация
-            // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (transcribe.cpp / CrisperWhisper в audiocpp_server).
+            // (Nemotron 3 Diarization в audiocpp_server), asr=локальный ASR (GGUF и CrisperWhisper в audiocpp_server).
             | "local_backend" | "sep_backend" | "diar_backend" | "asr_backend"
             | "langid_backend" | "vad_backend" | "align_backend"
             | "tts_backend"     // voicing engines in audiocpp_server (Higgs): auto|gpu|vulkan|cpu
@@ -505,31 +505,7 @@ pub fn stage_backend(mroot: &Path, key: &str) -> &'static str {
     }
 }
 
-/// Сборка transcribe.cpp для распознавания: выбранная (CPU, GPU — CUDA, Vulkan), а в «Авто» — CUDA на карте, где идёт
-/// CUDA 13, Vulkan на любой другой карте (AMD, Intel, NVIDIA старше Turing или со старым драйвером), процессор без
-/// карты. На Mac одна сборка — процессорная.
-pub fn tcpp_build(mroot: &Path) -> crate::engines::tcpp_asr::Build {
-    tcpp_stage(&load_selection(mroot), "asr_backend")
-}
 
-pub(crate) fn helper_build(root: &Path, task: &str) -> crate::engines::tcpp_asr::Build {
-    tcpp_stage(&load_selection(root), audio_stage(task))
-}
-
-pub(crate) fn tcpp_stage(sel: &Value, key: &str) -> crate::engines::tcpp_asr::Build {
-    use crate::engines::tcpp_asr::Build;
-    if cfg!(target_os = "macos") {
-        return Build::Cpu;
-    }
-    match pick(sel, key).or_else(|| pick(sel, "asr_backend")).or_else(|| pick(sel, "local_backend")) {
-        Some("cpu") => Build::Cpu,
-        Some("vulkan") => Build::Vulkan,
-        Some("gpu") | Some("cuda") => Build::Cuda,
-        _ if crate::engines::hw::gpu_report().cuda13_ok => Build::Cuda,
-        _ if crate::engines::hw::display_adapter().is_some() => Build::Vulkan,
-        _ => Build::Cpu,
-    }
-}
 
 /// The name of a build, as the engines' folders and the separation crate name it.
 pub fn build_name(build: acpp_server::asset::Build) -> &'static str {
@@ -882,22 +858,19 @@ pub fn resolve_asr_choice(repo_root: &Path, mroot: &Path, sel: &Value) -> AsrCho
             repo_root: repo_root.to_path_buf(),
             models_root: mroot.to_path_buf(),
             choice: backend(sel, "asr_backend"),
-            build: tcpp_stage(sel, "langid_backend"),
+            langid_choice: backend(sel, "langid_backend"),
         };
     }
-    let model = crate::engines::tcpp_asr::chosen(pick(sel, "asr_engine").unwrap_or(""), pick(sel, "asr"))
-        .or_else(|| crate::engines::tcpp_asr::model("parakeet-v3"))
-        .expect("parakeet-v3 is in dub_asr::tcpp::MODELS");
-    if crate::engines::acpp::SERVER_ASR.contains(&model.id) {
-        return AsrChoice::Server {
-            repo_root: repo_root.to_path_buf(),
-            models_root: mroot.to_path_buf(),
-            choice: backend(sel, "asr_backend"),
-            build: tcpp_stage(sel, "langid_backend"),
-            model,
-        };
+    let model = crate::engines::recognition::chosen(pick(sel, "asr_engine").unwrap_or(""), pick(sel, "asr"))
+        .or_else(|| crate::engines::recognition::model("parakeet-v3"))
+        .expect("parakeet-v3 is in dub_asr::recognition::MODELS");
+    AsrChoice::Server {
+        repo_root: repo_root.to_path_buf(),
+        models_root: mroot.to_path_buf(),
+        choice: backend(sel, "asr_backend"),
+        langid_choice: backend(sel, "langid_backend"),
+        model,
     }
-    AsrChoice::Ggml { models_root: mroot.to_path_buf(), build: tcpp_stage(sel, "asr_backend"), model }
 }
 
 /// Построить ASR-движок из выбора (boxed trait-object): analyze не знает деталей резолва. `prompt` — подсказка
@@ -1160,7 +1133,7 @@ mod asr_variant_tests {
 
     fn file_of(sel: Value) -> &'static str {
         match resolve_asr_choice(Path::new("."), Path::new("no-models"), &sel) {
-            AsrChoice::Ggml { model, .. } | AsrChoice::Server { model, .. } => model.file,
+            AsrChoice::Server { model, .. } => model.file,
             other => panic!("{}", other.describe()),
         }
     }

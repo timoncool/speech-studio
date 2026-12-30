@@ -6,21 +6,26 @@ pub use dub_asr::vad::{speech, windows, VadConfig, FRAME, MAX_WINDOW_SECS, SR};
 
 /// Скачаны ли модель разметки речи и движок, что её запускает.
 pub fn installed(models_root: &Path) -> bool {
-    missing(models_root).is_empty()
+    missing(models_root).is_ok_and(|ids| ids.is_empty())
 }
 
 /// Missing weights and the server/runtime for the independent VAD stage.
-pub fn missing(models_root: &Path) -> Vec<String> {
-    super::asr::HelperPlan::new(models_root, "vad", &dub_tcpp::VAD).and_then(|p| p.missing())
-        .unwrap_or_else(|error| {
-            tracing::warn!(%error, "cannot resolve VAD");
-            vec!["silero-vad".into()]
-        })
+pub fn missing(models_root: &Path) -> Result<Vec<String>, String> {
+    super::asr::HelperPlan::new(models_root, "vad", &acpp_server::recognition::VAD)?.missing()
+}
+
+pub(crate) fn resolution_error(error: String) -> String {
+    tracing::warn!(%error, "cannot resolve VAD");
+    let reason = match error.as_str() {
+        "selection_changed" | "device_missing" | "backend_unconfirmed" | "generation_changed" => error.as_str(),
+        _ => "resolution_failed",
+    };
+    t!("asr-engine", error = format!("VAD: {reason}"))
 }
 
 /// Вероятность речи на каждый кадр в 32 мс (16 кГц моно).
 pub fn probabilities(models_root: &Path, samples: &[f32]) -> Result<Vec<f32>, String> {
-    let plan = super::asr::HelperPlan::new(models_root, "vad", &dub_asr::tcpp::VAD)?;
+    let plan = super::asr::HelperPlan::new(models_root, "vad", &dub_asr::recognition::VAD)?;
     plan.probabilities(samples)
 }
 
@@ -34,8 +39,22 @@ mod tests {
         let models = root.path().join("models");
         std::fs::create_dir(&models).unwrap();
         std::fs::write(models.join("active.json"), r#"{"vad_backend":"cpu"}"#).unwrap();
-        assert_eq!(missing(&models), vec!["silero-vad".to_string(), super::super::acpp::component(acpp_server::asset::Build::Cpu).to_string()]);
+        assert_eq!(missing(&models).unwrap(), vec!["silero-vad".to_string(), super::super::acpp::component(acpp_server::asset::Build::Cpu).to_string()]);
         assert!(!installed(&models));
+    }
+
+    #[test]
+    fn eng_remove_conflicting_vad_device_is_not_a_missing_model() {
+        let root = tempfile::tempdir().unwrap();
+        let models = root.path().join("models");
+        std::fs::create_dir(&models).unwrap();
+        std::fs::write(models.join("active.json"), r#"{
+            "vad_backend":"cpu",
+            "device_selection":{"vad_backend":{"backend":"gpu","target":"wrong","indexed":true}}
+        }"#).unwrap();
+        assert_eq!(missing(&models).unwrap_err(), "selection_changed");
+        assert!(!installed(&models));
+        assert!(!resolution_error("private/models/invalid".into()).contains("private"));
     }
 
     #[test]

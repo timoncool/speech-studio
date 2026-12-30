@@ -103,7 +103,7 @@ pub(super) fn open(profile: &ProfileSnapshot, cancelled: Cancel<'_>) -> Check<Re
     }
     let snapshot = crate::jobs::current_components().ok_or("missing_snapshot")?;
     let engine = snapshot.acquire(build.dir()).map_err(|_| "engine_missing")?;
-    let (unit, member) = crate::engines::tcpp_asr::recognition_member(MODEL)
+    let (unit, member) = crate::engines::recognition::recognition_member(MODEL)
         .map_err(|_| "unsupported_model")?;
     let weights = snapshot.acquire(unit).map_err(|_| "model_missing")?;
     if engine.generation() != native.engine_generation || profile.binding[3] != weights.generation() {

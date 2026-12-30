@@ -117,7 +117,7 @@ impl Request {
         // choice_of may select Whisper for a language Parakeet does not know.
         let actual = match &choice {
             AsrChoice::CrisperWhisper { .. } => "whisper",
-            AsrChoice::Ggml { model, .. } | AsrChoice::Server { model, .. } => match model.id {
+            AsrChoice::Server { model, .. } => match model.id {
                 "nemotron" => "nemotron",
                 id if id.starts_with("gigaam") => "gigaam",
                 id if id.starts_with("parakeet") => "parakeet",
@@ -177,6 +177,13 @@ impl Request {
     }
 }
 
+pub(super) fn route(choice: &AsrChoice) -> (&'static str, &'static str, Option<(&'static str, &'static str)>) {
+    match choice {
+        AsrChoice::Server { langid_choice, choice, model, .. } => (*choice, *langid_choice, Some((model.id, model.file))),
+        AsrChoice::CrisperWhisper { langid_choice, choice, .. } => (*choice, *langid_choice, None),
+    }
+}
+
 impl Preview {
     fn checked_revision(&self, workspace: &Path, pid: &str) -> Result<u64, String> {
         if pid != self.pid {
@@ -205,13 +212,23 @@ impl Preview {
     pub(in crate::listening) fn run(self, p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
         check_cancelled()?;
         self.verify(&p.workspace, pid)?;
+        let binding = crate::listening::model_routes::range_binding(p, &self.settings)?;
+        let result = self.recognise(p, pid, progress)?;
+        if crate::listening::model_routes::range_binding(p, &self.settings)? != binding {
+            return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
+        }
+        crate::listening::model_routes::verify_packages(p, &self.base, None)?;
+        check_cancelled()?;
+        Ok(result)
+    }
+
+    fn recognise(&self, p: &ListenPaths, pid: &str, progress: &dyn Fn(Value)) -> Result<Value, String> {
         if let Some(selection) = self.settings.profiles.as_ref().and_then(|s| s.asr.as_ref()) {
             if crate::listening::model_routes::slotted(selection, "asr")? {
                 return self.run_with(&p.workspace, pid, progress, |wav, _| {
                     let heard = crate::listening::model_routes::recognise(p, selection, wav, &self.settings.lang, self.prompt.clone())?;
                     let mut lines = super::local_lines(heard.segments, &[], &self.settings);
                     crate::listening::model_routes::align(p, &self.settings, wav, &mut lines)?;
-                    crate::listening::model_routes::verify_packages(p, &self.base, None)?;
                     Ok(lines)
                 });
             }
@@ -225,15 +242,9 @@ impl Preview {
             let mut lines = recognise_local(p, &choice, wav, work, &self.settings, LocalPass::Preview, self.prompt.clone(), progress)?;
             crate::listening::model_routes::align(p, &self.settings, wav, &mut lines)?;
             check_cancelled()?;
-            let route = |choice: &AsrChoice| match choice {
-                AsrChoice::Ggml { build, model, .. } => (std::mem::discriminant(build), None, Some(model.file)),
-                AsrChoice::Server { build, choice, model, .. } => (std::mem::discriminant(build), Some(*choice), Some(model.file)),
-                AsrChoice::CrisperWhisper { build, choice, .. } => (std::mem::discriminant(build), Some(*choice), None),
-            };
             if route(&resolve()?) != route(&choice) {
                 return Err(format!("{PROJECT_CHANGED}: {}", t!("listen-recognition-changed")));
             }
-            crate::listening::model_routes::verify_packages(p, &self.base, None)?;
             Ok(lines)
         })
     }

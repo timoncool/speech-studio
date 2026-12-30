@@ -17,6 +17,7 @@ pub mod language;
 mod live;
 mod mat_tts_v3;
 mod process;
+pub mod recognition;
 mod registry;
 mod speech;
 mod sse;
@@ -24,7 +25,7 @@ mod tasks;
 
 pub use analysis::VadStream;
 pub use tasks::{task_artifact, task_artifacts, task_audio, TaskArtifact, TaskAudio};
-pub use asr::{TranscribeRequest, Transcript, TranscriptSpan, TranscriptWord};
+pub use asr::{NativeVad, TranscribeRequest, Transcript, TranscriptSpan, TranscriptWord};
 pub use config::{Backend, DuplexFilePin, DuplexModel, DuplexPackage, DuplexProfile, Mode, ModelEntry, ServerConfig};
 pub use diar::SpeakerTurn;
 pub use duplex::{LiveSpeech, LiveSpeechEvent, LiveSpeechRequest};

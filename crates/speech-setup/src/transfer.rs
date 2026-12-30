@@ -2,7 +2,27 @@ mod transaction;
 mod installation;
 mod transfer_plan;
 mod verified_parts;
-pub use self::transfer_plan::{fetch_plan, TransferPlan};
+pub use self::transfer_plan::TransferPlan;
+
+// Callers can construct plans with a catalogue other than manifest().
+pub fn fetch_plan<T, G>(
+    plan: &TransferPlan, cancel: &dyn Fn() -> bool, progress: &ProgressCb,
+    activate: impl FnOnce() -> Result<(Option<Vec<u8>>, G), DlError>,
+    verify: impl FnOnce() -> Result<(), DlError>, completed: impl FnOnce(&[&Component]) -> T,
+) -> Result<T, DlError> {
+    reject_retired(plan.ids())?;
+    if let Some(pin) = plan.pins().iter().find(|pin| retired_file(pin)) {
+        return Err(DlError::new("invalid_installation", pin.dest_rel));
+    }
+    transfer_plan::fetch_plan(plan, cancel, progress, activate, verify, completed)
+}
+
+fn reject_retired(ids: &[String]) -> Result<(), DlError> {
+    if let Some(id) = ids.iter().find(|id| retired_engine(id)) {
+        return Err(DlError::new("unknown_component", id.clone()));
+    }
+    Ok(())
+}
 
 /// Bind a verified program or model to the same file and change generation without
 /// hashing gigabytes again while the voice host owns the selection lock.
@@ -614,6 +634,9 @@ fn import_from_dir_in(roots: &Roots, all: &[Component], src_dir: &Path, only: Op
 fn import_files(
     roots: &Roots, all: &[Component], src_dir: &Path, only: Option<&str>, copy: bool, same_folder: bool, report: &mut ImportReport,
 ) -> Result<(), DlError> {
+    if let Some(id) = only.filter(|id| retired_engine(id)) {
+        return Err(DlError::new("unknown_component", id));
+    }
     let roots = &roots.absolute()?;
     let mut tx = transaction::Transaction::begin(&roots.data, &roots.models)?;
     let mut map = std::collections::HashMap::new();
@@ -773,6 +796,7 @@ fn ensure_space(path: &Path, need: u64) -> Result<(), DlError> {
 
 /// Проверка места под докачку выбранных компонентов с проверкой целостности установленных файлов.
 pub fn check_space(repo_root: &Path, ids: &[String]) -> Result<(), DlError> {
+    reject_retired(ids)?;
     installation::check_space(repo_root, &manifest(), ids)
 }
 
@@ -1192,6 +1216,9 @@ fn retry_at_source(attempts: &mut u32, stop: &dyn Fn() -> bool) -> Result<(), Dl
 /// тратя попыток; слот на время ожидания отпускается. Вернувшийся слот держать до конца чтения тела.
 fn send(agent: &ureq::Agent, url: &str, range: Option<(u64, u64)>, stop: &dyn Fn() -> bool,
 ) -> Result<(Resp, SlotGuard), DlError> {
+    if retired_source(url) {
+        return Err(DlError::new("invalid_installation", "retired engine source"));
+    }
     let mut waited = 0u64;
     loop {
         wait_for_server(stop)?;
@@ -1662,14 +1689,8 @@ fn earlier_in(roots: &Roots, c: &Component) -> bool {
     }) || c.markers.iter().any(|m| roots.checked_target(m.rel).is_ok_and(|p| p.is_file()))
 }
 
-/// Why this release updates the component, in the interface language: the release's own table of changes, and a plain
-/// «newer version» for a component the table does not name.
-pub fn update_reason(id: &str) -> String {
-    if dub_tcpp::Build::ALL.iter().any(|b| b.dir() == id) {
-        t!("update-reason-transcribe-own-ggml")
-    } else {
-        t!("update-reason-newer")
-    }
+pub fn update_reason(_id: &str) -> String {
+    t!("update-reason-newer")
 }
 
 /// `completed` runs after verification while the selected components are still claimed.

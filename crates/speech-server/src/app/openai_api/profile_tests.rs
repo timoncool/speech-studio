@@ -20,7 +20,7 @@ fn route(model: &str, task: &str) -> Value {
     let unit = match model {
         acpp::CRISPERWHISPER => "crisperwhisper-turbo",
         acpp::AUDIO8 => "audio8",
-        _ => dub_tcpp::model(model).unwrap().component,
+        _ => acpp_server::recognition::model(model).unwrap().component,
     };
     row["packages"] = json!([{
         "unitId":unit, "installed":true, "selected":true, "release_id":"one",

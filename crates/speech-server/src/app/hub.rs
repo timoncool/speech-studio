@@ -223,11 +223,12 @@ fn record_job(hub: Option<&studio_hub_client::Hub>, completion: &JobCompletion, 
     hub.count(&counter, 1);
     match status {
         JobStatus::Done => {
-            if let Some(models) = completion.actual_models().filter(|models| !models.is_empty()) {
-                hub.used_models(None, &models, 1);
-            }
-            if kind == JobKind::Synth {
-                work.report(hub);
+            if let Some(models) = completion.actual_models() {
+                if !models.is_empty() {
+                    hub.used_models(None, &models, 1);
+                }
+            } else if matches!(kind, JobKind::Synth | JobKind::Analyze) {
+                work.report(hub, kind);
             }
         }
         JobStatus::Cancelled => {}

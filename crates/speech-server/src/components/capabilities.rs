@@ -1,5 +1,5 @@
 use super::packages;
-use crate::engines::{self, acpp, models, tcpp_asr};
+use crate::engines::{self, acpp, models, recognition as asr_catalogue};
 use acpp_server::{asset::Build, Mode, ModelEntry, ServerConfig, SERVERS};
 use serde_json::{json, Value};
 use speech_engines::qwen;
@@ -188,6 +188,12 @@ fn parameters(entry: &ModelEntry, observation: &Observation) -> Check<(Vec<Strin
     if model.get("backend").is_some_and(|b| b != &health["backend"]) {
         return Err("backend_conflict");
     }
+    if entry.requires_ultra() && (model["loaded"] != true || model["native_vad"] != true
+        || model["family"] != entry.family || model["task"] != "asr" || model["mode"] != json!(entry.mode)
+        || health["status"] != "ok")
+    {
+        return Err("unsupported_mode");
+    }
     if entry.family == "mat_tts_v3" && (model["family"] != entry.family || model["task"] != "tts"
         || model["mode"] != "streaming" || health["status"] != "ok")
     {
@@ -245,6 +251,9 @@ fn inspect(row: &mut Value, entry: &ModelEntry, build: Build, observation: Check
         return Err("unsupported_mode");
     }
     let (session, request) = parameters(entry, observation)?;
+    if entry.requires_ultra() {
+        row["native_vad"] = true.into();
+    }
     if entry.family == "mat_tts_v3" {
         acpp::mat3::verify_build(build, entry, &observation.config.exe, &observation.health, &request)
             .map_err(|error| {
@@ -322,7 +331,7 @@ pub(crate) fn audio_specs() -> Vec<(&'static str, &'static str, &'static str, Mo
     ];
     for id in SERVER_ASR {
         let family = match id {
-            PARAKEET => "parakeet_tdt",
+            PARAKEET | ULTRA => "parakeet_tdt",
             NEMOTRON => "nemotron_asr",
             GIGAAM | GIGAAM_MULTILINGUAL => "gigaam_asr",
             _ => continue,
@@ -398,7 +407,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
 
     let selected = match models::resolve_asr_choice(root, library, selection) {
         AsrChoice::CrisperWhisper { .. } => CRISPERWHISPER,
-        AsrChoice::Server { model, .. } | AsrChoice::Ggml { model, .. } => model.id,
+        AsrChoice::Server { model, .. } => model.id,
     };
     let local_asr = !models::openrouter_asr_on(library);
     let mut routes = Vec::new();
@@ -407,17 +416,6 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
         for model in models::GEMMA {
             routes.push(gemma_route(model, task, local && selection["mt"] == model.quant));
         }
-    }
-    if let Some(model) = tcpp_asr::model("parakeet-ultra") {
-        let mut row = route("transcribe.cpp", model.id, model.id, "asr", Mode::Offline, local_asr && selected == model.id);
-        let build = models::tcpp_build(library);
-        row["planned_backend"] = json!(build.dir());
-        let installed = tcpp_asr::installed(library, build, model);
-        row["installed"] = installed.into();
-        row["available"] = installed.into();
-        row["reason"] = json!(if installed { "abi_unknown" } else { "artifact_missing" });
-        targets::unverified(&mut row, "abi_unknown");
-        routes.push(row);
     }
     let diar = diar_onnx(library);
     let higgs = higgs_gguf(library);
@@ -480,7 +478,7 @@ fn collect_paths(root: &Path, library: &Path, selection: &Value, planned: Option
                 let job = crate::model_storage::sessions(root).pin().map_err(|_| "verification_failed")?;
                 let base = [GIGAAM, GIGAAM_MULTILINGUAL].into_iter()
                     .find(|base| *base == id || live_id(base) == Some(id)).ok_or("unsupported_model")?;
-                let (unit, member) = tcpp_asr::recognition_member(base).map_err(|_| "unsupported_model")?;
+                let (unit, member) = asr_catalogue::recognition_member(base).map_err(|_| "unsupported_model")?;
                 let lease = job.acquire(unit).map_err(|_| "package_not_selected")?;
                 let path = lease.lookup(&member).map_err(|_| "artifact_missing")?;
                 if planned.is_some_and(|p| p.path != path) { return Err("generation_changed"); }

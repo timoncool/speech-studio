@@ -3,7 +3,7 @@ name = "dub-asr"
 version = "2.0.0"
 edition.workspace = true
 license.workspace = true
-description = "Распознавание (audio.cpp: Parakeet-TDT и CrisperWhisper; transcribe.cpp) и диаризация над parakeet-rs (Nemotron 3 Diarization)"
+description = "Распознавание через audio.cpp и диаризация Nemotron 3 Diarization"
 
 [dependencies]
 dub-core = { path = "../dub-core", features = ["ort"] }
@@ -24,7 +24,6 @@ parakeet-rs = { version = "=0.4.4", default-features = false, features = ["sortf
 # ExecutionConfig::with_custom_configure (уровень оптимизации графа).
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "tracing", "api-31"] }
 hound = "3.5"
-dub-tcpp = { path = "../dub-tcpp" }
 acpp-server = { path = "../acpp-server", features = ["langid"] }
 # Ресемплинг с ограничением полосы (FFT-ресемплер, как audio-post студий).
 rubato = "5.0"

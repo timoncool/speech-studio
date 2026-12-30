@@ -16,7 +16,12 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
     assert!(TRANSCRIBE.contains(&"Nemotron-3-Diarization"));
     let routes = caps["routes"].as_array().unwrap();
     assert!(!caps["routes"].to_string().contains("qwen_audio_jev"));
-    assert_eq!(routes.iter().filter(|r| r["model"] == "parakeet-ultra").count(), 1);
+    for id in [acpp::ULTRA, acpp::live_id(acpp::ULTRA).unwrap()] {
+        let found: Vec<_> = routes.iter().filter(|r| r["model"] == id).collect();
+        assert_eq!(found.len(), 1, "{id}");
+        assert_eq!(found[0]["engine"], "audio.cpp");
+        assert_eq!(found[0]["family"], "parakeet_tdt");
+    }
     for row in routes {
         assert!(!row["usable"].as_bool().unwrap());
         let reason = row["reason"].as_str().unwrap();
@@ -25,7 +30,6 @@ fn inventory_matches_the_source_snapshot_not_the_host() {
             "llama.cpp" => assert_eq!(row["family"], "gemma4-12b"),
             "audio.cpp" if reason == "artifact_missing" => assert!(AUDIO.contains(&row["family"].as_str().unwrap())),
             "audio.cpp" => {},
-            "transcribe.cpp" => assert_eq!(row["model"], "parakeet-ultra"),
             other => assert_eq!(other, "tinyasr"),
         }
         if reason == "artifact_missing" {
@@ -54,6 +58,26 @@ fn reported(entry: &ModelEntry, observation: Check<&Observation>) -> Value {
     row["usable"] = result.is_ok().into();
     row["reason"] = json!(result.err());
     response(vec![row])["routes"][0].take()
+}
+
+#[test]
+fn eng_remove_only_the_loaded_native_head_attests_ultra() {
+    for (id, mode) in [(acpp::ULTRA, Mode::Offline), (acpp::live_id(acpp::ULTRA).unwrap(), Mode::Streaming)] {
+        let entry = ModelEntry::parakeet_ultra(id, Path::new("private"), mode);
+        let mut proof = observed(&entry, json!([]));
+        proof.models["data"][0] = json!({"id":id,"params":[],"task":"asr","family":"parakeet_tdt",
+            "mode":mode,"native_vad":true,"loaded":true});
+        let verified = reported(&entry, Ok(&proof));
+        assert_eq!(verified["native_vad"], true);
+        assert_eq!(verified["usable"], true);
+        for key in ["loaded", "native_vad", "family", "task", "mode"] {
+            let saved = proof.models["data"][0][key].take();
+            let rejected = reported(&entry, Ok(&proof));
+            assert_eq!(rejected["usable"], false);
+            assert!(rejected.get("native_vad").is_none());
+            proof.models["data"][0][key] = saved;
+        }
+    }
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! The ids, model files and catalogue of the audio.cpp server (`acpp-server`): CrisperWhisper and GigaAM v4 for
+//! The ids, model files and catalogue of the audio.cpp server (`acpp-server`): CrisperWhisper, Parakeet, Nemotron and GigaAM for
 //! recognition, Higgs, Supertonic 3, Audio8 and VoxCPM2 for speech, Smart Turn for the end of a turn. The same names and the
 //! same files as Speech Studio keeps under its models root, so the mod's companion carries the very set of models the
 //! studio's server does, and a model added there reaches the companion by its `rev`.
@@ -7,7 +7,7 @@
 //! takes the ONNX file its own constants name. [`server_models`] takes both paths as parameters, and leaves an entry out
 //! when the path is `None`.
 
-use acpp_server::ModelEntry;
+use acpp_server::{recognition, ModelEntry};
 use serde_json::Map;
 use std::path::Path;
 
@@ -76,10 +76,10 @@ pub fn smart_turn_gguf(models_root: &Path) -> std::path::PathBuf {
 /// model's contract when it starts, and one missing file would stop all of them.
 pub fn server_models(models_root: &Path, higgs: Option<&Path>, diar: Option<&Path>) -> Vec<ModelEntry> {
     let mut out = Vec::new();
-    for helper in [&dub_tcpp::LANGID, &dub_tcpp::VAD] {
-        let path = dub_tcpp::helper_path(models_root, helper);
+    for helper in [&recognition::LANGID, &recognition::VAD] {
+        let path = recognition::helper_path(models_root, helper);
         if path.is_file() {
-            out.push(if helper.id == "langid" { ModelEntry::voxlingua107(helper.id, &path) }
+            out.push(if helper.id == recognition::LANGID.id { ModelEntry::voxlingua107(helper.id, &path) }
                 else { ModelEntry::silero_vad(helper.id, &path) });
         }
     }
@@ -127,10 +127,9 @@ pub fn server_models(models_root: &Path, higgs: Option<&Path>, diar: Option<&Pat
             output_rate: None,
         });
     }
-    // the transcribe.cpp GGUFs, which audio.cpp reads in place
-    for id in SERVER_ASR {
-        let Some(model) = dub_tcpp::model(id) else { continue };
-        let gguf = dub_tcpp::model_path(models_root, model);
+    for model in recognition::MODELS {
+        let id = model.id;
+        let gguf = recognition::model_path(models_root, model);
         if gguf.is_file() {
             out.push(match id {
                 NEMOTRON => ModelEntry::nemotron_asr(id, &gguf),
@@ -163,7 +162,7 @@ mod tests {
     }
 
     /// Every model with its files on disk is carried, in the studio's order: Supertonic, Audio8, Smart Turn, then the
-    /// transcribe.cpp GGUFs, each live entry straight after its whole-file one.
+    /// recognition GGUFs, each live entry straight after its whole-file one.
     #[test]
     fn the_catalogue_carries_every_model_on_disk_in_the_studios_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -177,8 +176,8 @@ mod tests {
         }
         touch(&root.join("audio8").join("Audio8-TTS-Realistic-Air-Q8_0.gguf"));
         touch(&root.join("smart-turn").join("smart-turn-v3.2-f32.gguf"));
-        let gigaam = dub_tcpp::model(GIGAAM).unwrap();
-        touch(&dub_tcpp::model_path(root, gigaam));
+        let gigaam = recognition::model(GIGAAM).unwrap();
+        touch(&recognition::model_path(root, gigaam));
 
         let models = server_models(root, None, None);
         let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
@@ -188,6 +187,32 @@ mod tests {
         assert_eq!(live.family, "gigaam_asr");
         assert_eq!(live.session_options["gigaam_asr.future_context_ms"], serde_json::json!(LIVE_FUTURE_MS.to_string()));
         assert_eq!(live.mode, acpp_server::Mode::Streaming);
+    }
+
+    #[test]
+    fn eng_remove_server_uses_the_registered_weights_in_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut expected = Vec::new();
+        for helper in [&recognition::LANGID, &recognition::VAD] {
+            let path = recognition::helper_path(root, helper);
+            touch(&path);
+            expected.push((helper.id, path));
+        }
+        for id in SERVER_ASR {
+            let path = recognition::model_path(root, recognition::model(id).unwrap());
+            touch(&path);
+            expected.push((id, path.clone()));
+            if let Some(live) = live_id(id) {
+                expected.push((live, path));
+            }
+        }
+        let models = server_models(root, None, None);
+        assert_eq!(models.len(), expected.len());
+        for (entry, (id, path)) in models.iter().zip(expected) {
+            assert_eq!(entry.id, id);
+            assert_eq!(entry.path, path);
+        }
     }
 
     #[test]

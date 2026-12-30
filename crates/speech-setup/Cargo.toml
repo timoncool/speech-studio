@@ -8,7 +8,6 @@ description = "Component catalogue and downloader of Speech Studio: pinned model
 [dependencies]
 speech-i18n = { path = "../speech-i18n" }
 speech-sys = { path = "../speech-sys" }
-dub-tcpp = { workspace = true }
 dub-llm = { workspace = true }
 acpp-server = { workspace = true, features = ["langid"] }
 studio-hub-client = { git = "https://github.com/timoncool/studio-hub-client", rev = "096595d4c4b9ac07dcc5221d79aaa41b4667c36e" }

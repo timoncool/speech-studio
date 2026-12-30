@@ -68,12 +68,12 @@ fn check_profile_devices(settings: &lp::Settings, full: bool) -> Result<(), Stri
 }
 
 /// The recogniser a recording in `lang` gets: the project's, else the studio's, and Whisper for a language the studio's
-/// transcribe.cpp model does not know (then `true`).
+/// audio.cpp ASR model does not know (then `true`).
 fn picked_engine(sel: &Value, project: &ListenProject, lang: &str) -> (String, bool) {
     let studio = sel.get("asr_engine").and_then(Value::as_str).unwrap_or("parakeet").to_string();
     match project.settings.engine.as_str() {
-        "" => match crate::engines::tcpp_asr::chosen(&studio, sel.get("asr").and_then(Value::as_str)) {
-            Some(m) if !crate::engines::tcpp_asr::knows(m, lang) => ("whisper".to_string(), true),
+        "" => match crate::engines::recognition::chosen(&studio, sel.get("asr").and_then(Value::as_str)) {
+            Some(m) if !crate::engines::recognition::knows(m, lang) => ("whisper".to_string(), true),
             _ => (studio, false),
         },
         e => (e.to_string(), false),
@@ -124,15 +124,15 @@ fn engine_for(p: &ListenPaths, project: &ListenProject, lang: &str, progress: Op
             Ok(Engine::Local(choice, "whisper", plan))
         }
         _ if picked == "whisper" => Err(if for_lang { t!("listen-whisper-for-lang", lang = lang.to_string()) } else { t!("listen-whisper-missing") }),
-        crate::engines::models::AsrChoice::Ggml { .. } => Err("unsupported_model".into()),
+
         crate::engines::models::AsrChoice::Server { model, .. } => {
-            if !dub_tcpp::model_path(&p.models_root, model).is_file() {
+            let plan = ServerPlan::for_choice(&choice)?;
+            if !plan.as_ref().ok_or("missing_contract")?.weights_present()? {
                 return Err(t!("listen-gguf-missing", engine = model.name));
             }
-            if !crate::engines::tcpp_asr::knows(model, lang) {
+            if !crate::engines::recognition::knows(model, lang) {
                 return Err(t!("listen-gguf-lang", engine = model.name, lang = lang.to_string()));
             }
-            let plan = ServerPlan::for_choice(&choice)?;
             Ok(Engine::Local(choice.clone(), if model.id == "nemotron" { "nemotron" } else if model.id.starts_with("gigaam") { "gigaam" } else { "parakeet" }, plan))
         }
     }
@@ -403,13 +403,18 @@ fn diarize(p: &ListenPaths, wav: &Path, work: &Path, speakers: u8, plan: Option<
             let identity = json!([model, digest(&model.path)?, digest(wav)?, speakers, voice, continuous,
                 digest(&config.exe)?, config.backend, config.device, plan.key()]).to_string();
             let samples = hound::WavReader::open(wav).map_err(|e| e.to_string())?.duration();
-            speaker_checkpoint(work, identity, samples, &crate::jobs::cancelled, || match fixed {
-                None => dub_asr::turns(wav, &diarizer, 0.8, 2.5),
-                Some((count, mut embedder)) => {
-                    let mut embed = |samples: &[f32]| embedder.embed_samples(samples).map_err(|e| e.to_string());
-                    dub_asr::turns_with_speaker_count(wav, &diarizer, count, &mut embed)
-                }
-            }.map(|r| r.turns).map_err(|e| e.localize()))
+            speaker_checkpoint(work, identity, samples, &crate::jobs::cancelled, || {
+                let turns = match fixed {
+                    None => dub_asr::turns(wav, &diarizer, 0.8, 2.5),
+                    Some((count, mut embedder)) => {
+                        let mut embed = |samples: &[f32]| embedder.embed_samples(samples).map_err(|e| e.to_string());
+                        dub_asr::turns_with_speaker_count(wav, &diarizer, count, &mut embed)
+                    }
+                }.map_err(|e| e.localize())?;
+                use crate::app::hub::device;
+                device::recognized(acpp::DIAR, device::observed(&server, acpp::DIAR));
+                Ok(turns.turns)
+            })
         },
         |server| acpp::defer_unload_one(server.clone(), acpp::DIAR),
     )
@@ -480,7 +485,7 @@ fn recognise_by_pauses(
     wav: &Path, work: &Path, lang: &str, vad: &crate::engines::vad::VadConfig,
     pass: LocalPass<'_>, progress: &dyn Fn(Value),
 ) -> Result<Vec<dub_asr::Segment>, String> {
-    let detector = crate::engines::asr::HelperPlan::new(&p.models_root, "vad", &dub_tcpp::VAD)?;
+    let detector = crate::engines::asr::HelperPlan::new(&p.models_root, "vad", &acpp_server::recognition::VAD)?;
     let lacking = detector.missing()?;
     match pass {
         LocalPass::Full(_) => crate::app::ensure_components(&p.repo_root, &lacking.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?,
@@ -649,9 +654,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         .then(|| diar_plan(p, &pinned.as_ref().unwrap_or(p).models_root, diar_profile)).transpose()?;
     crate::app::ensure_job_components(&p.repo_root, &p.models_root, s.speakers > 1 && !custom_diar, diar && diar_profile.is_none(), &|ev| progress(ev))?;
     let mut extra = Vec::new();
-    if matches!(&engine, Engine::Local(crate::engines::models::AsrChoice::Server { model, .. }, _, _) if model.id == acpp::ULTRA) {
-        extra.extend([crate::engines::models::helper_build(&p.models_root, "vad").dir(), "silero-vad"]);
-    }
+
     if s.denoise {
         extra.push("dpdfnet");
     }
@@ -685,10 +688,14 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     };
     let mut detected_lang = None;
     if let Some(model) = studio_model {
-        crate::app::ensure_components(&p.repo_root, &[crate::engines::models::helper_build(&p.models_root, "langid").dir(), "langid"], &|ev| progress(ev))?;
+        let helper = crate::engines::asr::HelperPlan::new(&p.models_root, "langid", &acpp_server::recognition::LANGID)?;
+        let missing = helper.missing()?;
+        if !missing.is_empty() {
+            crate::app::ensure_components(&p.repo_root, &missing.iter().map(String::as_str).collect::<Vec<_>>(), &|ev| progress(ev))?;
+        }
         if let Some(lang) = crate::app::recognition::spoken_language(&p.models_root, &mix, model.languages, "")? {
             step(progress, t!("listen-step-langid", lang = lang.to_uppercase()), 7);
-            if !crate::engines::tcpp_asr::knows(model, &lang) {
+            if !crate::engines::recognition::knows(model, &lang) {
                 if !s.engine.is_empty() || s.profiles.as_ref().is_some_and(|profiles| profiles.asr.is_some()) {
                     return Err(t!("listen-gguf-lang", engine = model.name, lang = lang));
                 }

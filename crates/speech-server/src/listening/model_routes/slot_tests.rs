@@ -172,7 +172,7 @@ async fn ordered_files_keep_language_and_do_not_invent_detection_or_times() {
         let id = state.jobs.enqueue(JobMeta::new(JobKind::Analyze, None), Box::new(move |_| {
             let bound = registry.bind::<slots::Asr>(&routes, &selection)?
                 .ok_or("unsupported_stage")?;
-            let result = tcpp_asr::recognise(bound, &routes, slots::Recognition {
+            let result = recognition::recognise(bound, &routes, slots::Recognition {
                 wav: file.into(), language: "fr".into(), prompt: Some("Paris".into()),
             })?;
             Ok(json!({"file":file,"language":result.detected_language,"lines":result.segments.len()}))

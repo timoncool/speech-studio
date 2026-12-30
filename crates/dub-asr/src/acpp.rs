@@ -15,8 +15,6 @@ pub enum Language {
     /// Told the chosen code as written, the model resolving it to its own spelling (Nemotron 3.5: `ru` or `ru-RU`);
     /// none or «auto» — the model finds it.
     Told,
-    /// Told by Whisper code; «auto» is heard by VoxLingua107 through transcribe.cpp's `engine_dir` and `model`.
-    Whisper { engine_dir: PathBuf, langid: PathBuf },
 }
 
 /// A recogniser in the server: `model` is its id there.
@@ -38,19 +36,11 @@ impl AcppAsr {
         self
     }
 
-    /// The language to send: none for a model that finds it; the chosen one; or the one heard in the recording.
-    fn language_for(&self, wav: &Path, lang: &str) -> Result<Option<String>, AsrError> {
-        let chosen = lang.trim();
-        let (engine_dir, langid) = match &self.language {
-            Language::Own => return Ok(None),
-            Language::Told => return Ok(told(chosen)),
-            Language::Whisper { engine_dir, langid } => (engine_dir, langid),
-        };
-        whisper_language(chosen, || heard_language(engine_dir, langid, wav)).map(Some)
-    }
-
     fn words(&self, wav: &Path, lang: &str) -> Result<Vec<Word>, AsrError> {
-        let language = self.language_for(wav, lang)?;
+        let language = match self.language {
+            Language::Own => None,
+            Language::Told => told(lang),
+        };
         let t = self
             .server
             .transcribe_details(&TranscribeRequest {
@@ -73,14 +63,6 @@ pub fn whisper_language(chosen: &str, detect: impl FnOnce() -> Result<String, As
     let heard = detect()?;
     eprintln!("[asr] language heard: {heard}");
     Ok(heard)
-}
-
-/// The language VoxLingua107 (`langid` on the transcribe.cpp build in `engine_dir`) hears in a 16 kHz mono recording,
-/// as Whisper names it; an error names a language Whisper does not know or a recording too short to tell.
-pub fn heard_language(engine_dir: &Path, langid: &Path, wav: &Path) -> Result<String, AsrError> {
-    detect_whisper(wav, |head| {
-        crate::tcpp::detect_language(engine_dir, langid, head, &[]).map(|guess| guess.ranked)
-    })
 }
 
 pub fn detect_whisper(

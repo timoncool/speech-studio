@@ -357,9 +357,64 @@ fn recovered(root: &Path) {
     }
 }
 
+#[test]
+fn eng_remove_catalogue_keeps_gguf_without_engine_downloads() {
+    let all = manifest();
+    for c in &all {
+        assert!(!c.id.starts_with("transcribe-engine"));
+        assert!(c.files.iter().all(|f| !retired_file(f)), "{}", c.id);
+        assert!(c.markers.iter().all(|m| !retired_path(m.rel)), "{}", c.id);
+    }
+    #[cfg(windows)]
+    for c in windows_downloads() {
+        assert!(!c.id.starts_with("transcribe-engine"));
+        assert!(c.files.iter().all(|f| !retired_file(f)), "{}", c.id);
+    }
+    for (id, path) in [
+        ("parakeet", "models/asr-gguf-parakeet-v3/parakeet-tdt-0.6b-v3-Q8_0.gguf"),
+        ("parakeet-ultra", "models/asr-gguf-parakeet-ultra/parakeet-ultra-Q8_0.gguf"),
+        ("asr-gguf-nemotron", "models/asr-gguf-nemotron/nemotron-3.5-asr-streaming-0.6b-Q8_0.gguf"),
+        ("asr-gguf-gigaam-v4", "models/asr-gguf-gigaam-v4/gigaam-v4-e2e-rnnt-Q6_K.gguf"),
+        ("asr-gguf-gigaam-multilingual", "models/asr-gguf-gigaam-multilingual/gigaam-multilingual-v2-e2e-rnnt-Q4_K_M.gguf"),
+        ("silero-vad", "models/silero-vad/silero-vad-v6.2-F32.gguf"),
+        ("langid", "models/langid-voxlingua107/lang-id-voxlingua107-ecapa-Q8_0.gguf"),
+    ] {
+        let c = all.iter().find(|c| c.id == id).unwrap();
+        assert!(c.delivery == Delivery::Download);
+        assert_eq!(c.files[0].dest_rel, path);
+        assert_eq!(c.markers[0].rel, path);
+        assert_eq!(c.markers[0].expect, c.files[0].size);
+    }
+}
+
+#[test]
+fn eng_remove_rejects_retired_ids_and_substituted_plans() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let models = root.join("models");
+    let target = "models/example/file.bin";
+    let pin = spec(target, b"new", Extract::None);
+    let reject = |id: &'static str, f: FileSpec, code: &str| {
+        let c = component(id, vec![f], &[]);
+        let plan = TransferPlan::full(root, &models, vec![c], &[id.into()]).unwrap();
+        let err = fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap_err();
+        assert_eq!(err.code, code);
+    };
+    for id in ["transcribe-engine", "transcribe-engine-cpu", "transcribe-engine-vulkan", "transcribe-engine-cuda12"] {
+        let ids = [id.to_owned()];
+        assert_eq!(check_space(root, &ids).unwrap_err().code, "unknown_component");
+        assert_eq!(fetch_components(root, &ids, &|| false, &|_| {}, |_| ()).unwrap_err().code, "unknown_component");
+        reject(id, pin.clone(), "unknown_component");
+    }
+    reject("alias", FileSpec { url: "https://example.invalid/transcribe.cpp/release.zip", ..pin.clone() }, "invalid_installation");
+    reject("alias", FileSpec { dest_rel: "models/TRANSCRIBE-ENGINE-CPU/_engine.zip", ..pin }, "invalid_installation");
+    assert!(!root.join(target).exists());
+}
+
 #[cfg(all(windows, target_arch = "x86_64"))]
 mod direct_tcpp {
     use super::*;
+    use acpp_server::asset::Build as Server;
     use std::io::{Cursor, Write};
 
     fn zip_bundle(entries: &[(&str, &[u8])]) -> Vec<u8> {
@@ -372,7 +427,7 @@ mod direct_tcpp {
     }
 
     const CPU: &str = "transcribe-engine-cpu";
-    const BUNDLE: &[(&str, &[u8])] = &[("transcribe.dll", b"new"), ("transcribe-ggml.dll", b"ggml")];
+    const BUNDLE: &[(&str, &[u8])] = &[("audiocpp_server.exe", b"new"), ("ggml.dll", b"ggml")];
 
     struct Upgrade {
         tmp: tempfile::TempDir,
@@ -386,12 +441,13 @@ mod direct_tcpp {
 
     impl Upgrade {
         fn new(id: &'static str, entries: &[(&str, &[u8])]) -> Self {
-            let (parts, suffix) = match id {
-                CPU => (platform::TRANSCRIBE_ENGINE_CPU, "-cpu"),
-                "transcribe-engine" => (platform::TRANSCRIBE_ENGINE, ""),
-                "transcribe-engine-vulkan" => (platform::TRANSCRIBE_ENGINE_VULKAN, "-vulkan"),
+            let (server, suffix) = match id {
+                CPU => (Server::Cpu, "-cpu"),
+                "transcribe-engine" => (Server::Cuda13, ""),
+                "transcribe-engine-vulkan" => (Server::Vulkan, "-vulkan"),
                 _ => panic!("unexpected backend"),
             };
+            let parts = platform::server_parts(server);
             let tmp = tempfile::tempdir().unwrap();
             let root = tmp.path();
             let mut old = spec(format!("models/{id}/transcribe_engine.dll").leak(), b"old", Extract::None);
@@ -406,15 +462,13 @@ mod direct_tcpp {
             let archive_record = record_path(root, &zip);
             assert!(!archive_record.exists());
             cached(root, &zip, &data);
-            let mut markers = parts.markers.to_vec();
-            markers[0].expect = 3;
-            let all = vec![component(id, vec![zip.clone()], markers.leak())];
+            let all = vec![component(build::component(server), vec![zip.clone()], parts.markers)];
             Self { tmp, old, dll, record, zip, archive_record, all }
         }
 
         fn fetch(&self, cancel: &dyn Fn() -> bool, progress: &ProgressCb) -> Result<(), DlError> {
             let root = self.tmp.path();
-            let result = installation::fetch((root, &self.zip, &self.old, 3), &self.all,
+            let result = installation::fetch((root, &self.zip, &self.old), &self.all,
                 &[self.all[0].id.into()], cancel, progress, no_neighbor, |_| {});
             recovered(root);
             result
@@ -432,7 +486,7 @@ mod direct_tcpp {
             assert_eq!(receipt["files"].as_array().unwrap().len(), 2);
             assert_eq!(receipt["digests"].as_object().unwrap().len(), 2);
             for &(name, bytes) in BUNDLE {
-                let path = self.dll.with_file_name(name);
+                let path = self.archive_record.with_file_name(name);
                 assert_eq!(fs::read(&path).unwrap(), bytes);
                 let rel = path.strip_prefix(root).unwrap().to_str().unwrap().replace('\\', "/");
                 assert_eq!(receipt["digests"][&rel], sha256_file(&path, &|| false).unwrap().unwrap());
@@ -443,9 +497,28 @@ mod direct_tcpp {
             assert!(!self.archive_record.exists());
             assert!(part_path(self.tmp.path(), &self.zip).exists());
             for &(name, _) in BUNDLE {
-                assert!(!self.dll.with_file_name(name).exists());
+                assert!(!self.archive_record.with_file_name(name).exists());
             }
         }
+    }
+
+    #[test]
+    fn eng_remove_cached_upgrade_cannot_replace_a_direct_pair() {
+        let u = Upgrade::new(CPU, BUNDLE);
+        let root = u.tmp.path();
+        let receipt = fs::read(&u.record).unwrap();
+        let mut forbidden = u.all.clone();
+        forbidden[0].id = CPU;
+        let plan = TransferPlan::full(root, &root.join("models"), forbidden.clone(), &[CPU.into()]).unwrap();
+        let err = fetch_plan(&plan, &|| false, &|_| {}, || Ok((None, ())), || Ok(()), |_| ()).unwrap_err();
+        assert_eq!(err.code, "unknown_component");
+        // A cached archive reaching unpack without the public plan still cannot authorize retirement.
+        let err = installation::fetch(root, &forbidden, &[CPU.into()], &|| false, &|_| {}, no_neighbor, |_| ()).unwrap_err();
+        assert_eq!(err.code, "invalid_installation");
+        recovered(root);
+        u.not_published();
+        assert_eq!(fs::read(&u.dll).unwrap(), b"old");
+        assert_eq!(fs::read(&u.record).unwrap(), receipt);
     }
 
     #[test]
@@ -461,16 +534,16 @@ mod direct_tcpp {
         write(&roots.part(&u.zip), &data);
         write(&done_manifest_path(&roots.part(&u.zip)), &0u64.to_le_bytes());
         for _ in 0..2 {
-            installation::fetch_in(&roots, (root, &u.zip, &u.old, 3), &u.all, &[CPU.into()],
+            installation::fetch_in(&roots, (root, &u.zip, &u.old), &u.all, &[u.all[0].id.into()],
                 &|| false, &|_| {}, no_neighbor, |_| {}).unwrap();
             recover_installation(root, &roots.models).unwrap();
             assert!(installed::archive_installed_in(&roots, &u.zip));
             assert!(roots.record(&u.zip).is_file());
-            assert!(!u.archive_record.exists());
+            assert_eq!(roots.record(&u.zip), u.archive_record);
             assert!(!roots.part(&u.zip).exists());
             assert_eq!(fs::read(part_path(root, &u.zip)).unwrap(), data);
             for &(name, bytes) in BUNDLE {
-                assert_eq!(fs::read(roots.models.join(CPU).join(name)).unwrap(), bytes);
+                assert_eq!(fs::read(u.archive_record.with_file_name(name)).unwrap(), bytes);
                 assert!(!u.dll.with_file_name(name).exists());
             }
             for path in [&u.dll, &roots.target(u.old.dest_rel)] {
@@ -481,7 +554,7 @@ mod direct_tcpp {
     }
 
     #[test]
-    fn direct_dll_is_not_a_previous_archive_member() {
+    fn eng_remove_direct_dll_is_not_a_previous_archive_member() {
         for id in [CPU, "transcribe-engine-vulkan", "transcribe-engine"] {
             let u = Upgrade::new(id, BUNDLE);
             let root = u.tmp.path();
@@ -547,7 +620,7 @@ mod direct_tcpp {
                     u.all[0].files = vec![zip.clone()].leak();
                     u.zip = zip;
                 }
-                "missing marker" => u.all[0].markers = &u.all[0].markers[..1],
+                "missing marker" => u.all[0].markers = &[],
                 "protected" => u.all.push(component("other", vec![], &[
                     Marker { rel: "models/transcribe-engine-cpu/TRANSCRIBE_ENGINE.DLL.JSON", expect: 0 },
                 ])),
@@ -567,9 +640,9 @@ mod direct_tcpp {
                 write(&u.record, &serde_json::to_vec(&direct).unwrap());
             }
             let expected = u.record.exists().then(|| fs::read(&u.record).unwrap());
-            let entry = u.dll.with_file_name("transcribe.dll");
+            let entry = u.archive_record.with_file_name("audiocpp_server.exe");
             write(&entry, b"old");
-            let entry_rel = "models/transcribe-engine-cpu/transcribe.dll";
+            let entry_rel = platform::SERVER_CPU.markers[0].rel;
             let dll = if case == "foreign" { b"mod" } else { b"old" };
             let digest = spec(u.old.dest_rel, dll, Extract::None).sha256;
             let forged = json!({
@@ -675,7 +748,7 @@ mod direct_tcpp {
     }
 
     #[test]
-    fn cancelled_direct_upgrade_rolls_back_and_can_retry() {
+    fn eng_remove_cancelled_direct_upgrade_rolls_back_and_can_retry() {
         for phase in ["extract", "published", "retired"] {
             let u = Upgrade::new(CPU, BUNDLE);
             let before = fs::read(&u.record).unwrap();
@@ -707,10 +780,10 @@ mod direct_tcpp {
             let u = Upgrade::new(CPU, BUNDLE);
             let original = fs::read(&u.record).unwrap();
             let root = u.tmp.path();
-            let target = if receipt { u.archive_record.clone() } else { u.dll.with_file_name("transcribe.dll") };
+            let target = if receipt { u.archive_record.clone() } else { u.archive_record.with_file_name("audiocpp_server.exe") };
             let saved = std::cell::RefCell::new(None);
             let result: Result<(), DlError> = installation::fetch(
-                (root, &u.zip, &u.old, 3), &u.all, &[CPU.into()], &|| {
+                (root, &u.zip, &u.old), &u.all, &[u.all[0].id.into()], &|| {
                     if !u.record.exists() && saved.borrow().is_none() {
                         let bytes = fs::read(&target).unwrap();
                         let modified = fs::metadata(&target).unwrap().modified().unwrap();

@@ -115,16 +115,6 @@ pub struct Parts {
     pub markers: &'static [Marker],
 }
 
-/// Historical file layout for inventory only; not part of the download manifest.
-pub fn legacy_asr_parts(build: dub_tcpp::Build) -> Option<&'static Parts> {
-    let parts = match build {
-        dub_tcpp::Build::Cpu => &platform::TRANSCRIBE_ENGINE_CPU,
-        dub_tcpp::Build::Cuda => &platform::TRANSCRIBE_ENGINE,
-        dub_tcpp::Build::Vulkan => &platform::TRANSCRIBE_ENGINE_VULKAN,
-        dub_tcpp::Build::Cuda12 => return None,
-    };
-    (!parts.files.is_empty()).then_some(parts)
-}
 
 // Сборка llama.cpp одна на обе платформы (билд b13132).
 pub const GH_LLAMA_BUILD: &str = "b13132";
@@ -200,14 +190,6 @@ pub fn llama_dir(repo_root: &Path, build: acpp_server::asset::Build) -> PathBuf 
         acpp_server::asset::Build::Cpu | acpp_server::asset::Build::Metal => "llama-cpu",
     };
     repo_root.join("tools").join(folder)
-}
-
-/// The download of a transcribe.cpp build as dub_tcpp pins it, to `dest_rel`: an archive unpacked flat where the build
-/// is a library with its ggml modules, the library itself where it is one file.
-const fn tcpp_file(build: dub_tcpp::Build, dest_rel: &'static str) -> FileSpec {
-    let d = build.download();
-    let extract = if dub_tcpp::ARCHIVE.is_some() { Extract::Flat } else { Extract::None };
-    FileSpec { url: d.url, dest_rel, size: d.size, sha256: d.sha256, extract }
 }
 
 /// Windows x64: zip-релизы, PyPI-колёса win_amd64, redist NVIDIA windows-x86_64.
@@ -301,27 +283,6 @@ mod platform {
     // Движок Drama 3 (C ABI форка timoncool/drama-rs, capi), CUDA 13.3, sm 75/80/86/89/90/100/120 без PTX:
     // импортирует cublas64_13.dll (ставит cuda-runtime), cudart слинкован статически.
     pub const DRAMA_ENGINE: FileSpec = FileSpec { url: "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/drama_engine.dll", dest_rel: "models/drama-engine/drama_engine.dll", size: 32_075_264, sha256: "677133f63605d72e3eceb148eb1fd3eee72f0aae02b65750da59bf60d041793f", extract: Extract::None };
-
-    // transcribe.cpp (fork timoncool/transcribe.cpp, branch studio, scripts/build-engine-windows.cmd): transcribe.dll,
-    // ggml, a ggml-cpu per instruction level and the device's backend module, unpacked flat. CUDA 13, sm
-    // 75/80/86/89/90/100/120 without PTX, cudart and cuBLAS from cuda-runtime; the CPU build for a computer without a card
-    // CUDA 13 runs on. The pins are dub_tcpp's.
-    pub const TRANSCRIBE_ENGINE: Parts = Parts {
-        size: dub_tcpp::Build::Cuda.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Cuda, "models/transcribe-engine/_engine.zip")],
-        markers: &[Marker { rel: "models/transcribe-engine/transcribe.dll", expect: dub_tcpp::Build::Cuda.library_size() }, Marker { rel: "models/transcribe-engine/transcribe-ggml.dll", expect: 0 }],
-    };
-    pub const TRANSCRIBE_ENGINE_CPU: Parts = Parts {
-        size: dub_tcpp::Build::Cpu.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Cpu, "models/transcribe-engine-cpu/_engine.zip")],
-        markers: &[Marker { rel: "models/transcribe-engine-cpu/transcribe.dll", expect: dub_tcpp::Build::Cpu.library_size() }, Marker { rel: "models/transcribe-engine-cpu/transcribe-ggml.dll", expect: 0 }],
-    };
-    // the Vulkan build for a card CUDA 13 does not run on (AMD, Intel, older NVIDIA)
-    pub const TRANSCRIBE_ENGINE_VULKAN: Parts = Parts {
-        size: dub_tcpp::Build::Vulkan.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Vulkan, "models/transcribe-engine-vulkan/_engine.zip")],
-        markers: &[Marker { rel: "models/transcribe-engine-vulkan/transcribe.dll", expect: dub_tcpp::Build::Vulkan.library_size() }, Marker { rel: "models/transcribe-engine-vulkan/transcribe-ggml.dll", expect: 0 }],
-    };
 
     // Qwen3-TTS (timoncool/qwentts.cpp, branch studio, ABI 7, scripts/build-engine-windows.cmd): qwen.dll with ggml and
     // its CPU backend, and the backend module of each other device beside it (GGML_BACKEND_DL), which the library loads
@@ -523,26 +484,6 @@ mod platform {
     // 100/120): RUNPATH $ORIGIN и ../higgs-engine, где libcudart и libcublas ставит cuda-runtime.
     pub const DRAMA_ENGINE: FileSpec = FileSpec { url: "https://github.com/timoncool/drama-rs/releases/download/engine-0.1.3/libdrama_engine.so", dest_rel: "models/drama-engine/libdrama_engine.so", size: 32_642_032, sha256: "b9beb23321fd63025facb2fa1d90087d3dd03069475aa60ad60c3fb3c97892b4", extract: Extract::None };
 
-    // transcribe.cpp (fork timoncool/transcribe.cpp, scripts/build-engine-linux-docker.sh: Ubuntu 22.04):
-    // libtranscribe.so, ggml, a ggml-cpu per instruction level and the device's backend module, unpacked flat. CUDA 13.3,
-    // sm 75/80/86/89/90/100/120, RUNPATH $ORIGIN and ../higgs-engine, where libcudart and libcublas come from
-    // cuda-runtime; the CPU build for a computer without a card CUDA 13 runs on. The pins are dub_tcpp's.
-    pub const TRANSCRIBE_ENGINE: Parts = Parts {
-        size: dub_tcpp::Build::Cuda.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Cuda, "models/transcribe-engine/_engine.tar.gz")],
-        markers: &[Marker { rel: "models/transcribe-engine/libtranscribe.so", expect: dub_tcpp::Build::Cuda.library_size() }, Marker { rel: "models/transcribe-engine/libtranscribe-ggml.so.0", expect: 0 }],
-    };
-    pub const TRANSCRIBE_ENGINE_CPU: Parts = Parts {
-        size: dub_tcpp::Build::Cpu.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Cpu, "models/transcribe-engine-cpu/_engine.tar.gz")],
-        markers: &[Marker { rel: "models/transcribe-engine-cpu/libtranscribe.so", expect: dub_tcpp::Build::Cpu.library_size() }, Marker { rel: "models/transcribe-engine-cpu/libtranscribe-ggml.so.0", expect: 0 }],
-    };
-    pub const TRANSCRIBE_ENGINE_VULKAN: Parts = Parts {
-        size: dub_tcpp::Build::Vulkan.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Vulkan, "models/transcribe-engine-vulkan/_engine.tar.gz")],
-        markers: &[Marker { rel: "models/transcribe-engine-vulkan/libtranscribe.so", expect: dub_tcpp::Build::Vulkan.library_size() }, Marker { rel: "models/transcribe-engine-vulkan/libtranscribe-ggml.so.0", expect: 0 }],
-    };
-
     // Qwen3-TTS (timoncool/qwentts.cpp, branch studio, ABI 7, scripts/build-engine-linux-docker.sh, Ubuntu 22.04):
     // libqwen.so with ggml, its CPU backend and libgomp, and the backend module of each other device beside it
     // (GGML_BACKEND_DL); RUNPATH $ORIGIN, ../higgs-engine (CUDA 13 runtime) and ../cuda12-runtime.
@@ -722,16 +663,6 @@ mod platform {
 
     // Drama 3 is a CUDA engine: macOS does not offer it (`manifest`), and the engine says so (`drama_unavailable`).
     pub const DRAMA_ENGINE: FileSpec = FileSpec { url: "", dest_rel: "models/drama-engine/libdrama_engine.dylib", size: 0, sha256: "", extract: Extract::None };
-
-    // transcribe.cpp (dub_tcpp's pin): Metal and the processor in one library, in the processor build's folder
-    // (`models::tcpp_build`).
-    pub const TRANSCRIBE_ENGINE: Parts = NONE;
-    pub const TRANSCRIBE_ENGINE_VULKAN: Parts = NONE;
-    pub const TRANSCRIBE_ENGINE_CPU: Parts = Parts {
-        size: dub_tcpp::Build::Cpu.download().size,
-        files: &[super::tcpp_file(dub_tcpp::Build::Cpu, "models/transcribe-engine-cpu/libtranscribe_engine.dylib")],
-        markers: &[Marker { rel: "models/transcribe-engine-cpu/libtranscribe_engine.dylib", expect: dub_tcpp::Build::Cpu.download().size }],
-    };
 
     // Qwen3-TTS (timoncool/qwentts.cpp engine-0.2.1, scripts/build-engine-macos.sh, ABI 7): libqwen.dylib with ggml,
     // the CPU backend and Metal linked in, no backend modules.
@@ -1578,8 +1509,7 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
-    /// Движок одним файлом засчитывается по sha256, а не по размеру: прошлая сборка того же размера (transcribe.cpp
-    /// 0.1.1 с AVX-512 против 0.1.3) — «не установлен».
+    /// Движок одним файлом засчитывается по sha256, а не по размеру.
     #[test]
     fn a_program_counts_only_as_the_pinned_build() {
         const ENGINE: FileSpec = FileSpec { url: "https://example.invalid/e.dll", dest_rel: "models/eng/e.dll", size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", extract: Extract::None };

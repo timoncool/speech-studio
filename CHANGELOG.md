@@ -6,6 +6,9 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- File and live recognition now share audio.cpp model weights and keep separate recognition, language and activity devices. Listening reports the models it actually used. A range edit stops if its device or model generation changes.
+- Setup reuses verified Parakeet v3 weights from earlier installations without downloading them again. Historical recognition-engine selections migrate to the matching server. Model updates no longer offer the retired DLL.
+
 - Parakeet Ultra now selects the verified audio.cpp TDT checkpoint and its own activity head. File and live recognition preserve speech probabilities, revisable word timings and the final transcript. Automatic language selection no longer sends an unsupported hint to Parakeet.
 
 - Voice direction: compare the chosen delivery against an untreated reading at the same seed. Speed is now an explicit separate comparison. The editor accepts local decimal separators for active contrast, relative pitch span and ending slope. Locked or unsupported axes are not applied, and unverified tonal readings do not get automatic pitch changes.

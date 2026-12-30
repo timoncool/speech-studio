@@ -1,13 +1,6 @@
-//! Silero VAD v6.2 on transcribe.cpp ([`crate::tcpp`]) for every studio (Dub Studio and Speech Studio take this one
-//! module): where a recording holds speech. A long recording is cut at its pauses into pieces for the recogniser
-//! ([`windows`]), not by a timer in the middle of a word.
-
-use std::path::Path;
+//! Speech spans and recognition windows from Silero VAD v6.2 frame probabilities.
 
 use serde::{Deserialize, Serialize};
-
-#[cfg(test)]
-mod device_tests;
 
 pub const SR: usize = 16_000;
 pub const FRAME: usize = 512;
@@ -42,29 +35,6 @@ impl Default for VadConfig {
     fn default() -> Self {
         VadConfig { threshold: 0.5, hysteresis: 0.15, min_speech_ms: 250, min_silence_ms: 100, pad_ms: 30 }
     }
-}
-
-/// The components of speech marking missing on disk, by setup ids: the Silero VAD model and the transcribe.cpp build
-/// `build` of the recognition device.
-pub fn missing(models_root: &Path, build: crate::tcpp::Build) -> Vec<String> {
-    let mut ids = Vec::new();
-    if !crate::tcpp::helper_path(models_root, &crate::tcpp::VAD).is_file() {
-        ids.push("silero-vad".to_string());
-    }
-    if !crate::tcpp::engine_dir(models_root, build).join(crate::tcpp::LIBRARY).is_file() {
-        ids.push(build.dir().to_string());
-    }
-    ids
-}
-
-/// The probability of speech in every 32 ms frame (16 kHz mono), on the transcribe.cpp build `build`.
-pub fn probabilities(models_root: &Path, build: crate::tcpp::Build, samples: &[f32]) -> Result<Vec<f32>, String> {
-    let model = crate::tcpp::helper_path(models_root, &crate::tcpp::VAD);
-    crate::tcpp::vad_probabilities(&crate::tcpp::engine_dir(models_root, build), &model, samples)
-}
-
-pub fn probabilities_selected(models_root: &Path, target: &crate::tcpp::Target, samples: &[f32]) -> Result<Vec<f32>, String> {
-    target.helper(models_root, &crate::tcpp::VAD, samples, dub_tcpp::probe_release, crate::tcpp::vad_probabilities)
 }
 
 /// Spans of speech in seconds by the frames' probabilities (Silero's `get_speech_timestamps` without a length limit:
@@ -196,18 +166,19 @@ mod tests {
         assert!((b - ((31.0 + 62.0 + 10.0 + 31.0) * 0.032 + 0.03)).abs() < 1e-6, "{b}");
     }
 
-    /// The model on disk without the engine build names the build, not the model: Live asked to download Silero VAD,
-    /// which was there, and went on refusing.
     #[test]
-    fn a_missing_engine_build_is_named_and_not_the_model() {
-        let root = std::env::temp_dir().join(format!("vad-missing-{}", std::process::id()));
-        let build = crate::tcpp::Build::Cpu;
-        assert_eq!(missing(&root, build), vec!["silero-vad".to_string(), build.dir().to_string()]);
-        let vad = crate::tcpp::helper_path(&root, &crate::tcpp::VAD);
-        std::fs::create_dir_all(vad.parent().unwrap()).unwrap();
-        std::fs::write(&vad, b"gguf").unwrap();
-        assert_eq!(missing(&root, build), vec![build.dir().to_string()]);
-        std::fs::remove_dir_all(&root).unwrap();
+    fn eng_remove_frames() {
+        let probs = [0.9; 10];
+        let total = FRAME * probs.len();
+        validate_frames(&probs, total).unwrap();
+        assert_eq!(speech(&probs, total, &VadConfig::default()), [(0., 0.32)]);
+        validate_frames(&probs, total - 1).unwrap();
+        assert_eq!(speech(&probs, total - 1, &VadConfig::default()), [(0., (total - 1) as f64 / SR as f64)]);
+        assert!(validate_frames(&probs, total + 1).is_err());
+        assert!(validate_frames(&probs, total - FRAME).is_err());
+        for invalid in [f32::NAN, -0.1, 1.1] {
+            assert!(validate_frames(&[invalid], FRAME).is_err());
+        }
     }
 
     #[test]

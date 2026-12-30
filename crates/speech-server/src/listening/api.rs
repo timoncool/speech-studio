@@ -97,16 +97,17 @@ pub async fn record_stop(State(st): State<AppState>) -> Response {
 /// components until it is done.
 async fn live_parts(st: &AppState, engine: &str) -> Result<(), Response> {
     let (root, models, engine) = (st.repo_root.clone(), st.models_root.clone(), engine.to_string());
-    let ids = joined(tokio::task::spawn_blocking(move || {
+    let ids = joined(tokio::task::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let vad = crate::engines::vad::missing(&models)?;
         let mut ids = crate::app::recognition::missing_parts(&root, &models, &engine);
-        for id in crate::engines::vad::missing(&models) {
+        for id in vad {
             if !ids.contains(&id) {
                 ids.push(id);
             }
         }
-        ids
+        Ok(ids)
     })
-    .await)?;
+    .await)?.map_err(|error| refuse(StatusCode::CONFLICT, "live_failed", crate::engines::vad::resolution_error(error)))?;
     if ids.is_empty() {
         return Ok(());
     }

@@ -89,7 +89,33 @@ mod tests {
     }
 
     #[test]
-    fn reviewed_archives_cannot_claim_the_legacy_contract() {
+    fn eng_remove_server_markers_require_the_unpacked_program_not_the_archive() {
+        let manifest = crate::setup::manifest();
+        for build in [Build::Cpu, Build::Vulkan, Build::Cuda12, Build::Cuda13, Build::Metal] {
+            let Some(asset) = build.server() else { continue };
+            if matches!(build, Build::Cuda12 | Build::Cuda13) && build != speech_setup::build::build()
+                && speech_setup::build::build_for("gpu") != Ok(build)
+            {
+                continue;
+            }
+            let component = manifest.iter().find(|component|
+                component.files.iter().any(|file| file.url == asset.url)).unwrap();
+            let archive = component.files.iter().find(|file| file.url == asset.url).unwrap();
+            assert_eq!((archive.size, archive.sha256), (asset.size, asset.sha256));
+            let program = if cfg!(windows) { "audiocpp_server.exe" } else { "audiocpp_server" };
+            let expected = format!("tools/{}/{program}", build.folder());
+            assert!(component.markers.iter().any(|marker| marker.rel == expected));
+            assert!(!component.markers.iter().any(|marker| marker.rel == archive.dest_rel));
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join(archive.dest_rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"not an unpacked server").unwrap();
+            assert!(!crate::setup::component_status(root.path(), component).installed);
+        }
+    }
+
+    #[test]
+    fn eng_remove_reviewed_archives_cannot_claim_the_server_contract() {
         let source: Value = serde_json::from_str(include_str!(
             "../../../../../../distribution/components-src/audio.json"
         )).unwrap();
@@ -136,6 +162,39 @@ mod tests {
             let error = catalogue.resolve(&registry.host, &[id.clone()]).unwrap_err();
             assert_eq!(error.code, "layout_denied", "{}", row.file);
             assert_eq!(error.release_id.as_deref(), Some(REVIEW));
+            let mut impersonator = doc.clone();
+            impersonator["files"][0]["contents"].as_array_mut().unwrap()
+                .retain(|entry| entry["role"] == "program");
+            let retired = match row.build {
+                Build::Cpu | Build::Metal => "transcribe-engine-cpu",
+                Build::Cuda12 => "transcribe-engine-cuda12",
+                Build::Cuda13 => "transcribe-engine",
+                Build::Vulkan => "transcribe-engine-vulkan",
+            };
+            impersonator["units"][0]["unit_id"] = json!(retired);
+            let masked = pkg::parse(&serde_json::to_vec(&impersonator).unwrap()).unwrap();
+            let ids = [retired.to_owned()];
+            let error_masked = masked.resolve_scoped(&registry.host, &ids, &Default::default(),
+                |i, unit| registry.accepts(i, unit)).unwrap_err();
+            assert_eq!(error_masked.code, "unsupported_family");
+            assert!(Snapshot::fixture(masked).resolve(row.build, &ids,
+                &Default::default(), Default::default()).is_err());
+            impersonator["units"][0]["unit_id"] = json!(id);
+            impersonator["files"][0]["path"] = json!(format!("qwen3-tts/{archive}"));
+            impersonator["files"][0]["marker"] = json!(format!("qwen3-tts/{program}"));
+            let misplaced = pkg::parse(&serde_json::to_vec(&impersonator).unwrap()).unwrap();
+            assert_eq!(misplaced.resolve(&registry.host, std::slice::from_ref(&id)).unwrap_err().code, "layout_denied");
+            for (field, value, code) in [
+                ("abi", "0.1.4", "unsupported_abi"),
+                ("protocol", "transcribe", "unsupported_protocol"),
+                ("protocol", "qwen", "unsupported_protocol"),
+            ] {
+                let mut changed = doc.clone();
+                changed["units"][0]["releases"][0][field] = json!(value);
+                let rejected = pkg::parse(&serde_json::to_vec(&changed).unwrap()).unwrap();
+                assert_eq!(rejected.resolve_scoped(&registry.host, std::slice::from_ref(&id),
+                    &Default::default(), |i, unit| registry.accepts(i, unit)).unwrap_err().code, code);
+            }
             let snapshot = Snapshot::fixture(catalogue);
             assert!(snapshot.resolve(row.build, std::slice::from_ref(&id), &Default::default(), Default::default()).is_err());
 
@@ -166,6 +225,23 @@ mod tests {
             let mut altered = file.clone();
             altered.sha256 = old.sha256.into();
             assert!(!file.same_execution(&altered));
+            let mut oversized = file.clone();
+            oversized.contents.iter_mut().find(|m| m.role == "program").unwrap().bytes += 1;
+            assert_eq!(oversized.marker_bytes(), Some(marker.bytes + 1));
+            assert!(!file.same_execution(&oversized));
+            if !mac {
+                let private = if windows { "ggml.dll" } else { "libggml.so.0" };
+                let mut missing = file.clone();
+                let index = missing.contents.iter().position(|m| m.path == private).unwrap();
+                let mut other = missing.contents.remove(index);
+                assert!(!file.same_execution(&missing));
+                other.path = format!("qwen3-tts/{private}");
+                for position in [0, missing.contents.len()] {
+                    let mut foreign = missing.clone();
+                    foreign.contents.insert(position, other.clone());
+                    assert!(!file.same_execution(&foreign));
+                }
+            }
             let runtime = match row.os {
                 "windows" => "vcruntime140.dll",
                 "linux" => "libgomp.so.1",
@@ -201,12 +277,13 @@ mod tests {
     fn gigaam_live_pairs_are_not_new_capability_grants() {
         use acpp_server::Mode::{Offline, Streaming};
         let specs = capabilities::audio_specs();
-        assert!(!specs.iter().any(|s| s.0 == "parakeet-ultra"));
-        assert!(dub_tcpp::model("parakeet-ultra").is_some());
+        assert!(specs.contains(&(acpp::ULTRA, "parakeet_tdt", "asr", Offline)));
+        assert!(specs.contains(&(acpp::live_id(acpp::ULTRA).unwrap(), "parakeet_tdt", "asr", Streaming)));
+        assert!(acpp_server::recognition::model("parakeet-ultra").is_some());
         let dir = tempfile::tempdir().unwrap();
         let mut config = acpp::config(dir.path(), Vec::new(), Build::Cpu);
         for (id, live) in [(acpp::GIGAAM, "gigaam-v4-live"), (acpp::GIGAAM_MULTILINGUAL, "gigaam-multilingual-live")] {
-            let path = dub_tcpp::model_path(dir.path(), dub_tcpp::model(id).unwrap());
+            let path = acpp_server::recognition::model_path(dir.path(), acpp_server::recognition::model(id).unwrap());
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, b"GGUF").unwrap();
             acpp::bind_model(&mut config, live, &path).unwrap();

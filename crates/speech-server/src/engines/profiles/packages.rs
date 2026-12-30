@@ -148,7 +148,7 @@ fn owner(row: &Value, models_root: &Path, settings: &Value) -> Check<&'static st
             }
         }
         _ => SERVER_ASR.into_iter().find(|id| *id == model || live_id(id) == Some(model))
-            .and_then(dub_tcpp::model).map(|m| m.component).ok_or("unsupported_model")?,
+            .and_then(acpp_server::recognition::model).map(|m| m.component).ok_or("unsupported_model")?,
     };
     if !base_unit(id) { return Err("unsupported_model"); }
     Ok(id)
