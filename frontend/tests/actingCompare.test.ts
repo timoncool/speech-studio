@@ -56,7 +56,7 @@ beforeAll(async () => {
   review = await import("../src/lib/directorReview");
   const { connectPerformance } = await import("../src/lib/performance/transport");
   connectPerformance({
-    open: async (pid, editor, rev) => ({ pid, rev, ttl_seconds: 600, m1: true, m2: false, capture: false,
+    open: async (pid, _editor, rev) => ({ pid, rev, ttl_seconds: 600, m1: true, m2: false, capture: false,
       roles: ["actor"], blocks: [{ id: "line", role_id: "actor" }] }),
     close: async () => {}, unlink: vi.fn(), stylePlan: vi.fn(), audition,
   }, () => true);
