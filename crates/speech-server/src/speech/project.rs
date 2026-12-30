@@ -944,6 +944,8 @@ pub struct SpeechProject {
     pub reading_revisions: BTreeMap<String, String>,
     #[serde(default, skip_serializing, deserialize_with = "super::ipa_annotations::deserialize")]
     pub(crate) ipa_annotations: Option<super::ipa_annotations::Notes>,
+    #[serde(skip)]
+    pub(crate) pinyin_receipts: Vec<super::stress_audition::pinyin_receipt::Receipt>,
     /// Runtime context for subsequent validation, not part of the document.
     #[serde(skip)]
     pub(crate) attached_root: Option<std::path::PathBuf>,
@@ -1063,7 +1065,7 @@ pub struct BookMeta {
 
 impl Default for SpeechProject {
     fn default() -> Self {
-        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), ipa_annotations: None, attached_root: None, queued_performance: None, editor_update: false, transition_error: None, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
+        SpeechProject { kind: KIND.into(), version: 1, name: String::new(), created: 0, settings: Settings::default(), cast: BTreeMap::new(), cast_engines: BTreeMap::new(), cast_params: BTreeMap::new(), characters: BTreeMap::new(), cast_fx: BTreeMap::new(), chapters: Vec::new(), dictionary: Vec::new(), book: None, key: String::new(), tracks: Vec::new(), director: Default::default(), performance: None, reading_revisions: BTreeMap::new(), ipa_annotations: None, pinyin_receipts: Vec::new(), attached_root: None, queued_performance: None, editor_update: false, transition_error: None, voice_rename: None, suspended_languages: Vec::new(), suspended_language_blocks: Vec::new() }
     }
 }
 

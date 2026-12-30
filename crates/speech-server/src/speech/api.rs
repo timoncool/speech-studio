@@ -416,7 +416,7 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
         read_document(&p.workspace, &id, false, |text, _, snapshot| {
             let v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
             if v.get("kind").and_then(Value::as_str) != Some(sp::KIND) {
-                if v.get("ipa_annotations").is_some() {
+                if v.get("ipa_annotations").is_some() || v.get("pinyin_receipts").is_some() {
                     return Err("invalid project kind".into());
                 }
                 return Ok(Some((v, None)));
@@ -498,7 +498,7 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
     if body.get("drama_ipa_mode").is_some() || body.pointer("/settings/drama_ipa_mode").is_some_and(Value::is_null) {
         return refuse(StatusCode::BAD_REQUEST, "bad_project", "drama_ipa_mode");
     }
-    if body.get("ipa_annotations").is_some() {
+    if body.get("ipa_annotations").is_some() || body.get("pinyin_receipts").is_some() || body.get("pinyin_receipt").is_some() {
         return refuse(StatusCode::BAD_REQUEST, "bad_project", "read-only field");
     }
     let p = paths(&st);

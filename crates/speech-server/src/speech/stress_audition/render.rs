@@ -57,7 +57,7 @@ impl Attempt {
         };
         let mut reply = json!({"status":status,"job_id":self.id,"reason":self.reason,"take":self.adopted});
         if let Some(candidate) = &self.candidate {
-            reply["candidate"] = json!({"engine_text":candidate.take.spoken_text,
+            reply["candidate"] = json!({"engine_text":candidate.engine_text,
                 "voice":candidate.take.voice,"seed":candidate.take.seed,"model":candidate.take.engine,
                 "params":candidate.params,"language":candidate.take.spoken_lang,"origin":candidate.take.origin,
                 "duration":candidate.take.duration,"digest":candidate.digest.to_hex().to_string(),
@@ -68,6 +68,7 @@ impl Attempt {
 }
 
 struct Candidate {
+    engine_text: String,
     take: project::Take,
     params: tts_host::Params,
     audio: Vec<u8>,
@@ -98,11 +99,20 @@ pub(super) struct Native;
 
 impl Host for Native {
     fn build(&self, paths: &jobs::SpeechPaths, book: &project::SpeechProject, block: &project::Block) -> Result<Value, String> {
+        if mandarin::eligible(book, block) { return mandarin::build(paths); }
         jobs::stress_build(paths, book, block)
     }
 
     fn synth(&self, paths: &jobs::SpeechPaths, pid: &str, book: &project::SpeechProject, block: &project::Block,
         request: &tts_host::Request, guard: &dyn Fn() -> Result<(), String>) -> Result<tts_host::Synth, String> {
+        if mandarin::eligible(book, block) {
+            guard()?;
+            let engine = tts_host::drama_with_mode(&paths.models_root, crate::engines::drama_abi::Mode {
+                ru_ipa_compat: None, zh_pinyin: true,
+            })?;
+            guard()?;
+            return tts_host::synth_for(&engine, request, tts_host::Operation::Block { phrase: 1, joined: false });
+        }
         jobs::stress_synth(paths, pid, book, block, request, guard)
     }
 }
@@ -136,6 +146,23 @@ impl Input {
         let (_, writable) = ipa_annotations::target(&book, bid)?;
         let block = book.blocks().find(|b| b.id == *bid).ok_or("missing_block")?;
         let take = serde_json::from_value(self.snapshot["take"].clone()).map_err(|_| "missing_source")?;
+        if self.snapshot["method"] == mandarin::METHOD {
+            if !writable || !mandarin::eligible(&book, block) || book.settings.drama_ipa_mode.is_some()
+                || (self.snapshot["seed"] == 0 && !explicit_zero_seed(paths, pid, bid, take, recovery)?)
+            {
+                return Err("stale_preview".into());
+            }
+            let selection = serde_json::from_value(self.snapshot["selection"].clone()).map_err(|_| "invalid_occurrence")?;
+            let (prepared, current) = source(paths, pid, &book, block, take, &[])?;
+            let build = self.plans.1.build(paths, &book, block)?;
+            if mandarin::plan(current, &prepared, selection, self.revision, build)? != self.snapshot
+                || app::project_revision_at(&dir)? != self.revision
+            {
+                return Err("stale_preview".into());
+            }
+            self.guard()?;
+            return Ok(book);
+        }
         let selection: words::Selection = serde_json::from_value(self.snapshot["selection"].clone()).map_err(|_| "invalid_occurrence")?;
         if !writable || selection.ipa.is_some()
             || ipa_annotations::current(pid, &book, bid)?.iter().any(|note|
@@ -174,8 +201,26 @@ impl Input {
         let params: tts_host::Params = serde_json::from_value(self.snapshot["params"].clone()).map_err(|_| "invalid_source")?;
         let wire = self.snapshot["engine_text"].as_str().ok_or("missing_contract")?;
         let voice = self.snapshot["voice"].as_str().ok_or("missing_contract")?;
+        let zh = self.snapshot["method"] == mandarin::METHOD;
+        let lang = if zh { "zh" } else { "ru" };
+        let reference;
+        let piece;
+        let (ref_wav, ref_text) = if zh {
+            let dir = &self.paths.voices_dir;
+            let generation = crate::voices::VoiceGeneration::read(dir, voice)?.ok_or("stale_preview")?;
+            let expected = &self.snapshot["reference"];
+            if expected["generation"] != generation.signature() { return Err("stale_preview".into()); }
+            reference = generation.render(dir, voice, expected["limit"].as_f64().ok_or("missing_contract")?,
+                block.active.ok_or("missing_source")?)?;
+            piece = reference.piece();
+            if expected["revision"] != reference.piece_revision() || expected["text"] != json!(piece.1) {
+                return Err("stale_preview".into());
+            }
+            reference.verify(voice)?;
+            (Some(piece.0.as_path()), piece.1.as_deref())
+        } else { (None, None) };
         let request = tts_host::Request {
-            text: wire, lang: "ru", preset: Some(voice), instruct: None, ref_wav: None, ref_text: None,
+            text: wire, lang, preset: (!zh).then_some(voice), instruct: None, ref_wav, ref_text,
             params: &params, recommended: &params, fresh_seed: params.seed, live: None, pace: tts_host::pace_of(params.speed),
         };
         let mut result = self.plans.1.synth(&self.paths, &self.pid, &book, block, &request, &|| self.current().map(drop))?;
@@ -186,7 +231,7 @@ impl Input {
         let encoded = self.plans.1.encode(&samples, &|| self.guard()).map_err(|_| "encoding_failed")?;
         self.guard()?;
         let mut take = project::Take {
-            text: block.text.clone(), spoken_text: Some(wire.into()), spoken_lang: Some("ru".into()),
+            text: block.text.clone(), spoken_text: Some(if zh { block.text.clone() } else { wire.into() }), spoken_lang: Some(lang.into()),
             source: "stress".into(), voice: voice.into(), direction: block.direction.clone(),
             engine: self.snapshot["model"].as_str().ok_or("missing_contract")?.into(),
             key: self.snapshot["key"].as_str().ok_or("missing_contract")?.into(),
@@ -195,10 +240,16 @@ impl Input {
             created: project::now(), duration, fit_lead, fit_over,
             fit_stretch: 1.0, native_speed: 1.0,
             origin: Some(project::TakeOrigin::Rendered {
-                app_version: env!("CARGO_PKG_VERSION").into(), engine: supertonic::ENGINE.into(),
+                app_version: env!("CARGO_PKG_VERSION").into(), engine: book.engine_of(block).into(),
                 model: self.snapshot["model"].as_str().ok_or("missing_contract")?.into(),
                 weights: project::WeightOrigin::Unknown, manifest_revisions: Vec::new(),
-                voice: project::VoiceOrigin::Preset { id: format!("blake3:{}", blake3::hash(voice.as_bytes()).to_hex()) }, language: Some("ru".into()),
+                voice: if zh {
+                    let source = block.takes.iter().find(|t| Some(t.n) == block.active).ok_or("missing_source")?;
+                    let Some(project::TakeOrigin::Rendered { voice, .. }) = &source.origin else { return Err("missing_contract".into()) };
+                    voice.clone()
+                } else {
+                    project::VoiceOrigin::Preset { id: format!("blake3:{}", blake3::hash(voice.as_bytes()).to_hex()) }
+                }, language: Some(lang.into()),
                 direction_digest: None, engine_speed: Some(params.speed), rates: vec![1.0],
                 rate_chars: vec![wire.chars().count()], fit_stretch: 1.0,
             }),
@@ -210,7 +261,7 @@ impl Input {
         encoded.verify_encoded(|| Ok(())).map_err(|_| "invalid_candidate")?;
         take.bytes = audio.len() as u64;
         let digest = blake3::hash(&audio);
-        let candidate = Arc::new(Candidate { take, params, audio, digest });
+        let candidate = Arc::new(Candidate { engine_text: wire.into(), take, params, audio, digest });
         storage::with_snapshot_lock(&self.paths.workspace, &self.pid, false, |recovery| {
             self.checked(recovery).map_err(|_| "stale_preview")?;
             self.update(|attempt| {
@@ -246,6 +297,9 @@ impl Input {
                     block.approved_take = project::approved_number(block);
                     if block.approved_take.is_none() { return Err("protected_block".into()); }
                 }
+                let receipt = if self.snapshot["method"] == mandarin::METHOD {
+                    Some(pinyin_receipt::Receipt::new(&self.snapshot, &take, candidate.digest)?)
+                } else { None };
                 block.takes.push(take);
                 block.active = Some(n);
                 super::super::validate(&book)?;
@@ -258,7 +312,11 @@ impl Input {
                 }
                 self.guard()?;
                 staged.persist_noclobber(&path).map_err(|e| e.to_string())?;
-                if let Err(error) = storage::save_snapshot(workspace, pid, &book, recovery, storage::Media::None) {
+                let saved = match receipt {
+                    Some(receipt) => storage::save_receipt(workspace, pid, &book, recovery, receipt),
+                    None => storage::save_snapshot(workspace, pid, &book, recovery, storage::Media::None),
+                };
+                if let Err(error) = saved {
                     if std::fs::read(&path).map_err(|e| e.to_string())? == candidate.audio {
                         std::fs::remove_file(&path).map_err(|e| format!("{error}: {e}"))?;
                     }

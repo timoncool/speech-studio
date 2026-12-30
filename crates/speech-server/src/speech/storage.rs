@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use super::ipa_annotations;
+use super::stress_audition::pinyin_receipt::Receipt;
 use super::project::{SpeechProject, KIND};
 use crate::performance::types::{Availability, BlockBinding, Performance, PerformanceSample, Storage, TextRevision};
 use crate::platform::fs::write_atomic;
@@ -533,15 +534,18 @@ pub(super) fn load_snapshot(workspace: &Path, pid: &str, snapshot: &Recovery) ->
     #[derive(serde::Deserialize)]
     struct Header {
         kind: Option<String>,
+        #[serde(default)]
+        pinyin_receipts: Vec<Receipt>,
     }
     if !text.trim_start().starts_with('{') {
         return Err(format!("project {pid} must be a JSON object"));
     }
-    let header: Header = serde_json::from_str(text).map_err(|e| format!("{}: {e}", p.display()))?;
+    let header: Header = serde_json::from_str(text).map_err(|e| format!("invalid project header at {}:{}", e.line(), e.column()))?;
     if header.kind.as_deref() != Some(KIND) {
         return Err(format!("project {pid} is not a speech project"));
     }
     let mut project: SpeechProject = serde_json::from_str(text).map_err(|e| format!("{}: {e}", p.display()))?;
+    project.pinyin_receipts = header.pinyin_receipts;
     attach_verified_dictionary(&workspace.join(pid), &mut project, snapshot)?;
     Ok(project)
 }
@@ -1268,6 +1272,18 @@ pub(super) fn delete_sample_guarded(
 pub(super) fn save_snapshot(
     workspace: &Path, pid: &str, project: &SpeechProject, snapshot: &Recovery, media: Media<'_>,
 ) -> Result<(), String> {
+    save_document(workspace, pid, project, snapshot, media, None)
+}
+
+pub(super) fn save_receipt(
+    workspace: &Path, pid: &str, project: &SpeechProject, snapshot: &Recovery, receipt: Receipt,
+) -> Result<(), String> {
+    save_document(workspace, pid, project, snapshot, Media::None, Some(receipt))
+}
+
+fn save_document(
+    workspace: &Path, pid: &str, project: &SpeechProject, snapshot: &Recovery, media: Media<'_>, change: Option<Receipt>,
+) -> Result<(), String> {
     // Unlike try_edit, direct saves can arrive with a stale in-memory copy.
     if workspace.join(format!(".live-retired-{pid}")).try_exists().map_err(|e| e.to_string())?
         && !present(&workspace.join(pid).join(PROJECT_FILE))?
@@ -1280,7 +1296,7 @@ pub(super) fn save_snapshot(
         None => present(&document)?,
     };
     let mut history_check = Ok(());
-    let (recordings, selections, suspended, legacy, notes) = if exists {
+    let (recordings, selections, suspended, legacy, notes, mut receipts) = if exists {
         crate::app::project_revision_at(&workspace.join(pid))?;
         let stored = load_snapshot(workspace, pid, snapshot)?;
         if !matches!(media, Media::Delete(_)) {
@@ -1309,15 +1325,20 @@ pub(super) fn save_snapshot(
             }
         }
         (recordings_before_edit(&stored), stored.selection_inputs(), retained_languages(&stored, project),
-            stored.performance.as_ref().is_none_or(Performance::is_empty), stored.ipa_annotations)
+            stored.performance.as_ref().is_none_or(Performance::is_empty), stored.ipa_annotations, stored.pinyin_receipts)
     } else {
         if !matches!(media, Media::None) {
             return Err("missing sample project".into());
         }
-        (HashMap::new(), None, Vec::new(), false, None)
+        (HashMap::new(), None, Vec::new(), false, None, Vec::new())
     };
+    if let Some(receipt) = change {
+        receipt.verify(workspace, pid, project)?;
+        receipts.retain(|old| old.bid != receipt.bid || old.take != receipt.take);
+        receipts.push(receipt);
+    }
     project.validate_provisional_transitions(selections.as_ref())?;
-    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media, history_check, notes)
+    save_locked(workspace, pid, project, &recordings, snapshot, WriteOrigin::Snapshot, suspended, legacy, media, history_check, notes, receipts)
         .map(|_| ())
 }
 
@@ -1327,6 +1348,7 @@ fn save_locked(
     suspended: Vec<BlockBinding>, legacy: bool, media: Media<'_>,
     history_check: Result<(), String>,
     mut notes: Option<ipa_annotations::Notes>,
+    mut receipts: Vec<Receipt>,
 ) -> Result<SpeechProject, String> {
     validate_plan_origin(&workspace.join(pid), project)?;
     for sample in samples(project) {
@@ -1396,14 +1418,19 @@ fn save_locked(
     }
     // в проект.json словарь не пишется: он уже в отдельном файле, а пустой массив оставляет поле для старых версий
     let dictionary = std::mem::take(&mut thin.dictionary);
+    receipts.retain(|entry| entry.matches(pid, &thin));
+    thin.pinyin_receipts = receipts;
     #[derive(serde::Serialize)]
     struct Stored<'a> {
         #[serde(flatten)]
         book: &'a SpeechProject,
         #[serde(skip_serializing_if = "Option::is_none")]
         ipa_annotations: Option<&'a ipa_annotations::Notes>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pinyin_receipts: &'a Vec<Receipt>,
     }
-    let text = serde_json::to_string_pretty(&Stored { book: &thin, ipa_annotations: thin.ipa_annotations.as_ref() })
+    let text = serde_json::to_string_pretty(&Stored { book: &thin, ipa_annotations: thin.ipa_annotations.as_ref(),
+        pinyin_receipts: &thin.pinyin_receipts })
         .map_err(|e| e.to_string())?;
     let tracking = super::say::archive::retention::before_save(&dir);
     crate::app::save_with_revision(&dir, || {
@@ -1833,6 +1860,7 @@ fn edit_document<R>(
             .map(|b| (b.id.clone(), b.approved_take))
             .collect();
         let mut notes = project.ipa_annotations.clone();
+        let receipts = project.pinyin_receipts.clone();
         if ipa_revision.is_some_and(|expected| expected != revision) {
             return Err(format!("{}: stale IPA revision", crate::app::PROJECT_CHANGED));
         }
@@ -1954,7 +1982,7 @@ fn edit_document<R>(
             protect_samples(&workspace.join(pid), &previous, &project)?;
         }
         let has_notes = notes.is_some();
-        let publish = || save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None, Ok(()), notes);
+        let publish = || save_locked(workspace, pid, &project, &recordings, snapshot, origin, suspended, legacy, Media::None, Ok(()), notes, receipts);
         let mut saved = if project.editor_update && (!legacy || has_notes) {
             crate::app::RequestContext::with_exact_revision(revision, publish)?
         } else {

@@ -293,7 +293,8 @@ impl AppState {
     pub fn author_stress_audition_request(
         port: u16, pid: &str, bid: &str, revision: u64, operation: &str, body: serde_json::Value,
     ) -> Result<axum::extract::Request, &'static str> {
-        if !matches!(operation, "words" | "preview" | "render" | "status" | "audio" | "cancel" | "adopt")
+        if !matches!(operation, "words" | "preview" | "render" | "status" | "audio" | "cancel" | "adopt"
+            | "pinyin-receipt" | "pinyin-assess")
             || matches!(bid, "." | "..")
             || bid.contains(['/', '\\']) || bid.chars().any(char::is_control)
         {
@@ -885,6 +886,7 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/projects/{pid}/blocks/{bid}/stress-audition/words",
             post(speech_api::stress_words)
+                .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
                 .layer(axum::extract::DefaultBodyLimit::max(16384))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
@@ -933,6 +935,20 @@ pub fn build_router(state: AppState) -> Router {
             "/projects/{pid}/blocks/{bid}/stress-audition/adopt",
             post(speech_api::stress_action)
                 .layer::<_, std::convert::Infallible>(axum::Extension(stress_plans.clone()))
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/pinyin-receipt",
+            post(speech_api::personal)
+                .layer(axum::extract::DefaultBodyLimit::max(16384))
+                .route_layer(axum::middleware::from_fn(acting_window))
+                .route_layer(axum::middleware::from_fn(acting_settings::author_only)),
+        )
+        .route(
+            "/projects/{pid}/blocks/{bid}/stress-audition/pinyin-assess",
+            post(speech_api::personal)
                 .layer(axum::extract::DefaultBodyLimit::max(16384))
                 .route_layer(axum::middleware::from_fn(acting_window))
                 .route_layer(axum::middleware::from_fn(acting_settings::author_only)),

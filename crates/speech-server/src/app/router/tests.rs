@@ -14,9 +14,11 @@ async fn stress_audition_is_native_author_only() {
     book.chapters[0].blocks[0].id = "line".into();
     crate::speech::save(&state.workspace, "book", &book).unwrap();
     let api = build_router(state);
-    for operation in ["words", "preview", "render", "status", "audio", "cancel", "adopt"] {
+    for operation in ["words", "preview", "render", "status", "audio", "cancel", "adopt", "pinyin-receipt", "pinyin-assess"] {
         let mut body = json!({"take":1});
-        if !matches!(operation, "words" | "preview") {
+        if operation == "pinyin-assess" {
+            body["assessment"] = json!("uncertain");
+        } else if !matches!(operation, "words" | "preview" | "pinyin-receipt") {
             body = json!({"preview_token":uuid::Uuid::new_v4().to_string()});
         }
         if operation == "preview" {
@@ -60,7 +62,7 @@ async fn stress_audition_is_native_author_only() {
             assert_eq!(reply["error"], "missing_source");
         } else {
             assert_eq!(status, StatusCode::CONFLICT);
-            assert_eq!(reply["error"], "stale_preview");
+            assert_eq!(reply["error"], if operation.starts_with("pinyin-") { "stale_receipt" } else { "stale_preview" });
             let name = format!("stress_audition_{operation}");
             for (tool, arguments) in [
                 (name.clone(), body.clone()),

@@ -1,4 +1,7 @@
 mod words;
+mod mandarin;
+pub(super) mod pinyin_receipt;
+pub(crate) use pinyin_receipt::personal;
 mod render;
 pub(crate) use render::stress_action;
 #[cfg(test)]
@@ -24,7 +27,14 @@ use crate::AppState;
 #[serde(deny_unknown_fields)]
 struct Request {
     take: u32,
-    selection: Option<words::Selection>,
+    selection: Option<Selection>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Selection {
+    Russian(words::Selection),
+    Mandarin(mandarin::Selection),
 }
 
 #[derive(Clone)]
@@ -32,6 +42,10 @@ pub(crate) struct Plans(Arc<Mutex<Vec<Plan>>>, Arc<dyn render::Host>);
 
 impl Default for Plans {
     fn default() -> Self {
+        #[cfg(test)]
+        if let Some(host) = tests::ROUTER_HOST.take() {
+            return Self(Default::default(), host);
+        }
         Self(Default::default(), Arc::new(render::Native))
     }
 }
@@ -80,9 +94,10 @@ type Body = Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>;
 
 pub(crate) async fn stress_words(
     State(state): State<AppState>, Path(ids): Path<(String, String)>,
+    Extension(plans): Extension<Plans>,
     Extension(Expected(rev)): Extension<Expected>, headers: HeaderMap, body: Body,
 ) -> Response {
-    run(state, ids, rev, headers, body, None).await
+    serve(state, ids, rev, headers, body, false, plans).await
 }
 
 pub(crate) async fn stress_preview(
@@ -90,12 +105,12 @@ pub(crate) async fn stress_preview(
     Extension(Expected(rev)): Extension<Expected>, Extension(plans): Extension<Plans>,
     headers: HeaderMap, body: Body,
 ) -> Response {
-    run(state, ids, rev, headers, body, Some(plans)).await
+    serve(state, ids, rev, headers, body, true, plans).await
 }
 
-async fn run(
+async fn serve(
     state: AppState, (pid, bid): (String, String), revision: Option<u64>, headers: HeaderMap,
-    body: Body, plans: Option<Plans>,
+    body: Body, preview: bool, plans: Plans,
 ) -> Response {
     let window = app::current_actor();
     if window != "window:main" || app::agent::by_agent(&headers) {
@@ -113,8 +128,8 @@ async fn run(
     };
     let named = serde_json::from_slice::<Value>(&bytes).is_ok_and(|body| {
         body.is_object() && match body.get("selection") {
-            Some(selection) => plans.is_some() && selection.is_object(),
-            None => plans.is_none(),
+            Some(selection) => preview && selection.is_object(),
+            None => !preview,
         }
     });
     let request = match serde_json::from_slice::<Request>(&bytes) {
@@ -152,7 +167,11 @@ async fn run(
                 source(&paths, &pid, &book, block, request.take, &list)
             };
             if app::project_revision_at(&dir)? != rev { return Err(PROJECT_CHANGED.into()); }
-            if let (Some(selection), Some(plans)) = (request.selection, plans) {
+            if mandarin::eligible(&book, block) {
+                return mandarin::reply(request.selection, source, reply, plans, window, &paths, &book, block, rev);
+            }
+            if let Some(selection) = request.selection {
+                let Selection::Russian(selection) = selection else { return Err("unsupported_language".into()) };
                 let (prepared, mut snapshot) = source?;
                 let index = words::selected(&list, &selection)?;
                 if selection.ipa.is_some() { return Err("invalid_ipa".into()); }
@@ -202,7 +221,7 @@ async fn run(
             | "invalid_vowel" | "invalid_ipa" | "invalid_grapheme" | "invalid_stress" | "no_vowels"
             | "missing_source" | "unsupported_language" | "unsupported_engine" | "unmapped_text"
             | "multiple_phrases" | "personal_reading" | "preparation_failed" | "invalid_source"
-            | "unsupported_markup" | "plans_full") => refuse(StatusCode::UNPROCESSABLE_ENTITY, &error, "selection"),
+            | "unsupported_markup" | "plans_full" | "invalid_pinyin") => refuse(StatusCode::UNPROCESSABLE_ENTITY, &error, "selection"),
         _ => refuse(StatusCode::SERVICE_UNAVAILABLE, "project_unavailable", "project"),
     }
 }
@@ -246,7 +265,8 @@ fn source(
     number: u32, list: &[words::Word],
 ) -> Result<(String, Value), &'static str> {
     let lang = book.lang_of(block);
-    if crate::text::prep::block_lang(&block.text, lang) != "ru" { return Err("unsupported_language"); }
+    let zh = mandarin::eligible(book, block);
+    if !zh && crate::text::prep::block_lang(&block.text, lang) != "ru" { return Err("unsupported_language"); }
     if book.performance.iter().flat_map(|p| p.bindings.iter().flatten())
         .any(|b| b.block_id == block.id && (b.reading.is_some() || b.language_plan.is_some()))
     {
@@ -261,17 +281,23 @@ fn source(
         return Err("stale_take");
     }
     let engine = book.engine_of(block);
-    if engine == crate::engines::models::DRAMA_TTS {
+    if !zh && engine == crate::engines::models::DRAMA_TTS {
         // The fixture permit only admits a first render of its fixed corpus, never a saved take.
         return Err("missing_contract");
     }
-    if engine != supertonic::ENGINE { return Err("unsupported_engine"); }
+    if !zh && engine != supertonic::ENGINE { return Err("unsupported_engine"); }
     if block.own_ref.is_some() || project::continuation_source(book, block).is_some()
         || take.native_speed != 1.0 || take.engine != jobs::engine_tag(paths, book, engine)
     {
         return Err("invalid_source");
     }
-    if !block.text.chars().all(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё' | '\u{301}' | '\u{308}' | '\u{306}'
+    if zh {
+        if !block.direction.is_empty() || block.text.contains(['<','>','|','[',']','{','}'])
+            || !ipa_annotations::current(pid, book, &block.id).map_err(|_| "protected_note")?.is_empty()
+        {
+            return Err("unsupported_markup");
+        }
+    } else if !block.text.chars().all(|c| matches!(c, 'А'..='я' | 'Ё' | 'ё' | '\u{301}' | '\u{308}' | '\u{306}'
         | '+' | '-' | ' ' | '\t' | '\r' | '\n' | '.' | ',' | '!' | '?' | ':' | ';' | '…' | '«' | '»' | '—' | '–' | '"'))
         || list.iter().any(|w| !matches!(w.reason, None | Some("protected_note" | "no_vowels")))
     {
@@ -280,7 +306,8 @@ fn source(
     let voice = book.voice_of(block);
     let manifest = crate::engines::get(engine).ok_or("unsupported_engine")?;
     let preset = voice.as_deref().or_else(|| manifest.presets.first().map(|p| p.id)).ok_or("invalid_source")?;
-    if preset != take.voice || !supertonic::VOICES.contains(&preset) { return Err("stale_take"); }
+    if preset != take.voice || (!zh && !supertonic::VOICES.contains(&preset)) { return Err("stale_take"); }
+    let reference = if zh { mandarin::reference(paths, take)? } else { Value::Null };
     let mut params = book.checked_params(block).map_err(|_| "invalid_source")?;
     if params.model_profile.is_some() { return Err("missing_contract"); }
     params.seed_mode = "fixed".into();
@@ -290,11 +317,11 @@ fn source(
         project::stress_applies(book, block, &block.text));
     let prepared = preparation::prepare(&block.text, &opts).map_err(|_| "preparation_failed")?;
     if prepared.steps.iter().any(|s| s.layer == "dictionary") || !prepared.broken.is_empty()
-        || !words::mapped(&block.text, &prepared.text)
+        || if zh { prepared.text != block.text.trim() } else { !words::mapped(&block.text, &prepared.text) }
     {
         return Err("unmapped_text");
     }
-    let wire = single_phrase(&prepared.text)?;
+    let wire = if zh { prepared.text.clone() } else { single_phrase(&prepared.text)? };
     if wire != prepared.engine_text || jobs::block_identity(paths, book, block)
         .map_err(|_| "preparation_failed")?.render != take.key
     {
@@ -327,7 +354,7 @@ fn source(
     let snapshot = json!({
         "root":paths.repo_root, "workspace":paths.workspace, "models":paths.models_root, "pid":pid,
         "bid":block.id, "source":block.text, "take":take.n, "key":take.key, "file":take.file,
-        "audio":digest.to_hex().to_string(), "language":"ru", "voice":preset, "reference":null,
+        "audio":digest.to_hex().to_string(), "language":if zh { "zh" } else { "ru" }, "voice":preset, "reference":reference,
         "seed":take.seed, "params":params, "dictionary":entries, "model":take.engine,
         "version":env!("CARGO_PKG_VERSION"), "preparation":preparation::fingerprint(&block.text, &opts),
         "original_wire":wire, "original_take":take, "direction":block.direction

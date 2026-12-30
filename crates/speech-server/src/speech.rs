@@ -74,7 +74,7 @@ pub(crate) use director::{casting_rules, podcast_rules};
 
 pub(crate) mod http {
     pub(crate) use super::api::{stress_words, stress_preview};
-    pub(crate) use super::stress_audition::{Plans, stress_action};
+    pub(crate) use super::stress_audition::{Plans, stress_action, personal};
     pub(crate) use super::duplicate::duplicate_blocks;
     pub(crate) use super::api::{ipa_get, ipa_post, ipa_suggestions};
     pub(crate) use super::api::{

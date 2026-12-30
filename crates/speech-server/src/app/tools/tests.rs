@@ -644,6 +644,8 @@ const NOT_TOOLS: &[(&str, &str, &str)] = &[
     ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/audio", "unselected audition audio is private to the author"),
     ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/cancel", "only the owner can revoke its pronunciation attempt"),
     ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/adopt", "selecting a pronunciation take requires an explicit author decision"),
+    ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/pinyin-receipt", "only the author can reopen a private Mandarin listening receipt"),
+    ("POST", "/projects/{pid}/blocks/{bid}/stress-audition/pinyin-assess", "only the listener may record or clear a personal observation"),
     ("POST", "/text/drama-ipa/preview", "Only the native author can inspect a saved Drama fixture at its exact revision."),
     ("POST", "/setup/ipa-dictionaries/confirm", "Only the native author can accept a specific IPA dictionary licence and pin."),
     ("POST", "/projects/{pid}/blocks/{bid}/ipa-annotations/suggestions", "only the native author may inspect private drafts for a saved occurrence"),
@@ -1158,7 +1160,7 @@ fn book_tools_reach_only_the_public_book_routes() {
 
 #[tokio::test]
 async fn stress_routes_are_not_direct_or_batch_tools() {
-    for operation in ["words", "preview", "render", "status", "audio", "cancel", "adopt"] {
+    for operation in ["words", "preview", "render", "status", "audio", "cancel", "adopt", "pinyin-receipt", "pinyin-assess"] {
         let pattern = format!("/projects/{{pid}}/blocks/{{bid}}/stress-audition/{operation}");
         let routes: Vec<_> = router_routes().into_iter().filter(|(_, path)| path == &pattern).collect();
         assert_eq!(routes, vec![("POST".to_owned(), pattern.clone())]);

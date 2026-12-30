@@ -4,6 +4,10 @@ use tower::ServiceExt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use uuid::Uuid;
 
+thread_local! {
+    pub(super) static ROUTER_HOST: std::cell::Cell<Option<Arc<dyn render::Host>>> = const { std::cell::Cell::new(None) };
+}
+
 struct Boundary {
     calls: AtomicUsize,
     mode: &'static str,
@@ -20,6 +24,8 @@ impl Boundary {
 
 impl render::Host for Boundary {
     fn build(&self, _: &jobs::SpeechPaths, _: &project::SpeechProject, _: &project::Block) -> Result<Value, String> {
+        if self.mode == "zh" { return Ok(json!({"transport":mandarin::METHOD,"version":"test"})); }
+        if self.mode == "ru-only" { return Err("missing_contract".into()); }
         Ok(json!({"test":"installed"}))
     }
 
@@ -27,11 +33,18 @@ impl render::Host for Boundary {
         request: &tts_host::Request, guard: &dyn Fn() -> Result<(), String>) -> Result<tts_host::Synth, String> {
         guard()?;
         assert!(crate::jobs::current().unwrap().probe);
-        assert_eq!(request.text, "замо́к");
-        assert_eq!(request.preset, Some("F1"));
+        if self.mode == "zh" {
+            assert_eq!(request.lang, "zh");
+            assert_eq!(request.text, "我到银行看他<|phoneme_start|>xing2<|phoneme_end|>走。");
+            assert!(request.preset.is_none() && request.ref_wav.unwrap().is_file());
+            assert!(request.ref_text.is_some() && request.instruct.is_none() && request.live.is_none());
+        } else {
+            assert_eq!(request.text, "замо́к");
+            assert_eq!(request.preset, Some("F1"));
+            assert!(request.instruct.is_none() && request.ref_wav.is_none() && request.live.is_none());
+        }
         assert_eq!(request.params.seed_mode, "fixed");
         assert_eq!(request.params.seed, 42);
-        assert!(request.instruct.is_none() && request.ref_wav.is_none() && request.live.is_none());
         self.calls.fetch_add(1, Ordering::SeqCst);
         if self.mode == "synth" { self.pause(); }
         if self.mode == "failure" { return Err("host failed".into()); }
@@ -54,9 +67,9 @@ impl render::Host for Boundary {
 
 async fn audition_token(state: &AppState, plans: &Plans) -> Uuid {
     let body = json!({"take":3,"selection":{"start":0,"end":5,"literal":"замок","vowel":1}});
-    let preview = app::RequestContext::new("window:main".into(), None).run(run(
+    let preview = app::RequestContext::new("window:main".into(), None).run(serve(
         state.clone(), ("book".into(), "line".into()), Some(1), HeaderMap::new(),
-        Ok(body.to_string().into()), Some(plans.clone()),
+        Ok(body.to_string().into()), true, plans.clone(),
     )).await;
     let value = response_json(preview).await;
     Uuid::parse_str(value["preview_token"].as_str().unwrap()).unwrap()
@@ -315,6 +328,124 @@ fn real_preparation_preserves_seed_and_rejects_dictionary_and_fixture_substituti
     });
     let block = &book.chapters[0].blocks[0];
     assert_eq!(source(&paths, "book", &book, block, 3, &words::scan(&block.text)).unwrap_err(), "unmapped_text");
+}
+
+#[tokio::test]
+async fn mandarin_native_route_and_private_reopen() {
+    if !crate::mcp::isolated_test("speech::stress_audition::tests::mandarin_native_route_and_private_reopen") { return; }
+    let root = tempfile::tempdir().unwrap();
+    let state = AppState::new(root.path());
+    let paths = api::paths(&state);
+    let mut book = fixture(&paths, "我到银行看他行走。");
+    let engine = crate::engines::models::DRAMA_TTS;
+    book.settings.engine = engine.into();
+    book.settings.lang = "zh".into();
+    std::fs::create_dir_all(&paths.voices_dir).unwrap();
+    let samples: Vec<_> = (0..72000).map(|i| (i as f32 * 0.1).sin() * 0.25).collect();
+    crate::audio::wavio::write_mono_f32(&paths.voices_dir.join("F1.wav"), &samples, 24000).unwrap();
+    std::fs::write(paths.voices_dir.join("F1.txt"), "这是我的声音。").unwrap();
+    let voice = crate::voices::VoiceGeneration::read(&paths.voices_dir, "F1").unwrap().unwrap();
+    let input = voice.render(&paths.voices_dir, "F1", jobs::ref_limit(&paths.models_root), 3).unwrap();
+    let key = jobs::block_identity(&paths, &book, &book.chapters[0].blocks[0]).unwrap().render;
+    let take = &mut book.chapters[0].blocks[0].takes[0];
+    take.key = key;
+    take.engine = engine.into();
+    take.origin = Some(project::TakeOrigin::Rendered {
+        app_version:"1.0".into(), engine:engine.into(), model:engine.into(),
+        weights:project::WeightOrigin::Unknown, manifest_revisions:vec![],
+        voice:project::VoiceOrigin::Library {
+            audio_revision:voice.revision().into(), reference_revision:input.piece_revision().into(),
+            source_revision:None, restrictions:project::Restrictions::Unknown,
+        },
+        language:Some("zh".into()), direction_digest:None, engine_speed:Some(1.0),
+        rates:vec![1.0], rate_chars:vec![9], fit_stretch:1.0,
+    });
+    drop(input);
+    storage::save(&paths.workspace, "book", &book).unwrap();
+    let host = |mode: &'static str| Arc::new(Boundary {
+        mode, calls:AtomicUsize::new(0), entered:Default::default(),
+        release:Mutex::new(std::sync::mpsc::channel().1),
+    });
+    let saved = storage::load(&paths.workspace, "book").unwrap();
+    let block = &saved.chapters[0].blocks[0];
+    let source = source(&paths, "book", &saved, block, 3, &[]).unwrap();
+    let denied = mandarin::reply(None, Ok(source), json!({}), Plans(Default::default(), host("ru-only")),
+        "window:main".into(), &paths, &saved, block, 1).unwrap();
+    assert_eq!(denied["reason"], "missing_contract");
+    let boundary = host("zh");
+    ROUTER_HOST.set(Some(boundary.clone()));
+    let api = crate::build_router(state);
+    let post = |revision, operation: &str, body| {
+        let request = AppState::author_stress_audition_request(8797, "book", "line", revision, operation, body).unwrap();
+        api.clone().oneshot(request)
+    };
+    let words = response_json(post(1, "words", json!({"take":3})).await.unwrap()).await;
+    assert_eq!(words["words"][3]["lexical_hint"], "hang2");
+    assert_eq!(words["words"][6]["lexical_hint"], "xing2");
+    let selection = json!({"take":3,"selection":{"start":6,"end":7,"literal":"行","pinyin":"xing2"}});
+    for field in ["vowel", "ipa", "unknown"] {
+        let mut invalid = selection.clone();
+        invalid["selection"][field] = json!(0);
+        assert_eq!(post(1, "preview", invalid).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    }
+    let preview = response_json(post(1, "preview", selection).await.unwrap()).await;
+    let token = json!({"preview_token":preview["preview_token"]});
+    response_json(post(1, "render", token.clone()).await.unwrap()).await;
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let status = response_json(post(1, "status", token.clone()).await.unwrap()).await;
+            if status["status"] == "ready" { break; }
+            assert!(matches!(status["status"].as_str(), Some("queued" | "running")), "{status}");
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(boundary.calls.load(Ordering::SeqCst), 1);
+    let adopted = response_json(post(1, "adopt", token.clone()).await.unwrap()).await;
+    assert_eq!(adopted["take"], 4);
+    assert_eq!(post(2, "adopt", token).await.unwrap().status(), StatusCode::CONFLICT);
+    let read = |rev| post(rev, "pinyin-receipt", json!({"take":4}));
+    let before = response_json(read(2).await.unwrap()).await;
+    assert_eq!(before["pinyin_receipt"]["requested_pinyin"], "xing2");
+    assert_eq!(before["pinyin_receipt"]["assessment"], Value::Null);
+    let hearing = json!({"take":4,"assessment":"reading","pinyin":"hang2"});
+    response_json(post(2, "pinyin-assess", hearing.clone()).await.unwrap()).await;
+    assert_eq!(post(2, "pinyin-assess", hearing).await.unwrap().status(), StatusCode::CONFLICT);
+    let reopened = response_json(read(3).await.unwrap()).await;
+    assert_eq!(reopened["pinyin_receipt"]["assessment"]["pinyin"], "hang2");
+    let stored = storage::load(&paths.workspace, "book").unwrap();
+    let public = serde_json::to_string(&stored).unwrap();
+    for key in ["pinyin_receipt", "xing2", "hang2"] { assert!(!public.contains(key)); }
+    let document = |method: axum::http::Method, body: Value| {
+        let mut request = AppState::author_stress_audition_request(8797, "book", "line", 3, "words", body).unwrap();
+        *request.method_mut() = method;
+        *request.uri_mut() = "/projects/book".parse().unwrap();
+        api.clone().oneshot(request)
+    };
+    let dto = response_json(document(axum::http::Method::GET, Value::Null).await.unwrap()).await;
+    assert!(!dto.to_string().contains("pinyin_receipt"));
+    let mut forged = dto.clone();
+    forged["pinyin_receipts"] = json!([reopened["pinyin_receipt"]]);
+    assert_eq!(document(axum::http::Method::PUT, forged).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    let updated = response_json(document(axum::http::Method::PUT, dto).await.unwrap()).await;
+    assert!(!updated.to_string().contains("pinyin_receipt"));
+    assert_eq!(response_json(read(4).await.unwrap()).await["pinyin_receipt"], reopened["pinyin_receipt"]);
+    let bad = json!({"take":4,"assessment":"reading","pinyin":"zz2"});
+    assert_eq!(post(4, "pinyin-assess", bad).await.unwrap().status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let unsure = response_json(post(4, "pinyin-assess", json!({"take":4,"assessment":"uncertain"})).await.unwrap()).await;
+    assert_eq!(unsure["pinyin_receipt"]["assessment"]["kind"], "uncertain");
+    let reply = response_json(post(5, "pinyin-assess", json!({"take":4,"assessment":"clear"})).await.unwrap()).await;
+    assert!(reply["pinyin_receipt"]["assessment"].is_null());
+    let audio = jobs::takes_dir(&paths, "book").join("line-4.flac");
+    let mut bytes = std::fs::read(&audio).unwrap();
+    bytes[5] ^= 1;
+    std::fs::write(audio, bytes).unwrap();
+    assert_eq!(read(6).await.unwrap().status(), StatusCode::CONFLICT);
+    let mut replaced = stored.clone();
+    replaced.chapters[0].blocks[0].takes.last_mut().unwrap().created += 1;
+    assert!(!stored.pinyin_receipts[0].matches("book", &replaced));
+    replaced = stored.clone();
+    replaced.chapters[0].blocks[0].text.push('。');
+    assert!(!stored.pinyin_receipts[0].matches("book", &replaced));
 }
 
 #[tokio::test]
