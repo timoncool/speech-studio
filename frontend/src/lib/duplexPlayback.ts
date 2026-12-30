@@ -1,4 +1,5 @@
-import { api, ApiError, BASE, postCoded, requestSetupDetails } from "./api";
+import { api, ApiError, requestSetupDetails } from "./api";
+import { nextNative, openNative, reportNative } from "./nativeDuplex";
 import { aloudPlayback, type DuplexReply } from "./livePlayback";
 import { modelRoutes, resolveProfile, targetProblem, type ModelRoute } from "./modelRoutes";
 import type { NativeSession } from "./talk";
@@ -45,11 +46,8 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
   conversation?: (kind: "start" | "text" | "end", text?: string) => void) {
   const { session_id, epoch, profile, output_rate } = session;
   const player = aloudPlayback();
-  if (!player || !session_id?.trim() || !Number.isSafeInteger(epoch) || epoch <= lastEpoch ||
-      session.input !== "pcm16" || session.output !== "pcm16" || session.starting !== true ||
-      session.input_rate !== (profile === HARU ? 24000 : 16000) || output_rate !== (profile === HARU ? 24000 : 48000))
+  if (!player || epoch <= lastEpoch)
     throw new ApiError("invalid_response", "duplex");
-  const source = new EventSource(`${BASE}/speech/live?profile=${profile}&session_id=${encodeURIComponent(session_id)}&epoch=${epoch}`);
   lastEpoch = epoch;
   let current: DuplexReply | undefined;
   const draining = new Map<string, DuplexReply>();
@@ -61,44 +59,42 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
   const stream = player.openDuplex("session", session_id, epoch, async (reply, played_frames, interrupted) => {
     if (closed || epoch !== lastEpoch) return;
     if (interrupted) {
-      if (profile !== HARU || !cuts.delete(reply.reply_id)) return;
+      if (profile !== HARU || !cuts.has(reply.reply_id)) return;
     } else if (reply !== current && draining.get(reply.reply_id) !== reply) return;
     try {
-      const result = await postCoded<{ played_frames: number }>("/speech/listen/playback",
-        { session_id, epoch, reply_id: reply.reply_id, played_frames, interrupted });
-      if (result.played_frames !== played_frames) throw new ApiError("invalid_response", "played_frames");
+      await reportNative(session, reply.reply_id, played_frames, interrupted);
+      if (interrupted) {
+        cuts.delete(reply.reply_id);
+        finish();
+      }
     } catch (error) {
       // A rejected in-flight progress report must not poison the cut queued behind it.
-      if (!closed && epoch === lastEpoch && (interrupted || reply === current || draining.get(reply.reply_id) === reply)) throw error;
+      if (!closed && epoch === lastEpoch && (interrupted || reply === current || draining.get(reply.reply_id) === reply)) {
+        close();
+        ended(error);
+        throw error;
+      }
       console.warn("Late duplex playback response");
     }
   }, output_rate);
   const close = () => {
+    if (closed) return;
     closed = true;
-    source.close();
     stream.stop();
   };
-  source.onopen = () => {
-    if (!closed && epoch === lastEpoch) confirmed();
-  };
-  source.onerror = () => {
-    if (closed || ending || epoch !== lastEpoch) return;
+  const finish = () => {
+    if (!ending || closed || draining.size || cuts.size || epoch !== lastEpoch) return;
     close();
-    ended(new ApiError("invalid_response", "duplex"));
+    ended();
   };
-  source.onmessage = message => {
-    if (closed || ending || epoch !== lastEpoch) return;
-    try {
-      const event = JSON.parse(message.data);
+  const handle = (event: Awaited<ReturnType<typeof nextNative>>) => {
       if (event.session_id !== session_id || event.epoch !== epoch || event.seq <= seq) return;
       if (!Number.isSafeInteger(event.seq)) throw new ApiError("invalid_response", "seq");
       seq = event.seq;
       const { reply_id } = event;
       if (event.kind === "session_end") {
-        if (draining.size) {
-          ending = true;
-          source.close();
-        } else { close(); ended(); }
+        ending = true;
+        finish();
         return;
       }
       if (event.kind === "error") throw new ApiError(event.reason_code, "duplex");
@@ -113,7 +109,7 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
         conversation?.("start");
       } else if (event.kind === "yield" && draining.has(reply_id)) {
         if (profile === HARU && event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
-        if (event.receipt_required === true) cuts.add(reply_id);
+        if (profile === HARU) cuts.add(reply_id);
         stream.yield(draining.get(reply_id)!);
         draining.delete(reply_id);
         if (!current && !draining.size) conversation?.("end");
@@ -128,7 +124,7 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
           stream.pcm(current, event.frame_index, Int16Array.from(event.samples));
         } else if (event.kind === "yield") {
           if (profile === HARU && event.receipt_required !== true) throw new ApiError("invalid_response", "receipt_required");
-          if (event.receipt_required === true) cuts.add(reply_id);
+          if (profile === HARU) cuts.add(reply_id);
           stream.yield(current);
           current = undefined;
           conversation?.("end");
@@ -139,14 +135,27 @@ export function subscribeDuplex(session: NativeSession, confirmed: () => void, e
           stream.end(reply, () => {
             if (closed || epoch !== lastEpoch || !draining.delete(reply_id)) return;
             if (!current && !draining.size) conversation?.("end");
-            if (ending && !draining.size) { close(); ended(); }
+            finish();
           });
         }
       }
+  };
+  const pull = async () => {
+    try {
+      await openNative(session);
+      if (closed || epoch !== lastEpoch) return;
+      confirmed();
+      while (!closed && !ending && epoch === lastEpoch) {
+        const event = await nextNative(session);
+        if (closed || epoch !== lastEpoch) return;
+        handle(event);
+      }
     } catch (error) {
+      if (closed || epoch !== lastEpoch) return;
       close();
       ended(error);
     }
   };
+  void pull();
   return close;
 }

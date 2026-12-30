@@ -261,6 +261,7 @@ struct Shell {
     port: std::sync::atomic::AtomicU16,
     asking: std::sync::atomic::AtomicBool,
     leases: acting_settings::EditorLeases,
+    players: acting_settings::duplex::Players,
 }
 
 fn sync_autostart_on_exit(shell: Option<&Shell>, sync: impl FnOnce(&std::path::Path)) {
@@ -497,6 +498,8 @@ pub fn run() {
             acting_settings::author_ipa,
             acting_settings::acting_restart,
             acting_settings::author_dictionary,
+            acting_settings::duplex::live_duplex,
+            acting_settings::duplex::live_depart,
         ])
         .setup(move |app| {
             // axum-бэкенд поднимается В ЭТОМ ЖЕ процессе на фоновом потоке — ОДИН exe, без speech-server.exe-сайдкара.
@@ -547,6 +550,11 @@ pub fn run() {
             )
             .initialization_script(runtime_version_script(service::app_version()))
             .initialization_script(acting_settings::main_bridge_script(port))
+            .on_page_load(|window, payload| {
+                if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                    window.state::<Shell>().players.invalidate();
+                }
+            })
             .title(format!("Speech Studio {}", app.package_info().version))
             .inner_size(1600.0, 1040.0)
             .min_inner_size(1280.0, 800.0)
@@ -588,6 +596,9 @@ pub fn run() {
         .build(context)
         .expect("ошибка запуска Tauri")
         .run(move |app, event| match &event {
+            tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "main" => {
+                app.state::<Shell>().players.invalidate();
+            }
             tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::CloseRequested { api, .. }, .. } if label == "main" => {
                 api.prevent_close();
                 let app = app.clone();

@@ -20,7 +20,8 @@ pub(crate) use jobs::ListenPaths;
 pub(crate) use project::{summary, ListenProject, KIND};
 #[cfg(test)]
 pub(crate) use project::{Line, Word};
-pub(crate) use recording::{recording, stop_recording, stop_response as stop_recording_response};
+pub(crate) use api::start_input;
+pub(crate) use recording::{recording, stop_recording, stop_recording_if, StopError, stop_response as stop_recording_response};
 pub(crate) use source::{create_from_source, file_key, project_of_file, stem};
 pub(crate) use speakers::speakers_audio;
 pub(crate) use storage::{load, project_dir, save, source_path};

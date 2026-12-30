@@ -4,6 +4,7 @@ import type { SampleRef } from "./performance/types";
 import type { SavedRoleManners } from "./performance/roleStyles";
 import { ROLE_CHANGED } from "./mcpBridge";
 import type { NativeProfile } from "./talkPrefs";
+import { muteNative, startNative, stopNative } from "./nativeDuplex";
 
 export type NativeSession = {
   session_id: string; epoch: number; profile: NativeProfile; input_rate: number; output_rate: 24000 | 48000;
@@ -116,12 +117,12 @@ export const talkApi = {
     if (result.pid !== pid || result.promoted !== true) throw new ApiError("invalid_response", "promote");
   },
   listenStart: (lang: string, device?: string, engine?: string, profile?: NativeProfile) =>
-    postCoded<{ pid: string; turn?: { mode: string; downloading: boolean; note: string | null } } & Partial<NativeSession>>(
-      "/speech/listen", profile ? { profile } : { lang, device, engine }),
-  listenStop: (session?: NativeSession) => sendCoded<unknown>("DELETE", "/speech/listen" + (session
-    ? `?session_id=${encodeURIComponent(session.session_id)}&epoch=${session.epoch}` : "")),
-  toggleMute: (session?: NativeSession) => postCoded<{ muted: boolean }>("/speech/listen/mute",
-    { toggle: true, session_id: session?.session_id, epoch: session?.epoch }),
+    profile !== undefined ? startNative(profile) :
+      postCoded<{ pid: string; turn?: { mode: string; downloading: boolean; note: string | null } }>(
+        "/speech/listen", { lang, device, engine }),
+  listenStop: (session?: NativeSession) => session ? stopNative(session) : sendCoded<unknown>("DELETE", "/speech/listen"),
+  toggleMute: (session?: NativeSession) => session ? muteNative(session) :
+    postCoded<{ muted: boolean }>("/speech/listen/mute", { toggle: true }),
   type: (text: string) => postCoded<{ ok: boolean }>("/speech/listen/text", { text }),
   heard: () => getCodedPolled<LiveHeard>("/listen/record/live"),
   level: () => getCodedPolled<{ level: number }>("/record/level"),

@@ -6,6 +6,8 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Live now sends Haru and Amphion sessions through the verified main window. The Live button checks the selected package before opening the microphone; leaving the page releases only the recording it owns. Keep classic Live, text responses and playback receipts separate.
+
 - VoxCPM2 training now checks the complete voxr runner archive inventory, including the required notices and licenses, independently of the model payload.
 
 - Voice trials can use the selected slice and its transcript with Fish S2 Pro without enabling a reference cache. Mat-TTS uses Russian timbre only. Reject incomplete, repeated or truncated batch audio.

@@ -11,8 +11,16 @@ pub fn recording() -> Option<String> {
 }
 /// Stop the microphone and finalize the Listening project, including its live transcript.
 pub(crate) async fn stop_recording(workspace: &std::path::Path) -> Result<Value, StopError> {
-    let Some(pid) = RECORDING.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return Err(StopError::NotRecording);
+    stop_recording_if(workspace, None).await
+}
+
+pub(crate) async fn stop_recording_if(workspace: &std::path::Path, expected: Option<&str>) -> Result<Value, StopError> {
+    let pid = {
+        let mut slot = RECORDING.lock().unwrap_or_else(|e| e.into_inner());
+        if expected.is_some() && expected != slot.as_deref() {
+            return Err(StopError::NotRecording);
+        }
+        slot.take().ok_or(StopError::NotRecording)?
     };
     let ws = workspace.to_path_buf();
     let res = tokio::task::spawn_blocking(crate::app::carry(move || {

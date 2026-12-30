@@ -3,13 +3,18 @@ import { afterEach, expect, it, vi } from "vitest";
 import AssistantPanel from "../src/components/AssistantPanel";
 import TalkControls from "../src/components/talk/TalkControls";
 import { useTalk } from "../src/components/talk/useTalk";
-import { LivePlayer } from "../src/lib/livePlayback";
+import { LivePlayer, useAloudPlayback } from "../src/lib/livePlayback";
+import { bindDuplex, type DuplexInvoke } from "../src/lib/nativeDuplex";
 import { AmphionSupport, setTalkPrefs } from "../src/lib/talkPrefs";
 import { mount } from "./support/mounted";
 
 function Controls() {
+  useAloudPlayback();
   return h(TalkControls, { talk: useTalk({ fed: false }) });
 }
+
+const invoke = vi.fn<DuplexInvoke>();
+bindDuplex(invoke, () => true, vi.fn());
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -20,6 +25,15 @@ afterEach(() => {
 it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
   const requests: RequestInit[] = [];
   const calls: string[] = [];
+  invoke.mockReset().mockImplementation(async (op, body) => {
+    if (op === "start") return { ...body, session_id: "a", epoch: 1, input: "pcm16", output: "pcm16",
+      input_rate: 16000, output_rate: 48000, starting: true };
+    if (op === "open") return { ok: true };
+    if (op === "next") return new Promise(() => {});
+    if (op === "mute") return { session_id: "a", epoch: 1, muted: true };
+    if (op === "stop") return { ...body, stopped: true };
+    throw new Error(op);
+  });
   const sources = new Set<object>();
   let subscriptions = 0;
   vi.stubGlobal("EventSource", class {
@@ -67,6 +81,7 @@ it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
   await ui.rerender(view(1));
   expect(choice().value).toBe(mode === "duplex" ? profile : "");
   expect(requests).toHaveLength(0);
+  expect(invoke).not.toHaveBeenCalled();
   expect(mic).not.toHaveBeenCalled();
   const live = ui.container.querySelector<HTMLButtonElement>("button[data-person-only]")!;
   expect(live.getAttribute("aria-label")).toBeTruthy();
@@ -76,18 +91,18 @@ it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
     await act(async () => { button.dispatchEvent(event); });
   };
   await click(live);
-  expect(requests.map(r => r.method)).toEqual(["POST"]);
-  const body = JSON.parse(String(requests[0].body));
   if (mode === "duplex") {
-    expect(body.profile).toBe(profile);
-    expect(body).not.toHaveProperty("engine");
+    expect(requests).toHaveLength(0);
+    expect(invoke.mock.calls[0]).toEqual(["start", { profile }]);
   } else {
+    expect(requests.map(r => r.method)).toEqual(["POST"]);
+    const body = JSON.parse(String(requests[0].body));
     expect(body.engine).toBe("whisper");
     expect(body).not.toHaveProperty("profile");
   }
   await click(ui.container.querySelector('button[aria-pressed="false"]')!);
   expect(ui.container.querySelector('button[aria-pressed="true"]')).toBeTruthy();
-  expect(calls.filter(path => path === "/speech/listen/mute")).toHaveLength(1);
+  expect(calls.filter(path => path === "/speech/listen/mute")).toHaveLength(mode === "duplex" ? 0 : 1);
   await click(live);
   expect(sources.size).toBe(1);
   expect(subscriptions).toBe(1);
@@ -95,7 +110,12 @@ it.each(["duplex", "classic", "absent"])("explicit Live: %s", async mode => {
   await ui.unmount();
   expect(calls).toHaveLength(count);
   expect(sources.size).toBe(0);
-  expect(requests.map(r => r.method)).toEqual(["POST", "DELETE"]);
+  expect(requests.map(r => r.method)).toEqual(mode === "duplex" ? [] : ["POST", "DELETE"]);
+  const session = { session_id: "a", epoch: 1 };
+  expect(invoke.mock.calls).toEqual(mode === "duplex" ? [
+    ["start", { profile }], ["open", { ...session, profile }], ["next", session],
+    ["mute", { ...session, toggle: true }], ["stop", session],
+  ] : []);
   expect(mic).not.toHaveBeenCalled();
 });
 

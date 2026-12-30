@@ -6,6 +6,10 @@ import { useTalk } from "../../src/components/talk/useTalk";
 import { useAloudPlayback } from "../../src/lib/livePlayback";
 import { AMPHION, AmphionSupport, HARU, proposeProfile, setTalkPrefs, talkPrefs } from "../../src/lib/talkPrefs";
 import { mount } from "../support/mounted";
+import { bindDuplex, type DuplexInvoke } from "../../src/lib/nativeDuplex";
+
+const invoke = vi.fn<DuplexInvoke>();
+bindDuplex(invoke, () => true, vi.fn());
 
 function Live() {
   useAloudPlayback();
@@ -41,38 +45,47 @@ async function fixture(sampleRate: number, failure = "") {
   const calls: string[] = [];
   const starts: unknown[] = [];
   const receipts: unknown[] = [];
-  const acknowledge = vi.fn(async (frames: number) => Response.json({ played_frames: frames }));
+  const acknowledge = vi.fn(async (frames: number) => ({ played_frames: frames }));
+  let deliver!: (event: unknown) => void;
+  const streams: { close: () => void }[] = [];
+  invoke.mockImplementation(async (operation, body) => {
+    if (operation === "start") {
+      calls.push("start");
+      starts.push(body);
+      if (failure === "denied") throw "player_required";
+      return { ...session, profile: HARU, starting: true, input: "pcm16", output: "pcm16",
+        input_rate: 24000, output_rate: 24000, epoch: failure === "stale" ? -1 : epoch };
+    }
+    if (operation === "open") {
+      streams.push({ close: vi.fn() });
+      return { ok: true };
+    }
+    if (operation === "next") return new Promise(resolve => { deliver = resolve; });
+    if (operation === "playback") {
+      calls.push("playback");
+      receipts.push(body);
+      return acknowledge(body.played_frames as number);
+    }
+    if (operation === "stop") {
+      calls.push("stop");
+      streams[0].close();
+      return { ...session, stopped: true };
+    }
+    throw new Error(operation);
+  });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     const path = new URL(url, location.href).pathname;
     if (path === "/setup/status") return Response.json({ engine_capabilities: { schema: 1, routes: [route] } });
     if (path === "/chat/models") return Response.json({ assistant: "openrouter", models: [], default: null, has_key: false });
     if (path.startsWith("/speech/listen")) calls.push(init.method + " " + path);
-    if (path === "/speech/listen" && init.method === "POST") {
-      starts.push(JSON.parse(String(init.body)));
-      if (failure === "denied") return Response.json({ error: "player_required" }, { status: 403 });
-      return Response.json({ ...session, profile: HARU, starting: true, input: "pcm16", output: "pcm16",
-        input_rate: 24000, output_rate: 24000, epoch: failure === "stale" ? -1 : epoch });
-    }
-    if (path === "/speech/listen/playback") {
-      const body = JSON.parse(String(init.body));
-      receipts.push(body);
-      return acknowledge(body.played_frames);
-    }
     return Response.json({ running: false, lines: [] });
   });
-  class Source {
+  vi.stubGlobal("EventSource", class {
     close = vi.fn();
-    onmessage?: (message: { data: string }) => void;
-    onopen?: () => void;
     constructor(url: string) {
-      if (url.includes("profile=")) {
-        streams.push(this);
-        queueMicrotask(() => this.onopen?.());
-      }
+      if (url.includes("profile=")) throw new Error(url);
     }
-  }
-  const streams: Source[] = [];
-  vi.stubGlobal("EventSource", Source);
+  });
   const mic = vi.fn();
   vi.stubGlobal("navigator", Object.create(navigator, { mediaDevices: { value: { getUserMedia: mic } } }));
   const nodes: { at: number; stop: ReturnType<typeof vi.fn>; data: Float32Array; rate: number }[] = [];
@@ -114,12 +127,12 @@ async function fixture(sampleRate: number, failure = "") {
     await act(async () => { button.dispatchEvent(event); });
   }
   let seq = 0;
-  function emit(kind: string, reply_id: string, extra = {}) {
-    streams[0].onmessage!({ data: JSON.stringify({ ...session, seq: ++seq, kind, reply_id, ...extra }) });
+  async function emit(kind: string, reply_id: string, extra = {}) {
+    await act(async () => { deliver({ ...session, seq: ++seq, kind, reply_id, ...extra }); });
   }
-  function play(id: string, sample: number) {
-    emit("reply_start", id);
-    emit("pcm", id, { sample_rate: 24000, frame_index: 0, samples: Array(3200).fill(sample) });
+  async function play(id: string, sample: number) {
+    await emit("reply_start", id);
+    await emit("pcm", id, { sample_rate: 24000, frame_index: 0, samples: Array(3200).fill(sample) });
   }
   return { ui, view, select, choose, click, emit, play, session, nodes, clock, starts, calls, streams, mic, receipts, acknowledge };
 }
@@ -131,10 +144,10 @@ it.each([44100, 48000])("reports 12 seconds and the final audible second after H
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let output = 0;
   f.clock.getOutputTimestamp = () => ({ contextTime: output });
-  f.emit("reply_start", "long");
+  await f.emit("reply_start", "long");
   const samples = Array(24000).fill(100);
   for (let second = 0; second < 13; second++) {
-    f.emit("pcm", "long", { sample_rate: 24000, frame_index: second * 24000, samples });
+    await f.emit("pcm", "long", { sample_rate: 24000, frame_index: second * 24000, samples });
   }
   f.clock.currentTime = 0.5;
   await vi.advanceTimersByTimeAsync(100);
@@ -146,7 +159,7 @@ it.each([44100, 48000])("reports 12 seconds and the final audible second after H
     expect(f.receipts).toHaveLength(tick);
     expect(f.receipts.at(-1)).toEqual({ ...f.session, reply_id: "long", played_frames: tick * 6000, interrupted: false });
   }
-  f.emit("reply_end", "long", { frames: 13 * 24000 });
+  await f.emit("reply_end", "long", { frames: 13 * 24000 });
   // Producer completion is not a receipt. With a stationary clock none of the
   // remaining second can be credited; then report precisely the heard tail.
   await vi.advanceTimersByTimeAsync(250);
@@ -171,19 +184,21 @@ it.each([200, 409])("serializes a single cut behind late progress (%i) and drops
   await f.click();
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const warning = vi.spyOn(console, "warn").mockImplementation(() => {});
-  let settle!: (response: Response) => void;
-  f.acknowledge.mockImplementationOnce(() => new Promise(resolve => { settle = resolve; }));
-  f.play("old", 10);
+  let settle!: () => void;
+  f.acknowledge.mockImplementationOnce(() => new Promise((resolve, reject) => {
+    settle = () => status === 200 ? resolve({ played_frames: 1200 }) : reject("stale_reply");
+  }));
+  await f.play("old", 10);
   f.clock.currentTime = 0.1;
   await vi.advanceTimersByTimeAsync(50);
   f.clock.currentTime = 0.125;
   await vi.advanceTimersByTimeAsync(50);
   f.clock.currentTime = 0.15;
-  f.emit("yield", "old", { receipt_required: true });
-  f.emit("yield", "old", { receipt_required: true });
-  f.play("new", 20);
+  await f.emit("yield", "old", { receipt_required: true });
+  await f.emit("yield", "old", { receipt_required: true });
+  await f.play("new", 20);
   expect(f.receipts).toEqual([{ ...f.session, reply_id: "old", played_frames: 1200, interrupted: false }]);
-  settle(Response.json(status === 200 ? { played_frames: 1200 } : { error: "stale_reply" }, { status }));
+  settle();
   await act(async () => {});
   expect(warning).toHaveBeenCalledTimes(status === 200 ? 0 : 1);
   expect(f.receipts[1]).toEqual({ ...f.session, reply_id: "old", played_frames: 2400, interrupted: true });
@@ -203,8 +218,8 @@ it("stops playback and surfaces rejection of active progress", async () => {
   vi.spyOn(console, "error").mockImplementation(() => {});
   const failed = vi.fn();
   window.addEventListener("speech:aloud-error", failed, { once: true });
-  f.acknowledge.mockResolvedValueOnce(Response.json({ error: "invalid_frames" }, { status: 400 }));
-  f.play("bad", 10);
+  f.acknowledge.mockRejectedValueOnce("invalid_frames");
+  await f.play("bad", 10);
   f.clock.currentTime = 0.1;
   await act(async () => { await vi.advanceTimersByTimeAsync(150); });
   expect(failed).toHaveBeenCalledTimes(1);
@@ -225,30 +240,30 @@ it.each([48000, 44100])("two corrections at %i Hz", async rate => {
   expect(talkPrefs().profile).toBe(HARU);
   for (const [index, frames] of [2100, 470].entries()) {
     const id = String(index);
-    f.play(id, index ? -8192 : 16384);
+    await f.play(id, index ? -8192 : 16384);
     const node = f.nodes[index];
     expect(node.rate).toBe(24000);
     expect(node.data).toEqual(new Float32Array(3200).fill(index ? -0.25 : 0.5));
     expect(node.at).toBeGreaterThan(f.clock.currentTime);
-    f.emit("yield", id, { epoch: epoch - 1 });
-    if (index) f.emit("yield", "0");
+    await f.emit("yield", id, { epoch: epoch - 1 });
+    if (index) await f.emit("yield", "0");
     expect(node.stop).not.toHaveBeenCalled();
     f.clock.currentTime = (Math.ceil((node.at + frames / 24000) * rate) + 0.1) / rate;
-    f.emit("yield", id, { receipt_required: true });
+    await f.emit("yield", id, { receipt_required: true });
     expect(node.stop).toHaveBeenCalledTimes(1);
-    f.play(id, 32767);
+    await f.play(id, 32767);
     expect(f.nodes).toHaveLength(index + 1);
     await act(async () => {});
     expect(f.receipts[index]).toEqual({ ...f.session, reply_id: id, played_frames: frames, interrupted: true });
   }
-  f.play("third", 4096);
+  await f.play("third", 4096);
   expect(f.nodes[2].data[0]).toBe(0.125);
   expect(f.streams).toHaveLength(1);
   expect(f.streams[0].close).not.toHaveBeenCalled();
-  expect(f.calls).toEqual(["POST /speech/listen", "POST /speech/listen/playback", "POST /speech/listen/playback"]);
+  expect(f.calls).toEqual(["start", "playback", "playback"]);
   await f.click();
   await f.ui.unmount();
-  expect(f.calls.filter(call => call.startsWith("DELETE"))).toEqual(["DELETE /speech/listen"]);
+  expect(f.calls).toEqual(["start", "playback", "playback", "stop"]);
   expect(f.receipts).toHaveLength(2);
 });
 
@@ -268,7 +283,7 @@ it.each(["denied", "stale"])("keep confirmed choice on %s", async failure => {
   await f.ui.unmount();
   const restored = await mount(f.view);
   expect(restored.container.querySelector<HTMLSelectElement>("select[name=liveProfile]")!.value).toBe(AMPHION);
-  expect(f.calls).toEqual(["POST /speech/listen"]);
+  expect(f.calls).toEqual(["start"]);
   await restored.unmount();
 });
 
@@ -276,13 +291,13 @@ it("does not count muted or suspended output", async () => {
   const f = await fixture(48000);
   await f.choose(HARU);
   await f.click();
-  f.play("quiet", 1);
+  await f.play("quiet", 1);
   f.clock.currentTime = 0.1;
   await act(async () => setTalkPrefs({ muted: true }));
   f.clock.currentTime = 0.14;
   await act(async () => setTalkPrefs({ muted: false }));
   f.clock.state = "suspended";
-  f.emit("yield", "quiet", { receipt_required: true });
+  await f.emit("yield", "quiet", { receipt_required: true });
   await act(async () => {});
   expect(f.receipts).toEqual([expect.objectContaining({ played_frames: 1200 })]);
   await f.click();

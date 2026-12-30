@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   player.speaking = false;
   vi.mocked(talkApi.session).mockReset();
+  vi.mocked(talkApi.listenStop).mockResolvedValue(undefined);
   vi.mocked(talkApi.heard).mockResolvedValue(listening);
   vi.mocked(onLiveEvents).mockImplementation((listener) => { emit = listener; return unsubscribe; });
   vi.mocked(receiveTalkFeed).mockImplementation((listener) => { feed = listener; return disconnect; });
@@ -98,7 +99,8 @@ describe("Live conversation turns", () => {
     await act(async () => { await startMic(); });
     const [, confirm, ended] = vi.mocked(subscribeDuplex).mock.calls[0];
     const next = {};
-    proposeProfile(next);
+    await act(async () => { proposeProfile(next); });
+    expect(talkApi.listenStop).toHaveBeenCalledExactlyOnceWith(native);
     await act(async () => { await startMic(); confirm(); });
     expect(talkApi.listenStart).toHaveBeenCalledOnce();
     expect(setTalkPrefs).not.toHaveBeenCalled();

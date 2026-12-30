@@ -8,7 +8,8 @@ import * as editor from "../src/acting-editor";
 vi.mock("../src/lib/i18n", () => ({ default: { t: (key: string) => key } }));
 
 const allowedExports = [
-  "canRestartActing", "connectActing", "onSpeechDeparture", "readActing",
+  "canRestartActing", "connectActing", "connectDuplex", "duplexReady",
+  "onDuplexDeparture", "onSpeechDeparture", "readActing",
   "restartActing", "saveActing", "speechReady",
 ];
 const current = { m1: false, m2: false };
@@ -26,13 +27,19 @@ afterEach(() => {
 
 it("tracks synchronous departures from the application's store and page", () => {
   const departed = vi.fn();
+  const liveLeft = vi.fn();
+  editor.onDuplexDeparture(liveLeft);
   editor.onSpeechDeparture(departed);
   const { setStage, setMode } = useStore.getState();
   expect(editor.speechReady()).toBe(false);
   setStage("ready");
   expect(editor.speechReady()).toBe(true);
   setMode("talk");
+  expect(editor.duplexReady()).toBe(true);
+  expect(editor.speechReady()).toBe(false);
   setMode("speech");
+  expect(editor.duplexReady()).toBe(false);
+  expect(liveLeft).toHaveBeenCalledTimes(1);
   expect(departed).toHaveBeenCalledTimes(1);
   setStage("offline");
   setStage("setup");

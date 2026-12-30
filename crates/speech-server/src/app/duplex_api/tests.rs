@@ -2,7 +2,7 @@ use super::*;
 use axum::{body::Body, extract::Request as HttpRequest, routing::{get, post}, Router};
 use tower::ServiceExt;
 
-fn api(root: &std::path::Path, sessions: Sessions) -> Router {
+pub(super) fn api(root: &std::path::Path, sessions: Sessions) -> Router {
     Router::new()
         .route("/speech/listen", post(start).delete(stop))
         .route("/speech/live", get(events))
@@ -44,6 +44,15 @@ async fn classic_and_native_consent() {
     }
     let answer = send(&api, external("/speech/listen",json!({"profile":UNIT}),false), StatusCode::CONFLICT).await;
     assert_eq!(answer["error"], "mic_off");
+    assert!(crate::listening::recording().is_none());
+    let owner = AppState::live_player();
+    let request = owner.request(8797, Method::POST, "/speech/listen", Some(json!({"profile":UNIT}))).unwrap();
+    let answer = send(&api, request, StatusCode::CONFLICT).await;
+    assert_ne!(answer["error"], "mic_off", "the trusted action must preflight the actual package");
+    assert_ne!(answer["error"], "record_failed");
+    assert!(crate::listening::recording().is_none());
+    owner.0.lock().unwrap().revoked = true;
+    assert!(matches!(capture::acquire(&AppState::new(root.path()), &owner, None).await, Err("session_closed")));
     assert!(crate::listening::recording().is_none());
 }
 
@@ -235,7 +244,9 @@ async fn session_mute_and_stop() {
     let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
     let path = "/speech/listen/mute";
     let body = |muted: bool| json!({"session_id":session.id,"epoch":session.epoch,"muted":muted});
-    send(&api,external(path,body(true),true),StatusCode::OK).await;
+    send(&api,external(path,body(true),true),StatusCode::FORBIDDEN).await;
+    assert!(!session.native.muted());
+    send(&api,owner.request(8797,Method::POST,path,Some(body(true))).unwrap(),StatusCode::OK).await;
     for agent in [true,false] {
         send(&api,external(path,body(false),agent),StatusCode::FORBIDDEN).await;
         assert!(session.native.muted());
@@ -245,6 +256,12 @@ async fn session_mute_and_stop() {
     let stop = |epoch| owner.request(8797,Method::DELETE,
         &format!("/speech/listen?session_id={}&epoch={epoch}",session.id),None).unwrap();
     send(&api,stop(session.epoch+1),StatusCode::CONFLICT).await;
+    let mut forged = stop(session.epoch);
+    forged.extensions_mut().remove::<LivePlayer>();
+    send(&api,forged,StatusCode::FORBIDDEN).await;
+    let mut foreign = stop(session.epoch);
+    foreign.extensions_mut().insert(AppState::live_player());
+    send(&api,foreign,StatusCode::FORBIDDEN).await;
     assert!(!session.native.stop.load(std::sync::atomic::Ordering::Acquire));
     send(&api,stop(session.epoch),StatusCode::OK).await;
     assert!(session.native.stop.load(std::sync::atomic::Ordering::Acquire));

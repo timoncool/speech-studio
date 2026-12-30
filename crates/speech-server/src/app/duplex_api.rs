@@ -10,6 +10,8 @@ use axum::{
     Extension, Json,
 };
 use serde_json::{json, Value};
+mod bridge;
+pub use bridge::NativeDuplex;
 use std::{collections::HashMap, convert::Infallible, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 #[cfg(test)]
@@ -67,12 +69,20 @@ mod tests {
 }
 
 #[derive(Clone)]
-pub struct LivePlayer(Arc<()>);
+pub struct LivePlayer(Arc<Mutex<PlayerState>>);
+
+#[derive(Default)]
+struct PlayerState {
+    revoked: bool,
+    session: std::sync::Weak<Session>,
+    #[cfg(test)]
+    router: Option<axum::Router>,
+}
 
 impl AppState {
     /// Keep this handle inside the native shell, one per verified output window.
     pub fn live_player() -> LivePlayer {
-        LivePlayer(Arc::new(()))
+        LivePlayer(Arc::default())
     }
 }
 
@@ -80,6 +90,14 @@ impl LivePlayer {
     /// Dispatch through the embedded server only; HTTP cannot carry the player capability.
     pub async fn dispatch(&self, method: Method, uri: &str, body: Option<Value>) -> Result<Response, &'static str> {
         use tower::ServiceExt;
+        #[cfg(test)]
+        {
+            let router = self.0.lock().unwrap().router.clone();
+            if let Some(api) = router {
+                let request = self.request(8797, method, uri, body)?;
+                return Ok(api.oneshot(request).await.expect("infallible router"));
+            }
+        }
         let port = super::service::bound_port().ok_or("live_unavailable")?;
         let api = super::PERFORMANCE_API.get().ok_or("live_unavailable")?;
         let request = self.request(port, method, uri, body)?;
@@ -152,9 +170,12 @@ impl Receipt {
 #[derive(Clone, Default)]
 pub(super) struct Sessions(Arc<Mutex<Option<Arc<Session>>>>);
 
+mod capture;
+
 struct Session {
     owner: LivePlayer,
     pid: String,
+    capture: Option<capture::Capture>,
     id: String,
     epoch: u64,
     native: Arc<Native>,
@@ -187,7 +208,7 @@ impl Session {
         use std::sync::atomic::{AtomicU64, Ordering};
         static EPOCH: AtomicU64 = AtomicU64::new(1);
         Self {
-            owner, pid, id: uuid::Uuid::new_v4().to_string(),
+            owner, pid, capture: None, id: uuid::Uuid::new_v4().to_string(),
             epoch: EPOCH.fetch_add(1, Ordering::Relaxed),
             native: Arc::new(Native::default()), began: Instant::now(),
             output: Mutex::default(),
@@ -200,7 +221,7 @@ impl Session {
 
     fn info(&self) -> Response {
         let output = self.output.lock().unwrap();
-        let reason = output.error.or((output.stopped || output.finished).then_some("session_closed"));
+        let reason = output.error.or(output.stopped.then_some("session_closed"));
         let status = if reason.is_some() { StatusCode::CONFLICT } else { StatusCode::OK };
         (status, Json(json!({
             "session_id":self.id, "epoch":self.epoch, "profile":if output.haru { HARU } else { UNIT }, "pid":self.pid,
@@ -212,7 +233,7 @@ impl Session {
     }
 
     fn cancel(&self) {
-        let mut output = self.output.lock().unwrap();
+        let mut output = self.output.lock().unwrap_or_else(|p| p.into_inner());
         output.stopped = true;
         output.reply = None;
         self.native.cancel();
@@ -279,10 +300,9 @@ pub(super) async fn start(
             let mut slot = sessions.0.lock().unwrap();
             if let Some(session) = slot.as_ref() {
                 let output = session.output.lock().unwrap();
-                if output.haru && !output.stopped && (!output.finished || output.draining()) { return unavailable("busy"); }
-                let finished_haru = output.haru && (output.stopped || output.finished);
+                if !output.stopped && (!output.finished || output.draining()) { return unavailable("busy"); }
                 drop(output);
-                if finished_haru { slot.take(); }
+                slot.take();
             }
         }
         return talk::listen_start(State(st), headers, body).await;
@@ -301,13 +321,21 @@ pub(super) async fn start(
                 output.finished || output.stopped
             };
             if !closed || player.is_none() || headers.contains_key("x-speech-agent") || super::agent::by_agent(&headers) {
+                if player.is_some() {
+                    if !session.owns(&player, &headers) { return denied(); }
+                    let mut state = session.owner.0.lock().unwrap();
+                    if state.revoked { return denied(); }
+                    state.session = Arc::downgrade(session);
+                }
                 return session.info();
             }
             slot.take();
         }
     }
-    let Some(pid) = crate::listening::recording() else { return unavailable("mic_off") };
-    let Some(Extension(owner)) = player else { return denied() };
+    let prior = crate::listening::recording();
+    let Some(Extension(owner)) = player else {
+        return if prior.is_none() { unavailable("mic_off") } else { denied() };
+    };
     if headers.contains_key("x-speech-agent") || super::agent::by_agent(&headers) { return denied(); }
     if crate::listening::recognition::state()["running"] == true { return unavailable("busy"); }
     let check = st.clone();
@@ -316,19 +344,41 @@ pub(super) async fn start(
         Ok(Err(reason)) => return unavailable(reason),
         Err(_) => return unavailable("probe_failed"),
     };
-    let session = Arc::new(Session::new(owner, pid));
+    let (pid, capture) = match capture::acquire(&st, &owner, prior).await {
+        Ok(opened) => opened,
+        Err(reason) => return unavailable(reason),
+    };
+    let mut opened = Session::new(owner, pid);
+    opened.capture = capture;
+    let session = Arc::new(opened);
     session.output.lock().unwrap().haru = haru;
     {
         let mut slot = sessions.0.lock().unwrap();
         if slot.is_some() { return unavailable("busy"); }
+        if crate::listening::recording().as_deref() != Some(&session.pid) { return unavailable("capture_changed"); }
+        let mut state = session.owner.0.lock().unwrap();
+        if state.revoked { return denied(); }
+        state.session = Arc::downgrade(&session);
         *slot = Some(session.clone());
     }
     let worker = session.clone();
     tokio::task::spawn_blocking(move || {
         let outcome = worker.native.run(&worker.pid, &st.repo_root, &st.models_root, build, &release);
-        let mut output = worker.output.lock().unwrap();
-        output.finished = true;
-        if !output.stopped { output.error = outcome.reason_code; }
+        {
+            let mut output = worker.output.lock().unwrap_or_else(|e| e.into_inner());
+            output.finished = true;
+            if !output.stopped { output.error = outcome.reason_code; }
+        }
+        if worker.capture.is_some() {
+            tokio::spawn(async move {
+                if let Some(input) = worker.capture.as_ref() {
+                    if let Err(reason) = input.finish().await {
+                        worker.output.lock().unwrap_or_else(|p| p.into_inner()).error = Some(reason);
+                        tracing::error!(reason, "failed to finalize Live recording");
+                    }
+                }
+            });
+        }
     });
     session.info()
 }
@@ -369,7 +419,7 @@ pub(super) async fn playback(
 
 impl Output {
     fn draining(&self) -> bool {
-        self.finished && self.watching && !self.stopped && self.error.is_none()
+        self.finished && !self.stopped && self.error.is_none()
     }
 
     fn publish(&mut self, block: NativeBlock, item: NativeOutput) -> Result<Value, &'static str> {
@@ -536,7 +586,7 @@ pub(super) async fn mute(
         None => true,
         _ => return refuse(StatusCode::BAD_REQUEST, "bad_request", "muted"),
     };
-    if !muted && !session.owns(&player, &headers) {
+    if !session.owns(&player, &headers) {
         return refuse(StatusCode::FORBIDDEN, "mic_only_person", t!("mic-only-person"));
     }
     session.native.mute(muted);
@@ -545,10 +595,12 @@ pub(super) async fn mute(
 
 pub(super) async fn stop(
     State(st): State<AppState>, Extension(sessions): Extension<Sessions>, Query(q): Query<HashMap<String,String>>,
+    player: Option<Extension<LivePlayer>>, headers: HeaderMap,
 ) -> Response {
     let current = {
         let mut slot = sessions.0.lock().unwrap();
         if let Some(session) = slot.as_ref() {
+            if !session.owns(&player, &headers) { return denied(); }
             if q.get("session_id") != Some(&session.id) || q.get("epoch") != Some(&session.epoch.to_string()) {
                 return unavailable("stale_session");
             }
@@ -559,9 +611,11 @@ pub(super) async fn stop(
         slot.take()
     };
     if let Some(session) = current {
-        if crate::listening::recording().as_deref() != Some(&session.pid) {
-            return Json(json!({"session_id":session.id,"epoch":session.epoch,"stopped":true})).into_response();
+        if let Some(input) = session.capture.as_ref() {
+            if let Err(reason) = input.finish().await { return unavailable(reason); }
         }
+        // A tap on an already-running Listening recording owns only the tap.
+        return Json(json!({"session_id":session.id,"epoch":session.epoch,"stopped":true})).into_response();
     }
     talk::listen_stop(State(st)).await
 }

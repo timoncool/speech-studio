@@ -1,4 +1,5 @@
 import { useStore } from "./store";
+import { bindDuplex, type DuplexInvoke } from "./lib/nativeDuplex";
 import { connectPerformance, refreshPerformance, type PerformanceIPC } from "./lib/performance/transport";
 
 export type ActingSettings = { m1: boolean; m2: boolean };
@@ -33,6 +34,22 @@ export function onSpeechDeparture(callback: () => void): void {
   departures.add(callback);
 }
 
+// Live and the project editor occupy different routes. Neither grant is
+// transferable to the other, to Listening, or to the floating widget.
+const duplexDepartures = new Set<() => void>();
+export function duplexReady(): boolean {
+  const { stage, mode } = useStore.getState();
+  return !widget && !hidden && stage === "ready" && mode === "talk";
+}
+export function onDuplexDeparture(callback: () => void): void {
+  duplexDepartures.add(callback);
+}
+
+export function connectDuplex(invoke: DuplexInvoke): void {
+  if (widget || hidden) throw new Error("Invalid duplex connection");
+  bindDuplex(invoke, duplexReady, onDuplexDeparture);
+}
+
 function depart() {
   generation++;
   for (const callback of departures) callback();
@@ -40,6 +57,9 @@ function depart() {
 }
 
 useStore.subscribe((_, previous) => {
+  if (!widget && !hidden && previous.stage === "ready" && previous.mode === "talk" && !duplexReady()) {
+    for (const close of duplexDepartures) close();
+  }
   if (!widget && !hidden && previous.stage === "ready" && previous.mode === "speech" && !speechReady()) {
     depart();
   } else if (speechReady()) {
@@ -48,7 +68,9 @@ useStore.subscribe((_, previous) => {
 });
 window.addEventListener("pagehide", () => {
   const wasReady = speechReady();
+  const wasLive = duplexReady();
   hidden = true;
+  if (wasLive) for (const close of duplexDepartures) close();
   if (wasReady) depart();
 });
 window.addEventListener("pageshow", () => {

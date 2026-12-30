@@ -137,14 +137,24 @@ pub async fn record_start(State(st): State<AppState>, headers: HeaderMap, body: 
             return r;
         }
     }
-    // a request dropped while the microphone opens would leave it on with no recording to stop it: the opening runs to
-    // its end on its own task
+    match start_input(st, device, live, lang, engine).await {
+        Ok(pid) => Json(json!({ "pid": pid, "live": live })).into_response(),
+        Err(response) => response,
+    }
+}
+
+// The caller authorizes the request; this is the single owner of recorder startup.
+pub(crate) async fn start_input(
+    st: AppState, device: Option<String>, live: bool, lang: String, engine: String,
+) -> Result<String, Response> {
+    // Keep the open and its failure cleanup together even after an HTTP disconnect.
     let pid = crate::platform::ids::new_id();
     match tokio::spawn(open_recording(st.clone(), pid.clone(), device, live, lang, engine)).await {
-        Ok(r) => r,
+        Ok(r) if r.status().is_success() => Ok(pid),
+        Ok(r) => Err(r),
         Err(e) => {
             release_microphone(&crate::listening::project_dir(&st.workspace, &pid).join("source.wav")).await;
-            refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
+            Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string()))
         }
     }
 }

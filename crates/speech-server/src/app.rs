@@ -39,6 +39,7 @@ mod asr;
 pub(crate) mod component_sessions;
 mod downloads;
 mod duplex_api;
+pub use duplex_api::NativeDuplex;
 mod engine_setup;
 #[cfg(test)]
 mod project_primitives_tests;

@@ -23,7 +23,11 @@ const AUDITION: &str = "acting_audition";
 const AUDIO: &str = "acting_audition_audio";
 const PROJECT: &str = "acting_project";
 const LINE_AUDIO: &str = "acting_line_audio";
-const COMMANDS: [&str; 12] = [
+pub(super) mod duplex;
+const LIVE: &str = "live_duplex";
+const LIVE_CLOSE: &str = "live_depart";
+const COMMANDS: [&str; 14] = [
+    LIVE, LIVE_CLOSE,
     COMMAND, OPEN, CLOSE, UNLINK, IPA, RESTART, DICTIONARY, STYLE, AUDITION, AUDIO, PROJECT, LINE_AUDIO,
 ];
 const MAIN_WINDOW: &str = "main";
@@ -108,8 +112,13 @@ fn claim_script(command: &str, call_id: &str) -> Result<String, String> {
     {
         return Err(WINDOW_ONLY.into());
     }
+    let ready = if matches!(command, LIVE | LIVE_CLOSE) {
+        "__SPEECH_STUDIO_LIVE_READY__"
+    } else {
+        "__SPEECH_STUDIO_EDITOR_READY__"
+    };
     Ok(format!(
-        r#"[window.length, window.__SPEECH_STUDIO_EDITOR_READY__ === true, window.__SPEECH_STUDIO_CLAIM__("{command}", "{call_id}")]"#
+        r#"[window.length, window.{ready} === true, window.__SPEECH_STUDIO_CLAIM__("{command}", "{call_id}")]"#
     ))
 }
 
@@ -139,7 +148,7 @@ where
     let (frames, ready, (intent, session)): (u32, bool, (String, String)) =
         serde_json::from_str(&answer).map_err(|_| WINDOW_ONLY)?;
     let active = ready && intent == "editor";
-    let cleanup = command == CLOSE && intent == "departure";
+    let cleanup = matches!(command, CLOSE | LIVE_CLOSE) && intent == "departure";
     if frames != 0 || session.is_empty() || !(active || cleanup) {
         return Err(WINDOW_ONLY.to_owned());
     }
@@ -526,7 +535,13 @@ pub(super) fn main_bridge_script(port: u16) -> String {
     configurable: false,
     get: () => speechReady() === true
   });
+  let liveReady = () => false;
+  Object.defineProperty(window, "__SPEECH_STUDIO_LIVE_READY__", {
+    configurable: false,
+    get: () => liveReady() === true
+  });
   let session;
+  let liveSession;
   const pending = Object.create(null);
   Object.defineProperty(window, "__SPEECH_STUDIO_CLAIM__", {
     configurable: false,
@@ -535,7 +550,8 @@ pub(super) fn main_bridge_script(port: u16) -> String {
       const call = pending[callId];
       if (!call || call.command !== command) return null;
       delete pending[callId];
-      if (!call.departing && call.session !== session) return null;
+      const documentId = command === "live_duplex" || command === "live_depart" ? liveSession : session;
+      if (!call.departing && call.session !== documentId) return null;
       if (command === "acting_restart") {
         if (!call.clean()) return null;
         if (call.checkId) pending[call.checkId] = { command, session, clean: call.clean };
@@ -552,11 +568,13 @@ pub(super) fn main_bridge_script(port: u16) -> String {
   const send = internals.invoke;
   const newId = crypto.randomUUID.bind(crypto);
   session = newId();
+  liveSession = newId();
   const owners = new Map();
   const invoke = async (command, args, departing) => {
-    if (window.length !== 0 || (!departing && !speechReady())) throw new Error("acting_window_only");
+    const live = command === "live_duplex" || command === "live_depart";
+    if (window.length !== 0 || (!departing && !(live ? liveReady() : speechReady()))) throw new Error("acting_window_only");
     const callId = newId();
-    pending[callId] = { command, session: departing || session, departing: !!departing };
+    pending[callId] = { command, session: departing || (live ? liveSession : session), departing: !!departing };
     try {
       return await send(command, { ...args, callId });
     } finally {
@@ -709,6 +727,19 @@ pub(super) fn main_bridge_script(port: u16) -> String {
               .catch(() => console.error("acting editor lease cleanup failed"));
           }
           owners.clear();
+        });
+        liveReady = module.duplexReady;
+        module.connectDuplex(async (operation, body) => {
+          const documentId = liveSession;
+          const payload = await invoke("live_duplex", { operation, body });
+          if (documentId !== liveSession || !liveReady()) throw new Error("stale_session");
+          return payload;
+        });
+        module.onDuplexDeparture(() => {
+          const departing = liveSession;
+          liveSession = newId();
+          invoke("live_depart", {}, departing)
+            .catch(() => console.error("Live playback cleanup failed"));
         });
       })
       .catch((error) => console.error("acting settings bridge unavailable:", error instanceof Error ? error.name : "unknown"));
@@ -1269,6 +1300,18 @@ mod tests {
         assert!(script.contains(r#"window.location.href !== window.location.origin + "/""#));
         assert!(script.contains("assets/acting-editor.js"));
         assert!(script.contains("connectActing"));
+        assert!(script.contains("module.connectDuplex("));
+        assert!(script.contains("liveReady = module.duplexReady"));
+        assert!(script.contains(r#"invoke("live_duplex", { operation, body })"#));
+        assert!(script.contains(r#"invoke("live_depart", {}, departing)"#));
+        assert!(script.contains("documentId !== liveSession"));
+        let id = "4cc00732-5be2-455a-8aea-bfad2a419db2";
+        for command in COMMANDS {
+            let claim = claim_script(command, id).unwrap();
+            let live = matches!(command, LIVE | LIVE_CLOSE);
+            assert_eq!(claim.contains("__SPEECH_STUDIO_LIVE_READY__"), live);
+            assert_eq!(claim.contains("__SPEECH_STUDIO_EDITOR_READY__"), !live);
+        }
         assert!(script.contains(r#"invoke("acting_settings", {})"#));
         assert!(script.contains(r#"invoke("acting_settings", { settings })"#));
         assert!(script.contains("module.canRestartActing() === true"));
@@ -1323,6 +1366,7 @@ mod tests {
             "acting_settings::acting_audition_audio",
             "acting_settings::author_ipa", "acting_settings::acting_restart",
             "acting_settings::author_dictionary",
+            "acting_settings::duplex::live_duplex", "acting_settings::duplex::live_depart",
         ]);
 
         let (_, widget_fn) = before_run.split_once("fn open_talk_widget(").unwrap();

@@ -10,6 +10,18 @@ async fn stopping_an_idle_microphone_does_not_create_a_project() {
 }
 
 #[tokio::test]
+async fn old_duplex_release_cannot_stop_a_different_recording() {
+    let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+    let root = tempfile::tempdir().unwrap();
+    let old = RECORDING.lock().unwrap().replace("later".into());
+    let result = stop_recording_if(root.path(), Some("old")).await;
+    let survivor = std::mem::replace(&mut *RECORDING.lock().unwrap(), old);
+    assert!(matches!(result, Err(StopError::NotRecording)));
+    assert_eq!(survivor.as_deref(), Some("later"));
+    assert!(root.path().read_dir().unwrap().next().is_none());
+}
+
+#[tokio::test]
 async fn stop_results_keep_the_original_http_contract() {
     for (error, status, code, cause) in [
         (StopError::NotRecording, StatusCode::CONFLICT, "not_recording", None),
