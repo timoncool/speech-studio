@@ -499,7 +499,8 @@ function Test-RuntimeLayout($Unit, $Release, $Build, $File) {
     }
     $key = "$($Unit.unit_id):$($Build.os):$($Build.arch):$($Build.backend)"
     $entry = $script:runtimeLayouts[$key]
-    if (!$entry -or $Unit.kind -cne 'runtime' -or $Unit.family -cne 'runtime' -or
+    $kind = if ($entry -and $entry.protocol -ceq 'bsroformer-cli') { 'engine' } else { 'runtime' }
+    if (!$entry -or $Unit.kind -cne $kind -or $Unit.family -cne 'runtime' -or
         $Build.needs.Count -or $Build.variant -cne $entry.variant -or
         $Release.protocol -cne $entry.protocol -or $Release.abi -cne $entry.abi -or
         $Build.roles.Count -ne $entry.roles.psbase.Count) { return $false }
@@ -600,12 +601,13 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
     $members = @(foreach ($member in $File.contents) { "$($member.role):$($member.path)" }) -join ','
     $hostKey = "$($Build.os):$($Build.arch):$($Build.backend)"
     if ($contract -ceq 'tool:tools:ffmpeg:cli:pair' -and $hostKey -ceq 'macos:aarch64:cpu') {
-        return $Unit.unit_id -ceq 'ffmpeg' -and $Build.roles.Count -eq 2 -and
+        return $Unit.unit_id -ceq 'ffmpeg' -and !$Build.needs.Count -and $Build.roles.Count -eq 2 -and
             'video' -cin $Build.roles.role -and 'probe' -cin $Build.roles.role -and
             (($layout -ceq 'video:tools:ffmpeg/_ffmpeg.zip:pick' -and $members -ceq 'ffmpeg:ffmpeg') -or
              ($layout -ceq 'probe:tools:ffmpeg/_ffprobe.zip:pick' -and $members -ceq 'ffprobe:ffprobe'))
     }
-    if ($Unit.unit_id -cin 'cuda-runtime','cuda12-runtime','cudnn','onnxruntime-gpu' -or
+    if ($Unit.unit_id -clike 'bsroformer-engine*' -or $Release.protocol -ceq 'bsroformer-cli' -or
+        $Unit.unit_id -cin 'cuda-runtime','cuda12-runtime','cudnn','onnxruntime-gpu' -or
         ($Unit.unit_id -ceq 'onnxruntime' -and $File.contents.Count -gt 1)) {
         return Test-RuntimeLayout $Unit $Release $Build $File
     }
@@ -759,14 +761,16 @@ function Test-HostLayout($Unit, $Release, $Build, $File, $Provider) {
             }
         }
         'tool:tools:ffmpeg:cli:pair' {
-            if ($Unit.unit_id -cne 'ffmpeg') { return $false }
+            if ($Unit.unit_id -cne 'ffmpeg' -or $Build.roles.Count -ne 1 -or $Build.needs.Count) { return $false }
             if ($hostKey -ceq 'windows:x86_64:cpu') {
-                return $layout -ceq 'archive:tools:ffmpeg/_ffmpeg.zip:pick' -and $members -cin
-                    'ffmpeg:bin/ffmpeg.exe,ffprobe:bin/ffprobe.exe','ffprobe:probe/ffprobe.exe,ffmpeg:video/ffmpeg.exe'
+                return $layout -ceq 'archive:tools:ffmpeg/_ffmpeg.zip:pick' -and (
+                    $members -cin 'ffmpeg:bin/ffmpeg.exe,ffprobe:bin/ffprobe.exe','ffprobe:probe/ffprobe.exe,ffmpeg:video/ffmpeg.exe' -or
+                    $members -cmatch '^ffmpeg:(ffmpeg-N-[0-9]+-g[0-9a-f]{7,40}-win64-gpl/bin/)ffmpeg\.exe,ffprobe:\1ffprobe\.exe$')
             }
             if ($hostKey -ceq 'linux:x86_64:cpu') {
-                return $layout -ceq 'archive:tools:ffmpeg/_ffmpeg.tar.xz:pick' -and $members -cin
-                    'ffmpeg:bin/ffmpeg,ffprobe:bin/ffprobe','ffprobe:probe/ffprobe,ffmpeg:video/ffmpeg'
+                return $layout -ceq 'archive:tools:ffmpeg/_ffmpeg.tar.xz:pick' -and (
+                    $members -cin 'ffmpeg:bin/ffmpeg,ffprobe:bin/ffprobe','ffprobe:probe/ffprobe,ffmpeg:video/ffmpeg' -or
+                    $members -cmatch '^ffmpeg:(ffmpeg-N-[0-9]+-g[0-9a-f]{7,40}-linux64-gpl/bin/)ffmpeg,ffprobe:\1ffprobe$')
             }
         }
         'data:voices:voices.json:v1:official' {
@@ -863,7 +867,7 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                 }
                 if ($Extension -or $Unit.unit_id -ceq 'voxcpm-runner' -or $pin.path -match '^voxcpm-runner/' -or
                     ($Unit.family -ceq 'audio' -and ($build.variant -ceq 'portable-q8_0' -or $build.variant -clike 'bundle-*')) -or
-                $release.protocol -ceq 'llama-server' -or
+                $Unit.unit_id -clike 'bsroformer-engine*' -or $release.protocol -cin 'bsroformer-cli','llama-server' -or
                 ($Unit.family -ceq 'runtime' -and $release.protocol -cin 'cuda','cudnn') -or
                 $Unit.unit_id -cin 'cuda-runtime','cuda12-runtime','cudnn','onnxruntime-gpu' -or
                     $Unit.unit_id -clike 'tinyasr-*' -or $release.protocol -ceq 'tinyasr' -or
@@ -873,9 +877,6 @@ function Read-Unit($Unit, $Catalogue, $Provider, $Extension) {
                     $file.path -match '^models/voices(/|$)') {
                     if ($file.provider -cne $Provider -or !(Test-HostLayout $Unit $release $build $pin $Provider)) {
                         [void]$errors.Add('layout_denied')
-                    } elseif ($pin.extract -ceq 'pick' -and $build.os -ceq 'macos') {
-                        # 04B validates the pair per archive, not per build.
-                        [void]$errors.Add('split_pick_unsupported')
                     }
                     if ($Unit.family -cin 'tools','voices' -and !$pin.marker) { [void]$errors.Add('missing_marker') }
                 }
@@ -1269,7 +1270,7 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
                 'cpu+modules' { 'cpu' }
                 'metal/cpu-slot' { 'metal' }
                 'native' {
-                    if ($inputRow.id -ceq 'ytdlp' -and $inputRow.kind -ceq 'tool') { 'cpu' }
+                    if ($inputRow.id -cin 'ytdlp','ffmpeg' -and $inputRow.kind -ceq 'tool') { 'cpu' }
                     else { $inputRow.backend }
                 }
                 default { $inputRow.backend }
@@ -1312,7 +1313,16 @@ function Compare-Inventory($Audit, $Catalogue, $Digest) {
         foreach ($name in $row.markers.Keys) {
             if (!$targets.ContainsKey($name)) { [void]$row.errors.Add('missing_marker') }
             elseif ($row.markers[$name] -and $row.markers[$name] -ne $targets[$name]) {
-                [void]$row.errors.Add('marker_size_mismatch')
+                # A direct schema-1 override replaces its own size marker (components::apply).
+                # Archive member sizes and unrelated markers must never inherit this exemption.
+                $match = $row.links[$name]
+                $before = $row.files[$name]
+                if (!$match -or !$match.source -or $match.source.data.replaces -cne $Digest -or
+                    $before.extract -cne 'None' -or $before.size -ne $row.markers[$name] -or
+                    $match.source.file.data.extract -cne 'none' -or $match.source.file.data.bytes -ne $targets[$name] -or
+                    $match.errors.Count) {
+                    [void]$row.errors.Add('marker_size_mismatch')
+                }
             }
         }
         foreach ($item in $row.links.Values) {

@@ -62,8 +62,7 @@ impl Bundle {
     }
 }
 
-// Container pins do not authenticate the extracted CLI and backend libraries.
-// Reserve even the other platforms' IDs without granting an archive adapter.
+// Reserve engine IDs even on hosts without a matching archive adapter.
 pub(super) fn reserved_engine(id: &str) -> bool {
     Engine::ALL.into_iter().any(|engine| engine.component() == id)
 }
@@ -73,7 +72,53 @@ pub(super) fn register(registry: &mut Registry) {
         registry.register(Some(unit), Kind::Model, "runtime", "bsroformer", "gguf",
             &quant.to_ascii_lowercase(), file("weights", Root::Models, path, Extract::None, &[]));
     }
+
+    if registry.host.arch != "x86_64" {
+        return;
+    }
+    let Some(engine) = Engine::ALL.into_iter().find(|engine| engine.name() == registry.host.backend)
+        else { return };
+    let (archive, program, libraries, gpu): (_, _, &[&str], _) = match registry.host.os.as_str() {
+        "windows" => ("_engine.zip", "bs_roformer-cli.exe", &[
+            "ggml-base.dll", "ggml-cpu-alderlake.dll", "ggml-cpu-cannonlake.dll",
+            "ggml-cpu-cascadelake.dll", "ggml-cpu-haswell.dll", "ggml-cpu-icelake.dll",
+            "ggml-cpu-sandybridge.dll", "ggml-cpu-skylakex.dll", "ggml-cpu-sse42.dll",
+            "ggml-cpu-x64.dll", "ggml.dll",
+        ], match engine {
+            Engine::Cpu => None,
+            Engine::Vulkan => Some("ggml-vulkan.dll"),
+            Engine::Cuda12 | Engine::Cuda13 => Some("ggml-cuda.dll"),
+        }),
+        "linux" => ("_engine.tar.gz", "bs_roformer-cli", &[
+            "libggml-base.so.0", "libggml-cpu-alderlake.so", "libggml-cpu-cannonlake.so",
+            "libggml-cpu-cascadelake.so", "libggml-cpu-cooperlake.so", "libggml-cpu-haswell.so",
+            "libggml-cpu-icelake.so", "libggml-cpu-ivybridge.so", "libggml-cpu-piledriver.so",
+            "libggml-cpu-sandybridge.so", "libggml-cpu-sapphirerapids.so", "libggml-cpu-skylakex.so",
+            "libggml-cpu-sse42.so", "libggml-cpu-x64.so", "libggml-cpu-zen4.so",
+            "libggml.so.0", "libgomp.so.1",
+        ], match engine {
+            Engine::Cpu => None,
+            Engine::Vulkan => Some("libggml-vulkan.so"),
+            Engine::Cuda12 | Engine::Cuda13 => Some("libggml-cuda.so"),
+        }),
+        _ => return,
+    };
+    let folder = if engine == Engine::Cuda13 {
+        "bsroformer".to_owned()
+    } else {
+        format!("bsroformer-{}", engine.name())
+    };
+    let mut rule = file("archive", Root::Tools, &format!("{folder}/{archive}"), Extract::Flat,
+        &[(program, "program")]);
+    for name in libraries.iter().copied().chain(gpu) {
+        rule.members.insert(name.into(), name.to_ascii_lowercase());
+    }
+    registry.register(Some(engine.component()), Kind::Engine, "runtime", "bsroformer-cli", "cli-v1",
+        &format!("bundle-{}", engine.name()), rule);
 }
+
+#[cfg(test)]
+mod engine_tests;
 
 #[cfg(test)]
 mod tests {
@@ -288,6 +333,8 @@ mod tests {
         for engine in Engine::ALL {
             let id = engine.component();
             let mut doc = packages();
+            // Replace the actual engine in the fixture, rather than introducing a duplicate ID.
+            doc["units"].as_array_mut().unwrap().retain(|unit| unit["unit_id"] != id);
             let mut impostor = doc["units"][0].clone();
             impostor["unit_id"] = json!(id);
             impostor["family"] = json!("analysis");

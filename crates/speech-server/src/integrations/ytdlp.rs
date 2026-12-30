@@ -19,7 +19,7 @@ use crate::audio::media;
 /// Компонент менеджера моделей.
 pub const COMPONENT: &str = "ytdlp";
 /// Версия yt-dlp.exe из манифеста (setup.rs, GH_YTDLP).
-pub const PINNED_VERSION: &str = "2026.12.06";
+pub const PINNED_VERSION: &str = "2026.12.12";
 const DIR: &str = "tools/yt-dlp";
 /// Файл yt-dlp на диске и ассет релиза, который его даёт (в SHA2-256SUMS он под тем же именем).
 #[cfg(windows)]
@@ -200,8 +200,20 @@ pub(crate) struct Active {
     pub(crate) problem: Option<String>,
 }
 
+// The signed catalogue can advance or roll back independently of the application.
+fn release_tag(url: &'static str) -> Option<&'static str> {
+    let (tag, asset) = url.strip_prefix("https://github.com/yt-dlp/yt-dlp/releases/download/")?.split_once('/')?;
+    (asset == ASSET && valid_tag(tag)).then_some(tag)
+}
+
+pub(crate) fn pinned_version() -> &'static str {
+    crate::setup::manifest().into_iter().find(|c| c.id == COMPONENT)
+        .and_then(|c| c.files.iter().find(|f| f.dest_rel == format!("{DIR}/{EXE}")))
+        .and_then(|f| release_tag(f.url)).unwrap_or(PINNED_VERSION)
+}
+
 pub(crate) fn active(repo_root: &Path, rec: &UpdateRecord) -> Active {
-    let pinned = Active { exe: pinned_exe(repo_root), version: PINNED_VERSION.to_string(), updated: false, problem: None };
+    let pinned = Active { exe: pinned_exe(repo_root), version: pinned_version().to_string(), updated: false, problem: None };
     active_with(repo_root, rec, pinned)
 }
 
@@ -265,16 +277,26 @@ fn installation(root: &Path, version: impl FnOnce(&Path) -> Result<String, Strin
     let files = legacy.files;
     let markers = legacy.markers;
     let mut managed = false;
+    let mut combined_deno = None;
     let mut resolve = |unit, name: &str, archive: &str| -> Result<PathBuf, String> {
         let relative = format!("{DIR}/{name}");
         let path = match snapshot.acquire(unit) {
             Ok(lease) => {
                 managed = true;
+                if unit == COMPONENT && lease.includes("deno") {
+                    combined_deno = Some(lease.lookup(&format!("{DIR}/{DENO}")).map_err(|e| e.to_string())?);
+                }
                 let path = lease.lookup(&relative).map_err(|e| e.to_string())?;
                 lease.confirm(lease.generation(), true).map_err(|e| e.to_string())?;
                 path
             }
             Err(e) if e.to_string() == "not_selected" => {
+                if unit == "deno" {
+                    if let Some(path) = combined_deno.take() {
+                        media::executable(&path)?;
+                        return Ok(path);
+                    }
+                }
                 let file = files.iter().find(|f| f.dest_rel == format!("{DIR}/{archive}"))
                     .ok_or_else(|| format!("missing pin: {archive}"))?;
                 let marker = markers.iter().find(|m| m.rel == relative)
@@ -293,7 +315,11 @@ fn installation(root: &Path, version: impl FnOnce(&Path) -> Result<String, Strin
     };
     let exe = resolve(COMPONENT, EXE, EXE)?;
     let deno = resolve("deno", DENO, "_deno.zip")?;
-    let version = if exe == pinned_exe(root) { PINNED_VERSION.into() } else { version(&exe)? };
+    let tag = files.iter().find(|f| f.dest_rel == format!("{DIR}/{EXE}")).and_then(|f| release_tag(f.url));
+    let version = match tag.filter(|_| exe == pinned_exe(root)) {
+        Some(tag) => tag.to_owned(),
+        None => version(&exe)?,
+    };
     if !valid_tag(&version) { return Err("invalid yt-dlp version".into()); }
     let pinned = Active { exe, version, updated: false, problem: None };
     Ok(Installation { snapshot, pinned, deno, managed })
@@ -307,8 +333,8 @@ pub fn status(repo_root: &Path) -> ToolStatus {
             tracing::debug!("yt-dlp unavailable: {error}");
             let mut act = active(repo_root, &rec);
             act.updated = false;
-            act.version = PINNED_VERSION.into();
-            (false, PINNED_VERSION.to_string(), act)
+            act.version = pinned_version().into();
+            (false, act.version.clone(), act)
         }
     };
     ToolStatus {
@@ -1270,7 +1296,11 @@ mod tests {
     fn the_pinned_version_is_the_manifests() {
         let c = crate::setup::manifest().into_iter().find(|c| c.id == COMPONENT).expect("ytdlp in the manifest");
         let exe = c.files.iter().find(|f| f.dest_rel == format!("{DIR}/{EXE}")).expect("yt-dlp.exe");
-        assert!(exe.url.ends_with(&format!("/releases/download/{PINNED_VERSION}/{ASSET}")), "{}", exe.url);
+        let fallback = speech_setup::BUNDLED_YTDLP;
+        let source = fallback.files.iter().find(|f| f.dest_rel == format!("{DIR}/{EXE}")).unwrap();
+        assert_eq!(release_tag(source.url), Some(PINNED_VERSION));
+        assert_eq!(Some(pinned_version()), release_tag(exe.url));
+        assert_eq!(release_tag("https://example.org/latest"), None);
         assert!(c.markers.iter().any(|m| m.rel == format!("{DIR}/{DENO}")), "deno is part of the component");
         assert_eq!(c.requirement, crate::setup::Requirement::Optional);
     }
@@ -1305,7 +1335,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let none = UpdateRecord::default();
         let a = active(root.path(), &none);
-        assert_eq!((a.version.as_str(), a.updated, a.problem.is_none()), (PINNED_VERSION, false, true));
+        assert_eq!((a.version.as_str(), a.updated, a.problem.is_none()), (pinned_version(), false, true));
         std::fs::create_dir_all(updates_dir(root.path())).unwrap();
         let file = format!("yt-dlp-2099.01.01{SUFFIX}");
         let path = updates_dir(root.path()).join(&file);
@@ -1323,7 +1353,7 @@ mod tests {
         assert_eq!(read_record(root.path()), rec, "the record survives a restart");
         let torn = UpdateRecord { size: Some(5), ..rec.clone() };
         let a = active(root.path(), &torn);
-        assert_eq!((a.version.as_str(), a.updated), (PINNED_VERSION, false), "a file of another size is not used");
+        assert_eq!((a.version.as_str(), a.updated), (pinned_version(), false), "a file of another size is not used");
         assert!(a.problem.is_some(), "and the status says why");
         let older = UpdateRecord { version: Some("2026.01.01".into()), ..rec };
         let a = active(root.path(), &older);
@@ -1354,7 +1384,7 @@ mod tests {
             Err("version check failed".into())
         }).unwrap_err();
         assert_eq!(e.code, "update_failed", "{e}");
-        assert!(e.detail.contains(PINNED_VERSION), "it says which version stays: {e}");
+        assert!(e.detail.contains(pinned_version()), "it says which version stays: {e}");
         assert_eq!((rec.version.as_deref(), rec.latest.as_deref()), (None, Some("2099.01.01")));
         assert_eq!(std::fs::read_dir(updates_dir(root.path())).unwrap().count(), 0, "the file that did not run is gone");
 
@@ -1366,10 +1396,10 @@ mod tests {
         assert_eq!(std::fs::read_dir(updates_dir(root.path())).unwrap().count(), 0, "nor a file of another hash");
         assert!(active(root.path(), &rec).exe == pinned_exe(root.path()));
 
-        let server = serve(vec![Reply::json(200, &format!(r#"{{"tag_name":"{PINNED_VERSION}"}}"#))]);
+        let server = serve(vec![Reply::json(200, &format!(r#"{{"tag_name":"{}"}}"#, pinned_version()))]);
         let mut same = UpdateRecord::default();
         update_with(root.path(), &mut same, &format!("{}/latest", server.base()), &server.base(), pinned(), unexpected).unwrap();
-        assert_eq!((same.latest.as_deref(), same.version.as_deref()), (Some(PINNED_VERSION), None), "nothing newer, nothing downloaded");
+        assert_eq!((same.latest.as_deref(), same.version.as_deref()), (Some(pinned_version()), None), "nothing newer, nothing downloaded");
         let server = serve(vec![Reply::json(200, r#"{"tag_name":"../../evil"}"#)]);
         assert_eq!(update_with(root.path(), &mut same, &format!("{}/latest", server.base()), &server.base(), pinned(), unexpected).unwrap_err().code, "update_failed");
     }

@@ -2,48 +2,338 @@
   "format": 1,
   "files": [
     {
-      "file_id": "ytdlp-win-2026.12.06",
+      "file_id": "ytdlp-windows-executable",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+      "bytes": 23676803,
+      "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
+      "marker": "yt-dlp/yt-dlp.exe",
+      "contents": [],
       "role": "executable",
       "root": "tools",
       "path": "yt-dlp/yt-dlp.exe",
-      "marker": "yt-dlp/yt-dlp.exe",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
-      "bytes": 23634477,
-      "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
-      "extract": "none",
       "mirrors": [],
-      "contents": []
+      "extract": "none"
     },
     {
-      "file_id": "ytdlp-linux-2026.12.06",
+      "file_id": "deno-windows-archive",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip",
+      "bytes": 44231544,
+      "sha256": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
+      "marker": "yt-dlp/deno.exe",
+      "contents": [
+        {
+          "path": "deno.exe",
+          "role": "deno",
+          "bytes": 101156128,
+          "sha256": "428008ea031e5de664a50d321e1f628bde45d6d40d333e861868b1af412340b2"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "yt-dlp/_deno.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "ffmpeg-windows-archive",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-N-131207-gda8c815cd5-win64-gpl.zip",
+      "bytes": 208169386,
+      "sha256": "b0bd51ade9259b7fe041feb61fce513eeba9d73d1808d68ae9b14698980e2b4f",
+      "marker": "ffmpeg/ffmpeg.exe",
+      "contents": [
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-win64-gpl/bin/ffmpeg.exe",
+          "role": "ffmpeg",
+          "bytes": 174893056,
+          "sha256": "d898bc1a9400a768d7b256eaeaeb169e48696d8e52b46a1d6524da99e2a93c73"
+        },
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-win64-gpl/bin/ffprobe.exe",
+          "role": "ffprobe",
+          "bytes": 174674432,
+          "sha256": "e9eb36153f3acae70dbfe4d52703f604d138ffdd1ff846cfa7c0a6e80183f197"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "ffmpeg/_ffmpeg.zip",
+      "mirrors": [],
+      "extract": "pick"
+    },
+    {
+      "file_id": "ytdlp-linux-executable",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux",
+      "bytes": 41443808,
+      "sha256": "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a",
+      "marker": "yt-dlp/yt-dlp",
+      "contents": [],
       "role": "executable",
       "root": "tools",
       "path": "yt-dlp/yt-dlp",
-      "marker": "yt-dlp/yt-dlp",
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux",
-      "bytes": 41146552,
-      "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
-      "extract": "none",
       "mirrors": [],
-      "contents": []
+      "extract": "none"
+    },
+    {
+      "file_id": "deno-linux-archive",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip",
+      "bytes": 43006120,
+      "sha256": "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63",
+      "marker": "yt-dlp/deno",
+      "contents": [
+        {
+          "path": "deno",
+          "role": "deno",
+          "bytes": 99100152,
+          "sha256": "33a65bff89cc744cdd766078f37b5076e0b1f3b1b3b0c18d1ef1c0025c0638c2"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "yt-dlp/_deno.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "ffmpeg-linux-archive",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-N-131207-gda8c815cd5-linux64-gpl.tar.xz",
+      "bytes": 65575568,
+      "sha256": "61cc3cfb7637dd62a5245e765fd52927039bb7bf11252e0e75618bad9f8910f0",
+      "marker": "ffmpeg/ffmpeg",
+      "contents": [
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-linux64-gpl/bin/ffmpeg",
+          "role": "ffmpeg",
+          "bytes": 182004592,
+          "sha256": "9c1c153333874b945fbb2fd691d616d295038f67a6400713834f7f85e73b5933"
+        },
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-linux64-gpl/bin/ffprobe",
+          "role": "ffprobe",
+          "bytes": 181758768,
+          "sha256": "931e690ff8f0cbde51a6220b5339ed7d079dac2206b77baae80b73d39d72b324"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "ffmpeg/_ffmpeg.tar.xz",
+      "mirrors": [],
+      "extract": "pick"
+    },
+    {
+      "file_id": "ytdlp-macos-executable",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos",
+      "bytes": 37929376,
+      "sha256": "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",
+      "marker": "yt-dlp/yt-dlp",
+      "contents": [],
+      "role": "executable",
+      "root": "tools",
+      "path": "yt-dlp/yt-dlp",
+      "mirrors": [],
+      "extract": "none"
+    },
+    {
+      "file_id": "deno-macos-archive",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-apple-darwin.zip",
+      "bytes": 39611127,
+      "sha256": "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85",
+      "marker": "yt-dlp/deno",
+      "contents": [
+        {
+          "path": "deno",
+          "role": "deno",
+          "bytes": 83946992,
+          "sha256": "90b73e204e819c4acdc3ee8be3cbff1730c42a64789dbd0914b6f92523d81c4d"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "yt-dlp/_deno.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "ffmpeg-macos-video",
+      "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip",
+      "bytes": 28395699,
+      "sha256": "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
+      "marker": "ffmpeg/ffmpeg",
+      "contents": [
+        {
+          "path": "ffmpeg",
+          "role": "ffmpeg",
+          "bytes": 66332880,
+          "sha256": "2e11c6f90993cdb79fff84d3f90044d28316b310e75b3e030cfc9a54f2c9d384"
+        }
+      ],
+      "role": "video",
+      "root": "tools",
+      "path": "ffmpeg/_ffmpeg.zip",
+      "mirrors": [],
+      "extract": "pick"
+    },
+    {
+      "file_id": "ffmpeg-macos-probe",
+      "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip",
+      "bytes": 28317701,
+      "sha256": "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6",
+      "marker": "ffmpeg/ffprobe",
+      "contents": [
+        {
+          "path": "ffprobe",
+          "role": "ffprobe",
+          "bytes": 66158064,
+          "sha256": "2738aa46a7f9acbc8ab09a6715554c90f7de603171ac403726765685df6a0059"
+        }
+      ],
+      "role": "probe",
+      "root": "tools",
+      "path": "ffmpeg/_ffprobe.zip",
+      "mirrors": [],
+      "extract": "pick"
     }
   ],
   "proofs": [
     {
-      "file_id": "ytdlp-win-2026.12.06",
+      "file_id": "ytdlp-windows-executable",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
+      "bytes": 23676803,
+      "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
       "marker": "yt-dlp/yt-dlp.exe",
-      "contents": [],
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
-      "bytes": 23634477,
-      "sha256": "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5"
+      "contents": []
     },
     {
-      "file_id": "ytdlp-linux-2026.12.06",
+      "file_id": "deno-windows-archive",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip",
+      "bytes": 44231544,
+      "sha256": "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
+      "marker": "yt-dlp/deno.exe",
+      "contents": [
+        {
+          "path": "deno.exe",
+          "role": "deno",
+          "bytes": 101156128,
+          "sha256": "428008ea031e5de664a50d321e1f628bde45d6d40d333e861868b1af412340b2"
+        }
+      ]
+    },
+    {
+      "file_id": "ffmpeg-windows-archive",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-N-131207-gda8c815cd5-win64-gpl.zip",
+      "bytes": 208169386,
+      "sha256": "b0bd51ade9259b7fe041feb61fce513eeba9d73d1808d68ae9b14698980e2b4f",
+      "marker": "ffmpeg/ffmpeg.exe",
+      "contents": [
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-win64-gpl/bin/ffmpeg.exe",
+          "role": "ffmpeg",
+          "bytes": 174893056,
+          "sha256": "d898bc1a9400a768d7b256eaeaeb169e48696d8e52b46a1d6524da99e2a93c73"
+        },
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-win64-gpl/bin/ffprobe.exe",
+          "role": "ffprobe",
+          "bytes": 174674432,
+          "sha256": "e9eb36153f3acae70dbfe4d52703f604d138ffdd1ff846cfa7c0a6e80183f197"
+        }
+      ]
+    },
+    {
+      "file_id": "ytdlp-linux-executable",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux",
+      "bytes": 41443808,
+      "sha256": "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a",
       "marker": "yt-dlp/yt-dlp",
-      "contents": [],
-      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux",
-      "bytes": 41146552,
-      "sha256": "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046"
+      "contents": []
+    },
+    {
+      "file_id": "deno-linux-archive",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip",
+      "bytes": 43006120,
+      "sha256": "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63",
+      "marker": "yt-dlp/deno",
+      "contents": [
+        {
+          "path": "deno",
+          "role": "deno",
+          "bytes": 99100152,
+          "sha256": "33a65bff89cc744cdd766078f37b5076e0b1f3b1b3b0c18d1ef1c0025c0638c2"
+        }
+      ]
+    },
+    {
+      "file_id": "ffmpeg-linux-archive",
+      "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-30-12-43/ffmpeg-N-131207-gda8c815cd5-linux64-gpl.tar.xz",
+      "bytes": 65575568,
+      "sha256": "61cc3cfb7637dd62a5245e765fd52927039bb7bf11252e0e75618bad9f8910f0",
+      "marker": "ffmpeg/ffmpeg",
+      "contents": [
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-linux64-gpl/bin/ffmpeg",
+          "role": "ffmpeg",
+          "bytes": 182004592,
+          "sha256": "9c1c153333874b945fbb2fd691d616d295038f67a6400713834f7f85e73b5933"
+        },
+        {
+          "path": "ffmpeg-N-131207-gda8c815cd5-linux64-gpl/bin/ffprobe",
+          "role": "ffprobe",
+          "bytes": 181758768,
+          "sha256": "931e690ff8f0cbde51a6220b5339ed7d079dac2206b77baae80b73d39d72b324"
+        }
+      ]
+    },
+    {
+      "file_id": "ytdlp-macos-executable",
+      "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos",
+      "bytes": 37929376,
+      "sha256": "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",
+      "marker": "yt-dlp/yt-dlp",
+      "contents": []
+    },
+    {
+      "file_id": "deno-macos-archive",
+      "url": "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-apple-darwin.zip",
+      "bytes": 39611127,
+      "sha256": "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85",
+      "marker": "yt-dlp/deno",
+      "contents": [
+        {
+          "path": "deno",
+          "role": "deno",
+          "bytes": 83946992,
+          "sha256": "90b73e204e819c4acdc3ee8be3cbff1730c42a64789dbd0914b6f92523d81c4d"
+        }
+      ]
+    },
+    {
+      "file_id": "ffmpeg-macos-video",
+      "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffmpeg.zip",
+      "bytes": 28395699,
+      "sha256": "c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924",
+      "marker": "ffmpeg/ffmpeg",
+      "contents": [
+        {
+          "path": "ffmpeg",
+          "role": "ffmpeg",
+          "bytes": 66332880,
+          "sha256": "2e11c6f90993cdb79fff84d3f90044d28316b310e75b3e030cfc9a54f2c9d384"
+        }
+      ]
+    },
+    {
+      "file_id": "ffmpeg-macos-probe",
+      "url": "https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2/ffprobe.zip",
+      "bytes": 28317701,
+      "sha256": "fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6",
+      "marker": "ffmpeg/ffprobe",
+      "contents": [
+        {
+          "path": "ffprobe",
+          "role": "ffprobe",
+          "bytes": 66158064,
+          "sha256": "2738aa46a7f9acbc8ab09a6715554c90f7de603171ac403726765685df6a0059"
+        }
+      ]
     }
   ],
   "units": [
@@ -61,8 +351,8 @@
       },
       "releases": [
         {
-          "release_id": "2026.12.06",
-          "version": "2026.12.06",
+          "release_id": "2026.12.12",
+          "version": "2026.12.12",
           "order": 1,
           "protocol": "yt-dlp",
           "abi": "cli",
@@ -75,7 +365,94 @@
               "roles": [
                 {
                   "role": "executable",
-                  "file_id": "ytdlp-win-2026.12.06"
+                  "file_id": "ytdlp-windows-executable"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "deno",
+                  "release_id": "v2.9.10",
+                  "abi": "cli"
+                }
+              ]
+            },
+            {
+              "variant": "cpu",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "executable",
+                  "file_id": "ytdlp-linux-executable"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "deno",
+                  "release_id": "v2.9.10",
+                  "abi": "cli"
+                }
+              ],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  14
+                ]
+              }
+            },
+            {
+              "variant": "cpu",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "executable",
+                  "file_id": "ytdlp-macos-executable"
+                }
+              ],
+              "needs": [
+                {
+                  "unit_id": "deno",
+                  "release_id": "v2.9.10",
+                  "abi": "cli"
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "deno",
+      "kind": "tool",
+      "family": "tools",
+      "label": {
+        "en": "Deno",
+        "ru": "Deno",
+        "zh": "Deno",
+        "fr": "Deno",
+        "pt": "Deno",
+        "es": "Deno"
+      },
+      "releases": [
+        {
+          "release_id": "v2.9.10",
+          "version": "v2.9.10",
+          "order": 1,
+          "protocol": "deno",
+          "abi": "cli",
+          "builds": [
+            {
+              "variant": "cpu",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "deno-windows-archive"
                 }
               ],
               "needs": []
@@ -87,8 +464,100 @@
               "backend": "cpu",
               "roles": [
                 {
-                  "role": "executable",
-                  "file_id": "ytdlp-linux-2026.12.06"
+                  "role": "archive",
+                  "file_id": "deno-linux-archive"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  27
+                ]
+              }
+            },
+            {
+              "variant": "cpu",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "deno-macos-archive"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "ffmpeg",
+      "kind": "tool",
+      "family": "tools",
+      "label": {
+        "en": "FFmpeg + ffprobe",
+        "ru": "FFmpeg + ffprobe",
+        "zh": "FFmpeg + ffprobe",
+        "fr": "FFmpeg + ffprobe",
+        "pt": "FFmpeg + ffprobe",
+        "es": "FFmpeg + ffprobe"
+      },
+      "releases": [
+        {
+          "release_id": "2026.12.30",
+          "version": "2026.12.30",
+          "order": 1,
+          "protocol": "ffmpeg",
+          "abi": "cli",
+          "builds": [
+            {
+              "variant": "pair",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "ffmpeg-windows-archive"
+                }
+              ],
+              "needs": []
+            },
+            {
+              "variant": "pair",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "ffmpeg-linux-archive"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  28
+                ]
+              }
+            },
+            {
+              "variant": "pair",
+              "os": "macos",
+              "arch": "aarch64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "video",
+                  "file_id": "ffmpeg-macos-video"
+                },
+                {
+                  "role": "probe",
+                  "file_id": "ffmpeg-macos-probe"
                 }
               ],
               "needs": []
@@ -105,9 +574,31 @@
       "dest_rel": "tools/yt-dlp/yt-dlp.exe",
       "alias": "ytdlp@windows",
       "unit_id": "ytdlp",
-      "release_id": "2026.12.06",
+      "release_id": "2026.12.12",
       "variant": "cpu",
-      "file_id": "ytdlp-win-2026.12.06",
+      "file_id": "ytdlp-windows-executable",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "ytdlp",
+      "dest_rel": "tools/yt-dlp/_deno.zip",
+      "alias": "ytdlp@windows",
+      "unit_id": "deno",
+      "release_id": "v2.9.10",
+      "variant": "cpu",
+      "file_id": "deno-windows-archive",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "ffmpeg",
+      "dest_rel": "tools/ffmpeg/_ffmpeg.zip",
+      "alias": "ffmpeg@windows",
+      "unit_id": "ffmpeg",
+      "release_id": "2026.12.30",
+      "variant": "pair",
+      "file_id": "ffmpeg-windows-archive",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     },
     {
@@ -116,9 +607,75 @@
       "dest_rel": "tools/yt-dlp/yt-dlp",
       "alias": "ytdlp@linux",
       "unit_id": "ytdlp",
-      "release_id": "2026.12.06",
+      "release_id": "2026.12.12",
       "variant": "cpu",
-      "file_id": "ytdlp-linux-2026.12.06",
+      "file_id": "ytdlp-linux-executable",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "ytdlp",
+      "dest_rel": "tools/yt-dlp/_deno.zip",
+      "alias": "ytdlp@linux",
+      "unit_id": "deno",
+      "release_id": "v2.9.10",
+      "variant": "cpu",
+      "file_id": "deno-linux-archive",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "ffmpeg",
+      "dest_rel": "tools/ffmpeg/_ffmpeg.tar.xz",
+      "alias": "ffmpeg@linux",
+      "unit_id": "ffmpeg",
+      "release_id": "2026.12.30",
+      "variant": "pair",
+      "file_id": "ffmpeg-linux-archive",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "ytdlp",
+      "dest_rel": "tools/yt-dlp/yt-dlp",
+      "alias": "ytdlp@macos",
+      "unit_id": "ytdlp",
+      "release_id": "2026.12.12",
+      "variant": "cpu",
+      "file_id": "ytdlp-macos-executable",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "ytdlp",
+      "dest_rel": "tools/yt-dlp/_deno.zip",
+      "alias": "ytdlp@macos",
+      "unit_id": "deno",
+      "release_id": "v2.9.10",
+      "variant": "cpu",
+      "file_id": "deno-macos-archive",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "ffmpeg",
+      "dest_rel": "tools/ffmpeg/_ffmpeg.zip",
+      "alias": "ffmpeg@macos",
+      "unit_id": "ffmpeg",
+      "release_id": "2026.12.30",
+      "variant": "pair",
+      "file_id": "ffmpeg-macos-video",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "macos",
+      "id": "ffmpeg",
+      "dest_rel": "tools/ffmpeg/_ffprobe.zip",
+      "alias": "ffmpeg@macos",
+      "unit_id": "ffmpeg",
+      "release_id": "2026.12.30",
+      "variant": "pair",
+      "file_id": "ffmpeg-macos-probe",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ]

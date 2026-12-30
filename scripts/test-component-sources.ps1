@@ -1065,11 +1065,16 @@ try {
     $matrix.counts.platforms.macos = @{rows=1;files=2}
     Write-Fixture $inventoryFile $matrix
     Write-Fixture $toolsFile $declarations
-    Assert-Blocked 'split_pick_unsupported' 'ffmpeg@macos'
+    Invoke-Importer -CheckStrict
     $coverage = Get-Fixture $coverageFile
-    Assert-Condition ($coverage.confirmed -eq 3 -and $coverage.blocked -eq 3 -and
+    Assert-Condition ($coverage.confirmed -eq 6 -and $coverage.blocked -eq 0 -and
         $coverage.extensions.Count -eq 2 -and $coverage.accounted -eq 15) 'split Pick coverage'
-    Write-Output 'Deno layout, cross-platform conflicts and macOS split Pick: coverage and strict refusal OK'
+    $bad = Get-Fixture $toolsFile
+    $bad.files[-1].contents[0].role = $bad.proofs[-1].contents[0].role = 'ffmpeg'
+    Write-Fixture $toolsFile $bad
+    Assert-Blocked 'layout_denied' 'ffmpeg@macos'
+    Write-Fixture $toolsFile $declarations
+    Write-Output 'Deno, cross-platform conflicts and complete macOS split Pick: OK'
 
     $sourceDir = Join-Path $sandbox 'profile-input'
     [void][IO.Directory]::CreateDirectory($sourceDir)

@@ -2,27 +2,27 @@ use super::{Extract, FileSpec, Marker, Parts};
 
 #[cfg(any(test, windows))]
 pub(super) const WINDOWS: Parts = Parts {
-    size: 67_994_779,
+    size: 67_908_347,
     files: &[
         FileSpec {
-            url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp.exe",
+            url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe",
             dest_rel: "tools/yt-dlp/yt-dlp.exe",
-            size: 23_634_477,
-            sha256: "ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5",
+            size: 23_676_803,
+            sha256: "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6",
             extract: Extract::None,
         },
         FileSpec {
-            url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-pc-windows-msvc.zip",
+            url: "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-pc-windows-msvc.zip",
             dest_rel: "tools/yt-dlp/_deno.zip",
-            size: 44_360_302,
-            sha256: "efdeb5d780faba02b4af2dddaaae6b360c188f97f0e43774df56e0240b7aeade",
+            size: 44_231_544,
+            sha256: "a450f28de01bcad49005eb4a1963883e871c19a0a1f642292882e5d079f3482d",
             extract: Extract::Flat,
         },
     ],
     markers: &[
         Marker {
             rel: "tools/yt-dlp/yt-dlp.exe",
-            expect: 23_634_477,
+            expect: 23_676_803,
         },
         Marker {
             rel: "tools/yt-dlp/deno.exe",
@@ -33,27 +33,27 @@ pub(super) const WINDOWS: Parts = Parts {
 
 #[cfg(any(test, target_os = "linux"))]
 pub(super) const LINUX: Parts = Parts {
-    size: 84_280_979,
+    size: 84_449_928,
     files: &[
         FileSpec {
-            url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_linux",
+            url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux",
             dest_rel: "tools/yt-dlp/yt-dlp",
-            size: 41_146_552,
-            sha256: "babeaad74de6d6457ea026b3934fff8de57e0d65a353d93895957af07c427046",
+            size: 41_443_808,
+            sha256: "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a",
             extract: Extract::None,
         },
         FileSpec {
-            url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-x86_64-unknown-linux-gnu.zip",
+            url: "https://github.com/denoland/deno/releases/download/v2.9.10/deno-x86_64-unknown-linux-gnu.zip",
             dest_rel: "tools/yt-dlp/_deno.zip",
-            size: 43_134_427,
-            sha256: "96d071a7efe3104f3aab665ea4cfd7be8268a9b0e1ecdb4648b0108da91dd909",
+            size: 43_006_120,
+            sha256: "8ce63c0f2940d01c56d01c24669876398f2308ace98791f0648e882e09cb2b63",
             extract: Extract::Flat,
         },
     ],
     markers: &[
         Marker {
             rel: "tools/yt-dlp/yt-dlp",
-            expect: 41_146_552,
+            expect: 41_443_808,
         },
         Marker {
             rel: "tools/yt-dlp/deno",
@@ -64,27 +64,27 @@ pub(super) const LINUX: Parts = Parts {
 
 #[cfg(any(test, target_os = "macos"))]
 pub(super) const MACOS: Parts = Parts {
-    size: 77_221_359,
+    size: 77_540_503,
     files: &[
         FileSpec {
-            url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/yt-dlp_macos",
+            url: "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_macos",
             dest_rel: "tools/yt-dlp/yt-dlp",
-            size: 37_491_008,
-            sha256: "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417",
+            size: 37_929_376,
+            sha256: "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619",
             extract: Extract::None,
         },
         FileSpec {
-            url: "https://github.com/denoland/deno/releases/download/v2.9.9/deno-aarch64-apple-darwin.zip",
+            url: "https://github.com/denoland/deno/releases/download/v2.9.10/deno-aarch64-apple-darwin.zip",
             dest_rel: "tools/yt-dlp/_deno.zip",
-            size: 39_730_351,
-            sha256: "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+            size: 39_611_127,
+            sha256: "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85",
             extract: Extract::Flat,
         },
     ],
     markers: &[
         Marker {
             rel: "tools/yt-dlp/yt-dlp",
-            expect: 37_491_008,
+            expect: 37_929_376,
         },
         Marker {
             rel: "tools/yt-dlp/deno",

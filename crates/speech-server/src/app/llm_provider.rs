@@ -294,21 +294,19 @@ fn launch<T>(
         if with_mmproj && !o.mmproj.ends_with(model.mmproj) {
             return Err("Gemma: incompatible mmproj".into());
         }
-        let pinned = if device.is_none() {
-            match snapshot.acquire(model.unit) {
-                Ok(lease) => Some(lease),
-                Err(e) if e.to_string() == "not_selected" => None,
-                Err(e) => return Err(format!("Gemma: {e:#}")),
-            }
+        let managed = if with_mmproj {
+            snapshot.gemma_vision(model, device.map(DeviceLease::component))
+        } else if let Some(device) = device {
+            device.component().lookup(&format!("models/{}", model.weights))
+                .map(|path| Some((path, o.mmproj.to_owned())))
         } else {
-            None
-        };
-        if let Some(lease) = device.map(DeviceLease::component).or(pinned.as_deref()) {
-            let member = |path: &str| lease.lookup(&format!("models/{path}")).map_err(|e| format!("Gemma: {e:#}"));
-            (member(model.weights)?, if with_mmproj { member(model.mmproj)? } else { o.mmproj.to_owned() })
-        } else {
-            models::gemma_paths(o.models_root, &serde_json::json!({"mt": model.quant}), None, with_mmproj)
-                .map_err(|error| format!("Gemma: {error:#}"))?
+            selected_binary(snapshot, model.unit, &format!("models/{}", model.weights))
+                .map(|path| path.map(|path| (path, o.mmproj.to_owned())))
+        }.map_err(|error| format!("Gemma: {error:#}"))?;
+        match managed {
+            Some(paths) => paths,
+            None => models::gemma_paths(o.models_root, &serde_json::json!({"mt": model.quant}), None, with_mmproj)
+                .map_err(|error| format!("Gemma: {error:#}"))?,
         }
     } else {
         if with_mmproj {

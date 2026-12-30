@@ -19,11 +19,11 @@ fn assert_pins(
     };
     assert_eq!(
         direct.url,
-        format!("https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.06/{ytdlp_asset}")
+        format!("https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/{ytdlp_asset}")
     );
     assert_eq!(
         archive.url,
-        format!("https://github.com/denoland/deno/releases/download/v2.9.9/deno-{deno_target}.zip")
+        format!("https://github.com/denoland/deno/releases/download/v2.9.10/deno-{deno_target}.zip")
     );
     for file in files {
         assert!(file.size > 0, "empty file: {}", file.url);
@@ -81,16 +81,16 @@ fn assert_macos_pins(size: u64, files: &[FileSpec]) {
         "aarch64-apple-darwin",
         "",
     );
-    assert_eq!(size, 77_221_359);
-    assert_eq!(files[0].size, 37_491_008);
+    assert_eq!(size, 77_540_503);
+    assert_eq!(files[0].size, 37_929_376);
     assert_eq!(
         files[0].sha256,
-        "4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417"
+        "1f5896e8d8f6a29c97ce1b9831923284cbe852d086a52b9d7286065e5bbed619"
     );
-    assert_eq!(files[1].size, 39_730_351);
+    assert_eq!(files[1].size, 39_611_127);
     assert_eq!(
         files[1].sha256,
-        "09a92f9c78ae8f6215631156dd5585f038aa81f9e20d185d6f8a7dcfe925e17f",
+        "ca251cc3a3e5372d6e3e45fe897f618b85b810996d23397d5c07c2581e7d0b85",
         "wrong macOS Deno digest"
     );
 }

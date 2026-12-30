@@ -34,7 +34,7 @@ mod tests {
         let mut registry = Registry {
             host: Host {
                 os: os.into(), arch: arch.into(), backend: "cpu".into(), variants: Default::default(),
-                features: Default::default(), driver: None, libc: None, adapters: Vec::new(),
+                features: Default::default(), driver: None, libc: Some(vec![2, 35]), adapters: Vec::new(),
             },
             owners: Vec::new(),
         };
@@ -43,28 +43,32 @@ mod tests {
     }
 
     #[test]
-    fn provider_does_not_advertise_an_unverified_pair() {
+    fn provider_advertises_only_the_verified_pair() {
         let doc = pkg::parse(&serde_json::to_vec(&source()).unwrap()).unwrap();
         let ids = ["ytdlp".into()];
         for (os, arch) in [("windows", "x86_64"), ("linux", "x86_64"), ("macos", "aarch64")] {
             let host = target(os, arch);
             let result = doc.resolve(&host, &ids);
-            if os == "macos" {
-                assert_eq!(result.unwrap_err().code, "os_unavailable");
-            } else {
-                let plan = result.unwrap();
-                assert_eq!(plan.units[0].version, ytdlp::PINNED_VERSION);
-                assert_eq!(plan.units[0].build.os, os);
-                assert_eq!(plan.files.len(), 1);
-                assert_eq!(plan.files[0].marker_bytes(), Some(plan.bytes));
-            }
-            let requested = [("ytdlp".into(), "2026.12.12".into())].into();
+            let plan = result.unwrap();
+            assert_eq!(plan.units[0].unit_id, "deno");
+            assert_eq!(plan.units[0].release_id, "v2.9.10");
+            assert_eq!(plan.units[1].version, ytdlp::PINNED_VERSION);
+            assert!(plan.units.iter().all(|unit| unit.build.os == os));
+            assert_eq!(plan.files.len(), 2);
+            let program = plan.files.iter().find(|f| f.role == "executable").unwrap();
+            assert_eq!(program.marker_bytes(), Some(program.bytes));
+            let deno = plan.files.iter().find(|f| f.role == "archive").unwrap();
+            assert_eq!(deno.contents.len(), 1);
+            assert_eq!(deno.marker_bytes(), Some(deno.contents[0].bytes));
+            assert_eq!(plan.bytes, deno.bytes + program.bytes);
+            let requested = [("ytdlp".into(), "2026.12.06".into())].into();
             assert_eq!(doc.resolve_exact(&host, &ids, &requested).unwrap_err().code, "missing_release");
         }
     }
 
     fn pair(os: &str, arch: &str) -> Value {
         let mut doc = source();
+        doc["units"].as_array_mut().unwrap().retain(|u| u["unit_id"] == "ytdlp");
         let suffix = if os == "windows" { ".exe" } else { "" };
         let program = format!("yt-dlp/yt-dlp{suffix}");
         let digest = |bytes: &[u8]| Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -258,7 +262,7 @@ mod tests {
         let dir = initial.join("tools/yt-dlp");
         fs::create_dir_all(dir.join("update")).unwrap();
         let current = ytdlp::active(&initial, &ytdlp::read_record(&initial));
-        assert_eq!(current.version, ytdlp::PINNED_VERSION);
+        assert_eq!(current.version, ytdlp::pinned_version());
         assert!(!current.updated);
         let name = format!("yt-dlp-2099.01.01{EXE_SUFFIX}");
         let path = dir.join("update").join(&name);
@@ -282,7 +286,7 @@ mod tests {
         let broken = active();
         assert!(broken.problem.is_some());
         assert_eq!(broken.exe, ytdlp::pinned_exe(&moved));
-        assert_eq!(broken.version, ytdlp::PINNED_VERSION);
+        assert_eq!(broken.version, ytdlp::pinned_version());
         fs::write(&updated.exe, b"good").unwrap();
         assert!(active().updated);
     }

@@ -21,17 +21,48 @@ fn resolve(doc: Value, ids: &[&str]) -> anyhow::Result<Selection> {
 }
 
 #[test]
-#[cfg(not(target_os = "macos"))]
 fn direct_provider_resolves_the_setup_pin() {
     let selection = resolve(provider(), &["ytdlp"]).unwrap();
-    let pin = &selection.files()[0];
-    let setup = speech_setup::manifest().into_iter().find(|c| c.id == "ytdlp").unwrap();
-    let source = setup.files.iter().find(|f| f.dest_rel == pin.root.destination(&pin.path)).unwrap();
-    assert_eq!(selection.choices()[0].version, ytdlp::PINNED_VERSION);
-    assert_eq!(pin.marker_bytes(), Some(source.size));
-    assert_eq!(pin.sha256, source.sha256);
-    assert_eq!(pin.url, source.url);
-    assert_eq!(pin.extract, Extract::None);
+    let setup = speech_setup::BUNDLED_YTDLP;
+    assert_eq!(selection.choices()[0].unit_id, "deno");
+    assert_eq!(selection.choices()[1].version, ytdlp::PINNED_VERSION);
+    assert_eq!(selection.files().len(), 2);
+    for pin in selection.files() {
+        let source = setup.files.iter().find(|f| f.dest_rel == pin.root.destination(&pin.path)).unwrap();
+        assert_eq!(pin.bytes, source.size);
+        assert_eq!(pin.sha256, source.sha256);
+        assert_eq!(pin.url, source.url);
+        if pin.role == "executable" {
+            assert_eq!(pin.extract, Extract::None);
+            assert_eq!(pin.marker_bytes(), Some(source.size));
+        } else {
+            assert_eq!(pin.extract, Extract::Flat);
+            assert_eq!(pin.marker_bytes(), Some(pin.contents[0].bytes));
+        }
+    }
+}
+
+#[test]
+fn signed_tool_archives_have_host_layouts_and_no_partial_pairs() {
+    let doc = provider();
+    let selection = resolve(doc.clone(), &["ffmpeg"]).unwrap();
+    assert_eq!(selection.files().iter().map(|f| f.contents.len()).sum::<usize>(), 2);
+    for file in selection.files() {
+        assert_eq!(file.extract, Extract::Pick);
+        assert!(file.marker_bytes().is_some());
+    }
+    let mut bad = doc.clone();
+    let ff = bad["units"].as_array_mut().unwrap().iter_mut().find(|u| u["unit_id"] == "ffmpeg").unwrap();
+    let mac = ff["releases"][0]["builds"].as_array_mut().unwrap().iter_mut().find(|b| b["os"] == "macos").unwrap();
+    mac["roles"].as_array_mut().unwrap().pop();
+    assert!(resolve(bad, &["ffmpeg"]).is_err());
+    if !cfg!(target_os = "macos") {
+        let mut bad = doc;
+        let f = bad["files"].as_array_mut().unwrap().iter_mut()
+            .find(|f| f["file_id"] == format!("ffmpeg-{}-archive", std::env::consts::OS)).unwrap();
+        f["contents"][1]["path"] = json!(format!("other/bin/ffprobe{EXE_SUFFIX}"));
+        assert!(resolve(bad, &["ffmpeg"]).is_err());
+    }
 }
 
 fn archive(id: &str, path: &str, mode: &str, variant: &str, members: Value) -> Value {
@@ -96,13 +127,7 @@ fn pick_requires_both_roles_and_the_local_layout() {
 #[test]
 #[cfg(not(target_os = "macos"))]
 fn independent_deno_and_downloader_pins_change_only_the_requested_part() {
-    let mut doc = provider();
-    let deno = archive("deno", "yt-dlp/_deno.zip", "flat", "cpu", json!([
-        {"role":"deno","path":format!("deno{EXE_SUFFIX}"),"bytes":1,"sha256":"b".repeat(64)}
-    ]));
-    for key in ["files", "units"] {
-        doc[key].as_array_mut().unwrap().push(deno[key][0].clone());
-    }
+    let doc = provider();
     let ids = ["deno", "ytdlp"];
     let a = resolve(doc.clone(), &ids).unwrap();
     assert!(a.same_execution(&resolve(doc.clone(), &ids).unwrap()));
@@ -116,7 +141,14 @@ fn independent_deno_and_downloader_pins_change_only_the_requested_part() {
         let file_id = build["roles"][0]["file_id"].clone();
         let file = changed["files"].as_array_mut().unwrap().iter_mut().find(|f| f["file_id"] == file_id).unwrap();
         file["sha256"] = json!("d".repeat(64));
-        if id == "deno" { file["contents"][0]["sha256"] = json!("e".repeat(64)); }
+        if id == "deno" {
+            file["contents"][0]["sha256"] = json!("e".repeat(64));
+            assert!(resolve(changed.clone(), &ids).is_err(), "dependency must name the replacement Deno release");
+            let ytdlp = changed["units"].as_array_mut().unwrap().iter_mut().find(|u| u["unit_id"] == "ytdlp").unwrap();
+            for build in ytdlp["releases"][0]["builds"].as_array_mut().unwrap() {
+                build["needs"][0]["release_id"] = json!("r2");
+            }
+        }
         let b = resolve(changed, &ids).unwrap();
         assert!(!a.same_execution(&b));
         for pin in a.files() {

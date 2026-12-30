@@ -6,6 +6,10 @@ release notes on GitHub are taken from the release's section.
 
 ## Unreleased
 
+- Resolve Gemma Vision with either a single verified pair or a separately selected compatible projector. Keep text-only use independent of optional vision assets.
+- Refresh yt-dlp, Deno and FFmpeg pins, including the two-file Mac distribution. Report the active catalogue version even when it differs from the bundled downloader.
+- Verify BS-Roformer CLI layouts for eight Windows and Linux builds and allow per-process CUDA directories without changing the parent environment.
+
 - Validate the actual Windows and Linux ONNX Runtime, CUDA 12/13 and cuDNN payloads down to installed files. Respect external runtimes; switch managed runtime generations only on a safe restart and include the Linux cuRAND dependency.
 - Check signed model and projector pairs before activation, verify standalone diarization and analysis assets, and carry separately installed model packs through component discovery.
 - Validate extracted ZIP, wheel and TAR members as well as container hashes. Resolve verified in-archive library aliases into ordinary files; allow identical install paths only for disjoint operating systems.

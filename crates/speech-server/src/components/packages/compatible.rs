@@ -10,6 +10,7 @@ use speech_setup::package_catalogue::{self as pkg, Extract, FileRule, Kind, Root
 use std::collections::{BTreeMap, BTreeSet};
 
 mod llama;
+mod ffmpeg;
 
 const WEIGHTS: &str = "portable-q8_0";
 const MODULES: &str = "modules/{unit_id}/{release_id}";
@@ -77,6 +78,7 @@ fn server_layout(file: &pkg::FileEntry, os: &str) -> bool {
 
 pub(super) fn register(registry: &mut Registry, doc: &pkg::Catalogue, build: Build) {
     llama::register(registry, doc, build);
+    ffmpeg::register(registry, doc);
     // The environment override is a developer's explicit choice, not a managed server.
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {
         let os = registry.host.os.clone();

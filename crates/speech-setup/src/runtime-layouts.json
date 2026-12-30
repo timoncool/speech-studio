@@ -451,5 +451,283 @@
         }
       }
     }
+  },
+  "bsroformer-engine-cpu:windows:x86_64:cpu": {
+    "unit": "bsroformer-engine-cpu",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cpu",
+    "variant": "bundle-cpu",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-cpu/_engine.zip",
+        "extract": "flat",
+        "marker": "bsroformer-cpu/bs_roformer-cli.exe",
+        "members": {
+          "bs_roformer-cli.exe": "program",
+          "ggml-base.dll": "ggml-base.dll",
+          "ggml-cpu-alderlake.dll": "ggml-cpu-alderlake.dll",
+          "ggml-cpu-cannonlake.dll": "ggml-cpu-cannonlake.dll",
+          "ggml-cpu-cascadelake.dll": "ggml-cpu-cascadelake.dll",
+          "ggml-cpu-haswell.dll": "ggml-cpu-haswell.dll",
+          "ggml-cpu-icelake.dll": "ggml-cpu-icelake.dll",
+          "ggml-cpu-sandybridge.dll": "ggml-cpu-sandybridge.dll",
+          "ggml-cpu-skylakex.dll": "ggml-cpu-skylakex.dll",
+          "ggml-cpu-sse42.dll": "ggml-cpu-sse42.dll",
+          "ggml-cpu-x64.dll": "ggml-cpu-x64.dll",
+          "ggml.dll": "ggml.dll"
+        }
+      }
+    }
+  },
+  "bsroformer-engine-cuda12:windows:x86_64:cuda12": {
+    "unit": "bsroformer-engine-cuda12",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cuda12",
+    "variant": "bundle-cuda12",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-cuda12/_engine.zip",
+        "extract": "flat",
+        "marker": "bsroformer-cuda12/bs_roformer-cli.exe",
+        "members": {
+          "bs_roformer-cli.exe": "program",
+          "ggml-base.dll": "ggml-base.dll",
+          "ggml-cpu-alderlake.dll": "ggml-cpu-alderlake.dll",
+          "ggml-cpu-cannonlake.dll": "ggml-cpu-cannonlake.dll",
+          "ggml-cpu-cascadelake.dll": "ggml-cpu-cascadelake.dll",
+          "ggml-cpu-haswell.dll": "ggml-cpu-haswell.dll",
+          "ggml-cpu-icelake.dll": "ggml-cpu-icelake.dll",
+          "ggml-cpu-sandybridge.dll": "ggml-cpu-sandybridge.dll",
+          "ggml-cpu-skylakex.dll": "ggml-cpu-skylakex.dll",
+          "ggml-cpu-sse42.dll": "ggml-cpu-sse42.dll",
+          "ggml-cpu-x64.dll": "ggml-cpu-x64.dll",
+          "ggml-cuda.dll": "ggml-cuda.dll",
+          "ggml.dll": "ggml.dll"
+        }
+      }
+    }
+  },
+  "bsroformer-engine:windows:x86_64:cuda13": {
+    "unit": "bsroformer-engine",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer/_engine.zip",
+        "extract": "flat",
+        "marker": "bsroformer/bs_roformer-cli.exe",
+        "members": {
+          "bs_roformer-cli.exe": "program",
+          "ggml-base.dll": "ggml-base.dll",
+          "ggml-cpu-alderlake.dll": "ggml-cpu-alderlake.dll",
+          "ggml-cpu-cannonlake.dll": "ggml-cpu-cannonlake.dll",
+          "ggml-cpu-cascadelake.dll": "ggml-cpu-cascadelake.dll",
+          "ggml-cpu-haswell.dll": "ggml-cpu-haswell.dll",
+          "ggml-cpu-icelake.dll": "ggml-cpu-icelake.dll",
+          "ggml-cpu-sandybridge.dll": "ggml-cpu-sandybridge.dll",
+          "ggml-cpu-skylakex.dll": "ggml-cpu-skylakex.dll",
+          "ggml-cpu-sse42.dll": "ggml-cpu-sse42.dll",
+          "ggml-cpu-x64.dll": "ggml-cpu-x64.dll",
+          "ggml-cuda.dll": "ggml-cuda.dll",
+          "ggml.dll": "ggml.dll"
+        }
+      }
+    }
+  },
+  "bsroformer-engine-vulkan:windows:x86_64:vulkan": {
+    "unit": "bsroformer-engine-vulkan",
+    "os": "windows",
+    "arch": "x86_64",
+    "backend": "vulkan",
+    "variant": "bundle-vulkan",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-vulkan/_engine.zip",
+        "extract": "flat",
+        "marker": "bsroformer-vulkan/bs_roformer-cli.exe",
+        "members": {
+          "bs_roformer-cli.exe": "program",
+          "ggml-base.dll": "ggml-base.dll",
+          "ggml-cpu-alderlake.dll": "ggml-cpu-alderlake.dll",
+          "ggml-cpu-cannonlake.dll": "ggml-cpu-cannonlake.dll",
+          "ggml-cpu-cascadelake.dll": "ggml-cpu-cascadelake.dll",
+          "ggml-cpu-haswell.dll": "ggml-cpu-haswell.dll",
+          "ggml-cpu-icelake.dll": "ggml-cpu-icelake.dll",
+          "ggml-cpu-sandybridge.dll": "ggml-cpu-sandybridge.dll",
+          "ggml-cpu-skylakex.dll": "ggml-cpu-skylakex.dll",
+          "ggml-cpu-sse42.dll": "ggml-cpu-sse42.dll",
+          "ggml-cpu-x64.dll": "ggml-cpu-x64.dll",
+          "ggml-vulkan.dll": "ggml-vulkan.dll",
+          "ggml.dll": "ggml.dll"
+        }
+      }
+    }
+  },
+  "bsroformer-engine-cpu:linux:x86_64:cpu": {
+    "unit": "bsroformer-engine-cpu",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cpu",
+    "variant": "bundle-cpu",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-cpu/_engine.tar.gz",
+        "extract": "flat",
+        "marker": "bsroformer-cpu/bs_roformer-cli",
+        "members": {
+          "bs_roformer-cli": "program",
+          "libggml-base.so.0": "libggml-base.so.0",
+          "libggml-cpu-alderlake.so": "libggml-cpu-alderlake.so",
+          "libggml-cpu-cannonlake.so": "libggml-cpu-cannonlake.so",
+          "libggml-cpu-cascadelake.so": "libggml-cpu-cascadelake.so",
+          "libggml-cpu-cooperlake.so": "libggml-cpu-cooperlake.so",
+          "libggml-cpu-haswell.so": "libggml-cpu-haswell.so",
+          "libggml-cpu-icelake.so": "libggml-cpu-icelake.so",
+          "libggml-cpu-ivybridge.so": "libggml-cpu-ivybridge.so",
+          "libggml-cpu-piledriver.so": "libggml-cpu-piledriver.so",
+          "libggml-cpu-sandybridge.so": "libggml-cpu-sandybridge.so",
+          "libggml-cpu-sapphirerapids.so": "libggml-cpu-sapphirerapids.so",
+          "libggml-cpu-skylakex.so": "libggml-cpu-skylakex.so",
+          "libggml-cpu-sse42.so": "libggml-cpu-sse42.so",
+          "libggml-cpu-x64.so": "libggml-cpu-x64.so",
+          "libggml-cpu-zen4.so": "libggml-cpu-zen4.so",
+          "libggml.so.0": "libggml.so.0",
+          "libgomp.so.1": "libgomp.so.1"
+        }
+      }
+    }
+  },
+  "bsroformer-engine-cuda12:linux:x86_64:cuda12": {
+    "unit": "bsroformer-engine-cuda12",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda12",
+    "variant": "bundle-cuda12",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-cuda12/_engine.tar.gz",
+        "extract": "flat",
+        "marker": "bsroformer-cuda12/bs_roformer-cli",
+        "members": {
+          "bs_roformer-cli": "program",
+          "libggml-base.so.0": "libggml-base.so.0",
+          "libggml-cpu-alderlake.so": "libggml-cpu-alderlake.so",
+          "libggml-cpu-cannonlake.so": "libggml-cpu-cannonlake.so",
+          "libggml-cpu-cascadelake.so": "libggml-cpu-cascadelake.so",
+          "libggml-cpu-cooperlake.so": "libggml-cpu-cooperlake.so",
+          "libggml-cpu-haswell.so": "libggml-cpu-haswell.so",
+          "libggml-cpu-icelake.so": "libggml-cpu-icelake.so",
+          "libggml-cpu-ivybridge.so": "libggml-cpu-ivybridge.so",
+          "libggml-cpu-piledriver.so": "libggml-cpu-piledriver.so",
+          "libggml-cpu-sandybridge.so": "libggml-cpu-sandybridge.so",
+          "libggml-cpu-sapphirerapids.so": "libggml-cpu-sapphirerapids.so",
+          "libggml-cpu-skylakex.so": "libggml-cpu-skylakex.so",
+          "libggml-cpu-sse42.so": "libggml-cpu-sse42.so",
+          "libggml-cpu-x64.so": "libggml-cpu-x64.so",
+          "libggml-cpu-zen4.so": "libggml-cpu-zen4.so",
+          "libggml-cuda.so": "libggml-cuda.so",
+          "libggml.so.0": "libggml.so.0",
+          "libgomp.so.1": "libgomp.so.1"
+        }
+      }
+    }
+  },
+  "bsroformer-engine:linux:x86_64:cuda13": {
+    "unit": "bsroformer-engine",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "cuda13",
+    "variant": "bundle-cuda13",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer/_engine.tar.gz",
+        "extract": "flat",
+        "marker": "bsroformer/bs_roformer-cli",
+        "members": {
+          "bs_roformer-cli": "program",
+          "libggml-base.so.0": "libggml-base.so.0",
+          "libggml-cpu-alderlake.so": "libggml-cpu-alderlake.so",
+          "libggml-cpu-cannonlake.so": "libggml-cpu-cannonlake.so",
+          "libggml-cpu-cascadelake.so": "libggml-cpu-cascadelake.so",
+          "libggml-cpu-cooperlake.so": "libggml-cpu-cooperlake.so",
+          "libggml-cpu-haswell.so": "libggml-cpu-haswell.so",
+          "libggml-cpu-icelake.so": "libggml-cpu-icelake.so",
+          "libggml-cpu-ivybridge.so": "libggml-cpu-ivybridge.so",
+          "libggml-cpu-piledriver.so": "libggml-cpu-piledriver.so",
+          "libggml-cpu-sandybridge.so": "libggml-cpu-sandybridge.so",
+          "libggml-cpu-sapphirerapids.so": "libggml-cpu-sapphirerapids.so",
+          "libggml-cpu-skylakex.so": "libggml-cpu-skylakex.so",
+          "libggml-cpu-sse42.so": "libggml-cpu-sse42.so",
+          "libggml-cpu-x64.so": "libggml-cpu-x64.so",
+          "libggml-cpu-zen4.so": "libggml-cpu-zen4.so",
+          "libggml-cuda.so": "libggml-cuda.so",
+          "libggml.so.0": "libggml.so.0",
+          "libgomp.so.1": "libgomp.so.1"
+        }
+      }
+    }
+  },
+  "bsroformer-engine-vulkan:linux:x86_64:vulkan": {
+    "unit": "bsroformer-engine-vulkan",
+    "os": "linux",
+    "arch": "x86_64",
+    "backend": "vulkan",
+    "variant": "bundle-vulkan",
+    "protocol": "bsroformer-cli",
+    "abi": "cli-v1",
+    "roles": {
+      "archive": {
+        "root": "tools",
+        "path": "bsroformer-vulkan/_engine.tar.gz",
+        "extract": "flat",
+        "marker": "bsroformer-vulkan/bs_roformer-cli",
+        "members": {
+          "bs_roformer-cli": "program",
+          "libggml-base.so.0": "libggml-base.so.0",
+          "libggml-cpu-alderlake.so": "libggml-cpu-alderlake.so",
+          "libggml-cpu-cannonlake.so": "libggml-cpu-cannonlake.so",
+          "libggml-cpu-cascadelake.so": "libggml-cpu-cascadelake.so",
+          "libggml-cpu-cooperlake.so": "libggml-cpu-cooperlake.so",
+          "libggml-cpu-haswell.so": "libggml-cpu-haswell.so",
+          "libggml-cpu-icelake.so": "libggml-cpu-icelake.so",
+          "libggml-cpu-ivybridge.so": "libggml-cpu-ivybridge.so",
+          "libggml-cpu-piledriver.so": "libggml-cpu-piledriver.so",
+          "libggml-cpu-sandybridge.so": "libggml-cpu-sandybridge.so",
+          "libggml-cpu-sapphirerapids.so": "libggml-cpu-sapphirerapids.so",
+          "libggml-cpu-skylakex.so": "libggml-cpu-skylakex.so",
+          "libggml-cpu-sse42.so": "libggml-cpu-sse42.so",
+          "libggml-cpu-x64.so": "libggml-cpu-x64.so",
+          "libggml-cpu-zen4.so": "libggml-cpu-zen4.so",
+          "libggml-vulkan.so": "libggml-vulkan.so",
+          "libggml.so.0": "libggml.so.0",
+          "libgomp.so.1": "libgomp.so.1"
+        }
+      }
+    }
   }
 }

@@ -1451,6 +1451,874 @@
       "path": "higgs-engine/_curand.whl",
       "mirrors": [],
       "extract": "libs"
+    },
+    {
+      "file_id": "bsroformer-engine-cpu-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cpu-x64.zip",
+      "bytes": 3047972,
+      "sha256": "d2fa6bbfd7174edb23114f1774aa9039c59207e8163f2af1adb1a0e573e1c2cf",
+      "marker": "bsroformer-cpu/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 185856,
+          "sha256": "bce456913c84d3c754a3d20b703d28bce6d09a97326511e934f6cf2af6cfcf10"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 669184,
+          "sha256": "cb871695ad5956dec6de6631eadd4fad7af980c248553e624019622f351b766d"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 811520,
+          "sha256": "c94d8ec263a9df0b837c78b2bc0dbd7a037f9050c786f292bde5857c50e56714"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 855040,
+          "sha256": "48b4cbd5cbe38b149fffec31c9fa56130099a46898143a138d903737d9d7fad0"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 852480,
+          "sha256": "1272767fecb1c8538a9701256ce1aadecb99800541ba68fc57221e24bdeea913"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 812544,
+          "sha256": "8007dd7c00cfc4078313200db91eea279655618c0dded7aab8bfdcc12b94aeaf"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 852480,
+          "sha256": "0ab648f5a33c4cdbfc2c5690872fa804021284b4678f02b71d6ba4a8a14bbcce"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 810496,
+          "sha256": "c2eabaa9d774035e71bb6d63fecf084519983ee463a41eb6c3f850d1d915d8eb"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 855040,
+          "sha256": "0e1f9acfa926e0e6ad472072aeb0bfba8391b21351229e661299f1790b5aa807"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 757248,
+          "sha256": "338dfe582d0006cb2b9547c47d17146fffe425bf8e6ecd1b42368b3eedaafe0d"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 762880,
+          "sha256": "1df9961a9a7ea66372319570fa7a09927308b973868b358013656e25d7be2982"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "40d1d2c0e782e923e04af557dfcabddf6952d6b344afbf0cf3e54e4c3ae3f842"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-cpu/_engine.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-cuda12-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cuda12-x64.zip",
+      "bytes": 173175311,
+      "sha256": "a7df43938ce9aebe6106768214076b4194af40d0ca9dfa98ea70252903ebecc2",
+      "marker": "bsroformer-cuda12/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 183808,
+          "sha256": "124189ea57ebc085873056a01def2728aa242a71006604481af2242bf7197eb8"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 641024,
+          "sha256": "76977b3092d33ac850568262cc6ca7916c8e00421087297de420f58064543095"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 789504,
+          "sha256": "13af657878b02262fb2fa88fa875b024929037c007d228f8a780e338b316bf8d"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 834048,
+          "sha256": "43b084adade196f69c50b2366566dde5b777ddf33b9b08b055c48cefe465a452"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 830976,
+          "sha256": "ba895f63d45102b4ff42ada122a7a022afd477b890c5d520a3427814ea5031f2"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 790528,
+          "sha256": "6c1a58cc25255217e0b1b7d60ffffbf1316910353324ff6eba372138af0891f3"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 830976,
+          "sha256": "46fbc0fcb5384e633beec606c72e3c1f6dd89a23047533414b1b8eaa6f675a10"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 764416,
+          "sha256": "1ff51c8bcddab15c05c17bed5df1869c625e3fc4dd5c97e66e9d17191cee5cff"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 834048,
+          "sha256": "ffe323e6613c89560f1dc682ed6f9f554778c7c9db7d26b8aa213f8a14853bb5"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 751104,
+          "sha256": "4cf95de126c778eaafadda80aecf327d191e011a96292ea0f5433795e92bc046"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 752640,
+          "sha256": "5accf569950fa8285323e63aaa0473cb75aca661616d0b13a1500d075a441cca"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 183182848,
+          "sha256": "93fcb39526a635b36055313ed62ebac88c5249c0e004e30bc6a4d5519432ac36"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 66560,
+          "sha256": "3a5239adcb8a64484c832e65bbc6792044ee8d035b74009cbbd1b1aca39ac560"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-cuda12/_engine.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cuda13-x64.zip",
+      "bytes": 119910622,
+      "sha256": "151d8d38a2159107c17c9b528261a0be89d5f85a73110594056e938697b64d1b",
+      "marker": "bsroformer/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 185856,
+          "sha256": "ab4e8a76dd5c89fe6ffde6bf09762b2b744c07f28ef058a8460883ab1401b594"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 669184,
+          "sha256": "f36c4b6ae70c1cde8776f7e86145541bec8c3119fbd77262ff0a69cf71eddc17"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 811520,
+          "sha256": "9ae88ea58a27f512fd1c771709f1cec83d6854442e5fbe3360c543d4897861ef"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 855040,
+          "sha256": "5036313dead66239c97a9f8fc14ef66db9809bf6fddcc91c4d970a2f35b16e8c"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 852480,
+          "sha256": "b227dd21102abfb228b22b2de5714f4ab994d9586942b8673206ef7da8540ab4"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 812544,
+          "sha256": "98257fa0861a552c31db9c96ee87689db6c5bce69f43e913ef91b9c3ad889018"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 852480,
+          "sha256": "4a86e91c504d28c0b35ced6f55ca455e21f8c7771da26705fc9cea62e0f40146"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 810496,
+          "sha256": "0fe824d4e51afcee3fff15e3af425680c55194caab7b094ab84bac07763fa85d"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 855040,
+          "sha256": "deced7dacb331ca8c9984e2b20e7b2ed80e6b215df46f196453d091f3737bfc1"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 757248,
+          "sha256": "ee15db191809bb80d8a8db663ccdd080e0f736804ccf2632e0891db787f71f4e"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 762880,
+          "sha256": "255f00a9993d2f0da9a880ef6de8059805bd1b94ca9fa714e21b99fbb9b7d885"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 129633280,
+          "sha256": "bf184dbd52223c9f728b1cade7da956a2276a21cba175b7fd4de94e1fde0a558"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "2a4efc5380b46a98012725195a0c7a6756570120d5fd4e9e6e9fd984e9abac0d"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer/_engine.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-vulkan-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-vulkan-x64.zip",
+      "bytes": 25702070,
+      "sha256": "12ca40c094e1feb69b4c9de512c694681ed7bed55260c6d86bd1e6755ae58755",
+      "marker": "bsroformer-vulkan/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 185856,
+          "sha256": "d19b9042bf0f9d160ec98c022768ed28be65209f4e56d7c4c308167017d97dfc"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 669184,
+          "sha256": "21005990a725f817663c268317db8667ae861511aec1191dff6a688db88e203b"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 811520,
+          "sha256": "93b2e2f84e7cde911f01300c778d14d418fcbc81432431b2cb77b95dfcba042b"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 855040,
+          "sha256": "df5caf0e9a79b1cd254eda8ad2300e509ace1db4a779d726bc74c591be45cf1c"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 852480,
+          "sha256": "4ab14ae79aa1269e157e2d39ca814de5774c5f7363fbc0969cb94f13487288a7"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 812544,
+          "sha256": "0447f565b7acadb77243b465898af4ba18d1e02154d7c5c3da5b876765474b7f"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 852480,
+          "sha256": "a9ab5a5550b0ac2acec8aeeadb5cb9976f983260d6ea88f651065b55773a8e1e"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 810496,
+          "sha256": "f361428a5185425f30c14fa3220df0e745bfc77c23ad95d346c5a301e0d8a8c4"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 855040,
+          "sha256": "511ee71a9f60c3b5c71aaa6e734a90e3759c9c7b4d236e0d1abbe9231cdee145"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 757248,
+          "sha256": "5dc38af201bcc72ab25404c4863d190adabb81ff74a0087f963723239e19064c"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 762880,
+          "sha256": "cc67e1865caddc4163a413ed47258e57192459ea449d517e3cd578eec5a6d73e"
+        },
+        {
+          "path": "ggml-vulkan.dll",
+          "role": "ggml-vulkan.dll",
+          "bytes": 74233856,
+          "sha256": "c0e6fe44018d12844a6708c7286a99b5863d8eb51327e45918a8ca21c79eddc3"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "edc1103f46b6440ea7ea9d897ace32ffae21272e1737129bf6f3b1717935df7d"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-vulkan/_engine.zip",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-cpu-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-cpu-x64.tar.gz",
+      "bytes": 5849988,
+      "sha256": "65eb3cf26dfed0a23f01906a9f179ae7ab503f2bdac4f411e49ec902a5addafd",
+      "marker": "bsroformer-cpu/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295632,
+          "sha256": "66bdc0886f0146ac4e72c6b36f4839734b8c34175058cb9daed700ce6cbba219"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "7a7705f699567d853dfbf8b1add7b068573c9e01e2b72a84de265622ff9bcd78"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "4b793d8f9a938203b2265e2a5b3e327ef34430ab2bb6344b8264ed0ea316c5b2"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "3fc17de8a6d6f05f20996a9db8a476a5467c9f67e63a7b7daca749a1af6bd09b"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "97f97675b8525b54d77e97eb10046ca2327ad221ad7812b57153ffb2a725a484"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "90ae34176eeccbf5dee196e6c8ab8ee2d2ad09cc9c188ac1f3ff6c7fb8d2e703"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "ecf2485062f83032b8295d3213425fdffdfec150e5f6a226277e01cdf480757d"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "0df19d15b4e24f97de1288a950f9c8ceca135eac09007e2912cc79cd7cfd7afa"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "fe38cc263e29f8ef117403f95da9dcaa21022349fc4f9a93035d6a6f3b1e2d7d"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "bfd1f6cf90216c29017b52d4f44f2c8d139780859ebfadeaf4618f5eb81781d4"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "a7184176e81fc750f922882fe8dc37283656d88d1a58c6f883c5c844e3020756"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "e49db929747f1b49d742d7aaf813cd48cee005ade01cd9f98d50b89758ce7258"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "30bff59233946d8fb42113e1fe802eb05970a254c80c7aaf61dac18d72acbe2b"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "05ec5a14e13e33b5fab17637a52397c8a05c54158c3a1299a9b2a406560b718d"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "9d9ef114b294bff047b50a9d78a1eb219ccd8f04db33c5054db4ed6b58f14821"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "d3c53e1bad0cafed87bc85560a6d46dd3e1165655ce1b29b4e728f5b686cb0be"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "9d96b99d9b5c3bb237ed3df889dec93b7cbe562749b403d32e4a32032b9b70aa"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-cpu/_engine.tar.gz",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-cuda12-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-cuda12-x64.tar.gz",
+      "bytes": 177134761,
+      "sha256": "82540c02b5a9730137b0059ffda8c0c79b589a649af554dff1f88867a6c7444d",
+      "marker": "bsroformer-cuda12/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295632,
+          "sha256": "4ec6a676919fa6fc0cc733cb3fa357403bb53a8963f6c5818bf2075fd76896b8"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "e13e288a4afa77c5d0e2688c31ecac8a1ab6b153f4bf5994f0b00cf94fb66400"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "06800dc74ca7384c83c3cd4508c704517dc7e37d3ea18bd158c4fd9764f97919"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "a5a54d1ddb895c06df71a1bbca1ea0e1be53f2149ec643bdacd1ef6d959902fe"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "eaae8e601580934748a7ff819ab8863c35dcb273836891263ed87854db598546"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "bfe650685bd2fe5a0a8f110baf270c64843b41769aff54cf4b495573b67fc08f"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "4dfd342fc41bc718a2395e19efa5d6a6c95b47d25f544017c957977238077c6c"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "fd43f6dbfc1b5dfffb9f7f1a061ca9e113054e78c6e4d6b96ca82e29ad451472"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "c82be740195411889aa3e2b659980837ebb55f58d26987e932246b79d26336ce"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "1a641bc08ef0578eaa20fac7e999ffa6d53284cf9ef1a773e3f31dbba7a7cc23"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "4852e4d399f7211053d73462f27fb02126ebad62249e58f08c849654087290ae"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "86fb99f6f4c206165cf9b0036c6264f49c16dc73ebf8d5e7103c572d39ca42b0"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "b714b6958a4ca082a7b9ab01695ee4eaf4454bab355ca11236878e115cdfeb25"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "f3636e7a7275d042830b1e8799a2ff88623b0eb375f7643b2988bdbb6a68e14e"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "d93ac90cf5dcc7b355fff1d4cf5e146e601b57fe619939368fdab7a55e6cc3da"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "6ffc7c6a2cfaa6fe71c43fe839fbf2c0aa87eaea18b43e79baaed7c93329ec3d"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 191630008,
+          "sha256": "e05c9d131c0057d6110c2783dfba37888b9d39860eacf6024c679d78c5cb9177"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "9cc337cb487a38b294e551ed6641efbe28be52a615ca9089cd217cf60515f230"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "92da9020425dac4bac9737cc8f5f74d9df382e349a4514415e897e5f6740da9c"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-cuda12/_engine.tar.gz",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-cuda13-x64.tar.gz",
+      "bytes": 123464218,
+      "sha256": "807f59113f17eb706bc7289155bdf507d05ae01650a5c2ccd9685f5574e9cd04",
+      "marker": "bsroformer/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295400,
+          "sha256": "289bcb1cbfda65258d7191506abc8a247e81fd8e14999abb73744628103c0783"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "7a7705f699567d853dfbf8b1add7b068573c9e01e2b72a84de265622ff9bcd78"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "fa1387b861d5797fad188ea5bcc0bba6ddb6ae966b24a78bc7daf7e0d4abfd9d"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "357e048892b3e2df465711d8a4ba9f15c65dca58905fed36e7928f05ba9ccc6c"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "5499577ec206713212a41478cacf21f767ffedff6b0e8a95054e98c3a8ce8860"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "7f0c46c83029cc0fc4307b14b891141130fbecbe44c85f45e37102bf4c77a988"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "438f25e867bc1acde7fd1e917256f21d81551ff94f063b927170152e463c2199"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "ef1347db515372d243d01cb7ee146f88e1057c3fffe77a09a6a0fc3aefac31dd"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "3bd0a613e4a40270074f738a28fa3f94f67e3ad14e697addcedf857034721a77"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "c2e6260b6d817a89a5f0425f9eaf50810e3dc206b62b0ab09c97a1e0c79d1cfa"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "c6222448f22683b243ea6bcc76dc9d6ee0a3c0a9c6c865fbdd71d19730495d69"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "cb962dbaaa4d3ba99b375544dbe23cbd08acd258dcc0d764002eb8b53c1971fe"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "4a19c9584df45e8658321a8207d6318b66e4539c22da19924cd67ca65e3d483f"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "7fcbaa19302f72b6dbfd0d92b1652154ad165beaf4b0865efaa379c89abfcf84"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "12ed21c6ec8bba859c4f0d2277e2fabeaf3f4176f894a9d56fd36c2ffa42e03a"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "d08a6ee53df1afd18a2a6cb1e24a8d789a95099ab44d2641b7a7549c764f07af"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 141711088,
+          "sha256": "7e2e9a8f54555af0348ac4eeab999618e139fa69b2f20fe32c039f7d19915c0e"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "d5c07302d42731c29b4c7506e4002eea76930a17ba7a9f35f411ec0d5e9c60f8"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer/_engine.tar.gz",
+      "mirrors": [],
+      "extract": "flat"
+    },
+    {
+      "file_id": "bsroformer-engine-vulkan-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-vulkan-x64.tar.gz",
+      "bytes": 28805838,
+      "sha256": "d0b6acc7b4b05c453bbfe99ea8154251fde4d96b2edd957fdab6e596f7a64927",
+      "marker": "bsroformer-vulkan/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295632,
+          "sha256": "128400dfc60eafdfeb6c3515454055920071d84442a78f9167841835a7a703ba"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "7a7705f699567d853dfbf8b1add7b068573c9e01e2b72a84de265622ff9bcd78"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "e694014af7b8f75bd181552cd0bda8a44cc33f3fa9ee1b7fd36901fac90ed56a"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "69e64c5eba4def0a6446e57f809070e733fcc03268a29b1ec725d14ab79710a3"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "034e3e41c15efa110bbe2adbb3aea7a5ec671a546108f98497e1b576b4a4722e"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "46173acc4f0c28a17aaff0f0f7eb71c8155ca794fc3aee9b171511f39fc7d369"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "7e90bd20e607e254ad2d8bc4086d97538965330310819fe15ea24fa173848e33"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "a3f767567d21f50e71daf2131419623695576c15fcce0ec83f00dad40b980728"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "ac2c060988923806f9be03e74b5ca9adbaa693c70edffede55b69b2aba829f98"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "4be5830b54503f30873941fb0b57ae1f4538f81f477bf77ab0150aa55af9fb9c"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "799c6bc80f89e20c19f0871369566d8787130e5eb6aa6d64654218b1b4b31da5"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "6afcd8bee2bda752ea81342d74faa160d101feaa1770c8876d7b0ab934d2ed9a"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "c54c5fc9999895e554df891dac5cfce617a982c8d2210cecd1cbfa7b286c1e7d"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "09ed2aedae0c125e29b9af2229fdb516eb3cf4a18a57bdec18878cd0ad300300"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "62046527adb244033a4676c3e5c8798f9d6445dcdf6ce31b89ed0230a9ede466"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "eeb80f5affbbf9a2972e961f2a898699d611784c4f11fdac287fc3b3071da894"
+        },
+        {
+          "path": "libggml-vulkan.so",
+          "role": "libggml-vulkan.so",
+          "bytes": 75095304,
+          "sha256": "350f667764c898ab0bc3eeea519bc0e3cbe1c45adc7fbb5082909117604b740a"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "4b39f02814795a45d93187f74ebe920c9ab5953e98d845765786c00d617d2b72"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        }
+      ],
+      "role": "archive",
+      "root": "tools",
+      "path": "bsroformer-vulkan/_engine.tar.gz",
+      "mirrors": [],
+      "extract": "flat"
     }
   ],
   "proofs": [
@@ -2794,6 +3662,834 @@
           "sha256": "21bb4e5731e8bc3f1656b9c51f4a56ebcd27c3173e6ee80b82a2b3c0c8bd2473"
         }
       ]
+    },
+    {
+      "file_id": "bsroformer-engine-cpu-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cpu-x64.zip",
+      "bytes": 3047972,
+      "sha256": "d2fa6bbfd7174edb23114f1774aa9039c59207e8163f2af1adb1a0e573e1c2cf",
+      "marker": "bsroformer-cpu/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 185856,
+          "sha256": "bce456913c84d3c754a3d20b703d28bce6d09a97326511e934f6cf2af6cfcf10"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 669184,
+          "sha256": "cb871695ad5956dec6de6631eadd4fad7af980c248553e624019622f351b766d"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 811520,
+          "sha256": "c94d8ec263a9df0b837c78b2bc0dbd7a037f9050c786f292bde5857c50e56714"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 855040,
+          "sha256": "48b4cbd5cbe38b149fffec31c9fa56130099a46898143a138d903737d9d7fad0"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 852480,
+          "sha256": "1272767fecb1c8538a9701256ce1aadecb99800541ba68fc57221e24bdeea913"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 812544,
+          "sha256": "8007dd7c00cfc4078313200db91eea279655618c0dded7aab8bfdcc12b94aeaf"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 852480,
+          "sha256": "0ab648f5a33c4cdbfc2c5690872fa804021284b4678f02b71d6ba4a8a14bbcce"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 810496,
+          "sha256": "c2eabaa9d774035e71bb6d63fecf084519983ee463a41eb6c3f850d1d915d8eb"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 855040,
+          "sha256": "0e1f9acfa926e0e6ad472072aeb0bfba8391b21351229e661299f1790b5aa807"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 757248,
+          "sha256": "338dfe582d0006cb2b9547c47d17146fffe425bf8e6ecd1b42368b3eedaafe0d"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 762880,
+          "sha256": "1df9961a9a7ea66372319570fa7a09927308b973868b358013656e25d7be2982"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "40d1d2c0e782e923e04af557dfcabddf6952d6b344afbf0cf3e54e4c3ae3f842"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-cuda12-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cuda12-x64.zip",
+      "bytes": 173175311,
+      "sha256": "a7df43938ce9aebe6106768214076b4194af40d0ca9dfa98ea70252903ebecc2",
+      "marker": "bsroformer-cuda12/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 183808,
+          "sha256": "124189ea57ebc085873056a01def2728aa242a71006604481af2242bf7197eb8"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 641024,
+          "sha256": "76977b3092d33ac850568262cc6ca7916c8e00421087297de420f58064543095"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 789504,
+          "sha256": "13af657878b02262fb2fa88fa875b024929037c007d228f8a780e338b316bf8d"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 834048,
+          "sha256": "43b084adade196f69c50b2366566dde5b777ddf33b9b08b055c48cefe465a452"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 830976,
+          "sha256": "ba895f63d45102b4ff42ada122a7a022afd477b890c5d520a3427814ea5031f2"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 790528,
+          "sha256": "6c1a58cc25255217e0b1b7d60ffffbf1316910353324ff6eba372138af0891f3"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 830976,
+          "sha256": "46fbc0fcb5384e633beec606c72e3c1f6dd89a23047533414b1b8eaa6f675a10"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 764416,
+          "sha256": "1ff51c8bcddab15c05c17bed5df1869c625e3fc4dd5c97e66e9d17191cee5cff"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 834048,
+          "sha256": "ffe323e6613c89560f1dc682ed6f9f554778c7c9db7d26b8aa213f8a14853bb5"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 751104,
+          "sha256": "4cf95de126c778eaafadda80aecf327d191e011a96292ea0f5433795e92bc046"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 752640,
+          "sha256": "5accf569950fa8285323e63aaa0473cb75aca661616d0b13a1500d075a441cca"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 183182848,
+          "sha256": "93fcb39526a635b36055313ed62ebac88c5249c0e004e30bc6a4d5519432ac36"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 66560,
+          "sha256": "3a5239adcb8a64484c832e65bbc6792044ee8d035b74009cbbd1b1aca39ac560"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-cuda13-x64.zip",
+      "bytes": 119910622,
+      "sha256": "151d8d38a2159107c17c9b528261a0be89d5f85a73110594056e938697b64d1b",
+      "marker": "bsroformer/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 185856,
+          "sha256": "ab4e8a76dd5c89fe6ffde6bf09762b2b744c07f28ef058a8460883ab1401b594"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 669184,
+          "sha256": "f36c4b6ae70c1cde8776f7e86145541bec8c3119fbd77262ff0a69cf71eddc17"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 811520,
+          "sha256": "9ae88ea58a27f512fd1c771709f1cec83d6854442e5fbe3360c543d4897861ef"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 855040,
+          "sha256": "5036313dead66239c97a9f8fc14ef66db9809bf6fddcc91c4d970a2f35b16e8c"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 852480,
+          "sha256": "b227dd21102abfb228b22b2de5714f4ab994d9586942b8673206ef7da8540ab4"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 812544,
+          "sha256": "98257fa0861a552c31db9c96ee87689db6c5bce69f43e913ef91b9c3ad889018"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 852480,
+          "sha256": "4a86e91c504d28c0b35ced6f55ca455e21f8c7771da26705fc9cea62e0f40146"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 810496,
+          "sha256": "0fe824d4e51afcee3fff15e3af425680c55194caab7b094ab84bac07763fa85d"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 855040,
+          "sha256": "deced7dacb331ca8c9984e2b20e7b2ed80e6b215df46f196453d091f3737bfc1"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 757248,
+          "sha256": "ee15db191809bb80d8a8db663ccdd080e0f736804ccf2632e0891db787f71f4e"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 762880,
+          "sha256": "255f00a9993d2f0da9a880ef6de8059805bd1b94ca9fa714e21b99fbb9b7d885"
+        },
+        {
+          "path": "ggml-cuda.dll",
+          "role": "ggml-cuda.dll",
+          "bytes": 129633280,
+          "sha256": "bf184dbd52223c9f728b1cade7da956a2276a21cba175b7fd4de94e1fde0a558"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "2a4efc5380b46a98012725195a0c7a6756570120d5fd4e9e6e9fd984e9abac0d"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-vulkan-windows",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.2/BSRoformer-windows-vulkan-x64.zip",
+      "bytes": 25702070,
+      "sha256": "12ca40c094e1feb69b4c9de512c694681ed7bed55260c6d86bd1e6755ae58755",
+      "marker": "bsroformer-vulkan/bs_roformer-cli.exe",
+      "contents": [
+        {
+          "path": "bs_roformer-cli.exe",
+          "role": "program",
+          "bytes": 185856,
+          "sha256": "d19b9042bf0f9d160ec98c022768ed28be65209f4e56d7c4c308167017d97dfc"
+        },
+        {
+          "path": "ggml-base.dll",
+          "role": "ggml-base.dll",
+          "bytes": 669184,
+          "sha256": "21005990a725f817663c268317db8667ae861511aec1191dff6a688db88e203b"
+        },
+        {
+          "path": "ggml-cpu-alderlake.dll",
+          "role": "ggml-cpu-alderlake.dll",
+          "bytes": 811520,
+          "sha256": "93b2e2f84e7cde911f01300c778d14d418fcbc81432431b2cb77b95dfcba042b"
+        },
+        {
+          "path": "ggml-cpu-cannonlake.dll",
+          "role": "ggml-cpu-cannonlake.dll",
+          "bytes": 855040,
+          "sha256": "df5caf0e9a79b1cd254eda8ad2300e509ace1db4a779d726bc74c591be45cf1c"
+        },
+        {
+          "path": "ggml-cpu-cascadelake.dll",
+          "role": "ggml-cpu-cascadelake.dll",
+          "bytes": 852480,
+          "sha256": "4ab14ae79aa1269e157e2d39ca814de5774c5f7363fbc0969cb94f13487288a7"
+        },
+        {
+          "path": "ggml-cpu-haswell.dll",
+          "role": "ggml-cpu-haswell.dll",
+          "bytes": 812544,
+          "sha256": "0447f565b7acadb77243b465898af4ba18d1e02154d7c5c3da5b876765474b7f"
+        },
+        {
+          "path": "ggml-cpu-icelake.dll",
+          "role": "ggml-cpu-icelake.dll",
+          "bytes": 852480,
+          "sha256": "a9ab5a5550b0ac2acec8aeeadb5cb9976f983260d6ea88f651065b55773a8e1e"
+        },
+        {
+          "path": "ggml-cpu-sandybridge.dll",
+          "role": "ggml-cpu-sandybridge.dll",
+          "bytes": 810496,
+          "sha256": "f361428a5185425f30c14fa3220df0e745bfc77c23ad95d346c5a301e0d8a8c4"
+        },
+        {
+          "path": "ggml-cpu-skylakex.dll",
+          "role": "ggml-cpu-skylakex.dll",
+          "bytes": 855040,
+          "sha256": "511ee71a9f60c3b5c71aaa6e734a90e3759c9c7b4d236e0d1abbe9231cdee145"
+        },
+        {
+          "path": "ggml-cpu-sse42.dll",
+          "role": "ggml-cpu-sse42.dll",
+          "bytes": 757248,
+          "sha256": "5dc38af201bcc72ab25404c4863d190adabb81ff74a0087f963723239e19064c"
+        },
+        {
+          "path": "ggml-cpu-x64.dll",
+          "role": "ggml-cpu-x64.dll",
+          "bytes": 762880,
+          "sha256": "cc67e1865caddc4163a413ed47258e57192459ea449d517e3cd578eec5a6d73e"
+        },
+        {
+          "path": "ggml-vulkan.dll",
+          "role": "ggml-vulkan.dll",
+          "bytes": 74233856,
+          "sha256": "c0e6fe44018d12844a6708c7286a99b5863d8eb51327e45918a8ca21c79eddc3"
+        },
+        {
+          "path": "ggml.dll",
+          "role": "ggml.dll",
+          "bytes": 68608,
+          "sha256": "edc1103f46b6440ea7ea9d897ace32ffae21272e1737129bf6f3b1717935df7d"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-cpu-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-cpu-x64.tar.gz",
+      "bytes": 5849988,
+      "sha256": "65eb3cf26dfed0a23f01906a9f179ae7ab503f2bdac4f411e49ec902a5addafd",
+      "marker": "bsroformer-cpu/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295632,
+          "sha256": "66bdc0886f0146ac4e72c6b36f4839734b8c34175058cb9daed700ce6cbba219"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "7a7705f699567d853dfbf8b1add7b068573c9e01e2b72a84de265622ff9bcd78"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "4b793d8f9a938203b2265e2a5b3e327ef34430ab2bb6344b8264ed0ea316c5b2"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "3fc17de8a6d6f05f20996a9db8a476a5467c9f67e63a7b7daca749a1af6bd09b"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "97f97675b8525b54d77e97eb10046ca2327ad221ad7812b57153ffb2a725a484"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "90ae34176eeccbf5dee196e6c8ab8ee2d2ad09cc9c188ac1f3ff6c7fb8d2e703"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "ecf2485062f83032b8295d3213425fdffdfec150e5f6a226277e01cdf480757d"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "0df19d15b4e24f97de1288a950f9c8ceca135eac09007e2912cc79cd7cfd7afa"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "fe38cc263e29f8ef117403f95da9dcaa21022349fc4f9a93035d6a6f3b1e2d7d"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "bfd1f6cf90216c29017b52d4f44f2c8d139780859ebfadeaf4618f5eb81781d4"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "a7184176e81fc750f922882fe8dc37283656d88d1a58c6f883c5c844e3020756"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "e49db929747f1b49d742d7aaf813cd48cee005ade01cd9f98d50b89758ce7258"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "30bff59233946d8fb42113e1fe802eb05970a254c80c7aaf61dac18d72acbe2b"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "05ec5a14e13e33b5fab17637a52397c8a05c54158c3a1299a9b2a406560b718d"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "9d9ef114b294bff047b50a9d78a1eb219ccd8f04db33c5054db4ed6b58f14821"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "d3c53e1bad0cafed87bc85560a6d46dd3e1165655ce1b29b4e728f5b686cb0be"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "9d96b99d9b5c3bb237ed3df889dec93b7cbe562749b403d32e4a32032b9b70aa"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-cuda12-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-cuda12-x64.tar.gz",
+      "bytes": 177134761,
+      "sha256": "82540c02b5a9730137b0059ffda8c0c79b589a649af554dff1f88867a6c7444d",
+      "marker": "bsroformer-cuda12/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295632,
+          "sha256": "4ec6a676919fa6fc0cc733cb3fa357403bb53a8963f6c5818bf2075fd76896b8"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "e13e288a4afa77c5d0e2688c31ecac8a1ab6b153f4bf5994f0b00cf94fb66400"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "06800dc74ca7384c83c3cd4508c704517dc7e37d3ea18bd158c4fd9764f97919"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "a5a54d1ddb895c06df71a1bbca1ea0e1be53f2149ec643bdacd1ef6d959902fe"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "eaae8e601580934748a7ff819ab8863c35dcb273836891263ed87854db598546"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "bfe650685bd2fe5a0a8f110baf270c64843b41769aff54cf4b495573b67fc08f"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "4dfd342fc41bc718a2395e19efa5d6a6c95b47d25f544017c957977238077c6c"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "fd43f6dbfc1b5dfffb9f7f1a061ca9e113054e78c6e4d6b96ca82e29ad451472"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "c82be740195411889aa3e2b659980837ebb55f58d26987e932246b79d26336ce"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "1a641bc08ef0578eaa20fac7e999ffa6d53284cf9ef1a773e3f31dbba7a7cc23"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "4852e4d399f7211053d73462f27fb02126ebad62249e58f08c849654087290ae"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "86fb99f6f4c206165cf9b0036c6264f49c16dc73ebf8d5e7103c572d39ca42b0"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "b714b6958a4ca082a7b9ab01695ee4eaf4454bab355ca11236878e115cdfeb25"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "f3636e7a7275d042830b1e8799a2ff88623b0eb375f7643b2988bdbb6a68e14e"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "d93ac90cf5dcc7b355fff1d4cf5e146e601b57fe619939368fdab7a55e6cc3da"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "6ffc7c6a2cfaa6fe71c43fe839fbf2c0aa87eaea18b43e79baaed7c93329ec3d"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 191630008,
+          "sha256": "e05c9d131c0057d6110c2783dfba37888b9d39860eacf6024c679d78c5cb9177"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "9cc337cb487a38b294e551ed6641efbe28be52a615ca9089cd217cf60515f230"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "92da9020425dac4bac9737cc8f5f74d9df382e349a4514415e897e5f6740da9c"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-cuda13-x64.tar.gz",
+      "bytes": 123464218,
+      "sha256": "807f59113f17eb706bc7289155bdf507d05ae01650a5c2ccd9685f5574e9cd04",
+      "marker": "bsroformer/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295400,
+          "sha256": "289bcb1cbfda65258d7191506abc8a247e81fd8e14999abb73744628103c0783"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "7a7705f699567d853dfbf8b1add7b068573c9e01e2b72a84de265622ff9bcd78"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "fa1387b861d5797fad188ea5bcc0bba6ddb6ae966b24a78bc7daf7e0d4abfd9d"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "357e048892b3e2df465711d8a4ba9f15c65dca58905fed36e7928f05ba9ccc6c"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "5499577ec206713212a41478cacf21f767ffedff6b0e8a95054e98c3a8ce8860"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "7f0c46c83029cc0fc4307b14b891141130fbecbe44c85f45e37102bf4c77a988"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "438f25e867bc1acde7fd1e917256f21d81551ff94f063b927170152e463c2199"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "ef1347db515372d243d01cb7ee146f88e1057c3fffe77a09a6a0fc3aefac31dd"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "3bd0a613e4a40270074f738a28fa3f94f67e3ad14e697addcedf857034721a77"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "c2e6260b6d817a89a5f0425f9eaf50810e3dc206b62b0ab09c97a1e0c79d1cfa"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "c6222448f22683b243ea6bcc76dc9d6ee0a3c0a9c6c865fbdd71d19730495d69"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "cb962dbaaa4d3ba99b375544dbe23cbd08acd258dcc0d764002eb8b53c1971fe"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "4a19c9584df45e8658321a8207d6318b66e4539c22da19924cd67ca65e3d483f"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "7fcbaa19302f72b6dbfd0d92b1652154ad165beaf4b0865efaa379c89abfcf84"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "12ed21c6ec8bba859c4f0d2277e2fabeaf3f4176f894a9d56fd36c2ffa42e03a"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "d08a6ee53df1afd18a2a6cb1e24a8d789a95099ab44d2641b7a7549c764f07af"
+        },
+        {
+          "path": "libggml-cuda.so",
+          "role": "libggml-cuda.so",
+          "bytes": 141711088,
+          "sha256": "7e2e9a8f54555af0348ac4eeab999618e139fa69b2f20fe32c039f7d19915c0e"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "d5c07302d42731c29b4c7506e4002eea76930a17ba7a9f35f411ec0d5e9c60f8"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        }
+      ]
+    },
+    {
+      "file_id": "bsroformer-engine-vulkan-linux",
+      "url": "https://github.com/timoncool/BSRoformer.cpp/releases/download/studio-0.1.1/BSRoformer-linux-vulkan-x64.tar.gz",
+      "bytes": 28805838,
+      "sha256": "d0b6acc7b4b05c453bbfe99ea8154251fde4d96b2edd957fdab6e596f7a64927",
+      "marker": "bsroformer-vulkan/bs_roformer-cli",
+      "contents": [
+        {
+          "path": "bs_roformer-cli",
+          "role": "program",
+          "bytes": 295632,
+          "sha256": "128400dfc60eafdfeb6c3515454055920071d84442a78f9167841835a7a703ba"
+        },
+        {
+          "path": "libggml-base.so.0",
+          "role": "libggml-base.so.0",
+          "bytes": 901704,
+          "sha256": "7a7705f699567d853dfbf8b1add7b068573c9e01e2b72a84de265622ff9bcd78"
+        },
+        {
+          "path": "libggml-cpu-alderlake.so",
+          "role": "libggml-cpu-alderlake.so",
+          "bytes": 1000632,
+          "sha256": "e694014af7b8f75bd181552cd0bda8a44cc33f3fa9ee1b7fd36901fac90ed56a"
+        },
+        {
+          "path": "libggml-cpu-cannonlake.so",
+          "role": "libggml-cpu-cannonlake.so",
+          "bytes": 1058088,
+          "sha256": "69e64c5eba4def0a6446e57f809070e733fcc03268a29b1ec725d14ab79710a3"
+        },
+        {
+          "path": "libggml-cpu-cascadelake.so",
+          "role": "libggml-cpu-cascadelake.so",
+          "bytes": 1053992,
+          "sha256": "034e3e41c15efa110bbe2adbb3aea7a5ec671a546108f98497e1b576b4a4722e"
+        },
+        {
+          "path": "libggml-cpu-cooperlake.so",
+          "role": "libggml-cpu-cooperlake.so",
+          "bytes": 1053992,
+          "sha256": "46173acc4f0c28a17aaff0f0f7eb71c8155ca794fc3aee9b171511f39fc7d369"
+        },
+        {
+          "path": "libggml-cpu-haswell.so",
+          "role": "libggml-cpu-haswell.so",
+          "bytes": 1000632,
+          "sha256": "7e90bd20e607e254ad2d8bc4086d97538965330310819fe15ea24fa173848e33"
+        },
+        {
+          "path": "libggml-cpu-icelake.so",
+          "role": "libggml-cpu-icelake.so",
+          "bytes": 1053992,
+          "sha256": "a3f767567d21f50e71daf2131419623695576c15fcce0ec83f00dad40b980728"
+        },
+        {
+          "path": "libggml-cpu-ivybridge.so",
+          "role": "libggml-cpu-ivybridge.so",
+          "bytes": 934880,
+          "sha256": "ac2c060988923806f9be03e74b5ca9adbaa693c70edffede55b69b2aba829f98"
+        },
+        {
+          "path": "libggml-cpu-piledriver.so",
+          "role": "libggml-cpu-piledriver.so",
+          "bytes": 934880,
+          "sha256": "4be5830b54503f30873941fb0b57ae1f4538f81f477bf77ab0150aa55af9fb9c"
+        },
+        {
+          "path": "libggml-cpu-sandybridge.so",
+          "role": "libggml-cpu-sandybridge.so",
+          "bytes": 938976,
+          "sha256": "799c6bc80f89e20c19f0871369566d8787130e5eb6aa6d64654218b1b4b31da5"
+        },
+        {
+          "path": "libggml-cpu-sapphirerapids.so",
+          "role": "libggml-cpu-sapphirerapids.so",
+          "bytes": 1320352,
+          "sha256": "6afcd8bee2bda752ea81342d74faa160d101feaa1770c8876d7b0ab934d2ed9a"
+        },
+        {
+          "path": "libggml-cpu-skylakex.so",
+          "role": "libggml-cpu-skylakex.so",
+          "bytes": 1058088,
+          "sha256": "c54c5fc9999895e554df891dac5cfce617a982c8d2210cecd1cbfa7b286c1e7d"
+        },
+        {
+          "path": "libggml-cpu-sse42.so",
+          "role": "libggml-cpu-sse42.so",
+          "bytes": 861024,
+          "sha256": "09ed2aedae0c125e29b9af2229fdb516eb3cf4a18a57bdec18878cd0ad300300"
+        },
+        {
+          "path": "libggml-cpu-x64.so",
+          "role": "libggml-cpu-x64.so",
+          "bytes": 857104,
+          "sha256": "62046527adb244033a4676c3e5c8798f9d6445dcdf6ce31b89ed0230a9ede466"
+        },
+        {
+          "path": "libggml-cpu-zen4.so",
+          "role": "libggml-cpu-zen4.so",
+          "bytes": 1053992,
+          "sha256": "eeb80f5affbbf9a2972e961f2a898699d611784c4f11fdac287fc3b3071da894"
+        },
+        {
+          "path": "libggml-vulkan.so",
+          "role": "libggml-vulkan.so",
+          "bytes": 75095304,
+          "sha256": "350f667764c898ab0bc3eeea519bc0e3cbe1c45adc7fbb5082909117604b740a"
+        },
+        {
+          "path": "libggml.so.0",
+          "role": "libggml.so.0",
+          "bytes": 54936,
+          "sha256": "4b39f02814795a45d93187f74ebe920c9ab5953e98d845765786c00d617d2b72"
+        },
+        {
+          "path": "libgomp.so.1",
+          "role": "libgomp.so.1",
+          "bytes": 298776,
+          "sha256": "d46f9225c1883039e8a6853e6d96ca1af11d034ce186a090952e4a7c8a7c2fdc"
+        }
+      ]
     }
   ],
   "units": [
@@ -3255,6 +4951,282 @@
           ]
         }
       ]
+    },
+    {
+      "unit_id": "bsroformer-engine-cpu",
+      "kind": "engine",
+      "family": "runtime",
+      "label": {
+        "en": "BS-Roformer CLI · CPU",
+        "ru": "BS-Roformer CLI · CPU",
+        "zh": "BS-Roformer CLI · CPU",
+        "fr": "BS-Roformer CLI · CPU",
+        "pt": "BS-Roformer CLI · CPU",
+        "es": "BS-Roformer CLI · CPU"
+      },
+      "releases": [
+        {
+          "release_id": "studio-0.1.2",
+          "version": "studio-0.1.2",
+          "order": 2,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cpu",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-cpu-windows"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        },
+        {
+          "release_id": "studio-0.1.1",
+          "version": "studio-0.1.1",
+          "order": 1,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cpu",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cpu",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-cpu-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "bsroformer-engine-cuda12",
+      "kind": "engine",
+      "family": "runtime",
+      "label": {
+        "en": "BS-Roformer CLI · CUDA12",
+        "ru": "BS-Roformer CLI · CUDA12",
+        "zh": "BS-Roformer CLI · CUDA12",
+        "fr": "BS-Roformer CLI · CUDA12",
+        "pt": "BS-Roformer CLI · CUDA12",
+        "es": "BS-Roformer CLI · CUDA12"
+      },
+      "releases": [
+        {
+          "release_id": "studio-0.1.2",
+          "version": "studio-0.1.2",
+          "order": 2,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cuda12",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-cuda12-windows"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "release_id": "studio-0.1.1",
+          "version": "studio-0.1.1",
+          "order": 1,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cuda12",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda12",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-cuda12-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  525
+                ],
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "bsroformer-engine",
+      "kind": "engine",
+      "family": "runtime",
+      "label": {
+        "en": "BS-Roformer CLI · CUDA13",
+        "ru": "BS-Roformer CLI · CUDA13",
+        "zh": "BS-Roformer CLI · CUDA13",
+        "fr": "BS-Roformer CLI · CUDA13",
+        "pt": "BS-Roformer CLI · CUDA13",
+        "es": "BS-Roformer CLI · CUDA13"
+      },
+      "releases": [
+        {
+          "release_id": "studio-0.1.2",
+          "version": "studio-0.1.2",
+          "order": 2,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-windows"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "release_id": "studio-0.1.1",
+          "version": "studio-0.1.1",
+          "order": 1,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-cuda13",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "cuda13",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_driver": [
+                  580
+                ],
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "unit_id": "bsroformer-engine-vulkan",
+      "kind": "engine",
+      "family": "runtime",
+      "label": {
+        "en": "BS-Roformer CLI · VULKAN",
+        "ru": "BS-Roformer CLI · VULKAN",
+        "zh": "BS-Roformer CLI · VULKAN",
+        "fr": "BS-Roformer CLI · VULKAN",
+        "pt": "BS-Roformer CLI · VULKAN",
+        "es": "BS-Roformer CLI · VULKAN"
+      },
+      "releases": [
+        {
+          "release_id": "studio-0.1.2",
+          "version": "studio-0.1.2",
+          "order": 2,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-vulkan",
+              "os": "windows",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-vulkan-windows"
+                }
+              ],
+              "needs": []
+            }
+          ]
+        },
+        {
+          "release_id": "studio-0.1.1",
+          "version": "studio-0.1.1",
+          "order": 1,
+          "protocol": "bsroformer-cli",
+          "abi": "cli-v1",
+          "builds": [
+            {
+              "variant": "bundle-vulkan",
+              "os": "linux",
+              "arch": "x86_64",
+              "backend": "vulkan",
+              "roles": [
+                {
+                  "role": "archive",
+                  "file_id": "bsroformer-engine-vulkan-linux"
+                }
+              ],
+              "needs": [],
+              "requirements": {
+                "min_libc": [
+                  2,
+                  34
+                ]
+              }
+            }
+          ]
+        }
+      ]
     }
   ],
   "bindings": [
@@ -3498,6 +5470,94 @@
       "release_id": "13.4.92",
       "variant": "bundle-cuda13",
       "file_id": "cuda-runtime-linux-curand",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "bsroformer-engine-cpu",
+      "dest_rel": "tools/bsroformer-cpu/_engine.zip",
+      "alias": "bsroformer-engine-cpu@windows",
+      "unit_id": "bsroformer-engine-cpu",
+      "release_id": "studio-0.1.2",
+      "variant": "bundle-cpu",
+      "file_id": "bsroformer-engine-cpu-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "bsroformer-engine-cuda12",
+      "dest_rel": "tools/bsroformer-cuda12/_engine.zip",
+      "alias": "bsroformer-engine-cuda12@windows",
+      "unit_id": "bsroformer-engine-cuda12",
+      "release_id": "studio-0.1.2",
+      "variant": "bundle-cuda12",
+      "file_id": "bsroformer-engine-cuda12-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "bsroformer-engine",
+      "dest_rel": "tools/bsroformer/_engine.zip",
+      "alias": "bsroformer-engine@windows",
+      "unit_id": "bsroformer-engine",
+      "release_id": "studio-0.1.2",
+      "variant": "bundle-cuda13",
+      "file_id": "bsroformer-engine-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "windows",
+      "id": "bsroformer-engine-vulkan",
+      "dest_rel": "tools/bsroformer-vulkan/_engine.zip",
+      "alias": "bsroformer-engine-vulkan@windows",
+      "unit_id": "bsroformer-engine-vulkan",
+      "release_id": "studio-0.1.2",
+      "variant": "bundle-vulkan",
+      "file_id": "bsroformer-engine-vulkan-windows",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "bsroformer-engine-cpu",
+      "dest_rel": "tools/bsroformer-cpu/_engine.tar.gz",
+      "alias": "bsroformer-engine-cpu@linux",
+      "unit_id": "bsroformer-engine-cpu",
+      "release_id": "studio-0.1.1",
+      "variant": "bundle-cpu",
+      "file_id": "bsroformer-engine-cpu-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "bsroformer-engine-cuda12",
+      "dest_rel": "tools/bsroformer-cuda12/_engine.tar.gz",
+      "alias": "bsroformer-engine-cuda12@linux",
+      "unit_id": "bsroformer-engine-cuda12",
+      "release_id": "studio-0.1.1",
+      "variant": "bundle-cuda12",
+      "file_id": "bsroformer-engine-cuda12-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "bsroformer-engine",
+      "dest_rel": "tools/bsroformer/_engine.tar.gz",
+      "alias": "bsroformer-engine@linux",
+      "unit_id": "bsroformer-engine",
+      "release_id": "studio-0.1.1",
+      "variant": "bundle-cuda13",
+      "file_id": "bsroformer-engine-linux",
+      "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
+    },
+    {
+      "platform": "linux",
+      "id": "bsroformer-engine-vulkan",
+      "dest_rel": "tools/bsroformer-vulkan/_engine.tar.gz",
+      "alias": "bsroformer-engine-vulkan@linux",
+      "unit_id": "bsroformer-engine-vulkan",
+      "release_id": "studio-0.1.1",
+      "variant": "bundle-vulkan",
+      "file_id": "bsroformer-engine-vulkan-linux",
       "replaces": "6ffead3a7b96051beff287ae4c99c7453338cc8253b24041445027b9e3bfab15"
     }
   ]

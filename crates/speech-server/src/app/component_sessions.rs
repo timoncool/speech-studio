@@ -20,6 +20,7 @@ mod trainer_tests;
 #[cfg(test)]
 mod device_flow_tests;
 pub(crate) mod devices;
+mod gemma_pair;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "snake_case")]
@@ -582,6 +583,8 @@ fn verify_file(path: &Path, member: &Member) -> Result<()> {
 impl Plan {
     pub(crate) fn selection(&self) -> &Selection { &self.selection }
 
+    pub(crate) fn includes(&self, unit: &str) -> bool { self.receipt.units.contains_key(unit) }
+
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
 
     pub(crate) fn provider(&self) -> &str { &self.receipt.unit }
@@ -1040,6 +1043,8 @@ impl Lease {
             output_rate: Some(48_000),
         })
     }
+
+    pub(crate) fn includes(&self, unit: &str) -> bool { self.receipt.units.contains_key(unit) }
 
     pub(crate) fn generation(&self) -> &str { &self.receipt.key }
 

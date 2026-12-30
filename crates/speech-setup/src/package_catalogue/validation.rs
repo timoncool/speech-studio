@@ -97,6 +97,20 @@ fn pin(bytes: u64, sha256: &str) -> Result<(), Error> {
     Ok(())
 }
 
+// Two independently signed macOS downloads form one indivisible Pick installation.
+fn mac_program(file: &FileEntry) -> bool {
+    let [member] = file.contents.as_slice() else { return false };
+    let program = match file.role.as_str() {
+        "video" => "ffmpeg",
+        "probe" => "ffprobe",
+        _ => return false,
+    };
+    file.root == Root::Tools && file.extract == Extract::Pick
+        && file.path == format!("ffmpeg/_{program}.zip")
+        && file.marker.as_deref() == Some(format!("ffmpeg/{program}").as_str())
+        && member.role == program && member.path == program
+}
+
 fn check_file(file: &FileEntry, places: &mut Destinations, systems: u8) -> Result<(), Error> {
     if !id(&file.file_id) || !id(&file.role) {
         return Err(Error::new("bad_id"));
@@ -148,6 +162,7 @@ fn check_file(file: &FileEntry, places: &mut Destinations, systems: u8) -> Resul
     }
     if file.extract == Extract::Pick && names != BTreeSet::from(["ffmpeg", "ffprobe"])
         && names != BTreeSet::from(["ffmpeg.exe", "ffprobe.exe"])
+        && !(systems == 4 && mac_program(file))
     {
         return Err(Error::new("bad_pick"));
     }
@@ -292,6 +307,15 @@ pub(super) fn validate(doc: &mut Document) -> Result<(), Error> {
             let mut neutral = BTreeMap::new();
             for build in &mut release.builds {
                 check_build(build, unit.kind, &files)?;
+                if build.roles.iter().any(|role| mac_program(files[role.file_id.as_str()]))
+                    && !(unit.kind == Kind::Tool && unit.family == "tools" && unit.unit_id == "ffmpeg"
+                        && release.protocol == "ffmpeg" && release.abi == "cli" && build.variant == "pair"
+                        && build.os == "macos" && build.arch == "aarch64" && build.backend == "cpu"
+                        && build.roles.len() == 2 && build.needs.is_empty()
+                        && build.roles.iter().all(|r| mac_program(files[r.file_id.as_str()])))
+                {
+                    return Err(Error::new("bad_pick"));
+                }
                 if unit.unit_id == "official-voices" && (build.os != "any" || !build.needs.is_empty()) {
                     return Err(Error::new("layout_denied"));
                 }

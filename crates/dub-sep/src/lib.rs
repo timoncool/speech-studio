@@ -155,13 +155,26 @@ pub fn separate_observed(
     model: &Path,
     target: ChildTarget<'_>,
 ) -> Result<Observed, SepError> {
+    separate_observed_with_runtime(mix_wav, out_dir, cli, model, target, &[])
+}
+
+/// The caller keeps the selected CUDA runtime directories leased through the last window.
+pub fn separate_observed_with_runtime(
+    mix_wav: &Path,
+    out_dir: &Path,
+    cli: &Path,
+    model: &Path,
+    target: ChildTarget<'_>,
+    runtime_dirs: &[PathBuf],
+) -> Result<Observed, SepError> {
     if !cli.is_file() {
         return Err(SepError::EngineMissing(cli.to_path_buf()));
     }
     if !model.is_file() {
         return Err(SepError::ModelMissing(model.to_path_buf()));
     }
-    let engine = Separation::new(cli, model, target, Visibility::inherited())?;
+    let engine = Separation::new(cli, model, target, Visibility::inherited())?
+        .with_runtime(runtime_dirs)?;
     publish(mix_wav, out_dir, &engine, &mut dub_core::proc::output)
 }
 
@@ -197,6 +210,7 @@ struct Separation<'a> {
     model: &'a Path,
     target: ChildTarget<'a>,
     visibility: Visibility,
+    runtime_dirs: &'a [PathBuf],
 }
 
 impl<'a> Separation<'a> {
@@ -217,7 +231,53 @@ impl<'a> Separation<'a> {
         if !compatible {
             return Err(SepError::Spawn(format!("selected device incompatible with separation build {}", cli.display())));
         }
-        Ok(Self { cli, model, target, visibility })
+        Ok(Self { cli, model, target, visibility, runtime_dirs: &[] })
+    }
+
+    fn with_runtime(mut self, dirs: &'a [PathBuf]) -> Result<Self, SepError> {
+        if !dirs.is_empty() {
+            let build = self.cli.parent().and_then(Path::file_name).and_then(|s| s.to_str());
+            if !cfg!(any(windows, target_os = "linux"))
+                || !matches!(build, Some("bsroformer" | "bsroformer-cuda12"))
+            {
+                return Err(SepError::Spawn("CUDA runtime requires a Windows or Linux CUDA build".into()));
+            }
+            for dir in dirs {
+                if !dir.is_absolute() || !dir.is_dir() {
+                    return Err(SepError::Spawn(format!("invalid CUDA runtime directory: {}", dir.display())));
+                }
+            }
+        }
+        self.runtime_dirs = dirs;
+        Ok(self)
+    }
+
+    fn prepare_libraries(&self, cmd: &mut Command, dir: &Path) -> Result<(), SepError> {
+        if self.runtime_dirs.is_empty() {
+            dub_core::proc::libraries_beside(cmd, dir);
+            return Ok(());
+        }
+        let key = if cfg!(windows) { "PATH" } else { "LD_LIBRARY_PATH" };
+        // An explicit removal on the command must not bring the parent's paths back.
+        let current = match cmd.get_envs().find(|(name, _)| {
+            *name == key || (cfg!(windows) && name.as_encoded_bytes().eq_ignore_ascii_case(key.as_bytes()))
+        }) {
+            Some((_, value)) => value.map(|v| v.to_os_string()),
+            None => std::env::var_os(key),
+        };
+        let mut paths = Vec::new();
+        if !cfg!(windows) {
+            paths.push(dir.to_path_buf());
+        }
+        paths.extend_from_slice(self.runtime_dirs);
+        if let Some(value) = current.filter(|v| !v.is_empty()) {
+            paths.extend(std::env::split_paths(&value));
+        }
+        let joined = std::env::join_paths(paths)
+            .map_err(|e| SepError::Spawn(format!("cannot assemble {key}: {e}")))?;
+        cmd.env(key, joined);
+        dub_core::proc::outside_appimage(cmd);
+        Ok(())
     }
 }
 
@@ -439,8 +499,9 @@ fn run_cli(engine: &Separation<'_>, input: &Path, output: &Path, execute: &mut E
     engine.target.prepare(&mut cmd, &engine.visibility).map_err(SepError::Spawn)?;
     cmd.arg(engine_path(&abs(engine.model))?).arg(engine_path(&abs(input))?).arg(engine_path(&abs(output))?);
     if let Some(dir) = cli.parent() {
-        cmd.current_dir(abs(dir));
-        dub_core::proc::libraries_beside(&mut cmd, &abs(dir));
+        let dir = abs(dir);
+        cmd.current_dir(&dir);
+        engine.prepare_libraries(&mut cmd, &dir)?;
     }
     #[cfg(target_os = "windows")]
     {
@@ -459,6 +520,9 @@ fn run_cli(engine: &Separation<'_>, input: &Path, output: &Path, execute: &mut E
 fn is_cpu_build(cli: &Path) -> bool {
     cli.parent().and_then(|d| d.file_name()).is_some_and(|n| n == "bsroformer-cpu")
 }
+
+#[cfg(test)]
+mod runtime_tests;
 
 #[cfg(test)]
 mod device_tests {

@@ -9,6 +9,57 @@ fn reject(_: &ServerOpts, _: ChildTarget<'_>) -> Result<(), String> {
 }
 
 #[test]
+fn vision_uses_the_jobs_exact_pair_and_prefers_an_explicit_projector() {
+    for model in models::GEMMA {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sessions = crate::model_storage::sessions(root);
+        let binary = root.join(LLAMA_EXE);
+        fs::write(&binary, "fixture").unwrap();
+        let models = root.join("models");
+        let weights = models.join(model.weights);
+        let projector = models.join(model.mmproj);
+        fs::create_dir_all(weights.parent().unwrap()).unwrap();
+        fs::write(&weights, "manual").unwrap();
+        fs::write(&projector, "manual").unwrap();
+        let open = LlmOpen { llama_bin: &binary, mt_model: &weights, mmproj: &projector,
+            repo_root: root, models_root: &models };
+        let selection = json!({"mt": model.quant});
+        let launch_vision = |snapshot: &JobSnapshot, expected: &str| {
+            let request = GemmaLaunch { model: Some(model), ..plan(snapshot, &binary, &selection) };
+            launch(&open, LlmMode::Vision, request, |opts, _| {
+                assert_eq!(fs::read_to_string(&opts.model).unwrap(), model.unit);
+                assert_eq!(fs::read_to_string(opts.mmproj.as_ref().unwrap()).unwrap(), expected);
+                Ok(())
+            }).unwrap();
+        };
+        let pair = [model.unit, model.projector];
+        let old = sessions.gemma_fixture(model, &pair, &pair);
+        let single = sessions.gemma_fixture(model, &pair[..1], &pair[..1]);
+        if model.quant == "q4_0" {
+            launch_vision(&single, model.unit);
+        } else {
+            let request = GemmaLaunch { model: Some(model), ..plan(&single, &binary, &selection) };
+            assert_eq!(launch(&open, LlmMode::Vision, request, reject).unwrap_err(), "Gemma: missing_projector");
+        }
+        launch_vision(&old, model.projector);
+        let only_projector = sessions.gemma_fixture(model, &pair[1..], &[]);
+        let request = GemmaLaunch { model: Some(model), ..plan(&only_projector, &binary, &selection) };
+        assert_eq!(launch(&open, LlmMode::Vision, request, reject).unwrap_err(), "Gemma: missing_weights");
+        let damaged = sessions.gemma_fixture(model, &pair, &pair[..1]);
+        let request = || GemmaLaunch { model: Some(model), ..plan(&damaged, &binary, &selection) };
+        assert_eq!(launch(&open, LlmMode::Vision, request(), reject).unwrap_err(), "Gemma: pin_mismatch");
+        launch(&open, LlmMode::Text, request(), |opts, _| {
+            assert!(opts.mmproj.is_none());
+            assert_eq!(fs::read_to_string(&opts.model).unwrap(), model.unit);
+            Ok(())
+        }).unwrap();
+        assert_eq!(fs::read_to_string(&weights).unwrap(), "manual");
+        assert_eq!(fs::read_to_string(&projector).unwrap(), "manual");
+    }
+}
+
+#[test]
 fn only_unselected_unplanned_binary_can_use_tools() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
