@@ -14,13 +14,13 @@ type Props = {
 };
 
 type SeedIdentity = Omit<SeedVCRequest, "options">;
-type Method = EngineRoute & { binding?: ProfileBinding; seedIdentity?: SeedIdentity };
+type Method = EngineRoute & { binding?: ProfileBinding; seedIdentity?: SeedIdentity; meanIdentity?: SeedIdentity };
 type Draft = { seed?: number; steps: string; intelligibility: string; similarity: string };
 const defaults: Draft = { seed: 0, steps: "30", intelligibility: "0.7", similarity: "0.7" };
 const drafts = new Map<string, Draft>();
 
 function methodKey(method: Method) {
-  return JSON.stringify([method.route_id, method.generation, method.seedIdentity]);
+  return JSON.stringify([method.route_id, method.generation, method.seedIdentity, method.meanIdentity]);
 }
 
 function seedContract(route: ModelRoute) {
@@ -46,7 +46,7 @@ function methods(rows: EngineRoute[]): Method[] {
     const route = row as ModelRoute;
     if (route.packages === undefined && route.task === undefined && route.mode === undefined
       && route.release_id === undefined) {
-      if (row.profile_slug === "seed_vc") continue;
+      if (row.profile_slug === "seed_vc" || row.profile_slug === "meanvc2") continue;
       // A transfer summary carries the server's verified stage, not a package selection.
       if (row.running === true && row.usable === true && row.selectable === true && !row.selection_reason
         && !row.packageReason && !route.reason && !route.identity_reason
@@ -64,7 +64,20 @@ function methods(rows: EngineRoute[]): Method[] {
       || (pkg.revision ?? null) !== (route.revision ?? null)) continue;
     const binding = resolveProfile(rows as ModelRoute[], route, pkg, "vc");
     if (!binding) continue;
-    if (row.profile_slug === "seed_vc") {
+    if (row.profile_slug === "meanvc2") {
+      const seed = route.profile_params.request.seed;
+      if (route.engine !== "audio.cpp" || route.family !== "meanvc2" || route.pendingTargetId
+        || route.targets?.some(target => (target.targetId === route.requestedTargetId
+          || target.targetId === route.plannedTargetId) && target.state !== "ready")
+        || !["f32", "q4_k"].includes(pkg.variant) || pkg.unitId !== route.model
+        || route.model !== `meanvc2_120ms_40ms_${pkg.variant}`
+        || seed?.type !== "integer" || seed.minimum !== 0 || seed.maximum !== Number.MAX_SAFE_INTEGER
+        || seed.enum !== undefined) continue;
+      result.push({ ...row, meanIdentity: {
+        release_id: binding.release_id, targetId: route.requestedTargetId ?? null,
+        plannedTargetId: route.plannedTargetId ?? null, revision: route.revision ?? null,
+      }, binding: { ...binding, rules: { session: {}, request: { seed } } } });
+    } else if (row.profile_slug === "seed_vc") {
       if (pkg.unitId !== route.model || pkg.variant !== "q8_0" || !seedContract(route)) continue;
       result.push({ ...row, seedIdentity: {
         release_id: binding.release_id, targetId: route.requestedTargetId ?? null,
@@ -134,6 +147,14 @@ export default function ConversionProfile({ source, field, secondary, busy, chan
     (end === "" ? +start === 0 : Number.isSafeInteger(+end) && +end > +start);
   useLayoutEffect(() => {
     let seed_vc: SeedVCRequest | undefined;
+    let meanvc2: ConversionRequest["meanvc2"];
+    if (route?.meanIdentity) {
+      if (draft.seed === undefined || !Number.isSafeInteger(draft.seed) || draft.seed < 0) {
+        change(null);
+        return;
+      }
+      meanvc2 = { ...route.meanIdentity, seed: draft.seed };
+    }
     if (route?.seedIdentity) {
       if (draft.seed === undefined || !Number.isSafeInteger(draft.seed) || draft.seed < 0
         || !Number.isInteger(+draft.steps) || +draft.steps < 1 || +draft.steps > 4294967295
@@ -148,6 +169,7 @@ export default function ConversionProfile({ source, field, secondary, busy, chan
     }
     change(!error && !failure && valid && allowed && source.revision && selected?.revision && route?.generation ? {
       ...(seed_vc && { seed_vc }),
+      ...(meanvc2 && { meanvc2 }),
       mode: "conversion", source: source.name, source_revision: source.revision,
       target: selected.name, target_revision: selected.revision, method: route.route_id, generation: route.generation,
       ...(end === "" ? {} : { span: { start: +start, end: +end } }),
@@ -171,6 +193,7 @@ export default function ConversionProfile({ source, field, secondary, busy, chan
           onChange={e => {
             const next = targets.find(voice => voice.name === e.target.value);
             setTarget(next);
+            if (route?.meanIdentity) setDraft(drafts.get(draftKey(route, next)) ?? { ...defaults, seed: 42 });
             if (route?.seedIdentity && target) setDraft(drafts.get(draftKey(route, next)) ?? defaults);
           }}>
           <option value="" disabled>{t("conversion.target")}</option>
@@ -182,15 +205,16 @@ export default function ConversionProfile({ source, field, secondary, busy, chan
           onChange={e => {
             const next = routes.find(row => row.route_id === e.target.value);
             setMethod(next);
-            setDraft(next?.seedIdentity ? drafts.get(draftKey(next, target)) ?? defaults : defaults);
+            if (next?.meanIdentity) setDraft(drafts.get(draftKey(next, target)) ?? { ...defaults, seed: 42 });
+            else setDraft(next?.seedIdentity ? drafts.get(draftKey(next, target)) ?? defaults : defaults);
           }}>
           <option value="" disabled>{t("conversion.method")}</option>
           {routes.map(row => <option key={row.route_id} value={row.route_id}>{row.model} · {row.planned_backend}</option>)}
         </select>
       </label>
       {route?.binding && <ProfileSlot key={route.route_id} binding={route.binding}
-        values={{ route_id: route.route_id, session: {}, request: route.seedIdentity && draft.seed !== undefined
-          ? { seed: draft.seed } : {} }} allowed={!!route.seedIdentity && !busy}
+        values={{ route_id: route.route_id, session: {}, request: (route.seedIdentity || route.meanIdentity) && draft.seed !== undefined
+          ? { seed: draft.seed } : {} }} allowed={!!(route.seedIdentity || route.meanIdentity) && !busy}
         onChange={({ request }) => edit(route, { seed: typeof request.seed === "number" ? request.seed : undefined })} />}
       {route?.seedIdentity && (["steps", "intelligibility", "similarity"] as const).map(key =>
         <label key={key} className="block">{t(`seedVC.${key}`)}

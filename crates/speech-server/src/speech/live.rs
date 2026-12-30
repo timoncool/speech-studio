@@ -257,6 +257,7 @@ fn is_aloud(project: &str) -> bool {
 
 /// One block being voiced: its pieces in order, a restart when a defective take is said again, its end.
 pub struct Phrase {
+    pub(crate) conversion: Option<crate::engines::profiles::slots::ConversionStream>,
     project: String,
     block: String,
     started: Instant,
@@ -301,9 +302,17 @@ impl Drop for Phrase {
 }
 
 impl Phrase {
+    pub(crate) fn converted(project: &str, block: &str,
+        conversion: crate::engines::profiles::slots::ConversionStream) -> Self {
+        let mut phrase = Self::begin(project, block);
+        phrase.conversion = Some(conversion);
+        phrase
+    }
+
     pub fn begin(project: &str, block: &str) -> Self {
         let attempt = next_attempt();
         let phrase = Self {
+            conversion: None,
             project: project.into(),
             block: block.into(),
             started: Instant::now(),
@@ -462,6 +471,7 @@ impl Phrase {
     }
 
     pub fn end(&self, ok: bool) {
+        if let Some(conversion) = &self.conversion { conversion.cancel(); }
         let mut stream = self.stream();
         if stream.ended {
             return;

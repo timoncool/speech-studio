@@ -482,6 +482,7 @@ export type SeedVCRequest = {
   };
 };
 export type ConversionRequest = {
+  meanvc2?: Omit<SeedVCRequest, "options"> & { seed: number };
   seed_vc?: SeedVCRequest;
   mode: "conversion"; source: string; source_revision: string; span?: { start: number; end: number };
   target: string; target_revision: string; method: string; generation: string;

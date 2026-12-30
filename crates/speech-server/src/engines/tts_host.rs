@@ -1719,20 +1719,49 @@ fn played_aloud(live: &Option<Arc<crate::speech::stream::Phrase>>) -> bool {
 
 struct LiveSink(Mutex<Option<Arc<crate::speech::stream::Phrase>>>);
 
+#[cfg(test)]
+pub(crate) fn test_conversion_stop(phrase: Arc<crate::speech::stream::Phrase>,
+    requested: impl Fn() -> bool, stop_tts: impl Fn()) -> Result<(), String> {
+    Guard {
+        name: "test", operation: Operation::Synth, gate: None, timeout: Duration::from_secs(5),
+        grace: Duration::from_secs(2), poll: Duration::from_millis(1),
+    }.run(Some(phrase), requested, stop_tts, || panic!("stalled"), |sink| {
+        let sink = sink.unwrap();
+        sink.chunk(&[0.5; 2560], 16_000);
+        sink.chunk(&[0.7; 2560], 16_000);
+        Ok(())
+    })
+}
+
 impl LiveSink {
     fn with_phrase<T>(&self, send: impl FnOnce(&crate::speech::stream::Phrase) -> T) -> Option<T> {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).as_deref().map(send)
     }
 
     fn chunk(&self, samples: &[f32], sr: u32) {
-        self.with_phrase(|phrase| phrase.chunk(samples, sr));
+        let phrase = {
+            let guard = self.0.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(phrase) = guard.as_ref() else { return };
+            if phrase.conversion.is_none() { return phrase.chunk(samples, sr); }
+            phrase.clone()
+        };
+        if let Some(conversion) = &phrase.conversion {
+            if let Err(reason) = conversion.push(samples, sr, |pcm, rate| {
+                self.with_phrase(|live| live.chunk(pcm, rate));
+            }) {
+                conversion.fail(reason);
+            }
+        }
     }
 
     fn retry_callback(&self) -> impl Fn() + '_ {
         let mark = self.with_phrase(|phrase| phrase.mark());
         move || {
             if let Some(mark) = mark {
-                self.with_phrase(|phrase| phrase.rewind(mark));
+                self.with_phrase(|phrase| match &phrase.conversion {
+                    Some(conversion) => conversion.fail("unavailable"),
+                    None => phrase.rewind(mark),
+                });
             }
         }
     }
@@ -1960,6 +1989,9 @@ impl Guard<'_> {
             if stopping.is_none() && (stop_requested || attempt.remaining().is_zero()) {
                 attempt.stopped.store(true, std::sync::atomic::Ordering::Release);
                 if let Some(sink) = &live {
+                    sink.with_phrase(|phrase| {
+                        if let Some(conversion) = &phrase.conversion { conversion.cancel(); }
+                    });
                     sink.close();
                 }
                 let reason = if stop_requested { "cancel" } else { "timeout" };
@@ -2014,7 +2046,9 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
         name: engine.name(), operation, gate,
         timeout: attempt.base, grace: Duration::from_secs(GUARD_GRACE_SECS), poll: GUARD_POLL,
     };
-    let aloud = played_aloud(&live);
+    let converting = live.as_ref().is_some_and(|phrase| phrase.conversion.is_some());
+    let aloud = played_aloud(&live) || converting;
+    let output = live.clone();
     let eng = engine.clone();
     let retire = || retire_if_current(&HOST, &engine.0);
     if !matches!(engine.0.engine, Voice::Audio8(_) | Voice::Higgs(_) | Voice::Voxcpm(_))
@@ -2022,7 +2056,9 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
     {
         attempt.begin();
     }
-    guard.run_attempt(attempt, live, crate::jobs::cancelled, || engine.cancel(), retire, move |live| {
+    let cancelled = || crate::jobs::cancelled() || output.as_ref()
+        .and_then(|phrase| phrase.conversion.as_ref()).is_some_and(|vc| vc.stopped());
+    guard.run_attempt(attempt, live, cancelled, || engine.cancel(), retire, move |live| {
         remaining(Duration::MAX)?;
         let Call { profile, text: t, lang, ref_wav: rw, ref_text: rt, preset, instruct, opts: op, drama: dp, max_tokens, steps, speed, seed } = call;
         let t = native_text(t, instruct.as_deref(), drama);
@@ -2135,6 +2171,17 @@ fn run_guarded(engine: &Tts, call: Call, attempt: Arc<Attempt>, live: Option<Arc
                 }
             }
         };
+        if converting {
+            let (_, _, digest) = r?;
+            if !streamed { return Err("missing_contract".into()); }
+            let sink = live.as_ref().ok_or("unavailable")?;
+            let phrase = sink.0.lock().unwrap_or_else(|p| p.into_inner()).clone().ok_or("cancelled")?;
+            let vc = phrase.conversion.as_ref().ok_or("missing_contract")?;
+            let converted = vc.finish(|pcm, rate| {
+                sink.with_phrase(|live| live.chunk(pcm, rate));
+            })?;
+            return Ok((converted.samples, converted.rate as i32, digest));
+        }
         if let (Some(phrase), Ok((samples, sr, _)), false) = (&live, &r, streamed) {
             phrase.chunk(samples, *sr as u32);
         }
@@ -2264,12 +2311,60 @@ pub fn synth(engine: &Tts, req: &Request) -> Result<Synth, String> {
     synth_for(engine, req, Operation::Synth)
 }
 
+impl Tts {
+    pub(crate) fn synth_converted(&self, mut request: Request<'_>, project: &str, block: &str,
+        selection: &super::profiles::ProfileSelection, release: &str, generation: &str,
+        reference: super::profiles::slots::Recording,
+        probe: impl Fn() -> Result<Vec<Value>, String> + Send + Sync + 'static,
+    ) -> Result<Synth, String> {
+        use super::profiles::slots::{self, Live};
+        if request.live.is_some() || crate::jobs::current().is_some_and(|job| job.probe) {
+            return Err("unsupported_mode".into());
+        }
+        let rows = probe()?;
+        let row = rows.iter().find(|row| row["route_id"] == selection.route_id).ok_or("unavailable")?;
+        if row["release_id"] != release || row["generation"] != generation
+            || row["task"] != "vc" || row["mode"] != "streaming" {
+            return Err("unavailable".into());
+        }
+        let bound = slots::resolve::<Live>("meanvc2", &rows, selection, None)?.ok_or("missing_contract")?;
+        let selected = selection.clone();
+        let conversion = slots::ConversionStream::open(bound, &rows, reference, move |prior| {
+            let fresh = probe().map_err(|_| "unavailable")?;
+            let route = fresh.iter().find(|row| row["route_id"] == selected.route_id).ok_or("unavailable")?;
+            if route["profile_stage"] != "live" || route["profile_slug"] != "meanvc2"
+                || route["selectable"] != true || !route["pendingTargetId"].is_null()
+                || route["restartRequired"] == true {
+                return Err("unavailable");
+            }
+            slots::resolve::<Live>("meanvc2", &fresh, &selected, Some(prior))
+                .map_err(|_| "unavailable")?.ok_or("missing_contract")?;
+            Ok(())
+        }, &crate::jobs::cancelled)?;
+        let phrase = Arc::new(crate::speech::stream::Phrase::converted(project, block, conversion));
+        request.live = Some(phrase.clone());
+        let result = synth(self, &request);
+        phrase.end(result.is_ok());
+        result
+    }
+}
+
 pub(crate) fn synth_for(engine: &Tts, req: &Request, operation: Operation) -> Result<Synth, String> {
     if matches!(&engine.0.engine, Voice::Voxcpm(_)) && req.params.voxcpm_adapter.id().is_some() {
         return Err("native_voxcpm_route_required".into());
     }
     let probe = matches!(operation, Operation::Transfer(_)) || crate::jobs::current().is_some_and(|job| job.probe);
-    let take = synth_attempts(engine, req, operation, probe)?;
+    let conversion = req.live.as_ref().and_then(|phrase| phrase.conversion.as_ref());
+    if probe && conversion.is_some() { return Err("unsupported_mode".into()); }
+    let take = synth_attempts(engine, req, operation, probe).map_err(|error| {
+        if let Some(vc) = conversion {
+            vc.cancel();
+            if !crate::jobs::cancelled() && !error.starts_with(ENGINE_STUCK) {
+                if let Some(reason) = vc.failure() { return reason.to_string(); }
+            }
+        }
+        error
+    })?;
     if let HostKey::Audio8 { profile: Some(session), .. } = &engine.0.key {
         session.verify()?;
         crate::jobs::check_cancelled()?;
@@ -2319,7 +2414,7 @@ fn synth_attempts(engine: &Tts, req: &Request, operation: Operation, probe: bool
         _ => None,
     };
     let fixed = requested_seed.is_some() || req.params.seed_mode != "random";
-    let aloud = played_aloud(&req.live);
+    let aloud = played_aloud(&req.live) || req.live.as_ref().is_some_and(|phrase| phrase.conversion.is_some());
     let tries = if fixed || aloud || probe { 1 } else { 3 };
     let mut defects = Vec::new();
     let mut kept = Candidates::default();

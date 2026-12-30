@@ -108,6 +108,8 @@ tasks! {
 }
 
 pub(crate) enum LiveFrame {
+    OpenConversion { target: Recording, seed: u64, stop: std::sync::Arc<std::sync::atomic::AtomicBool> },
+    Convert { pcm16k: Vec<f32> },
     OpenGiga { server: std::sync::Arc<acpp_server::Server>, model: &'static str, lang: String },
     Clean { pcm: Vec<f32>, rate: u32 },
     Recognize { pcm16k: Vec<f32>, lang: String },
@@ -121,6 +123,7 @@ pub(crate) enum LiveFrame {
 }
 
 pub(crate) enum LiveResult {
+    Converted(Vec<f32>),
     Opened(Result<acpp_server::LiveAsr, String>),
     Clean(Vec<f32>),
     Text(String, Vec<(f64, f64)>),
@@ -177,6 +180,7 @@ pub(crate) struct ConversionInput {
 }
 
 pub(crate) use super::seed_vc::{Options as SeedOptions, Request as SeedRequest};
+pub(crate) use super::meanvc2::{Request as MeanRequest, Stream as ConversionStream};
 
 pub(crate) fn has_conversion() -> bool {
     SLOTS.iter().any(|slot| matches!(slot.registration.handler, Handler::Vc(_))
@@ -234,6 +238,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
             let stage = registration.handler.stage();
             let route = &registration.route;
             let compatible = match (route.task, &route.mode) {
+                ("vc", Mode::Streaming) if slug == "meanvc2" => stage == "live",
                 ("midi", Mode::Offline) => slug == "beat" && route.family == "beat_this"
                     && matches!(registration.handler, Handler::Beats(_)),
                 ("clon", _) => stage == "tts",
@@ -260,6 +265,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 return Err("unsupported_stage");
             }
             match registration.unit {
+                Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
+                    && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
                 Unit::Unavailable if slug == "seed_vc" && stage == "vc" && route.mode == Mode::Offline => {}
                 Unit::Builtin(id) if super::packages::legacy_unit(id)
@@ -288,7 +295,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let prior = &old.registration;
                 let beat_variants = slug == "beat" && route.task == "midi" && prior.route.task == "midi"
                     && prior.route.model != route.model;
-                if (old.slug == slug && prior.handler.stage() == stage && !beat_variants) || prior.route == *route {
+                let mean_variants = slug == "meanvc2" && prior.route.model != route.model;
+                if (old.slug == slug && prior.handler.stage() == stage && !beat_variants && !mean_variants) || prior.route == *route {
                     return Err("duplicate_registration");
                 }
                 if let (Unit::Model { id, .. }, Unit::Model { id: other, .. }) = (registration.unit, prior.unit) {
@@ -377,6 +385,7 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
 {
     let r = &slot.registration;
     if r.unit == Unit::Unavailable {
+        if slot.slug == "meanvc2" { return Err("missing_release"); }
         return Err("missing_contract");
     }
     let profile = super::resolve_with(routes, selection, previous, |row| matches(r, row))?;
@@ -481,7 +490,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
     previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'s, T>>, &'a str>
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
-        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (slug != "beat"
+        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug, "beat" | "meanvc2")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };
@@ -490,15 +499,20 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
 }
 
 impl<T: Task> Bound<'_, T> {
+    pub(super) fn open_checked<'a>(&self, routes: &'a [Value], cancelled: Cancel<'_>)
+        -> Result<Box<dyn Session<T>>, &'a str>
+    {
+        if cancelled() { return Err("cancelled"); }
+        let profile = check(self.slot, routes, &self.profile.selection, Some(&self.profile))?;
+        (self.plan)(&profile, cancelled)
+    }
     pub(crate) fn snapshot(&self) -> &ProfileSnapshot { &self.profile }
     pub(crate) fn selection(&self) -> &ProfileSelection { &self.profile.selection }
 
     pub(crate) fn run<'a>(self, routes: &'a [Value], input: T::Input, cancelled: Cancel<'_>)
         -> Result<T::Output, &'a str>
     {
-        if cancelled() { return Err("cancelled"); }
-        let profile = check(self.slot, routes, &self.profile.selection, Some(&self.profile))?;
-        let mut session = (self.plan)(&profile, cancelled)?;
+        let mut session = self.open_checked(routes, cancelled)?;
         if cancelled() { return Err("cancelled"); }
         let output = session.process(input, cancelled)?;
         if cancelled() { return Err("cancelled"); }

@@ -257,6 +257,8 @@ fn registered(row: &Value) -> bool {
 
 fn schema(row: &Value) -> Value {
     let mut supported = registered(row);
+    #[cfg(speech_profile = "meanvc2")]
+    { supported |= meanvc2::matches(row); }
     #[cfg(speech_profile = "seed_vc")]
     { supported |= seed_vc::matches(row); }
     #[cfg(speech_profile = "zonos_mini")]
@@ -271,6 +273,10 @@ fn schema(row: &Value) -> Value {
 }
 
 fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
+    #[cfg(speech_profile = "meanvc2")]
+    if meanvc2::matches(row) && has("request_params", "seed") {
+        return json!({"session":{}, "request":{"seed":{"type":"integer","minimum":0,"maximum":meanvc2::MAX_SEED}}});
+    }
     #[cfg(speech_profile = "seed_vc")]
     if seed_vc::matches(row) {
         return seed_vc::rules(has);
@@ -575,12 +581,16 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
     slots::describe(routes);
     for row in routes {
         let stage = match row["task"].as_str() {
+            #[cfg(speech_profile = "meanvc2")]
+            Some("vc") if meanvc2::matches(row) && row["mode"] == "streaming" => "conversion",
             Some("live") => "cleanup",
             Some("turn") => "turn",
             Some("asr") if row["mode"] == "streaming" => "asr",
             _ => continue,
         };
-        let reason = if row["profile_stage"] != "live" && LiveProfile::builtin(row).is_none() {
+        let reason = if stage == "conversion" && row["selection_reason"] == "missing_release" {
+            Some("missing_release")
+        } else if row["profile_stage"] != "live" && LiveProfile::builtin(row).is_none() {
             Some("missing_contract")
         } else if row["selectable"] != true {
             Some("unavailable")

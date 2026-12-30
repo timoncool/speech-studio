@@ -21,6 +21,7 @@ struct Request {
     method: String,
     generation: String,
     seed_vc: Option<slots::SeedRequest>,
+    meanvc2: Option<slots::MeanRequest>,
 }
 
 pub(in crate::voices) struct Binding {
@@ -66,11 +67,12 @@ fn resolve(rows: &[Value], input: &Request, prior: Option<&ProfileSnapshot>)
     if rows.iter().filter(|r| r["profile_stage"] == "vc" && r["profile_slug"] == slug).count() != 1 {
         return Err("unavailable".into());
     }
-    let request = match (slug, &input.seed_vc) {
-        ("seed_vc", Some(seed)) => seed.fields(row)?,
-        ("seed_vc", None) => return Err("missing_contract".into()),
-        (_, Some(_)) => return Err("unavailable".into()),
-        (_, None) => Default::default(),
+    let request = match (slug, &input.seed_vc, &input.meanvc2) {
+        ("meanvc2", None, Some(mean)) => mean.fields(row)?,
+        ("seed_vc", Some(seed), None) => seed.fields(row)?,
+        ("seed_vc" | "meanvc2", None, None) => return Err("missing_contract".into()),
+        (_, None, None) => Default::default(),
+        _ => return Err("unavailable".into()),
     };
     let selection = ProfileSelection {
         route_id: input.method.clone(), session: Default::default(), request,
@@ -91,6 +93,7 @@ fn permitted(voice: &VoiceSnapshot) -> bool {
 pub(in crate::voices) fn prepare(state: AppState, body: Value) -> Result<Binding, String> {
     if body.get("span").is_some_and(|span| span.as_object().is_none_or(|fields| fields.len() != 2))
         || body.get("seed_vc").is_some_and(|seed| !seed.is_object())
+        || body.get("meanvc2").is_some_and(|mean| !mean.is_object())
     {
         return Err(t!("voice-ref-invalid"));
     }
@@ -189,6 +192,10 @@ impl Binding {
         if let Some(seed) = &self.input.seed_vc {
             self.verify()?;
             recipe["seed_vc"] = json!(seed);
+        }
+        if let Some(mean) = &self.input.meanvc2 {
+            self.verify()?;
+            recipe["meanvc2"] = json!(mean);
         }
         let dir = self.state.voices_dir.clone();
         let lang = self.source.card.lang.clone();
