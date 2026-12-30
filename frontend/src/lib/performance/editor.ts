@@ -1,10 +1,12 @@
 import { createContext } from "react";
+import type { BatchDriver } from "./batch";
 import type { CaptureDriver } from "./transport";
 import type { Audition } from "./managedTake";
 import type { StyleProvider } from "./roleStyles";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
 
 export type ActingScope = {
+  batch?: BatchDriver;
   audition?: Audition;
   capture?: CaptureDriver;
   line?: null;

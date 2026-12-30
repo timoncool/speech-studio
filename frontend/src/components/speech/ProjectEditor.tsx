@@ -8,6 +8,7 @@ import { activeTake, engineOf, fxOf, newId, reviewableTake, sameRecording, sourc
 import { openSettings } from "../../lib/settingsNav";
 import { useSpeechProject } from "../../lib/useSpeechProject";
 import { ActingContext } from "../../lib/performance/editor";
+import BatchAuditions from "../performance/BatchAuditions";
 import { useActingSession } from "../../lib/performance/session";
 import { expressionEdit, expressions, leadingEmotion } from "../../lib/expressionLibrary";
 import { numeralBlocks } from "../../lib/numerals";
@@ -146,6 +147,8 @@ export default function ProjectEditor({ pid, onBack, unlinkTransport }: { pid: s
   const model = useEditorModel(pid, onBack, unlinkTransport);
   return <ActingContext.Provider value={model.actingContext}>
     {renderEditor(model)}
+    {model.project && !model.currentBook && <BatchAuditions key={pid} pid={pid}
+      chapters={model.project.chapters} selected={model.selected} />}
     {model.groupStop && <ConfirmDialog danger title={model.t("speech.stopVoice")} confirmLabel={model.t("speech.stop")}
       message={model.t("pr036edit.group")} onConfirm={model.groupStop.confirm} onCancel={model.groupStop.cancel} />}
     {(model.pendingAutoplay || model.restarting) && <button type="button" onClick={model.stopSynth}

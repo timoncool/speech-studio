@@ -2,6 +2,7 @@ import type { SpeechProject, UnlinkBody, UnlinkTransport } from "../speech";
 import type { AuthorIpaRequest } from "../ipaAnnotations";
 import type { StyleProvider, StyleRequest } from "./roleStyles";
 import type { SceneRequest } from "./sceneTransitions";
+import type { BatchDriver, BatchOperation, BatchBody } from "./batch";
 import type { Audition, AuditionOperation, PendingTrial } from "./managedTake";
 import { checkReply, readingTargets, type Commit, type Draft, type ReadingSession, type ReadingTarget } from "./readingEditor";
 import type { LanguagePlan, PerformanceSample, Purpose, Reading, Storage, TextRevision } from "./types";
@@ -35,6 +36,7 @@ export type CaptureDriver = {
 };
 
 export type PerformanceIPC = {
+  batch?(pid: string, editor: string, revision: number, operation: BatchOperation, body: BatchBody): Promise<unknown>;
   audition?(pid: string, editor: string, revision: number, operation: AuditionOperation, body: unknown): Promise<unknown>;
   stylePlan?(pid: string, editor: string, body: StyleRequest | SceneRequest): Promise<unknown>;
   previewReading?(pid: string, editor: string, bid: string, draft: Draft): Promise<unknown>;
@@ -92,6 +94,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
   let revisionAtOpen: number | undefined;
   let readingUndo: { bid: string; revision: number; value: NonNullable<ReadingTarget["undo"]> } | undefined;
   let discovery = 0;
+  let batchEnabled = false;
   let pending: PendingTrial | undefined;
   let expires = 0;
   let grant: { revision: number; blocks: Map<string, string | null> } | undefined;
@@ -112,6 +115,7 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
     async open(revision: number) {
       if (!current()) throw new Error("acting_window_only");
       const serial = ++discovery;
+      batchEnabled = false;
       revisionAtOpen = undefined;
       grant = undefined;
       const resume = pending && (revision === pending.revision || revision === pending.revision + 1) && Date.now() < expires;
@@ -127,11 +131,29 @@ export function ownerFor(pid: string, window: NonNullable<typeof active>) {
         await release();
         throw new Error("acting_window_only");
       }
-      const data = response as { pid: string; rev: number; capture: boolean; blocks: { id: string; role_id: string | null }[] };
+      const data = response as { pid: string; rev: number; capture: boolean; batchEnabled?: boolean; blocks: { id: string; role_id: string | null }[] };
+      batchEnabled = data?.batchEnabled === true && data.pid === pid && data.rev === revision
+        && Number.isSafeInteger(revision) && revision >= 0;
       if (data?.capture === true && data.pid === pid && data.rev === revision && Array.isArray(data.blocks)) {
         grant = { revision, blocks: new Map(data.blocks.map(block => [block.id, block.role_id])) };
       }
       return response;
+    },
+    batch(revision: number, valid: () => boolean, refresh: (rev: number) => void): BatchDriver | undefined {
+      const send = window.ipc.batch?.bind(window.ipc);
+      const serial = discovery;
+      const live = () => batchEnabled && current() && opened && serial === discovery
+        && revisionAtOpen === revision && Date.now() < expires && valid();
+      if (!send || !live()) return;
+      return {
+        pid, revision, current: live, refresh,
+        async request(operation, body) {
+          if (!live() || body.expected_revision !== revision) throw Error("stale_source");
+          const result = await send(pid, editor, revision, operation, body);
+          if (!live()) throw Error("stale_source");
+          return result;
+        },
+      };
     },
     audition(revision: number, valid: () => boolean, base: number) {
       const send = window.ipc.audition?.bind(window.ipc);

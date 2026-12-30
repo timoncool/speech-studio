@@ -8,6 +8,7 @@ import { createAudition } from "./managedTake";
 
 type Installed = NonNullable<ReturnType<typeof useSpeechProject>["installed"]>;
 type Discovery = {
+  batchEnabled?: boolean;
   pid: string; rev: number; ttl_seconds: number; m1: boolean; m2: boolean; capture: boolean;
   blocks: { id: string; role_id: string | null }[]; roles: string[];
 };
@@ -75,6 +76,10 @@ export function useActingSession(pid: string, installed: Installed | undefined) 
           detail: { changed: "project", pid, rev },
         }));
         const current = () => valid() && installed.current();
+        const batch = owner.batch(installed.revision, current, refresh);
+        if (batch && (response as Discovery).batchEnabled === true) {
+          for (const scope of context.scopes.values()) scope.batch = batch;
+        }
         const { styles = [], bindings, samples } = installed.project.performance ?? {};
         context.style = owner.style(installed.revision, styles, current, refresh);
         const previous = owner.pending();
