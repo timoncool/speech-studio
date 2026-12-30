@@ -121,7 +121,13 @@ function profileRules(route: ModelRoute) {
   function include(scope: Scope, key: Parameter, type: Rule["type"]) {
     const rule = route.profile_params?.[scope]?.[key];
     if (rule?.type === "number" && (key === "duration_sec" || key === "audio_chunk_overlap_sec") !== (rule.minimum === 0)) return;
+    if (key === "audio_chunk_duration_sec" && route.profile_slug !== "sidon"
+      && rule?.type === "number" && rule.maximum === 120) return;
     if (rule?.type === type && validRule(rule)) rules[scope][key] = rule;
+  }
+  if (route.profile_slug === "sidon" && stage === "ops") {
+    include("request", "audio_chunk_duration_sec", "number");
+    include("request", "audio_chunk_overlap_sec", "number");
   }
   if (route.profile_slug === "delta_drama" && stage === "tts" && task === "tts" && mode === "offline") {
     include("request", "duration_sec", "number");
@@ -274,6 +280,25 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || route.profile_params?.request?.postprocess_output?.type !== "boolean")) return null;
   // A self-consistent probe is not proof of a licensed Thinker release.
   if (thinker(route, pkg)) return null;
+  const sidon = slug === "sidon";
+  if (sidon) {
+    const duration = route.profile_params?.request?.audio_chunk_duration_sec;
+    const overlap = route.profile_params?.request?.audio_chunk_overlap_sec;
+    if ((task !== "ops" && task !== "sep") || stage !== "ops" || mode !== "offline" || route.engine !== "audio.cpp"
+      || route.family !== "dialogue_sidon2" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+      || !["f16", "q8_0"].includes(pkg.variant) || route.model !== `dialogue_sidon2_${pkg.variant}`
+      || pkg.unitId !== route.model || pkg.busy || pkg.restartRequired || route.restartRequired
+      || !Array.isArray(pkg.files) || pkg.files.length !== 1 || pkg.files[0]?.missing !== false
+      || pkg.files[0].bytes !== (pkg.variant === "f16" ? 799487328 : 625021280)
+      || pkg.release_id !== "b0cc520b36ebcf0434a97184224a670677379895" || route.runningReleaseId !== pkg.release_id
+      || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
+      || (pkg.revision ?? null) !== (route.revision ?? null)
+      || route.targets?.some(t => t.targetId === route.plannedTargetId && t.state !== "ready")
+      || duration?.type !== "number" || duration.minimum !== 0.02 || duration.maximum !== 120 || duration.enum
+      || overlap?.type !== "number" || overlap.minimum !== 0 || overlap.maximum !== 120 || overlap.enum
+      || Object.keys(route.profile_params.request).length !== 2 || !route.profile_params.session
+      || Object.keys(route.profile_params.session).length) return null;
+  }
   const beat = slug === "beat";
   const instruments = slug === "deformer";
   if (instruments) {
@@ -338,7 +363,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || (pkg.targetId ?? null) !== (route.plannedTargetId ?? null)
     || (pkg.revision ?? null) !== (route.revision ?? null))) return null;
   const listening = mode === "offline" && ["asr", "vad", "align", "diar", "paired"].includes(task);
-  const expected = beat || instruments ? "ops" : task === "clon" ? "tts" : listening ? "asr"
+  const expected = beat || sidon || instruments ? "ops" : task === "clon" ? "tts" : listening ? "asr"
     : task === "turn" || (task === "asr" && mode === "streaming") ? "live" : task;
   if (!slug || !stage || route.profile_stage !== stage || expected !== stage
     || (stage === "asr" && (!listening || !pkg.selected || pkg.restartRequired || route.restartRequired
@@ -352,7 +377,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
     || routes.filter(r => r.route_id === route.route_id).length !== 1
     || route.packages.filter(p => p.release_id === pkg.release_id).length !== 1
     || routes.filter(r => r.profile_slug === slug && r.profile_stage === stage
-      && (!listening || r.task === task) && (!(beat || giga || instruments || small) || r.model === route.model)).length !== 1
+      && (!listening || r.task === task) && (!(beat || giga || sidon || instruments || small) || r.model === route.model)).length !== 1
     || route.selectable !== true || route.running !== true || route.usable !== true
     || !id(route.backend) || route.backend !== route.planned_backend || route.selection_reason
     || route.reason || route.packageReason || route.identity_reason || targetProblem(route)
@@ -377,7 +402,14 @@ export function modelRoutes(status: SetupStatus) {
     || (r.languages != null && (!Array.isArray(r.languages) || !r.languages.every(id)))
     || (r.targets !== undefined && (!Array.isArray(r.targets) || r.targets.some(t => !t || !id(t.targetId)))))
     || new Set(rows.map(r => r.route_id)).size !== rows.length) return null;
-  return rows.filter(r => !isGradium(r) || gradiumCandidate(r));
+  // Listening consumes the ops stage; the opaque route id still identifies native sep.
+  const visible = rows.filter(r => !isGradium(r) || gradiumCandidate(r));
+  return visible.map(r => {
+    if (r.profile_slug !== "sidon") return r;
+    if (r.task !== "sep") return { ...r, selectable: false };
+    const selected = r.packages.filter(p => p.selected);
+    return selected.length === 1 && resolveProfile(visible, r, selected[0], "ops") ? { ...r, task: "ops" } : r;
+  });
 }
 
 function gradiumCandidate(r: ModelRoute) {
@@ -433,6 +465,7 @@ export function validRule(rule: Rule) {
   if (rule?.type === "string" && rule.text === true) return Array.isArray(rule.enum) && rule.enum.length === 0;
   if (rule?.type === "string") return Array.isArray(rule.enum) && rule.enum.length > 0
     && rule.enum.every(value => value === "auto" || value === "vad");
+  if (rule?.type === "number" && rule.minimum === 0.02 && rule.maximum === 120) return !rule.enum;
   if (rule?.type === "number" && rule.minimum === 0) return rule.enum === undefined
     && (rule.maximum === undefined || (Number.isFinite(rule.maximum) && rule.maximum >= 0));
   if (rule?.type === "number") return !rule.enum && Number.isFinite(rule.minimum) && Number.isFinite(rule.maximum)
@@ -459,6 +492,15 @@ export function sameFields(a: Fields, b: Fields) {
 type Receipt = ProfileSelection & Pick<Package, "release_id" | "variant" | "generation" | "unitId" | "selected" | "targetId" | "revision">
   & { planId?: string; plannedTargetId?: string; reason?: string; restartRequired?: boolean };
 export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSelection, plan?: Receipt) {
+  if (r.profile_slug === "sidon") {
+    const duration = values.request.audio_chunk_duration_sec ?? 30;
+    const overlap = values.request.audio_chunk_overlap_sec ?? 5;
+    if (!resolveProfile([r], r, p, "ops") || values.route_id !== r.route_id || Object.keys(values.session).length
+      || Object.entries(values.request).some(([key, value]) => !validValue(r.profile_params.request[key], value))
+      || typeof duration !== "number" || typeof overlap !== "number" || Math.fround(overlap) >= Math.fround(duration)) {
+      throw new ApiError("invalid_parameter", "");
+    }
+  }
   if (fluid(r) || dramaNv(r)) throw new ApiError("missing_release", "");
   if (isGradium(r)) {
     const invalidSession = Object.entries(values.session).some(([key, value]) =>

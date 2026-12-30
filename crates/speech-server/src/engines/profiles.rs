@@ -10,6 +10,8 @@ pub(crate) use deformer::{instrument_options, INSTRUMENT_MODELS, STEM_IDS};
 pub(crate) use delta_giga_asr::GigaSettings;
 #[cfg(speech_profile = "beat")]
 pub(crate) use beat::{beat_route, Marker};
+#[cfg(speech_profile = "sidon")]
+pub(crate) use sidon::sidon_route;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -313,6 +315,8 @@ fn schema(row: &Value) -> Value {
     { supported |= deformer::matches(row); }
     #[cfg(speech_profile = "zonos_small")]
     { supported |= zonos_small::matches(row); }
+    #[cfg(speech_profile = "sidon")]
+    { supported |= row["family"] == "dialogue_sidon2" && sidon_route(&route_id(row)).is_ok(); }
     #[cfg(speech_profile = "fish_thinker")]
     { supported |= fish_thinker::matches(row); }
     #[cfg(speech_profile = "meanvc2")]
@@ -339,6 +343,12 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
     }
     #[cfg(speech_profile = "zonos_small")]
     if zonos_small::matches(row) { return zonos_small::rules(row, has); }
+    #[cfg(speech_profile = "sidon")]
+    if row["family"] == "dialogue_sidon2" && row["task"] == "sep" && row["mode"] == "offline"
+        && has("request_params", "audio_chunk_duration_sec") && has("request_params", "audio_chunk_overlap_sec")
+    {
+        return sidon::rules();
+    }
     #[cfg(speech_profile = "fish_thinker")]
     if fish_thinker::matches(row) {
         return fish_thinker::rules(has);
@@ -681,6 +691,10 @@ fn resolve_with<'a>(
     selection.check_fields(&rules)?;
     #[cfg(speech_profile = "zonos_small")]
     if zonos_small::matches(row) { zonos_small::combination(selection, row)?; }
+    #[cfg(speech_profile = "sidon")]
+    if row["family"] == "dialogue_sidon2" {
+        sidon::options(selection)?;
+    }
     #[cfg(speech_profile = "zonos_mini")]
     if row["model"] == zonos_mini::MODEL {
         selection.checked(Some(zonos_mini::MODEL))?;

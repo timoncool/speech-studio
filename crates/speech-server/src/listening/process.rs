@@ -17,6 +17,8 @@ pub(crate) use copy::process_copy;
 pub(crate) mod preview;
 #[cfg(speech_profile = "beat")]
 pub(crate) mod beat;
+#[cfg(speech_profile = "sidon")]
+pub(crate) mod sidon;
 
 pub(super) fn copy_mix<'a>(root: &'a Path, info: &'a preview::PreviewInfo, dir: &Path)
     -> Result<(PathBuf, impl FnOnce() -> Result<(), String> + 'a), String>
@@ -69,7 +71,7 @@ macro_rules! operation_slots {
 }
 
 operation_slots! {
-    sidon => "sidon", overtone => "overtone"
+    overtone => "overtone"
 }
 
 #[cfg(speech_profile = "deformer")]
@@ -81,8 +83,12 @@ enum Operation {
         state: AppState,
         settings: deformer::Settings,
     },
-    Audio {
+    Dialogue {
         actor: String,
+        bound: slots::Bound<'static, slots::Dialogue>,
+        state: AppState,
+    },
+    Audio {
         adapter: Adapter,
         bound: slots::Bound<'static, slots::Ops>,
         state: AppState,
@@ -116,6 +122,8 @@ impl Request {
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.operation == "separate_instruments" {
             if !deformer::valid_route(&self.model) { return Err("route_changed".into()); }
+        } else if self.operation == "separate_dialogue" {
+            crate::engines::profiles::sidon_route(&self.model)?;
         } else if self.operation == "beat_markers" {
             crate::engines::profiles::beat_route(&self.model)?;
         } else if !(self.operation == "isolate_speech" && self.model == "roformer")
@@ -172,6 +180,12 @@ impl Request {
             let bound = beat::bind(&caps, &self.model, None)?;
             return Ok(Some(Operation::Beats { bound, state: state.clone() }));
         }
+        if self.operation == "separate_dialogue" {
+            let caps = beat::capabilities(state).await?;
+            let bound = sidon::bind(&caps, &self.model, None)?;
+            let actor = if author_window(headers) { crate::app::current_actor() } else { String::new() };
+            return Ok(Some(Operation::Dialogue { actor, bound, state: state.clone() }));
+        }
         let adapter = adapter(&self.operation).ok_or("unsupported operation")?;
         let caps = probe(state).await?;
         let routes = caps["routes"].as_array().ok_or("routes_missing")?;
@@ -183,8 +197,7 @@ impl Request {
         };
         let bound = slots::resolve::<slots::Ops>(&self.operation, routes, &selection, None)?
             .ok_or("operation unavailable")?;
-        let actor = if author_window(headers) { crate::app::current_actor() } else { String::new() };
-        Ok(Some(Operation::Audio { actor, adapter, bound, state: state.clone() }))
+        Ok(Some(Operation::Audio { adapter, bound, state: state.clone() }))
     }
 
     fn run(self, paths: ListenPaths, pid: String, source: preview::Source, progress: jobs::ProgressFn,
@@ -197,16 +210,23 @@ impl Request {
         let track = output.path().join("0.wav");
         let input = source.copy_into(work.path())?;
         if let Some(operation) = operation {
-            let rate = if matches!(&operation, Operation::Instruments { .. }) { 44100 }
-                else { media::audio_rate(&input)? };
-            media::extract_audio(&input, &decoded, rate, 2)?;
+            let (rate, channels) = match &operation {
+                Operation::Instruments { .. } => (44_100, 2),
+                Operation::Dialogue { .. } => (24_000, 1),
+                _ => (media::audio_rate(&input)?, 2),
+            };
+            media::extract_audio(&input, &decoded, rate, channels)?;
             let mut info = self.select(&pid, &decoded, &selected)?;
-            let (actor, adapter, bound, state) = match operation {
+            let (adapter, bound, state) = match operation {
+                Operation::Dialogue { actor, bound, state } => {
+                    info.operation = format!("separate_dialogue:{actor}");
+                    return sidon::run(&state, bound, &self.model, source, info, selected, output);
+                }
                 Operation::Instruments { bound, state, settings } =>
                     return deformer::run(&state, bound, settings, source, info, selected, output),
                 Operation::Beats { bound, state } =>
                     return beat::run(&state, bound, &self.model, source, info, selected, output),
-                Operation::Audio { actor, adapter, bound, state } => (actor, adapter, bound, state),
+                Operation::Audio { adapter, bound, state } => (adapter, bound, state),
             };
             let samples = (adapter.encode)(&selected, &info)?;
             jobs::check_cancelled()?;
@@ -214,9 +234,6 @@ impl Request {
             let routes = caps["routes"].as_array().ok_or("routes_missing")?;
             let processed = bound.run(routes, samples, &jobs::cancelled)?;
             let result = (adapter.decode)(processed, &info, output.path())?;
-            if self.operation == "separate_dialogue" && self.model == "dialogue_sidon2" {
-                info.operation = format!("separate_dialogue:{actor}");
-            }
             jobs::check_cancelled()?;
             return preview::publish_output(source, info, output, result);
         }
@@ -429,7 +446,12 @@ pub(crate) async fn process(State(state): State<AppState>, AxPath(pid): AxPath<S
     let meta = jobs::JobMeta::new(jobs::JobKind::Separate, Some(&pid));
     let job: jobs::JobFn = Box::new(move |progress| {
         let extension = operation.is_some();
+        let dialogue = matches!(operation, Some(Operation::Dialogue { .. }));
         request.run(paths, pid, source, progress, operation).map_err(|error| {
+            if dialogue && matches!(error.as_str(), "invalid_stems" | "sidon_failed" | "selection_changed"
+                | "generation_changed" | "verification_failed" | "target_conflict" | "target_missing") {
+                return error;
+            }
             if matches!(error.as_str(), PROJECT_CHANGED | jobs::CANCELLED | "separator unavailable"
                 | "range exceeds source" | "empty or invalid sample range" | "preview dimensions mismatch"
                 | "invalid_markers" | "empty_markers" | "invalid_artifacts" | "beat_failed") {

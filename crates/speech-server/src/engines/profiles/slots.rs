@@ -104,6 +104,7 @@ tasks! {
     Ops: "ops", Vec<f32> => Vec<f32>;
     Instruments: "ops", std::path::PathBuf => Vec<acpp_server::TaskAudio>;
     Beats: "ops", std::path::PathBuf => Vec<super::Marker>;
+    Dialogue: "ops", (std::path::PathBuf, u32) => [Vec<f32>; 2];
     Live: "live", LiveFrame => LiveResult;
     Vc: "vc", ConversionInput => Recording;
     PackagedVc: "vc", (Recording, RvcRequest) => Recording;
@@ -309,6 +310,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 ("vc", Mode::Streaming) if slug == "meanvc2" => stage == "live",
                 ("midi", Mode::Offline) => slug == "beat" && route.family == "beat_this"
                     && matches!(registration.handler, Handler::Beats(_)),
+                ("sep", Mode::Offline) if slug == "sidon" => route.family == "dialogue_sidon2"
+                    && matches!(registration.handler, Handler::Dialogue(_)),
                 ("clon", _) => stage == "tts",
                 ("turn", _) | ("asr" | "live", Mode::Streaming) => stage == "live",
                 ("live", _) => false,
@@ -379,6 +382,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let prior = &old.registration;
                 let beat_variants = slug == "beat" && route.task == "midi" && prior.route.task == "midi"
                     && prior.route.model != route.model;
+                let sidon_variants = slug == "sidon" && prior.route.model != route.model;
                 let mean_variants = slug == "meanvc2" && prior.route.model != route.model;
                 let fluid_variants = slug == "fluid" && prior.route.model != route.model;
                 let instrument_variants = slug == "deformer" && prior.route.model != route.model;
@@ -388,7 +392,7 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                     && route.family == "zonos3_small" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
                     && !beat_variants && !mean_variants && !giga_variants && !fluid_variants
-                    && !instrument_variants && !small_variants && !(slug == "gradium" && prior.route.model != route.model))
+                    && !sidon_variants && !instrument_variants && !small_variants && !(slug == "gradium" && prior.route.model != route.model))
                 {
                     return Err("duplicate_registration");
                 }
@@ -667,7 +671,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
         T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug,
-            "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium" | "deformer" | "zonos_small")
+            "sidon" | "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium" | "deformer" | "zonos_small")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };

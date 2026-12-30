@@ -41,20 +41,21 @@ fn provider() -> Value {
 
 pub(super) fn listen_process_tools() -> [Tool; 2] {
     let [mut process, audio] = super::listen_process::tools();
-    process.description = "Preview a Listening selection without editing. Use listen_get's _studio_rev. For beat_markers pass the selected Beat This! route_id as model. Job result contains absolute timestamps and downbeat flags, no audio. Follow with job_get or job_cancel.";
+    process.description = "Preview a Listening selection without editing. Use listen_get's _studio_rev. For separate_dialogue pass the selected DialogueSidon2 route_id as model for two 24 kHz tracks (indices 0 and 1). For beat_markers pass the selected Beat This! route_id as model. Job result contains absolute timestamps and downbeat flags, no audio. Follow with job_get or job_cancel.";
     process.schema = || {
         let [original, _] = super::listen_process::tools();
         let mut schema = (original.schema)();
-        schema["properties"]["operation"]["enum"] = json!(["isolate_speech", "beat_markers"]);
+        schema["properties"]["operation"]["enum"] = json!(["isolate_speech", "beat_markers", "separate_dialogue"]);
         schema["properties"]["model"] = json!({"type":"string","pattern":"^(roformer|r1-[0-9a-f]{64})$"});
         schema["oneOf"] = json!([
             {"properties":{"operation":{"const":"isolate_speech"},"model":{"const":"roformer"}}},
+            {"properties":{"operation":{"const":"separate_dialogue"},"model":{"pattern":"^r1-[0-9a-f]{64}$"}}},
             {"properties":{"operation":{"const":"beat_markers"},"model":{"pattern":"^r1-[0-9a-f]{64}$"}}}
         ]);
         schema
     };
     process.call = |args| {
-        if args["operation"] != "beat_markers" {
+        if args["operation"] != "beat_markers" && args["operation"] != "separate_dialogue" {
             let [original, _] = super::listen_process::tools();
             return (original.call)(args);
         }
@@ -978,6 +979,24 @@ pub(super) async fn live_files(read: Value) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dialogue_tool_only_for_native_separation_routes() {
+        let [tool, _] = listen_process_tools();
+        let mut args = json!({"pid":"recording1","operation":"separate_dialogue","rev":1,"start":0,"end":1});
+        for task in ["sep", "diar", "ops"] {
+            args["model"] = json!(crate::engines::profiles::route_id(&json!({"engine":"audio.cpp",
+                "family":"dialogue_sidon2","model":"dialogue_sidon2_q8_0","task":task,
+                "mode":"offline","planned_backend":"cpu"})));
+            if task == "sep" {
+                let call = (tool.call)(&args).unwrap();
+                assert_eq!(call.path, "/listen/recording1/process");
+                assert!(matches!(call.payload, Payload::Json(body) if body == body_without(&args, &["pid"])));
+            } else {
+                assert!((tool.call)(&args).is_err());
+            }
+        }
+    }
 
     #[test]
     fn marker_tool_accepts_only_a_beat_route_and_never_a_write() {

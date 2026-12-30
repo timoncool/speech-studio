@@ -1,0 +1,50 @@
+{
+  "en": {
+    "sidon": {
+      "hint": "The model uses the overlap to match voices between windows and smooth the joins.",
+      "duration": "Window (s)",
+      "overlap": "Overlap (s)",
+      "invalid": "Overlap must be shorter than the window."
+    }
+  },
+  "ru": {
+    "sidon": {
+      "hint": "Модель сопоставляет голоса на перекрытии соседних окон и сглаживает переходы.",
+      "duration": "Окно (с)",
+      "overlap": "Перекрытие (с)",
+      "invalid": "Перекрытие должно быть короче окна."
+    }
+  },
+  "zh": {
+    "sidon": {
+      "hint": "模型利用相邻窗口的重叠部分匹配人声并平滑过渡。",
+      "duration": "窗口时长（秒）",
+      "overlap": "重叠时长（秒）",
+      "invalid": "重叠时长必须短于窗口时长。"
+    }
+  },
+  "fr": {
+    "sidon": {
+      "hint": "Le modèle utilise le chevauchement pour associer les voix entre les fenêtres et adoucir les transitions.",
+      "duration": "Fenêtre (s)",
+      "overlap": "Chevauchement (s)",
+      "invalid": "Le chevauchement doit être plus court que la fenêtre."
+    }
+  },
+  "es": {
+    "sidon": {
+      "hint": "El modelo usa el solapamiento para identificar las mismas voces en ventanas contiguas y suavizar las transiciones.",
+      "duration": "Ventana (s)",
+      "overlap": "Solapamiento (s)",
+      "invalid": "El solapamiento debe ser más corto que la ventana."
+    }
+  },
+  "pt": {
+    "sidon": {
+      "hint": "O modelo usa a sobreposição para identificar as mesmas vozes em janelas adjacentes e suavizar as transições.",
+      "duration": "Janela (s)",
+      "overlap": "Sobreposição (s)",
+      "invalid": "A sobreposição deve ser mais curta que a janela."
+    }
+  }
+}
