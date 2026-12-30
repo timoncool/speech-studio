@@ -2,6 +2,7 @@ use super::*;
 use crate::app::component_sessions::tinyasr as packs;
 
 mod release_acpp;
+mod release_transcribe;
 mod voice_extras;
 
 #[cfg(test)]
@@ -34,10 +35,7 @@ pub(super) fn register(registry: &mut Registry, build: Build) {
             registry.host.adapters.push(approval.adapter());
         }
     }
-    if build == Build::Metal {
-        registry.register(Some("transcribe-engine-cpu"), Kind::Engine, "audio", "transcribe", "0.1.4", "metal",
-            file("library", Root::Models, "transcribe-engine-cpu/libtranscribe_engine.dylib", Extract::None, &[]));
-    }
+    release_transcribe::register(registry, build);
     register_models(registry);
     registry.register_profiles("audio");
     if std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER").is_none() {

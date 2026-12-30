@@ -1373,6 +1373,16 @@
               "needs": []
             }
           ]
+        },
+        {
+          "release_id": "studio-engine-274d105e",
+          "version": "0.4.2-pre",
+          "order": 0,
+          "protocol": "transcribe",
+          "abi": "missing_release",
+          "withdrawn": true,
+          "reason": "{\"code\":\"missing_release\",\"descriptor\":null,\"source_sha\":null,\"abi\":null,\"capabilities\":null,\"members\":null,\"mel_padding\":null,\"review\":[{\"file\":\"libtranscribe_engine-macos-arm64.dylib\",\"bytes\":9012760,\"sha256\":\"7c3da6f37ae5be17300dfc52e34876a72df2dabd010d10b2aa48b7b562085f0a\"},{\"file\":\"transcribe-linux-cpu-x64.tar.gz\",\"bytes\":8356817,\"sha256\":\"2a493452171a04d2419c7580b5244380a97c0bb9a21d8dbb86302d042efe368b\"},{\"file\":\"transcribe-linux-cuda12-x64.tar.gz\",\"bytes\":164159458,\"sha256\":\"d1484e50a0e21e2abbb950dc16377a2c4b04365467aa9af8b0961b7ba3def85c\",\"excluded\":true},{\"file\":\"transcribe-linux-cuda13-x64.tar.gz\",\"bytes\":136303535,\"sha256\":\"c4d128f0f73cd5e196220e06f62ba5332b71e9859f3bc156a11216d3e3e2de1f\"},{\"file\":\"transcribe-linux-vulkan-x64.tar.gz\",\"bytes\":22793568,\"sha256\":\"97592306ab4abe462c40db367e80f54a7d380f22e9caeb24b718f7752a429db8\"},{\"file\":\"transcribe-windows-cpu-x64.zip\",\"bytes\":4765011,\"sha256\":\"58c69cf9635d95738777bc4b7425bc8f2f4b66c0ba0792573e2b5835eb19b40b\"},{\"file\":\"transcribe-windows-cuda12-x64.zip\",\"bytes\":159219909,\"sha256\":\"a9e03c16ede9e20c95c15a5b081d4c9bd9aff8af5dbc90686ee4a1608f5cbc64\",\"excluded\":true},{\"file\":\"transcribe-windows-cuda13-x64.zip\",\"bytes\":131228794,\"sha256\":\"5d6d588b3e7fdbfeef5a3ef1d21e5753b39a1b340d0dedd6b4d3a90276e02b66\"},{\"file\":\"transcribe-windows-vulkan-x64.zip\",\"bytes\":18899630,\"sha256\":\"4607227b5665a4ec70f0927c467439dcb12164946551e929dec9942d3ceb71d8\"}]}",
+          "builds": []
         }
       ]
     },
