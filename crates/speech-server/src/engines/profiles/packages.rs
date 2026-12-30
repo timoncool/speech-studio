@@ -303,6 +303,12 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
     let Some(routes) = caps["routes"].as_array_mut() else { return };
     let silero = std::cell::OnceCell::new();
     for row in routes.iter_mut() {
+        #[cfg(speech_profile = "gradium")]
+        if super::slots::speech_slug(row) == Ok("gradium") {
+            row["packages"] = json!([]);
+            row["packageReason"] = "missing_release".into();
+            continue;
+        }
         let result = if snapshot.units().is_none() { Err("packages_absent") } else {
             settings.as_ref().map_err(|e| *e).and_then(|s| describe(row, &sessions, &snapshot, models_root, s))
         };
@@ -492,6 +498,15 @@ pub(crate) fn commit_profile(models_root: &Path, row: &Value, plan: &Plan, bindi
 }
 
 pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> {
+    #[cfg(speech_profile = "gradium")]
+    if super::gradium::candidates().any(|row| row["route_id"] == request.route_id) {
+        let selection = ProfileSelection {
+            route_id: request.route_id, session: request.session, request: request.request,
+            target_id: request.target, resource: None,
+        };
+        super::gradium::validate(&selection)?;
+        return Err("missing_release");
+    }
     let sessions = crate::model_storage::sessions(&st.repo_root);
     let snapshot = sessions.catalogue();
     if snapshot.units().is_none() { return Err("packages_absent"); }

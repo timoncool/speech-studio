@@ -235,7 +235,7 @@ fn session_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::E
 
 fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> {
     for (key, value) in &mut fields {
-        if key != "semitone_shift" {
+        if !matches!(key.as_str(), "semitone_shift" | "frames_after_eos") {
             if let Parameter::Signed(number) = value {
                 *value = Parameter::Decimal(*number as f64);
             }
@@ -245,7 +245,7 @@ fn profile_fields<E: serde::de::Error>(mut fields: Fields) -> Result<Fields, E> 
                 | "intelligibility_guidance_scale" | "similarity_guidance_scale"
                 | "unvoiced_protection" | "retrieval_blend" | "audio_chunk_duration_sec"
                 | "temperature" | "top_p"),
-            Parameter::Signed(_) => key == "semitone_shift",
+            Parameter::Signed(_) => matches!(key.as_str(), "semitone_shift" | "frames_after_eos"),
             Parameter::Choice(Choice::Default | Choice::Manthos | Choice::Chocola | Choice::Fraise) => key == "voice_id",
             Parameter::Choice(Choice::Rmvpe) => key == "pitch_extractor",
             Parameter::Choice(Choice::Auto | Choice::Vad) => key == "audio_chunk_mode",
@@ -443,6 +443,10 @@ impl ProfileSelection {
                 let row = pocket::candidate();
                 routes.insert(route_id(&row), row);
             }
+            #[cfg(speech_profile = "gradium")]
+            for row in gradium::candidates() {
+                routes.insert(route_id(&row), row);
+            }
             routes
         });
         let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;
@@ -463,6 +467,11 @@ impl ProfileSelection {
         }
         if row["family"] == "gigaam_asr" && self.request.contains_key("batch") {
             return Err("missing_contract");
+        }
+        #[cfg(speech_profile = "gradium")]
+        if slots::speech_slug(row) == Ok("gradium") {
+            gradium::validate(self)?;
+            return Ok(row);
         }
         self.check_fields(&row["profile_params"])?;
         #[cfg(speech_profile = "zonos_mini")]
@@ -652,6 +661,15 @@ impl RouteInventory for [Value] {}
 impl<const N: usize> RouteInventory for [Value; N] {}
 impl RouteInventory for Vec<Value> {
     fn add_candidates(&mut self) {
+        #[cfg(speech_profile = "gradium")]
+        if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts") {
+            for candidate in gradium::candidates() {
+                if !self.iter().any(|row| row["model"] == candidate["model"]
+                    && route_id(row) == candidate["route_id"]) {
+                    self.push(candidate);
+                }
+            }
+        }
         #[cfg(speech_profile = "reuse")]
         if self.iter().any(|row| row["engine"] == "audio.cpp") {
             reuse::add_candidate(self);

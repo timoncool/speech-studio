@@ -330,6 +330,9 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 return Err("unsupported_stage");
             }
             match registration.unit {
+                Unit::Unavailable if slug == "gradium" && stage == "tts" && route.task == "tts"
+                    && route.engine == "audio.cpp" && route.family == "gradium_phonon"
+                    && route.mode == Mode::Streaming => {}
                 Unit::Unavailable if slug == "meanvc2" && route.task == "vc"
                     && matches!((&route.mode, stage), (Mode::Offline, "vc") | (Mode::Streaming, "live")) => {}
                 Unit::Unpackaged if family == "-" => {}
@@ -372,7 +375,8 @@ fn collect(modules: Vec<(&'static str, Vec<Registration>)>) -> Check<Vec<Slot>> 
                 let giga_variants = slug == "delta_giga_asr" && prior.route.model != route.model
                     && route.family == "gigaam_asr" && prior.route.family == route.family;
                 if prior.route == *route || (old.slug == slug && prior.handler.stage() == stage
-                    && !beat_variants && !mean_variants && !giga_variants && !fluid_variants)
+                    && !beat_variants && !mean_variants && !giga_variants && !fluid_variants
+                    && !(slug == "gradium" && prior.route.model != route.model))
                 {
                     return Err("duplicate_registration");
                 }
@@ -478,6 +482,18 @@ fn check<'a>(slot: &Slot, routes: &'a [Value], selection: &ProfileSelection, pre
 {
     let r = &slot.registration;
     if r.unit == Unit::Unavailable {
+        #[cfg(speech_profile = "gradium")]
+        if slot.slug == "gradium" {
+            let mut rows = routes.iter().filter(|row| row["route_id"] == selection.route_id);
+            let row = rows.next().ok_or("route_missing")?;
+            if rows.next().is_some() { return Err("ambiguous_route"); }
+            if !matches(r, row) || super::route_id(row) != selection.route_id {
+                return Err("route_changed");
+            }
+            super::gradium::validate(selection)?;
+            (r.verify)(row)?;
+            return Err("missing_release");
+        }
         if matches!(slot.slug, "meanvc2" | "rvc") { return Err("missing_release"); }
         if r.handler.window() == "asr" || matches!(slot.slug, "reuse" | "fluid") {
             let mut matching = routes.iter().filter(|row| row["route_id"] == selection.route_id);
@@ -551,11 +567,11 @@ fn annotate(slots: &[Slot], routes: &mut [Value]) {
                         routes[index]["profile_slug"] = Value::Null;
                         routes[index]["profile_stage"] = Value::Null;
                     }
-                    if slot.slug == "fluid" {
+                    if matches!(slot.slug, "fluid" | "gradium") {
                         routes[index]["profile_slug"] = slot.slug.into();
                         routes[index]["profile_stage"] = window.into();
                     }
-                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid") {
+                    if window == "asr" || matches!(slot.slug, "reuse" | "fluid" | "gradium") {
                         for key in ["installed", "available", "selected", "running", "usable"] {
                             routes[index][key] = false.into();
                         }
@@ -630,7 +646,7 @@ fn bind<'s, 'a, T: Task>(slots: &'s [Slot], slug: &str, routes: &'a [Value], sel
     previous: Option<&ProfileSnapshot>) -> Result<Option<Bound<'s, T>>, &'a str>
 {
     let Some((slot, plan)) = slots.iter().find_map(|s| {
-        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug, "beat" | "meanvc2" | "delta_giga_asr" | "fluid")
+        T::plan(&s.registration.handler).filter(|_| s.slug == slug && (!matches!(slug, "beat" | "meanvc2" | "delta_giga_asr" | "fluid" | "gradium")
             || routes.iter().any(|row| row["route_id"] == selection.route_id && matches(&s.registration, row))))
             .map(|p| (s, p))
     }) else { return Ok(None) };

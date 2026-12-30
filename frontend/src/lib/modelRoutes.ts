@@ -146,8 +146,15 @@ function fluid(route: ModelRoute) {
     || route.model === "fluid_speech_pro_q8_0" || route.model === "fluid_speech_pro_clean_q8_0";
 }
 
-export function unavailableProfile(route: ModelRoute, registry = profileRegistry) {
+export function unavailableProfile(route: ModelRoute, registry = profileRegistry):
+  { Renderer: ProfileModule["Renderer"]; stage: ProfileStage; model: string } | null {
   const stage = route.profile_stage;
+  if (isGradium(route)) {
+    if (stage !== "tts" || !gradiumCandidate(route)) return null;
+    const mod = registry("gradium");
+    return mod?.identity.slug === "gradium" && mod.identity.stages.includes(stage)
+      ? { Renderer: mod.Renderer, stage, model: route.model } : null;
+  }
   if (route.profile_slug !== "fluid" || route.engine !== "audio.cpp" || route.family !== "fluid_speech"
     || route.task !== "asr" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
     || !(stage === "asr" && route.mode === "offline" || stage === "live" && route.mode === "streaming")
@@ -161,7 +168,7 @@ export function unavailableProfile(route: ModelRoute, registry = profileRegistry
 
 export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Package, stage: ProfileStage | undefined,
   registry = profileRegistry): ProfileBinding | null {
-  if (fluid(route)) return null;
+  if (fluid(route) || isGradium(route)) return null;
   const { profile_slug: slug, task, mode } = route;
   if (slug === "delta_drama" && (task !== "tts" || mode !== "offline" || route.engine !== "audio.cpp"
     || route.family !== "fish_drama3" || route.model !== "fish_drama3" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
@@ -248,6 +255,11 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   if (!mod || mod.identity.slug !== slug || !mod.identity.stages.includes(stage)) return null;
   return { Renderer: mod.Renderer, stage, route_id: route.route_id, release_id: pkg.release_id, rules: profileRules(route) };
 }
+function isGradium(route: ModelRoute) {
+  return route.family === "gradium_phonon" || route.profile_slug === "gradium"
+    || route.model.startsWith("gradium_phonon_");
+}
+
 export function modelRoutes(status: SetupStatus) {
   const caps = (status as SetupStatus & { engine_capabilities?: { schema: number; routes: ModelRoute[] } }).engine_capabilities;
   if (caps?.schema !== 1 || !Array.isArray(caps.routes)) return null;
@@ -257,7 +269,16 @@ export function modelRoutes(status: SetupStatus) {
     || (r.languages != null && (!Array.isArray(r.languages) || !r.languages.every(id)))
     || (r.targets !== undefined && (!Array.isArray(r.targets) || r.targets.some(t => !t || !id(t.targetId)))))
     || new Set(rows.map(r => r.route_id)).size !== rows.length) return null;
-  return rows;
+  return rows.filter(r => !isGradium(r) || gradiumCandidate(r));
+}
+
+function gradiumCandidate(r: ModelRoute) {
+  return r.profile_slug === "gradium" && r.profile_stage === "tts" && r.generation === null
+    && r.engine === "audio.cpp" && r.task === "tts"
+    && r.family === "gradium_phonon" && r.mode === "streaming"
+    && /^gradium_phonon_(31m_en|40m_(en|fr|de|es|pt|ar|nl|fi|hi|it|ja|ko|no|pl|sv|multilingual))_q8_0$/.test(r.model)
+    && /^r1-[a-f0-9]{64}$/.test(r.route_id) && !r.packages.length && r.release_id === null
+    && r.languages == null && !r.running && !r.usable && r.selectable === false && r.selection_reason === "missing_release";
 }
 
 export function targetProblem(r: ModelRoute) {
@@ -281,7 +302,7 @@ export function targetProblem(r: ModelRoute) {
 }
 
 export function matchRelease(r: ModelRoute, p: Package, releases?: Release[]) {
-  if (fluid(r)) return null;
+  if (fluid(r) || isGradium(r)) return null;
   const row = releases?.find(x => x.releaseId === p.release_id && x.variant === p.variant && x.unitId === p.unitId);
   if (!row || p.route_id !== r.route_id || !id(p.generation) || (row.backend !== "any" && row.backend !== r.planned_backend)
     || (p.targetId ?? null) !== (r.plannedTargetId ?? null) || (p.revision ?? null) !== (r.revision ?? null)
@@ -330,6 +351,21 @@ type Receipt = ProfileSelection & Pick<Package, "release_id" | "variant" | "gene
   & { planId?: string; plannedTargetId?: string; reason?: string; restartRequired?: boolean };
 export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSelection, plan?: Receipt) {
   if (fluid(r)) throw new ApiError("missing_release", "");
+  if (isGradium(r)) {
+    const invalidSession = Object.entries(values.session).some(([key, value]) =>
+      key !== "voice_state_cache_slots" || typeof value !== "number" || !size(value));
+    const invalidRequest = Object.entries(values.request).some(([key, value]) => {
+      if (typeof value !== "number" || !Number.isSafeInteger(value)) return true;
+      switch (key) {
+        case "frames_after_eos": return value < -1;
+        case "text_chunk_tokens": return value < 1;
+        case "seed": return value < 0 || value > 4294967295;
+        default: return true;
+      }
+    });
+    if (invalidSession || invalidRequest) throw new ApiError("invalid_parameter", "");
+    throw new ApiError("missing_release", "");
+  }
   if (thinker(r, p)) {
     if (Object.keys(values.session).length || Object.entries(values.request).some(([key, value]) =>
       !validThinkerField(key, value))) throw new ApiError("invalid_parameter", "");

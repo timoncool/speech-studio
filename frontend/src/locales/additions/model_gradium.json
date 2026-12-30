@@ -1,0 +1,50 @@
+{
+  "en": {
+    "modelGradium": {
+      "missing": "{{model}}: no verified release.",
+      "small": "Phonon 31M EN requires its own English voice.",
+      "large": "Each Phonon 40M pack requires its own voice and separate permission for noncommercial use under CC BY-NC 4.0.",
+      "limits": "Russian is not supported. PocketTTS RU voices cannot be used."
+    }
+  },
+  "ru": {
+    "modelGradium": {
+      "missing": "{{model}}: нет проверенного выпуска.",
+      "small": "Для Phonon 31M EN нужен собственный английский голос.",
+      "large": "Для каждого комплекта Phonon 40M нужен свой голос и отдельное разрешение на некоммерческое использование по CC BY-NC 4.0.",
+      "limits": "Русский язык не поддерживается. Голоса PocketTTS RU не подходят."
+    }
+  },
+  "fr": {
+    "modelGradium": {
+      "missing": "{{model}} : aucune version vérifiée.",
+      "small": "Phonon 31M EN nécessite sa propre voix anglaise.",
+      "large": "Chaque pack Phonon 40M nécessite sa propre voix et une autorisation distincte pour un usage non commercial sous CC BY-NC 4.0.",
+      "limits": "Le russe n’est pas pris en charge. Les voix PocketTTS RU sont incompatibles."
+    }
+  },
+  "es": {
+    "modelGradium": {
+      "missing": "{{model}}: no hay una versión verificada.",
+      "small": "Phonon 31M EN requiere su propia voz en inglés.",
+      "large": "Cada paquete de Phonon 40M requiere su propia voz y un permiso independiente para uso no comercial según CC BY-NC 4.0.",
+      "limits": "No se admite el ruso. Las voces de PocketTTS RU no son compatibles."
+    }
+  },
+  "pt": {
+    "modelGradium": {
+      "missing": "{{model}}: não há versão verificada.",
+      "small": "O Phonon 31M EN exige sua própria voz em inglês.",
+      "large": "Cada pacote do Phonon 40M exige sua própria voz e uma autorização específica para uso não comercial sob a licença CC BY-NC 4.0.",
+      "limits": "Não há suporte para russo. As vozes do PocketTTS RU são incompatíveis."
+    }
+  },
+  "zh": {
+    "modelGradium": {
+      "missing": "{{model}}：没有经过验证的版本。",
+      "small": "Phonon 31M EN 需要专用英语音色。",
+      "large": "每个 Phonon 40M 语言包都需要专用音色，并须根据 CC BY-NC 4.0 单独获得非商业用途授权。",
+      "limits": "不支持俄语，无法使用 PocketTTS RU 音色。"
+    }
+  }
+}

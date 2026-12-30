@@ -44,6 +44,12 @@ impl Session {
     pub(crate) fn capture(root: &Path, library: &Path, engine: &str, selection: &ProfileSelection) -> Result<Self, String> {
         crate::jobs::check_cancelled()?;
         let route = selection.checked(Some(engine))?;
+        #[cfg(speech_profile = "gradium")]
+        if slots::speech_slug(route) == Ok("gradium") {
+            slots::resolve::<slots::Tts>("gradium", std::slice::from_ref(route), selection, None)?
+                .ok_or("route_changed")?;
+            return Err("missing_contract".into());
+        }
         #[cfg(speech_profile = "delta_drama")]
         if slots::speech_slug(route) == Ok("delta_drama") {
             let catalogue = crate::model_storage::sessions(root).catalogue();
