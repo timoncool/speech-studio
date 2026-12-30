@@ -1,0 +1,416 @@
+//! Private native Live session. The recorder, not the model, owns microphone lifetime.
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use acpp_server::{ControlAck, DuplexCommand, DuplexEvent, DuplexReply, DuplexSession, LiveSpeechEvent,
+    ReplyEvent, ReplyReason};
+
+use super::{floor, live::NativeQueue, say::played::NativeFrames};
+pub(crate) use super::live::{NativeBlock, NativeOutput};
+use crate::engines::duplex::{Reader, Upload};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Default)]
+pub(crate) struct Native {
+    pub(crate) stop: AtomicBool,
+    reserved: AtomicBool,
+    finish: AtomicBool,
+    mute_epoch: AtomicU64,
+    state: Mutex<State>,
+}
+
+#[derive(Default)]
+struct State {
+    session: Option<DuplexSession>,
+    current: Option<Response>,
+    expected: Option<DuplexReply>,
+    output: NativeQueue,
+    history: Vec<(NativeBlock, String)>,
+    echo: Echo,
+    closed: bool,
+}
+
+struct Response {
+    block: NativeBlock,
+    text: String,
+    frames: NativeFrames,
+    published: u64,
+    call: Option<String>,
+    command: Option<DuplexCommand>,
+    cut: bool,
+    ended: bool,
+    done: bool,
+}
+
+impl State {
+    fn event(&mut self, event: DuplexEvent) -> Result<(), String> {
+        let (reply, event) = match event {
+            DuplexEvent::SessionStarted(session) => {
+                if self.session.is_none() { self.session = Some(session); }
+                return Ok(());
+            }
+            DuplexEvent::Reply { reply, event, sample_rate: 48000, .. } => (reply, event),
+            _ => return Err("invalid_output_rate".into()),
+        };
+        if self.session.as_ref() != Some(&reply.session) { return Ok(()); }
+        if event == ReplyEvent::ReplyStarted {
+            if self.current.is_some() && self.expected.as_ref() != Some(&reply) {
+                return Err("stale_reply".into());
+            }
+            self.expected = None;
+            let block = NativeBlock::start(reply);
+            self.output.push(&block, NativeOutput::Start)?;
+            self.current = Some(Response {
+                block, text: String::new(), frames: NativeFrames::default(), published: 0,
+                call: None, command: None, cut: false, ended: false, done: false,
+            });
+            return Ok(());
+        }
+        let r = self.current.as_mut().ok_or("missing_reply")?;
+        if r.block.reply != reply || r.done { return Ok(()); }
+        match event {
+            ReplyEvent::AudioEnd { frames } => {
+                let expected = if r.cut { r.frames.played } else { r.published };
+                if frames != expected { return Err("invalid_output_length".into()); }
+                r.ended = true;
+                r.call = None;
+            }
+            ReplyEvent::ReplyDone(reason) => {
+                if !r.ended || r.cut != (reason == ReplyReason::Interrupted) {
+                    return Err("invalid_reply_end".into());
+                }
+                r.done = true;
+                let frames = if r.cut { r.frames.played } else { r.published };
+                self.output.push(&r.block, NativeOutput::End { frames })?;
+                if !r.cut && !r.text.trim().is_empty() {
+                    self.history.push((r.block.clone(), std::mem::take(&mut r.text)));
+                }
+            }
+            _ if r.cut => {}
+            ReplyEvent::TextDelta(delta) => {
+                r.text.push_str(&delta);
+                self.output.push(&r.block, NativeOutput::Text(delta))?;
+            }
+            ReplyEvent::AudioDelta { frame_index, samples } => {
+                if frame_index != r.published { return Err("invalid_output_offset".into()); }
+                r.published += samples.len() as u64;
+                if r.published - r.frames.played > 48000 * 10 {
+                    return Err("playback_backpressure".into());
+                }
+                self.output.push(&r.block, NativeOutput::Pcm48 { from: frame_index, samples })?;
+            }
+            ReplyEvent::ToolCall { call_id, name, arguments } => {
+                r.call = Some(call_id.clone());
+                self.output.push(&r.block, NativeOutput::ToolCall { call_id, name, arguments })?;
+            }
+            ReplyEvent::Yield { .. } => self.interrupt()?,
+            ReplyEvent::ReplyStarted => unreachable!(),
+        }
+        Ok(())
+    }
+
+    fn interrupt(&mut self) -> Result<(), String> {
+        let r = self.current.as_mut().ok_or("missing_reply")?;
+        if r.ended || r.cut { return Err("stale_reply".into()); }
+        self.output.cut(&r.block, r.frames.played)?;
+        r.cut = true;
+        r.call = None;
+        r.command = Some(DuplexCommand::InterruptOutput(r.frames.played));
+        Ok(())
+    }
+
+    fn command(&mut self) -> Option<(DuplexReply, DuplexCommand)> {
+        let r = self.current.as_mut()?;
+        let command = r.command.take().or_else(|| {
+            (!r.cut && !r.ended && r.frames.played > r.frames.reported)
+                .then_some(DuplexCommand::PlayedFrames(r.frames.played))
+        })?;
+        Some((r.block.reply.clone(), command))
+    }
+
+    fn acknowledge(&mut self, command: DuplexCommand, ack: ControlAck) -> Result<(), String> {
+        let r = self.current.as_mut().ok_or("missing_reply")?;
+        // Resume acknowledges the new reply, before its ReplyStarted reaches this reader.
+        if command == DuplexCommand::ResumeOutput {
+            if ack.reply.session != r.block.reply.session || ack.reply == r.block.reply
+                || ack.played_frames != 0 || ack.op != "resume_output" {
+                return Err("stale_reply".into());
+            }
+            self.expected = Some(ack.reply);
+        } else {
+            if ack.reply != r.block.reply { return Err("stale_reply".into()); }
+            match command {
+                DuplexCommand::PlayedFrames(n) | DuplexCommand::InterruptOutput(n)
+                    if n == ack.played_frames => r.frames.reported = n,
+                DuplexCommand::ToolResult { call_id, .. } if ack.call_id.as_ref() == Some(&call_id) => {}
+                _ => return Err("invalid_control_ack".into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Native {
+    pub(crate) fn reserve(&self, models: &Path) -> Result<(), String> {
+        if self.stop.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
+        floor::allow_native(models)?;
+        if self.reserved.swap(true, Ordering::AcqRel) { return Err("busy".into()); }
+        Ok(())
+    }
+
+    pub(crate) fn cancel(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        self.detach();
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.output = NativeQueue::default();
+        state.current = None;
+        state.closed = true;
+    }
+
+    pub(crate) fn finish_input(&self) {
+        self.finish.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn muted(&self) -> bool {
+        self.mute_epoch.load(Ordering::Acquire) % 2 == 1
+    }
+
+    pub(crate) fn mute(&self, muted: bool) {
+        let _guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if self.muted() != muted { self.mute_epoch.fetch_add(1, Ordering::Release); }
+    }
+
+    fn active(&self) -> Result<std::sync::MutexGuard<'_, State>, String> {
+        let state = self.state.lock().map_err(|_| "live_poisoned")?;
+        if self.stop.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
+        Ok(state)
+    }
+
+    pub(crate) fn next_output(&self) -> Result<Option<(NativeBlock, NativeOutput)>, String> {
+        let mut state = self.active()?;
+        let Some((block, output)) = state.output.pop() else {
+            return if state.closed { Err("session_closed".into()) } else { Ok(None) };
+        };
+        if let NativeOutput::Pcm48 { samples, .. } = &output {
+            let r = state.current.as_mut().filter(|r| r.block == block).ok_or("stale_reply")?;
+            r.frames.issued += samples.len() as u64;
+            state.echo.reference(samples);
+        }
+        Ok(Some((block, output)))
+    }
+
+    pub(crate) fn history(&self) -> Vec<(NativeBlock, String)> {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).history.clone()
+    }
+
+    pub(crate) fn control(&self, block: &NativeBlock, command: DuplexCommand) -> Result<(), String> {
+        let mut state = self.active()?;
+        let closed = state.closed || self.finish.load(Ordering::Acquire);
+        let resuming = state.expected.is_some();
+        let r = state.current.as_mut().filter(|r| &r.block == block).ok_or("stale_reply")?;
+        match &command {
+            DuplexCommand::PlayedFrames(n) if !r.cut => return r.frames.confirm(*n),
+            _ if closed => return Err("session_closed".into()),
+            DuplexCommand::InterruptOutput(n) if !r.ended && !r.cut => {
+                r.frames.confirm(*n)?;
+                return state.interrupt();
+            }
+            DuplexCommand::ResumeOutput if r.cut && r.done && !resuming && r.command.is_none() => {}
+            DuplexCommand::ToolResult { call_id, result } if r.call.as_ref() == Some(call_id)
+                && result.len() <= 4096 && r.command.is_none() => r.call = None,
+            _ => return Err("stale_reply".into()),
+        }
+        r.command = Some(command);
+        Ok(())
+    }
+
+    pub(crate) fn drive(&self, pid: &str, models: &Path, from: Receiver<Vec<f32>>, rate: u32,
+        upload: &Upload<'_>, reader: &mut Reader<'_>) -> Result<(), String> {
+        let mut input = Input::new(rate)?;
+        let mut deadline = Instant::now() + Duration::from_secs(10);
+        let mut check_guard = Instant::now();
+        let mut finished = false;
+        let mut draining = false;
+        loop {
+            if crate::listening::recording().as_deref() != Some(pid)
+                || crate::voices::record::rate() != rate {
+                return Err("capture_changed".into());
+            }
+            if Instant::now() >= check_guard {
+                floor::allow_native(models)?;
+                check_guard = Instant::now() + Duration::from_secs(1);
+            }
+            if !finished {
+                let command = self.active()?.command();
+                if let Some((reply, command)) = command {
+                    let ack = reader.control(&reply, command.clone())?;
+                    self.active()?.acknowledge(command, ack)?;
+                }
+                if !draining && self.finish.load(Ordering::Acquire) {
+                    self.detach();
+                    draining = true;
+                    deadline = Instant::now() + Duration::from_secs(10);
+                }
+                if input.pump(self, &from, |pcm| upload.feed(pcm))? {
+                    upload.finish_input()?;
+                    finished = true;
+                    deadline = Instant::now() + Duration::from_secs(10);
+                }
+            }
+            match reader.next_event(Duration::from_millis(2))? {
+                Some(LiveSpeechEvent::Duplex(event)) => self.active()?.event(event)?,
+                Some(LiveSpeechEvent::TextDone(_) | LiveSpeechEvent::AudioDone { .. }) => {}
+                Some(LiveSpeechEvent::Done) => {
+                    self.active()?.closed = true;
+                    return Ok(());
+                }
+                None => {}
+                _ => return Err("missing_contract".into()),
+            }
+            if (draining || self.active()?.session.is_none()) && Instant::now() >= deadline {
+                return Err("duplex_timeout".into());
+            }
+        }
+    }
+}
+
+// Integrate sample areas in integer ticks so splitting a callback never rounds the clock.
+struct Input {
+    rate: u32,
+    phase: u32,
+    area: f64,
+    epoch: u64,
+    pending: Vec<i16>,
+    blocked: Option<Instant>,
+}
+
+impl Input {
+    fn new(rate: u32) -> Result<Self, String> {
+        if rate == 0 { return Err("invalid_rate".into()); }
+        Ok(Self { rate, phase: 0, area: 0.0, epoch: 0,
+            pending: Vec::new(), blocked: None })
+    }
+
+    fn append(&mut self, pcm: &[f32], silent: bool) -> Result<(), String> {
+        for &sample in pcm {
+            let sample = if silent { 0.0 } else { sample };
+            if !sample.is_finite() { return Err("invalid_frame".into()); }
+            let mut ticks = 16000;
+            while ticks > 0 {
+                let used = ticks.min(self.rate - self.phase);
+                self.phase += used;
+                self.area += f64::from(sample) * f64::from(used);
+                ticks -= used;
+                if self.phase == self.rate {
+                    self.pending.push((self.area * 32768.0 / f64::from(self.rate)).round() as i16);
+                    self.phase = 0;
+                    self.area = 0.0;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn pump(&mut self, native: &Native, from: &Receiver<Vec<f32>>,
+        feed: impl FnOnce(&[i16]) -> Result<bool, String>) -> Result<bool, String> {
+        let state = native.active()?;
+        let epoch = native.mute_epoch.load(Ordering::Acquire);
+        if epoch != self.epoch {
+            self.pending.fill(0);
+            self.area = 0.0;
+            // The recorder tap has no timestamps. Never unmute a queued callback.
+            while let Ok(pcm) = from.try_recv() {
+                if self.pending.len() > 32000 { return Err("capture_backpressure".into()); }
+                self.append(&pcm, true)?;
+            }
+            self.epoch = epoch;
+        }
+        let mut ended = false;
+        while self.pending.len() < 160 && self.blocked.is_none() {
+            match from.try_recv() {
+                Ok(pcm) if pcm.len() <= self.rate as usize => self.append(&pcm, epoch % 2 == 1)?,
+                Ok(_) => return Err("invalid_frame".into()),
+                Err(TryRecvError::Disconnected) if native.finish.load(Ordering::Acquire) => {
+                    ended = true;
+                    break;
+                }
+                Err(TryRecvError::Empty) => return Ok(false),
+                Err(TryRecvError::Disconnected) => return Err("capture_disconnected".into()),
+            }
+        }
+        if ended && self.pending.is_empty() { return Ok(true); }
+        let count = if self.pending.len() < 160 { self.pending.len() }
+            else { (self.pending.len() / 160 * 160).min(16000) };
+        let batch = &mut self.pending[..count];
+        if self.blocked.is_none() {
+            for frame in batch.chunks_mut(160) { state.echo.reject(frame); }
+        }
+        if feed(batch)? {
+            self.pending.drain(..count);
+            self.blocked = None;
+        } else if self.blocked.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2) {
+            return Err("upload_timeout".into());
+        }
+        Ok(ended && self.pending.is_empty())
+    }
+}
+
+#[derive(Default)]
+struct Echo {
+    recent: Vec<f32>,
+    at: Option<Instant>,
+    sum: f32,
+    phase: u8,
+}
+
+// Reject a correlated copy, not every quiet sound during output. Keep the room tail across yield.
+impl Echo {
+    fn reference(&mut self, samples: &[i16]) {
+        if self.at.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
+            self.recent.clear();
+            self.sum = 0.0;
+            self.phase = 0;
+        }
+        for &s in samples {
+            self.sum += f32::from(s);
+            self.phase += 1;
+            if self.phase == 3 {
+                self.recent.push(self.sum / 3.0);
+                self.phase = 0;
+                self.sum = 0.0;
+            }
+        }
+        let excess = self.recent.len().saturating_sub(8000);
+        self.recent.drain(..excess);
+        self.at = Some(Instant::now());
+    }
+
+    fn reject(&self, frame: &mut [i16]) {
+        if self.at.is_none_or(|at| at.elapsed() > Duration::from_secs(1)) { return; }
+        let energy = frame.iter().step_by(8).map(|&s| f64::from(s).powi(2)).sum::<f64>();
+        if energy == 0.0 { return; }
+        for reference in self.recent.windows(frame.len()) {
+            let mut dot = 0.0;
+            let mut power = 0.0;
+            for (&mic, &speaker) in frame.iter().zip(reference).step_by(8) {
+                dot += f64::from(mic) * f64::from(speaker);
+                power += f64::from(speaker).powi(2);
+            }
+            if dot * dot > 0.95 * energy * power {
+                let gain = dot / power;
+                let residual = frame.iter().zip(reference)
+                    .map(|(&mic, &speaker)| (f64::from(mic) - gain * f64::from(speaker)).powi(2))
+                    .sum::<f64>();
+                if residual < 0.03 * energy * 8.0 {
+                    frame.fill(0);
+                    break;
+                }
+            }
+        }
+    }
+}

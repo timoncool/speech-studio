@@ -299,6 +299,49 @@ fn next_attempt() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct NativeBlock {
+    pub reply: acpp_server::DuplexReply,
+    pub attempt: u64,
+}
+
+impl NativeBlock {
+    pub(super) fn start(reply: acpp_server::DuplexReply) -> Self {
+        Self { reply, attempt: next_attempt() }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum NativeOutput {
+    Start,
+    Text(String),
+    Pcm48 { from: u64, samples: Vec<i16> },
+    Cut { played: u64 },
+    End { frames: u64 },
+    ToolCall { call_id: String, name: String, arguments: String },
+}
+
+// Private player queue: the public SSE stream has no epoch-aware receipt yet.
+#[derive(Default)]
+pub(super) struct NativeQueue(std::collections::VecDeque<(NativeBlock, NativeOutput)>);
+
+impl NativeQueue {
+    pub(super) fn push(&mut self, block: &NativeBlock, output: NativeOutput) -> Result<(), String> {
+        if self.0.len() >= 256 { return Err("playback_backpressure".into()); }
+        self.0.push_back((block.clone(), output));
+        Ok(())
+    }
+
+    pub(super) fn pop(&mut self) -> Option<(NativeBlock, NativeOutput)> {
+        self.0.pop_front()
+    }
+
+    pub(super) fn cut(&mut self, block: &NativeBlock, played: u64) -> Result<(), String> {
+        self.0.retain(|(id, _)| id != block);
+        self.push(block, NativeOutput::Cut { played })
+    }
+}
+
 impl Drop for Phrase {
     fn drop(&mut self) {
         self.end(false);

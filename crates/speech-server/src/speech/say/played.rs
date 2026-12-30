@@ -7,6 +7,23 @@ use serde_json::{json, Value};
 
 use super::sp;
 
+#[derive(Default)]
+pub(in crate::speech) struct NativeFrames {
+    pub issued: u64,
+    pub played: u64,
+    pub reported: u64,
+}
+
+impl NativeFrames {
+    pub(in crate::speech) fn confirm(&mut self, cumulative: u64) -> Result<(), String> {
+        if cumulative < self.played || cumulative > self.issued {
+            return Err("invalid_played_frames".into());
+        }
+        self.played = cumulative;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub(super) enum End {

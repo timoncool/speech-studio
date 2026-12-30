@@ -191,6 +191,90 @@ struct Worker {
 
 static JOINED: std::sync::Condvar = std::sync::Condvar::new();
 
+use crate::speech::duplex::Native;
+
+static NATIVE: Mutex<Option<NativeOwner>> = Mutex::new(None);
+
+struct NativeOwner {
+    session: Arc<Native>,
+    attached: bool,
+}
+
+impl NativeOwner {
+    fn detach(&mut self) {
+        if self.attached {
+            crate::voices::record::tap(None);
+            self.attached = false;
+        }
+    }
+}
+
+struct NativeTap(Arc<Native>);
+
+impl Drop for NativeTap {
+    fn drop(&mut self) {
+        let mut owner = NATIVE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(mut current) = owner.take_if(|current| Arc::ptr_eq(&current.session, &self.0)) {
+            current.detach();
+        }
+    }
+}
+
+impl Native {
+    pub(crate) fn detach(&self) {
+        let mut owner = NATIVE.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(current) = owner.as_mut().filter(|current| std::ptr::eq(current.session.as_ref(), self)) {
+            current.detach();
+        }
+    }
+
+    pub(crate) fn run(self: &Arc<Self>, pid: &str, root: &Path, models: &Path,
+        build: acpp_server::asset::Build, release: &str) -> crate::engines::duplex::Outcome<()> {
+        let reserve = || -> Result<NativeTap, String> {
+            let slot = live().lock().map_err(|_| "live_poisoned")?;
+            let mut owner = NATIVE.lock().map_err(|_| "live_poisoned")?;
+            if slot.is_some() || owner.is_some() { return Err("busy".into()); }
+            if super::recording().as_deref() != Some(pid)
+                || !matches!(crate::voices::record::in_use(), Some((false, _))) {
+                return Err("mic_off".into());
+            }
+            self.reserve(models)?;
+            *owner = Some(NativeOwner { session: self.clone(), attached: false });
+            Ok(NativeTap(self.clone()))
+        };
+        let _tap = match reserve() {
+            Ok(tap) => tap,
+            Err(detail) => return crate::engines::duplex::Outcome {
+                result: None, reason_code: Some(match detail.as_str() {
+                    "busy" => "busy", "mic_off" => "mic_off",
+                    "owner_gate_unavailable" => "owner_gate_unavailable",
+                    "text_guard_unavailable" => "text_guard_unavailable",
+                    "invalid_guard" => "invalid_guard",
+                    _ => "unavailable",
+                }), detail: Some(detail),
+            },
+        };
+        let result = crate::engines::duplex::run(root, models, build, Some(release), &self.stop,
+            |upload, reader| {
+                let (to, from) = channel();
+                let rate = {
+                    let mut owner = NATIVE.lock().map_err(|_| "live_poisoned")?;
+                    let current = owner.as_mut().filter(|n| Arc::ptr_eq(&n.session, self))
+                        .ok_or(crate::jobs::CANCELLED)?;
+                    if super::recording().as_deref() != Some(pid) || self.stop.load(Ordering::Acquire) {
+                        return Err(crate::jobs::CANCELLED.into());
+                    }
+                    crate::voices::record::tap(Some(to));
+                    current.attached = true;
+                    crate::voices::record::rate()
+                };
+                self.drive(pid, models, from, rate, upload, reader)
+            });
+        if result.result.is_none() { self.cancel(); }
+        result
+    }
+}
+
 struct Change(Arc<LiveStop>);
 
 impl Change {
@@ -336,7 +420,7 @@ where F: FnOnce(Arc<LiveStop>) -> Started {
     let snapshot = Sessions::pin_live(root, models).map_err(|e| e.to_string())?;
     let (binding, spawn) = prepare()?;
     let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
-    if slot.is_some() {
+    if slot.is_some() || NATIVE.lock().map_err(|_| "live_poisoned")?.is_some() {
         return Err("busy".into());
     }
     let stop = Arc::new(LiveStop::default());
@@ -1004,12 +1088,14 @@ impl TurnEnd {
 
 /// Whether the running session's microphone is muted; None with no session.
 pub fn muted() -> Option<bool> {
-    with(|l| l.muted)
+    with(|l| l.muted).or_else(|| NATIVE.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|n| n.session.muted()))
 }
 
 /// Mutes or unmutes the microphone of the running session.
 pub fn mute(muted: bool) -> Result<(), String> {
-    with(|l| l.muted = muted).ok_or_else(|| t!("listen-live-not-running"))
+    with(|l| l.muted = muted).or_else(|| {
+        NATIVE.lock().unwrap_or_else(|p| p.into_inner()).as_ref().map(|n| n.session.mute(muted))
+    }).ok_or_else(|| t!("listen-live-not-running"))
 }
 
 /// A line the person typed instead of saying it, put after what was heard last.
@@ -1126,6 +1212,12 @@ pub fn end_for_test() {
 
 pub fn finish() -> Result<Vec<Heard>, String> {
     let mut slot = live().lock().unwrap_or_else(|p| p.into_inner());
+    let native = NATIVE.lock().unwrap_or_else(|p| p.into_inner()).take();
+    if let Some(mut native) = native {
+        native.detach();
+        native.session.cancel();
+        return Ok(Vec::new());
+    }
     let Some(l) = slot.as_mut() else { return Ok(Vec::new()) };
     if l.stop.stopped.load(Ordering::Acquire) && !l.stop.switched() {
         return Ok(Vec::new());

@@ -90,6 +90,30 @@ pub fn guard(models_root: &Path) -> Guard {
     chosen(models_root, GUARD_KEY).as_deref().and_then(Guard::parse).unwrap_or(DEFAULT_GUARD)
 }
 
+pub(super) fn allow_native(models: &Path) -> Result<(), String> {
+    let selection = crate::engines::models::try_load_selection(models).map_err(|_| "invalid_selection")?;
+    let guard = match selection.get(GUARD_KEY) {
+        None => DEFAULT_GUARD,
+        Some(value) => Guard::parse(value.as_str().ok_or("invalid_guard")?.trim()).ok_or("invalid_guard")?,
+    };
+    // Native audio reaches the model before there is a phrase to verify.
+    let gated = match std::fs::read(models.join("voice-gate").join("config.json")) {
+        Ok(bytes) => {
+            let config: crate::voice_gate::Config = serde_json::from_slice(&bytes).map_err(|_| "invalid_guard")?;
+            config.enabled || config.wake_word.is_some_and(|word| !word.trim().is_empty())
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(_) => return Err("invalid_guard".into()),
+    };
+    if guard == Guard::Gate || gated || crate::voice_gate::is_armed() {
+        return Err("owner_gate_unavailable".into());
+    }
+    if guard == Guard::Text {
+        return Err("text_guard_unavailable".into());
+    }
+    Ok(())
+}
+
 /// How Live hears that the person finished a phrase: by a pause alone (timer), or the pause and then Smart Turn v3.2
 /// asked whether the phrase sounds finished (smart_turn): fewer phrases cut off as the person thinks, some ends heard a
 /// moment later.
