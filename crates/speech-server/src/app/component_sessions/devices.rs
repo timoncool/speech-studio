@@ -253,6 +253,7 @@ struct Reservation {
 
 #[derive(Default)]
 pub(super) struct Registry {
+    separations: Vec<std::sync::Weak<SeparationBudget>>,
     pub(super) proposals: Map<String, Assignment>,
     pub(super) plans: Map<String, Assignment>,
     active: Map<Uuid, Reservation>,
@@ -298,29 +299,46 @@ impl Assignment {
         self.check(live)?;
         ensure!(epoch == live.devices.materializations, "memory_changed");
         ensure!(sample.target == self.candidate.target_id && sample.pool == self.pool, "device_changed");
-        let mut total = self.candidate.requirements;
-        for reservation in live.devices.active.values() {
-            let pending = reservation.outstanding;
-            total.ram = total.ram.checked_add(pending.ram).context("insufficient_ram")?;
-            if reservation.assignment.pool == self.pool {
-                total.vram = total.vram.checked_add(pending.vram).context("insufficient_vram")?;
-            } else if reservation.assignment.pool == Pool::System {
-                total.ram = total.ram.checked_add(pending.vram).context("insufficient_ram")?;
-            }
-        }
-        if self.pool == Pool::System {
-            total.ram = total.ram.checked_add(total.vram).context("insufficient_ram")?;
-        } else if total.vram > 0 {
-            ensure!(sample.vram.context("vram_unknown")? >= total.vram, "insufficient_vram");
-        }
-        if total.ram > 0 {
-            ensure!(sample.ram.context("ram_unknown")? >= total.ram, "insufficient_ram");
-        }
-        Ok(())
+        sample.budget(live, self.candidate.requirements)
     }
 
     fn restart(&self, live: &Live) -> bool {
         live.devices.fixed.values().any(|old| self.conflicts(old) && !self.compatible(old))
+    }
+}
+
+pub(crate) struct SeparationBudget {
+    pool: Pool,
+    requirements: Requirements,
+    _physical: Option<PhysicalLease>,
+}
+
+impl Resources {
+    fn budget(&self, live: &Live, mut total: Requirements) -> Result<()> {
+        let mut add = |pool: &Pool, pending: Requirements| -> Result<()> {
+            total.ram = total.ram.checked_add(pending.ram).context("insufficient_ram")?;
+            if pool == &self.pool {
+                total.vram = total.vram.checked_add(pending.vram).context("insufficient_vram")?;
+            } else if pool == &Pool::System {
+                total.ram = total.ram.checked_add(pending.vram).context("insufficient_ram")?;
+            }
+            Ok(())
+        };
+        for reservation in live.devices.active.values() {
+            add(&reservation.assignment.pool, reservation.outstanding)?;
+        }
+        for reservation in live.devices.separations.iter().filter_map(std::sync::Weak::upgrade) {
+            add(&reservation.pool, reservation.requirements)?;
+        }
+        if self.pool == Pool::System {
+            total.ram = total.ram.checked_add(total.vram).context("insufficient_ram")?;
+        } else if total.vram > 0 {
+            ensure!(self.vram.context("vram_unknown")? >= total.vram, "insufficient_vram");
+        }
+        if total.ram > 0 {
+            ensure!(self.ram.context("ram_unknown")? >= total.ram, "insufficient_ram");
+        }
+        Ok(())
     }
 }
 
@@ -469,6 +487,57 @@ impl Sessions {
 }
 
 impl JobSnapshot {
+    pub(crate) fn check_separation_generation(&self, unit: &str) -> Result<()> {
+        let pinned = self.0.selected.get(unit).map(|receipt| &receipt.key);
+        self.0.owner.access(|live| {
+            ensure!(live.index.selected.get(unit) == pinned, "generation_changed");
+            Ok(())
+        })
+    }
+
+    pub(crate) fn separation_assignment(&self, unit: &str) -> Result<Option<&Assignment>> {
+        let route = self.0.owner.access(|live| {
+            let mut routes = live.index.devices.iter().filter(|(_, i)| i.request.unit == unit);
+            let route = routes.next().map(|(id, _)| id.clone());
+            ensure!(routes.next().is_none(), "identity_unknown");
+            Ok(route)
+        })?;
+        match route {
+            Some(route) => self.audio_assignment(&route),
+            None => Ok(None),
+        }
+    }
+
+    pub(crate) fn reserve_separation(&self, target: &str, bytes: u64)
+        -> Result<(Arc<SeparationBudget>, Arc<LocalInventory>)>
+    {
+        let owner = &self.0.owner;
+        let epoch = owner.access(|live| Ok(live.devices.materializations))?;
+        let inventory = crate::engines::hw::refresh_local_inventory();
+        let ram = crate::engines::hw::snapshot();
+        let free = ram.total_ram.checked_sub(ram.used_ram);
+        let sample = if inventory.host == crate::engines::hw::HostPackage::MetalAndCpu {
+            Resources { target: target.into(), pool: Pool::System, ram: free, vram: None,
+                device: Some(DeviceKey::MetalAndCpu) }
+        } else {
+            Resources::read_for(&inventory, target, free, true)?
+        };
+        // A Vulkan heap size is not free VRAM. Serialize unmetered physical heaps.
+        let unmetered = matches!(sample.pool, Pool::Physical(MemoryGroup::Vulkan(_)));
+        let physical = (sample.pool != Pool::System)
+            .then(|| PhysicalLease::claim(Some(sample.pool.clone()), unmetered)).transpose()?;
+        let requirements = Requirements { vram: if unmetered { 0 } else { bytes },
+            estimate: Some(bytes), ..Default::default() };
+        owner.access(|live| {
+            ensure!(epoch == live.devices.materializations, "memory_changed");
+            live.devices.separations.retain(|r| r.strong_count() != 0);
+            sample.budget(live, requirements)?;
+            let budget = Arc::new(SeparationBudget { pool: sample.pool, requirements, _physical: physical });
+            live.devices.separations.push(Arc::downgrade(&budget));
+            Ok((budget, inventory))
+        })
+    }
+
     pub(crate) fn audio_stage_binding(&self, stage: &str) -> Result<serde_json::Value> {
         Ok(models::stage_binding(&self.0.owner.models, stage)?)
     }
@@ -523,6 +592,10 @@ impl JobSnapshot {
     }
 
     pub(crate) fn start_llama_device(&self, route: &str) -> Result<(DeviceLease, Arc<LocalInventory>)> {
+        self.start_addressed_device(route)
+    }
+
+    pub(crate) fn start_addressed_device(&self, route: &str) -> Result<(DeviceLease, Arc<LocalInventory>)> {
         let mut inventory = None;
         let lease = self.reserve_device(route, |target| {
             let current = crate::engines::hw::refresh_local_inventory();
@@ -571,6 +644,18 @@ pub(crate) struct DeviceLease {
 }
 
 impl DeviceLease {
+    pub(crate) fn check_separation(&self) -> Result<()> {
+        let owner = &self.lease.owner;
+        owner.verify(&self.lease.receipt)?;
+        ensure!(owner.catalogue().digest() == self.assignment.candidate.digest, "digest_changed");
+        owner.access(|live| {
+            ensure!(live.devices.active.contains_key(&self.id), "unmatched_lease");
+            ensure!(live.index.selected.get(&self.assignment.request.unit) == Some(&self.assignment.generation),
+                "generation_changed");
+            Ok(())
+        })
+    }
+
     pub(crate) fn confirm_audio(&mut self, target: &str, generation: &str) -> Result<()> {
         self.confirm(target, generation)?;
         self.job = None;

@@ -1,5 +1,66 @@
 use super::*;
 use dub_sep::asset::Build as Engine;
+use crate::engines::separation_target::Bundle;
+use std::path::Path;
+
+impl Bundle {
+    pub(crate) fn manifest(build: Engine) -> anyhow::Result<Vec<speech_setup::Component>> {
+        let manifest = crate::setup::manifest();
+        #[cfg(windows)]
+        if build == Engine::Cuda12 {
+            use speech_setup::{Component, Delivery, Marker};
+            // The default manifest omits CUDA 12 when the first card runs CUDA 13.
+            let mut all = manifest;
+            for pin in speech_setup::windows_downloads().into_iter()
+                .filter(|p| p.id == build.component() || Some(p.id) == build.runtime_component())
+            {
+                all.retain(|c| c.id != pin.id);
+                let markers: &'static [Marker] = if pin.id == build.component() {
+                    &[Marker { rel: "tools/bsroformer-cuda12/bs_roformer-cli.exe", expect: 0 }]
+                } else {
+                    &[
+                        Marker { rel: "models/cuda12-runtime/cudart64_12.dll", expect: 0 },
+                        Marker { rel: "models/cuda12-runtime/cublas64_12.dll", expect: 0 },
+                        Marker { rel: "models/cuda12-runtime/cublasLt64_12.dll", expect: 0 },
+                        Marker { rel: "models/cuda12-runtime/cufft64_11.dll", expect: 0 },
+                    ]
+                };
+                all.push(Component { id: pin.id, name: pin.id.into(), purpose: pin.id.into(),
+                    requirement: pin.requirement, delivery: Delivery::Download, files: pin.files,
+                    size: pin.files.iter().map(|f| f.size).sum(), markers, external_url: None });
+            }
+            return Ok(all);
+        }
+        anyhow::ensure!(build.engine().is_some(), "backend_unavailable");
+        Ok(manifest)
+    }
+
+    pub(crate) fn installed(root: &Path, models: &Path, build: Engine, unit: Option<&str>)
+        -> anyhow::Result<Self>
+    {
+        use anyhow::{ensure, Context};
+        let asset = build.engine().context("backend_unavailable")?;
+        let cli = dub_sep::engine_cli_of(root, build.name());
+        ensure!(cli == root.join(asset.archive).with_file_name(dub_sep::ENGINE_CLI_FILE), "unverified_cli");
+        let ids: Vec<_> = std::iter::once(build.component()).chain(build.runtime_component())
+            .chain(unit).map(str::to_owned).collect();
+        let transfer = speech_setup::TransferPlan::full(root, models, Self::manifest(build)?, &ids)?;
+        // Speech ships a newer Windows release than dub-sep's download catalogue.
+        ensure!(transfer.pins().iter().any(|pin| pin.dest_rel == asset.archive), "pin_mismatch");
+        let mut files = Vec::new();
+        for pin in transfer.pins() {
+            if pin.extract != speech_setup::Extract::None {
+                let path = speech_setup::MoveWriter::generation_source(root, models, &format!("{}.json", pin.dest_rel))?;
+                let receipt: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+                ensure!(receipt["digests"].as_object().is_some_and(|d| !d.is_empty()), "missing_member_digests");
+            }
+            files.extend(transfer.identities(pin.dest_rel)?);
+        }
+        ensure!(files.iter().any(|(rel, _)| root.join(rel) == cli), "unverified_cli");
+        ensure!(transfer.intact(&crate::jobs::cancelled)?, "invalid_installation");
+        Ok(Self { cli, files })
+    }
+}
 
 // Container pins do not authenticate the extracted CLI and backend libraries.
 // Reserve even the other platforms' IDs without granting an archive adapter.

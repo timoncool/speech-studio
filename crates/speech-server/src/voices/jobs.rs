@@ -2,6 +2,8 @@
 //! от музыки и шума (Mel-Band Roformer).
 #[cfg(test)]
 mod requirement_tests;
+#[cfg(test)]
+mod device_tests;
 
 fn prepare_design(
     p: &VoicePaths, ensure: impl FnOnce(&[String]) -> Result<Vec<crate::app::SynthesisPlan>, String>,
@@ -24,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use crate::app::Localize;
+use crate::engines::separation_target::Separation;
 use crate::voices::library as lib;
 
 #[derive(Clone)]
@@ -193,24 +195,21 @@ pub(super) fn clean_expected(
     p: &VoicePaths, name: &str, expected: Option<&str>, progress: &dyn Fn(Value),
 ) -> Result<(Value, String), String> {
     let source = lib::Snapshot::capture(&p.voices_dir, name, expected)?;
-    crate::engines::tts_host::make_room(&p.models_root);
-    crate::app::ensure_job_components(&p.repo_root, &p.models_root, false, false, &|ev| progress(ev))?;
-    crate::app::ensure_components(&p.repo_root, &crate::engines::models::sep_components(&p.models_root)?, &|ev| progress(ev))?;
-    let sel = crate::engines::models::load_selection(&p.models_root);
-    let cli = crate::engines::models::sep_cli(&p.repo_root, &p.models_root)?;
-    let model = crate::engines::models::resolve_sep(&p.models_root, &sel);
-    if !cli.is_file() || !model.is_file() {
-        return Err(t!("voice-clean-missing"));
-    }
+    let plan = Separation::capture(&p.repo_root, &p.models_root)?;
     let work = work_dir(&p.voices_dir, name, "clean")?;
     let wav = work.path().join("mix.wav");
     progress(json!({ "type": "progress", "stage": "voice_clean", "msg": t!("voice-cleaning", name = name.to_string()) }));
     // the separator takes 44.1 kHz only and refuses a voice recorded at 48 or 24 kHz
     crate::audio::media::extract_audio(&source.audio, &wav, 44_100, 2)?;
-    let stems = work.path().join("stems");
-    tracing::info!("separation: {} ({})", cli.display(), crate::engines::models::server_choice(&p.models_root, "sep_backend"));
-    let res = dub_sep::separate(&wav, &stems, &cli, &model).map_err(|e| e.localize())?;
-    let saved = source.replace_audio(name, &res.vocals, true, lib::normalize_reference, lib::loudness)?;
+    let clean = work.path().join("vocals.wav");
+    plan.run(&p.repo_root, &p.models_root, &wav, progress, |res| {
+        std::fs::rename(res.vocals, &clean).map_err(|e| e.to_string())
+    })?;
+    crate::jobs::check_cancelled()?;
+    let saved = source.replace_audio(name, &clean, true, |src, dst| {
+        lib::normalize_reference(src, dst)?;
+        plan.check(&p.repo_root, &p.models_root)
+    }, lib::loudness)?;
     Ok((json!({ "name": name, "cleaned": true }), saved["revision"].as_str().expect("voice revision").into()))
 }
 
@@ -307,9 +306,7 @@ pub fn design_keep(p: &VoicePaths, id: &str, k: u32, name: &str, description: &s
 
 /// Можно ли чистить голос сейчас: движок и модель Roformer на месте.
 pub fn clean_ready(p: &VoicePaths) -> bool {
-    let sel = crate::engines::models::load_selection(&p.models_root);
-    crate::engines::models::sep_cli(&p.repo_root, &p.models_root).is_ok_and(|cli| cli.is_file())
-        && crate::engines::models::resolve_sep(&p.models_root, &sel).is_file()
+    Separation::capture(&p.repo_root, &p.models_root).is_ok()
 }
 
 /// Куски рефа по словам распознавания, не длиннее лимита рефа движка (настройка `higgs_ref_secs`, 12 с).

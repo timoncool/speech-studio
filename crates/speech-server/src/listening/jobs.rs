@@ -11,6 +11,7 @@ use dub_asr::{hallucination_kind, HallucinationRules};
 use serde_json::{json, Value};
 
 use crate::engines::acpp;
+use crate::engines::separation_target::Separation;
 use crate::engines::asr::{planned_engine, ServerPlan};
 use crate::listening::project as lp;
 use crate::listening::project::{Fix, Line, ListenProject, Made, Word};
@@ -23,6 +24,8 @@ pub(super) mod range_asr;
 
 #[cfg(test)]
 mod device_tests;
+#[cfg(test)]
+mod separation_device_tests;
 pub(super) mod region;
 
 #[derive(Clone)]
@@ -246,49 +249,66 @@ fn join_words(words: &[Word]) -> String {
 }
 
 /// Отделённый голос записи в 16 кГц (Roformer); ошибка — явная, без тихого перехода на сырую запись.
-fn separate(p: &ListenPaths, src: &Path, work: &Path) -> Result<PathBuf, String> {
-    crate::engines::tts_host::make_room(&p.models_root);
-    let sel = crate::engines::models::load_selection(&p.models_root);
-    let cli = crate::engines::models::sep_cli(&p.repo_root, &p.models_root)?;
-    let model = crate::engines::models::resolve_sep(&p.models_root, &sel);
-    if !cli.is_file() || !model.is_file() {
-        return Err(t!("listen-separate-missing"));
-    }
+fn separate(p: &ListenPaths, plan: &Separation, src: &Path, work: &Path, progress: &dyn Fn(Value)) -> Result<PathBuf, String> {
     let hq = work.join("mix-44k.wav");
     crate::audio::media::extract_audio(src, &hq, 44_100, 2)?;
-    let stems = work.join("stems");
-    tracing::info!("separation: {}", cli.display());
-    let res = dub_sep::separate(&hq, &stems, &cli, &model).map_err(|e| e.localize())?;
     let clean = work.join("vocals16.wav");
-    crate::audio::media::to_16k_mono(&res.vocals, &clean)?;
-    let _ = std::fs::remove_file(&hq);
+    plan.run(&p.repo_root, &p.models_root, &hq, progress, |res| {
+        crate::audio::media::to_16k_mono(&res.vocals, &clean)
+    })?;
     Ok(clean)
+}
+
+fn publish_tracks(stage: tempfile::TempDir, out: &Path, names: &[&str],
+    commit: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+    static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PUBLISH.lock().map_err(|e| e.to_string())?;
+    let mut moves = Vec::new();
+    let result = (|| {
+        for name in names {
+            crate::jobs::check_cancelled()?;
+            let dest = out.join(name);
+            let backup = stage.path().join(format!("old-{name}"));
+            if dest.try_exists().map_err(|e| e.to_string())? {
+                if !dest.is_file() { return Err(format!("Not a file: {}", dest.display())); }
+                std::fs::rename(&dest, &backup).map_err(|e| e.to_string())?;
+                moves.push((backup, dest.clone()));
+            }
+            let source = stage.path().join(name);
+            std::fs::rename(&source, &dest).map_err(|e| e.to_string())?;
+            moves.push((dest, source));
+        }
+        crate::jobs::check_cancelled()?;
+        commit()
+    })();
+    if let Err(error) = &result {
+        for (from, to) in moves.into_iter().rev() {
+            if let Err(e) = std::fs::rename(from, to) {
+                return Err(format!("{error}; rollback: {e}; {}", stage.keep().display()));
+            }
+        }
+    }
+    result
 }
 
 /// Голос и остальное файла отдельно (Roformer) — FLAC в `out`: vocals.flac и instrumental.flac.
 pub fn separate_to(repo_root: &Path, models_root: &Path, src: &Path, out: &Path, progress: &dyn Fn(Value)) -> Result<Value, String> {
-    crate::engines::tts_host::make_room(models_root);
-    crate::app::ensure_job_components(repo_root, models_root, false, false, &|ev| progress(ev))?;
-    crate::app::ensure_components(repo_root, &crate::engines::models::sep_components(models_root)?, &|ev| progress(ev))?;
-    let sel = crate::engines::models::load_selection(models_root);
-    let cli = crate::engines::models::sep_cli(repo_root, models_root)?;
-    let model = crate::engines::models::resolve_sep(models_root, &sel);
-    if !cli.is_file() || !model.is_file() {
-        return Err(t!("listen-separate-missing"));
-    }
+    let plan = Separation::capture(repo_root, models_root)?;
     step(progress, t!("listen-step-separate"), 10);
-    let work = tempfile::Builder::new().prefix("separate-").tempdir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let work = tempfile::Builder::new().prefix("separate-").tempdir_in(out).map_err(|e| e.to_string())?;
     let hq = work.path().join("mix-44k.wav");
     crate::audio::media::extract_audio(src, &hq, 44_100, 2)?;
-    tracing::info!("separation: {} ({})", cli.display(), crate::engines::models::server_choice(models_root, "sep_backend"));
-    let res = dub_sep::separate(&hq, &work.path().join("stems"), &cli, &model).map_err(|e| e.localize())?;
-    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let vocals = out.join("vocals.flac");
-    let rest = out.join("instrumental.flac");
-    crate::audio::media::encode_audio(&res.vocals, &vocals, "flac", false)?;
-    crate::audio::media::encode_audio(&res.instrumental, &rest, "flac", false)?;
+    plan.run(repo_root, models_root, &hq, progress, |res| {
+        crate::audio::media::encode_audio(&res.vocals, &work.path().join("vocals.flac"), "flac", false)?;
+        crate::jobs::check_cancelled()?;
+        crate::audio::media::encode_audio(&res.instrumental, &work.path().join("instrumental.flac"), "flac", false)
+    })?;
+    let result = publish_tracks(work, out, &["vocals.flac", "instrumental.flac"], || {
+        Ok(json!({ "done": true, "vocals": out.join("vocals.flac"), "instrumental": out.join("instrumental.flac") }))
+    })?;
     step(progress, t!("listen-step-done", lines = 0), 100);
-    Ok(json!({ "done": true, "vocals": vocals, "instrumental": rest }))
+    Ok(result)
 }
 
 fn diar_plan(p: &ListenPaths, root: &Path, profile: Option<&crate::engines::profiles::ProfileSelection>)
@@ -555,6 +575,7 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     let src = source.path.clone();
     let mut s = project.settings.clone();
     check_profile_devices(&s, true)?;
+    let separation = s.separate.then(|| Separation::capture(&p.repo_root, &p.models_root)).transpose()?;
     let diar_profile = s.profiles.as_ref().and_then(|profiles| profiles.diar.as_ref());
     if diar_profile.is_some() && s.speakers == 1 {
         return Err("diar: disabled by speakers=1".into());
@@ -580,17 +601,19 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
     }
     let work = crate::listening::project_dir(&p.workspace, pid).join("work");
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
+    let stage = separation.as_ref().map(|_| tempfile::tempdir_in(&work)).transpose().map_err(|e| e.to_string())?;
+    let audio_work = stage.as_ref().map_or(work.as_path(), |dir| dir.path());
     step(progress, t!("listen-step-audio"), 2);
     let src = if s.denoise {
         step(progress, t!("listen-step-denoise"), 4);
-        let out = work.join("denoised48.wav");
+        let out = audio_work.join("denoised48.wav");
         let limit = (s.denoise_db > 0.0).then_some(s.denoise_db as f32);
         crate::engines::denoise::denoise_file(&p.models_root, &src, &out, limit, &|f| step(progress, t!("listen-step-denoise"), 4 + (f * 4.0) as i64))?;
         out
     } else {
         src
     };
-    let mix = work.join("audio16.wav");
+    let mix = audio_work.join("audio16.wav");
     crate::audio::media::to_16k_mono(&src, &mix)?;
     let studio_model = match &engine {
         Engine::Local(crate::engines::models::AsrChoice::Ggml { model, .. } | crate::engines::models::AsrChoice::Server { model, .. }, _, _)
@@ -617,10 +640,9 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
             s.lang = lang;
         }
     }
-    let clean = if s.separate {
+    let clean = if let Some(plan) = &separation {
         step(progress, t!("listen-step-separate"), 8);
-        crate::app::ensure_components(&p.repo_root, &crate::engines::models::sep_components(&p.models_root)?, &|ev| progress(ev))?;
-        Some(separate(p, &src, &work)?)
+        Some(separate(p, plan, &src, audio_work, progress)?)
     } else {
         None
     };
@@ -682,7 +704,14 @@ pub(super) fn transcribe_snapshot(p: &ListenPaths, pid: &str, mut project: Liste
         .map_or(by, |profile| profile.route_id.clone());
     project.made = Some(Made { by, at: crate::platform::time::unix_seconds(), lang: s.lang.clone(),
         detected_lang, profiles: s.profiles.clone(), separated: clean.is_some(), hidden });
-    publish(p, pid, project, revision, &source, lines, progress)
+    let commit = || {
+        if let Some(plan) = &separation { plan.check(&p.repo_root, &p.models_root)?; }
+        publish(p, pid, project, revision, &source, lines, progress)
+    };
+    match stage {
+        Some(stage) => publish_tracks(stage, &work, &["audio16.wav", "vocals16.wav"], commit),
+        None => commit(),
+    }
 }
 
 pub(super) fn publish(p: &ListenPaths, pid: &str, mut project: ListenProject, revision: u64,

@@ -1017,12 +1017,17 @@ pub fn resolve_sep(mroot: &Path, sel: &Value) -> PathBuf {
 }
 
 fn selected_sep(mroot: &Path, sel: &Value) -> anyhow::Result<PathBuf> {
-    if let Some(path) = std::env::var_os("SPEECH_STUDIO_BSROFORMER_MODEL") {
+    let snapshot = crate::jobs::current_components();
+    resolve_sep_in(mroot, sel, snapshot.as_ref(), std::env::var_os("SPEECH_STUDIO_BSROFORMER_MODEL"))
+}
+
+pub(crate) fn resolve_sep_in(mroot: &Path, sel: &Value, snapshot: Option<&JobSnapshot>,
+    external: Option<std::ffi::OsString>) -> anyhow::Result<PathBuf> {
+    if let Some(path) = external {
         return Ok(path.into());
     }
-    let snapshot = crate::jobs::current_components();
     sep_weights(mroot, sel, |unit, path| {
-        let Some(snapshot) = &snapshot else { return Ok(None) };
+        let Some(snapshot) = snapshot else { return Ok(None) };
         match snapshot.acquire(unit) {
             Ok(lease) => lease.lookup(&format!("models/{path}")).map(Some),
             Err(error) if error.to_string() == "not_selected" => Ok(None),

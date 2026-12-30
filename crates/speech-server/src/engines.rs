@@ -56,6 +56,7 @@ pub(crate) mod hw;
 pub(crate) mod models;
 pub(crate) mod presets;
 pub(crate) mod profiles;
+pub(crate) mod separation_target;
 #[path = "engines/qwen_tts.rs"]
 mod qwen_runtime;
 #[path = "engines/supertonic.rs"]
