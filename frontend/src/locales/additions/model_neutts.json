@@ -100,5 +100,22 @@
       "endline": "按行",
       "unsupported": "请选择支持的语言。此模型无法朗读俄语文本。"
     }
+  },
+  "tr": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 kHz. Doğrulanmış bir sürüm yok. Rusça desteklenmiyor.",
+      "voice": "Ses",
+      "clone": "Ses kaydından ve metin dökümünden klonla",
+      "language": "Metin dili",
+      "inherit": "Bloğun dilini kullan",
+      "cache": "Önbellekteki ses sayısı (0 önbelleği devre dışı bırakır)",
+      "mode": "Metni bölme",
+      "size": "Parça başına karakter sayısı",
+      "default": "Standart",
+      "tag_aware": "Etiketleri dikkate al",
+      "japanese": "Japonca",
+      "endline": "Satır sonlarında",
+      "unsupported": "Desteklenen bir dil seçin. Bu model Rusça metinleri seslendiremez."
+    }
   }
 }

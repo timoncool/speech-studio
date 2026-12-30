@@ -76,5 +76,18 @@
       "unvoiced_protection": "清辅音保护",
       "retrieval_blend": "检索混合比例"
     }
+  },
+  "tr": {
+    "rvc": {
+      "missing": "Onaylanmış bir RVC sürümü yok.",
+      "hint": "HuBERT ve RMVPE ile tek bir kaydı çevrimdışı dönüştürün. Arama sonuçlarının karışımdaki oranı sıfırdan büyükse bu ses için doğrulanmış bir FAISS dizini gerekir.",
+      "compare": "Her rol için aynı özgün kaydı Seed-VC ve RVC ile hem dizin araması açıkken hem de kapalıyken dönüştürüp sonuçları karşılaştırın. Dinlerken ses perdesine, ses kimliğine ve zamanlamaya dikkat edin.",
+      "voice": "Paketteki ses",
+      "v1": "Ses {{id}} (v1)",
+      "v2": "Ses {{id}} (v2)",
+      "semitone_shift": "Perde kaydırma (yarım ses)",
+      "unvoiced_protection": "Ötümsüz ünsüzleri koruma",
+      "retrieval_blend": "Dizin araması sonuçlarının karışımdaki oranı"
+    }
   }
 }

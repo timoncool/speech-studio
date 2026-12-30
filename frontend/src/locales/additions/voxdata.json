@@ -244,5 +244,46 @@
       "edge": "Parole en bordure",
       "pause_noise": "Bruit pendant les pauses"
     }
+  },
+  "tr": {
+    "voxdata": {
+      "title": "VoxCPM2 için ses eğit",
+      "sets": "Veri kümeleri",
+      "new": "Yeni veri kümesi",
+      "refresh": "Yenile",
+      "retry": "Yeniden dene",
+      "loading": "Yükleniyor…",
+      "failure": "İşlem başarısız oldu: {{reason}}",
+      "empty": "Kayıtlı veri kümesi yok",
+      "unavailable": "Eğitim yapılamıyor. Yine de veri kümeleri hazırlayabilirsiniz.",
+      "version": "{{id}} · sürüm {{n}}",
+      "stale": "Bu sürüm güncel değil. Kaydetmeden önce yeniden yükleyin.",
+      "discard": "Düzenlemeleri sil",
+      "unsaved": "Kaydedilmemiş düzenlemeler kaybolacak. Devam edilsin mi?",
+      "reopen": "En son sürümü yeniden yükle",
+      "previous": "Önceki sürüm",
+      "next": "Sonraki sürüm",
+      "summary": "Eğitim: {{train}}, doğrulama: {{holdout}}. Dahil edilen: {{active}} ({{duration}}), hariç tutulan: {{excluded}} ({{other}})",
+      "noCheck": "Bağımsız doğrulama yok",
+      "noTrain": "Eğitim için bir klip ekleyin.",
+      "group": "Grup",
+      "train": "Eğitim",
+      "holdout": "Doğrulama",
+      "reference": "Referans",
+      "none": "Referans yok",
+      "invalidRef": "Aynı grupta yer alan ve veri kümesine dahil edilmiş başka bir klip seçin veya referansı kaldırın.",
+      "duplicate": "Aynı kayıt her iki grupta da yer alıyor.",
+      "up": "{{name}} öğesini yukarı taşı",
+      "down": "{{name}} öğesini aşağı taşı",
+      "patches": "Yama sayısı: {{n}}",
+      "revoked": "Onay olmadan kaydetmek gelecekteki eğitimleri engeller.",
+      "save": "Sürümü kaydet",
+      "silence": "Sessizlik algılandı",
+      "clipping": "Seste kırpılma",
+      "little_speech": "Konuşma az",
+      "long_pause": "Uzun duraklama",
+      "edge": "Kayıt sınırında konuşma",
+      "pause_noise": "Duraklamalarda gürültü"
+    }
   }
 }

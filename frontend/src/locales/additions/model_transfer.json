@@ -82,5 +82,19 @@
       "listen": "保存前请听完试听音频。",
       "keep": "保存副本"
     }
+  },
+  "tr": {
+    "conversion": {
+      "convert": "Kaydı dönüştür",
+      "read": "Metni oku",
+      "hint": "Metin okumadan özgün seslendirmeyi dönüştürün. Kaydın tamamı için bitiş alanını boş bırakın. Süre ve örnekleme hızı değişmez.",
+      "target": "Hedef ses",
+      "method": "Dönüştürme modeli",
+      "missing": "Doğrulanmış bir yerel ses dönüştürme modeli yok.",
+      "unavailable": "Dönüştürme modeli kullanılamıyor veya değişmiş. Yüklü modelleri kontrol edin.",
+      "consent": "Her ikisini de kullanma izniniz olan iki farklı kayıt seçin.",
+      "listen": "Kaydetmeden önce önizlemeyi sonuna kadar dinleyin.",
+      "keep": "Bir kopyasını kaydet"
+    }
   }
 }

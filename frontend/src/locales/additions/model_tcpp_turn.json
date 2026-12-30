@@ -28,5 +28,10 @@
     "talk": {
       "tcppTurnPause": "可用 transcribe.cpp 的 Smart Turn v3.2 替代 audio.cpp。每次停顿时仅分析一次最近最多八秒的音频，不进行连续检测。发言结束阈值：{{threshold}}。"
     }
+  },
+  "tr": {
+    "talk": {
+      "tcppTurnPause": "transcribe.cpp üzerinden çalışan Smart Turn v3.2, audio.cpp’ye bir alternatiftir. Sürekli kontrol yapmak yerine her duraklamada bir kez, en fazla son sekiz saniyeyi inceler. Konuşma sırasının bitiş eşiği: {{threshold}}."
+    }
   }
 }

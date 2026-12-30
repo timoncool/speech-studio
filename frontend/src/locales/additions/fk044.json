@@ -64,5 +64,16 @@
       "confirm": "J’autorise l’utilisation de tout l’enregistrement dans le plan",
       "failed": "La vérification a échoué ou a expiré. Sélectionnez à nouveau le mode."
     }
+  },
+  "tr": {
+    "fk044": {
+      "mode": "Qwen Base referansı: {{voice}}",
+      "auto": "Otomatik",
+      "context": "Bağlam içinde · metin dökümüyle",
+      "vector": "X-vector · yalnızca ses",
+      "listen": "Referans kaydının tamamını dinle",
+      "confirm": "Bu kaydın tamamının planda kullanılmasını onaylıyorum",
+      "failed": "Referans denetimi başarısız oldu veya süresi doldu. Modu yeniden seçin."
+    }
   }
 }

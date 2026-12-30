@@ -118,5 +118,25 @@
       "voice": "A voz não está disponível.",
       "asr": "O reconhecimento de fala falhou ou não está disponível."
     }
+  },
+  "tr": {
+    "lineReview": {
+      "title": "Repliği gözden geçir",
+      "reading": "Okuyuşu ve telaffuzu onaylıyorum",
+      "language": "Konuşulan dili onaylıyorum: {{lang}}",
+      "heard": "Tanınan metin: {{text}}",
+      "format": "Yalnızca metin dökümünün biçimini düzenle",
+      "group": "{{word}} → {{heard}} · kareler: {{from}}–{{to}}",
+      "listen": "Parçayı dinle",
+      "focus": "Seçimi vurgula",
+      "pause": "Seçimden sonra durakla",
+      "analyze": "Hizalamayı kontrol et",
+      "recheck": "Repliği yeniden kontrol et",
+      "listenFailed": "Bu parça oynatılamadı.",
+      "pauseFailed": "Kayıtta bu duraklama doğrulanamıyor.",
+      "mismatch": "Sözcükler veya dil, okuyuşla uyuşmuyor.",
+      "voice": "Ses kullanılamıyor.",
+      "asr": "Konuşma tanıma kullanılamıyor veya başarısız oldu."
+    }
   }
 }

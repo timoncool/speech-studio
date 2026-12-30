@@ -64,5 +64,16 @@
       "contract": "Vérifiez la version de Haru, les autorisations et la prise en charge du duplex dans les paramètres des modèles.",
       "return": "Choisissez le profil précédent ou Live classique."
     }
+  },
+  "tr": {
+    "haru": {
+      "model": "Haru-4B Q8_0 · Canlı sohbet",
+      "ready": "Ses referansı olmadan canlı sohbete hazır. Başlamak için Live mikrofonunu kullanın.",
+      "install": "Model ayarlarından Haru’yu yükleyin.",
+      "backend": "Haru yüklü ancak bu cihazda kullanılamıyor.",
+      "memory": "Haru: Kullanılabilir bellek yetersiz veya miktarı bilinmiyor.",
+      "contract": "Model ayarlarında Haru’nun sürümünü, izinlerini ve çift yönlü iletişim desteğini kontrol edin.",
+      "return": "Önceki profili veya klasik Live modunu seçin."
+    }
   }
 }

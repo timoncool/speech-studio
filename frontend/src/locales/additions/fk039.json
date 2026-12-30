@@ -148,5 +148,30 @@
       "ask": "Perguntar",
       "exclaim": "Exclamar"
     }
+  },
+  "tr": {
+    "fk039": {
+      "title": "Sahne geçişleri",
+      "priority": "Elle yapılan düzenlemeler önceliklidir. Öneriler yalnızca siz uyguladıktan sonra geçerli olur.",
+      "start": "Yeni bir ruh hâli başlat",
+      "reset": "Rolün varsayılan ayarına dön",
+      "carry": "Önceki sahnenin ruh hâlini sürdür",
+      "action": "Niyet",
+      "strength": "Yoğunluk",
+      "steps": "Adımlar",
+      "suggest": "Yüklü yönetmene sor",
+      "proposal": "Yönetmenin önerisi",
+      "hidden": "Gizli replik",
+      "unknown": "Bilinmeyen rol",
+      "protected": "Kilitli veya korumalı replik",
+      "manual": "Elle yapılan değişiklik korundu",
+      "inapplicable": "Bu bağlamda geçiş yapılamıyor",
+      "unavailable": "Yerel yönetmen kullanılamıyor. Elle düzenleme yapabilirsiniz.",
+      "hide": "Gizle",
+      "persuade": "İkna et",
+      "interrupt": "Sözünü kes",
+      "ask": "Soru sor",
+      "exclaim": "Haykır"
+    }
   }
 }

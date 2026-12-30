@@ -112,5 +112,24 @@
       "medium": "Suggestion : pause moyenne",
       "long": "Suggestion : pause longue"
     }
+  },
+  "tr": {
+    "fk047": {
+      "duration": "Yazarın metinde belirttiği kesin süre:",
+      "mark": "Yazarın duraklama işareti:",
+      "unmarked": "Burada duraklama etiketi yok. Doğal bir duraklama yalnızca ses kaydından doğrulanabilir.",
+      "title": "Başka bir repliğin ritmi",
+      "natural": "Doğal duraklama konuşmanın bir parçasıdır. Sessizlik tek başına bir talimat sayılmaz.",
+      "exact": "Kesin süre, incelenen okuyuşa özgüdür. Başka bir metin için kayıt değiştirilmeden yalnızca göreli bir duraklama süresi önerilir.",
+      "target": "Onaylanmış bir okuyuş seçin",
+      "boundary": "Kontrol etmek için iki sözcük arasındaki sınırı seçin",
+      "split": "{{left}} | burada durakla | {{right}}",
+      "check": "Öneriyi kontrol et",
+      "none": "Burada uygun bir sözcük sınırı yok. Başka bir sözcük veya okuyuş deneyin.",
+      "failed": "Öneri doğrulanamadı. Geçerli okuyuşu yeniden kontrol edin.",
+      "short": "Öneri: kısa duraklama",
+      "medium": "Öneri: orta uzunlukta duraklama",
+      "long": "Öneri: uzun duraklama"
+    }
   }
 }

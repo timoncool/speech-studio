@@ -172,5 +172,34 @@
       "linkFailed": "Impossible de lier les répliques.",
       "unlinkFailed": "Impossible de supprimer le lien."
     }
+  },
+  "tr": {
+    "directorPreviousUi": {
+      "matchPrevious": "Önceki replikle uyumlu hâle getir",
+      "tryMatch": "Uyum sağlamayı dene",
+      "acceptLink": "Seçimi onayla ve deneme kazanırsa replikleri bağla",
+      "unlink": "Bağlantıyı kaldır",
+      "linked": "Önceki repliğe bağlı",
+      "readyToTry": "Denemeye hazır",
+      "sourceDetails": "Kaynak: {{block}} · Rol: {{role}} · Dil: {{language}} · Çekim: {{take}}",
+      "factorRange": "Tempo çarpanı {{min}}–{{max}} aralığıyla sınırlı. Hızlar yine de farklı olabilir.",
+      "appliedFactor": "Tempo çarpanı: {{factor}}",
+      "differentChapter": "Önceki replik başka bir bölümde.",
+      "differentRole": "Roller farklı.",
+      "differentLanguage": "Diller eşleşmiyor.",
+      "unknownLanguage": "Kaynak dil doğrulanmadı.",
+      "noPrevious": "Önceki replik yok.",
+      "noAudio": "Ses yok veya kayıtta yalnızca sessizlik var.",
+      "hiddenSource": "Repliklerden biri gizli.",
+      "trimmedSource": "Geçiş veya kaynak kırpılmış.",
+      "linkedSource": "Bağlantılar zincir oluşturamaz.",
+      "failedCheck": "Kaynak kalite kontrollerinden geçemedi.",
+      "inactiveSource": "Kaynağın etkin bir çekimi yok.",
+      "changedSource": "Kaynak değişti. Yeni bir deneme başlatın.",
+      "unavailable": "Uyum sağlama özelliği kullanılamıyor.",
+      "retryMatch": "Yeni bir deneme için tekrar kontrol et",
+      "linkFailed": "Replikler birbirine bağlanamadı.",
+      "unlinkFailed": "Bağlantı kaldırılamadı."
+    }
   }
 }

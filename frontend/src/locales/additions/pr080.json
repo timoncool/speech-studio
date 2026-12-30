@@ -40,5 +40,12 @@
       "saveFailed": "Impossible d’enregistrer les paramètres. Réessayez.",
       "consentUnavailable": "Les paramètres sont indisponibles. Les statistiques et les actualités en ligne sont désactivées."
     }
+  },
+  "tr": {
+    "hub": {
+      "newsCheckbox": "Stüdyo haberlerini internetten al",
+      "saveFailed": "Ayarlar kaydedilemedi. Yeniden deneyin.",
+      "consentUnavailable": "Ayarlara erişilemiyor. İstatistikler ve çevrimiçi haberler kapalı."
+    }
   }
 }

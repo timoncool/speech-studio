@@ -52,5 +52,14 @@
       "apply": "应用词表",
       "cancel": "放弃更改"
     }
+  },
+  "tr": {
+    "tcppVocabulary": {
+      "title": "Konuşma tanıma sözlüğü",
+      "hint": "Her satıra bir ad veya ifade girin. Sıralama ve büyük/küçük harf kullanımı korunur. Sözlüğü devre dışı bırakmak için listeyi temizleyin.",
+      "invalid": "Boş satırları ve NUL karakterlerini kaldırın veya listeyi kısaltın.",
+      "apply": "Sözlüğü uygula",
+      "cancel": "Değişiklikleri sil"
+    }
   }
 }

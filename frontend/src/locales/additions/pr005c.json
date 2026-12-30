@@ -202,5 +202,39 @@
       "style": "styles vocaux",
       "license": "fichier de licence"
     }
+  },
+  "tr": {
+    "synthesisSetup": {
+      "base": "Base · ses klonlama",
+      "ru": "Base · Rusça sözcük vurgusu",
+      "custom": "CustomVoice · hazır ayarlar",
+      "design": "VoiceDesign · metinden",
+      "supertonic": "Supertonic · hazır sesler",
+      "ready": "Seslendirmeye hazır",
+      "repair": "Onar",
+      "activate": "Qwen için kullan",
+      "missing": "Eksik: {{parts}}",
+      "size": "İndirme boyutu: {{size}}. Kurulum için daha fazla alan gerekebilir.",
+      "resume": "Modeller bölümünde devam et",
+      "unknown": "Mod kullanılamıyor. Bileşen listesini yenileyin.",
+      "changed": "Plan değişti. Seçili modu kontrol edin.",
+      "backend_unavailable": "Cihaz kullanılamıyor. Sentez ayarlarını kontrol edin.",
+      "external_server_missing": "Harici sunucu bulunamadı. Sunucu yolunu kontrol edin.",
+      "unsupported_platform": "Platform desteklenmiyor. Mevcut derlemeleri kontrol edin.",
+      "missing_pin": "Dosya listede yok. Kataloğu güncelleyin.",
+      "missing_status": "Durum bilgisi yok. Listeyi yenileyin.",
+      "invalid_pin_path": "Dosya yolu geçersiz. Kataloğu kontrol edin.",
+      "library": "yerel kitaplık",
+      "module": "cihaz modülü",
+      "server": "sentez sunucusu",
+      "runtime": "çalışma zamanı dosyaları",
+      "codec": "ortak kodlayıcı ve kod çözücü",
+      "talker": "ses modeli ağırlıkları",
+      "stress": "Rusça vurgu bağdaştırıcısı",
+      "graph": "model grafikleri",
+      "config": "yapılandırma",
+      "style": "ses stilleri",
+      "license": "lisans dosyası"
+    }
   }
 }

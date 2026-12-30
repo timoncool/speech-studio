@@ -34,5 +34,11 @@
       "frames": "SAVA · quadros de {{ms}} ms",
       "hint": "O SAVA avalia a fala e os sinais de fim do turno em conjunto. Uma pausa por si só não encerra o turno."
     }
+  },
+  "tr": {
+    "sava": {
+      "frames": "SAVA · {{ms}} ms’lik kareler",
+      "hint": "SAVA, konuşmayı ve konuşma sırasının bitip bitmediğini birlikte kontrol eder. Tek başına duraklama, konuşma sırasını sonlandırmaz."
+    }
   }
 }

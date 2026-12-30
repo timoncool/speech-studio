@@ -136,5 +136,28 @@
       "missing": "Enregistrement ou entrée introuvable.",
       "changed": "Les données ont changé. Actualisez les résultats."
     }
+  },
+  "tr": {
+    "voxcompare": {
+      "title": "Kayıtlı ses denemeleri",
+      "unavailable": "Karşılaştırma yapılamıyor.",
+      "noRender": "Bu sürüm uygulanamıyor.",
+      "text": "Yeni test repliği",
+      "device": "Deneme cihazı",
+      "start": "Onayla ve denemeleri oluştur",
+      "repeat": "Aynı girdilerle tekrarla",
+      "stop": "Denemeyi iptal et",
+      "plan": "Tek replik için önce temel model (A), ardından seçili sürüm (B), son olarak da yeni bir işlemde temel model (A2) çalıştırılır. Bu işlem sesi uygulamaz.",
+      "a": "A · Temel model",
+      "b": "B · Sürüm {{id}}",
+      "a2": "A2 · Temel modelle kontrol",
+      "unpublished": "Yayımlanmadı",
+      "equal": "A ve A2: PCM örnekleri aynı.",
+      "different": "A ve A2: PCM örnekleri farklı.",
+      "effect": "Bağdaştırıcının etkisi doğrulanmadı.",
+      "network": "Bağlantı kesildi. Yeniden denemeden önce kayıtlı denemeleri kontrol edin.",
+      "missing": "Kayıt veya girdi bulunamadı.",
+      "changed": "Kayıtlı girdiler değişti. Sonuçları yenileyin."
+    }
   }
 }

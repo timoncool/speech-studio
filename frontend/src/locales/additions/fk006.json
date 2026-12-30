@@ -94,5 +94,21 @@
       "asrCancel": "Annuler la reconnaissance",
       "asrCancelled": "Reconnaissance annulée."
     }
+  },
+  "tr": {
+    "voices": {
+      "asrLabel": "Referans kaydı için konuşma tanıma modeli",
+      "asrAuto": "Otomatik",
+      "asrPreferred": "{{model}} (tercih edilen)",
+      "asrMissing": "{{model}} (kullanılamıyor)",
+      "asrSaveLanguage": "Konuşma tanımayı başlatmadan önce yeni dili kaydedin.",
+      "asrUnknown": "Model seçmek için dili ayarlayın. Konuşma tanımayı başlattığınızda dil cihazınızda otomatik olarak algılanır.",
+      "asrNone": "Uyumlu bir konuşma tanıma modeli yüklü değil.",
+      "asrRefresh": "Modelleri yenile",
+      "asrAnalyze": "Konuşmayı tanı ve klipleri bul",
+      "asrUsed": "Tanıma modeli: {{model}} · {{language}}",
+      "asrCancel": "Konuşma tanımayı iptal et",
+      "asrCancelled": "Konuşma tanıma iptal edildi."
+    }
   }
 }

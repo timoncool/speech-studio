@@ -40,5 +40,12 @@
       "scope": "相似度不能证明身份或使用权限。阈值必须针对同一模型的同一版本进行校准。",
       "missingRelease": "暂无经过验证的 GGUF 格式 ReDimNet2+ 或 WeSpeaker 版本。已保存的 ONNX 配置未发生变化。"
     }
+  },
+  "tr": {
+    "modelSpk": {
+      "source": "Tek bir konuşmacıyı kütüphanedeki kullanım izni olan tek bir kayıtla karşılaştırın.",
+      "scope": "Benzerlik, kimliği veya kullanım iznini kanıtlamaz. Yalnızca aynı model ve sürüm için kalibre edilmiş bir eşik kullanın.",
+      "missingRelease": "ReDimNet2+ ve WeSpeaker için GGUF biçiminde doğrulanmış bir sürüm yok. Kayıtlı ONNX profilleri değişmez."
+    }
   }
 }

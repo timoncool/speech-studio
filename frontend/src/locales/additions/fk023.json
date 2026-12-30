@@ -40,5 +40,12 @@
       "resetTransfer": "Réinitialiser le brouillon",
       "resetTransferHint": "Supprimer le texte, l’extrait et les essais de cette voix ? Les voix enregistrées resteront intactes."
     }
+  },
+  "tr": {
+    "voices": {
+      "draftWindow": "Kapattığınızda bu taslak yalnızca bu kütüphane penceresinde saklanır.",
+      "resetTransfer": "Taslağı sıfırla",
+      "resetTransferHint": "Bu sese ait metin, klip ve önizlemeler silinsin mi? Kayıtlı sesler değişmez."
+    }
   }
 }

@@ -46,5 +46,13 @@
       "thresholds": "达到 {{start}} 时开始，低于 {{stop}} 时结束。语音和静音的最短时长均为 {{ms}} 毫秒。",
       "review": "请按采样点核对边界，并在应用前试听音量较低的片段。识别将替换原有转写。"
     }
+  },
+  "tr": {
+    "gigaVad": {
+      "title": "GigaAM VAD · Çevrimdışı konuşma algılama",
+      "hint": "Konuşma tanıma modelini veya canlı algılamayı değiştirmeden bu kayıttaki konuşmaları bulur.",
+      "thresholds": "Başlangıç eşiği: {{start}}, bitiş eşiği: {{stop}} değerinin altı. Konuşma ve sessizlik için ayrı ayrı en az {{ms}} ms gerekir.",
+      "review": "Sınırları ses örneği düzeyinde inceleyin. Uygulamadan önce düşük sesli bölümleri dinleyin. Konuşma tanıma işlemi mevcut metin dökümünün üzerine yazar."
+    }
   }
 }
