@@ -8,7 +8,32 @@ use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("duplex/tests.rs");
+
+    #[test]
+    fn haru_requires_played_segment_not_tool_or_eof() {
+        let mut trace = marks();
+        trace.haru = true;
+        trace.calls = 0;
+        trace.tool = None;
+        trace.yielded = None;
+        trace.final_before_eof = false;
+        for mark in &mut trace.windows { mark.input = mark.input * 3 / 2; }
+        let stats = measure(&fixture(), &trace, true);
+        assert!(!stats.contains_key("tool_ack_ms"));
+        assert_eq!(stats["change_to_cut_ms"], Ok(59.0));
+        assert_eq!(stats["change_to_played_ms"], Ok(159.0));
+        trace.windows[2].resumed = false;
+        assert!(measure(&fixture(), &trace, true)["change_to_played_ms"].is_err());
+        trace.windows[2].resumed = true;
+        trace.windows[2].played = 510.0;
+        assert!(measure(&fixture(), &trace, true)["change_to_played_ms"].is_err());
+        trace.windows[2].played = 360.0;
+        trace.windows[2].voiced = false;
+        assert!(measure(&fixture(), &trace, true)["change_to_played_ms"].is_err());
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -112,7 +137,7 @@ struct Player {
     peak: usize,
 }
 
-fn output(player: Arc<Mutex<Player>>, start: Instant) -> Result<cpal::Stream, String> {
+fn output(player: Arc<Mutex<Player>>, start: Instant, haru: bool) -> Result<cpal::Stream, String> {
     let device = cpal::default_host().default_output_device().ok_or("no_output_device")?;
     let config = device.default_output_config().map_err(|_| "output_config")?;
     if config.sample_rate() != 48000 || config.sample_format() != cpal::SampleFormat::F32 {
@@ -138,11 +163,17 @@ fn output(player: Arc<Mutex<Player>>, start: Instant) -> Result<cpal::Stream, St
                 at += channels;
             }
             chunk.offset += count;
-            if chunk.offset == chunk.samples.len() {
+            let complete = chunk.offset == chunk.samples.len();
+            if complete || haru {
                 let mut mark = chunk.mark;
+                if haru {
+                    mark.end_frame -= ((chunk.samples.len() - chunk.offset) / 2) as u64;
+                    mark.length = count as f64 / 48.0;
+                    mark.voiced &= voiced(&chunk.samples[chunk.offset - count..chunk.offset]);
+                }
                 mark.played = (now + delay).as_secs_f64() * 1000.0 + (at / channels) as f64 / 48.0;
                 state.delivered.push(mark);
-                state.pending.pop_front();
+                if complete { state.pending.pop_front(); }
             }
             state.queued -= count;
         }
@@ -155,6 +186,8 @@ fn output(player: Arc<Mutex<Player>>, start: Instant) -> Result<cpal::Stream, St
 
 #[derive(Default)]
 struct Trace {
+    haru: bool,
+    response: Vec<(u64, Vec<i16>)>,
     origin: f64,
     accepted: Vec<f64>,
     windows: Vec<Window>,
@@ -187,11 +220,12 @@ fn tool(name: &str, arguments: &str, id: &str, calls: usize) -> Result<String, S
 
 fn session(set: &Scenario, corrected: bool, upload: &Upload<'_>, reader: &mut Reader<'_>,
     opened: Instant) -> Result<Trace, String> {
-    let mut trace = Trace::default();
+    let haru = reader.haru;
+    let mut trace = Trace { haru, ..Trace::default() };
     let player = Arc::new(Mutex::new(Player::default()));
     let lock = || player.lock().map_err(|_| "output_poisoned");
     let clock = Instant::now();
-    let _stream = output(player.clone(), clock)?;
+    let _stream = output(player.clone(), clock, haru)?;
     let now = || clock.elapsed().as_secs_f64() * 1000.0;
     loop {
         match reader.next_event(Duration::from_millis(10))? {
@@ -202,6 +236,7 @@ fn session(set: &Scenario, corrected: bool, upload: &Upload<'_>, reader: &mut Re
     }
     trace.startup = opened.elapsed().as_secs_f64() * 1000.0;
     let stop = AtomicBool::new(false);
+    let packets = std::sync::atomic::AtomicUsize::new(0);
     let origin = now();
     trace.origin = origin;
     std::thread::scope(|scope| {
@@ -210,14 +245,25 @@ fn session(set: &Scenario, corrected: bool, upload: &Upload<'_>, reader: &mut Re
             let mut lost = 0;
             for at in (0..set.config.end_ms).step_by(10) {
                 let due = origin + at as f64;
+                let source = set.packet(at * 16, corrected);
+                let mut converted = [0i16; 240];
+                let pcm = if haru {
+                    for (pair, out) in source.chunks_exact(2).zip(converted.chunks_exact_mut(3)) {
+                        out.copy_from_slice(&[pair[0], ((i32::from(pair[0]) + i32::from(pair[1])) / 2) as i16, pair[1]]);
+                    }
+                    &converted[..]
+                } else { source };
                 loop {
                     if stop.load(Ordering::Acquire) { return Err("capture_stopped".to_owned()); }
                     let delay = now() - due;
-                    if delay >= 10.0 {
+                    if delay >= 10.0 && !haru {
                         lost += 1;
                         break;
                     }
-                    if delay >= 0.0 && upload.feed(set.packet(at * 16, corrected))? {
+                    if delay > 2000.0 { return Err("upload_timeout".into()); }
+                    if delay >= 0.0 && upload.feed(pcm)? {
+                        if delay >= 10.0 { lost += 1; }
+                        packets.store(at + 10, Ordering::Release);
                         accepted.push(now());
                         break;
                     }
@@ -226,7 +272,7 @@ fn session(set: &Scenario, corrected: bool, upload: &Upload<'_>, reader: &mut Re
             }
             Ok((accepted, lost))
         });
-        let result = receive(reader, upload, &player, &mut trace, set, now);
+        let result = receive(reader, upload, &player, &mut trace, set, &packets, now);
         if result.is_err() { stop.store(true, Ordering::Release); }
         let captured = producer.join().map_err(|_| "capture_failed")?;
         result?;
@@ -240,9 +286,10 @@ fn session(set: &Scenario, corrected: bool, upload: &Upload<'_>, reader: &mut Re
 }
 
 fn receive(reader: &mut Reader<'_>, upload: &Upload<'_>, player: &Mutex<Player>, trace: &mut Trace,
-    set: &Scenario, now: impl Fn() -> f64) -> Result<(), String> {
+    set: &Scenario, packets: &std::sync::atomic::AtomicUsize, now: impl Fn() -> f64) -> Result<(), String> {
     let lock = || player.lock().map_err(|_| "output_poisoned");
-    let mut target = None;
+    let mut target: Option<acpp_server::DuplexReply> = None;
+    let mut interrupted = false;
     let mut expected = None;
     let mut resumed = false;
     let mut ended = false;
@@ -253,7 +300,8 @@ fn receive(reader: &mut Reader<'_>, upload: &Upload<'_>, player: &Mutex<Player>,
     loop {
         let time = now();
         if time > eof + 10000.0 { return Err("duplex_timeout".into()); }
-        if time >= eof && !finished {
+        let accepted = packets.load(Ordering::Acquire);
+        if time >= eof && !finished && (!trace.haru || accepted == set.config.end_ms) {
             upload.finish_input()?;
             finished = true;
         }
@@ -268,6 +316,33 @@ fn receive(reader: &mut Reader<'_>, upload: &Upload<'_>, player: &Mutex<Player>,
             state.delivered.iter().rev().find(|w| w.resumed == resumed && w.played <= time)
                 .map_or(0, |w| w.end_frame)
         };
+        if trace.haru && !finished && !resumed && expected.is_none() {
+            if let Some(reply) = &target {
+                if !ended && accepted >= set.config.correction_ms + 60 {
+                    let (frames, until) = {
+                        let mut state = lock()?;
+                        state.pending.clear();
+                        state.queued = 0;
+                        state.delivered.last().map_or((0, 0.0), |w| (w.end_frame, w.played))
+                    };
+                    if until > now() + 500.0 { return Err("output_delay".into()); }
+                    while now() < until { std::thread::sleep(Duration::from_millis(1)); }
+                    trace.cut = Some(now());
+                    let ack = reader.control(reply, DuplexCommand::InterruptOutput(frames))?;
+                    if ack.reply != *reply || ack.op != "interrupt_output" || ack.played_frames != frames {
+                        return Err("invalid_cut".into());
+                    }
+                    trace.confirmed[0] = frames;
+                    ended = true;
+                }
+                if interrupted && accepted >= set.config.correction_ms + set.correction.len() / 16 + 200 {
+                    let ack = reader.control(reply, DuplexCommand::ResumeOutput)?;
+                    if ack.reply == *reply || ack.reply.session != reply.session || ack.op != "resume_output"
+                        || ack.played_frames != 0 { return Err("invalid_resume".into()); }
+                    expected = Some(ack.reply);
+                }
+            }
+        }
         let confirmed = &mut trace.confirmed[usize::from(resumed)];
         if !finished && !ended && played > *confirmed {
             let reply = target.as_ref().ok_or("missing_reply")?;
@@ -287,6 +362,8 @@ fn receive(reader: &mut Reader<'_>, upload: &Upload<'_>, player: &Mutex<Player>,
             _ => return Err("duplex_incomplete".into()),
         };
         if finished || received >= eof { continue; }
+        let step = if trace.haru { 240 } else { 480 };
+        let input_ms = if trace.haru { 24 } else { 16 };
         match event {
             ReplyEvent::ReplyStarted => {
                 if target.is_some() && expected.take().as_ref() != Some(&reply) {
@@ -301,18 +378,22 @@ fn receive(reader: &mut Reader<'_>, upload: &Upload<'_>, player: &Mutex<Player>,
                 if frame_index != published { return Err("output_gap".into()); }
                 published += samples.len() as u64;
                 let mut state = lock()?;
-                state.queued += samples.len();
+                state.queued += samples.len() * (480 / step);
                 state.peak = state.peak.max(state.queued);
                 if state.queued > 48000 * 2 { return Err("output_backpressure".into()); }
-                for (i, pcm) in samples.chunks(480).enumerate() {
+                for (i, pcm) in samples.chunks(step).enumerate() {
                     let active = !opening && voiced(pcm);
                     if active && !resumed && received < trace.origin + set.config.correction_ms as f64
-                        && input <= set.config.correction_ms as u64 * 16 && trace.prefix.len() < 4800 {
-                        trace.prefix.extend(pcm.iter().take(4800 - trace.prefix.len()).copied());
+                        && input > 0 && input <= set.config.correction_ms as u64 * input_ms && trace.prefix.len() < step * 10 {
+                        trace.prefix.extend(pcm.iter().take(step * 10 - trace.prefix.len()).copied());
                     }
-                    let mark = Window { input, received, played: 0.0, length: pcm.len() as f64 / 48.0,
-                        end_frame: frame_index + (i * 480 + pcm.len()) as u64, voiced: active, resumed };
-                    state.pending.push_back(Chunk { samples: pcm.to_vec(), offset: 0, mark });
+                    let mark = Window { input, received, played: 0.0, length: pcm.len() as f64 * 10.0 / step as f64,
+                        end_frame: frame_index + (i * step + pcm.len()) as u64, voiced: active, resumed };
+                    if trace.haru && active && resumed && input > set.config.correction_ms as u64 * input_ms && trace.response.len() < 2400 {
+                        trace.response.push((mark.end_frame, pcm.to_vec()));
+                    }
+                    let samples = if trace.haru { pcm.iter().flat_map(|&s| [s, s]).collect() } else { pcm.to_vec() };
+                    state.pending.push_back(Chunk { samples, offset: 0, mark });
                 }
             }
             ReplyEvent::ToolCall { name, arguments, call_id } => {
@@ -344,6 +425,10 @@ fn receive(reader: &mut Reader<'_>, upload: &Upload<'_>, player: &Mutex<Player>,
             }
             ReplyEvent::AudioEnd { .. } => ended = true,
             ReplyEvent::ReplyDone(ReplyReason::Interrupted) if trace.cut.is_some() && !resumed => {
+                if trace.haru {
+                    interrupted = true;
+                    continue;
+                }
                 let ack = reader.control(&reply, DuplexCommand::ResumeOutput)?;
                 if ack.reply == reply || ack.reply.session != reply.session || ack.op != "resume_output" {
                     return Err("invalid_resume".into());
@@ -369,9 +454,10 @@ fn measure(set: &Scenario, trace: &Trace, corrected: bool) -> Measurements {
     metrics.insert("tool_calls", Ok(trace.calls as f64));
     let change = set.config.correction_ms / 10;
     let prompt = set.prompt.chunks(160).position(voiced).expect("validated prompt");
+    let packet = if trace.haru { 240 } else { 160 };
     let evidence = if trace.lost != 0 || trace.accepted.len() != set.config.end_ms / 10 {
         Err("input_loss")
-    } else if !trace.final_before_eof {
+    } else if !trace.haru && !trace.final_before_eof {
         Err("incomplete_or_eof")
     } else if trace.growing || trace.peak > 48000 / 2 {
         Err("queue_backlog")
@@ -379,9 +465,9 @@ fn measure(set: &Scenario, trace: &Trace, corrected: bool) -> Measurements {
         Ok(())
     };
     let valid = |w: &&Window| {
-        w.voiced && w.input > (prompt * 160) as u64 && w.input <= (trace.accepted.len() * 160) as u64
+        w.voiced && w.input > (prompt * packet) as u64 && w.input <= (trace.accepted.len() * packet) as u64
             && w.end_frame <= trace.confirmed[usize::from(w.resumed)]
-            && trace.accepted.get(((w.input - 1) / 160) as usize).is_some_and(|&at| at <= w.received)
+            && trace.accepted.get(((w.input - 1) / packet as u64) as usize).is_some_and(|&at| at <= w.received)
     };
     metrics.insert("capture_to_accept_ms", evidence.map(|_| trace.accepted[prompt] - trace.origin - (prompt * 10) as f64));
     let first = evidence.and_then(|_| trace.windows.iter().filter(valid)
@@ -394,6 +480,19 @@ fn measure(set: &Scenario, trace: &Trace, corrected: bool) -> Measurements {
     let active = first.and_then(|_| trace.windows.iter().filter(valid).find(|w| !w.resumed
         && w.played <= trace.accepted[change] && w.played >= trace.accepted[change] - 100.0)
         .ok_or("not_mid_answer"));
+    if trace.haru {
+        metrics.remove("tool_calls");
+        let cut = active.and_then(|_| trace.cut.filter(|&at| at >= trace.accepted[change]).ok_or("missing_cut"));
+        metrics.insert("change_to_cut_ms", cut.map(|at| at - trace.accepted[change]));
+        let overlap = active.and_then(|_| trace.windows.iter().filter(valid).find(|w| !w.resumed
+            && w.played >= trace.accepted[change]).ok_or("no_overlap"));
+        metrics.insert("overlap_ms", overlap.map(|w| w.played - trace.accepted[change]));
+        let fresh = cut.and_then(|at| trace.windows.iter().filter(valid).find(|w| w.resumed
+            && w.input > (change * packet) as u64 && w.received > at
+            && w.played < trace.origin + set.config.end_ms as f64).ok_or("no_resumed_audio"));
+        metrics.insert("change_to_played_ms", fresh.map(|w| w.played - trace.accepted[change]));
+        return metrics;
+    }
     let after = active.and_then(|_| trace.windows.iter().filter(valid)
         .find(|w| w.input > (change * 160) as u64).ok_or("no_fresh_output"));
     metrics.insert("change_to_played_ms", after.map(|w| w.played - trace.accepted[change]));
@@ -453,7 +552,8 @@ fn summary(name: &str, samples: impl Iterator<Item = Result<f64, &'static str>>)
 pub(super) fn run(root: &Path, models: &Path, rounds: usize) -> Result<Value, String> {
     if rounds > 10 { return Err("duplex_rounds_limit".into()); }
     let set = scenario(root)?;
-    let build = speech_setup::build::build();
+    let haru = set.config.release_id == duplex::HARU_RELEASE;
+    let build = if haru { duplex::haru_build(models)? } else { speech_setup::build::build() };
     let mut series = BTreeMap::<&str, Vec<Measurements>>::new();
     let mut pairs = Vec::new();
     let mut interruptions = 0;
@@ -462,6 +562,7 @@ pub(super) fn run(root: &Path, models: &Path, rounds: usize) -> Result<Value, St
     for round in 0..rounds {
         let mut prefix = None;
         let mut baseline = None;
+        let mut control = Vec::new();
         for (arm, corrected) in [("A", false), ("B", true)] {
             let opened = Instant::now();
             let mut local_failure = None;
@@ -480,7 +581,27 @@ pub(super) fn run(root: &Path, models: &Path, rounds: usize) -> Result<Value, St
                 outcome.reason_code.unwrap_or("missing_outcome")))?;
             let metrics = measure(&set, &trace, corrected);
             let latency = metrics["change_to_played_ms"];
-            if corrected {
+            if haru {
+                let before_eof = trace.windows.iter().rev().find(|w| w.resumed
+                    && w.played < trace.origin + set.config.end_ms as f64).map_or(0, |w| w.end_frame);
+                let heard: Vec<_> = trace.response.iter().filter(|(end, _)| *end <= trace.confirmed[1].min(before_eof))
+                    .flat_map(|(_, samples)| samples.iter().copied()).take(2400).collect();
+                if corrected {
+                    interruptions += usize::from(metrics["change_to_cut_ms"].is_ok());
+                    overlaps += usize::from(metrics["overlap_ms"].is_ok());
+                    pairs.push(if trace.prefix.len() != 2400 || prefix.as_ref() != Some(&trace.prefix) {
+                        Err("unmatched_preamble")
+                    } else if heard.len() != 2400 || control.len() != 2400 || heard == control {
+                        Err("no_distinct_response")
+                    } else {
+                        latency.and_then(|b| baseline.ok_or("missing_control").map(|a: f64| b - a))
+                    });
+                } else {
+                    control = heard;
+                    baseline = latency.ok();
+                    prefix = Some(trace.prefix);
+                }
+            } else if corrected {
                 interruptions += usize::from(metrics["yield_to_reply_ms"].is_ok());
                 overlaps += usize::from(metrics["overlapping_voiced_ms"].is_ok_and(|ms| ms > 0.0));
                 tool_reactions += usize::from(metrics["tool_to_played_ms"].is_ok());
@@ -508,13 +629,13 @@ pub(super) fn run(root: &Path, models: &Path, rounds: usize) -> Result<Value, St
         }
         results[name] = group;
     }
-    let complete = pairs.iter().all(Result::is_ok) && interruptions == rounds && tool_reactions == rounds && overlaps == rounds;
+    let complete = pairs.iter().all(Result::is_ok) && interruptions == rounds && (haru || tool_reactions == rounds) && overlaps == rounds;
     let release = Sha256::digest(set.config.release_id.as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>();
     Ok(json!({
         "status":if complete { "paired" } else { "inconclusive" },
-        "profile":"amphionlive_9b_fp8", "backend":format!("{build:?}"), "rounds":rounds,
-        "release_sha256":release, "interruptions":interruptions, "tool_reactions":tool_reactions,
-        "input_hz":16000, "output_hz":48000, "packet_ms":10, "correction_ms":set.config.correction_ms,
+        "profile":if haru { duplex::HARU } else { "amphionlive_9b_fp8" }, "backend":format!("{build:?}"), "rounds":rounds,
+        "release_sha256":release, "interruptions":interruptions, "tool_reactions":if haru { json!("unsupported") } else { json!(tool_reactions) },
+        "input_hz":if haru { 24000 } else { 16000 }, "output_hz":if haru { 24000 } else { 48000 }, "packet_ms":10, "correction_ms":set.config.correction_ms,
         "end_ms":set.config.end_ms, "seed":null, "memory_bytes":null,
         "russian_causality":"requires_listening", "series":results,
         "paired_change_to_played_delta_ms":summary("delta_ms", pairs.into_iter())

@@ -15,6 +15,7 @@ use crate::engines::duplex::{Reader, Upload};
 #[cfg(test)]
 mod tests;
 mod tools;
+mod haru;
 
 #[derive(Default)]
 pub(crate) struct Native {
@@ -27,6 +28,7 @@ pub(crate) struct Native {
 
 #[derive(Default)]
 struct State {
+    haru: Option<haru::Turn>,
     tools: Option<tools::Dispatcher>,
     session: Option<DuplexSession>,
     current: Option<Response>,
@@ -59,7 +61,16 @@ impl State {
                 if self.session.is_none() { self.session = Some(session); }
                 return Ok(());
             }
-            DuplexEvent::Reply { reply, event, sample_rate: 48000, .. } => (reply, event),
+            DuplexEvent::Reply { reply, event, sample_rate, opening, .. }
+                if sample_rate == (if self.haru.is_some() { 24000 } else { 48000 }) => {
+                    if self.haru.is_some() {
+                        if matches!(event, ReplyEvent::ToolCall { .. } | ReplyEvent::Yield { .. }) {
+                            return Err("unsupported_operation".into());
+                        }
+                        if opening && matches!(event, ReplyEvent::TextDelta(_)) { return Ok(()); }
+                    }
+                    (reply, event)
+                }
             _ => return Err("invalid_output_rate".into()),
         };
         if self.session.as_ref() != Some(&reply.session) { return Ok(()); }
@@ -99,7 +110,7 @@ impl State {
                     self.history.push((r.block.clone(), std::mem::take(&mut r.text)));
                 }
             }
-            _ if r.cut => {}
+            _ if r.cut || self.haru.as_ref().is_some_and(|turn| turn.waiting.is_some()) => {}
             ReplyEvent::TextDelta(delta) => {
                 r.text.push_str(&delta);
                 self.output.push(&r.block, NativeOutput::Text(delta))?;
@@ -107,7 +118,7 @@ impl State {
             ReplyEvent::AudioDelta { frame_index, samples } => {
                 if frame_index != r.published { return Err("invalid_output_offset".into()); }
                 r.published += samples.len() as u64;
-                if r.published - r.frames.played > 48000 * 10 {
+                if r.published - r.frames.played > if self.haru.is_some() { 24000 * 10 } else { 48000 * 10 } {
                     return Err("playback_backpressure".into());
                 }
                 self.output.push(&r.block, NativeOutput::Pcm48 { from: frame_index, samples })?;
@@ -132,7 +143,7 @@ impl State {
     fn interrupt(&mut self) -> Result<(), String> {
         let r = self.current.as_mut().ok_or("missing_reply")?;
         if r.ended || r.cut { return Err("stale_reply".into()); }
-        self.output.cut(&r.block, r.frames.played)?;
+        if self.haru.is_none() { self.output.cut(&r.block, r.frames.played)?; }
         r.cut = true;
         r.call = None;
         r.pending = None;
@@ -143,6 +154,12 @@ impl State {
     fn command(&mut self) -> Option<(DuplexReply, DuplexCommand)> {
         if self.closed { return None; }
         let r = self.current.as_mut()?;
+        if let Some(turn) = &self.haru {
+            if turn.waiting.is_some() { return None; }
+            if r.cut && r.done && turn.quiet >= 20 && self.expected.is_none() && r.command.is_none() {
+                return Some((r.block.reply.clone(), DuplexCommand::ResumeOutput));
+            }
+        }
         if let Some(result) = r.pending.as_mut().and_then(tools::Pending::poll) {
             r.pending = None;
             let call_id = r.call.take().expect("pending tool belongs to this reply");
@@ -167,8 +184,8 @@ impl State {
         } else {
             if ack.reply != r.block.reply { return Err("stale_reply".into()); }
             match command {
-                DuplexCommand::PlayedFrames(n) | DuplexCommand::InterruptOutput(n)
-                    if n == ack.played_frames => r.frames.reported = n,
+                DuplexCommand::PlayedFrames(n) if n == ack.played_frames && ack.op == "played_frames" => r.frames.reported = n,
+                DuplexCommand::InterruptOutput(n) if n == ack.played_frames && ack.op == "interrupt_output" => r.frames.reported = n,
                 DuplexCommand::ToolResult { call_id, .. } if ack.op == "tool_result" && ack.call_id.as_ref() == Some(&call_id) => {}
                 _ => return Err("invalid_control_ack".into()),
             }
@@ -228,7 +245,11 @@ impl Native {
         if let NativeOutput::Pcm48 { samples, .. } = &output {
             let r = state.current.as_mut().filter(|r| r.block == block).ok_or("stale_reply")?;
             r.frames.issued += samples.len() as u64;
-            state.echo.reference(samples);
+            if state.haru.is_some() {
+                state.echo.remember(samples, 1);
+            } else {
+                state.echo.reference(samples);
+            }
         }
         Ok(Some((block, output)))
     }
@@ -241,6 +262,9 @@ impl Native {
         let mut state = self.active()?;
         let closed = state.closed || self.finish.load(Ordering::Acquire);
         let resuming = state.expected.is_some();
+        if state.haru.is_some() && !matches!(command, DuplexCommand::PlayedFrames(_)) {
+            return Err("unsupported_operation".into());
+        }
         let r = state.current.as_mut().filter(|r| &r.block == block).ok_or("stale_reply")?;
         match &command {
             DuplexCommand::PlayedFrames(n) if !r.cut => return r.frames.confirm(*n),
@@ -260,10 +284,24 @@ impl Native {
 
     pub(crate) fn drive(&self, pid: &str, models: &Path, from: Receiver<Vec<f32>>, rate: u32,
         upload: &Upload<'_>, reader: &mut Reader<'_>) -> Result<(), String> {
+        self.stream(models, from, rate, upload, reader, || {
+            if crate::listening::recording().as_deref() != Some(pid) || crate::voices::record::rate() != rate {
+                return Err("capture_changed".into());
+            }
+            Ok(())
+        })
+    }
+
+    fn stream(&self, models: &Path, from: Receiver<Vec<f32>>, rate: u32, upload: &Upload<'_>,
+        reader: &mut Reader<'_>, mut capture: impl FnMut() -> Result<(), String>) -> Result<(), String> {
         let mut input = Input::new(rate)?;
+        if reader.haru {
+            input.hz = 24000;
+            self.active()?.haru = Some(haru::Turn::new(floor::mode(models)));
+        }
         {
             let mut state = self.active()?;
-            if !self.finish.load(Ordering::Acquire) {
+            if !reader.haru && !self.finish.load(Ordering::Acquire) {
                 state.tools = Some(tools::Dispatcher(crate::app::duplex_tools(models)));
             }
         }
@@ -271,17 +309,21 @@ impl Native {
         let mut check_guard = Instant::now();
         let mut finished = false;
         let mut draining = false;
+        let mut waiting_for_reply = None;
         loop {
-            if crate::listening::recording().as_deref() != Some(pid)
-                || crate::voices::record::rate() != rate {
-                return Err("capture_changed".into());
-            }
+            capture()?;
             if Instant::now() >= check_guard {
                 floor::allow_native(models)?;
                 check_guard = Instant::now() + Duration::from_secs(1);
             }
             if !finished {
-                let command = self.active()?.command();
+                let command = {
+                    let mut state = self.active()?;
+                    if state.haru.as_ref().and_then(|turn| turn.waiting).is_some_and(|at| at.elapsed() >= Duration::from_secs(2)) {
+                        return Err("playback_timeout".into());
+                    }
+                    state.command()
+                };
                 if let Some((reply, command)) = command {
                     let ack = if matches!(command, DuplexCommand::ToolResult { .. }) {
                         // CONTROL waits for its acknowledgement; PCM upload is independent.
@@ -330,6 +372,17 @@ impl Native {
                 None => {}
                 _ => return Err("missing_contract".into()),
             }
+            if reader.haru && !draining {
+                let state = self.active()?;
+                if state.current.is_none() || state.expected.is_some()
+                    || state.current.as_ref().is_some_and(|reply| reply.cut && !reply.done) {
+                    if waiting_for_reply.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(10) {
+                        return Err("duplex_timeout".into());
+                    }
+                } else {
+                    waiting_for_reply = None;
+                }
+            }
             if (draining || self.active()?.session.is_none()) && Instant::now() >= deadline {
                 return Err("duplex_timeout".into());
             }
@@ -339,6 +392,7 @@ impl Native {
 
 // Integrate sample areas in integer ticks so splitting a callback never rounds the clock.
 struct Input {
+    hz: u32,
     rate: u32,
     phase: u32,
     area: f64,
@@ -350,7 +404,7 @@ struct Input {
 impl Input {
     fn new(rate: u32) -> Result<Self, String> {
         if rate == 0 { return Err("invalid_rate".into()); }
-        Ok(Self { rate, phase: 0, area: 0.0, epoch: 0,
+        Ok(Self { hz: 16000, rate, phase: 0, area: 0.0, epoch: 0,
             pending: Vec::new(), blocked: None })
     }
 
@@ -358,7 +412,7 @@ impl Input {
         for &sample in pcm {
             let sample = if silent { 0.0 } else { sample };
             if !sample.is_finite() { return Err("invalid_frame".into()); }
-            let mut ticks = 16000;
+            let mut ticks = self.hz;
             while ticks > 0 {
                 let used = ticks.min(self.rate - self.phase);
                 self.phase += used;
@@ -376,20 +430,21 @@ impl Input {
 
     fn pump(&mut self, native: &Native, from: &Receiver<Vec<f32>>,
         feed: impl FnOnce(&[i16]) -> Result<bool, String>) -> Result<bool, String> {
-        let state = native.active()?;
+        let mut state = native.active()?;
+        let packet = self.hz as usize / 100;
         let epoch = native.mute_epoch.load(Ordering::Acquire);
         if epoch != self.epoch {
             self.pending.fill(0);
             self.area = 0.0;
             // The recorder tap has no timestamps. Never unmute a queued callback.
             while let Ok(pcm) = from.try_recv() {
-                if self.pending.len() > 32000 { return Err("capture_backpressure".into()); }
+                if pcm.len() > self.rate as usize || self.pending.len() > 32000 { return Err("capture_backpressure".into()); }
                 self.append(&pcm, true)?;
             }
             self.epoch = epoch;
         }
         let mut ended = false;
-        while self.pending.len() < 160 && self.blocked.is_none() {
+        while self.pending.len() < packet && self.blocked.is_none() {
             match from.try_recv() {
                 Ok(pcm) if pcm.len() <= self.rate as usize => self.append(&pcm, epoch % 2 == 1)?,
                 Ok(_) => return Err("invalid_frame".into()),
@@ -402,13 +457,14 @@ impl Input {
             }
         }
         if ended && self.pending.is_empty() { return Ok(true); }
-        let count = if self.pending.len() < 160 { self.pending.len() }
-            else { (self.pending.len() / 160 * 160).min(16000) };
+        let count = if self.pending.len() < packet { self.pending.len() }
+            else { (self.pending.len() / packet * packet).min(self.hz as usize) };
         let batch = &mut self.pending[..count];
         if self.blocked.is_none() {
-            for frame in batch.chunks_mut(160) { state.echo.reject(frame); }
+            for frame in batch.chunks_mut(packet) { state.echo.reject(frame); }
         }
         if feed(batch)? {
+            if state.haru.is_some() { state.heard(batch)?; }
             self.pending.drain(..count);
             self.blocked = None;
         } else if self.blocked.get_or_insert_with(Instant::now).elapsed() >= Duration::from_secs(2) {
@@ -429,6 +485,10 @@ struct Echo {
 // Reject a correlated copy, not every quiet sound during output. Keep the room tail across yield.
 impl Echo {
     fn reference(&mut self, samples: &[i16]) {
+        self.remember(samples, 3);
+    }
+
+    fn remember(&mut self, samples: &[i16], ratio: u8) {
         if self.at.is_some_and(|at| at.elapsed() > Duration::from_secs(1)) {
             self.recent.clear();
             self.sum = 0.0;
@@ -437,8 +497,8 @@ impl Echo {
         for &s in samples {
             self.sum += f32::from(s);
             self.phase += 1;
-            if self.phase == 3 {
-                self.recent.push(self.sum / 3.0);
+            if self.phase == ratio {
+                self.recent.push(self.sum / f32::from(ratio));
                 self.phase = 0;
                 self.sum = 0.0;
             }

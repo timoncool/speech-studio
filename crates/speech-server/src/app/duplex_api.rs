@@ -1,5 +1,6 @@
 use super::{component_sessions::{Action, Request}, refuse, AppState};
 use crate::components::amphion::UNIT;
+use crate::engines::duplex::{HARU, HARU_RELEASE, haru_build};
 use crate::speech::{duplex::{Native, NativeBlock, NativeOutput}, stream, talk};
 use acpp_server::{asset::Build, DuplexCommand};
 use axum::{
@@ -12,7 +13,58 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, convert::Infallible, sync::{Arc, Mutex}, time::{Duration, Instant}};
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("duplex_api/tests.rs");
+
+    #[tokio::test]
+    async fn haru_owner_and_forgery() {
+        let root = tempfile::tempdir().unwrap();
+        let owner = AppState::live_player();
+        let session = Arc::new(Session::new(owner.clone(), "input".into()));
+        session.output.lock().unwrap().haru = true;
+        let api = api(root.path(), Sessions(Arc::new(Mutex::new(Some(session.clone())))));
+        let profile = json!({"profile":HARU});
+        let start = owner.request(8797, Method::POST, "/speech/listen", Some(profile)).unwrap();
+        let info = send(&api, start, StatusCode::OK).await;
+        assert_eq!(info["input_rate"], 24000);
+        assert_eq!(info["output_rate"], 24000);
+        assert_eq!(info["profile"], HARU);
+        for mixed in [json!({"profile":HARU,"voice":"../voice.wav"}), json!({"profile":HARU,"engine":"haru"}),
+            json!({"profile":HARU,"live_profile":{}})] {
+            send(&api, external("/speech/listen", mixed, false), StatusCode::BAD_REQUEST).await;
+        }
+        let uri = format!("/speech/live?profile={HARU}&session_id={}&epoch={}",session.id,session.epoch);
+        let stream = api.clone().oneshot(owner.request(8797,Method::GET,&uri,None).unwrap()).await.unwrap();
+        assert_eq!(stream.status(), StatusCode::OK);
+        let block = NativeBlock { attempt: 1, reply: acpp_server::DuplexReply {
+            session: acpp_server::DuplexSession { session_id:"transport".into(), epoch: 4 }, reply_id:"first".into(),
+        }};
+        {
+            let mut output = session.output.lock().unwrap();
+            output.publish(block.clone(), NativeOutput::Start).unwrap();
+            let pcm = output.publish(block, NativeOutput::Pcm48 { from:0, samples:vec![800;3200] }).unwrap();
+            assert_eq!(pcm["sample_rate"], 24000);
+            assert_eq!(pcm["samples"][2100], 800);
+        }
+        let path = "/speech/listen/playback";
+        let body = crate::app::tools::Tool::playback_body(&json!({
+            "session_id":session.id,"epoch":session.epoch,"reply_id":"first","played_frames":2100
+        }));
+        let request = || owner.request(8797, Method::POST, path, Some(body.clone())).unwrap();
+        let mut forged = request();
+        forged.headers_mut().insert("x-speech-agent","1".parse().unwrap());
+        send(&api, forged, StatusCode::FORBIDDEN).await;
+        send(&api, external(path,body.clone(),false), StatusCode::FORBIDDEN).await;
+        let ok = send(&api, request(), StatusCode::OK).await;
+        assert_eq!(ok["played_frames"],2100);
+        send(&api, request(), StatusCode::CONFLICT).await;
+        assert_eq!(session.output.lock().unwrap().reply.as_ref().unwrap().played,2100);
+        drop(stream);
+        let next = Session::new(owner, "input".into());
+        assert!(next.epoch > session.epoch);
+        assert_ne!(next.id, session.id);
+    }
+}
 
 #[derive(Clone)]
 pub struct LivePlayer(Arc<()>);
@@ -43,7 +95,7 @@ impl LivePlayer {
             (&Method::GET, "/speech/live") | (&Method::DELETE, "/speech/listen")
             | (&Method::POST, "/speech/listen" | "/speech/listen/playback" | "/speech/listen/mute"))
             || (method == Method::GET && !uri.query().is_some_and(|query|
-                query.split('&').any(|pair| pair.strip_prefix("profile=") == Some(UNIT))))
+                query.split('&').any(|pair| matches!(pair.strip_prefix("profile="), Some(UNIT | HARU)))))
             || (method == Method::POST && uri.path() == "/speech/listen"
                 && !body.as_ref().is_some_and(|v| native_profile(v) == Ok(true))) {
             return Err("bad_request");
@@ -65,9 +117,12 @@ impl LivePlayer {
 }
 
 pub(super) fn native_profile(body: &Value) -> Result<bool, &'static str> {
+    if matches!(body.get("engine").and_then(Value::as_str), Some(HARU | "haru")) {
+        return Err("bad_live_profile");
+    }
     match body.get("profile") {
         None => Ok(false),
-        Some(profile) if profile == UNIT && body.as_object().is_some_and(|map| map.len() == 1) => Ok(true),
+        Some(profile) if (profile == UNIT || profile == HARU) && body.as_object().is_some_and(|map| map.len() == 1) => Ok(true),
         _ => Err("bad_live_profile"),
     }
 }
@@ -79,6 +134,8 @@ pub(super) struct Receipt {
     epoch: u64,
     reply_id: String,
     played_frames: u64,
+    #[serde(default)]
+    interrupted: bool,
 }
 
 impl Receipt {
@@ -107,6 +164,8 @@ struct Session {
 
 #[derive(Default)]
 struct Output {
+    haru: bool,
+    cutting: bool,
     watching: bool,
     stopped: bool,
     finished: bool,
@@ -135,7 +194,7 @@ impl Session {
     }
 
     fn owns(&self, player: &Option<Extension<LivePlayer>>, headers: &HeaderMap) -> bool {
-        !super::agent::by_agent(headers) && player.as_ref().is_some_and(|Extension(p)| Arc::ptr_eq(&self.owner.0, &p.0))
+        !headers.contains_key("x-speech-agent") && !super::agent::by_agent(headers) && player.as_ref().is_some_and(|Extension(p)| Arc::ptr_eq(&self.owner.0, &p.0))
     }
 
     fn info(&self) -> Response {
@@ -143,8 +202,8 @@ impl Session {
         let reason = output.error.or((output.stopped || output.finished).then_some("session_closed"));
         let status = if reason.is_some() { StatusCode::CONFLICT } else { StatusCode::OK };
         (status, Json(json!({
-            "session_id":self.id, "epoch":self.epoch, "profile":UNIT, "pid":self.pid,
-            "input_rate":16000, "output_rate":48000, "input":"pcm16", "output":"pcm16",
+            "session_id":self.id, "epoch":self.epoch, "profile":if output.haru { HARU } else { UNIT }, "pid":self.pid,
+            "input_rate":if output.haru { 24000 } else { 16000 }, "output_rate":if output.haru { 24000 } else { 48000 }, "input":"pcm16", "output":"pcm16",
             "turn":"native", "muted":self.native.muted(), "live":reason.is_none() && output.seq > 0,
             "starting":reason.is_none() && output.seq == 0,
             "reason_code":reason, "error":reason
@@ -176,6 +235,11 @@ fn backend(name: &str) -> Result<Build, &'static str> {
 }
 
 fn package(st: &AppState) -> Result<(Build, String), &'static str> {
+    selected_package(st, false)
+}
+
+fn selected_package(st: &AppState, haru: bool) -> Result<(Build, String), &'static str> {
+    let (unit, variant) = if haru { ("haru", "q8_0") } else { (UNIT, "fp8") };
     Native::check_guard(&st.models_root).map_err(|reason| match reason.as_str() {
         "owner_gate_unavailable" => "owner_gate_unavailable",
         "text_guard_unavailable" => "text_guard_unavailable",
@@ -185,14 +249,18 @@ fn package(st: &AppState) -> Result<(Build, String), &'static str> {
     let sessions = crate::model_storage::sessions(&st.repo_root);
     let inventory = sessions.diagnostics();
     let generations = inventory["generations"].as_array().ok_or("invalid_selection")?;
-    let selected = generations.iter().find(|row| row["unit"] == UNIT && row["selected"] == true
-        && row["variant"] == "fp8").ok_or("missing_release")?;
+    let selected = generations.iter().find(|row| row["unit"] == unit && row["selected"] == true
+        && row["variant"] == variant).ok_or("missing_release")?;
     let release = selected["release"].as_str().ok_or("missing_release")?;
     let plan = sessions.prepare(Request {
-        unit_id: UNIT.into(), release_id: release.into(), variant: "fp8".into(),
+        unit_id: unit.into(), release_id: release.into(), variant: variant.into(),
         digest: sessions.catalogue().digest(), action: Action::Select, offline: true,
     }).map_err(|_| "missing_contract")?;
     let [variant] = plan.selection().builds() else { return Err("missing_contract") };
+    if haru {
+        if release != HARU_RELEASE || variant.backend != "any" { return Err("generation_changed"); }
+        return Ok((haru_build(&st.models_root)?, release.to_owned()));
+    }
     Ok((backend(&variant.backend)?, release.to_owned()))
 }
 
@@ -206,16 +274,32 @@ pub(super) async fn start(
         Err(e) => return refuse(StatusCode::BAD_REQUEST, e, e),
     };
     if !native {
+        {
+            let mut slot = sessions.0.lock().unwrap();
+            if let Some(session) = slot.as_ref() {
+                let output = session.output.lock().unwrap();
+                if output.haru && !output.stopped && !output.finished { return unavailable("busy"); }
+                let finished_haru = output.haru && (output.stopped || output.finished);
+                drop(output);
+                if finished_haru { slot.take(); }
+            }
+        }
         return talk::listen_start(State(st), headers, body).await;
     }
+    let haru = body.as_ref().is_some_and(|v| v.0["profile"] == HARU);
+    let unavailable = |reason: &'static str| {
+        if !haru { return unavailable(reason); }
+        (StatusCode::CONFLICT, Json(json!({"error":reason,"reason_code":reason,"profile":HARU,"live":false}))).into_response()
+    };
     {
         let mut slot = sessions.0.lock().unwrap();
         if let Some(session) = slot.as_ref() {
             let closed = {
                 let output = session.output.lock().unwrap();
+                if output.haru != haru && !output.finished && !output.stopped { return unavailable("busy"); }
                 output.finished || output.stopped
             };
-            if !closed || player.is_none() || super::agent::by_agent(&headers) {
+            if !closed || player.is_none() || headers.contains_key("x-speech-agent") || super::agent::by_agent(&headers) {
                 return session.info();
             }
             slot.take();
@@ -223,15 +307,16 @@ pub(super) async fn start(
     }
     let Some(pid) = crate::listening::recording() else { return unavailable("mic_off") };
     let Some(Extension(owner)) = player else { return denied() };
-    if super::agent::by_agent(&headers) { return denied(); }
+    if headers.contains_key("x-speech-agent") || super::agent::by_agent(&headers) { return denied(); }
     if crate::listening::recognition::state()["running"] == true { return unavailable("busy"); }
     let check = st.clone();
-    let (build, release) = match tokio::task::spawn_blocking(move || package(&check)).await {
+    let (build, release) = match tokio::task::spawn_blocking(move || if haru { selected_package(&check, true) } else { package(&check) }).await {
         Ok(Ok(pair)) => pair,
         Ok(Err(reason)) => return unavailable(reason),
         Err(_) => return unavailable("probe_failed"),
     };
     let session = Arc::new(Session::new(owner, pid));
+    session.output.lock().unwrap().haru = haru;
     {
         let mut slot = sessions.0.lock().unwrap();
         if slot.is_some() { return unavailable("busy"); }
@@ -260,11 +345,23 @@ pub(super) async fn playback(
     let mut output = session.output.lock().unwrap();
     if !output.watching || output.stopped || output.finished || session.id != receipt.session_id
         || session.epoch != receipt.epoch { return unavailable("stale_session"); }
+    let cutting = output.cutting;
+    let haru = output.haru;
+    if receipt.interrupted != cutting { return unavailable("stale_reply"); }
     let Some(reply) = output.reply.as_mut().filter(|r| r.block.reply.reply_id == receipt.reply_id)
         else { return unavailable("stale_reply") };
     if !(reply.played..=reply.issued).contains(&receipt.played_frames) {
         return unavailable("invalid_played_frames");
     }
+    if cutting {
+        if session.native.cut_receipt(&reply.block, receipt.played_frames).is_err() {
+            return unavailable("stale_reply");
+        }
+        output.reply = None;
+        output.cutting = false;
+        return Json(json!({"played_frames":receipt.played_frames})).into_response();
+    }
+    if haru && receipt.played_frames == reply.played { return unavailable("invalid_played_frames"); }
     reply.played = receipt.played_frames;
     Json(json!({"played_frames":reply.played})).into_response()
 }
@@ -282,7 +379,12 @@ impl Output {
                 let reply = self.reply.as_mut().filter(|r| r.block == block).ok_or("stale_reply")?;
                 if reply.issued != from { return Err("invalid_output_offset"); }
                 reply.issued += samples.len() as u64;
-                json!({"kind":"pcm","sample_rate":48000,"frame_index":from,"samples":samples})
+                json!({"kind":"pcm","sample_rate":if self.haru { 24000 } else { 48000 },"frame_index":from,"samples":samples})
+            }
+            NativeOutput::Cut { played } if self.haru => {
+                if !self.reply.as_ref().is_some_and(|r| r.block == block) { return Err("stale_reply"); }
+                self.cutting = true;
+                json!({"kind":"yield","played_frames":played,"receipt_required":true})
             }
             NativeOutput::Cut { played } => {
                 self.reply = None;
@@ -332,7 +434,7 @@ pub(super) async fn events(
     headers: HeaderMap, Query(q): Query<HashMap<String, String>>,
 ) -> Response {
     let Some(profile) = q.get("profile") else { return stream::events(Query(q)).await };
-    if profile != UNIT { return refuse(StatusCode::BAD_REQUEST, "bad_live_profile", "profile"); }
+    if profile != UNIT && profile != HARU { return refuse(StatusCode::BAD_REQUEST, "bad_live_profile", "profile"); }
     let Some(session) = sessions.0.lock().unwrap().clone() else { return unavailable("session_closed") };
     if !session.owns(&player, &headers) { return denied(); }
     if q.get("session_id") != Some(&session.id) || q.get("epoch") != Some(&session.epoch.to_string()) {
@@ -340,6 +442,7 @@ pub(super) async fn events(
     }
     {
         let mut output = session.output.lock().unwrap();
+        if output.haru != (profile == HARU) { return unavailable("stale_session"); }
         if output.watching || output.stopped { return unavailable("busy"); }
         output.watching = true;
     }

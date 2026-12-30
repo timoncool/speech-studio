@@ -24,10 +24,14 @@ pub(super) fn register() -> Vec<Registration> {
             if row["release_id"] != REVISION {
                 return Err("generation_changed");
             }
-            // A model protocol is not an authorized studio.duplex.v1 consumer.
-            Err("consumer_unavailable")
+            if row["variant"] != "q8_0" || row["actual_device"].as_str().is_none_or(str::is_empty)
+                || row["session_options"]["haru.weight_type"] != "native"
+                || row["output_rate"] != 24000 || row["files"] != serde_json::json!(["weights"]) {
+                return Err("consumer_unavailable");
+            }
+            Ok(())
         },
-        handler: Handler::Duplex(|_, _| Err("consumer_unavailable")),
+        handler: Handler::Duplex(|_, _| Err("live_session_required")),
     }]
 }
 
@@ -145,6 +149,16 @@ mod tests {
             let result = slots::resolve::<slots::Duplex>("haru", std::slice::from_ref(&changed), &selection, old);
             assert_eq!(result.err(), Some(reason));
         }
+        let mut ready = row.clone();
+        ready["variant"] = json!("q8_0");
+        ready["actual_device"] = json!("cpu");
+        ready["session_options"] = json!({"haru.weight_type":"native"});
+        ready["output_rate"] = json!(24000);
+        let bound = slots::resolve::<slots::Duplex>("haru", std::slice::from_ref(&ready), &selection, None)
+            .unwrap().unwrap();
+        ready["actual_device"] = json!("other");
+        assert_eq!(slots::resolve::<slots::Duplex>("haru", &[ready], &selection, Some(bound.snapshot())).err(),
+            Some("generation_changed"));
         slots::describe(std::slice::from_mut(&mut row));
         assert!(row.get("profile_slug").is_none());
     }
