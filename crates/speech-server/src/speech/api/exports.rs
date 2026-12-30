@@ -1375,13 +1375,19 @@ mod epub_publication_tests {
         let (status, _, manifest_bytes) = call(&app, request(Method::GET, &manifest_path, None, &[])).await;
         assert_eq!(status, StatusCode::OK);
         let downloaded_manifest = String::from_utf8(manifest_bytes.to_vec()).unwrap();
-        let (sum, name) = downloaded_manifest.trim_end_matches('\n').split_once("  ").unwrap();
+        let sources = result["sources_file"].as_str().unwrap();
+        let entries: Vec<_> = downloaded_manifest.lines().collect();
+        assert_eq!(entries.len(), 2);
+        let (sum, name) = entries[0].split_once("  ").unwrap();
         assert_eq!(name, file);
+        let (report_sum, report_name) = entries[1].split_once("  ").unwrap();
+        assert_eq!(report_name, sources);
+        assert_eq!(crate::setup::sha256_file(&exports.join(sources), &|| false).unwrap().unwrap(), report_sum);
         let downloaded_copy = copies.join("downloaded.epub");
         fs::write(&downloaded_copy, &downloaded).unwrap();
         assert_eq!(crate::setup::sha256_file(&downloaded_copy, &|| false).unwrap().unwrap(), sum);
 
-        for (source, target) in [(file, "saved.epub"), (manifest, "saved.sha256")] {
+        for (source, target) in [(file, "saved.epub"), (sources, "saved.sources.json"), (manifest, "saved.sha256")] {
             let destination = copies.join(target);
             let (status, saved) = json_call(&app, Method::POST, &format!("/projects/{pid}/save-export"),
                 Some(json!({ "file": source, "path": destination }))).await;
@@ -1391,9 +1397,10 @@ mod epub_publication_tests {
         let folder = copies.join("both");
         fs::create_dir_all(&folder).unwrap();
         let (status, saved) = json_call(&app, Method::POST, &format!("/projects/{pid}/exports-to-folder"),
-            Some(json!({ "files": [file, manifest], "folder": folder }))).await;
+            Some(json!({ "files": [file, sources, manifest], "folder": folder }))).await;
         assert_eq!(status, StatusCode::OK, "{saved}");
         assert_eq!(fs::read(folder.join(file)).unwrap(), on_disk);
+        assert_eq!(fs::read(folder.join(sources)).unwrap(), fs::read(exports.join(sources)).unwrap());
         assert_eq!(fs::read(folder.join(manifest)).unwrap(), fs::read(exports.join(manifest)).unwrap());
         assert_eq!(fs::read(exports.join("Previous.epub")).unwrap(), old.0);
         assert_eq!(fs::read(exports.join("Previous.sha256")).unwrap(), old.1);

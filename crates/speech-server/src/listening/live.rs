@@ -1272,7 +1272,7 @@ trait LiveRequests {
     type Request;
 
     fn key(&self) -> &str;
-    fn resolve(&self, held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String>;
+    fn resolve(&self, held: &MutexGuard<'_, ()>, stop: &LiveStop) -> Result<Arc<Self::Server>, String>;
     fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String>;
     fn feed(&self, live: &mut Self::Request, pcm: &[f32]) -> Result<StreamText, String>;
     fn finish(&self, live: Self::Request) -> Result<String, String>;
@@ -1293,8 +1293,8 @@ impl LiveRequests for ServerRequests {
         self.plan.key()
     }
 
-    fn resolve(&self, _held: &MutexGuard<'_, ()>) -> Result<Arc<Self::Server>, String> {
-        self.plan.instance()
+    fn resolve(&self, held: &MutexGuard<'_, ()>, stop: &LiveStop) -> Result<Arc<Self::Server>, String> {
+        self.plan.resolve_stream(held, stop)
     }
 
     fn open(&self, server: &Arc<Self::Server>) -> Result<Self::Request, String> {
@@ -1343,7 +1343,7 @@ impl<R: LiveRequests> ServerStream<R> {
         // Auto opens at the first feed, possibly during the single nonblocking flush on finish.
         if !auto {
             let held = crate::engines::asr::recognition_gate(requests.key(), Some(stop))?;
-            requests.resolve(&held)?;
+            requests.resolve(&held, stop)?;
         }
         Ok(Self { requests, active: None, last: None })
     }
@@ -1352,7 +1352,7 @@ impl<R: LiveRequests> ServerStream<R> {
         let mut active = match self.active.take() {
             Some(active) => active,
             None => open_live_request(self.requests.key(), stop, |held| {
-                let server = self.requests.resolve(held)?;
+                let server = self.requests.resolve(held, stop)?;
                 if stop.switched() {
                     return Err(crate::jobs::CANCELLED.to_string());
                 }
@@ -2070,7 +2070,7 @@ mod tests {
             self.key
         }
 
-        fn resolve(&self, _held: &MutexGuard<'_, ()>) -> Result<Arc<u32>, String> {
+        fn resolve(&self, _held: &MutexGuard<'_, ()>, _stop: &LiveStop) -> Result<Arc<u32>, String> {
             assert!(acpp::try_one_at_a_time(self.key).is_none());
             self.resolutions.set(self.resolutions.get() + 1);
             if let Some(stop) = &self.switch {
@@ -2109,6 +2109,144 @@ mod tests {
         fn defer_unload(&self, server: Arc<u32>) {
             self.unloaded.send(server).unwrap();
         }
+    }
+
+    #[test]
+    fn pinned_stream_reopens_only_between_phrases_and_rejects_changed_inputs() {
+        use crate::engines::asr::LiveInstance;
+        use acpp_server::{asset::Build, ServerConfig};
+
+        struct Process {
+            config: ServerConfig,
+            alive: AtomicBool,
+            unloaded: std::sync::mpsc::Sender<usize>,
+            pid: usize,
+        }
+
+        struct Requests {
+            plan: ServerPlan,
+            live: LiveInstance<Process>,
+            running: Arc<Process>,
+            cancel: bool,
+            resolutions: std::cell::Cell<usize>,
+        }
+
+        impl LiveRequests for Requests {
+            type Server = Process;
+            type Request = String;
+
+            fn key(&self) -> &str { self.plan.key() }
+
+            fn resolve(&self, held: &MutexGuard<'_, ()>, stop: &LiveStop) -> Result<Arc<Process>, String> {
+                self.live.resolve(&self.plan, held, stop, |gate| {
+                    assert!(std::ptr::eq(held, gate));
+                    assert!(acpp::try_one_at_a_time(self.key()).is_none());
+                    self.resolutions.set(self.resolutions.get() + 1);
+                    if self.cancel { stop.stopped.store(true, Ordering::Release); }
+                    Ok(self.running.clone())
+                }, |process| &process.config, |process| process.alive.load(Ordering::Acquire))
+            }
+
+            fn open(&self, server: &Arc<Process>) -> Result<String, String> {
+                assert!(!self.cancel);
+                assert!(Arc::ptr_eq(server, &self.running));
+                Ok(server.pid.to_string())
+            }
+
+            fn feed(&self, live: &mut String, _: &[f32]) -> Result<StreamText, String> {
+                assert!(acpp::try_one_at_a_time(self.key()).is_none());
+                live.push('.');
+                Ok((live.clone(), Vec::new()))
+            }
+
+            fn finish(&self, live: String) -> Result<String, String> {
+                assert!(acpp::try_one_at_a_time(self.key()).is_none());
+                Ok(live)
+            }
+
+            fn defer_unload(&self, server: Arc<Process>) { drop(server); }
+        }
+
+        let stop = Arc::new(LiveStop::default());
+        let cancel = stop.clone();
+        let (done, completed) = channel();
+        let listener = std::thread::spawn(move || {
+            let temp = tempfile::tempdir().unwrap();
+            let root = temp.path();
+            let models = root.join("models");
+            std::fs::create_dir(&models).unwrap();
+            let key = "test-live-pinned-reconnect";
+            let selection = json!({"asr_backend":"gpu", "device_selection":{
+                "asr_backend":{"backend":"gpu","indexed":true,"target":key}}});
+            std::fs::write(models.join("active.json"), selection.to_string()).unwrap();
+            let id = acpp::live_id(acpp::GIGAAM_MULTILINGUAL).unwrap();
+            let snapshot = Sessions::pin_live(root, &models).unwrap();
+            let plan = ServerPlan::new(root, &models, Build::Cuda13, id, snapshot).unwrap();
+            assert_eq!(plan.key(), key);
+            let weights = models.join("fixture");
+            std::fs::write(&weights, b"one").unwrap();
+            let entry = acpp::giga_live(id, &weights, None, 320).unwrap();
+            let mut config = acpp::config(root, vec![entry], plan.build);
+            let tools = root.join(plan.build.folder());
+            std::fs::create_dir(&tools).unwrap();
+            config.exe = tools.join("program");
+            std::fs::write(&config.exe, b"program").unwrap();
+            let (unloaded, received) = channel();
+            let process = |pid, config| Arc::new(Process {
+                pid, config, alive: AtomicBool::new(true), unloaded: unloaded.clone(),
+            });
+            let running = process(1, config.clone());
+            let live = LiveInstance::new(&plan, running.clone(), |server| &server.config,
+                |server, _| server.unloaded.send(server.pid).unwrap()).unwrap();
+            let requests = Requests { plan, live, running, cancel: false, resolutions: 0.into() };
+            let mut stream = ServerStream::new(requests, false, &stop).unwrap();
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "1.");
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "1..");
+            assert_eq!(stream.finish().unwrap(), "1..");
+            assert_eq!(stream.requests.resolutions.get(), 2);
+            assert!(acpp::try_one_at_a_time(key).is_some());
+            stream.requests.running.alive.store(false, Ordering::Release);
+            config.data_dir.push("replacement");
+            stream.requests.running = process(2, config.clone());
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "2.");
+            assert_eq!(stream.finish().unwrap(), "2.");
+            assert_eq!(stream.feed(&[], &stop).unwrap().0, "2.");
+            assert_eq!(stream.finish().unwrap(), "2.");
+            assert!(received.try_recv().is_err());
+
+            let mut moved = selection.clone();
+            moved["device_selection"]["asr_backend"]["target"] = "test-other-card".into();
+            std::fs::write(models.join("active.json"), moved.to_string()).unwrap();
+            let before = stream.requests.resolutions.get();
+            assert_eq!(stream.feed(&[], &stop).unwrap_err(), "selection_changed");
+            assert_eq!(stream.requests.resolutions.get(), before);
+            std::fs::write(models.join("active.json"), selection.to_string()).unwrap();
+            stream.requests.running.alive.store(false, Ordering::Release);
+            assert_eq!(stream.feed(&[], &stop).unwrap_err(), "generation_changed");
+            let mut other = config.clone();
+            other.device += 1;
+            stream.requests.running = process(3, other);
+            assert_eq!(stream.feed(&[], &stop).unwrap_err(), "generation_changed");
+            assert_eq!(received.try_recv().unwrap(), 3);
+            stream.requests.running = process(4, config);
+            stream.requests.cancel = true;
+            assert_eq!(stream.feed(&[], &stop).unwrap_err(), crate::jobs::CANCELLED);
+            assert_eq!(received.try_recv().unwrap(), 4);
+            assert_eq!(stream.last.as_ref().unwrap().pid, 2);
+            let resolutions = stream.requests.resolutions.get();
+            std::fs::write(weights, b"changed").unwrap();
+            assert_eq!(stream.feed(&[], &LiveStop::default()).unwrap_err(), "generation_changed");
+            assert_eq!(stream.requests.resolutions.get(), resolutions);
+            drop(stream);
+            assert_eq!(received.try_recv().unwrap(), 2);
+            assert!(received.try_recv().is_err());
+            assert!(acpp::try_one_at_a_time(key).is_some());
+            done.send(()).unwrap();
+        });
+        let result = completed.recv_timeout(Duration::from_secs(5));
+        if result.is_err() { cancel.finish(); }
+        listener.join().unwrap();
+        result.expect("pinned stream waited for its own gate");
     }
 
     #[test]

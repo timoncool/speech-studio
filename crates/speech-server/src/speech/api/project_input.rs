@@ -52,7 +52,7 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
             if project.settings.drama_ipa_mode != mode {
                 return refuse(StatusCode::CONFLICT, "request_conflict", "drama_ipa_mode");
             }
-            return Json(json!({ "project_id": pid, "project": shown(&p, &project), "existing": true })).into_response();
+            return Json(json!({ "project_id": pid, "project": shown(&p, &pid, &project), "existing": true })).into_response();
         }
     }
     let files: Vec<(String, String)> = body
@@ -140,7 +140,8 @@ pub async fn create(State(st): State<AppState>, Json(body): Json<Value>) -> Resp
         let summary = applied_limit.map(|limit| sp::block_chars_summary(project.blocks(), limit));
         let pid = sp::new_id();
         crate::speech::save(&p.workspace, &pid, &project)?;
-        Ok((pid, shown(&p, &project), summary))
+        let view = shown(&p, &pid, &project);
+        Ok((pid, view, summary))
     }))
     .await);
     match res {
@@ -219,7 +220,7 @@ pub async fn replace_text(State(st): State<AppState>, AxPath(pid): AxPath<String
             crate::speech::acting::check_transition(project, &replacement, false, &Default::default())?;
             *project = replacement;
             Ok(())
-        }).map(|(_, project)| shown(&p, &project))
+        }).map(|(_, project)| shown(&p, &pid, &project))
     }))
     .await);
     match res {
@@ -435,7 +436,8 @@ pub async fn from_subtitles(State(st): State<AppState>, mut multipart: axum::ext
             let project = sp::from_cues(&title, &cues, &t!("speech-narrator"));
             let pid = sp::new_id();
             crate::speech::save(&p.workspace, &pid, &project)?;
-            Ok((pid, shown(&p, &project)))
+            let view = shown(&p, &pid, &project);
+            Ok((pid, view))
         })
         .await,
     );

@@ -528,9 +528,11 @@ fn select_export<'a>(
     let keys = selected_keys(p, project, &selected).map_err(ExportSelectionError::Dictionary)?;
     let mut kept = std::collections::HashSet::new();
     let mut problems = Vec::new();
+    let mut sources = alignment::SourceRead::default();
     for b in &blocks {
         let state = match sp::status_for(project, b, &keys[&b.id]) {
             "skipped" => continue,
+            "ready" if sources.stale(p, pid, project, b, &keys[&b.id]) => "stale",
             "ready" => {
                 let take = selected_take(b)?;
                 if sp::active_approved(b) && take.key != keys[&b.id] {

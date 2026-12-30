@@ -10,14 +10,19 @@ const first: ChatEntry = { role: "assistant", id: "a", text: original, error: nu
   tools: [{ id: "tool", name: "private", args: { secret: true }, summary: "internal", state: "ok" }] };
 const second = { ...first, id: "b", text: "Другой ответ" };
 const engine = "supertonic";
-const started = { session: "one", engine, voice: null };
+const started = { session: "one", engine, voice: null, local_reading: true };
+const local_reading = { engine, default_engine: false, voice: null, model_profile: null };
 const start = vi.fn(async () => Response.json(started));
 const send = vi.fn(async () => Response.json({ voicing: 1 }));
 const writes: unknown[] = [];
 let chosen: string;
+let voice: string | null;
+let params: unknown;
 
 beforeEach(() => {
   chosen = engine;
+  voice = null;
+  params = null;
   writes.length = 0;
   start.mockClear();
   send.mockClear();
@@ -29,7 +34,7 @@ beforeEach(() => {
     if (method !== "GET") writes.push([method, path, init?.body ? JSON.parse(String(init.body)) : null]);
     if (path === "chat/models") return Response.json({ assistant: "agent", agent_connected: true, agent_polling: true, models: [], default: null, has_key: false });
     if (path === "engines") return Response.json({ engines: [{ id: chosen, name: chosen, unavailable: null }] });
-    if (path === "speech/say/voice" && method === "GET") return Response.json({ engine: chosen, voice: null, params: null });
+    if (path === "speech/say/voice" && method === "GET") return Response.json({ engine: chosen, voice, params });
     if (path === "speech/say" && method === "POST") return start();
     if (/^speech\/say\/(one|two)$/.test(path)) {
       if (method === "DELETE") return Response.json({ stopped: path.split("/").at(-1) });
@@ -65,7 +70,7 @@ it.each(["markdown", "literal"])("reads only the selected raw answer on demand (
   });
   expect(writes).toEqual([]);
   await view.click();
-  expect(writes).toEqual([["POST", "speech/say", { reading: mode }], ["POST", "speech/say/one", { text: original, end: true }]]);
+  expect(writes).toEqual([["POST", "speech/say", { reading: mode, local_reading }], ["POST", "speech/say/one", { text: original, end: true }]]);
   expect(view.container.textContent).toContain("https://hidden.invalid/path");
   expect(useChatStore.getState().entries).toBe(entries);
   expect(entries[1]!.text).toBe(original);
@@ -108,8 +113,35 @@ it.each(["openrouter", "unknown"])("blocks %s before start", async id => {
   expect(writes).toEqual([]);
 });
 
-it("cancels a changed engine before sending text", async () => {
-  start.mockResolvedValueOnce(Response.json({ ...started, engine: "google" }));
+it.each(["voice", "profile", "cloud"])("rejects a changed %s before opening a session", async change => {
+  const view = await panel();
+  if (change === "voice") voice = "other";
+  if (change === "profile") params = { model_profile: { route_id: "other", session: {}, request: {} } };
+  if (change === "cloud") chosen = "google";
+  await view.click();
+  expect(writes).toEqual([]);
+  expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+});
+
+it("does not submit text if another window selects cloud during start", async () => {
+  const model_profile = { route_id: "local", session: {}, request: {} };
+  params = { model_profile };
+  voice = "reader";
+  start.mockImplementationOnce(async () => {
+    chosen = "openrouter";
+    return Response.json({ ...started, voice });
+  });
+  const view = await panel();
+  await view.click();
+  expect(writes).toEqual([
+    ["POST", "speech/say", { reading: "markdown", local_reading: { ...local_reading, voice, model_profile } }],
+    ["DELETE", "speech/say/one", null],
+  ]);
+  expect(view.container.querySelector('[role="alert"]')).toBeTruthy();
+});
+
+it.each([{ engine: "google" }, { voice: "other" }, { local_reading: undefined }])("cancels an unconfirmed route %j before sending text", async mismatch => {
+  start.mockResolvedValueOnce(Response.json({ ...started, ...mismatch }));
   const view = await panel();
   await view.click();
   expect(send).not.toHaveBeenCalled();

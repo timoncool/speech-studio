@@ -328,10 +328,17 @@ export type ReferenceBindingFailure = "unknown_file";
 export type QualityReport = { total: number; ready: number; checked: number; passed: number; failed: number; unchecked: string[]; light: QualityLight; green: number; amber: number; worst: QualityTake[]; reference_hints?: ReferenceHint[] };
 
 function putProject(pid: string, project: SpeechProject, base?: number) {
-  const { status: _status, _managed_takes, ...body } = project;
+  // The dictionary is managed by its own writer. The editor holds only a placeholder.
+  const { status: _status, _managed_takes, dictionary: _dictionary, ...body } = project;
+  void _dictionary;
   void _status;
   void _managed_takes;
-  return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) });
+  return sendCoded<SpeechProject>("PUT", `/projects/${pid}`, body, base === undefined ? undefined : { "x-project-rev": String(base) })
+    .then(saved => {
+      // Preserve the revision-bearing object even for a server echoing a thin request.
+      saved.dictionary ??= [];
+      return saved;
+    });
 }
 
 function sameReference(left: OwnRef | null | undefined, right: OwnRef) {

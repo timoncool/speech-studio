@@ -2729,6 +2729,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn manual_trim_checks_the_open_voice_before_cut_and_at_publication() {
+        let (tmp, p) = fixture();
+        let dir = tmp.path();
+        let revision = lib::voice_revision(dir, "A").unwrap();
+        let body = json!({"name":"A","start":0.1,"end":2.5,"expected_voice_revision":revision});
+        let reject = |request: &Value| apply_selected(&p, request, None, convert_wav,
+            |_, _, _, _| panic!("cut rejected input"), |_| panic!("published rejected input"));
+        for invalid in [json!(null), json!(1), json!(""), json!("a".repeat(63)), json!("g".repeat(64))] {
+            let mut request = body.clone();
+            request["expected_voice_revision"] = invalid;
+            assert_eq!(reject(&request).status(), StatusCode::BAD_REQUEST);
+        }
+        let mut mixed = body.clone();
+        mixed["source"] = json!("current");
+        mixed["expected_revision"] = selected(&p, "current")["revision"].clone();
+        assert_eq!(reject(&mixed).status(), StatusCode::BAD_REQUEST);
+        let mut stale = body.clone();
+        stale["expected_voice_revision"] = json!("0".repeat(64));
+        assert_changed(reject(&stale)).await;
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), revision);
+        let mut replacement = None;
+        let response = apply_selected(&p, &body, None, convert_wav, |src, dst, start, end| {
+            cut_wav(src, dst, start, end)?;
+            lib::write_transcript(dir, "A", "new manual text")?;
+            replacement = Some(lib::voice_revision(dir, "A")?);
+            Ok(())
+        }, |_| panic!("published over an edit"));
+        assert_changed(response).await;
+        let mut reopened = body.clone();
+        reopened["expected_voice_revision"] = json!(replacement.unwrap());
+        assert_eq!(reopened["expected_voice_revision"], lib::voice_revision(dir, "A").unwrap());
+        crate::audio::wavio::write_mono_f32(&dir.join("A.wav"), &vec![0.4; 48_000], 16_000).unwrap();
+        let latest = lib::voice_revision(dir, "A").unwrap();
+        assert_changed(reject(&reopened)).await;
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), latest);
+        assert!(!dir.join(".originals").exists());
+
+        let mut fresh = body.clone();
+        fresh["expected_voice_revision"] = json!(latest);
+        let mut events = Vec::new();
+        let saved = apply_selected(&p, &fresh, None, convert_wav, cut_wav, |event| {
+            events.push(event);
+            true
+        });
+        assert_eq!(saved.status(), StatusCode::OK);
+        assert_eq!(response_json(saved).await["voice"], lib::versioned(dir, "A").unwrap());
+        assert_eq!(events, vec![json!({"changed":"voices"})]);
+        assert_eq!(lib::voice_revision(&dir.join(".originals"), "A").unwrap(), latest);
+        let committed = lib::voice_revision(dir, "A").unwrap();
+        assert_changed(reject(&fresh)).await;
+        assert_eq!(lib::voice_revision(dir, "A").unwrap(), committed);
+        assert_eq!(lib::voice_revision(&dir.join(".originals"), "A").unwrap(), latest);
+    }
+
+    #[tokio::test]
     async fn protected_reference_options_cannot_fall_through_to_a_manual_cut() {
         let (tmp, p) = fixture();
         let dir = tmp.path();
@@ -4576,9 +4631,20 @@ fn apply_selected(
     if !(start >= 0.0 && start < end && end.is_finite()) {
         return invalid();
     }
-    let result = if ["source", "expected_revision", "keep_as"].iter().all(|key| body.get(*key).is_none()) {
-        lib::trim(&p.voices_dir, &name, start, end, cut)
+    let manual = selected.is_none() && ["source", "expected_revision", "keep_as", "job_id", "index"]
+        .iter().all(|key| body.get(*key).is_none());
+    let result = if manual {
+        match body.get("expected_voice_revision") {
+            None => lib::trim(&p.voices_dir, &name, start, end, cut),
+            Some(Value::String(s)) if s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                lib::trim_expected(&p.voices_dir, &name, start, end, Some(&s.to_ascii_lowercase()), cut)
+            }
+            _ => return invalid(),
+        }
     } else {
+        if body.get("expected_voice_revision").is_some() {
+            return invalid();
+        }
         let Some(source @ ("current" | "original")) = body["source"].as_str() else { return invalid() };
         let Some(expected) = body["expected_revision"].as_str() else { return invalid() };
         if expected.len() != 64 || !expected.bytes().all(|c| c.is_ascii_hexdigit()) {

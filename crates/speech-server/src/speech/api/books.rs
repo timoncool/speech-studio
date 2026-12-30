@@ -429,9 +429,9 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
     let operations = st.book_operations.clone();
     let done = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         #[cfg(test)]
-        let shown = |paths: &super::SpeechPaths, project: &sp::SpeechProject| {
+        let shown = |paths: &super::SpeechPaths, pid: &str, project: &sp::SpeechProject| {
             if let Some(probe) = &probe { probe("shown"); }
-            shown(paths, project)
+            shown(paths, pid, project)
         };
         op.check()?;
         let bytes = fs::read(src.join("book.json")).map_err(|e| e.to_string())?;
@@ -599,7 +599,8 @@ pub async fn from_book(State(st): State<AppState>, request: Request) -> Response
             tracing::warn!("committed book preview cleanup failed: {error}");
         }
         if let Some(project) = project {
-            answer["project"] = shown(&p, &project);
+            let pid = answer["project_id"].as_str().ok_or("missing project id")?;
+            answer["project"] = shown(&p, pid, &project);
         }
         Ok(answer)
     })).await);

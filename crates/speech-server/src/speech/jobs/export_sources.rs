@@ -287,6 +287,73 @@ mod tests {
     }
 
     #[test]
+    fn epub_reports_only_audible_selected_recordings_and_preserves_a_racing_report() {
+        use super::super::{epub_overlay, takes_dir, SR};
+        let root = tempfile::tempdir().unwrap();
+        let (p, pid, mut project) = epub_overlay::test_ready_project(
+            root.path(), "Book", "# Outside\nOther.\n# Inside\nPrivateWords.\n\nHidden.\n\nSilent.\n\nLegacy.",
+        );
+        project.chapters[0].blocks[0].takes[0].origin = Some(origin("audio8", "a"));
+        let blocks = &mut project.chapters[1].blocks;
+        blocks[0].speaker = "PrivateRole".into();
+        blocks[0].takes[0].voice = "PrivateVoice".into();
+        blocks[0].takes[0].origin = Some(origin("drama3", "c"));
+        blocks[0].takes[0].key = "old".into();
+        blocks[1].hidden = true;
+        blocks[1].takes[0].origin = Some(origin("audio8", "b"));
+        let silent = &mut blocks[2].takes[0];
+        silent.origin = Some(origin("audio8", "d"));
+        let path = takes_dir(&p, &pid).join(&silent.file);
+        crate::audio::wavio::write_mono_f32(&path, &vec![0.0; (silent.duration * SR as f64) as usize], SR).unwrap();
+        silent.bytes = fs::metadata(path).unwrap().len();
+        crate::speech::save(&p.workspace, &pid, &project).unwrap();
+        let opts = ExportOpts {
+            format: "epub".into(), chapter: Some(project.chapters[1].id.clone()), ..options()
+        };
+        let result = epub_overlay::export(&p, &pid, &opts, &|_| {}).unwrap();
+        let dir = p.workspace.join(&pid).join("exports");
+        let file = result["file"].as_str().unwrap();
+        let stem = file.strip_suffix(".epub").unwrap();
+        assert!(crate::speech::naming::safe_file(file));
+        assert_eq!(result["manifest"], format!("{stem}.sha256"));
+        assert_eq!(result["sources_file"], format!("{stem}.sources.json"));
+        let report = dir.join(result["sources_file"].as_str().unwrap());
+        let raw = fs::read_to_string(&report).unwrap();
+        for private in ["PrivateWords", "PrivateRole", "PrivateVoice", "audio8", &"c".repeat(64)] {
+            assert!(!raw.contains(private) && !result.to_string().contains(private));
+        }
+        let data: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(data["schema_version"], 1);
+        assert_eq!(data["outputs"], json!([{"id":1, "sources":data["sources"]}]));
+        assert_eq!(data["sources"].as_array().unwrap().len(), 2);
+        let known = &data["sources"][0];
+        assert_eq!(known["model"], "drama3");
+        assert_eq!(known["reference_id"], "ref-1");
+        assert_eq!(known["kept"], true);
+        assert_eq!(known["count"], 1);
+        assert_eq!(data["sources"][1]["state"], "unknown");
+        assert_eq!(data["sources"][1]["count"], 1);
+
+        let foreign = dir.join(format!("{stem} (2).sources.json"));
+        let collision = foreign.clone();
+        let failure = epub_overlay::with_publication_hook(Some(std::sync::Arc::new(move |stage| {
+            if stage == "between" {
+                fs::write(&collision, b"foreign").unwrap();
+            }
+            Ok(())
+        })), || epub_overlay::export(&p, &pid, &opts, &|_| {}));
+        assert!(failure.is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign");
+        assert_eq!(fs::read_to_string(&report).unwrap(), raw);
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 4);
+        let manifest = dir.join(result["manifest"].as_str().unwrap());
+        let verify = || epub_overlay::verify_manifest_pair(&p.workspace, &pid, &mut fs::File::open(&manifest).unwrap());
+        verify().unwrap();
+        fs::write(report, b"changed").unwrap();
+        assert!(verify().is_err());
+    }
+
+    #[test]
     fn epub_montage_excludes_the_silent_region_after_an_interruption() {
         let root = tempfile::tempdir().unwrap();
         let (p, pid, mut project) = book(root.path(), "# Chapter\nFirst.\n\nSecond.", &[]);

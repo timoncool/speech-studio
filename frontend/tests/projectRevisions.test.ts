@@ -108,7 +108,7 @@ it("keeps a concurrent PUT's explicit base and answer apart from a newer read an
   const [url, init] = request.mock.calls[1];
   expect(new URL(url, window.location.href).pathname).toBe("/projects/writes");
   expect(init.method).toBe("PUT");
-  expect(JSON.parse(String(init.body))).toEqual(original);
+  expect(JSON.parse(String(init.body))).toStrictEqual(Object.fromEntries(Object.entries(original).filter(([key]) => key !== "dictionary")));
   expect(lastHeaders().get(revision)).toBe("5");
   request.mockResolvedValueOnce(reply(10));
   const newer = await speechApi.get("writes");
@@ -155,7 +155,7 @@ it.each(["success", "conflict"])("restores own_ref only against the first PUT re
   expect(new URL(url, window.location.href).pathname).toBe("/projects/refs");
   expect(init.method).toBe("PUT");
   expect(lastHeaders().get(revision)).toBe("6");
-  expect(JSON.parse(String(init.body))).toEqual(restored);
+  expect(JSON.parse(String(init.body))).toStrictEqual(Object.fromEntries(Object.entries(restored).filter(([key]) => key !== "dictionary")));
 });
 
 it("shares a confirmed save only with the other copy at the save's actual base", async () => {

@@ -216,7 +216,10 @@ it("requires a full read of the target, not a project save, page, chunk, import 
     .mockResolvedValueOnce(reply(first, { entries, source: "test" }));
   const project = await speechApi.get("A");
   await speechApi.put("A", project);
-  expect(JSON.parse(String(checkRequest("/projects/A", 1)))).toEqual(document);
+  const body = JSON.parse(String(checkRequest("/projects/A", 1)));
+  expect(body).not.toHaveProperty("dictionary");
+  expect({ ...body, dictionary: entries }).toStrictEqual(document);
+  expect(project.dictionary).toEqual(entries);
   expect(projectRev("A")).toBe(2);
   const imported = await speechApi.importDictionary(new File(["{}"], "rules.json"));
   await expectBlocked(() => speechApi.saveDictionary(imported.entries, first), globalHeader);

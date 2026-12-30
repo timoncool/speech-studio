@@ -82,6 +82,44 @@ fn candidate_rechecks_source_bytes_at_publication_and_decision() {
 }
 
 #[test]
+fn normal_synthesis_revisits_a_saved_match_after_source_replacement() {
+    use crate::audio::wavio::write_mono_f32;
+    let root = tempfile::tempdir().unwrap();
+    let paths = SpeechPaths {
+        repo_root: root.path().into(), workspace: root.path().join("workspace"),
+        voices_dir: root.path().join("voices"), models_root: root.path().join("models"),
+    };
+    let pid = sp::new_id();
+    let mut book = pair();
+    book.settings.auto_stress = false;
+    let dir = takes_dir(&paths, &pid);
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join(&book.chapters[0].blocks[0].takes[0].file);
+    write_mono_f32(&wav, &[0.1; 24000], SR).unwrap();
+    let link = propose(&book, &book.chapters[0].blocks[1]).unwrap();
+    let target = &mut book.chapters[0].blocks[1];
+    let id = target.id.clone();
+    write_mono_f32(&dir.join(&target.takes[0].file), &[0.3; 24000], SR).unwrap();
+    target.own_ref = Some(sp::OwnRef { file: "own.wav".into(), text: "Sample.".into(), whole: true });
+    target.match_previous = Some(link);
+    target.takes[0].matched_audio = crate::setup::sha256_file(&wav, &|| false).unwrap();
+    let key = block_key(&paths, &book, &book.chapters[0].blocks[1]).unwrap();
+    book.chapters[0].blocks[1].takes[0].key = key;
+    crate::speech::save(&paths.workspace, &pid, &book).unwrap();
+    let scope = Scope { ids: Some(vec![id.clone()]), ..Default::default() };
+    let skipped = synth_scope(&paths, &pid, &scope, &|_| panic!("unexpected render")).unwrap();
+    assert_eq!(skipped["skipped"], 1);
+    write_mono_f32(&wav, &[0.2; 24000], SR).unwrap();
+    let started = std::cell::Cell::new(false);
+    synth_scope(&paths, &pid, &scope, &|event| {
+        assert_eq!(event["stage"], "speech_synth");
+        started.set(true);
+        crate::speech::edit(&paths.workspace, &pid, |fresh| fresh.block_mut(&id).unwrap().hidden = true).unwrap();
+    }).unwrap();
+    assert!(started.get());
+}
+
+#[test]
 fn physical_neighbor_or_nothing() {
     let mut book = pair();
     let mut earlier = book.chapters[0].blocks[0].clone();

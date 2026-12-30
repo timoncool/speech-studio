@@ -1,5 +1,5 @@
 import { ApiError, getCoded, getCodedPolled, postCoded, sendCoded } from "./api";
-import type { SpeechParams } from "./speech";
+import type { SpeechParams, SpeechProfile } from "./speech";
 import type { SampleRef } from "./performance/types";
 import type { SavedRoleManners } from "./performance/roleStyles";
 import { ROLE_CHANGED } from "./mcpBridge";
@@ -19,6 +19,9 @@ export type TalkVoice = {
   mannerScope?: MannerScope;
   savedRoleManners?: SavedRoleManners;
   mannerReason?: "missing_contract" | "unavailable" | "missing_consent" | "stale_source";
+};
+export type ReadingRoute = {
+  engine: string; default_engine: boolean; voice: string | null; model_profile: SpeechProfile | null;
 };
 export type MannerScope = {
   roleId: string; characterId: string; projectId: string; revision: number; windowId: string;
@@ -116,7 +119,8 @@ export const talkApi = {
   level: () => getCodedPolled<{ level: number }>("/record/level"),
   voice: () => getCoded<TalkVoice>("/speech/say/voice"),
   setVoice: (v: TalkVoice) => postCoded<TalkVoice>("/speech/say/voice", v),
-  startReading: (reading: "markdown" | "literal") => postCoded<{ session: string; engine: string; voice: string | null }>("/speech/say", { reading }),
+  startReading: (reading: "markdown" | "literal", local_reading: ReadingRoute) =>
+    postCoded<{ session: string; engine: string; voice: string | null; local_reading: true }>("/speech/say", { reading, local_reading }),
   readText: (session: string, text: string) => postCoded<unknown>(`/speech/say/${encodeURIComponent(session)}`, { text, end: true }),
   stopReading: (session: string) => sendCoded<unknown>("DELETE", `/speech/say/${encodeURIComponent(session)}`),
   micTest: (device: string) => postCoded<{ testing: boolean }>("/record/test", { device }),

@@ -1332,9 +1332,14 @@ export const api = {
     postCoded<ReferencePieces>("/voices/ref-candidates", { name, source }),
   voiceRefSelect: (name: string, source: "current" | "original" | "auto", asr?: string) =>
     postCoded<{ job_id: string }>("/voices/ref-select", { name, source, asr }),
-  voiceRefApply: (name: string, start: number, end: number, opts?: ReferenceApply) => {
+  voiceRefApply: (name: string, start: number, end: number, opts?: ReferenceApply | { expected_voice_revision: string }) => {
     const body = { name, start, end };
     if (!opts) return postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", body);
+    if ("expected_voice_revision" in opts) {
+      const { expected_voice_revision } = opts;
+      if (!expected_voice_revision) throw new ApiError("voice_source_changed", "");
+      return postCoded<{ voice: VoiceEntry }>("/voices/ref-apply", { ...body, expected_voice_revision });
+    }
     const { source, expected_revision, keep_as, job_id, index } = opts;
     if ((job_id !== undefined || index !== undefined) && (!job_id?.trim() || index === undefined || !Number.isSafeInteger(index) || index < 0)) {
       throw new ApiError("invalid_request", "job_id/index");

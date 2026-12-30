@@ -39,6 +39,7 @@ struct Session {
     pieces: u64,
     /// The agent named no engine and no voice: each phrase takes the voice the person has chosen in Live by then.
     follows: bool,
+    local_reading: Option<Value>,
 }
 
 /// A text stopped at the end of a phrase this long is taken as finished: an agent's last sentence has nothing after it.
@@ -254,6 +255,17 @@ pub struct TalkVoice {
     manner_scope: Option<manner::Scope>,
 }
 
+impl TalkVoice {
+    fn reading_route(&self) -> Value {
+        json!({
+            "engine": if self.engine.is_empty() { crate::engines::qwen_tts::ENGINE } else { self.engine.as_str() },
+            "default_engine": self.engine.is_empty(),
+            "voice": self.voice,
+            "model_profile": self.params.as_ref().and_then(|p| p.model_profile.as_ref()),
+        })
+    }
+}
+
 fn talk_voice_path(workspace: &std::path::Path) -> std::path::PathBuf {
     workspace.join(".talk-voice.json")
 }
@@ -317,7 +329,7 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
     crate::speech::live::voice_chosen();
     // the voice the person picks in the window is the one heard, whatever voice an agent opened its session with
     if !crate::app::agent::by_agent(&headers) {
-        for session in sessions().values_mut() {
+        for session in sessions().values_mut().filter(|s| s.local_reading.is_none()) {
             session.follows = true;
         }
     }
@@ -340,7 +352,7 @@ pub async fn voice_set(State(st): State<AppState>, headers: HeaderMap, Json(chos
     Json(chosen).into_response()
 }
 
-/// POST /speech/say {voice?, engine?, lang?, direction?, name?, reading?} — a session said aloud as its text comes; refused when no
+/// POST /speech/say {voice?, engine?, lang?, direction?, name?, reading?, local_reading?} — a session said aloud as its text comes; refused when no
 /// window listens, there being nothing to play it on.
 pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Response {
     let reading = match reading::Reading::new(body.get("reading")) {
@@ -360,6 +372,19 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
     let Some(manifest) = crate::engines::get(&engine) else {
         return refuse(StatusCode::BAD_REQUEST, "bad_engine", t!("speech-engine-unknown", engine = engine));
     };
+    let local_reading = body.get("local_reading");
+    if let Some(expected) = local_reading {
+        if body.get("reading").is_none() || body.get("engine").is_some() || body.get("voice").is_some()
+            || crate::engines::is_cloud(&engine) || *expected != chosen.reading_route()
+        {
+            return refuse(StatusCode::CONFLICT, "reading_voice_changed", "Local reading voice or model changed");
+        }
+        if let Some(params) = &chosen.params {
+            if let Err(e) = params.checked_for(Some(&engine)) {
+                return refuse(StatusCode::BAD_REQUEST, "bad_params", e);
+            }
+        }
+    }
     let name = field("name").unwrap_or_else(|| t!("say-session-name", time = chrono::Local::now().format("%H:%M").to_string()));
     let mut project = sp::from_text(&name, "", &t!("speech-narrator"));
     project.chapters[0].blocks.clear();
@@ -388,8 +413,11 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
         Ok(activity) => activity,
         Err(e) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "save_failed", e),
     };
-    let follows = own_engine.is_none() && field("voice").is_none();
-    sessions().insert(pid.clone(), Session { activity, reading, buf: String::new(), direction: field("direction").unwrap_or_default(), pieces: 0, follows });
+    let follows = local_reading.is_none() && own_engine.is_none() && field("voice").is_none();
+    sessions().insert(pid.clone(), Session {
+        activity, reading, buf: String::new(), direction: field("direction").unwrap_or_default(),
+        pieces: 0, follows, local_reading: local_reading.cloned(),
+    });
     let (paths, engine, voice, lang) = (crate::speech::api::paths(&st), project.settings.engine.clone(), project.settings.voice.clone(), project.settings.lang.clone());
     tokio::task::spawn_blocking(move || {
         crate::speech::live::voice_loading(Some(&engine));
@@ -402,7 +430,11 @@ pub async fn start(State(st): State<AppState>, Json(body): Json<Value>) -> Respo
         }
         crate::speech::live::voice_loading(None);
     });
-    Json(json!({ "session": pid, "engine": project.settings.engine, "voice": project.settings.voice })).into_response()
+    let mut reply = json!({ "session": pid, "engine": project.settings.engine, "voice": project.settings.voice });
+    if local_reading.is_some() {
+        reply["local_reading"] = Value::Bool(true);
+    }
+    Json(reply).into_response()
 }
 
 /// POST /speech/say/{session} {text, end?} — more of the text; each finished phrase is voiced at once, `end` says the
@@ -413,6 +445,15 @@ pub async fn text(State(st): State<AppState>, AxPath(sid): AxPath<String>, Json(
     }
     let piece = body.get("text").and_then(Value::as_str).unwrap_or_default();
     let end = body.get("end").and_then(Value::as_bool).unwrap_or(false);
+    // A changed Live route can veto the append, but can never replace the pinned project settings.
+    let local_reading = sessions().get(&sid).and_then(|session| session.local_reading.clone());
+    if let Some(expected) = local_reading {
+        match talk_voice(&st.workspace) {
+            Ok(chosen) if chosen.reading_route() == expected => {}
+            Ok(_) => return refuse(StatusCode::CONFLICT, "reading_voice_changed", "Local reading voice or model changed"),
+            Err(e) => return refuse(StatusCode::CONFLICT, "bad_params", e),
+        }
+    }
     let (phrases, direction, pieces, follows, activity) = {
         let mut all = sessions();
         let Some(session) = all.get_mut(&sid) else {
@@ -1252,6 +1293,66 @@ mod tests {
 
     async fn send(st: &AppState, sid: &str, piece: &str, end: bool) -> Value {
         ok(text(State(st.clone()), AxPath(sid.into()), Json(json!({"text":piece,"end":end}))).await).await
+    }
+
+    #[tokio::test]
+    async fn local_answer_rejects_route_changes_before_start_and_before_text() {
+        let _floor = crate::speech::FLOOR_SLOT.lock().await;
+        let _slot = crate::listening::recognition::TEST_SLOT.lock().unwrap_or_else(|p| p.into_inner());
+        let _air = crate::speech::live::AIR_TEST.lock().unwrap_or_else(|p| p.into_inner());
+        let root = tempfile::tempdir().unwrap();
+        let st = AppState::new(root.path());
+        let _window = crate::speech::live::events(axum::extract::Query(HashMap::new())).await;
+        let local = TalkVoice {
+            engine: crate::engines::qwen_tts::ENGINE.into(), voice: Some("reader".into()), ..Default::default()
+        };
+        let cloud = TalkVoice { engine: "openrouter".into(), ..local.clone() };
+        let request = json!({"reading":"markdown", "local_reading":local.reading_route()});
+        for choice in [
+            TalkVoice { engine: String::new(), ..local.clone() },
+            TalkVoice { voice: Some("other".into()), ..local.clone() },
+            cloud.clone(),
+        ] {
+            ok(voice_set(State(st.clone()), HeaderMap::new(), Json(choice)).await).await;
+            assert_eq!(start(State(st.clone()), Json(request.clone())).await.status(), StatusCode::CONFLICT);
+        }
+        let paid = json!({"reading":"literal", "local_reading":cloud.reading_route()});
+        assert_eq!(start(State(st.clone()), Json(paid)).await.status(), StatusCode::CONFLICT);
+        ok(voice_set(State(st.clone()), HeaderMap::new(), Json(local.clone())).await).await;
+        for invalid in [
+            json!({"engine":"openrouter"}),
+            json!({"voice":"other"}),
+            json!({"local_reading":null}),
+        ] {
+            let mut body = request.clone();
+            body.as_object_mut().unwrap().extend(invalid.as_object().unwrap().clone());
+            assert_eq!(start(State(st.clone()), Json(body)).await.status(), StatusCode::CONFLICT);
+        }
+        let mut changed = request.clone();
+        changed["local_reading"]["model_profile"] = json!({"route_id":"other"});
+        assert_eq!(start(State(st.clone()), Json(changed)).await.status(), StatusCode::CONFLICT);
+        let opened = ok(start(State(st.clone()), Json(request.clone())).await).await;
+        assert_eq!(opened["local_reading"], true);
+        let sid = opened["session"].as_str().unwrap();
+        ok(voice_set(State(st.clone()), HeaderMap::new(), Json(cloud)).await).await;
+        assert!(!sessions()[sid].follows);
+        let piece = json!({"text":"Private answer.", "end":true});
+        let rejected = text(State(st.clone()), AxPath(sid.into()), Json(piece.clone())).await;
+        assert_eq!(rejected.status(), StatusCode::CONFLICT);
+        let project = crate::speech::load(&st.workspace, sid).unwrap();
+        assert_eq!(project.settings.engine, local.engine);
+        assert_eq!(project.blocks().count(), 0);
+        assert_eq!(sessions()[sid].pieces, 0);
+        ok(stop(State(st.clone()), AxPath(sid.into())).await).await;
+        ok(voice_set(State(st.clone()), HeaderMap::new(), Json(local)).await).await;
+        assert_eq!(text(State(st.clone()), AxPath(sid.into()), Json(piece)).await.status(), StatusCode::NOT_FOUND);
+        let opened = ok(start(State(st.clone()), Json(request)).await).await;
+        let sid = opened["session"].as_str().unwrap();
+        assert_eq!(send(&st, sid, "**Answer**", true).await["voicing"], 1);
+        let project = crate::speech::load(&st.workspace, sid).unwrap();
+        assert_eq!(project.settings.voice.as_deref(), Some("reader"));
+        assert_eq!(project.blocks().next().unwrap().text, "Answer");
+        SAID.lock().unwrap().retain(|(_, id, _, _)| id != sid);
     }
 
     #[tokio::test]

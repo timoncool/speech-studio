@@ -885,6 +885,14 @@ fn remember_keys(cache: &mut Vec<(String, KeyCache)>, id: String, entry: KeyCach
     if cache.len() > KEYS_CACHE_PROJECTS { Some(cache.remove(0)) } else { replaced }
 }
 
+pub(super) fn stale_matches(
+    p: &SpeechPaths, pid: &str, project: &SpeechProject, keys: &BTreeMap<String, String>,
+) -> std::collections::HashSet<String> {
+    let mut sources = alignment::SourceRead::default();
+    project.blocks().filter(|b| b.match_previous.is_some() && sources.stale(p, pid, project, b, &keys[&b.id]))
+        .map(|b| b.id.clone()).collect()
+}
+
 /// Keys for the window: a book of thousands of blocks usually changes a phrase at a time.
 pub fn keys_cached(p: &SpeechPaths, project: &SpeechProject) -> BTreeMap<String, String> {
     keys_cached_in(p, project, &KEY_CACHE)

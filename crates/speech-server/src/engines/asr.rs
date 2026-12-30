@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use dub_asr::acpp::Language;
 
@@ -274,14 +274,112 @@ pub(crate) struct ServerPlan {
     giga: Option<acpp_server::ModelEntry>,
 }
 
-struct LiveInstance {
-    server: Arc<acpp_server::Server>,
+pub(crate) struct LiveInstance<S = acpp_server::Server> {
+    server: Mutex<Arc<S>>,
+    stream: Option<StreamPin>,
     id: &'static str,
+    unload: fn(Arc<S>, &'static str),
 }
 
-impl Drop for LiveInstance {
+impl<S> Drop for LiveInstance<S> {
     fn drop(&mut self) {
-        acpp::defer_unload_one(self.server.clone(), self.id);
+        (self.unload)(self.server.get_mut().unwrap_or_else(|p| p.into_inner()).clone(), self.id);
+    }
+}
+
+#[derive(PartialEq)]
+struct StreamPin {
+    config: acpp_server::ServerConfig,
+    files: Vec<speech_setup::FileIdentity>,
+    target: Option<String>,
+    external: Option<std::ffi::OsString>,
+}
+
+impl StreamPin {
+    fn capture(plan: &ServerPlan, config: &acpp_server::ServerConfig) -> Result<Self, String> {
+        use acpp_server::asset::Build;
+
+        if !plan.snapshot.belongs_to(&plan.repo_root, &plan.models_root)
+            || config.backend != plan.build.backend() {
+            return Err("selection_changed".into());
+        }
+        if let Some(launch) = super::models::LAUNCH.get().filter(|launch| launch.root == plan.repo_root) {
+            if launch.library != plan.models_root { return Err("selection_changed".into()); }
+            if config.backend == acpp_server::Backend::Cuda && !launch.unchanged() {
+                return Err("visibility_changed".into());
+            }
+        }
+        // A replacement may have its own instance directory and unrelated catalogue entries.
+        let mut config = config.clone();
+        config.data_dir.clear();
+        config.models.retain(|entry| entry.id == plan.id);
+        let [entry] = config.models.as_slice() else { return Err("model_missing".into()) };
+        if plan.giga.as_ref().is_some_and(|expected| expected != entry) {
+            return Err("generation_changed".into());
+        }
+        let base = acpp::SERVER_ASR.iter().find(|base| acpp::live_id(base) == Some(plan.id))
+            .ok_or("unsupported_model")?;
+        let (unit, _) = tcpp_asr::recognition_member(base)?;
+        let vad = entry.session_options.get("gigaam_asr.vad_model_path")
+            .map(|value| value.as_str().map(Path::new).ok_or("invalid_selection")).transpose()?;
+        let mut files = Vec::new();
+        for path in [config.exe.as_path(), entry.path.as_path()].into_iter().chain(vad) {
+            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            files.push(speech_setup::opened_identity(&file).map_err(|e| e.to_string())?);
+        }
+        // Addressed CUDA placement can select a different runtime for the physical card.
+        let build = if plan.target.is_some() && config.backend == acpp_server::Backend::Cuda {
+            [Build::Cuda12, Build::Cuda13].into_iter().find(|build|
+                config.exe.parent().is_some_and(|dir| dir.ends_with(build.folder())))
+                .ok_or("backend_conflict")?
+        } else { plan.build };
+        let server = acpp::server_unit(build);
+        for component in [Some(unit), Some(server), acpp::runtime_component(build),
+            vad.map(|_| "silero-vad")].into_iter().flatten() {
+            plan.snapshot.check_separation_generation(component).map_err(|e| e.to_string())?;
+        }
+        Ok(Self { config, files, target: plan.target.clone(),
+            external: std::env::var_os("SPEECH_STUDIO_AUDIOCPP_SERVER") })
+    }
+}
+
+impl<S> LiveInstance<S> {
+    pub(crate) fn new(plan: &ServerPlan, server: Arc<S>, config: impl Fn(&S) -> &acpp_server::ServerConfig,
+        unload: fn(Arc<S>, &'static str)) -> Result<Self, String>
+    {
+        let mut live = Self { server: Mutex::new(server.clone()), stream: None, id: plan.id, unload };
+        if acpp::SERVER_ASR.iter().any(|base| acpp::live_id(base) == Some(plan.id)) {
+            live.stream = Some(StreamPin::capture(plan, config(&server))?);
+        }
+        Ok(live)
+    }
+
+    pub(crate) fn resolve(&self, plan: &ServerPlan, held: &MutexGuard<'_, ()>,
+        stop: &LiveStop, connect: impl FnOnce(&MutexGuard<'_, ()>) -> Result<Arc<S>, String>,
+        config: impl Fn(&S) -> &acpp_server::ServerConfig, alive: impl Fn(&S) -> bool) -> Result<Arc<S>, String>
+    {
+        let pin = self.stream.as_ref().ok_or("missing_contract")?;
+        if stop.switched() { return Err(crate::jobs::CANCELLED.into()); }
+        if StreamPin::capture(plan, &pin.config)? != *pin { return Err("generation_changed".into()); }
+        let candidate = plan.dispatch(|_| {
+            if stop.switched() { return Err(crate::jobs::CANCELLED.into()); }
+            connect(held)
+        }).map_err(|error| if stop.switched() { crate::jobs::CANCELLED.to_string() } else { error })?;
+        let mut server = self.server.lock().map_err(|_| "live_poisoned")?;
+        let checked = plan.dispatch(|plan| {
+            if stop.switched() { return Err(crate::jobs::CANCELLED.into()); }
+            if !alive(&candidate) || StreamPin::capture(plan, config(&candidate))? != *pin {
+                return Err("generation_changed".into());
+            }
+            if stop.switched() { return Err(crate::jobs::CANCELLED.into()); }
+            Ok(())
+        });
+        if let Err(error) = checked {
+            if !Arc::ptr_eq(&candidate, &server) { (self.unload)(candidate, self.id); }
+            return Err(if stop.switched() { crate::jobs::CANCELLED.to_string() } else { error });
+        }
+        *server = candidate.clone();
+        Ok(candidate)
     }
 }
 
@@ -333,21 +431,43 @@ impl ServerPlan {
             if !same { return Err("busy".into()); }
             if old.giga == self.giga {
                 self.live = old.live.clone();
-                self.instance()?;
+                if self.live.as_ref().is_some_and(|live| live.stream.is_some()) {
+                    let held = acpp::try_one_at_a_time(self.key()).ok_or("busy")?;
+                    self.resolve_stream(&held, stop)?;
+                } else {
+                    self.instance()?;
+                }
                 return Ok(self);
             }
         }
         if stop.stopped.load(Ordering::Acquire) { return Err(crate::jobs::CANCELLED.into()); }
         let held = acpp::try_one_at_a_time(self.key()).ok_or("busy")?;
         let server = self.open(&held, Some(stop))?;
-        self.live = Some(Arc::new(LiveInstance { server, id: self.id }));
+        self.live = Some(Arc::new(LiveInstance::new(&self, server, acpp_server::Server::config,
+            acpp::defer_unload_one)?));
         Ok(self)
     }
 
     pub(crate) fn instance(&self) -> Result<Arc<acpp_server::Server>, String> {
         let instance = self.live.as_ref().ok_or("missing_contract")?;
-        if !instance.server.alive() { return Err("generation_changed".into()); }
-        Ok(instance.server.clone())
+        let server = instance.server.lock().map_err(|_| "live_poisoned")?;
+        if !server.alive() { return Err("generation_changed".into()); }
+        Ok(server.clone())
+    }
+
+    pub(crate) fn resolve_stream(&self, held: &MutexGuard<'_, ()>, stop: &LiveStop)
+        -> Result<Arc<acpp_server::Server>, String>
+    {
+        let live = self.live.as_ref().ok_or("missing_contract")?;
+        live.resolve(self, held, stop, |held| {
+            if self.target.is_none() {
+                let missing = acpp::missing_libraries(&self.repo_root, self.build);
+                if !missing.is_empty() {
+                    return Err(t!("acpp-no-libraries", files = missing.join(", ")));
+                }
+            }
+            self.connect(held, Some(stop))
+        }, acpp_server::Server::config, acpp_server::Server::alive)
     }
 
     pub(crate) fn target(&self) -> Option<&str> {
@@ -399,17 +519,21 @@ impl ServerPlan {
     pub(crate) fn open(&self, held: &MutexGuard<'_, ()>, stop: Option<&LiveStop>)
         -> Result<Arc<acpp_server::Server>, String>
     {
-        let running = AtomicBool::new(false);
         if self.live.is_some() { return self.instance(); }
+        self.dispatch(|plan| plan.connect(held, stop))
+    }
+
+    fn connect(&self, held: &MutexGuard<'_, ()>, stop: Option<&LiveStop>)
+        -> Result<Arc<acpp_server::Server>, String>
+    {
+        let running = AtomicBool::new(false);
         let cancel = stop.filter(|s| !s.finishing.load(Ordering::Acquire)).map_or(&running, |s| &s.stopped);
-        self.dispatch(|plan| {
-            let open = || acpp::DeviceSession::recognition(&plan.repo_root, &plan.models_root, plan.build, plan.id,
-                &plan.snapshot, &plan.target, cancel, held);
-            match &plan.giga {
-                Some(entry) => acpp::GIGA_ENTRY.sync_scope(entry.clone(), open),
-                None => open(),
-            }
-        })
+        let open = || acpp::DeviceSession::recognition(&self.repo_root, &self.models_root, self.build, self.id,
+            &self.snapshot, &self.target, cancel, held);
+        match &self.giga {
+            Some(entry) => acpp::GIGA_ENTRY.sync_scope(entry.clone(), open),
+            None => open(),
+        }
     }
 }
 

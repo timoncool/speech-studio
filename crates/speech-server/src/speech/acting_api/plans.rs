@@ -1327,7 +1327,11 @@ mod tests {
             reset();
             let mut body = listen(mode);
             let audio = send(body.clone()).await.unwrap();
-            assert_eq!(audio.status(), StatusCode::OK);
+            if audio.status() != StatusCode::OK {
+                let status = audio.status();
+                let reason = axum::body::to_bytes(audio.into_body(), 8192).await.unwrap();
+                panic!("reference playback ({case}): {status} {}", String::from_utf8_lossy(&reason));
+            }
             assert_eq!(axum::body::to_bytes(audio.into_body(), 8192).await.unwrap().as_ref(), wav.as_slice());
             tokio::time::sleep(std::time::Duration::from_millis(110)).await;
             let transcript = (mode == Requested::InContext).then_some("Exact.");

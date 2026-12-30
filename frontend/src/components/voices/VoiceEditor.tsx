@@ -151,7 +151,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const search = useRef(0);
   const [keepAs, setKeepAs] = useState("");
   const [kept, setKept] = useState<string | null>(null);
-  const [trimming, setTrimming] = useState(false);
+  const [trimRevision, setTrimRevision] = useState<string | null>(null);
   const [refLimit, setRefLimit] = useState(12);
   useEffect(() => {
     api.capabilities().then((c) => {
@@ -186,6 +186,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const [pieceBase, setPieceBase] = useState({ voice, pieceSource, generation: 0, pendingRefresh: false });
   const [refreshNotice, setRefreshNotice] = useState<VoiceEntry | null>(null);
   if (!sameVersion(pieceBase.voice, voice) || pieceBase.pieceSource !== pieceSource) {
+    if (!sameVersion(pieceBase.voice, voice)) setTrimRevision(null);
     // At most one early publication can be ours. Only the job's committed revision can confirm it.
     const keepJob = busy === "transcribe" && !pieceBase.pendingRefresh && pieceBase.pieceSource === pieceSource
       && transcriptRefresh(pieceBase.voice, voice);
@@ -259,6 +260,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
   const report = (e: unknown, reference = false) => {
     if (sourceChanged(e)) {
       clearPieces();
+      setTrimRevision(null);
       setError(t(reference ? "voices.piecesChanged" : "voices.editConflict"));
     } else setError(errorText(e));
   };
@@ -394,7 +396,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     setSearching(true);
     setError(null);
     setKept(null);
-    setTrimming(false);
+    setTrimRevision(null);
     try {
       let found: PieceSet;
       if (analyze) {
@@ -499,9 +501,10 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     } else if (accept(result.voice)) clearPieces();
   });
   const trim = (start: number, end: number) => run("apply", async () => {
+    if (!trimRevision || trimRevision !== voice.revision) throw new ApiError("voice_source_changed", "");
     const token = operation.current;
-    const r = await api.voiceRefApply(voice.name, start, end);
-    if (token === operation.current && isCurrent() && accept(r.voice)) setTrimming(false);
+    const r = await api.voiceRefApply(voice.name, start, end, { expected_voice_revision: trimRevision });
+    if (token === operation.current && isCurrent() && accept(r.voice)) setTrimRevision(null);
   });
   const [measured, setMeasured] = useState<{ name: string; lufs: number; quiet: boolean } | null>(null);
   const level = voice.card.lufs != null ? { lufs: voice.card.lufs, quiet: !!voice.quiet } : measured?.name === voice.name ? measured : null;
@@ -516,7 +519,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
     if (isCurrent()) setMeasured(result);
   });
   const restore = () => run("restore", async () => {
-    if (accept((await api.voiceRestore(voice.name)).voice)) { clearPieces(); setTrimming(false); }
+    if (accept((await api.voiceRestore(voice.name)).voice)) { clearPieces(); setTrimRevision(null); }
   });
   const photo = (f: File) => run("photo", async () => {
     if (accept((await api.voicePhoto(voice.name, f)).voice)) setPhotoRev((n) => n + 1);
@@ -658,7 +661,16 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
               className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)] disabled:opacity-40">
               {searching ? <Loader2 size={12} className="animate-spin" /> : <Crop size={12} />}{t("voices.findPieces")}
             </button>
-            <button disabled={!!busy} onClick={() => { clearPieces(); setPieceSource("current"); setTrimming((v) => !v); }} aria-pressed={trimming}
+            <button disabled={!!busy} onClick={() => {
+              if (!voice.revision || !voice.audio_revision) {
+                setError(t("voices.editConflict"));
+                return;
+              }
+              setError(null);
+              clearPieces();
+              setPieceSource("current");
+              setTrimRevision(trimRevision ? null : voice.revision);
+            }} aria-pressed={!!trimRevision}
               className="ml-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-[var(--color-border)] text-[12px] text-[var(--color-accent-2)] hover:border-[var(--color-accent)]">
               <Scissors size={12} />{t("voices.trimOpen")}
             </button>
@@ -666,7 +678,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
           <label className="flex items-center gap-2 text-[12px]">
             {t("voices.pieceSource")}
             <select id="ve-piece-source" value={pieceSource} disabled={!!busy} className={field}
-              onChange={(e) => { setPieceSource(e.target.value as typeof pieceSource); setKept(null); setError(null); setTrimming(false); }}>
+              onChange={(e) => { setPieceSource(e.target.value as typeof pieceSource); setKept(null); setError(null); setTrimRevision(null); }}>
               <option value="current">{t("voices.pieceCurrent")}</option>
               <option value="original" disabled={!voice.original}>{t("voices.pieceOriginal")}</option>
               <option value="auto">{t("voices.pieceAuto")}</option>
@@ -677,7 +689,7 @@ function Editor({ voice: incoming, all, onClose, onChanged, onRenamed, onDeleted
             <input type="checkbox" disabled={!!busy} checked={voice.card.rotate} onChange={(e) => void setCard({ rotate: e.target.checked })} className="mt-0.5 w-3.5 h-3.5 accent-[var(--color-accent)]" />
             <span>{t("voices.rotate")} <Hint text={t("voices.rotateHint", { s: refLimit })} /></span>
           </label>
-          {trimming && <div className="mb-2"><RefTrim key={sampleUrl} url={sampleUrl} limit={refLimit} busy={!!busy} onApply={trim} /></div>}
+          {trimRevision && <div className="mb-2"><RefTrim key={sampleUrl} url={sampleUrl} limit={refLimit} busy={!!busy} onApply={trim} /></div>}
           {pieces?.asr && receipt(pieces.asr)}
           {pieces && <p role="status" className="mb-2 text-[12px]">{t("voices.pieceResult", {
             source: t(pieces.source === "original" ? "voices.pieceOriginal" : "voices.pieceCurrent"), duration: seconds(pieces.duration), limit: seconds(pieces.max_len),

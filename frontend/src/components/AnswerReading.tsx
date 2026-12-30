@@ -4,8 +4,8 @@ import { Square, Volume2 } from "lucide-react";
 import { type ChatEntry, useChatStore } from "../lib/chat";
 import { subscribeEngines } from "../lib/engines";
 import { onLiveEvents } from "../lib/livePlayback";
-import { speechApi } from "../lib/speech";
-import { talkApi } from "../lib/talk";
+import { sameSpeechProfile, speechApi } from "../lib/speech";
+import { talkApi, type ReadingRoute } from "../lib/talk";
 import { useTalkPrefs } from "../lib/talkPrefs";
 
 const local = new Set(["supertonic", "qwen3-tts", "qwen3-tts-ru", "drama3", "higgs", "voxcpm2", "audio8"]);
@@ -19,16 +19,22 @@ type Controls = {
 };
 const Reading = createContext<Controls | null>(null);
 
-async function localVoice() {
+async function localVoice(): Promise<ReadingRoute | null> {
   const [voice, catalog] = await Promise.all([talkApi.voice(), speechApi.engines()]);
   const engine = voice.engine === "" ? "qwen3-tts" : voice.engine;
-  return local.has(engine) && catalog.engines.some(item => item.id === engine && item.unavailable === null)
-    ? engine : "";
+  if (!local.has(engine) || !catalog.engines.some(item => item.id === engine && item.unavailable === null)
+    || (voice.voice !== null && typeof voice.voice !== "string")) return null;
+  return { engine, default_engine: voice.engine === "", voice: voice.voice, model_profile: voice.params?.model_profile ?? null };
+}
+
+function matches(route: ReadingRoute, current: ReadingRoute | null) {
+  return current?.engine === route.engine && current.default_engine === route.default_engine &&
+    current.voice === route.voice && sameSpeechProfile(current.model_profile, route.model_profile);
 }
 
 export function AnswerReadings({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
-  const [engine, setEngine] = useState<string | null>(null);
+  const [route, setRoute] = useState<ReadingRoute | null>();
   const [status, setStatus] = useState<Controls["status"]>(null);
   const [stopFailed, setStopFailed] = useState(false);
   const active = useRef<Job | null>(null);
@@ -67,10 +73,10 @@ export function AnswerReadings({ children }: { children: ReactNode }) {
     let version = 0;
     const refresh = () => {
       const current = ++version;
-      setEngine(null);
+      setRoute(undefined);
       localVoice().then(
-        value => { if (current === version) setEngine(value); },
-        () => { if (current === version) setEngine(""); },
+        value => { if (current === version) setRoute(value); },
+        () => { if (current === version) setRoute(null); },
       );
     };
     refresh();
@@ -92,7 +98,7 @@ export function AnswerReadings({ children }: { children: ReactNode }) {
       await retire(previous);
       return;
     }
-    if (!engine || !useChatStore.getState().entries.includes(entry)) return;
+    if (!route || !useChatStore.getState().entries.includes(entry)) return;
     const job: Job = { entry };
     active.current = job;
     const show = (state: Status) => setStatus({ id: entry.id, state });
@@ -100,16 +106,17 @@ export function AnswerReadings({ children }: { children: ReactNode }) {
     try {
       if (previous && !await retire(previous)) throw new Error("stop");
       if (active.current !== job) return;
-      if (await localVoice() !== engine) throw new Error("voice");
+      if (!matches(route, await localVoice())) throw new Error("voice");
       if (active.current !== job) return;
-      const started = await talkApi.startReading(mode);
+      const started = await talkApi.startReading(mode, route);
       if (typeof started.session !== "string" || !/^[a-zA-Z0-9_-]+$/.test(started.session)) throw new Error("session");
       const session = job.session = started.session;
       if (active.current !== job) {
         await retire(job);
         return;
       }
-      if (started.engine !== engine || await localVoice() !== engine) throw new Error("voice");
+      if (started.local_reading !== true || started.engine !== route.engine || started.voice !== route.voice ||
+        !matches(route, await localVoice())) throw new Error("voice");
       if (active.current !== job) return;
       await talkApi.readText(session, entry.text);
       if (active.current !== job) return;
@@ -144,6 +151,7 @@ export function AnswerReadings({ children }: { children: ReactNode }) {
     }
   }
 
+  const engine = route === undefined ? null : route?.engine ?? "";
   return (
     <Reading.Provider value={{ engine: muted || volume <= 0 ? "" : engine, status, toggle }}>
       {stopFailed && <p role="alert" className="text-[11px] text-[var(--color-warn)]">{t("idea14.stopFailed")}</p>}

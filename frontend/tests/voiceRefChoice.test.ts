@@ -353,12 +353,81 @@ it("keeps a manual draft through real waveform trim and restore, without candida
   fill('input[type="range"]', "1.5");
   request.mockResolvedValueOnce(Response.json({ voice: applied }));
   await click("voices.trimApply");
-  expect(request.mock.calls).toEqual([["/voices/ref-apply", "POST", { name, start: 1.5, end: 12 }]]);
+  expect(request.mock.calls).toEqual([["/voices/ref-apply", "POST", {
+    name, start: 1.5, end: 12, expected_voice_revision: voice.revision,
+  }]]);
   expect(area().value).toBe("edited by hand");
   request.mockResolvedValueOnce(Response.json({ voice }));
   await click("voices.restore");
   expect(changed.mock.calls).toEqual([[applied], [voice]]);
   expect(area().value).toBe("edited by hand");
+});
+
+it.each(["revision", "audio_revision"])("explains why manual trim cannot open without %s", async key => {
+  await render({ ...voice, [key]: undefined });
+  await click("voices.trimOpen");
+  expect(alert()).toBe("voices.editConflict");
+  expect(button("voices.trimApply")).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+});
+
+it("does not let manual revision options replace the target or window", async () => {
+  const options = { expected_voice_revision: applied.revision, name: "other", start: 0, end: 20 };
+  request.mockResolvedValueOnce(Response.json({ voice: applied }));
+  await api.voiceRefApply(name, 1, 5, options);
+  expect(request.mock.calls).toEqual([["/voices/ref-apply", "POST", {
+    name, start: 1, end: 5, expected_voice_revision: applied.revision,
+  }]]);
+});
+
+it("drops a manual window on source or metadata change and requires a new choice after conflict", async () => {
+  await render();
+  fill("textarea", "my draft");
+  await click("voices.trimOpen");
+  fill('input[type="range"]', "1.5");
+  choose("original");
+  expect(button("voices.trimApply")).toBeUndefined();
+  await click("voices.trimOpen");
+  expect(source().value).toBe("current");
+  fill('input[type="range"]', "2");
+  await render({ ...voice, revision: "3".repeat(64) });
+  expect(button("voices.trimApply")).toBeUndefined();
+  expect(request).not.toHaveBeenCalled();
+  await click("voices.trimOpen");
+  fill('input[type="range"]', "3");
+  request.mockResolvedValueOnce(conflict());
+  await click("voices.trimApply");
+  expect(alert()).toBe("voices.piecesChanged");
+  expect(button("voices.trimApply")).toBeUndefined();
+  expect(changed).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledTimes(1);
+  await render(applied);
+  await click("voices.trimOpen");
+  fill('input[type="range"]', "4");
+  request.mockResolvedValueOnce(Response.json({ voice }));
+  await click("voices.trimApply");
+  expect(request.mock.calls).toEqual([
+    ["/voices/ref-apply", "POST", { name, start: 3, end: 12, expected_voice_revision: "3".repeat(64) }],
+    ["/voices/ref-apply", "POST", { name, start: 4, end: 12, expected_voice_revision: applied.revision }],
+  ]);
+  expect(changed.mock.calls).toEqual([[voice]]);
+  expect(area().value).toBe("my draft");
+});
+
+it("ignores a late manual trim even after returning to the same revision", async () => {
+  await render();
+  await click("voices.trimOpen");
+  const pending = deferred<Response>();
+  request.mockReturnValueOnce(pending.promise);
+  await click("voices.trimApply");
+  await render(applied);
+  await render(voice);
+  await click("voices.trimOpen");
+  fill('input[type="range"]', "2.5");
+  await act(async () => pending.resolve(Response.json({ voice: applied })));
+  expect(changed).not.toHaveBeenCalled();
+  expect(container.querySelector<HTMLInputElement>('input[type="range"]')?.value).toBe("2.5");
+  expect(button("voices.trimApply").disabled).toBe(false);
 });
 
 it.each(["en", "ru", "zh", "es", "pt", "fr"] as const)("supplies localized reference messages in %s", lang => {

@@ -136,7 +136,7 @@ fn place_files(p: &SpeechPaths, pid: &str, files: &[std::path::PathBuf], track: 
     crate::speech::load(&p.workspace, pid)?;
     let clips = crate::speech::tracks::clips_of(&p.workspace, pid, files, at.unwrap_or(0.0))?;
     let project = crate::speech::edit(&p.workspace, pid, |project| crate::speech::tracks::place(project, track, name, clips, at).map(|_| project.clone()))??;
-    Ok(shown(p, &project))
+    Ok(shown(p, pid, &project))
 }
 
 fn project_answer(res: Result<Result<Value, String>, Response>) -> Response {

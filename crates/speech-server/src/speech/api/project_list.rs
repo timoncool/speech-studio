@@ -84,7 +84,7 @@ pub(super) fn summary(p: &SpeechPaths, pid: &str, scope: Scope) -> Result<Option
         };
         let (total, ready) = if let Some(silent) = silent {
             let total = project.blocks().count() - silent.len();
-            let ready = ready_count(p, project, &silent);
+            let ready = ready_count(p, pid, project, &silent);
             (total, ready)
         } else {
             (project.blocks().filter(|b| !b.hidden && !sp::silent_for(&project, b)).count(), 0)
@@ -150,7 +150,14 @@ fn silent_blocks(p: &SpeechPaths, project: &SpeechProject, dictionary: &crate::t
     silent
 }
 
-fn ready_count(p: &SpeechPaths, mut project: SpeechProject, silent: &HashSet<String>) -> usize {
+fn ready_count(p: &SpeechPaths, pid: &str, mut project: SpeechProject, silent: &HashSet<String>) -> usize {
+    // Explicit links depend on physical chapter positions, including inactive rows.
+    if project.blocks().any(|b| b.match_previous.is_some()) {
+        let keys = speech_jobs::keys_cached(p, &project);
+        let stale = speech_jobs::stale_matches(p, pid, &project, &keys);
+        return project.blocks().filter(|b| !silent.contains(&b.id) && !stale.contains(&b.id)
+            && sp::status_for(&project, b, &keys[&b.id]) == "ready").count();
+    }
     let mut ready = 0;
     let mut candidates = HashSet::new();
     for block in project.blocks().filter(|b| !silent.contains(&b.id)) {

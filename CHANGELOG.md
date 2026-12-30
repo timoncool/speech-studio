@@ -8,6 +8,10 @@ release notes on GitHub are taken from the release's section.
 
 ### Added
 
+- **New story.** Start over in the same project with an empty line for each role. Keep your cast, settings and dictionary, and undo or redo the change in one step.
+
+- **EPUB exports.** The book now comes with a source summary for the audio actually used and SHA-256 checksums for both files.
+
 - **Component downloads.** A signed package can supply alternate download locations. Retries keep the same verified file and version, and the installer only charges free space for the bytes still needed after checking saved chunks.
 
 - **Voice comparisons.** After a blind choice, reveal the mode and settings for each take and see which similarity measurements are available. The comparison also indicates when the settings differ.
@@ -36,6 +40,10 @@ release notes on GitHub are taken from the release's section.
 - **Agent connections.** Copy separate settings for Claude Code, Cursor and OpenCode V2. When the server supports MCP profiles, you can choose one for a connection without changing the default.
 
 ### Fixed
+
+- **Live and chat.** A reconnect checks the selected recognition service and its files again. Reading a chat answer locally cannot silently switch to a cloud voice when another window changes the selection.
+
+- **Voice references.** Manual trimming detects a recording changed in another window. Replacing the previous clip with different audio of the same size now also invalidates a matching Drama take.
 
 - **Multi-file installs.** The installer now stages every file required by a validated package, including the companion files for Mat-TTS v3, wake words and the large Russian stress model.
 

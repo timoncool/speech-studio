@@ -1561,7 +1561,26 @@ async fn project_export_epub_returns_a_job_and_project_export_file_serves_the_re
     let done = state.jobs.wait(job_id, 10).await.unwrap();
     assert_eq!(done["status"], "done", "{done}");
     let result = &done["result"];
-    assert_eq!(result.as_object().unwrap().len(), 4, "{result}");
+    assert_eq!(result.as_object().unwrap().len(), 5, "{result}");
+    let sources = result["sources_file"].as_str().unwrap();
+    assert_eq!(sources, result["file"].as_str().unwrap().replace(".epub", ".sources.json"));
+    let sources_call = (tools().iter().find(|t| t.name == "project_export_file").unwrap().call)(
+        &json!({ "pid": pid, "file": sources }),
+    ).unwrap();
+    let response = respond_with(api.clone(), sources_call).await.unwrap();
+    // An agent may fetch the verified EPUB and its checksums, not arbitrary JSON files.
+    assert_eq!(response.status(), axum::http::StatusCode::FORBIDDEN);
+    let manifest_call = (tools().iter().find(|t| t.name == "project_export_file").unwrap().call)(
+        &json!({ "pid": pid, "file": result["manifest"] }),
+    ).unwrap();
+    let response = respond_with(api.clone(), manifest_call).await.unwrap();
+    assert_eq!(response.status(), axum::http::StatusCode::OK);
+    let reply = reply_of(response).await.unwrap();
+    let source_path = workspace.join(pid).join("exports").join(sources);
+    let saved = std::fs::read(&source_path).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap()["schema_version"], 1);
+    let sha = crate::setup::sha256_file(&source_path, &|| false).unwrap().unwrap();
+    assert_eq!(std::str::from_utf8(&reply.bytes).unwrap().lines().nth(1).unwrap(), format!("{sha}  {sources}"));
     assert_eq!(result["file"].as_str().unwrap().ends_with(".epub"), true);
     assert_eq!(result["manifest"].as_str().unwrap().ends_with(".sha256"), true);
     assert!(result["duration"].as_f64().unwrap() > 0.0);

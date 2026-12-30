@@ -265,13 +265,16 @@ pub fn paths(st: &AppState) -> SpeechPaths {
 
 /// Окно получает проект без словаря: он бывает в сотню тысяч записей и грузится отдельно, когда открыт. Ключи блоков
 /// при этом считаются по полному словарю, иначе готовые дубли выглядели бы устаревшими.
-fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
+fn shown(p: &SpeechPaths, pid: &str, project: &SpeechProject) -> Value {
     let _pass = crate::voices::voxcpm_profile::render_pass();
     let silent = speech_jobs::output_silence(p, project);
     let keys = speech_jobs::keys_cached(p, project);
     let mut thin = project.clone();
     thin.dictionary = Vec::new();
     let mut value = sp::with_status(&thin, &keys);
+    for id in speech_jobs::stale_matches(p, pid, project, &keys) {
+        value["status"][&id]["state"] = json!("stale");
+    }
     let mut adapters = std::collections::HashMap::new();
     for block in project.blocks() {
         if let Some(id) = project.voxcpm_adapter(block) {
@@ -302,8 +305,9 @@ fn shown(p: &SpeechPaths, project: &SpeechProject) -> Value {
     value
 }
 
-pub(super) fn duplicate_reply(p: &SpeechPaths, project: &SpeechProject, ids: &[String]) -> Result<String, String> {
-    serde_json::to_string(&json!({"ids":ids, "project":shown(p, project)})).map_err(|e| e.to_string())
+pub(super) fn duplicate_reply(p: &SpeechPaths, pid: &str, project: &SpeechProject, ids: &[String]) -> Result<String, String> {
+    let view = shown(p, pid, project);
+    serde_json::to_string(&json!({"ids":ids, "project":view})).map_err(|e| e.to_string())
 }
 
 fn read_snapshot<T>(
@@ -437,7 +441,7 @@ pub async fn get(State(st): State<AppState>, AxPath(pid): AxPath<String>) -> Res
             super::storage::attach_verified_dictionary(&p.workspace.join(&id), &mut project, snapshot)?;
             super::drama_ipa_receipt::reopen(&p, &id, &project)?;
             Ok(Some((Value::Null, Some(project))))
-        }).map(|snapshot| snapshot.map(|(raw, project)| project.map_or(raw, |project| shown(&p, &project))))
+        }).map(|snapshot| snapshot.map(|(raw, project)| project.map_or(raw, |project| shown(&p, &id, &project))))
     }))
     .await);
     match res {
@@ -547,7 +551,7 @@ pub async fn put(State(st): State<AppState>, AxPath(pid): AxPath<String>, Json(b
                 return Err("use the project dictionary route".into());
             }
             apply_put(&p, parsed, was)
-        }).map(|(_, project)| shown(&p, &project))
+        }).map(|(_, project)| shown(&p, &pid, &project))
     }))
     .await);
     match res {
@@ -801,6 +805,69 @@ mod summary_tests {
     use crate::text::pron_dict::Entry;
 
     #[tokio::test]
+    async fn reopened_match_checks_audio_even_with_warm_keys() {
+        use crate::audio::wavio::write_mono_f32;
+        let root = tempfile::tempdir().unwrap();
+        let state = AppState::new(root.path());
+        let p = paths(&state);
+        let pid = sp::new_id();
+        let mut book = sp::from_lines("Book", "Other line.\nHello there.\nNext line.", "Reader");
+        book.settings.engine = crate::engines::models::DRAMA_TTS.into();
+        book.settings.lang = "en".into();
+        let dir = speech_jobs::takes_dir(&p, &pid);
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocks = &mut book.chapters[0].blocks;
+        for (i, b) in blocks.iter_mut().enumerate() {
+            let file = format!("line-{i}.wav");
+            write_mono_f32(&dir.join(&file), &[0.1; 24000], 24000).unwrap();
+            b.active = Some(1);
+            b.takes.push(sp::Take {
+                n: 1, bytes: dir.join(&file).metadata().unwrap().len(), file, duration: 1.0,
+                text: b.text.clone(), spoken_text: Some(b.text.clone()), ..Default::default()
+            });
+        }
+        let other = blocks[0].id.clone();
+        let source = blocks[1].id.clone();
+        let target = blocks[2].id.clone();
+        blocks[2].match_previous = Some(sp::Alignment { target: target.clone(), source, baseline_wpm: None });
+        let wav = dir.join("line-1.wav");
+        blocks[2].takes[0].matched_audio = crate::setup::sha256_file(&wav, &|| false).unwrap();
+        blocks[2].pinned = Some(1);
+        blocks[2].review = "approved".into();
+        blocks[2].approved_take = Some(1);
+        let keys = speech_jobs::keys_checked(&p, &book).unwrap();
+        for b in &mut book.chapters[0].blocks {
+            b.takes[0].key = keys[&b.id].clone();
+        }
+        crate::speech::save(&p.workspace, &pid, &book).unwrap();
+        for (change, expected, ready) in [(0, "ready", 3), (1, "ready", 3), (2, "stale", 2), (3, "stale", 2)] {
+            if change == 2 {
+                write_mono_f32(&wav, &[0.2; 24000], 24000).unwrap();
+                assert_eq!(wav.metadata().unwrap().len(), book.chapters[0].blocks[1].takes[0].bytes);
+            } else if change == 3 {
+                std::fs::remove_file(&wav).unwrap();
+            }
+            let response = get(State(state.clone()), AxPath(pid.clone())).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            let view: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(view["status"][&other]["state"], "ready");
+            assert_eq!(view["status"][&target]["state"], expected);
+            assert_eq!(view["status"][&target]["key"], keys[&target]);
+            assert_eq!(summary(&p, &pid, Scope::Library).unwrap().unwrap()["ready"], ready);
+            let loaded = crate::speech::load(&p.workspace, &pid).unwrap();
+            assert_eq!(loaded.chapters[0].blocks[2].pinned, Some(1));
+            assert!(sp::active_approved(&loaded.chapters[0].blocks[2]));
+            let problems = speech_jobs::export_check(&p, &pid, &loaded);
+            if expected == "ready" {
+                assert!(problems.is_empty(), "{problems:?}");
+            } else {
+                assert!(problems.contains(&json!({"block": target, "state": "stale"})), "{problems:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn card_and_window_match_quality_and_export_with_both_dictionaries() {
         let root = tempfile::tempdir().unwrap();
         let p = paths(&AppState::new(root.path()));
@@ -830,7 +897,7 @@ mod summary_tests {
         std::fs::write(dir.join("one.wav"), b"audio").unwrap();
         let loaded = crate::speech::load(&p.workspace, &pid).unwrap();
         let card = summary(&p, &pid, Scope::Library).unwrap().unwrap();
-        let window = shown(&p, &loaded);
+        let window = shown(&p, &pid, &loaded);
         let qc = speech_jobs::quality(&p, &loaded);
         assert_eq!(window["dictionary"], json!([]));
         assert_eq!(window["status"][&id]["state"], "ready");
@@ -854,7 +921,7 @@ mod summary_tests {
         assert_eq!(broken["ready"], 0);
         assert!(broken["blocks"].as_u64().unwrap() > 0);
         assert!(broken["dictionary_error"].as_str().unwrap().contains(&path.display().to_string()));
-        assert_eq!(shown(&p, &loaded)["dictionary_error"], broken["dictionary_error"]);
+        assert_eq!(shown(&p, &pid, &loaded)["dictionary_error"], broken["dictionary_error"]);
     }
 
     #[tokio::test]
@@ -1865,7 +1932,7 @@ mod route_tests {
                 }
             }
             assert_eq!(saved, expected, "{id}");
-            assert_eq!(result["project"], shown(&paths, &expected), "{id}");
+            assert_eq!(result["project"], shown(&paths, pid, &expected), "{id}");
         }
     }
 

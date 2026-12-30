@@ -1,0 +1,58 @@
+{
+  "en": {
+    "pr036reset": {
+      "title": "New story",
+      "message": "Clear the project name, book details, text and takes from this project? Roles, voices, settings, dictionary, tracks and files will stay. You can undo this action.",
+      "confirm": "Start a new story",
+      "next": "Write a first line, then choose “{{action}}”. For several roles, enter a meaningful visible line for each one."
+    }
+  },
+  "ru": {
+    "pr036reset": {
+      "title": "Новый сюжет",
+      "message": "Очистить название проекта, сведения о книге, текст и дубли в этом проекте? Роли, голоса, настройки, словарь, дорожки и файлы останутся. Действие можно отменить.",
+      "confirm": "Начать новый сюжет",
+      "next": "Впишите первую реплику и выберите «{{action}}». Для нескольких ролей введите по одной содержательной видимой реплике каждой."
+    }
+  },
+  "zh": {
+    "pr036reset": {
+      "title": "新故事",
+      "message": "要清空当前项目的名称、图书信息、文本和录音版本吗？角色、声音、设置、词典、音轨和文件将保留。此操作可以撤销。",
+      "confirm": "开始新故事",
+      "next": "写下第一句台词，然后选择“{{action}}”。如需多个角色，请为每个角色输入一句有实际内容且未隐藏的台词。"
+    }
+  },
+  "es": {
+    "pr036reset": {
+      "title": "Nueva historia",
+      "message": "¿Borrar el nombre del proyecto, los datos del libro, el texto y las tomas de este proyecto? Se conservarán los personajes, las voces, los ajustes, el diccionario, las pistas y los archivos. Puedes deshacer esta acción.",
+      "confirm": "Empezar otra historia",
+      "next": "Escribe la primera frase y elige «{{action}}». Para incluir varios personajes, escribe una frase visible con contenido para cada uno."
+    }
+  },
+  "pt": {
+    "pr036reset": {
+      "title": "Nova história",
+      "message": "Limpar o nome do projeto, os dados do livro, o texto e as tomadas deste projeto? Os personagens, as vozes, as configurações, o dicionário, as faixas e os arquivos serão mantidos. É possível desfazer esta ação.",
+      "confirm": "Começar nova história",
+      "next": "Escreva a primeira fala e escolha “{{action}}”. Para incluir vários personagens, escreva uma fala visível com conteúdo para cada um."
+    }
+  },
+  "fr": {
+    "pr036reset": {
+      "title": "Nouvelle histoire",
+      "message": "Effacer le nom du projet, les informations du livre, le texte et les prises de ce projet ? Les rôles, voix, réglages, dictionnaire, pistes et fichiers seront conservés. Cette action est réversible.",
+      "confirm": "Commencer une nouvelle histoire",
+      "next": "Écrivez la première réplique, puis choisissez « {{action}} ». Pour inclure plusieurs rôles, saisissez une réplique visible et pertinente pour chacun."
+    }
+  },
+  "tr": {
+    "pr036reset": {
+      "title": "Yeni hikâye",
+      "message": "Bu projenin adı, kitap bilgileri, metni ve ses çekimleri temizlensin mi? Roller, sesler, ayarlar, sözlük, kanallar ve dosyalar korunur. Bu işlemi geri alabilirsiniz.",
+      "confirm": "Yeni hikâye başlat",
+      "next": "İlk repliği yazıp “{{action}}” seçeneğini seçin. Birden fazla rol için her role görünür ve anlamlı birer replik yazın."
+    }
+  }
+}

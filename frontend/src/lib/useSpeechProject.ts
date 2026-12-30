@@ -272,7 +272,7 @@ const LISTEN: Doc<ListenProject> = {
  * window knows), undone and redone, and read again whenever a job, an agent or another window saved it.
  */
 export function useSpeechProject(pid: string) {
-  const { recovery, editor, batch, batchReady, advanceSnapshot, replaceCurrent } = useEditedProject(pid, SPEECH);
+  const { recovery, editor, batch, batchReady, advanceSnapshot, replaceCurrent, isolated } = useEditedProject(pid, SPEECH);
   const project = editor.project;
   const { isBusy } = recovery.diagnosticActivity;
   const clean = recovery.isDiagnosticCurrent();
@@ -424,7 +424,19 @@ export function useSpeechProject(pid: string) {
     }
     if (current()) focus(true);
   }
-  return { ...editor, ...recovery, installed, unlinkManaged, duplicateSelected, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
+  function prepareStory() {
+    if (!project) throw new Error(i18n.t("speech.changedElsewhere"));
+    const content = (value: SpeechProject) => JSON.parse(JSON.stringify({ ...value, status: undefined, dictionary: undefined }));
+    const confirmed = content(project);
+    return isolated(project, current => {
+      const key = pid.toLowerCase();
+      const reads = bookReads.get(key);
+      const revision = snapshotRev(current);
+      return !!reads && revision !== undefined && revision >= reads.noticeRev &&
+        snapshotRev(reads.highest) === revision && !bookWrites.has(key) && equalJson(confirmed, content(current));
+    });
+  }
+  return { ...editor, ...recovery, installed, prepareStory, unlinkManaged, duplicateSelected, spellSelected, spellingReady: batchReady, cancelSpelling: batch.cancel };
 }
 
 /** The same for a Listening project. */
@@ -442,6 +454,7 @@ function useEditedProject<T>(pid: string, doc: Doc<T>) {
   const current = view?.pid === pid ? view : null;
   return {
     trackJob: editor.trackJob,
+    isolated: editor.isolated,
     advanceSnapshot: editor.advanceSnapshot,
     replaceCurrent: editor.replaceCurrent,
     batch: editor.batch,
@@ -484,6 +497,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
   let epoch = 0;
   let batchGeneration = 0;
   let separateNextEdit = false;
+  let editVersion = 0;
   let session = 0;
   let read = 0;
   let reading: Promise<T> | null = null;
@@ -627,7 +641,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     show();
   }
 
-  async function readConflict(kind: ProjectConflict["kind"]) {
+  async function readConflict(kind: ProjectConflict["kind"], requireChoice = false) {
     hold(kind, null, [], true);
     const started = read;
     try {
@@ -637,7 +651,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
         throw new Error(i18n.t("speech.changedElsewhere"));
       }
       const plan = doc.plan(lastSaved, latest, server);
-      if (kind === "unknownWrite" && rev === baseRev && snapshotRev(lastSaved) === rev
+      if (!requireChoice && kind === "unknownWrite" && rev === baseRev && snapshotRev(lastSaved) === rev
           && same(lastSaved, server) && !plan.conflicts.length) {
         candidate = null;
         conflict = null;
@@ -684,7 +698,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     if (!active || conflict || error) throw new Error(error ?? i18n.t("speech.changedElsewhere"));
   }
 
-  function save(decision?: { body: T; base: number; snapshot: T; version: number }): Promise<void> {
+  function save(decision?: { body: T; base: number; snapshot: T; version: number }, strict?: T): Promise<void> {
     cancelTimer();
     if (conflict && !decision) return Promise.resolve();
     if (pending) return pending;
@@ -722,6 +736,10 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
               base = decision.base;
               missed = false;
             } else if (merging) {
+              if (strict === snapshot) {
+                await readConflict("merge", true);
+                return;
+              }
               if (++attempts > 3) {
                 error = i18n.t("speech.changedElsewhere");
                 return;
@@ -747,7 +765,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
             } else if (doc.readable) {
               const plan = doc.plan(lastSaved, snapshot, lastSaved);
               if (doc.boundary) body = plan.project;
-              else if (doc.keep) body = doc.keep(snapshot, lastSaved);
+              else if (doc.keep && strict !== snapshot) body = doc.keep(snapshot, lastSaved);
               if (plan.conflicts.some(path => path.startsWith("invalid:"))) {
                 hold("merge", lastSaved, plan.conflicts);
                 return;
@@ -756,6 +774,10 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
             const saved = await doc.put(pid, body, base);
             if (generation !== epoch) continue;
             if (!active && latest === snapshot) return;
+            if (strict === snapshot && (connection !== session || stale(saved) || missed ||
+                base === undefined || snapshotRev(saved) !== base + 1)) {
+              throw new Error(i18n.t("speech.changedElsewhere"));
+            }
             // Another reader can supersede an acknowledgement in the shared cache, but only a session
             // reset invalidates its own base. A previously signed copy must never become an unsigned PUT.
             if (connection !== session || (doc.readable && !doc.readable(saved))
@@ -799,6 +821,11 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
             if (!active && latest === snapshot) return;
             if (merging) missed = true;
             const collision = problem instanceof ApiError && ["project_changed", "http_409"].includes(problem.code) && !!doc.readable;
+            if (strict === snapshot) {
+              if (conflict) throw problem;
+              await readConflict(collision ? "merge" : "unknownWrite", true);
+              return;
+            }
             if (decision && conflict) {
               if (collision && active) await readConflict("merge");
               else {
@@ -861,6 +888,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
       future.length = 0;
     }
     latest = change(doc.clone ? doc.clone(latest) : structuredClone(latest));
+    editVersion++;
     if (doc.afterEdit) latest = doc.afterEdit(latest);
     separateNextEdit = separate;
     cancelTimer();
@@ -877,6 +905,7 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
     if (!active || !latest || !from.length || replacing || conflict) return;
     batchGeneration++;
     const { project: entry, focus } = from.pop()!;
+    editVersion++;
     to.push({ project: structuredClone(latest), focus });
     latest = doc.keep && lastSaved ? doc.keep(entry, lastSaved) : entry;
     void save();
@@ -1014,6 +1043,24 @@ function createEditor<T>(pid: string, doc: Doc<T>, publish: (view: EditorView<T>
 
   return {
     mount, changed, resolveConflict, diagnosticActivity, isDiagnosticCurrent,
+    isolated(expected: T, matches: (current: T) => boolean) {
+      const version = editVersion;
+      const started = read;
+      const generation = epoch;
+      const changed = () => new Error(i18n.t("speech.changedElsewhere"));
+      if (!batchReady() || latest !== expected) throw changed();
+      return async (make: (current: T) => T) => {
+        if (!latest || version !== editVersion || started !== read || generation !== epoch ||
+          !isDiagnosticCurrent(latest) || !matches(latest)) throw changed();
+        const next = make(latest);
+        edit(() => next, undefined, true);
+        await save(undefined, next);
+        if (conflict || error || !isDiagnosticCurrent(latest) || version + 1 !== editVersion) {
+          throw new Error(error ?? i18n.t("speech.changedElsewhere"));
+        }
+        return next;
+      };
+    },
     replaceCurrent: (expected: T, request: () => Promise<T>, focus?: HistoryFocus) => replace(request, expected, focus),
     advanceSnapshot(prior: T, fresh: T, updateHistory: (entry: T) => T) {
       // The GET already superseded prior in the shared cache; its revision must still match our own base.

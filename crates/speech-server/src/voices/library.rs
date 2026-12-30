@@ -2071,10 +2071,17 @@ pub(super) fn trim(
     dir: &Path, name: &str, start: f64, end: f64,
     cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
 ) -> Result<Value, String> {
+    trim_expected(dir, name, start, end, None, cut)
+}
+
+pub(super) fn trim_expected(
+    dir: &Path, name: &str, start: f64, end: f64, expected: Option<&str>,
+    cut: impl FnOnce(&Path, &Path, f64, f64) -> Result<(), String>,
+) -> Result<Value, String> {
     if !(end.is_finite() && end > start && start >= 0.0) {
         return Err(format!("bad window {start}..{end}"));
     }
-    let snapshot = Snapshot::for_edit(dir, name, None)?;
+    let snapshot = Snapshot::for_edit(dir, name, expected)?;
     let words = super::snapshot::words(&snapshot.tx.source(), name)?
         .ok_or_else(|| format!("{name} has no word timings: recognise its text first"))?;
     let inside = crate::voices::ref_pick::words_within(&words, start, end);

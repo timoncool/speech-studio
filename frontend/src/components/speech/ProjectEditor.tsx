@@ -48,7 +48,7 @@ import { applyBlockDrop, currentPointerDrop } from "./blockDrop";
 import { createDragNeighborhood, dragNeighborhood } from "./dragNeighborhood";
 import { useRowRetention } from "../../lib/rowRetention";
 import { DEFAULT_STAGE_FACT, FACT_STAGE, summarizeBookStages, visibleBlocks, type BookStage, type BookStageFact, type ReviewFilter, type StatusFilter } from "../../lib/blockFilter";
-import { cloneProject, duplicateBlocks, insertBlock, patchReviewedBlock, planSpeechSplit, projectSpeakers, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
+import { cloneProject, duplicateBlocks, insertBlock, newStory, patchReviewedBlock, planSpeechSplit, projectSpeakers, removeBlocks, unvoicedCopy } from "../../lib/blockEdits";
 import { timelineOf, pauseAfter, pausePosition, seekProject } from "../../lib/transportTimeline";
 import { QUEUE_POLL_MS, pauseLeftNow, queueMove, startPause, type PauseWait } from "../../lib/playbackQueue";
 import { currentPlaybackTake, readContinuous, writeContinuous } from "../../lib/continuousPlayback";
@@ -222,10 +222,14 @@ async function jobRead<T>(owner: AbortSignal, read: (signal: AbortSignal) => Pro
 function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: UnlinkTransport) {
   const { t, i18n } = useTranslation();
   const { project, error, saving, edit: writeEdit, undo: stepBack, redo: stepForward, canUndo, canRedo, flushStrict, reload: readProject, clearHistory, replace, conflict, resolveConflict,
-    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged, installed, duplicateSelected } = useSpeechProject(pid);
+    diagnosticActivity, isDiagnosticCurrent, spellSelected, spellingReady, cancelSpelling, unlinkManaged, installed, duplicateSelected, prepareStory } = useSpeechProject(pid);
   const acting = useActingSession(pid, installed);
   const audio = useRef<HTMLAudioElement | null>(null);
   const session = useMemo(() => new PlaybackSession(audio, pid), [pid]);
+  const storyOwner = useRef<{ session: PlaybackSession; running: boolean } | null>(null);
+  const [story, setStory] = useState<{ session: PlaybackSession; confirm: () => Promise<void>; cancel: () => void } | null>(null);
+  const storyDialog = story?.session === session && !conflict ? story : null;
+  const storyWriting = () => storyOwner.current?.session === session && storyOwner.current.running;
   const restart = useMemo(() => new RestartTake(pid), [pid]);
   const [restarting, setRestarting] = useState(false);
   type BookChoice = { session: PlaybackSession; file: File };
@@ -264,7 +268,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     return () => { actions.clear(); };
   }, [session]);
   async function editingAction(action: () => Promise<void>) {
-    if (!session.active || bookDialog.current) return;
+    if (!session.active || bookDialog.current || storyWriting()) return;
     const work = action();
     pendingEdits.current.add(work);
     try { await work; } finally { pendingEdits.current.delete(work); }
@@ -282,12 +286,12 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     else writeEdit(tracked);
   }, [writeEdit]);
   const undo = useCallback(() => {
-    if (bookDialog.current) return;
+    if (bookDialog.current || storyOwner.current?.running) return;
     splitGeneration.current++;
     stepBack();
   }, [stepBack]);
   const redo = useCallback(() => {
-    if (bookDialog.current) return;
+    if (bookDialog.current || storyOwner.current?.running) return;
     splitGeneration.current++;
     stepForward();
   }, [stepForward]);
@@ -337,7 +341,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   });
   const afterSave = useMemo(() => savedProjectAction(flushStrict, (message) => {
     if (session.active) setJobError(message);
-  }), [flushStrict, session]);
+  }), [flushStrict, session, setJobError]);
   const leaveProject = async () => {
     restart.clear();
     setRestarting(false);
@@ -425,6 +429,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     }
   };
   const [enriching, setEnriching] = useState(false);
+  const director = useRef<PlaybackSession | null>(null);
   const [shownReview, setShownReview] = useState<ReviewFilter>("all");
   // A long book: show only the blocks that still need work, one state, or what the search finds.
   const [shownState, setShownState] = useState<StatusFilter>("all");
@@ -435,31 +440,53 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const [enriched, setEnriched] = useState<{ changes: EnrichChange[]; refused: number; mode: EnrichMode } | null>(null);
   /** The director's tags for the selected blocks, or every block: shown to keep or drop before anything changes. */
   const enrich = async (ids: string[] | null, mode: "tags" | "punctuation" = "tags") => {
+    if (!session.active || director.current || storyWriting()) return;
+    director.current = session;
     setEnriching(true);
     try {
-      if (!(await askDirector())) return;
+      if (!(await askDirector()) || !session.active) return;
       await flushStrict();
+      if (!session.active) return;
       const { job_id } = await speechApi.enrich(pid, ids, mode);
-      setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
-    } catch (e) { if (!(e instanceof JobCancelledError)) setJobError(errorText(e)); } finally { setEnriching(false); }
+      const result = await followJob(job_id, "enrich") as { changes: EnrichChange[]; refused: number };
+      if (session.active) setEnriched({ ...result, mode });
+    } catch (e) {
+      if (session.active && !(e instanceof JobCancelledError)) setJobError(errorText(e));
+    } finally {
+      if (director.current === session) { director.current = null; setEnriching(false); }
+    }
   };
   const [asking, setAsking] = useState<{ mode: "extend" | "rewrite"; error: string | null } | null>(null);
   /** The director asked inside the project: the script's next lines are added after the last block, the chosen blocks
    * worded anew are shown to keep or drop. Either is one edit, so Undo takes it back. */
   const direct = (text: string, minutes: number) => editingAction(async () => {
-    if (!asking) return;
+    if (!asking || director.current) return;
     const mode = asking.mode;
+    if (mode === "extend" && !latestProject.current?.chapters.some(chapter =>
+      chapter.blocks.some(b => !b.hidden && b.text.trim()))) return;
+    director.current = session;
     setEnriching(true);
     setAsking({ mode, error: null });
     try {
-      if (!(await askDirector())) return;
+      if (!(await askDirector()) || !session.active) return;
       await flushStrict();
+      if (!session.active) return;
+      const source = latestProject.current;
+      if (!source || (mode === "extend" && !blockList(source).some(b => !b.hidden && b.text.trim()))) {
+        throw new Error(t("speech.changedElsewhere"));
+      }
       if (mode === "rewrite") {
         const { job_id } = await speechApi.enrich(pid, selected, "rewrite", text);
-        setEnriched({ ...((await followJob(job_id, "enrich")) as { changes: EnrichChange[]; refused: number }), mode });
+        const result = await followJob(job_id, "enrich") as { changes: EnrichChange[]; refused: number };
+        if (!session.active) return;
+        setEnriched({ ...result, mode });
       } else {
         const { job_id } = await speechApi.extend(pid, minutes, text);
         const { lines } = (await followJob(job_id, "write")) as { lines: { speaker: string; text: string; direction: string }[] };
+        if (!session.active) return;
+        if (!latestProject.current || source.chapters[0]?.id !== latestProject.current.chapters[0]?.id) {
+          throw new Error(t("speech.changedElsewhere"));
+        }
         edit((p) => {
           // a whole-text replacement by another window may have cleared every chapter while this job ran: the lines the
           // director wrote still belong in the project, in a chapter of their own
@@ -470,7 +497,11 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
         });
       }
       setAsking(null);
-    } catch (e) { if (!(e instanceof JobCancelledError)) setAsking({ mode, error: errorText(e) }); } finally { setEnriching(false); }
+    } catch (e) {
+      if (session.active && !(e instanceof JobCancelledError)) setAsking({ mode, error: errorText(e) });
+    } finally {
+      if (director.current === session) { director.current = null; setEnriching(false); }
+    }
   });
   // The selected blocks that still exist: a whole-text replacement made by another window or an agent reloads the
   // chapters under this one, and the removed ids must not stay and act on the new list.
@@ -928,7 +959,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     revealWant.current = { id, focus: how.focus };
     setRevealKeep(id);
     setRevealNonce((n) => n + 1);
-  }, [shownIds, setShownState, setShownReview, setFilterQuery, setMatchAt]);
+  }, [shownIds, setShownState, setShownReview, setFilterQuery, setMatchAt, setRevealKeep, setRevealNonce]);
   useEffect(() => {
     const want = revealWant.current;
     if (!want || !shownIds.has(want.id)) return;
@@ -984,7 +1015,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   };
   const proposal = useEditProposal({
     pid, project, edit, flushStrict, canAssign,
-    ready: () => session.active && !error && !saving && !conflict && !job && !currentBook && !textDialog
+    ready: () => session.active && !storyDialog && !error && !saving && !conflict && !job && !currentBook && !textDialog
       && latestProject.current === project && isDiagnosticCurrent(),
   });
   usePublishEditor({
@@ -1102,6 +1133,12 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setRestarting(false);
     generation.current++;
+    director.current = null;
+    storyOwner.current = null;
+    setStory(null);
+    setEnriching(false);
+    setAsking(null);
+    setEnriched(null);
     latestJob.current = null;
     submitting.current = null;
     knownSynth.current = null;
@@ -1171,7 +1208,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   };
   useEffect(() => {
     const toggle = (e: KeyboardEvent) => {
-      if (!session.active || menu || bookDialog.current) return;
+      if (!session.active || menu || bookDialog.current || storyOwner.current) return;
       if (listening.current && !drag.current && !restart.pending && navigationArrow(e)) {
         // The keydown listener runs after render, when navigate (declared later for hook ordering) is initialized.
         // eslint-disable-next-line react-hooks/immutability
@@ -1513,6 +1550,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     }
   }, [pid, session]);
   const runSynth = async (scope: { ids?: string[]; from?: string; force?: boolean; seed?: number }, retry?: () => boolean) => {
+    if (storyWriting()) return;
     if (!retry && restart.pending) {
       restart.clear();
       setRestarting(false);
@@ -2169,7 +2207,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   const latestSynth = useRef(runSynth);
   useLayoutEffect(() => { latestSynth.current = runSynth; });
   const restartBlock = (bid: string) => {
-    if (!session.active || restart.pending || departure.current) return;
+    if (!session.active || restart.pending || departure.current || storyWriting()) return;
     const busy = () => setJobError(t("pr036edit.busy"));
     const owner = latestJob.current;
     if (submitting.current || stoppingJob || (owner && owner === cancelling.current) ||
@@ -2566,7 +2604,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     if (pendingBook.current) pendingBook.current.completed = completed;
     else if (departure.current) departure.current.completed = completed;
     else setBook(completed);
-  }, []);
+  }, [setBook]);
   const prepareBook = useCallback(async () => {
     // Deletion clears the selection, not the session's in-flight "book" key.
     // Drain the restored project's choice only after that key is released.
@@ -2894,7 +2932,7 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
   }, [cloneTarget, revealBlock]);
   const cloneChosen = async (ids: string[]) => {
     const present = chosenIds(ids);
-    if (!present.length || cloning.current === session || !session.active) return;
+    if (!present.length || cloning.current === session || !session.active || storyWriting()) return;
     cloning.current = session;
     splitGeneration.current++;
     const current = () => session.active && liveTarget.current === cloneTarget;
@@ -3110,7 +3148,90 @@ function useEditorModel(pid: string, onBack: () => void, unlinkTransport?: Unlin
     pick: (w, value) => pickVariant(b, w, value),
   });
 
+  const storyBlocked = !!conflict || !!job || !!stoppingJob || restarting || pendingAutoplay || synthQueue.length > 0 ||
+    !!currentBook || textDialog || recordingRows.size > 0 || !!fragment || !!comparing || spelling || !!stressing ||
+    casting || picking || splitting || !!asking || enriching || !!enriched || !!recast || !!unlink ||
+    !!proposal.dialog || exporting || musicOpen || dictionary || quality || settings || history || linting;
+  const blockedNow = useRef(storyBlocked);
+  useLayoutEffect(() => { blockedNow.current = storyBlocked; }, [storyBlocked]);
+  const openStory = () => {
+    if (!session.active || !project || storyOwner.current || blockedNow.current) return;
+    const available = () => session.active && !blockedNow.current && !departure.current &&
+      !latestJob.current && !submitting.current && !jobObserver.current && !pendingNotice.current &&
+      !discoveryRequest.current && knownSynth.current !== null && !restart.pending && !handoff.current &&
+      !roleRequest.current && !director.current && !pendingEdits.current.size && cloning.current !== session &&
+      !pendingBook.current && !bookSubmission.current && !bookChoice.current && !drag.current &&
+      imports.get() === recordingRows && !recordingRows.size && !diagnosticActivity.isReading();
+    if (!available()) { setJobError(t("pr036edit.busy")); return; }
+    let apply: ReturnType<typeof prepareStory>;
+    try { apply = prepareStory(); }
+    catch (problem) { setJobError(errorText(problem)); return; }
+    const owner = { session, running: false };
+    storyOwner.current = owner;
+    const started = generation.current;
+    const trigger = document.querySelector<HTMLButtonElement>('[data-story-menu] button[aria-haspopup="menu"]');
+    const close = () => {
+      if (!session.active || storyOwner.current !== owner) return;
+      storyOwner.current = null;
+      setStory(null);
+      requestAnimationFrame(() => {
+        if (session.active && !storyOwner.current && !coveringLayerOpen()) trigger?.focus();
+      });
+    };
+    const confirm = async () => {
+      if (storyOwner.current !== owner || owner.running || !session.active) return;
+      owner.running = true;
+      try {
+        if (!available() || started !== generation.current) throw new Error(t("speech.changedElsewhere"));
+        await flushStrict();
+        if (storyOwner.current !== owner || !available() || started !== generation.current) {
+          throw new Error(t("speech.changedElsewhere"));
+        }
+        const fresh = await apply(current => {
+          const next = newStory(current, t("speech.narrator"), newId);
+          stopAudio();
+          splitGeneration.current++;
+          latestProject.current = next;
+          setSelected([]);
+          setAnchor(null);
+          setMenu(null);
+          setPanel(null);
+          forgetRows([...blockIndex.keys()]);
+          revealWant.current = null;
+          setRevealKeep(null);
+          setStageView(null);
+          setReturnSelection([]);
+          setSearching(false);
+          setFound({ re: null, current: null });
+          setShownState("all");
+          setShownReview("all");
+          setFilterQuery("");
+          setMatchAt(0);
+          setNotes({});
+          setNote(null);
+          setJobError(null);
+          setExported(false);
+          setTimelineOpen(false);
+          setCastOpen(false);
+          return next;
+        });
+        if (!session.active || storyOwner.current !== owner) return;
+        storyOwner.current = null;
+        setStory(null);
+        setNote(t("pr036reset.next", { action: t("enrich.extend") }));
+        revealBlock(fresh.chapters[0].blocks[0].id, { focus: true });
+      } catch (problem) {
+        if (session.active && storyOwner.current === owner) {
+          close();
+          setJobError(errorText(problem));
+        }
+      }
+    };
+    setStory({ session, confirm, cancel: () => { if (!owner.running) close(); } });
+  };
+
   return {
+    storyDialog, storyBlocked, openStory,
     actingContext: acting?.context ?? null,
     pid, onBack, leaveProject, t, i18n, project, error, saving, edit, undo, redo, canUndo, canRedo, afterSave, flushStrict, reload, replace,
     conflict, resolveConflict, diagnosticActivity, isDiagnosticCurrent, proposalDialog: proposal.dialog,

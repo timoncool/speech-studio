@@ -84,7 +84,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
                 let saved = crate::app::RequestContext::with_exact_revision(revision + 1, || {
                     speech_jobs::check_recording(&p2, &pid2, &kept.pending, &kept.take, #[cfg(test)] None)
                 })?;
-                if reply.send(shown(&p2, &saved)).is_err() {
+                if reply.send(shown(&p2, &pid2, &saved)).is_err() {
                     eprintln!("recording committed after upload client disconnected");
                 }
                 Ok(())
@@ -108,7 +108,7 @@ pub async fn own_ref(State(st): State<AppState>, AxPath((pid, bid)): AxPath<(Str
     let (p3, pid3) = (p_after, pid_after);
     let res = joined(tokio::task::spawn_blocking(crate::app::carry(move || -> Result<Value, String> {
         let project = crate::app::RequestContext::with_exact_revision(revision, || imported.reference(&p3, &pid3, whole))?;
-        Ok(shown(&p3, &project))
+        Ok(shown(&p3, &pid3, &project))
     }))
     .await);
     match res {

@@ -112,6 +112,27 @@ pub(super) fn recording(p: &SpeechPaths, pid: &str, previous: &Match) -> Result<
     Ok(hash)
 }
 
+#[derive(Default)]
+pub(super) struct SourceRead {
+    recordings: BTreeMap<(String, u64, u64), Result<String, String>>,
+}
+
+impl SourceRead {
+    pub(super) fn stale(&mut self, p: &SpeechPaths, pid: &str, book: &SpeechProject, b: &Block, key: &str) -> bool {
+        if b.match_previous.is_none() || sp::status_for(book, b, key) != "ready" {
+            return false;
+        }
+        let Ok(previous) = match_previous(book, b) else { return true };
+        let take = previous.take;
+        let identity = (take.file.clone(), take.bytes, take.duration.to_bits());
+        let actual = self.recordings.entry(identity).or_insert_with(|| recording(p, pid, &previous));
+        match actual {
+            Ok(hash) => active(b).and_then(|t| t.matched_audio.as_deref()) != Some(hash.as_str()),
+            Err(_) => true,
+        }
+    }
+}
+
 pub(super) fn verify_samples(samples: &[f32], sr: u32, duration: f64) -> Result<(), String> {
     if sr == 0 || (samples.len() as f64 / sr as f64 - duration).abs() > 0.01
         || !samples.iter().any(|s| s.abs() > 0.0001) {

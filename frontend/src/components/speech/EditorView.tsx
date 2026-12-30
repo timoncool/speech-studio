@@ -18,6 +18,7 @@ import { BOOK_STAGES, STAGE_FACTS, STATUS_FILTERS, type BookStage, type BookStag
 import { blockSeed, chapterVoiceEngine, clearUnsupportedSeeds, patchReviewedBlock } from "../../lib/blockEdits";
 import { runCovers } from "../../lib/playbackQueue";
 import EditorMore from "../EditorMore";
+import ConfirmDialog from "../ConfirmDialog";
 import SourceNotes from "../SourceNotes";
 import ErrorNote from "../ErrorNote";
 import Hint, { Tip } from "../Hint";
@@ -290,7 +291,7 @@ export function ActingRestartGuard({ model }: { model: EditorModel }) {
         && state.jobError === null && state.synthQueue?.length === 0 && state.playing === null
         && state.currentBook === null && state.fragment === null && state.comparing === null
         && state.stressing === null && state.asking === null && state.enriched === null
-        && state.unlinkDialog === null && state.recast === null
+        && state.unlinkDialog === null && state.recast === null && !state.storyDialog
         && [state.pendingAutoplay, state.castOpen, state.searching,
           state.exporting, state.casting, state.picking, state.splitting, state.enriching,
           state.spelling, state.dictionary, state.textDialog, state.timelineOpen, state.musicOpen,
@@ -430,7 +431,7 @@ export function renderEditor(model: EditorModel) {
       isCurrent={model.isDiagnosticCurrent} undo={undo} canUndo={canUndo}
       subscribe={model.diagnosticActivity.subscribe} editorBack={editorBack}>
     <MannerHost pid={pid} project={project}>
-    <main inert={!!currentBook?.preview}
+    <main inert={!!currentBook?.preview || !!model.storyDialog}
       onChangeCapture={guardEditorInput}
       onClickCapture={guardEditorInput}
       className="flex-1 min-h-0 flex flex-col" data-mcp-page={`Speech: ${project.name}`}>
@@ -492,9 +493,11 @@ export function renderEditor(model: EditorModel) {
           <button onClick={() => void castCharacters()} disabled={casting} className={bar} {...named(t("speech.castCharactersHint"))}>{casting ? <Loader2 size={13} className="animate-spin" /> : <Drama size={13} />}<span className="hidden min-[1700px]:inline">{t("speech.castCharacters")}</span></button>
           </>}
         </div>
-        <EditorMore className="ml-auto md:ml-0" items={[
+        <div data-story-menu="" className="ml-auto md:ml-0">
+        <EditorMore items={[
           { icon: Settings2, label: t("speech.projectSettings"), act: () => setSettings(true), narrowOnly: true },
           { icon: FileText, label: t("speech.textReplace"), act: () => void afterSave("replace", () => setTextDialog(true)) },
+          { icon: BookOpen, label: t("pr036reset.title"), act: model.openStory, disabled: model.storyBlocked },
           { icon: Search, label: t("search.open"), act: () => setSearching((v) => !v), narrowOnly: true },
           { icon: ChartGantt, label: t("timeline.open"), act: () => setTimelineOpen((v) => !v), narrowOnly: !simple },
           { icon: BookOpen, label: t("speech.dictionary"), act: () => setDictionary(true), narrowOnly: !simple },
@@ -504,7 +507,7 @@ export function renderEditor(model: EditorModel) {
           { icon: History, label: t("history.open"), act: () => setHistory(true) },
           { icon: Wand2, label: selected.length ? t("enrich.runSelected", { n: selected.length }) : t("enrich.run"), act: () => void enrich(selected.length ? selected : null), disabled: enriching },
           { icon: Wand2, label: selected.length ? t("enrich.punctSelected", { n: selected.length }) : t("enrich.punct"), act: () => void enrich(selected.length ? selected : null, "punctuation"), disabled: enriching },
-          { icon: PenLine, label: t("enrich.extend"), act: () => setAsking({ mode: "extend", error: null }), disabled: enriching || !blocks.length },
+          { icon: PenLine, label: t("enrich.extend"), act: () => setAsking({ mode: "extend", error: null }), disabled: enriching || !blocks.some(b => !b.hidden && b.text.trim()) },
           ...(selected.length ? [{ icon: PenLine, label: t("enrich.rewriteSelected", { n: selected.length }), act: () => setAsking({ mode: "rewrite" as const, error: null }), disabled: enriching }] : []),
           { icon: MessagesSquare, label: selected.length ? t("speech.splitSpeechSelected", { n: selected.length }) : t("speech.splitSpeech"), act: () => void splitSpeech(selected.length ? selected : null), disabled: splitting || !blocks.length },
           ...(project.book ? [{ icon: BookUp, label: t("book.rebuildOpen"), act: () => bookFile.current?.click() }] : []),
@@ -512,6 +515,7 @@ export function renderEditor(model: EditorModel) {
           { icon: Sparkles, label: t("speech.voiceAll"), act: () => void runSynth({ force: true }), disabled: !!job },
           { icon: Download, label: t("speech.export"), act: () => setExporting(true), narrowOnly: true },
         ]} />
+        </div>
       </div>
       {!simple && (
         <section aria-label={t("issue047.stagesTitle")} className="shrink-0 border-b border-[var(--color-border)] bg-[var(--color-surface)]/40">
@@ -952,6 +956,9 @@ export function renderEditor(model: EditorModel) {
       )}
     </main>
     </MannerHost>
+    {model.storyDialog && <ConfirmDialog danger title={t("pr036reset.title")}
+      message={t("pr036reset.message")} confirmLabel={t("pr036reset.confirm")}
+      onCancel={model.storyDialog.cancel} onConfirm={model.storyDialog.confirm} />}
     {currentBook?.preview && <div ref={bookDialog} className="contents" data-book-escape-guard={currentBook.guardEscape}
       onClickCapture={event => rememberApplyOutcome(event.target)}>
       <BookImport preview={currentBook.preview} into={pid} beforeSubmit={beforeBookSubmit}

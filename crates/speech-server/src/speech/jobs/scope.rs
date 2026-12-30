@@ -406,6 +406,12 @@ pub(crate) fn no_voice(p: &SpeechPaths, project: &SpeechProject, wanted: &[Strin
     }
 }
 
+// Explicit matching takes its voice from the verified preceding recording, not
+// from the role's library entry. Never accept a dangling or ineligible link.
+fn previous_reference(project: &SpeechProject, b: &Block) -> bool {
+    b.match_previous.is_some() && alignment::match_previous(project, b).is_ok()
+}
+
 fn missing_voice(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Block)]) -> Option<String> {
     for &(_, b) in blocks {
         if project.engine_of(b) == VOXCPM && b.own_ref.as_ref().is_none_or(|r| r.file.is_empty()) {
@@ -419,6 +425,7 @@ fn missing_voice(p: &SpeechPaths, project: &SpeechProject, blocks: &[(usize, &Bl
         }
     }
     let silent: Vec<String> = blocks.iter()
+        .filter(|(_, b)| !previous_reference(project, b))
         .filter(|(_, b)| project.engine_of(b) != VOXCPM || b.own_ref.as_ref().is_none_or(|r| r.file.is_empty()))
         .filter(|(_, b)| project.voice_of(b).is_none())
         .filter(|(_, b)| crate::engines::get(project.engine_of(b)).is_some_and(|e| e.needs_voice))
@@ -515,7 +522,7 @@ fn submitted_mode<'a>(plans: &'a [crate::app::SynthesisPlan], id: &String) -> Op
 fn unknown_voices(project: &SpeechProject, blocks: &[(usize, &Block)], library: &[crate::voices::Voice]) -> Option<String> {
     let unknown: Vec<String> = blocks.iter()
         .filter_map(|&(n, b)| {
-            if project.engine_of(b) == VOXCPM { return None; }
+            if project.engine_of(b) == VOXCPM || previous_reference(project, b) { return None; }
             let engine = crate::engines::get(project.engine_of(b))?;
             let voice = project.voice_of(b)?;
             let missing = engine.clone != "none" && !engine.presets.iter().any(|x| x.id == voice) && !library.iter().any(|x| x.name == voice);
@@ -1210,8 +1217,9 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
                 changed_key = selection.identity(&mut batch, b)?.render != initial_keys[id];
             }
         }
+        let stale_audio = alignment::SourceRead::default().stale(p, pid, &current, b, identity.selected());
         if changed_key
-            || !needs_synthesis(&current, b, identity.selected(), scope)
+            || (!stale_audio && !needs_synthesis(&current, b, identity.selected(), scope))
         {
             if let Some(selection) = &scope.selection {
                 let mut active = selection.execution_blocks(&current, scope)?;
@@ -1253,8 +1261,11 @@ fn execute_scope(p: &SpeechPaths, pid: &str, scope: &mut Scope, progress: &dyn F
         series.insert(id.clone(), RenderSeries { block: b.clone(), key, higgs });
         progress(json!({ "type": "progress", "stage": "speech_synth", "msg": t!("speech-synth-block", n = (i + 1) as i64, total = total as i64, text = sp::visible_snippet(&b.text)), "pct": (i * 100 / total.max(1)) as i64 }));
         let source = if qc.takes > 1 { "multitake" } else { "synth" };
+        // render_series rechecks the metadata key, which cannot see a byte-only replacement.
+        let refresh = stale_audio.then(|| Scope { force: true, ..scope.clone() });
+        let render_scope = refresh.as_ref().unwrap_or(scope);
         match render_prepared(p, bindings.get(id).map(std::slice::from_ref).unwrap_or_default(), &modes, || {
-            render_series(p, pid, id, qc.takes, source, progress, Some(scope), &mut series)
+            render_series(p, pid, id, qc.takes, source, progress, Some(render_scope), &mut series)
         }).map_err(|error| scope.reconcile_error(p, pid, error)) {
             Ok(ns) if ns.is_empty() => skipped += 1,
             Ok(ns) => {

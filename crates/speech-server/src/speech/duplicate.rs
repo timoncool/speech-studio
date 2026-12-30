@@ -132,5 +132,5 @@ pub(super) fn apply(paths: &SpeechPaths, pid: &str, book: &mut SpeechProject, id
     }
     super::validation::validate_book(&next).map_err(|_| INVALID)?;
     *book = next;
-    api::duplicate_reply(paths, book, &ordered)
+    api::duplicate_reply(paths, pid, book, &ordered)
 }

@@ -2,7 +2,8 @@
 
 use super::{
     build_mix, chapter_split_error, decode_export, existing_names, export_sample, file_stem, loudness,
-    move_exclusive, peak_for, plan_export, reserve_name, Cue, ExportOpts, SpeechPaths, SR,
+    export_sources::Report, input_digest, move_exclusive, peak_for, plan_with_sources, reserve_name,
+    Cue, ExportOpts, ExportRequest, SelectedExport, SpeechPaths, SR,
 };
 use crate::speech::project::{self as sp, SpeechProject, Take};
 use serde_json::{json, Value};
@@ -213,12 +214,12 @@ impl Drop for PublicationGuard {
     }
 }
 
-fn begin_publication(workspace: &Path, pid: &str, names: &[String]) -> Result<PublicationGuard, String> {
-    if names.len() != 2 || names[0] == names[1] {
-        return Err("an EPUB publication consists of exactly two different files".into());
-    }
+fn begin_publication(workspace: &Path, pid: &str, names: [&str; 3]) -> Result<PublicationGuard, String> {
     let key = publication_key(workspace, pid);
-    let names: Vec<String> = names.iter().map(|n| publication_name(n)).collect();
+    let names: Vec<String> = names.into_iter().map(publication_name).collect();
+    if names.iter().collect::<HashSet<_>>().len() != names.len() {
+        return Err("EPUB publication requires three different filenames".into());
+    }
     let mut gate = publication_gate().lock().unwrap_or_else(|p| p.into_inner());
     let entry = gate.entry(key.clone()).or_default();
     if names.iter().any(|n| entry.contains(n)) {
@@ -972,16 +973,33 @@ pub(crate) fn verify_manifest_pair(workspace: &Path, pid: &str, file: &mut File)
         return Err("EPUB checksum manifest is too long".into());
     }
     let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    let line = text.strip_suffix('\n').ok_or("EPUB checksum manifest has no final newline")?;
-    if line.contains('\n') || line.contains('\r') {
-        return Err("EPUB checksum manifest must contain one entry".into());
+    let body = text.strip_suffix('\n').ok_or("EPUB checksum manifest has no final newline")?;
+    let mut lines = body.split('\n');
+    let line = lines.next().ok_or("empty EPUB checksum manifest")?;
+    let sources = lines.next();
+    if lines.next().is_some() || body.contains('\r') {
+        return Err("invalid EPUB checksum manifest entries".into());
     }
     let (hash, name) = line.split_once("  ").ok_or("EPUB checksum manifest has no filename")?;
     if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) || !name.ends_with(".epub")
         || name.contains(':') || name.ends_with(' ') || name.ends_with('.') || !crate::speech::naming::safe_file(name) {
         return Err("EPUB checksum manifest is malformed".into());
     }
-    let target = workspace.join(pid).join("exports").join(name);
+    let dir = workspace.join(pid).join("exports");
+    if let Some(entry) = sources {
+        let (digest, report) = entry.split_once("  ").ok_or("missing EPUB sources filename")?;
+        let stem = name.strip_suffix(".epub").ok_or("invalid EPUB filename")?;
+        if report != format!("{stem}.sources.json") || !crate::speech::naming::safe_file(report)
+            || digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err("invalid EPUB sources checksum entry".into());
+        }
+        let path = dir.join(report);
+        if !path.symlink_metadata().map_err(|e| e.to_string())?.is_file()
+            || !input_digest(&path)?.eq_ignore_ascii_case(digest) {
+            return Err("EPUB checksum manifest does not match its sources".into());
+        }
+    }
+    let target = dir.join(name);
     let mut epub = File::open(&target).map_err(|e| format!("{}: {e}", target.display()))?;
     verify_agent_epub(&mut epub)?;
     let actual = crate::setup::sha256_file(&target, &|| false).map_err(|e| e.to_string())?
@@ -992,7 +1010,7 @@ pub(crate) fn verify_manifest_pair(workspace: &Path, pid: &str, file: &mut File)
     Ok(())
 }
 
-fn rollback_owned_epub(path: &Path, expected_hash: &str) {
+fn rollback_owned_file(path: &Path, expected_hash: &str) {
     if !path.is_file() {
         return;
     }
@@ -1018,13 +1036,14 @@ pub(crate) fn export(
     validate_project_target(&project, opts.chapter.as_deref())?;
     let dir = p.workspace.join(pid);
     let work = tempfile::Builder::new().prefix("epub-export-").tempdir_in(&dir).map_err(|e| e.to_string())?;
-    let (blocks, skipped) = plan_export(p, pid, &project, opts, Some(work.path()))?;
+    let (SelectedExport { blocks, whole, kept, .. }, skipped) =
+        plan_with_sources(p, pid, &project, opts, &ExportRequest::default(), Some(work.path()))?;
     if skipped != 0 {
         return Err("EPUB does not skip unvoiced blocks".into());
     }
     let mut stems = BTreeMap::new();
     let (mut mix, cues) = build_mix(
-        p, pid, &project, &blocks, opts.chapter.is_none(), opts, work.path(), progress, &mut stems, decode_export, crate::speech::tracks::mix_in,
+        p, pid, &project, &blocks, whole, opts, work.path(), progress, &mut stems, decode_export, crate::speech::tracks::mix_in,
     )?;
     if mix.is_empty() || cues.is_empty() {
         return Err(t!("speech-export-empty"));
@@ -1104,6 +1123,7 @@ pub(crate) fn export(
         project.blocks().map(|b| (b.id.as_str(), b)).collect();
     let metrics = measure_mp3_codec(work.path())?;
     let mut chapters: Vec<ChapterDoc> = Vec::with_capacity(chapter_starts.len());
+    let mut report = Report::default();
     let mut any_word = false;
     let mut any_phrase = false;
     for (position, &(project_index, raw_from)) in chapter_starts.iter().enumerate() {
@@ -1126,6 +1146,8 @@ pub(crate) fn export(
         }
         drop(bytes);
         let chapter_no = position + 1;
+        // Signal offsets refer to the montage before ACX padding and MP3 resampling.
+        report.part(chapter_no, (from_final.saturating_sub(head24), raw_to), &blocks, &cues, &kept)?;
         progress(json!({
             "type": "progress", "stage": "speech_export",
             "msg": t!("speech-export-encoding", n = chapter_no as i64, total = chapter_starts.len() as i64),
@@ -1194,8 +1216,10 @@ pub(crate) fn export(
     }
     let expected = ExpectedEpub { entries, audio: expected_audio, overlays: expected_overlays, spine: expected_spine, total_us };
     verify_epub_reader(File::open(&built).map_err(|e| format!("{}: {e}", built.display()))?, Some(&expected))?;
-    let sha256 = crate::setup::sha256_file(&built, &|| false).map_err(|e| format!("{}: {e}", built.display()))?
-        .ok_or_else(|| format!("{}: hashing stopped", built.display()))?;
+    let sha256 = input_digest(&built)?;
+    report.write(work.path(), "book.sources.json")?;
+    let staged_sources = work.path().join("book.sources.json");
+    let sources_hash = input_digest(&staged_sources)?;
     progress(json!({ "type": "progress", "stage": "speech_export", "msg": t!("speech-export-encoding", n = chapters.len() as i64, total = chapters.len() as i64), "pct": 99 }));
     crate::jobs::check_cancelled()?;
     let destination = dir.join("exports");
@@ -1206,6 +1230,7 @@ pub(crate) fn export(
         file_stem(&project.name, None)
     };
     let mut moved_epub: Option<PathBuf> = None;
+    let mut moved_sources: Option<PathBuf> = None;
     let mut moved_manifest: Option<PathBuf> = None;
     let sync = match (any_word, any_phrase) {
         (true, true) => "mixed",
@@ -1216,13 +1241,14 @@ pub(crate) fn export(
     crate::speech::storage::with_project_lock(&p.workspace, pid, || {
         std::fs::create_dir_all(&destination).map_err(|e| format!("{}: {e}", destination.display()))?;
         let mut reserved = existing_names(&destination)?;
-        let stem = reserve_name(&mut reserved, &base, &["epub", "sha256"]);
+        let stem = reserve_name(&mut reserved, &base, &["epub", "sources.json", "sha256"]);
         let file_name = format!("{stem}.epub");
+        let sources_name = format!("{stem}.sources.json");
         let manifest_name = format!("{stem}.sha256");
-        let manifest_bytes = format!("{sha256}  {file_name}\n").into_bytes();
+        let manifest_bytes = format!("{sha256}  {file_name}\n{sources_hash}  {sources_name}\n").into_bytes();
         let staged_manifest = work.path().join("manifest.sha256");
         std::fs::write(&staged_manifest, &manifest_bytes).map_err(|e| format!("{}: {e}", staged_manifest.display()))?;
-        let guard = begin_publication(&p.workspace, pid, &[file_name.clone(), manifest_name.clone()])?;
+        let guard = begin_publication(&p.workspace, pid, [&file_name, &sources_name, &manifest_name])?;
         let result = (|| -> Result<(), String> {
             publication_stage("before")?;
             crate::jobs::check_cancelled()?;
@@ -1231,6 +1257,10 @@ pub(crate) fn export(
             moved_epub = Some(epub_target.clone());
             crate::jobs::check_cancelled()?;
             publication_stage("between")?;
+            crate::jobs::check_cancelled()?;
+            let sources_target = destination.join(&sources_name);
+            move_exclusive(&staged_sources, &sources_target).map_err(|e| format!("{}: {e}", sources_target.display()))?;
+            moved_sources = Some(sources_target.clone());
             crate::jobs::check_cancelled()?;
             let manifest_target = destination.join(&manifest_name);
             move_exclusive(&staged_manifest, &manifest_target).map_err(|e| format!("{}: {e}", manifest_target.display()))?;
@@ -1248,20 +1278,27 @@ pub(crate) fn export(
             }
             publication_stage("before_commit")?;
             crate::jobs::check_cancelled()?;
+            if input_digest(&sources_target)? != sources_hash {
+                return Err("EPUB sources changed before publication".into());
+            }
+            crate::jobs::check_cancelled()?;
             Ok(())
         })();
         if let Err(error) = result {
             if let Some(path) = moved_manifest.take() {
                 rollback_owned_manifest(&path, &manifest_bytes);
             }
+            if let Some(path) = moved_sources.take() {
+                rollback_owned_file(&path, &sources_hash);
+            }
             if let Some(path) = moved_epub.take() {
-                rollback_owned_epub(&path, &sha256);
+                rollback_owned_file(&path, &sha256);
             }
             drop(guard);
             return Err(error);
         }
         guard.commit();
-        Ok(json!({ "file": file_name, "manifest": manifest_name, "duration": duration, "sync": sync }))
+        Ok(json!({ "file": file_name, "manifest": manifest_name, "sources_file": sources_name, "duration": duration, "sync": sync }))
     })
 }
 
@@ -1457,8 +1494,18 @@ mod tests {
         assert_eq!(&bytes[30..38], b"mimetype");
         assert_eq!(&bytes[38..58], b"application/epub+zip");
         let hash = crate::setup::sha256_file(&path, &|| false).unwrap().unwrap();
-        assert_eq!(std::fs::read_to_string(dir.join(manifest)).unwrap(), format!("{hash}  {file}\n"));
+        let sources = result["sources_file"].as_str().unwrap();
+        assert_eq!(sources, format!("{}.sources.json", file.strip_suffix(".epub").unwrap()));
+        let sources_hash = crate::setup::sha256_file(&dir.join(sources), &|| false).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(manifest)).unwrap(),
+            format!("{hash}  {file}\n{sources_hash}  {sources}\n"));
+        verify_manifest_pair(&p.workspace, &pid, &mut File::open(dir.join(manifest)).unwrap()).unwrap();
+        let report: Value = serde_json::from_slice(&std::fs::read(dir.join(sources)).unwrap()).unwrap();
+        assert_eq!(report["sources"][0]["count"], 4);
+        assert_eq!(report["outputs"][0]["sources"][0]["count"], 3);
+        assert_eq!(report["outputs"][1]["sources"][0]["count"], 1);
         let entries = unpack(&path);
+        assert!(!entries.keys().any(|name| name.ends_with(".sources.json")));
         assert_eq!(entries["mimetype"].as_slice(), MIMETYPE);
 
         let container_raw = text(&entries[CONTAINER_PATH]);
@@ -1640,6 +1687,8 @@ mod tests {
         let old_manifest = first["manifest"].as_str().unwrap().to_string();
         let old_bytes = std::fs::read(dir.join(&old_file)).unwrap();
         let old_hash = std::fs::read(dir.join(&old_manifest)).unwrap();
+        let old_sources = dir.join(first["sources_file"].as_str().unwrap());
+        let old_report = std::fs::read(&old_sources).unwrap();
         let before: HashSet<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name()).collect();
         let mutations: [fn(&mut ExportOpts); 8] = [
             |o: &mut ExportOpts| o.per_block = true,
@@ -1694,7 +1743,40 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), before.len());
         assert!(!std::fs::read_dir(p.workspace.join(&pid)).unwrap().filter_map(|e| e.ok()).any(|e| e.file_name().to_string_lossy().starts_with("epub-export-")));
 
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let release_rx = Mutex::new(release_rx);
+        let job_paths = p.clone();
+        let job_pid = pid.clone();
+        let hook: PublicationHook = std::sync::Arc::new(move |stage| {
+            if stage == "before_commit" {
+                ready_tx.send(()).unwrap();
+                release_rx.lock().unwrap().recv_timeout(Duration::from_secs(10)).unwrap();
+            }
+            Ok(())
+        });
+        let id = queue.enqueue(
+            crate::jobs::JobMeta::new(crate::jobs::JobKind::Export, Some(&pid)),
+            Box::new(move |progress| with_publication_hook(Some(hook), || {
+                export(&job_paths, &job_pid, &options(), &|event| progress(event))
+            })),
+        ).await.unwrap();
+        tokio::task::spawn_blocking(move || ready_rx.recv_timeout(Duration::from_secs(10))).await.unwrap().unwrap();
+        for name in ["Repeat (2).epub", "Repeat (2).sources.json", "Repeat (2).sha256"] {
+            assert!(dir.join(name).is_file());
+            assert!(name_pending(&p.workspace, &pid, name));
+        }
+        assert_eq!(queue.cancel(&id).await.unwrap()["status"], "cancelling");
+        release_tx.send(()).unwrap();
+        assert_eq!(queue.wait(&id, 10).await.unwrap()["status"], "cancelled");
+        let remaining: HashSet<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(remaining, before);
+        assert_eq!(std::fs::read(&old_sources).unwrap(), old_report);
+        assert!(!std::fs::read_dir(p.workspace.join(&pid)).unwrap().any(|e| e.unwrap().file_name().to_string_lossy().starts_with("epub-export-")));
+
         let repeated = export(&p, &pid, &options(), &|_| {}).unwrap();
+        assert_ne!(repeated["sources_file"], first["sources_file"]);
+        assert_eq!(std::fs::read(&old_sources).unwrap(), old_report);
         assert_ne!(repeated["file"], old_file);
         assert_ne!(repeated["manifest"], old_manifest);
         assert_eq!(std::fs::read(dir.join(&old_file)).unwrap(), old_bytes);
