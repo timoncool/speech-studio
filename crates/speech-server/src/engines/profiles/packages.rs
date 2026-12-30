@@ -22,7 +22,7 @@ pub(crate) struct Route {
     release_id: String,
     #[serde(default)]
     pub(crate) session: Fields,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "package_request")]
     pub(crate) request: Fields,
     #[serde(rename = "targetId", default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     target: Option<String>,
@@ -62,7 +62,12 @@ type Check<T> = Result<T, &'static str>;
 #[serde(deny_unknown_fields)]
 struct Parameters {
     session: Fields,
+    #[serde(deserialize_with = "package_request")]
     request: Fields,
+}
+
+fn package_request<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+    super::parse_request(d, false)
 }
 
 fn parameters_path(models_root: &Path, route: &str, generation: &str) -> std::path::PathBuf {
@@ -110,6 +115,7 @@ fn owner(row: &Value, models_root: &Path, settings: &Value) -> Check<&'static st
     use acpp::*;
     #[cfg(speech_profile = "drama_nv")]
     if row["model"] == super::DRAMA_NV { return Err(super::DRAMA_NV_REASON); }
+    super::synthesis::check_release(row)?;
     if let Some((id, _, _)) = super::slots::package(row) {
         return Ok(id);
     }
@@ -332,6 +338,14 @@ pub(crate) fn publish(root: &Path, models_root: &Path, caps: &mut Value) {
             row["runningReason"] = super::DRAMA_NV_REASON.into();
             continue;
         }
+        #[cfg(speech_profile = "neutts")]
+        if super::slots::speech_slug(row) == Ok("neutts") {
+            row["runningReleaseId"] = Value::Null;
+            row["runningReason"] = "missing_release".into();
+            row["packages"] = json!([]);
+            row["packageReason"] = "missing_release".into();
+            continue;
+        }
         let result = if snapshot.units().is_none() { Err("packages_absent") } else {
             settings.as_ref().map_err(|e| *e).and_then(|s| describe(row, &sessions, &snapshot, models_root, s))
         };
@@ -533,6 +547,16 @@ pub(crate) async fn select(st: crate::AppState, request: Route) -> Check<Value> 
     #[cfg(speech_profile = "voxtream")]
     if request.route_id == super::route_id(&super::voxtream::candidate()) {
         return Err("missing_release");
+    }
+    #[cfg(speech_profile = "neutts")]
+    for mode in [acpp_server::Mode::Offline, acpp_server::Mode::Streaming] {
+        let row = super::neutts::candidate(mode);
+        if row["route_id"] == request.route_id {
+            let profile = ProfileSelection { route_id: request.route_id.clone(), session: request.session.clone(),
+                request: request.request.clone(), resource: None, target_id: request.target.clone() };
+            profile.checked(Some(super::neutts::MODEL))?;
+            super::synthesis::check_release(&row)?;
+        }
     }
     let sessions = crate::model_storage::sessions(&st.repo_root);
     let snapshot = sessions.catalogue();

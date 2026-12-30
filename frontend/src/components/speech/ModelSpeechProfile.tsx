@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { useTranslation } from "react-i18next";
 import { api, requestSetupDetails, SELECTION_CHANGED } from "../../lib/api";
-import { modelRoutes, resolveProfile, targetProblem, validValue, type ModelRoute } from "../../lib/modelRoutes";
+import { modelRoutes, neuDraft, resolveProfile, targetProblem, validValue, type ModelRoute } from "../../lib/modelRoutes";
 import ProfileSlot from "../ProfileSlot";
 import { Renderer as Audio8Fields } from "../profiles/delta_audio8";
 import { openSettings } from "../../lib/settingsNav";
@@ -59,7 +59,8 @@ export default function ModelSpeechProfile({ value, onChange, lang, inherited, r
   const slotRequired = route && (route.profile_slug !== undefined || route.profile_stage !== undefined
     || route.release_id != null || route.generation != null
     || route.model !== "audio8" || route.engine !== "audio.cpp" || route.mode !== "streaming");
-  const binding = routes && route && pkg && slotRequired ? resolveProfile(routes, route, pkg, "tts") : null;
+  const draft = route && !pkg ? neuDraft(route) : null;
+  const binding = routes && route && pkg && slotRequired ? resolveProfile(routes, route, pkg, "tts") : draft;
   const ready = route && (!slotRequired || binding) && route.selectable && !route.selection_reason && !route.packageReason && !targetProblem(route)
     && pkg?.installed && !pkg.busy && pkg.route_id === route.route_id && pkg.generation
     && (!route.runningReleaseId || route.runningReleaseId === pkg.release_id)
@@ -70,9 +71,11 @@ export default function ModelSpeechProfile({ value, onChange, lang, inherited, r
   const scopes = ["session", "request"] as const;
   const invalid = value && (!active || scopes.some(scope => Object.entries(value[scope]).some(([key, v]) => {
     const rule = (slotRequired ? binding?.rules : route?.profile_params)?.[scope]?.[key];
-    return !rule || (!slotRequired && !keys[scope].some(k => k === key)) || !validValue(rule, v);
+    return !rule || (!slotRequired && !keys[scope].some(k => k === key)) || !validValue(rule, v, !!draft);
   })));
-  const problem = route === undefined ? t("engineTable.loading") : !ready ? t("modelSpeech.unsupported")
+  const conflict = draft && lang && lang !== "auto" && value?.request.language && value.request.language !== lang;
+  const problem = route === undefined ? t("engineTable.loading") : draft && (language || conflict) ? t("neuTts.unsupported")
+    : !ready ? t("modelSpeech.unsupported")
     : language ? t("speech.langNotByEngine", { engine: route.model }) : invalid ? t("modelSettings.invalid") : null;
   return <fieldset className="min-w-0 space-y-1 rounded-lg border border-border p-2 text-xs text-muted wrap-anywhere">
     <legend>{t("modelSpeech.title")} <Hint text={t("modelSettings.hint")} /></legend>
@@ -95,7 +98,8 @@ export default function ModelSpeechProfile({ value, onChange, lang, inherited, r
     <p>{t("up08.running")}: {route?.running && route.runningReleaseId ? [route.model, route.runningReleaseId, route.backend].join(" · ") : t("queue84.unknown")}</p>
     {problem && <p role="status" className="text-warn">{problem}</p>}
     {route && active && value && (slotRequired
-      ? binding && <ProfileSlot binding={binding} values={value} allowed={!inherited && !problem} onChange={onChange} />
+      ? binding && <ProfileSlot binding={binding} values={value}
+          allowed={!inherited && (!problem || !!draft && !language && !invalid)} onChange={onChange} />
       : pkg && <Audio8Fields stage="tts" route_id={route.route_id} release_id={pkg.release_id}
           rules={route.profile_params} session={value.session} request={value.request}
           allowed={!inherited && !problem} onChange={(scope, key, next) => {

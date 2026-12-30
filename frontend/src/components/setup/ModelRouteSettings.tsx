@@ -4,7 +4,7 @@ import { SELECTION_CHANGED, type SetupStatus } from "../../lib/api";
 import { checks, packagesFor, submitPackage, updateCode, validCandidate, type Release } from "../../lib/componentUpdates";
 import { refreshEngines } from "../../lib/engines";
 import { fmtBytes } from "../../lib/format";
-import { matchRelease, modelRoutes, parameters, resolveProfile, selectProfile, targetProblem, validRule, validValue,
+import { matchRelease, modelRoutes, neuDraft, parameters, resolveProfile, selectProfile, targetProblem, validRule, validValue,
   isVoxtream, unavailableProfile, type profileRegistry, type ProfileBinding,
   type Fields, type ModelRoute, type Package, type ProfileSelection } from "../../lib/modelRoutes";
 import { queueItems } from "../../lib/setupQueue";
@@ -58,7 +58,8 @@ export default function ModelRouteSettings(props: Props) {
     backend: routes.flatMap(r => r.planned_backend ? [r.planned_backend] : []),
   };
   const names = new Intl.DisplayNames(i18n.language, { type: "language" });
-  const problem = route && (isVoxtream(route) ? route.selection_reason
+  const draft = route && neuDraft(route);
+  const problem = route && !draft && (isVoxtream(route) ? route.selection_reason
     : targetProblem(route) || route.packageReason || route.selection_reason || route.reason);
   const loaded = route?.runningReleaseId ?? (route?.running && !route.identity_reason ? route.release_id : null);
   return <section aria-label={t("modelSettings.title")} className="mb-3 space-y-2 rounded-lg border border-border bg-surface-2 p-3 text-xs wrap-anywhere">
@@ -117,7 +118,7 @@ export default function ModelRouteSettings(props: Props) {
         void setup.loadCatalogue();
         window.dispatchEvent(new Event(SELECTION_CHANGED));
       }}>{t("url.retry")}</button>}
-      {(isVoxtream(route) || (custom && !route.packages.length)) && <ProfileSlot binding={null} allowed={false}
+      {(isVoxtream(route) || (custom && !route.packages.length)) && <ProfileSlot binding={draft ?? null} allowed={false}
         unavailable={notice}
         values={{ route_id: route.route_id, session: {}, request: {} }} onChange={null} />}
       {!isVoxtream(route) && route.packages.map(p => {

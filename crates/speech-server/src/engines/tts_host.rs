@@ -490,6 +490,8 @@ pub(crate) enum HostSnapshot {
 // have no selectable quant and need no access to the Higgs selection.
 fn fixed_tag(engine: &str) -> String {
     match engine {
+        #[cfg(speech_profile = "neutts")]
+        super::profiles::synthesis::NEUTTS => format!("{engine}:q8_0"),
         crate::engines::supertonic::ENGINE => format!("{engine}:int8"),
         crate::engines::audio8::ENGINE => format!("{engine}:q8_0"),
         _ => engine.to_owned(),
@@ -509,6 +511,8 @@ impl HostSnapshot {
             return mat3::Identity::capture(root).map(Self::Mat3).map(Some);
         }
         let engine = match id {
+            #[cfg(speech_profile = "neutts")]
+            super::profiles::synthesis::NEUTTS => super::profiles::synthesis::NEUTTS,
             crate::engines::supertonic::ENGINE => crate::engines::supertonic::ENGINE,
             crate::engines::audio8::ENGINE => crate::engines::audio8::ENGINE,
             models::DRAMA_TTS => models::DRAMA_TTS,
@@ -580,6 +584,8 @@ impl HostSnapshot {
                     self.prepare_profile(repo_root, profile)?;
                 }
                 match id {
+                    #[cfg(speech_profile = "neutts")]
+                    super::profiles::synthesis::NEUTTS => Err("missing_release".into()),
                     crate::engines::supertonic::ENGINE => supertonic(repo_root, root),
                     crate::engines::audio8::ENGINE => audio8_selected(repo_root, root, session.get().cloned()),
                     models::DRAMA_TTS => drama(root),

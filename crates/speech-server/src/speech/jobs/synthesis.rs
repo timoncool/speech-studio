@@ -297,16 +297,18 @@ fn synth_with_permit<E>(
         params.voxcpm_adapter = Default::default();
     }
     crate::jobs::check_cancelled()?;
-    if let Some(profile) = &params.model_profile {
-        if !crate::engines::get(own).is_some_and(|engine| crate::engines::supports(&engine, project.lang_of(b))) {
-            return Err("unsupported_language".into());
-        }
+    let voice = project.voice_of(b);
+    let profile_voice = if let Some(profile) = &params.model_profile {
+        let builtin = crate::engines::profiles::synthesis::voice_for_block(
+            profile, own, project.lang_of(b), &b.text,
+            voice.is_some() || b.own_ref.as_ref().is_some_and(|r| !r.file.is_empty()) || b.match_previous.is_some(),
+        )?;
         let Some(JobSnapshot::Host(host)) = snapshot else { return Err("unsupported_mode".into()) };
         host.prepare_profile(&p.repo_root, profile)?;
-    }
+        builtin
+    } else { None };
     let manifest = crate::engines::get(own);
     let presets: Vec<&str> = manifest.as_ref().map(|m| m.presets.iter().map(|p| p.id).collect()).unwrap_or_default();
-    let voice = project.voice_of(b);
     if drama && voice.is_none() {
         return Err(t!("drama-needs-voice"));
     }
@@ -324,7 +326,7 @@ fn synth_with_permit<E>(
         (false, Some(v)) => return Err(t!("speech-voice-not-preset", voice = v.to_string(), engine = manifest.as_ref().map_or("", |m| m.name).to_string())),
     };
     let limit = reference_limit_for(p, own);
-    let clones = preset.is_none();
+    let clones = preset.is_none() && profile_voice.is_none();
     let continues = manifest.as_ref().is_some_and(|m| m.continuation);
     let explicit = sp::comparison_replaces_reference(project, b);
     let matched = b.match_previous.as_ref().map(|_| alignment::match_previous(project, b)).transpose()?;
@@ -401,8 +403,8 @@ fn synth_with_permit<E>(
             }
         }
     }
-    let voice_origin = take_origin::local_voice(preset.as_deref(), None, None, false)?;
-    if params.model_profile.is_some() {
+    let voice_origin = take_origin::local_voice(profile_voice.as_deref().or(preset.as_deref()), None, None, false)?;
+    if params.model_profile.is_some() && profile_voice.is_none() {
         let piece = reference.as_ref().ok_or_else(|| t!("render-audio8-needs-voice"))?;
         if piece.text.as_deref().is_none_or(|text| text.trim().is_empty()) {
             return Err("reference_text_required".into());
@@ -462,7 +464,7 @@ fn synth_with_permit<E>(
     // into the take must be voiced at this tempo to sound like the audio it stands among
     native_speed = (params.speed / base_speed).max(1.0);
     let live = std::sync::Arc::new(crate::speech::live::Phrase::begin(pid, &b.id));
-    let said_in = preset.clone().or_else(|| voice.clone()).unwrap_or_default();
+    let said_in = profile_voice.clone().or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default();
     live.voiced(&p.workspace, &format!("{own}|{said_in}"), voice_norm(project, voice.as_deref()).lufs);
     let mut receipt = None;
     let mut render = |params: &tts_host::Params, salt: u64, live: Option<&std::sync::Arc<crate::speech::live::Phrase>>| -> Result<(Vec<f32>, u64, f64, RequestWords), String> {
@@ -544,6 +546,10 @@ fn synth_with_permit<E>(
                             if receipt.is_some() { return Err("drama_fixture_changed".into()); }
                         }
                         let s = generate(&engine, &req, operation, permit.as_ref())?;
+                        #[cfg(speech_profile = "neutts")]
+                        if own == crate::engines::profiles::synthesis::NEUTTS {
+                            crate::engines::profiles::synthesis::check_neutts_audio(s.sr, &s.samples)?;
+                        }
                         if let Some(permit) = &permit {
                             if s.seed != params.seed { return Err("drama_fixture_changed".into()); }
                             receipt = Some(crate::speech::drama_ipa_receipt::Receipt::sent(p, pid, project, b, permit, &req)?);
@@ -657,7 +663,7 @@ fn synth_with_permit<E>(
         top_k: params.top_k,
         top_p: params.top_p,
         max_tokens: params.max_tokens,
-        voice: own_ref.map(|r| format!("ref:{}", r.file)).or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default(),
+        voice: own_ref.map(|r| format!("ref:{}", r.file)).or(profile_voice).or_else(|| preset.clone()).or_else(|| voice.clone()).unwrap_or_default(),
         engine: if snapshot.is_some() { checked_tag(&engine, preset.as_deref())? } else { tag },
         fit_stretch: fitted.stretch,
         fit_lead: fitted.lead,

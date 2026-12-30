@@ -1,0 +1,104 @@
+{
+  "en": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 kHz. No verified release is available. Russian is not supported.",
+      "voice": "Voice",
+      "clone": "Clone from a recording and its transcript",
+      "language": "Text language",
+      "inherit": "Use the block language",
+      "cache": "Cached voices (0 disables caching)",
+      "mode": "Text splitting",
+      "size": "Characters per chunk",
+      "default": "Standard",
+      "tag_aware": "Respect tags",
+      "japanese": "Japanese",
+      "endline": "At line breaks",
+      "unsupported": "Choose a supported language. Russian text cannot be voiced with this model."
+    }
+  },
+  "ru": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 кГц. Проверенного комплекта нет. Русский язык не поддерживается.",
+      "voice": "Голос",
+      "clone": "Клонировать по записи и её расшифровке",
+      "language": "Язык текста",
+      "inherit": "Как в блоке",
+      "cache": "Голосов в кэше (0 — отключить)",
+      "mode": "Деление текста",
+      "size": "Символов во фрагменте",
+      "default": "Обычное",
+      "tag_aware": "С учётом тегов",
+      "japanese": "Для японского",
+      "endline": "По строкам",
+      "unsupported": "Выберите поддерживаемый язык. Эта модель не озвучивает русский текст."
+    }
+  },
+  "fr": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 kHz. Aucune version vérifiée disponible. Le russe n’est pas pris en charge.",
+      "voice": "Voix",
+      "clone": "Cloner à partir d’un enregistrement et de sa transcription",
+      "language": "Langue du texte",
+      "inherit": "Langue du bloc",
+      "cache": "Voix en cache (0 pour désactiver)",
+      "mode": "Découpage du texte",
+      "size": "Caractères par segment",
+      "default": "Par défaut",
+      "tag_aware": "Selon les balises",
+      "japanese": "Japonais",
+      "endline": "Aux sauts de ligne",
+      "unsupported": "Choisissez une langue prise en charge. Ce modèle ne lit pas les textes russes."
+    }
+  },
+  "es": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 kHz. No hay una versión verificada. No admite ruso.",
+      "voice": "Voz",
+      "clone": "Clonar a partir de una grabación y su transcripción",
+      "language": "Idioma del texto",
+      "inherit": "Idioma del bloque",
+      "cache": "Voces en caché (0 para desactivar)",
+      "mode": "División del texto",
+      "size": "Caracteres por segmento",
+      "default": "Normal",
+      "tag_aware": "Respetar etiquetas",
+      "japanese": "Japonés",
+      "endline": "Por líneas",
+      "unsupported": "Elige un idioma compatible. Este modelo no puede leer textos en ruso."
+    }
+  },
+  "pt": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 kHz. Não há versão verificada. Não há suporte para russo.",
+      "voice": "Voz",
+      "clone": "Clonar usando uma gravação e sua transcrição",
+      "language": "Idioma do texto",
+      "inherit": "Idioma do bloco",
+      "cache": "Vozes em cache (0 para desativar)",
+      "mode": "Divisão do texto",
+      "size": "Caracteres por trecho",
+      "default": "Padrão",
+      "tag_aware": "Respeitar etiquetas",
+      "japanese": "Japonês",
+      "endline": "Por linhas",
+      "unsupported": "Escolha um idioma compatível. Este modelo não lê textos em russo."
+    }
+  },
+  "zh": {
+    "neuTts": {
+      "missing": "NeuTTS Mini 1 Q8 · 24 千赫。暂无已验证的版本。不支持俄语。",
+      "voice": "声音",
+      "clone": "使用录音和对应的文字克隆声音",
+      "language": "文本语言",
+      "inherit": "使用文本块的语言",
+      "cache": "缓存声音数（0 表示禁用）",
+      "mode": "文本分段",
+      "size": "每段字符数",
+      "default": "标准",
+      "tag_aware": "按标签",
+      "japanese": "日语",
+      "endline": "按行",
+      "unsupported": "请选择支持的语言。此模型无法朗读俄语文本。"
+    }
+  }
+}

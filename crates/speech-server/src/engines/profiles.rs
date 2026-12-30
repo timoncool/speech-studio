@@ -221,11 +221,17 @@ pub(crate) enum Choice { Cpu, Same, Embedding, Reference, V2Vc, Default, Manthos
 type Fields = BTreeMap<String, Parameter>;
 
 fn request_fields<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Fields, D::Error> {
+    parse_request(d, true)
+}
+
+fn parse_request<'de, D: serde::Deserializer<'de>>(d: D, allow_prompt: bool) -> Result<Fields, D::Error> {
     // Prompt text belongs to a request, never to a package or session.
     let mut fields = Fields::new();
     for (key, raw) in BTreeMap::<String, Value>::deserialize(d)? {
         let value = match raw {
-            Value::String(text) if matches!(key.as_str(), "system_prompt" | "instruct" | "instruction"
+            #[cfg(speech_profile = "neutts")]
+            Value::String(text) if neutts::choice(&key, &text) => Parameter::Text(PromptText(text)),
+            Value::String(text) if allow_prompt && matches!(key.as_str(), "system_prompt" | "instruct" | "instruction"
                 | "reference_text" | "target_language" | "language") && !text.contains('\0') =>
                 Parameter::Text(PromptText(text)),
             other => serde_json::from_value(other)
@@ -317,6 +323,8 @@ fn schema(row: &Value) -> Value {
     { supported |= zonos_small::matches(row); }
     #[cfg(speech_profile = "sidon")]
     { supported |= row["family"] == "dialogue_sidon2" && sidon_route(&route_id(row)).is_ok(); }
+    #[cfg(speech_profile = "neutts")]
+    { supported |= slots::speech_slug(row) == Ok("neutts"); }
     #[cfg(speech_profile = "fish_thinker")]
     { supported |= fish_thinker::matches(row); }
     #[cfg(speech_profile = "meanvc2")]
@@ -348,6 +356,10 @@ fn parameter_rules(row: &Value, has: impl Fn(&str, &str) -> bool) -> Value {
         && has("request_params", "audio_chunk_duration_sec") && has("request_params", "audio_chunk_overlap_sec")
     {
         return sidon::rules();
+    }
+    #[cfg(speech_profile = "neutts")]
+    if slots::speech_slug(row) == Ok("neutts") {
+        return neutts::rules(has);
     }
     #[cfg(speech_profile = "fish_thinker")]
     if fish_thinker::matches(row) {
@@ -489,6 +501,11 @@ impl ProfileSelection {
             for row in gradium::candidates() {
                 routes.insert(route_id(&row), row);
             }
+            #[cfg(speech_profile = "neutts")]
+            for mode in [acpp_server::Mode::Offline, acpp_server::Mode::Streaming] {
+                let row = neutts::candidate(mode);
+                routes.insert(route_id(&row), row);
+            }
             routes
         });
         let row = ROUTES.get(&self.route_id).ok_or("route_missing")?;
@@ -548,6 +565,9 @@ fn validate(fields: &Fields, rules: &Value, unknown: &'static str) -> Result<(),
     for (key, value) in fields {
         let rule = rules.get(key).ok_or(unknown)?;
         let valid = match value {
+            #[cfg(speech_profile = "neutts")]
+            Parameter::Text(PromptText(text)) if rule.get("enum").is_some() && neutts::choice(key, text) =>
+                rule["enum"].as_array().is_some_and(|items| items.contains(&json!(text))),
             Parameter::Text(PromptText(text)) => matches!(key.as_str(), "system_prompt" | "instruct"
                 | "instruction" | "reference_text" | "target_language" | "language")
                 && rule["type"] == "string" && rule.get("enum").is_none() && !text.contains('\0'),
@@ -725,6 +745,14 @@ impl RouteInventory for Vec<Value> {
                 }
             }
         }
+        #[cfg(speech_profile = "neutts")]
+        if self.iter().any(|row| row["engine"] == "audio.cpp" && row["task"] == "tts") {
+            for mode in [acpp_server::Mode::Offline, acpp_server::Mode::Streaming] {
+                if !self.iter().any(|row| row["model"] == neutts::MODEL && row["mode"] == json!(mode)) {
+                    self.push(neutts::candidate(mode));
+                }
+            }
+        }
         #[cfg(speech_profile = "reuse")]
         if self.iter().any(|row| row["engine"] == "audio.cpp") {
             reuse::add_candidate(self);
@@ -792,6 +820,12 @@ pub(crate) fn describe(routes: &mut (impl RouteInventory + ?Sized)) {
     }
     slots::describe(routes);
     for row in routes {
+        #[cfg(speech_profile = "neutts")]
+        if slots::speech_slug(row) == Ok("neutts") && row["selection_reason"] == "missing_release" {
+            row["profile_slug"] = "neutts".into();
+            row["profile_stage"] = "tts".into();
+            row["profile_params"] = neutts::rules(|_, _| true);
+        }
         if row["family"] == "gigaam_asr" && row["selection_reason"] == "package_not_selected"
             && row["packages"].as_array().is_some_and(|pkgs| pkgs.iter().any(|p| p["unitSelected"] == true))
         {

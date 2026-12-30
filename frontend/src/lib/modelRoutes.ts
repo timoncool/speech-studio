@@ -44,6 +44,7 @@ export const parameters = {
   voice_cache_slots: "zonosSmall.cache", instruction: "zonosSmall.instruction",
   reference_text: "zonosSmall.reference", pauses: "zonosSmall.pauses", headroom_db: "zonosSmall.headroom",
   speaker_labels: "zonosSmall.labels", target_language: "zonosSmall.target", language: "zonosSmall.language",
+  voice_id: "neuTts.voice", text_chunk_mode: "neuTts.mode", text_chunk_size: "neuTts.size",
   duration_sec: "deltaDrama.duration", postprocess_output: "deltaDrama.postprocess",
   incremental_streaming: "modelSettings.incremental", stream_chunk_frames: "modelSettings.frames",
   seed: "modelSettings.seed", "gigaam_asr.future_context_ms": "modelSettings.context",
@@ -197,6 +198,43 @@ function unavailableDramaNv(route: ModelRoute, registry: typeof profileRegistry)
   return { Renderer: module.Renderer, stage: "tts" as const, model: route.model };
 }
 
+const neuEnums = {
+  voice_id: ["amelia", "oscar", "jonas", "lucia", "camille", "wei", "lena", "felix", "carmen", "diego",
+    "chloe", "louis", "giulia", "marco", "haruka", "kenji", "minji", "junho", "rafael", "beatriz", "mei", "hao"],
+  language: ["en", "de", "es", "fr", "it", "ja", "ko", "pt", "zh"],
+  text_chunk_mode: ["default", "tag_aware", "japanese", "endline"],
+};
+
+export type DraftBinding = Omit<ProfileBinding, "release_id"> & { release_id: null };
+
+export function neuDraft(route: ModelRoute): DraftBinding | null {
+  const mod = profileRegistry("neutts");
+  if (!mod?.identity.stages.includes("tts") || route.profile_slug !== "neutts" || route.profile_stage !== "tts"
+    || route.task !== "tts" || !["offline", "streaming"].includes(route.mode) || route.engine !== "audio.cpp"
+    || route.model !== "neutts_mini_q8_0" || route.family !== "neutts_mini" || !/^r1-[a-f0-9]{64}$/.test(route.route_id)
+    || route.selectable !== false || route.running !== false || route.usable !== false || route.packages.length
+    || route.release_id !== null || route.generation !== null || route.runningReleaseId
+    || route.selection_reason !== "missing_release" || route.requestedTargetId || route.plannedTargetId
+    || route.runningTargetId || route.targets?.length || route.schema !== undefined && route.schema !== 1
+    || !route.languages || route.languages.length !== neuEnums.language.length
+    || !neuEnums.language.every(lang => route.languages?.includes(lang))) return null;
+  const rules = route.profile_params;
+  if (!rules?.request || !rules.session || Object.keys(rules.session).length !== 1
+    || Object.keys(rules.request).length !== 5) return null;
+  for (const [key, values] of Object.entries(neuEnums)) {
+    const rule = rules.request[key];
+    if (rule?.type !== "string" || !Array.isArray(rule.enum) || rule.enum.length !== values.length
+      || !values.every(value => rule.enum.includes(value))) return null;
+  }
+  for (const [rule, min, max] of [
+    [rules.session.voice_cache_slots, 0, Number.MAX_SAFE_INTEGER],
+    [rules.request.seed, 0, 4294967295], [rules.request.text_chunk_size, 32, 400],
+  ] as const) {
+    if (rule?.type !== "integer" || rule.enum || rule.minimum !== min || rule.maximum !== max) return null;
+  }
+  return { Renderer: mod.Renderer, stage: "tts", route_id: route.route_id, release_id: null, rules };
+}
+
 function thinker(route: ModelRoute, pkg: Package) {
   return route.profile_slug === "fish_thinker" || route.family === "fish_realtime"
     || route.model === "fish_realtime_q8_0" || pkg.unitId === "fish_realtime_q8_0";
@@ -248,6 +286,7 @@ export function resolveProfile(routes: ModelRoute[], route: ModelRoute, pkg: Pac
   if (fluid(route) || isGradium(route) || dramaNv(route)) return null;
   const { profile_slug: slug, task, mode } = route;
   if (isVoxtream(route)) return null;
+  if (slug === "neutts" || route.family === "neutts_mini" || pkg.unitId === "neutts_mini_q8_0") return null;
   const small = slug === "zonos_small";
   if (small) {
     if (route.targets) {
@@ -476,7 +515,8 @@ export function validRule(rule: Rule) {
       && Number.isInteger(rule.maximum) && rule.maximum >= rule.minimum));
 }
 
-export function validValue(rule: Rule, v: Fields[string]) {
+export function validValue(rule: Rule, v: Fields[string], draft = false) {
+  if (draft && rule?.type === "string") return typeof v === "string" && rule.enum.includes(v);
   if (!validRule(rule)) return false;
   if (rule.type === "boolean") return typeof v === "boolean";
   if (rule.type === "string") return typeof v === "string" && (rule.text ? !v.includes("\0") : rule.enum.includes(v));
@@ -532,6 +572,9 @@ export async function selectProfile(r: ModelRoute, p: Package, values: ProfileSe
           default: return true;
         }
       })) throw new ApiError("invalid_parameter", "");
+    throw new ApiError("missing_release", "");
+  }
+  if (r.profile_slug === "neutts" || r.family === "neutts_mini" || p.unitId === "neutts_mini_q8_0") {
     throw new ApiError("missing_release", "");
   }
   if (r.family === "zonos3_small" || r.profile_slug === "zonos_small") {

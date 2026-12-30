@@ -67,6 +67,37 @@ pub(super) fn stream_words<C: WordChannel>(
     Ok(samples)
 }
 
+#[cfg(speech_profile = "neutts")]
+pub(crate) const NEUTTS: &str = super::neutts::MODEL;
+
+#[cfg(speech_profile = "neutts")]
+pub(crate) use super::neutts::check_audio as check_neutts_audio;
+
+pub(crate) fn check_release(row: &Value) -> Result<(), &'static str> {
+    #[cfg(speech_profile = "neutts")]
+    if slots::speech_slug(row) == Ok("neutts") { return Err("missing_release"); }
+    Ok(())
+}
+
+pub(crate) fn voice_for_block(profile: &ProfileSelection, engine: &str, lang: &str, text: &str,
+    has_reference: bool) -> Result<Option<String>, String> {
+    #[cfg(speech_profile = "neutts")]
+    if engine == NEUTTS {
+        profile.checked(Some(engine))?;
+        super::neutts::language(profile, Some(lang), text)?;
+        return match profile.request.get("voice_id") {
+            Some(super::Parameter::Text(super::PromptText(id))) if !has_reference => Ok(Some(id.clone())),
+            Some(_) => Err("voice_conflict".into()),
+            None if has_reference => Ok(None),
+            None => Err("reference_text_required".into()),
+        };
+    }
+    if !crate::engines::get(engine).is_some_and(|entry| crate::engines::supports(&entry, lang)) {
+        return Err("unsupported_language".into());
+    }
+    Ok(None)
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Session {
     pub build: Build,
@@ -86,6 +117,7 @@ impl PartialEq for Session {
 }
 
 pub(super) fn package<'a>(row: &'a Value, generation: &str) -> Result<&'a Value, String> {
+    check_release(row)?;
     let packages = row["packages"].as_array().ok_or("packages_absent")?;
     let mut selected = packages.iter().filter(|p| p["selected"] == true);
     let package = selected.next().ok_or_else(|| row["packageReason"].as_str().unwrap_or("not_selected"))?;
@@ -119,6 +151,7 @@ impl Session {
                 unit.unit_id == engine && unit.releases.iter().any(|release| !release.builds.is_empty())));
             return Err(if released { "missing_contract" } else { "missing_release" }.into());
         }
+        check_release(route)?;
         #[cfg(speech_profile = "delta_drama")]
         if slots::speech_slug(route) == Ok("delta_drama") {
             let catalogue = crate::model_storage::sessions(root).catalogue();

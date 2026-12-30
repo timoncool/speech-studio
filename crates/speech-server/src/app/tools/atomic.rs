@@ -91,6 +91,11 @@ fn selected_model(routes: &[Value], id: &str, task: &str) -> Result<LocalModel, 
             }
         }
     }
+    if task == "tts" {
+        for row in routes.iter().filter(|row| row["route_id"] == id) {
+            crate::engines::profiles::synthesis::check_release(row)?;
+        }
+    }
     local_model(routes, id, task)
 }
 
